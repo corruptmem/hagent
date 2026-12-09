@@ -1002,6 +1002,104 @@ from the rules above, or add to them:
   so the app does not use it.
 - **Delete.** Only the operator deletes a version.
 
+### 11.1 As built in TASK-210.7
+
+- **Version names.** The name of a snapshot holds the reason, the UTC
+  time and a random part, for example `agent-20261209t120000z-a1b2c3`.
+  The prefixes are `agent`, `schedule`, `definition` and `broken`. So
+  retention works also without a record in the database. The table
+  `machine_versions` holds the label and the time of each agent save.
+  Retention ignores a snapshot with another name.
+- **Schedule.** An app task saves the daily version, not
+  `snapshots.schedule`. Reason: a save past the cap must first run
+  retention and can fail with `too_large` (section 5.8). Incus cannot do
+  that, and its names hold no reason. The task runs each hour. It saves a
+  version when the machine runs and its newest daily version is older
+  than `version_schedule_hours`. A stopped machine gets no daily version.
+- **Expiry.** The app removes each version itself. It never sets an
+  Incus expiry: Incus would then remove the source of `/mnt/broken`, and
+  the next start of the machine fails. Retention never removes the
+  version at `/mnt/broken`. This is a change to section 11 ("or for 30
+  days"): the agent can read `/mnt/broken` at any time. The version goes
+  at the first hourly task after the operator removes `/mnt/broken`. An
+  operator delete takes `/mnt/broken` away first when it shows that
+  version.
+- **Cap.** A new snapshot holds almost no exclusive data. Its size grows
+  when the machine changes its files. So the cap check runs before each
+  save and in the hourly task. A save needs room below the cap; the
+  hourly task brings the use down to the cap. The broken version of a
+  revert skips the cap. A full root disk gets the reserve, and the save
+  runs again.
+- **Cap limits.** Section 5.8 lets a save remove versions by the cap
+  rule. The cap never removes the only good version:
+  - The cap never removes the newest scheduled version or the newest
+    agent version.
+  - The cap never removes a definition-change version, a broken version
+    or the version at `/mnt/broken`.
+  - When the versions that the cap cannot remove fill the cap alone, the
+    cap removes nothing. The count and age rules still apply.
+  - A save first computes the plan. When the save does not fit, it fails
+    with `too_large` and removes no version. The message gives the use
+    that the cap cannot remove. The hourly task logs a warning while the
+    use stays above the cap.
+  - The plan adds up the exclusive sizes. On btrfs, the data that a
+    removed version shares with one other version becomes the exclusive
+    data of that version. So the plan can see a use that is too low. The
+    next hourly task reads the sizes again and corrects it.
+- **Definition change.** The save runs when the change event of the
+  agent arrives: after the store saved the new definition, but before
+  the outer shell applies it to the Incus config of the machine and
+  before the next run. The new HA scope applies at once, before the
+  save. The version holds the file system, so this order is acceptable.
+  Only a higher definition version than the last version record saves.
+  The app keeps no definition version in memory, so a change just after
+  a restart saves a version too. When an agent has no version record,
+  its first update event saves one version, also for a turn on or off.
+- **Revert.** A restore brings back the config and the devices of the
+  version. So after the restore the outer shell sets its limits and the
+  root disk again, removes a `/mnt/broken` device of the version, and
+  forwards the declared ports again. On the VM, Incus refused a restore
+  just after the stop with "In use" in three runs in a row, then not
+  again; the cause is not known. The
+  outer shell tries the restore up to 5 times, 2 s apart. A revert of an
+  agent that is off restores the version, but does not start the machine
+  and sends no wake run.
+- **Revert failures.**
+  - The stop or the Incus restore fails: the outer shell starts the
+    machine again when the agent is on, and the operator gets the error.
+  - The limits or the device removal after the restore fails: the outer
+    shell restores the broken version, starts the machine again and
+    gives the error. So the machine is never on the target version with
+    an error to the operator.
+  - The `/mnt/broken` device fails: the revert goes on without it. The
+    answer and the wake run have `broken_mounted: false`.
+  - A restore brings back the port devices of the version. The outer
+    shell forwards the declared ports again. A port device that the
+    agent no longer declares stays, as after `DELETE /ports/<name>`. The
+    allowlist accepts it, and nothing connects to it.
+- **Wake run.** The `reverted` event is in
+  `forwardedProps.hagent.event` and in the data frame of the user
+  message: `version`, `broken_version`, `broken_mounted` and
+  `broken_path`. The app tries again after 10 s, 30 s, 60 s and 300 s
+  when the `agui` port does not answer yet. The app does not try again
+  when the port took the connection but sent no response headers in
+  time: the agent can have taken the run.
+- **Device removal.** Incus removes a device only with a PUT of the
+  whole instance. The client reads the instance, drops only
+  `/mnt/broken` (or a port device), checks the other devices against the
+  allowlist, and sends it back with its `ETag`.
+- **Export.** `GET api/agents/<id>/machine/versions/<version>/export`
+  reads the snapshot path of the version. The walk never follows a
+  symbolic link. The gzip level is 6: level 9 took about a minute for the
+  stock Debian root. A pattern that matches a directory removes the
+  directory and everything below it. `/var/cache/**` keeps the empty
+  directory `/var/cache`. The export holds no lock. When the operator or
+  the hourly task removes the version during an export, the stream stops
+  with an incomplete gzip file. Only the operator exports, so the risk
+  is low.
+- **Pool path.** The default of `pool_dir` is
+  `/var/lib/incus/storage-pools/<pool>`, so it follows `pool`.
+
 ## 12. Protocol versions and the view format
 
 The research of 2026-12-09 checked these versions on their primary

@@ -20,7 +20,15 @@ from urllib.parse import quote, urlencode
 
 import aiohttp
 
-from hagent_app.machine.allowlist import MachinePaths, check_create, check_patch
+from hagent_app.machine.allowlist import (
+    EXTRA_DEVICES,
+    SNAPSHOT_NAME,
+    ForbiddenConfigError,
+    MachinePaths,
+    check_create,
+    check_devices,
+    check_patch,
+)
 from hagent_app.machine.config import MachineConfig
 
 # The error texts of a full root disk.
@@ -85,13 +93,27 @@ class IncusClient:
         path: str,
         body: Mapping[str, Any] | None = None,
         query: Mapping[str, str] | None = None,
+        headers: Mapping[str, str] | None = None,
     ) -> Any:
         """Send one request. Wait for an async operation. Return the
         metadata of the response or of the operation."""
+        _, result = await self._exchange(method, path, body, query, headers)
+        return result
+
+    async def _exchange(
+        self,
+        method: str,
+        path: str,
+        body: Mapping[str, Any] | None = None,
+        query: Mapping[str, str] | None = None,
+        headers: Mapping[str, str] | None = None,
+    ) -> tuple[str | None, Any]:
+        """``_request`` that also returns the ``ETag`` of the response."""
         async with self._http().request(
-            method, self._url(path, query), json=body
+            method, self._url(path, query), json=body, headers=headers
         ) as response:
             data = await response.json(content_type=None)
+            etag = response.headers.get("ETag")
         if not isinstance(data, dict):
             raise IncusError(response.status, "Incus sent no JSON object")
         if data.get("type") == "error":
@@ -100,8 +122,8 @@ class IncusClient:
                 str(data.get("error") or "unknown Incus error"),
             )
         if data.get("type") == "async":
-            return await self._wait(str(data["operation"]))
-        return data.get("metadata")
+            return etag, await self._wait(str(data["operation"]))
+        return etag, data.get("metadata")
 
     async def _wait(self, operation: str) -> Any:
         timeout = str(int(self._config.timeout_seconds))
@@ -195,6 +217,84 @@ class IncusClient:
     async def delete(self, name: str, paths: MachinePaths) -> None:
         self._target(name, paths, "delete")
         await self._request("DELETE", f"/1.0/instances/{quote(name)}")
+
+    async def remove_device(self, name: str, device: str, paths: MachinePaths) -> bool:
+        """Remove one device that a patch added (``EXTRA_DEVICES``). Incus
+        removes a device only with a PUT of the whole instance, so read the
+        instance, drop the device and send it back with its ``ETag``. The
+        other devices must still pass the allowlist. False when the device
+        was not there."""
+        self._target(name, paths, "device removal")
+        if device not in EXTRA_DEVICES:
+            msg = f"the device {device!r} is not one that the outer shell removes"
+            raise ForbiddenConfigError(msg)
+        path = f"/1.0/instances/{quote(name)}"
+        etag, data = await self._exchange("GET", path)
+        devices = dict((data or {}).get("devices") or {})
+        if devices.pop(device, None) is None:
+            return False
+        check_devices(devices, paths)
+        body = {
+            key: data[key]
+            for key in (
+                "architecture",
+                "config",
+                "description",
+                "ephemeral",
+                "profiles",
+                "stateful",
+            )
+            if key in data
+        }
+        body["devices"] = devices
+        await self._request(
+            "PUT", path, body, headers={"If-Match": etag} if etag else None
+        )
+        return True
+
+    # -------------------------------------------------------- snapshots
+
+    def _snapshot(self, name: str, snapshot: str, paths: MachinePaths) -> str:
+        self._target(name, paths, "snapshot")
+        if not SNAPSHOT_NAME.match(snapshot):
+            msg = f"not a version name: {snapshot!r}"
+            raise ValueError(msg)
+        return f"/1.0/instances/{quote(name)}/snapshots"
+
+    async def snapshots(self, name: str) -> list[dict[str, Any]]:
+        """The snapshots of an instance with their fields (``size`` is the
+        exclusive size on btrfs)."""
+        result = await self._request(
+            "GET",
+            f"/1.0/instances/{quote(name)}/snapshots",
+            query={"recursion": "1"},
+        )
+        return [dict(s) for s in result or []]
+
+    async def snapshot_create(
+        self, name: str, snapshot: str, paths: MachinePaths
+    ) -> None:
+        """Take a snapshot of the root file system. It never expires in
+        Incus: the outer shell removes versions itself, so that Incus never
+        removes the source of ``/mnt/broken``."""
+        path = self._snapshot(name, snapshot, paths)
+        await self._request("POST", path, {"name": snapshot, "stateful": False})
+
+    async def snapshot_delete(
+        self, name: str, snapshot: str, paths: MachinePaths
+    ) -> None:
+        path = self._snapshot(name, snapshot, paths)
+        await self._request("DELETE", f"{path}/{quote(snapshot)}")
+
+    async def snapshot_restore(
+        self, name: str, snapshot: str, paths: MachinePaths
+    ) -> None:
+        """Restore a snapshot. Newer snapshots stay (btrfs). The restore
+        also brings back the config and the devices of the snapshot."""
+        self._snapshot(name, snapshot, paths)
+        await self._request(
+            "PUT", f"/1.0/instances/{quote(name)}", {"restore": snapshot}
+        )
 
 
 def probe(socket_path: str, path: str, timeout: float = 3.0) -> tuple[int, Any]:

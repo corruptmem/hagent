@@ -74,8 +74,10 @@ class MachineRuntime(Protocol):
         """Stop the machine. Keep the machine and its channel."""
         ...
 
-    async def converge(self, agent_id: str) -> None:
-        """Make the machine match the agent as it is now."""
+    async def converge(self, agent_id: str, *, updated: bool = False) -> None:
+        """Make the machine match the agent as it is now. ``updated`` is
+        true for a saved change of the agent: a new definition version
+        gets a machine version first (TASK-210.7)."""
         ...
 
     async def deliver(  # noqa: PLR0913
@@ -227,4 +229,6 @@ class MachineHarness(BaseHarness):
             agent is None or not MACHINE.owns(agent.definition)
         ):
             return
-        await self._runtime.converge(change.agent_id)
+        await self._runtime.converge(
+            change.agent_id, updated=change.action == "updated"
+        )

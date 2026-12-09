@@ -22,8 +22,23 @@ export interface RunViewProps {
   runs: AguiRun[];
 }
 
+/** The props of a screen of a harness below its Code tab. */
+export interface HarnessScreenProps {
+  agentId: string;
+}
+
+type ScreenLoader = () => Promise<{
+  default: ComponentType<HarnessScreenProps>;
+}>;
+
 /** The UI parts that a harness gives. */
 export interface HarnessUi {
+  /**
+   * The imports of the screens of the harness below its Code tab, by the
+   * tab ID of its descriptor (TASK-210.7). The Code tab shows the first
+   * one when the harness has no repository.
+   */
+  screens?: Record<string, ScreenLoader>;
   /** The import of the creation screen of the harness (its own chunk). */
   newAgent?: () => Promise<{ default: ComponentType<NewAgentProps> }>;
   /**
@@ -37,6 +52,7 @@ interface Entry {
   ui: HarnessUi;
   newAgent: LazyExoticComponent<ComponentType<NewAgentProps>> | undefined;
   runView: LazyExoticComponent<ComponentType<RunViewProps>> | undefined;
+  screens: Map<string, LazyExoticComponent<ComponentType<HarnessScreenProps>>>;
 }
 
 const entries = new Map<AgentKind, Entry>();
@@ -50,6 +66,12 @@ export function registerHarnessUi(kind: AgentKind, ui: HarnessUi): void {
     ui,
     newAgent: load ? lazy(reloadOnChunkError(load)) : undefined,
     runView: runs ? lazy(reloadOnChunkError(runs)) : undefined,
+    screens: new Map(
+      Object.entries(ui.screens ?? {}).map(([tab, loader]) => [
+        tab,
+        lazy(reloadOnChunkError(loader)),
+      ]),
+    ),
   });
 }
 
@@ -70,6 +92,14 @@ export function runViewOf(
   kind: AgentKind | undefined,
 ): LazyExoticComponent<ComponentType<RunViewProps>> | undefined {
   return kind === undefined ? undefined : entries.get(kind)?.runView;
+}
+
+/** The screen of the tab `tab` of the harness of `kind`, or undefined. */
+export function harnessScreen(
+  kind: AgentKind | undefined,
+  tab: string,
+): LazyExoticComponent<ComponentType<HarnessScreenProps>> | undefined {
+  return kind === undefined ? undefined : entries.get(kind)?.screens.get(tab);
 }
 
 /** Load the chunk of each registered harness screen. A failed load is

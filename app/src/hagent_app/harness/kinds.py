@@ -153,6 +153,9 @@ MACHINE = HarnessDescriptor(
     # the models that the channel model API allows. The machine limits stay
     # in the ``machine`` options section (TASK-210.3).
     settings=("allowed_models",),
+    # The Code tab of a machine agent shows its machine: the versions,
+    # the revert and /mnt/broken (TASK-210.7).
+    tabs=("machine",),
 )
 
 # The kind of a definition with no ``kind`` field.

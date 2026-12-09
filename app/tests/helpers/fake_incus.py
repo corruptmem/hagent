@@ -67,6 +67,14 @@ class FakeIncus:
     # port on the loopback, as Incus forwards into the machine
     # (TASK-210.5). By listen path.
     forwarders: dict[str, asyncio.Server] = field(default_factory=dict)
+    # The snapshots of each instance, oldest first: name, the config and
+    # devices at the time of the snapshot, and the exclusive size
+    # (TASK-210.7).
+    snaps: dict[str, list[dict[str, Any]]] = field(default_factory=dict)
+    # The number of snapshots that fail with a full disk.
+    full_disk_snapshots: int = 0
+    # The number of restores that fail with "In use".
+    restores_in_use: int = 0
 
     async def forward(self, device: dict[str, Any]) -> None:
         """Serve one ``bind=host`` proxy device."""
@@ -210,7 +218,9 @@ def _app(fake: FakeIncus) -> web.Application:  # noqa: PLR0915 - one fake API
         found = find(request)
         if found is None:
             return _error(404, "Instance not found")
-        return _sync({"name": request.match_info["name"], **copy.deepcopy(found)})
+        response = _sync({"name": request.match_info["name"], **copy.deepcopy(found)})
+        response.headers["ETag"] = etag(found)
+        return response
 
     async def patch_instance(request: web.Request) -> web.Response:
         found = find(request)
@@ -224,6 +234,87 @@ def _app(fake: FakeIncus) -> web.Application:  # noqa: PLR0915 - one fake API
                 await fake.forward(device)
         return _sync({})
 
+    def etag(found: dict[str, Any]) -> str:
+        return str(hash(repr(sorted(found["devices"].items()))))
+
+    def restore(request: web.Request, found: dict[str, Any]) -> web.Response:
+        if found["status"] == "Running":
+            return op(ok=False, err="The instance is running")
+        snap = next(
+            (
+                x
+                for x in fake.snaps.get(request.match_info["name"], [])
+                if x["name"] == request[BODY]["restore"]
+            ),
+            None,
+        )
+        if snap is None:
+            return op(ok=False, err="Snapshot not found")
+        if fake.restores_in_use > 0:
+            fake.restores_in_use -= 1
+            return op(ok=False, err="In use")
+        # As Incus: the restore brings back the config and the devices of
+        # the snapshot. Newer snapshots stay (btrfs).
+        found["config"] = copy.deepcopy(snap["config"])
+        found["devices"] = copy.deepcopy(snap["devices"])
+        found["restored"] = snap["name"]
+        return op(ok=True)
+
+    async def put_instance(request: web.Request) -> web.Response:
+        found = find(request)
+        if found is None:
+            return _error(404, "Instance not found")
+        body = request[BODY]
+        if "restore" in body:
+            return restore(request, found)
+        if request.headers.get("If-Match") not in {None, etag(found)}:
+            return _error(412, "ETag doesn't match")
+        found["config"] = dict(body["config"])
+        found["devices"] = copy.deepcopy(body["devices"])
+        found["profiles"] = list(body.get("profiles", []))
+        return _sync({})
+
+    async def list_snaps(request: web.Request) -> web.Response:
+        if find(request) is None:
+            return _error(404, "Instance not found")
+        return _sync(
+            [
+                {"name": x["name"], "size": x["size"], "created_at": x["created_at"]}
+                for x in fake.snaps.get(request.match_info["name"], [])
+            ]
+        )
+
+    async def create_snap(request: web.Request) -> web.Response:
+        found = find(request)
+        if found is None:
+            return _error(404, "Instance not found")
+        if fake.full_disk_snapshots > 0:
+            fake.full_disk_snapshots -= 1
+            return op(
+                ok=False,
+                err="Failed to write backup file: write backup.yaml: "
+                "disk quota exceeded",
+            )
+        name = request[BODY]["name"]
+        fake.snaps.setdefault(request.match_info["name"], []).append(
+            {
+                "name": name,
+                "size": 16384,
+                "created_at": "2026-12-09T00:00:00Z",
+                "config": copy.deepcopy(found["config"]),
+                "devices": copy.deepcopy(found["devices"]),
+            }
+        )
+        return op(ok=True)
+
+    async def delete_snap(request: web.Request) -> web.Response:
+        snaps = fake.snaps.get(request.match_info["name"], [])
+        name = request.match_info["snap"]
+        if not any(x["name"] == name for x in snaps):
+            return _error(404, "Snapshot not found")
+        snaps[:] = [x for x in snaps if x["name"] != name]
+        return op(ok=True)
+
     async def delete_instance(request: web.Request) -> web.Response:
         found = find(request)
         if found is None:
@@ -231,6 +322,7 @@ def _app(fake: FakeIncus) -> web.Application:  # noqa: PLR0915 - one fake API
         if found["status"] == "Running":
             return op(ok=False, err="The instance is running")
         del fake.instances[request.match_info["name"]]
+        fake.snaps.pop(request.match_info["name"], None)
         return op(ok=True)
 
     async def get_state(request: web.Request) -> web.Response:
@@ -278,7 +370,11 @@ def _app(fake: FakeIncus) -> web.Application:  # noqa: PLR0915 - one fake API
     app.router.add_post("/1.0/instances", create)
     app.router.add_get("/1.0/instances/{name}", get_instance)
     app.router.add_patch("/1.0/instances/{name}", patch_instance)
+    app.router.add_put("/1.0/instances/{name}", put_instance)
     app.router.add_delete("/1.0/instances/{name}", delete_instance)
+    app.router.add_get("/1.0/instances/{name}/snapshots", list_snaps)
+    app.router.add_post("/1.0/instances/{name}/snapshots", create_snap)
+    app.router.add_delete("/1.0/instances/{name}/snapshots/{snap}", delete_snap)
     app.router.add_get("/1.0/instances/{name}/state", get_state)
     app.router.add_put("/1.0/instances/{name}/state", put_state)
     app.router.add_get("/1.0/operations/{id}/wait", wait)

@@ -58,6 +58,19 @@ class MachineConfig:
     - ``origin_port_first``, ``origin_port_last``: the range of the
       listener ports of the sandbox origins, one port for each machine
       agent (TASK-210.5).
+    - ``pool_dir``: the host path of the pool. The default is
+      ``/var/lib/incus/storage-pools/<pool>``. Incus keeps the snapshots
+      of a machine below ``containers-snapshots/``. The ``/mnt/broken``
+      device takes its source from there, and the export reads it
+      (TASK-210.7).
+    - ``version_cap_gib``: the version disk cap of a machine: the sum of
+      the exclusive sizes of its versions (design-machine section 6).
+    - ``versions_scheduled``, ``versions_agent``: the number of scheduled
+      and agent versions that retention keeps.
+    - ``version_days``: the days that a definition-change version and a
+      broken version stay.
+    - ``version_agent_saves``: the agent saves in one day (runaway limit).
+    - ``version_schedule_hours``: the time between two scheduled versions.
     """
 
     incus_socket: str = "/var/lib/incus/unix.socket"
@@ -79,6 +92,13 @@ class MachineConfig:
     origin_host: str = "0.0.0.0"  # noqa: S104 - the address guard applies
     origin_port_first: int = 18000
     origin_port_last: int = 18999
+    pool_dir: str = ""
+    version_cap_gib: int = 10
+    versions_scheduled: int = 14
+    versions_agent: int = 20
+    version_days: int = 30
+    version_agent_saves: int = 60
+    version_schedule_hours: int = 24
 
     def __post_init__(self) -> None:
         if self.idmap_end > 2**32 - 1:
@@ -86,6 +106,14 @@ class MachineConfig:
             raise ValueError(msg)
         if not SAFE_PATH.match(self.root_dir):
             msg = f"machine.root_dir is not a safe absolute path: {self.root_dir!r}"
+            raise ValueError(msg)
+        if not self.pool_dir:
+            # The default follows the pool name (review N1).
+            object.__setattr__(
+                self, "pool_dir", f"/var/lib/incus/storage-pools/{self.pool}"
+            )
+        if not SAFE_PATH.match(self.pool_dir):
+            msg = f"machine.pool_dir is not a safe absolute path: {self.pool_dir!r}"
             raise ValueError(msg)
         if not re.fullmatch(r"[a-z][a-z0-9-]{0,15}", self.name_prefix):
             msg = "machine.name_prefix must match [a-z][a-z0-9-]{0,15}"
@@ -102,6 +130,12 @@ class MachineConfig:
             "processes",
             "disk_gib",
             "disk_reserve_mib",
+            "version_cap_gib",
+            "versions_scheduled",
+            "versions_agent",
+            "version_days",
+            "version_agent_saves",
+            "version_schedule_hours",
         ):
             if getattr(self, name) <= 0:
                 msg = f"machine.{name} must be positive"
@@ -125,6 +159,16 @@ class MachineConfig:
     def channel_dir(self, machine: str) -> Path:
         """The host endpoint directory of ``machine``."""
         return self.channels_dir / machine
+
+    @property
+    def version_cap_bytes(self) -> int:
+        return self.version_cap_gib * 1024**3
+
+    def snapshots_dir(self, machine: str) -> str:
+        """The host directory of the snapshots of ``machine``. Incus puts
+        the project in the name of an instance of another project."""
+        name = machine if self.project == "default" else f"{self.project}_{machine}"
+        return f"{self.pool_dir}/containers-snapshots/{name}"
 
     def root_size_bytes(self, *, reserve: bool = False) -> int:
         """The root disk size: the disk limit, the image and, after a

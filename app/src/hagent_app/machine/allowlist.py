@@ -22,7 +22,14 @@ CHANNEL_TCP = "tcp:127.0.0.1:3180"
 ROOT_DEVICE = "root"
 OPT_DEVICE = "hagent-opt"
 CHANNEL_DEVICE = "hagent-channel"
+BROKEN_DEVICE = "hagent-broken"
+BROKEN_PATH = "/mnt/broken"
 MANAGED_KEY = "user.hagent.managed"
+# The name of a version (an Incus snapshot) that the outer shell makes:
+# the reason, the UTC time and a random part (TASK-210.7).
+SNAPSHOT_NAME = re.compile(
+    r"^(agent|schedule|definition|broken)-[0-9]{8}t[0-9]{6}z-[a-z0-9]{6}$"
+)
 AGENT_KEY = "user.hagent.agent_id"
 
 
@@ -40,6 +47,8 @@ class MachinePaths:
     opt_dir: str
     pool: str
     image: str
+    # The host directory of the snapshots of the machine (TASK-210.7).
+    snapshots_dir: str = ""
 
     @property
     def channel_socket(self) -> str:
@@ -66,6 +75,7 @@ def paths_for(config: MachineConfig, machine: str) -> MachinePaths:
         opt_dir=str(config.opt_dir),
         pool=config.pool,
         image=config.image,
+        snapshots_dir=config.snapshots_dir(machine),
     )
 
 
@@ -171,6 +181,38 @@ def _port(mode: str) -> Callable[[Mapping[str, Any], MachinePaths], bool]:
     return check
 
 
+def broken_device(paths: MachinePaths, snapshot: str) -> dict[str, str]:
+    """The read-only disk device of the broken version ``snapshot`` at
+    ``/mnt/broken``. ``shift=true`` gives the files their owners in the
+    machine (spike section 4, decision D1)."""
+    return {
+        "type": "disk",
+        "source": f"{paths.snapshots_dir}/{snapshot}/rootfs",
+        "path": BROKEN_PATH,
+        "readonly": "true",
+        "shift": "true",
+    }
+
+
+def broken_snapshot(device: Mapping[str, Any]) -> str | None:
+    """The snapshot name in the source of a ``/mnt/broken`` device."""
+    source = device.get("source")
+    if not isinstance(source, str) or not source.endswith("/rootfs"):
+        return None
+    name = source.removesuffix("/rootfs").rsplit("/", 1)[-1]
+    return name if SNAPSHOT_NAME.match(name) else None
+
+
+def _broken(device: Mapping[str, Any], paths: MachinePaths) -> bool:
+    """Only a snapshot of this machine, read-only, at ``/mnt/broken``."""
+    name = broken_snapshot(device)
+    return (
+        bool(paths.snapshots_dir)
+        and name is not None
+        and dict(device) == broken_device(paths, name)
+    )
+
+
 # Each device that the outer shell may add, by name, with its check. Every
 # other device name or type (nic, unix-char, unix-block, gpu, usb, pci,
 # infiniband, tpm and other disks or proxies) fails.
@@ -182,6 +224,12 @@ DEVICES: Mapping[str, Callable[[Mapping[str, Any], MachinePaths], bool]] = {
 # The port devices: a patch may add them, a create never has them.
 PORT_DEVICES: Mapping[str, Callable[[Mapping[str, Any], MachinePaths], bool]] = {
     f"hagent-port-{mode}": _port(mode) for mode in PORT_MODES
+}
+# The devices that a patch may add and that the outer shell may remove
+# again (TASK-210.7). A create never has them.
+EXTRA_DEVICES: Mapping[str, Callable[[Mapping[str, Any], MachinePaths], bool]] = {
+    **PORT_DEVICES,
+    BROKEN_DEVICE: _broken,
 }
 
 
@@ -202,7 +250,7 @@ def check_config(
 def check_devices(devices: Mapping[str, Any], paths: MachinePaths) -> None:
     """Raise ``ForbiddenConfigError`` unless each device passes."""
     for name, device in devices.items():
-        check = DEVICES.get(name) or PORT_DEVICES.get(name)
+        check = DEVICES.get(name) or EXTRA_DEVICES.get(name)
         if check is None:
             msg = f"device {name!r} is not on the allowlist"
             raise ForbiddenConfigError(msg)

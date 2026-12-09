@@ -48,6 +48,12 @@ class EndpointBusyError(RuntimeError):
     """The agent endpoint does not answer (section 7.2: ``machine_busy``)."""
 
 
+class EndpointTakenError(EndpointBusyError):
+    """The agent took the connection, but sent no response headers in
+    time. It can have taken the run, so the caller sends it no second
+    time."""
+
+
 class EndpointError(RuntimeError):
     """The endpoint answered with an error."""
 
@@ -183,7 +189,7 @@ class Endpoints:
                         # this comes first): the agent took the connection
                         # and can have taken the run. No second send.
                         msg = f"the agui port sent no answer in {HEADERS_SECONDS:g} s"
-                        raise EndpointBusyError(msg) from err
+                        raise EndpointTakenError(msg) from err
                     fault = f"the agui port does not answer: {type(err).__name__}"
                 except (aiohttp.ClientConnectionError, OSError) as err:
                     # Not connected, or closed before the headers: the

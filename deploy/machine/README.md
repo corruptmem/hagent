@@ -95,6 +95,11 @@ sudo systemctl daemon-reload
 sudo systemctl restart hagent
 ```
 
+The drop-in also mounts the snapshot directory of the pool read-only at
+the same path. The app reads a version from there for its export
+(TASK-210.7). Without the mount, the export of a version answers 503
+`export_unavailable`; the other version functions work.
+
 Warning: the admin socket is root on the host. The outer shell writes
 only the config keys and devices of its allowlist
 (`app/src/hagent_app/machine/allowlist.py`). It never copies agent input
@@ -141,6 +146,13 @@ guardrail.
 | `disk_gib` | 10 | Disk limit of the root file system. |
 | `disk_reserve_mib` | 64 | The reserve that the app adds to a full disk, so that the machine can start. |
 | `timeout_seconds` | 120 | The time limit of one Incus operation. |
+| `pool_dir` | `/var/lib/incus/storage-pools/<pool>` | The host path of the pool. The default follows `pool`. `/mnt/broken` and the export use the snapshots below it. |
+| `version_cap_gib` | 10 | The version disk cap of a machine: the sum of the exclusive sizes of its versions. |
+| `versions_scheduled` | 14 | The daily versions that retention keeps. |
+| `versions_agent` | 20 | The agent versions that retention keeps. |
+| `version_days` | 30 | The days that a definition-change version and a broken version stay. |
+| `version_agent_saves` | 60 | The agent saves in one day (runaway limit). |
+| `version_schedule_hours` | 24 | The time between two daily versions. |
 
 ## 8. Check the install
 

@@ -32,12 +32,15 @@ from typing import Any, Literal
 
 from hagent_app.machine.allowlist import (
     AGENT_KEY,
+    BROKEN_DEVICE,
     CHANNEL_DEVICE,
     CHANNEL_TCP,
     MANAGED_KEY,
     OPT_DEVICE,
     ROOT_DEVICE,
     MachinePaths,
+    broken_device,
+    broken_snapshot,
     paths_for,
 )
 from hagent_app.machine.config import IDMAP_SIZE, MachineConfig
@@ -46,6 +49,11 @@ from hagent_app.machine.ports import INBOUND_MODES
 from hagent_app.machine.ports import socket_name as port_socket
 
 _LOG = logging.getLogger(__name__)
+# The tries of a restore that Incus refuses with "In use". On the VM, three
+# reverts in a row got it at once after the stop (TASK-210.7), then the
+# error did not come back; the cause is not known.
+RESTORE_TRIES = 5
+RESTORE_WAIT_SECONDS = 2.0
 
 type MachineState = Literal["running", "stopped", "missing", "error"]
 
@@ -400,6 +408,117 @@ class Machines:
                 paths.machine, {"devices": {f"hagent-port-{mode}": device}}, paths
             )
         return sock
+
+    # ------------------------------------------------ versions (210.7)
+
+    async def snapshots(self, agent_id: str) -> list[dict[str, Any]]:
+        """The Incus snapshots of the machine, oldest first."""
+        return await self._incus.snapshots(self.paths(agent_id).machine)
+
+    async def snapshot(self, agent_id: str, snapshot: str) -> bool:
+        """Take the snapshot ``snapshot``. A full root disk gets the
+        reserve, then the snapshot runs once more (spike: Incus writes
+        ``backup.yaml`` into the volume). Return true when the disk grew."""
+        paths = self.paths(agent_id)
+        async with self._lock(paths.machine):
+            try:
+                await self._incus.snapshot_create(paths.machine, snapshot, paths)
+            except IncusError as err:
+                if not err.disk_full:
+                    raise
+                _LOG.warning(
+                    "machine %s has a full disk; adding the reserve for a version",
+                    paths.machine,
+                )
+                await self._grow(paths)
+                self.reserve_used.add(agent_id)
+                await self._incus.snapshot_create(paths.machine, snapshot, paths)
+                return True
+        return False
+
+    async def delete_snapshot(self, agent_id: str, snapshot: str) -> None:
+        """Remove a snapshot. Take ``/mnt/broken`` away first when it shows
+        this snapshot: a device with a missing source stops the next start."""
+        paths = self.paths(agent_id)
+        async with self._lock(paths.machine):
+            if await self._mounted(paths) == snapshot:
+                await self._incus.remove_device(paths.machine, BROKEN_DEVICE, paths)
+            try:
+                await self._incus.snapshot_delete(paths.machine, snapshot, paths)
+            except IncusError as err:
+                if not err.not_found:
+                    raise
+
+    async def restore(self, agent_id: str, snapshot: str) -> None:
+        """Restore ``snapshot`` into the stopped machine (the Incus restore
+        only). Then call ``reset_after_restore``."""
+        paths = self.paths(agent_id)
+        async with self._lock(paths.machine):
+            await self._restore(paths, snapshot)
+
+    async def reset_after_restore(self, agent_id: str) -> None:
+        """Set the values of the outer shell again after a restore. The
+        restore brings back the config and the devices of the snapshot: so
+        the limits and the root disk of the settings, no ``/mnt/broken``
+        (its source can be gone), and no reserve."""
+        paths = self.paths(agent_id)
+        async with self._lock(paths.machine):
+            data = await self._incus.instance(paths.machine)
+            base = int((data.get("config") or {})["security.idmap.base"])
+            await self._incus.patch(
+                paths.machine,
+                {
+                    "config": self._instance_config(agent_id, base, paths),
+                    "devices": {ROOT_DEVICE: self._root(paths, reserve=False)},
+                },
+                paths,
+            )
+            await self._incus.remove_device(paths.machine, BROKEN_DEVICE, paths)
+        self.reserve_used.discard(agent_id)
+
+    async def _restore(self, paths: MachinePaths, snapshot: str) -> None:
+        for attempt in range(1, RESTORE_TRIES + 1):
+            try:
+                await self._incus.snapshot_restore(paths.machine, snapshot, paths)
+            except IncusError as err:
+                if "in use" not in err.message.lower() or attempt == RESTORE_TRIES:
+                    raise
+                _LOG.warning(
+                    "Incus refused the restore of %s (%s); try %d of %d",
+                    paths.machine,
+                    err.message,
+                    attempt + 1,
+                    RESTORE_TRIES,
+                )
+                await asyncio.sleep(RESTORE_WAIT_SECONDS)
+            else:
+                return
+
+    async def mount_broken(self, agent_id: str, snapshot: str) -> None:
+        """Show the version ``snapshot`` read-only at ``/mnt/broken``. A
+        restart keeps the device."""
+        paths = self.paths(agent_id)
+        async with self._lock(paths.machine):
+            await self._incus.patch(
+                paths.machine,
+                {"devices": {BROKEN_DEVICE: broken_device(paths, snapshot)}},
+                paths,
+            )
+
+    async def unmount_broken(self, agent_id: str) -> bool:
+        """Take ``/mnt/broken`` away. False when it was not there."""
+        paths = self.paths(agent_id)
+        async with self._lock(paths.machine):
+            return await self._incus.remove_device(paths.machine, BROKEN_DEVICE, paths)
+
+    async def mounted(self, agent_id: str) -> str | None:
+        """The version at ``/mnt/broken``, or ``None``."""
+        return await self._mounted(self.paths(agent_id))
+
+    async def _mounted(self, paths: MachinePaths) -> str | None:
+        data = await self._incus.instance(paths.machine)
+        device = (data.get("devices") or {}).get(BROKEN_DEVICE)
+        return broken_snapshot(device) if isinstance(device, Mapping) else None
 
     def port_path(self, agent_id: str, mode: str) -> str:
         """The host socket of the port of ``mode``."""

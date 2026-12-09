@@ -3393,6 +3393,83 @@ records each request (tool `view.<method>`, level `view`, origin
 `machine`). 503 `machine_busy`: the agent has no `mcp` port. 502
 `agent_error`: the port gave an error.
 
+### Versions of a machine agent
+
+A version is a snapshot of the root file system of the machine of a
+machine agent (TASK-210.7, design-machine section 11). The agent saves
+versions through its channel (`POST /versions`). The app saves one each
+day while the machine runs, one before each definition change and one
+before each revert (the broken version). Only the operator reverts or
+removes a version. Each route gives 404 `not_found` for an agent of
+another harness, and 503 `harness_unavailable` while the machine harness
+does not run. A refused Incus request gives 502 `incus_error`.
+
+`GET api/agents/{id}/machine/versions`
+
+```json
+{"versions": [{"id": "agent-20261209t120000z-a1b2c3",
+  "time": "2026-12-09T12:00:00+00:00", "label": "before the new pipeline",
+  "reason": "agent", "bytes": 16384, "broken": false, "mounted": false}],
+ "disk_used_bytes": 16384, "disk_cap_bytes": 10737418240,
+ "broken_mounted": null}
+```
+
+Newest first. `reason` is `agent`, `schedule`, `definition_change` or
+`before_revert`. `bytes` is the exclusive size: the data that only this
+version holds. `broken` is true for the broken version of a revert.
+`mounted` and `broken_mounted` name the version at `/mnt/broken`.
+`disk_used_bytes` can stay above `disk_cap_bytes`: the cap never removes
+a definition-change version, a broken version, the version at
+`/mnt/broken`, or the newest scheduled and agent versions. A save then
+fails with `too_large` and removes no version, until the operator
+deletes versions.
+
+`POST api/agents/{id}/machine/versions/{version}/revert`
+
+```json
+{"mount_broken": true}
+```
+
+The body is optional (default `false`). The app saves the current state
+as the broken version, stops the machine, restores the version (newer
+versions stay), mounts the broken version read-only at `/mnt/broken`
+when `mount_broken` is true, and starts the machine when the agent is
+on. Then it sends the agent an AG-UI run with the source `wake` and the
+event `reverted`. The answer:
+
+```json
+{"version": "agent-20261209t120000z-a1b2c3",
+ "broken_version": "broken-20261209t130000z-d4e5f6",
+ "broken_mounted": true, "started": true}
+```
+
+`broken_mounted` is false when Incus refused the `/mnt/broken` device.
+That failure does not stop the revert: the machine starts, and the wake
+run goes out. When the app cannot set its limits and devices again after
+the restore, it restores the broken version, starts the machine again and
+gives 502 `incus_error`.
+
+404 `not_found`: no version with this ID.
+
+`DELETE api/agents/{id}/machine/versions/{version}`
+
+Removes a version. When the version is at `/mnt/broken`, the app takes
+`/mnt/broken` away first. 204, or 404 `not_found`.
+
+`DELETE api/agents/{id}/machine/broken`
+
+Takes `/mnt/broken` away. 204, or 404 `not_found` when no version is
+there.
+
+`GET api/agents/{id}/machine/versions/{version}/export`
+
+A gzip tar (`application/gzip`) of the root file system of the version,
+without the paths of the backup exclusions of the agent (`PUT /backup`
+of the channel). A symbolic link goes in as a link. The app reads the
+snapshot directory of the pool, so the app container needs a read-only
+mount of it (`deploy/machine/README.md`). 503 `export_unavailable`
+without that mount.
+
 ## Pipeline
 
 The **pipeline** is the configuration that the agent owns (ADR
