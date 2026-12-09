@@ -186,7 +186,6 @@ function settings(): SettingsResponse {
         model: "anthropic/claude-opus-5.5",
       },
       job_models: {
-        compaction: LUNA,
         chat_compaction: LUNA,
         advisor: {
           provider: "openrouter",

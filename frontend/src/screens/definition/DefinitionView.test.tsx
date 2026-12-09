@@ -155,7 +155,7 @@ describe("definition view", () => {
       settings: { job_models: { smart_search: "chat" } },
       defaults: {
         job_models: {
-          compaction: luna,
+          chat_compaction: luna,
           smart_search: luna,
           goal_verify: "chat",
         },
@@ -173,7 +173,7 @@ describe("definition view", () => {
     const row = (job: string) =>
       container.querySelector(`[data-path="models.jobs.${job}"]`);
     await waitFor(() => {
-      expect(row("compaction")).toHaveTextContent(
+      expect(row("chat_compaction")).toHaveTextContent(
         "Settings default (gpt-6-luna, low)",
       );
     });

@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import itertools
 import json
+import logging
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+import pytest
 from hagent_app.code.goal import GoalFile, GoalState, operator_sha
 from hagent_app.code.plan_archive import (
     ArchivePlanStore,
@@ -40,6 +42,7 @@ if TYPE_CHECKING:
     from datetime import datetime
 
 AT = "2026-12-01T10:00:00+00:00"
+AGENT = "agent-plan"
 OPERATOR = "Keep the house warm."
 
 
@@ -74,7 +77,7 @@ def _tree(tmp_path: Path, items: Sequence[PlanItem]) -> Path:
 
 
 async def _turn_store(tree: Path, turn: int = 7) -> ArchivePlanStore:
-    store = await ArchivePlanStore.load(tree)
+    store = await ArchivePlanStore.load(tree, AGENT)
     await store.archive(AT, turn)
     return store
 
@@ -83,17 +86,17 @@ async def test_the_start_of_a_turn_archives_the_finished_steps(
     tmp_path: Path,
 ) -> None:
     tree = _tree(tmp_path, _plan(finished=3, open_steps=2))
-    store = await ArchivePlanStore.load(tree)
+    store = await ArchivePlanStore.load(tree, AGENT)
     assert await store.archive(AT, 7) == 3
     assert [i.id for i in await store.get_items()] == ["o0000000", "o0000001"]
     assert await store.archived_count() == 3
     # Nothing is on disk before the save.
-    assert brain.read_plan_archive(tree) == []
+    assert brain.read_plan_archive(tree, AGENT) == []
     assert store.unsaved()
     await store.save(tree)
     assert not store.unsaved()
     assert [i["id"] for i in brain.read_plan(tree)] == ["o0000000", "o0000001"]
-    entries = brain.read_plan_archive(tree)
+    entries = brain.read_plan_archive(tree, AGENT)
     assert [(e["id"], e["status"]) for e in entries] == [
         ("d0000000", "cancelled"),
         ("d0000001", "completed"),
@@ -119,7 +122,7 @@ async def test_a_stop_between_the_two_writes_makes_no_duplicate(
     assert len(brain.read_plan(tree)) == 3
     again = await _turn_store(tree, turn=8)
     await again.save(tree)
-    assert len(brain.read_plan_archive(tree)) == 2
+    assert len(brain.read_plan_archive(tree, AGENT)) == 2
     assert len(brain.read_plan(tree)) == 1
 
 
@@ -145,14 +148,14 @@ async def test_write_plan_brings_an_archived_step_back(tmp_path: Path) -> None:
     tree = _tree(tmp_path, _plan(finished=2, open_steps=1))
     store = await _turn_store(tree)
     await store.save(tree)
-    content = brain.read_plan_archive(tree)[1]["content"]
+    content = brain.read_plan_archive(tree, AGENT)[1]["content"]
     back = PlanItem(id="d0000001", content=content)
     await store.set_items([*await store.get_items(), back])
     assert await store.archived_count() == 1
     await store.save(tree)
     nxt = await _turn_store(tree, turn=8)
     assert [i.id for i in await nxt.get_items()] == ["o0000000", "d0000001"]
-    assert brain.read_plan_archive(tree)[-1] == {
+    assert brain.read_plan_archive(tree, AGENT)[-1] == {
         "id": "d0000001",
         "content": content,
         "restored": True,
@@ -164,7 +167,7 @@ async def test_write_plan_brings_an_archived_step_back(tmp_path: Path) -> None:
     await nxt.save(tree)
     last = await _turn_store(tree, turn=9)
     await last.save(tree)
-    entries = brain.read_plan_archive(tree)
+    entries = brain.read_plan_archive(tree, AGENT)
     assert [(e["id"], e.get("status"), e["turn"]) for e in entries][-1] == (
         "d0000001",
         "completed",
@@ -189,7 +192,7 @@ async def test_a_reused_step_id_hides_no_archived_step(tmp_path: Path) -> None:
     await _write_plan(tree, 7)
     store = await _write_plan(tree, 8, PlanItem(id="1", content="New unrelated step"))
     assert await store.archived_count() == 1
-    entries = brain.read_plan_archive(tree)
+    entries = brain.read_plan_archive(tree, AGENT)
     assert [e.get("restored") for e in entries] == [None]
     assert list(archived_entries(entries)) == [("1", "Old step")]
 
@@ -206,7 +209,7 @@ async def test_a_reused_step_id_loses_no_finished_step(tmp_path: Path) -> None:
     await last.save(tree)
     assert brain.read_plan(tree) == []
     assert await last.archived_count() == 2
-    assert list(archived_entries(brain.read_plan_archive(tree))) == [
+    assert list(archived_entries(brain.read_plan_archive(tree, AGENT))) == [
         ("1", "Old step"),
         ("1", "Third step done at once"),
     ]
@@ -228,7 +231,7 @@ async def test_a_lost_restore_entry_is_written_at_the_next_load(
     await store.save(tree)
     nxt = await _turn_store(tree, turn=9)
     await nxt.save(tree)
-    entries = brain.read_plan_archive(tree)
+    entries = brain.read_plan_archive(tree, AGENT)
     assert [(e.get("restored"), e["turn"]) for e in entries] == [
         (None, 7),
         (True, 8),
@@ -350,7 +353,7 @@ async def test_the_archive_rewrites_no_history(tmp_path: Path) -> None:
     message."""
     tree = _tree(tmp_path, _plan(finished=40, open_steps=5))
     seen: list[list[ModelMessage]] = []
-    first = await ArchivePlanStore.load(tree)
+    first = await ArchivePlanStore.load(tree, AGENT)
     agent = Agent(
         FunctionModel(_model([_update("o0000000"), _update("o0000001")], seen)),
         capabilities=[Planning(store=first)],
@@ -376,3 +379,96 @@ async def test_the_archive_rewrites_no_history(tmp_path: Path) -> None:
     assert len(reminders) == 1
     assert "Finished step" not in reminders[0]
     assert "Open step 2" in reminders[0]
+
+
+# ---------------------------------------------- TASK-177: warning, rotation
+
+
+def _finish(tree: Path, step_id: str) -> None:
+    """Mark the step ``step_id`` of ``plan.json`` completed."""
+    items = brain.read_plan(tree)
+    for item in items:
+        if item["id"] == step_id:
+            item["status"] = "completed"
+    brain.write_plan(tree, items)
+
+
+def test_a_refused_plan_archive_logs_a_warning_with_the_agent(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """AC1: a plan archive that the rules refuse gives a warning with the
+    agent ID, not a silent empty list. A missing file gives no warning."""
+    brain.ensure(tmp_path)
+    with caplog.at_level(logging.WARNING, logger=brain.__name__):
+        assert brain.read_plan_archive(tmp_path, AGENT) == []
+    assert caplog.records == []
+    (tmp_path / brain.PLAN_ARCHIVE_FILE).symlink_to(tmp_path / "elsewhere.jsonl")
+    with caplog.at_level(logging.WARNING, logger=brain.__name__):
+        assert brain.read_plan_archive(tmp_path, AGENT) == []
+    assert [r.levelno for r in caplog.records] == [logging.WARNING]
+    assert AGENT in caplog.text
+    assert "symlink" in caplog.text
+
+
+def test_a_plan_archive_above_the_read_limit_logs_a_warning(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    brain.ensure(tmp_path)
+    brain.append_plan_archive(tmp_path, [{"id": "1", "content": "x" * 100}])
+    monkeypatch.setattr(brain, "MAX_FILE_BYTES", 50)
+    with caplog.at_level(logging.WARNING, logger=brain.__name__):
+        assert brain.read_plan_archive(tmp_path, AGENT) == []
+    assert AGENT in caplog.text
+    assert "too_large" in caplog.text
+
+
+async def test_the_plan_archive_rotates_past_its_size_limit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """AC2 and AC3: past the size limit, the next append moves the archive
+    to the rotated file and starts a new file. The reads take both files,
+    so the count, the duplicate check and the list stay correct. A second
+    rotation drops the oldest entries."""
+    # One byte: each append to a file that is not empty rotates it.
+    monkeypatch.setattr(brain, "PLAN_ARCHIVE_ROTATE_BYTES", 1)
+    tree = _tree(tmp_path, _plan(finished=3, open_steps=3))
+    await (await _turn_store(tree, turn=7)).save(tree)
+    assert not (tree / brain.PLAN_ARCHIVE_ROTATED).exists()
+
+    _finish(tree, "o0000000")
+    store = await _turn_store(tree, turn=8)
+    await store.save(tree)
+    rotated = brain._read_lines(tree, brain.PLAN_ARCHIVE_ROTATED)
+    current = brain._read_lines(tree, brain.PLAN_ARCHIVE_FILE)
+    assert [e["turn"] for e in rotated] == [7, 7, 7]
+    assert [(e["id"], e["turn"]) for e in current] == [("o0000000", 8)]
+    entries = brain.read_plan_archive(tree, AGENT)
+    assert [e["id"] for e in entries] == [
+        "d0000000",
+        "d0000001",
+        "d0000002",
+        "o0000000",
+    ]
+    assert await (await ArchivePlanStore.load(tree, AGENT)).archived_count() == 4
+
+    # The duplicate check: a stop before the plan write left the finished
+    # step in plan.json. The next turn adds no entry.
+    _finish(tree, "o0000000")
+    items = brain.read_plan(tree)
+    items.insert(
+        0, {"id": "o0000000", "content": current[0]["content"], "status": "completed"}
+    )
+    brain.write_plan(tree, items)
+    again = await _turn_store(tree, turn=9)
+    assert not again.unsaved()
+
+    # A second rotation replaces the rotated file: the entries of turn 7
+    # leave the files that the app reads (git history keeps them).
+    _finish(tree, "o0000001")
+    await (await _turn_store(tree, turn=10)).save(tree)
+    entries = brain.read_plan_archive(tree, AGENT)
+    assert [(e["id"], e["turn"]) for e in entries] == [
+        ("o0000000", 8),
+        ("o0000001", 10),
+    ]
+    assert await (await ArchivePlanStore.load(tree, AGENT)).archived_count() == 2

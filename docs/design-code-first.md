@@ -182,6 +182,7 @@ requests/                 package requests (section 8.3)
 .hagent/chat.jsonl        chat transcript (app-written, section 11.5)
 .hagent/plan.json         plan: the milestones (app-written, section 11.2)
 .hagent/plan-archive.jsonl finished plan steps (app-written, section 11.2)
+.hagent/plan-archive.1.jsonl older finished plan steps (rotated, section 11.2)
 .hagent/goal.json         goal of the agent (app-written, section 11.2)
 ```
 
@@ -262,7 +263,12 @@ file during the commit cannot change what the commit holds.
   commit fails (`protected_file`). A new rendering of an operator change
   during the turn is no refusal. It also refuses a
   commit that holds a symlink, a hard link, a file that is not regular or a
-  file above 4 MiB (`refused_files`). The commit holds blobs only, so an
+  file above 4 MiB (`refused_files`). A symlink of `main` with the same
+  target is no change. A symlink of `main` with a new target is a refused
+  file: the app commits no symlink (TASK-205). A file whose owner can run
+  it in the tree (`S_IXUSR`) gets the mode 100755, each other file 100644,
+  as with `git add`. A change of this bit only is a change, and `git.diff`
+  shows it. The commit holds blobs only, so an
   embedded repository never becomes a gitlink. git does not list a FIFO,
   so the commit leaves it out. After the commit, the index of the
   repository names the new commit. The protected files keep the content of
@@ -2062,6 +2068,31 @@ turn prompt gives one line with the count of archived steps. The guidance
   entry leaves an archived step open in `plan.json`. The next load finds
   this step, and the next save appends its restore entry.
 
+TASK-177: the warning and the rotation of the plan archive. Each turn
+reads the whole archive. A read takes a file of at most 16 MiB
+(`MAX_FILE_BYTES`).
+
+- When a read of an archive file fails, or the read rules (section 5.4)
+  refuse the file, the app logs a warning with the agent ID. The read then
+  skips that file. A missing file gives no warning.
+- **Rotation**: when the archive has 4 MiB or more
+  (`PLAN_ARCHIVE_ROTATE_BYTES`), the next append first moves it to
+  `.hagent/plan-archive.1.jsonl`. This move replaces the older rotated
+  file. The new entries then start a new archive. 4 MiB holds about 20,000
+  finished plan steps.
+- Each read takes the rotated file and then the current file. So after one
+  rotation, the count of archived steps, the duplicate check and the list
+  of the plan route see each entry.
+- A second rotation drops the entries of the older rotated file from the
+  files that the app reads. The brain commits keep them in the git history.
+  The count in the prompt and the list of the plan route then leave out
+  these steps. The duplicate check needs only the newest entry of a step
+  that is still in `plan.json`. A turn archives such a step at its start,
+  so its entry is in the current file. A step whose entry was dropped and
+  that `write_plan` brings back is a new step: its next finish gets a new
+  entry.
+- The prompt line names both files.
+
 With an open goal, the preamble changes the chat rule: the agent goes on
 with the goal after a chat message, and the final text is a progress
 report that also answers each message. The trajectory judge gets the goal
@@ -2665,9 +2696,9 @@ holds the runner. The app binds it to the wake service at start.
     cold cache, and the option nothing prices that compaction. Only the
     provider compaction (`NativeCompaction`, OpenAI Responses) reads that
     cache.
-    The summary path sends a new prompt to the model of the job
-    `compaction`, so its
-    timing saves nothing, and the app never runs it before the expiry. The
+    The reset (`ResetCompaction`) makes no model call and reads no cache,
+    so its timing saves nothing, and the app never runs it before the
+    expiry. The
     app does not change the lifetime. The event gives its cost, so that the
     operator can set `models.cache_lifetime`.
   - **Timing.** The cache expires one cache window after the request of
@@ -2883,14 +2914,13 @@ database file: SQLite uses the free pages again.
   its limits, and then the worker cannot start.
 - `Shell` offers only `run_command`. Each command is a new sandbox
   process (section 9.5), so background commands have no meaning.
-- The protected files are read-only at three layers: the read-only
-  patterns of `FileSystem` (the protected paths on top of its default
-  patterns), the tool executor, and the workspace. Each layer refuses
-  each path whose first part is `core.toml`, `OPERATOR.md` or `env`, in
-  any case. A check of the last part only is not enough: a write of
-  `env/x/y` would remove the entry in its way. `remove_path` has the same
-  three layers: the read-only patterns (also `.git`), the tool executor,
-  and the workspace.
+- No file tool refuses a guarded path (section 7.3) as such. The agent
+  can change `agent.toml`, `AGENTS.md`, `env/**` and `.agents/skills/**`
+  with the file tools. The guard checks each change before a file tool
+  call, after each command and before each commit. A rejected change goes
+  back to the accepted bytes. The read-only patterns of `FileSystem` (its
+  default patterns, also `.git`) and the brain folder `.hagent/` stay
+  read-only for each write and for `remove_path`.
 - Each call goes through the tool executor
   (`app/src/hagent_app/tools/tree_tools.py`), with one executor tool for
   each harness tool: `tree.<name>` and `shell.run_command`. So each call
@@ -4009,7 +4039,6 @@ A code agent has no summary model: the definition check refuses
 
 | Job key | Job | Meter purpose |
 |---|---|---|
-| `compaction` | None since TASK-167: the turn compaction is a reset with no model call, or the provider compaction with the chat model. The key stays, so that saved definitions load. | none |
 | `chat_compaction` | The epoch summary of `POST /api/agents/{id}/chat/compact` | `summary` |
 | `advisor` | harness `Advisor` | `code_advisor` |
 | `trajectory_judge` | harness `TrajectoryJudge` | `code_judge` |
@@ -4027,12 +4056,19 @@ Rules:
   runs. A job model of a capability that is off never stops a turn.
 - **Context limit.** No job model gets the history (TASK-167), so no job
   model window counts in the effective limit (section 11.3).
+- **Removed job (TASK-174).** The job `compaction` did nothing since
+  TASK-167. TASK-174 removed it from `models.jobs` and from the setting
+  `job_models`. The migration `20261209031621_remove_compaction_job`
+  removes the key from each stored definition version, each built-in copy
+  and the stored setting. The definition model and the settings model
+  drop the key on load, so an old client and an old `agent.toml` still
+  load.
 - **Guard.** TASK-159 removed the guard judge and its setting
   `guard_judge_model`. Fixed rules check the guarded paths, with no model.
 - **Installation default (TASK-168).** A cost analysis of 29 November to
   6 December showed that each job ran on the chat model. The setting
   `job_models` gives the default of each job: gpt-6-luna with reasoning
-  effort low for `compaction`, `chat_compaction`, `trajectory_judge`,
+  effort low for `chat_compaction`, `trajectory_judge`,
   `smart_search`, `file_understanding` and `sub_agent` (a delegation that
   names no model). `advisor` defaults to Claude Opus 5.5 through
   OpenRouter with reasoning effort high: it is the stronger model that the
