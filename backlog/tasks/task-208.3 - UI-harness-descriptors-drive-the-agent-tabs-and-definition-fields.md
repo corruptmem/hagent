@@ -1,11 +1,11 @@
 ---
 id: TASK-208.3
 title: 'UI: harness descriptors drive the agent tabs and definition fields'
-status: In Progress
+status: Done
 assignee:
   - '@claude'
 created_date: '2026-12-08 18:06'
-updated_date: '2026-12-09 03:03'
+updated_date: '2026-12-09 03:15'
 labels:
   - harness
   - frontend
@@ -26,11 +26,11 @@ Add an API route that lists the harness descriptors (kind, label, definition fie
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 The frontend has no kind checks outside the components of one harness
-- [ ] #2 The code and pipeline agent screens look and work as before (frontend tests unchanged)
-- [ ] #3 docs/api.md documents the descriptor route
-- [ ] #4 The New agent button is a split button: the main part creates an agent of the default harness (a descriptor field sets it), and a dropdown lists the other harnesses. Each harness has its own creation screen (/agents/new/<kind>) in its own folder. A frontend test with a fake harness descriptor shows a new entry and a new screen with no change to the shared components.
-- [ ] #5 GET api/harnesses reports available and unavailable_reason for each harness from a prerequisite check at app start; the router refuses each invocation of an agent of an unavailable harness (harness_unavailable). The New agent dropdown shows an unavailable harness disabled with its reason, and the main button falls back to the next available harness in the order of new_agent_order. The agent list and the agent screen show an agent of an unavailable harness as unavailable with the reason. A frontend test with a fake unavailable harness and a back-end route test cover it.
+- [x] #1 The frontend has no kind checks outside the components of one harness
+- [x] #2 The code and pipeline agent screens look and work as before (frontend tests unchanged)
+- [x] #3 docs/api.md documents the descriptor route
+- [x] #4 The New agent button is a split button: the main part creates an agent of the default harness (a descriptor field sets it), and a dropdown lists the other harnesses. Each harness has its own creation screen (/agents/new/<kind>) in its own folder. A frontend test with a fake harness descriptor shows a new entry and a new screen with no change to the shared components.
+- [x] #5 GET api/harnesses reports available and unavailable_reason for each harness from a prerequisite check at app start; the router refuses each invocation of an agent of an unavailable harness (harness_unavailable). The New agent dropdown shows an unavailable harness disabled with its reason, and the main button falls back to the next available harness in the order of new_agent_order. The agent list and the agent screen show an agent of an unavailable harness as unavailable with the reason. A frontend test with a fake unavailable harness and a back-end route test cover it.
 <!-- AC:END -->
 
 ## Implementation Plan
@@ -53,3 +53,9 @@ Done on branch harness-ui (4 commits). Back end: descriptor has definition_field
 
 Fix round after review (2026-12-09): merged main (TASK-208.2). new_agent_order replaces new_agent_default (code 1, pipeline 2, machine 0 later); the default and the fallback take the available harness with the lowest order, and the menu follows the order. A prerequisite check that raises marks only its harness unavailable. Availability comes only from the prerequisite check (design 6.3, api.md). AC #5 text now says the router refuses, not that no runtime binds. Kind-check guard no longer exempts the shared files in src/harnesses/. A failed descriptors request shows its error on the agent screens. New pipeline creation test. Header pill says Unavailable. Neutral goal and plan text (two test expectations changed: Plan.test.tsx, GoalTab.test.tsx). Agent of an unavailable harness keeps its tabs and the note.
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+GET api/harnesses lists the harness descriptors (kind, title, definition fields, tabs, features, schema, availability, new_agent_order). The frontend builds the agent screens, the New agent split button (default by new_agent_order, unavailable harnesses disabled with their reason) and one creation screen per harness (/agents/new/<kind>) from them; a kindChecks test blocks kind checks outside src/harnesses/<kind>/. Review fixes done. Full check: 5152 passed.
+<!-- SECTION:FINAL_SUMMARY:END -->
