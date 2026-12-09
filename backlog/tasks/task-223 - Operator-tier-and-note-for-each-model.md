@@ -1,11 +1,11 @@
 ---
 id: TASK-223
 title: Operator tier and note for each model
-status: In Progress
+status: Done
 assignee:
   - '@claude'
 created_date: '2026-12-09 14:08'
-updated_date: '2026-12-09 16:14'
+updated_date: '2026-12-09 16:37'
 labels:
   - providers
   - settings

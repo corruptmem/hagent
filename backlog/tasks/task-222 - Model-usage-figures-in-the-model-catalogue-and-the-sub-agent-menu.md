@@ -1,11 +1,11 @@
 ---
 id: TASK-222
 title: Model usage figures in the model catalogue and the sub-agent menu
-status: In Progress
+status: Done
 assignee:
   - '@claude'
 created_date: '2026-12-09 14:08'
-updated_date: '2026-12-09 16:28'
+updated_date: '2026-12-09 16:37'
 labels:
   - providers
   - code-agents
