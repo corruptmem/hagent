@@ -1,11 +1,11 @@
 ---
 id: TASK-208.5
 title: Move the remaining pipeline parts out of the surface
-status: In Progress
+status: Done
 assignee:
   - '@claude'
 created_date: '2026-12-09 02:40'
-updated_date: '2026-12-09 08:25'
+updated_date: '2026-12-09 08:52'
 labels:
   - harness
   - app
