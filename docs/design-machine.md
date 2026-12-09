@@ -89,15 +89,20 @@ Sources:
 - The app owns the socket. The socket has mode 0666. The owner is the
   host UID that maps to root in the machine: the pinned
   `security.idmap.base` of the machine (decision D1). Root in the machine
-  sees `root` as the owner. The host directory of the machine has mode
-  0755 and the host owner root, so root in the machine cannot delete or
-  replace the socket (TASK-210.3, tested).
-- The parent directory `channels/` has mode 0700 and the host owner
-  root. A host user other than root cannot reach a socket. Without this,
-  each local user of the sandbox host could connect to a socket, and the
-  channel would treat that user as the agent. The machine reaches its
-  socket through the bind mount of its own directory. The proxy device
-  runs as host root. TASK-210.3 tested both paths.
+  sees `root` as the owner. The machine sees the host directory through
+  a read-only bind, so root in the machine cannot delete or replace the
+  socket (TASK-210.3, tested).
+- Only host root and the machine may reach a socket. Otherwise each local
+  user of the sandbox host could connect to a socket, and the channel
+  would treat that user as the agent.
+  - `channels/` has mode 0711 and the host owner root. Each user may
+    pass, no user may list it.
+  - `channels/<machine>/` has mode 0700. Its owner is the pinned
+    `security.idmap.base` of the machine. LXC mounts the directory with
+    that user ID. A directory of host root with mode 0700 fails the start
+    ("Permission denied", tested).
+  - The proxy device runs as host root. TASK-210.3 tested that the host
+    user `nobody` cannot connect and the machine can.
 - The outer shell pins `security.idmap.base` for each machine, so the
   socket owner stays correct after a restart (spike, section 2). It takes
   the lowest free range of 65536 from the setting `idmap_base_first`

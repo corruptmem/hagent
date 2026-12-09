@@ -197,6 +197,7 @@ class MachineComponent:
         machine = await self._machines().get(agent_id)
         if machine is None or self.channel is None:
             return
+        await asyncio.to_thread(self._machines().prepare_channel, machine)
         await self.channel.open(
             agent_id, Path(machine.paths.channel_socket), machine.idmap_base
         )

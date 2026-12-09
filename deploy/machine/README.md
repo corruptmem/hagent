@@ -77,9 +77,10 @@ The btrfs quota counts the shared data of the image. Set
 sudo install -d -m 0755 -o root -g root /var/lib/hagent-machines
 ```
 
-The app makes `channels/` in it with mode 0700. Only host root may reach
-the channel sockets: a host user who reaches a socket counts as the
-agent of that machine.
+The app makes `channels/` in it with mode 0711, and one directory for
+each machine with mode 0700, owned by root of that machine. Only host
+root and the machine may reach a channel socket: a host user who reaches
+a socket counts as the agent of that machine.
 
 The directory must have the same path on the host and in the app
 container, because Incus reads each path as a host path.

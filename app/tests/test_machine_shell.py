@@ -319,8 +319,11 @@ async def test_start_stop_and_remove(shell: Shell) -> None:
     assert await machines.state("a1") == "stopped"
     assert (await machines.start("a1")).grew is False
     assert await machines.state("a1") == "running"
-    # Only host root may reach the channel sockets (review S4).
-    assert shell.config.channels_dir.stat().st_mode & 0o777 == 0o700
+    # Only host root and the machine may reach the channel socket (review
+    # S4): each user may pass channels/, only the owner enters the
+    # directory of the machine.
+    assert shell.config.channels_dir.stat().st_mode & 0o777 == 0o711
+    assert os.stat(machine.paths.channel_dir).st_mode & 0o777 == 0o700  # noqa: PTH116
     # A second start and a second stop are no errors.
     await machines.start("a1")
     await machines.stop("a1")

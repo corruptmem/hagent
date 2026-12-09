@@ -252,9 +252,9 @@ class Machines:
             existing = await self.get(agent_id)
             if existing is not None:
                 return existing
-            self._channel_dir(paths)
             async with self._create_lock:
                 base = await self._free_idmap_base()
+                self._channel_dir(paths, base)
                 body = {
                     "name": paths.machine,
                     "type": "container",
@@ -406,18 +406,44 @@ class Machines:
         msg = "no free idmap range for a new machine"
         raise MachineError(msg)
 
-    def _channel_dir(self, paths: MachinePaths) -> None:
+    def prepare_channel(self, machine: Machine) -> None:
+        """Make sure that the host endpoint directory of ``machine`` exists
+        with its owner and mode. A start of the app calls it for each
+        machine before it opens the channel."""
+        self._channel_dir(machine.paths, machine.idmap_base)
+
+    def _channel_dir(self, paths: MachinePaths, owner: int) -> None:
         """Make the host endpoint directory. Never replace it: the bind
-        mount keeps the inode of the directory."""
+        mount keeps the inode of the directory.
+
+        Only host root and the machine may reach the socket. A host user
+        who reaches it counts as the agent of that machine (review S4).
+
+        - ``channels/``: mode 0711, host root. Each user may pass, none may
+          list it.
+        - ``channels/<machine>/``: mode 0700, owned by ``owner``, the host
+          user ID of root in the machine. LXC mounts it with that user ID,
+          so a directory of host root with mode 0700 fails the start. The
+          machine sees it through a read-only bind, so it cannot replace
+          the socket.
+
+        ``mkdir`` applies the umask and does not change an existing
+        directory, so the mode is set after it."""
         channels = self._config.channels_dir
-        channels.mkdir(mode=0o700, parents=True, exist_ok=True)
-        # Only host root may pass: a host user who reaches a socket counts as
-        # the agent of that machine (review S4). The machine reaches its
-        # socket through the bind mount of its own directory, and the proxy
-        # device runs as host root. mkdir does not change an existing
-        # directory and applies the umask, so set the mode.
-        os.chmod(channels, 0o700)  # noqa: PTH101
-        os.makedirs(paths.channel_dir, mode=0o755, exist_ok=True)  # noqa: PTH103
+        channels.mkdir(mode=0o711, parents=True, exist_ok=True)
+        os.chmod(channels, 0o711)  # noqa: PTH101, S103 - traverse only
+        os.makedirs(paths.channel_dir, mode=0o700, exist_ok=True)  # noqa: PTH103
+        os.chmod(paths.channel_dir, 0o700)  # noqa: PTH101
+        try:
+            os.chown(paths.channel_dir, owner, owner)
+        except OSError as err:
+            # Only a test run without root gets here.
+            _LOG.warning(
+                "cannot give the channel directory %s to %d: %s",
+                paths.channel_dir,
+                owner,
+                err,
+            )
 
     def _remove_channel_dir(self, paths: MachinePaths) -> None:
         """Remove the socket file, then the empty directory. Nothing else."""

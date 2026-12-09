@@ -147,8 +147,8 @@ class ChannelServer:
         site = web.UnixSite(runner, str(path))
         await site.start()
         # Mode 0666: root in the machine connects also when the owner does
-        # not map. The parent ``channels/`` (0700, host root) keeps each
-        # host user except root away from the socket.
+        # not map. The directory (0700, owned by root in the machine) keeps
+        # each other host user except root away from the socket.
         os.chmod(path, 0o666)  # noqa: PTH101, S103 - section 3.1
         if owner is not None:
             try:

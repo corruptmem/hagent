@@ -318,7 +318,10 @@ async def test_the_idmap_and_the_socket_owner_survive_a_restart(live: Live) -> N
 
 
 async def test_a_host_user_cannot_reach_the_channel(live: Live) -> None:
-    assert live.config.channels_dir.stat().st_mode & 0o777 == 0o700
+    assert live.config.channels_dir.stat().st_mode & 0o777 == 0o711
+    folder = os.stat(live.machine.paths.channel_dir)  # noqa: PTH116
+    assert folder.st_mode & 0o777 == 0o700
+    assert folder.st_uid == live.machine.idmap_base
     sock = live.machine.paths.channel_socket
     probe = (
         f"import socket, sys\ns = socket.socket(socket.AF_UNIX)\ns.connect({sock!r})\n"

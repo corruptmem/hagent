@@ -10,6 +10,6 @@
   has its own channel socket; the channel knows the agent from the
   socket and serves `GET /self`. Each Incus write passes an allowlist of
   config keys and devices. At start the app brings each machine in line
-  with its agent (start, stop or remove). Only host root can reach the
-  channel sockets. `deploy/machine/README.md` gives the install, with an
-  hourly host check of the btrfs quota groups.
+  with its agent (start, stop or remove). Only host root and the machine
+  can reach its channel socket. `deploy/machine/README.md` gives the
+  install, with an hourly host check of the btrfs quota groups.
