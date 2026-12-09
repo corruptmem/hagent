@@ -4,7 +4,7 @@ title: 'Machine harness: outer shell, machine lifecycle and the channel server'
 status: To Do
 assignee: []
 created_date: '2026-12-08 18:06'
-updated_date: '2026-12-09 03:00'
+updated_date: '2026-12-09 03:45'
 labels:
   - machine
 dependencies:
@@ -45,4 +45,6 @@ Operator request 2026-12-09: the machine harness is the default of the New agent
 Spike TASK-210.1 (docs/research/2026-12-09-machine-runtime-spike.md): implement the outer shell on the Incus REST API (Debian package incus 6.0 LTS). Profile: no NIC, root disk size, limits.memory, limits.cpu.allowance, limits.processes, security.idmap.isolated=true. Pin security.idmap.base for each machine (the base moved on a restart in the spike and broke socket ownership). Devices: channel directory (disk), /opt/hagent read-only (disk, shift=true), egress proxy device. Storage: btrfs pool on a second virtual disk; add a periodic qgroup consistency check and rescan (the quota did not stop writes while qgroups were inconsistent). Check at start that Incus and the pool exist. Decide the Incus access with the operator (admin socket with a config allowlist, or a restricted project). Document the install.
 
 Operator decisions 2026-12-09: (1) a second virtual disk of 50 GB for the machine pool (operator adds it in Proxmox); (2) the app gets the Incus admin socket with an allowlist of config keys and device types in the outer shell; (3) containers only for now (VM option later). Pool type: lead proposes ZFS on the second disk (hard quotas, fast snapshots, clones for /mnt/broken) after the btrfs qgroup failures of the spike; waits for the operator's OK and a ZFS re-check of quota, snapshot and /mnt/broken.
+
+Pool check on the second disk 2026-12-09 (docs/research/2026-12-09-machine-runtime-spike.md, section 'Pool on the second disk'): btrfs recommended over ZFS and set up as Incus pool 'machines' on the second disk (default profile root). ZFS lost: a revert cannot keep the broken snapshot without a full copy and a host-side mount; DKMS build of 228 s per kernel update; slower cold start. btrfs quota held 5/5 runs plus a parallel stress with consistent qgroups (spike failure not reproduced; keep the periodic check and rescan). New requirement: a full machine cannot start or take a snapshot on either pool (Incus writes backup.yaml into the volume); the outer shell must detect 'disk quota exceeded', grow the root disk by a small reserve (64 MiB worked) and report it. btrfs limit counts the shared image (437 MB); add it to the limit. Loop pool and its file removed; ZFS, DKMS, headers and build tool chain purged; no reboot.
 <!-- SECTION:NOTES:END -->
