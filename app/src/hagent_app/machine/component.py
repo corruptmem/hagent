@@ -103,6 +103,10 @@ class MachineComponent:
         self._agent_locks: dict[str, asyncio.Lock] = {}
 
     async def start(self, ctx: AppContext) -> None:
+        # The runs of an earlier process end first, also when the harness
+        # is not available: the prune of a deleted agent waits for them.
+        if stale := await Runs(ctx.db).end_stale():
+            _LOG.info("ended %d machine runs of an earlier app process", stale)
         reason = DESCRIPTORS.unavailable_reason(MACHINE.kind)
         if reason is not None:
             _LOG.info("the machine harness is unavailable: %s", reason)

@@ -33,6 +33,9 @@ _LOG = logging.getLogger(__name__)
 # A run writes its events at most this often, or at this count.
 FLUSH_SECONDS = 0.3
 FLUSH_EVENTS = 64
+# A running run sends its "updated" change event at most this often. Each
+# event makes each open chat read again.
+PUBLISH_SECONDS = 1.0
 # The most text of one item in the chat; the trace keeps the full events.
 MAX_ITEM_TEXT = 64 * 1024
 # The most events of one run in a trace.
@@ -59,6 +62,7 @@ class RunRecord:
     bytes: int = 0
     _buffer: list[tuple[int, str, str, str]] = field(default_factory=list)
     _flushed: float = field(default_factory=time.monotonic)
+    _published: float = 0.0
 
     async def add(self, event: Mapping[str, Any]) -> None:
         text = json_text.dumps(event, ensure_ascii=False)
@@ -91,7 +95,10 @@ class RunRecord:
                 )
 
         await self.runs.db.run(work)
-        self.runs.publish(self.agent_id, "updated")
+        now = time.monotonic()
+        if now - self._published >= PUBLISH_SECONDS:
+            self._published = now
+            self.runs.publish(self.agent_id, "updated")
 
     async def end(
         self, status: str, *, error: str | None = None, result: Any = None
@@ -99,13 +106,20 @@ class RunRecord:
         await self.flush()
         run_id = self.run_id
         text = None if result is None else json_text.dumps(result, ensure_ascii=False)
-        await self.runs.db.run(
-            lambda c: c.execute(
-                "UPDATE machine_runs SET status = ?, finished_at = ?, error = ?,"
-                " result = ? WHERE id = ?",
-                (status, _now(), error, text, run_id),
+
+        def work(conn: sqlite3.Connection) -> None:
+            # The chat items, folded once: a read of an ended run takes them
+            # and does not read the events.
+            items = json_text.dumps(
+                fold(_events(conn, run_id, MAX_TRACE_EVENTS)), ensure_ascii=False
             )
-        )
+            conn.execute(
+                "UPDATE machine_runs SET status = ?, finished_at = ?, error = ?,"
+                " result = ?, items = ? WHERE id = ?",
+                (status, _now(), error, text, items, run_id),
+            )
+
+        await self.runs.db.run(work)
         self.runs.publish(self.agent_id, "finished")
 
 
@@ -149,6 +163,33 @@ class Runs:
         self.publish(agent_id, "started")
         return RunRecord(self, run_id, agent_id)
 
+    async def end_stale(self) -> int:
+        """End each run that a stopped app left in ``running``. Run once at
+        the start, before any run starts."""
+        stop = _now()
+        return await self.db.run(
+            lambda c: (
+                c.execute(
+                    "UPDATE machine_runs SET status = 'error', finished_at = ?,"
+                    " error = 'the app stopped during the run'"
+                    " WHERE status = 'running'",
+                    (stop,),
+                ).rowcount
+            )
+        )
+
+    async def agent_load(self, agent_id: str, since: str) -> tuple[int, int]:
+        """The count and the bytes of the runs that the agent started
+        itself since ``since``."""
+        row = await self.db.run(
+            lambda c: c.execute(
+                "SELECT COUNT(*), COALESCE(SUM(bytes), 0) FROM machine_runs"
+                " WHERE agent_id = ? AND started_at >= ? AND source = ?",
+                (agent_id, since, AGENT_SOURCE),
+            ).fetchone()
+        )
+        return int(row[0]), int(row[1])
+
     async def exists(self, run_id: str) -> bool:
         row = await self.db.run(
             lambda c: c.execute(
@@ -173,7 +214,8 @@ def _events(conn: sqlite3.Connection, run_id: str, limit: int) -> list[dict[str,
 
 
 def _run(conn: sqlite3.Connection, row: sqlite3.Row, *, raw: bool) -> dict[str, Any]:
-    events = _events(conn, row["id"], MAX_TRACE_EVENTS)
+    stored = row["items"] if row["status"] != "running" else None
+    events = _events(conn, row["id"], MAX_TRACE_EVENTS) if raw or stored is None else []
     data: dict[str, Any] = {
         "run_id": row["id"],
         "thread_id": row["thread_id"],
@@ -185,7 +227,7 @@ def _run(conn: sqlite3.Connection, row: sqlite3.Row, *, raw: bool) -> dict[str, 
         "error": row["error"],
         "event_count": row["event_count"],
         "bytes": row["bytes"],
-        "items": fold(events),
+        "items": fold(events) if stored is None else json.loads(stored),
     }
     if raw:
         data["input"] = None if row["input"] is None else json.loads(row["input"])

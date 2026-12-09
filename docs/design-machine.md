@@ -730,6 +730,7 @@ reports an error. The outer shell reads the state after a stop error.
 | A2A sends | `peers.max_per_hour` for each pair | peer service | `peer_rate_limit` |
 | Egress | 1 GiB a day | egress proxy | `egress_denied` with HTTP 429 |
 | AG-UI run of the agent (`POST /ui/events`) | 1 hour, 16 MiB of events | channel server | the run ends with `RUN_ERROR` |
+| Runs that the agent starts (`POST /ui/events`) | 600 runs or 512 MiB of events in one hour, for each agent | channel server | `429 rate_limited`; the app records no run |
 
 Root in the machine cannot change a limit (spike, section 5). The
 settings view shows the limits. A hit of a limit goes into the record of
@@ -922,6 +923,12 @@ from the rules above, or add to them:
 - **Publish the range.** The sandbox origins are on the host of the UI.
   A container install must publish the port range on the same address as
   the UI port (`deploy/machine/hagent.container.d-machine.conf`).
+- **Run records.** The app stores the folded chat items of a run when
+  the run ends (`machine_runs.items`). A chat read folds the events only
+  of a run that runs. A running run sends its change event at most once
+  each second. The pipeline retention deletes the runs of a deleted
+  agent. At each start, the app ends each run that an earlier process
+  left in `running`.
 - **Browser check.** In Chrome, a hostile view could not read the
   document, the location or the storage of its parents, could not read
   its own storage or cookies, and could not fetch the API of the UI or

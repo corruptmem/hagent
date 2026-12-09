@@ -12,7 +12,9 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import sqlite3
 from collections.abc import AsyncIterator, Awaitable, Callable
+from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
 from hagent_app.agui_runs.store import AGENT_SOURCE, RunRecord, Runs
@@ -24,6 +26,17 @@ if TYPE_CHECKING:
     from hagent_app.storage import Database
 
 _LOG = logging.getLogger(__name__)
+
+# Runaway limits of the runs that an agent starts itself (POST /ui/events),
+# in one hour. They are far above normal use: the budget is the guardrail,
+# these limits only stop a loop that fills the database.
+AGENT_RUNS_PER_HOUR = 600
+AGENT_RUN_BYTES_PER_HOUR = 512 * 1024 * 1024
+
+
+class AgentRunLimitError(RuntimeError):
+    """The agent started too many runs, or too many bytes, in one hour."""
+
 
 # Add or replace the proxy device of a port: (agent ID, mode, port).
 type Forward = Callable[[str, str, int], Awaitable[object]]
@@ -103,6 +116,23 @@ class MachineUi:
         await record.end(state.status, error=state.error, result=state.outcome())
         return record.run_id
 
+    async def _check_load(self, agent_id: str) -> None:
+        since = (datetime.now(UTC) - timedelta(hours=1)).isoformat()
+        count, size = await self._runs.agent_load(agent_id, since)
+        if count >= AGENT_RUNS_PER_HOUR or size >= AGENT_RUN_BYTES_PER_HOUR:
+            _LOG.warning(
+                "agent %s hit the run limit: %d runs, %d bytes in one hour",
+                agent_id,
+                count,
+                size,
+            )
+            msg = (
+                f"the agent started {count} runs ({size} bytes) in one hour;"
+                f" the limit is {AGENT_RUNS_PER_HOUR} runs or"
+                f" {AGENT_RUN_BYTES_PER_HOUR} bytes"
+            )
+            raise AgentRunLimitError(msg)
+
     async def _follow(
         self,
         agent_id: str,
@@ -120,8 +150,9 @@ class MachineUi:
                 if not run_id or await self._runs.exists(run_id):
                     msg = "the run ID is empty or in use"
                     raise agui.EventError(msg)
-                held.append(
-                    await self._runs.start(
+                await self._check_load(agent_id)
+                try:
+                    record = await self._runs.start(
                         run_id=run_id,
                         agent_id=agent_id,
                         thread=state.thread,
@@ -129,7 +160,11 @@ class MachineUi:
                         invocation_id=None,
                         sent=None,
                     )
-                )
+                except sqlite3.IntegrityError:
+                    # Two runs with the same ID at the same time.
+                    msg = "the run ID is in use"
+                    raise agui.EventError(msg) from None
+                held.append(record)
             await held[0].add(event)
         # An event after the end fails in ``feed``, so the whole body is
         # one run.

@@ -5,16 +5,14 @@ from __future__ import annotations
 
 import json
 from collections.abc import AsyncIterator, Callable
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 from aiohttp import web
 
 from hagent_app.http.errors import json_response
 from hagent_app.machine import agui
 from hagent_app.machine.ports import PortError
-
-if TYPE_CHECKING:
-    from hagent_app.machine.ui import MachineUi
+from hagent_app.machine.ui import AgentRunLimitError, MachineUi
 
 type ErrorResponse = Callable[..., web.Response]
 type AgentOf = Callable[[web.Request], str]
@@ -97,6 +95,8 @@ class UiRoutes:
             run_id = await self._ui.agent_run(self._agent_of(request), events)
         except agui.EventError as err:
             return self._error("bad_request", str(err))
+        except AgentRunLimitError as err:
+            return self._error("rate_limited", str(err), retry_after=60)
         return json_response({"run_id": run_id})
 
 

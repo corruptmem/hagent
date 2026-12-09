@@ -877,7 +877,8 @@ def _delete_one(
     conn.execute("DELETE FROM code_wakes WHERE agent_id = ?", (agent.id,))
     conn.execute("DELETE FROM code_fingerprints WHERE agent_id = ?", (agent.id,))
     # The ports and the sandbox origin of a machine agent (TASK-210.5): the
-    # machine goes with the agent. Its runs stay for history.
+    # machine goes with the agent. The pipeline retention deletes its runs
+    # (pipeline/retention.py).
     conn.execute("DELETE FROM machine_ports WHERE agent_id = ?", (agent.id,))
     conn.execute("DELETE FROM machine_origins WHERE agent_id = ?", (agent.id,))
 

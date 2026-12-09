@@ -24,3 +24,8 @@
 - The machine harness now also counts the Incus error "saving config
   file for the container failed" as a full root disk, and starts the
   machine with the disk reserve.
+- A machine agent can start at most 600 runs or 512 MiB of run events in
+  one hour (`POST /ui/events`, else `429 rate_limited`). The pipeline
+  retention deletes the AG-UI runs of a deleted machine agent. The chat
+  reads the stored items of an ended run and does not fold its events
+  again.

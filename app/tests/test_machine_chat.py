@@ -31,12 +31,14 @@ from typing import Any, cast
 import aiohttp
 import pytest
 from hagent_app.agents import Agent
+from hagent_app.agui_runs.store import Runs
 from hagent_app.app import AppContext
 from hagent_app.chat import queries as chat_queries
 from hagent_app.config import SUPERVISOR_WS_URL, Config
 from hagent_app.harness.descriptor import DESCRIPTORS
 from hagent_app.inspection import queries as inspect_queries
 from hagent_app.machine import agui, endpoint
+from hagent_app.machine import ui as machine_ui
 from hagent_app.machine.allowlist import (
     ForbiddenConfigError,
     check_create,
@@ -467,6 +469,61 @@ async def test_the_agent_records_a_run_of_its_own(env: Env) -> None:
         headers={"Content-Type": "text/event-stream"},
     )
     assert (status, answer) == (200, {"run_id": "own-4"})
+
+
+async def test_agent_runs_have_a_runaway_limit(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """S3: a loop of POST /ui/events stops at the limit of one hour."""
+    monkeypatch.setattr(machine_ui, "AGENT_RUNS_PER_HOUR", 2)
+    agent = await env.machine_agent(port=False)
+    thread = agui.thread_id(agent.id)
+    for n in range(2):
+        events = run_events({"threadId": thread, "runId": f"r{n}"})
+        status, _ = await env.call(agent.id, "POST", "/ui/events", events)
+        assert status == 200
+    events = run_events({"threadId": thread, "runId": "r2"})
+    status, answer = await env.call(agent.id, "POST", "/ui/events", events)
+    assert (status, answer["error"]["code"]) == (429, "rate_limited")
+    assert await env.db("SELECT id FROM machine_runs WHERE id = 'r2'") == []
+    # The bytes count too.
+    monkeypatch.setattr(machine_ui, "AGENT_RUNS_PER_HOUR", 600)
+    monkeypatch.setattr(machine_ui, "AGENT_RUN_BYTES_PER_HOUR", 10)
+    status, answer = await env.call(agent.id, "POST", "/ui/events", events)
+    assert status == 429
+
+
+async def test_an_ended_run_keeps_its_folded_items(env: Env) -> None:
+    """S4: the chat read takes the items of an ended run from the run row,
+    not from its events."""
+    agent = await env.machine_agent(port=False)
+    body = {"threadId": agui.thread_id(agent.id), "runId": "kept-1"}
+    events = run_events(body, *text_events("m1", "Stored once."))
+    status, _ = await env.call(agent.id, "POST", "/ui/events", events)
+    assert status == 200
+    (row,) = await env.db("SELECT items FROM machine_runs WHERE id = 'kept-1'")
+    assert json.loads(row[0])[0]["text"] == "Stored once."
+    await env.h.db.run(
+        lambda c: c.execute("DELETE FROM machine_run_events WHERE run_id = 'kept-1'")
+    )
+    page = await env.h.db.run(lambda c: chat_queries.timeline(c, agent.id, None, 10))
+    (run,) = [e for e in page["entries"] if e["type"] == "run"]
+    assert run["items"][0]["text"] == "Stored once."
+
+
+async def test_a_run_left_running_ends_at_the_next_start(env: Env) -> None:
+    """A run of an earlier app process does not stay in 'running'."""
+    agent = await env.machine_agent(port=False)
+    await env.h.db.run(
+        lambda c: c.execute(
+            "INSERT INTO machine_runs (id, agent_id, thread_id, source, status,"
+            " started_at) VALUES ('old', ?, 't', 'agent', 'running', '2026-01-01')",
+            (agent.id,),
+        )
+    )
+    assert await Runs(env.h.db).end_stale() == 1
+    (row,) = await env.db("SELECT status, error FROM machine_runs WHERE id = 'old'")
+    assert tuple(row) == ("error", "the app stopped during the run")
 
 
 async def test_ports_refuse_later_modes_and_bad_declarations(env: Env) -> None:

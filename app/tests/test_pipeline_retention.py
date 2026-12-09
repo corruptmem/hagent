@@ -317,6 +317,60 @@ async def test_a_running_turn_of_a_deleted_agent_waits(db: Database) -> None:
     assert report.done_agents == [gone]
 
 
+def add_machine_run(
+    conn: sqlite3.Connection, agent_id: str, *, status: str = "finished"
+) -> str:
+    run_id = uuid.uuid4().hex
+    conn.execute(
+        "INSERT INTO machine_runs (id, agent_id, thread_id, source, status,"
+        " started_at) VALUES (?, ?, 't', 'agent', ?, ?)",
+        (run_id, agent_id, status, at(0.01)),
+    )
+    conn.executemany(
+        "INSERT INTO machine_run_events (run_id, seq, at, type, event)"
+        " VALUES (?, ?, ?, 'RAW', '{}')",
+        [(run_id, seq, at(0.01)) for seq in range(4)],
+    )
+    return run_id
+
+
+async def test_the_machine_runs_of_a_deleted_agent_go(db: Database) -> None:
+    """S3: the AG-UI runs of a deleted machine agent go, after a running
+    run ends. The runs of a live agent stay."""
+    gone = await make_agent(db, "Gone")
+    live = await make_agent(db, "Live")
+    running = await db.run(lambda c: add_machine_run(c, gone, status="running"))
+    await db.run(lambda c: add_machine_run(c, gone))
+    await db.run(lambda c: add_machine_run(c, live))
+    await delete_agent(db, gone)
+
+    def count(conn: sqlite3.Connection, agent_id: str) -> tuple[int, int]:
+        runs = conn.execute(
+            "SELECT COUNT(*) FROM machine_runs WHERE agent_id = ?", (agent_id,)
+        ).fetchone()[0]
+        events = conn.execute(
+            "SELECT COUNT(*) FROM machine_run_events e JOIN machine_runs r"
+            " ON r.id = e.run_id WHERE r.agent_id = ?",
+            (agent_id,),
+        ).fetchone()[0]
+        return runs, events
+
+    report = await prune(db, POLICY, NOW, pause=0)
+    assert report.deleted["machine_run_events"] == 4
+    assert report.deleted["machine_runs"] == 1
+    assert report.done_agents == []
+    assert await db.run(lambda c: count(c, gone)) == (1, 4)
+    await db.run(
+        lambda c: c.execute(
+            "UPDATE machine_runs SET status = 'error' WHERE id = ?", (running,)
+        )
+    )
+    report = await prune(db, POLICY, NOW, pause=0)
+    assert report.done_agents == [gone]
+    assert await db.run(lambda c: count(c, gone)) == (0, 0)
+    assert await db.run(lambda c: count(c, live)) == (1, 4)
+
+
 async def test_the_records_go_in_windows(
     db: Database, monkeypatch: pytest.MonkeyPatch
 ) -> None:
