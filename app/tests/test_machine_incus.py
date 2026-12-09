@@ -39,7 +39,6 @@ from __future__ import annotations
 
 import asyncio
 import base64
-import contextlib
 import io
 import json
 import os
@@ -488,14 +487,27 @@ async def test_a_revert_shows_the_broken_version_at_mnt_broken(
     reads its old files at /mnt/broken. The later tests expect a machine
     without versions, so the test removes /mnt/broken and each version
     also after a failure (review N6)."""
+    finished = False
     try:
         await _revert_scenario(live)
+        finished = True
     finally:
-        with contextlib.suppress(Exception):
+        # After a failure, the cleanup stays quiet so that the first error
+        # shows. After a success, a cleanup error fails the test.
+        errors: list[Exception] = []
+        try:
             await live.versions.unmount(AGENT)
+        except Exception as err:
+            errors.append(err)
         for snap in await live.machines.snapshots(AGENT):
-            with contextlib.suppress(Exception):
+            try:
                 await live.versions.delete(AGENT, str(snap["name"]))
+            except Exception as err:
+                errors.append(err)
+        left = [s["name"] for s in await live.machines.snapshots(AGENT)]
+        if finished:
+            assert errors == []
+            assert left == []
 
 
 async def _revert_scenario(live: Live) -> None:  # noqa: PLR0915 - one scenario
