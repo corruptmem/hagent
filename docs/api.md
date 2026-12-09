@@ -4516,7 +4516,11 @@ unavailable", "failed to spawn thread", "can't spawn ... thread",
 with exit code 0, because a shell or a test runner goes on after a failed
 fork. The general EAGAIN texts (`BlockingIOError`, "os error 11",
 `WouldBlock`) count only for a failed run: non-blocking I/O writes them
-in a run that works.
+in a run that works. A `limit` that stopped the run names the cause, so
+`limit_hint` is then null. The exception is `workspace_quota` (TASK-217).
+The quota watch counts disk blocks, but the file size limit counts bytes.
+So a write can fail at the file size limit first, and the watch can then
+stop the run. `limit_hint` then keeps `file_size`.
 
 **Limit notes** (TASK-187). A run that hit a limit has one note in `notes`
 for it. The wording of each note is constant; only the values change. The

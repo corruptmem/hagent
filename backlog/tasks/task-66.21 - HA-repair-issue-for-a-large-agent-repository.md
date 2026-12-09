@@ -4,7 +4,7 @@ title: HA repair issue for a large agent repository
 status: In Progress
 assignee: []
 created_date: '2026-11-29 23:10'
-updated_date: '2026-12-09 07:58'
+updated_date: '2026-12-09 10:26'
 labels:
   - code-first
 dependencies: []
@@ -37,4 +37,6 @@ TASK-66.20 shows a git size warning in the Code tab and logs it once a day when 
 
 <!-- SECTION:NOTES:BEGIN -->
 Built (link revision 13, shared with TASK-208.6): ReposComponent.measure runs at start and in each hourly pass (after the repacks) and keeps the warning per code agent; on_size_change marks the agent in the link. Snapshot field repo_size: {git_mb, warning_mb} above repo_git_warning_mb, null at or below, absent before the first measure and for pipeline agents. The quiet-hour log line stays. The integration raises repo_too_large per agent; null, agent_removed, a hello without the agent and entry removal clear it. Tests: app test_code_repack (measure and changes), test_link (snapshot field); integration test_repairs (raise, clear, no-field, hello, entry removal). docs/link.md, api.md, changes/TASK-66.21.md.
+
+2026-12-09 fix round. Merge with main: the snapshot field repo_size is now link revision 14 (TASK-219 took 13). Docs, constants, tests and the fragment say revision 14.
 <!-- SECTION:NOTES:END -->

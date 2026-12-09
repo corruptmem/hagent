@@ -547,10 +547,26 @@ async def test_n1_scratch_runs_of_one_agent_do_not_overlap(tmp_path: Path) -> No
     assert e1 <= s2
     # Two agents still run at the same time: a short run of agent b ends
     # while a long run of agent a still runs. No wall-clock bound: on a
-    # loaded host the start of a run can take seconds.
+    # loaded host the start of a run can take seconds. Agent b starts only
+    # when the run of agent a writes its marker, so agent a holds its lock
+    # first: one lock for all agents would make agent b wait for the sleep.
     long = asyncio.create_task(
-        sandbox.run_scratch("a" * 32, limits, "python", "import time\ntime.sleep(50)")
+        sandbox.run_scratch(
+            "a" * 32,
+            limits,
+            "python",
+            "import time\nopen('started', 'w').write('x')\ntime.sleep(50)",
+        )
     )
+    root = sandbox.scratch_root
+
+    def started() -> bool:
+        return root.exists() and any(
+            p.name.startswith("a" * 32) and (p / "started").exists()
+            for p in root.iterdir()
+        )
+
+    await wait_until(started, limit=30)
     short = await sandbox.run_scratch("b" * 32, limits, "python", script)
     assert short["exit_code"] == 0
     assert not long.done()
@@ -558,7 +574,6 @@ async def test_n1_scratch_runs_of_one_agent_do_not_overlap(tmp_path: Path) -> No
     with pytest.raises(asyncio.CancelledError):
         await long
     # The removal of the folder of the cancelled run runs shielded.
-    root = sandbox.scratch_root
     await wait_until(lambda: list(root.iterdir()) == [], limit=10)
 
 
