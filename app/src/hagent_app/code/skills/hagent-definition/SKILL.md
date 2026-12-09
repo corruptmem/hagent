@@ -1,6 +1,6 @@
 ---
 name: hagent-definition
-description: How to change your hagent agent definition - the declarations of agent.toml, its [runtime] table (chat model, concurrency, on-failure result, scheduling, tool-result threshold), its [core] table (job models, budgets, scope, library skills), the rules of the guarded files, packages and questions to the operator. Load it before you edit agent.toml, AGENTS.md, env/ or .agents/skills/, or when the app rejects a change.
+description: How to change your hagent agent definition - agent.toml declarations, its [runtime] table (chat model, scheduling, limits) and [core] table (job models, budgets, scope, skills), guarded files, packages and operator questions. Load it before you edit agent.toml, AGENTS.md, env/ or .agents/skills/, or when the app rejects a change.
 ---
 
 # agent.toml, guarded files and packages
