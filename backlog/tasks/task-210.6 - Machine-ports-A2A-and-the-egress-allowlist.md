@@ -4,12 +4,12 @@ title: 'Machine ports, A2A and the egress allowlist'
 status: To Do
 assignee: []
 created_date: '2026-12-08 18:07'
+updated_date: '2026-12-09 01:50'
 labels:
   - machine
   - security
 dependencies:
   - TASK-210.3
-  - TASK-209.2
 references:
   - TASK-165
 documentation:

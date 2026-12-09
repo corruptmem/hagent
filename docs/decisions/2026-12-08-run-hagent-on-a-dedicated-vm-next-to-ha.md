@@ -89,6 +89,13 @@ Accepted costs:
 
 ## More Information
 
+- 2026-12-09: the operator dropped the panel proxy. The local network is
+  trusted. The standalone install publishes the UI on port 80 of the VM,
+  and `ingress.allowed_addresses` lists the local network (CIDR). The UI
+  has no login, and HA login and remote access do not apply. TASK-209.2
+  is archived. The "open the app port to the network" alternative applies
+  without its own login, because the network is trusted.
+
 - ADR 2026-12-08 "Host several agent harnesses behind one surface".
 - ADR 2026-12-08 "Add a sandbox harness with a minimal outer shell".
 - `docs/link.md` (the link protocol).

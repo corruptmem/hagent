@@ -27,7 +27,7 @@ has a replacement or does without each one:
 | `SUPERVISOR_TOKEN` | The long-lived token of an HA user, in `HAGENT_HA_TOKEN`. |
 | The HA proxy `ws://supervisor/core/websocket` | The HA URL in `HAGENT_HA_URL`. |
 | Integration discovery | Not available. You add the integration by hand. The app logs "no Supervisor discovery". |
-| Ingress (UI through the HA login) | Not available yet (TASK-209.2). The app accepts UI and API requests only from the addresses in `ingress.allowed_addresses`. The UI has no login of its own. |
+| Ingress (UI through the HA login) | Not available. The app accepts UI and API requests only from the addresses and networks in `ingress.allowed_addresses`. The UI has no login of its own. |
 | The HA user of a UI request (`X-Remote-User-Id`) | Not available. Per-user settings and pins use no user. |
 | Options from the app configuration page | You write `/var/lib/hagent/options.json` by hand. |
 | `TZ` from the HA time zone | You set `TZ` in the env file. |
@@ -173,10 +173,10 @@ image, set `BUILD_FROM` before the script:
    sudo nano /var/lib/hagent/options.json
    ```
 
-   - `ingress.allowed_addresses`: the addresses of the computers that may
-     open the UI and the API. List single computers, not a network. The UI
-     has no login before TASK-209.2. An empty list refuses every UI and API
-     request. The integration link does not use this list. It uses the link
+   - `ingress.allowed_addresses`: the addresses or networks (CIDR, for
+     example `192.0.2.0/24`) that may open the UI and the API. The UI has
+     no login. List a network only if you trust every computer on it. An
+     empty list refuses every UI and API request. The integration link does not use this list. It uses the link
      secret.
    - `link.host`: the host name or address of the host, as HA reaches it.
      HA uses it to reach the app. `/api/integration` shows the value.
@@ -198,6 +198,10 @@ image, set `BUILD_FROM` before the script:
    printf '[Container]\nPublishPort=<LAN address>:8099:8099\n' \
      | sudo tee /etc/containers/systemd/hagent.container.d/publish.conf
    ```
+
+   To open the UI on port 80 too, add a second line
+   `PublishPort=<LAN address>:80:8099`. Keep port 8099: the integration
+   link uses it.
 
    Do not publish the port on `0.0.0.0`. Do not open the port to the
    internet.

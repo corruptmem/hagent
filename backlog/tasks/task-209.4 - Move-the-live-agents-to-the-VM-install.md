@@ -4,11 +4,11 @@ title: Move the live agents to the VM install
 status: To Do
 assignee: []
 created_date: '2026-12-08 18:06'
+updated_date: '2026-12-09 01:50'
 labels:
   - deployment
 dependencies:
   - TASK-209.1
-  - TASK-209.2
   - TASK-209.3
 documentation:
   - docs/decisions/2026-12-08-run-hagent-on-a-dedicated-vm-next-to-ha.md

@@ -4,6 +4,7 @@ title: 'Integration panel proxy: the operator UI through HA login without Ingres
 status: To Do
 assignee: []
 created_date: '2026-12-08 18:06'
+updated_date: '2026-12-09 01:50'
 labels:
   - integration
   - frontend
@@ -30,3 +31,9 @@ The integration registers an HA side panel and an authenticated HTTP view that f
 - [ ] #3 A request without HA login or without the link secret never reaches the app; tests on both HA Core versions
 - [ ] #4 docs/link.md describes the proxy
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+2026-12-09: the operator dropped the panel proxy ("don't worry about proxies, the network is trusted - expose it on port 80"). The VM install publishes the UI on port 80 and allows the LAN network. Archived.
+<!-- SECTION:NOTES:END -->

@@ -80,9 +80,10 @@ release of the app can update it.
 The agent declares a port with one mode: `ui` (a view in the operator
 UI), `api` (calls from the operator or other agents), `a2a` (an A2A
 endpoint) or `webhook` (calls from outside services). The app forwards
-`ui`, `api` and `a2a` ports through the panel proxy (ADR 2026-12-08 "Run
-hagent on a dedicated VM next to HA"), so HA login applies. A `webhook`
-port needs an explicit operator opt-in for each port.
+`ui`, `api` and `a2a` ports through its own HTTP port, so the address
+guard of the app applies (ADR 2026-12-08 "Run hagent on a dedicated VM
+next to HA", note of 2026-12-09). A `webhook` port needs an explicit
+operator opt-in for each port.
 
 ### The default agent
 
