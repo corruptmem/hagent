@@ -4,7 +4,7 @@ title: 'Machine harness: outer shell, machine lifecycle and the channel server'
 status: To Do
 assignee: []
 created_date: '2026-12-08 18:06'
-updated_date: '2026-12-09 02:52'
+updated_date: '2026-12-09 03:00'
 labels:
   - machine
 dependencies:
@@ -43,4 +43,6 @@ From the 208.1 review, before the machine harness sets the feature 'conversation
 Operator request 2026-12-09: the machine harness is the default of the New agent split button (descriptor field from TASK-208.3); pipeline and code are in its dropdown.
 
 Spike TASK-210.1 (docs/research/2026-12-09-machine-runtime-spike.md): implement the outer shell on the Incus REST API (Debian package incus 6.0 LTS). Profile: no NIC, root disk size, limits.memory, limits.cpu.allowance, limits.processes, security.idmap.isolated=true. Pin security.idmap.base for each machine (the base moved on a restart in the spike and broke socket ownership). Devices: channel directory (disk), /opt/hagent read-only (disk, shift=true), egress proxy device. Storage: btrfs pool on a second virtual disk; add a periodic qgroup consistency check and rescan (the quota did not stop writes while qgroups were inconsistent). Check at start that Incus and the pool exist. Decide the Incus access with the operator (admin socket with a config allowlist, or a restricted project). Document the install.
+
+Operator decisions 2026-12-09: (1) a second virtual disk of 50 GB for the machine pool (operator adds it in Proxmox); (2) the app gets the Incus admin socket with an allowlist of config keys and device types in the outer shell; (3) containers only for now (VM option later). Pool type: lead proposes ZFS on the second disk (hard quotas, fast snapshots, clones for /mnt/broken) after the btrfs qgroup failures of the spike; waits for the operator's OK and a ZFS re-check of quota, snapshot and /mnt/broken.
 <!-- SECTION:NOTES:END -->
