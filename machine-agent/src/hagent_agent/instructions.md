@@ -32,7 +32,7 @@ the chat of the hagent UI.
 ## Python
 
 - `/usr/local/lib/hagent-agent/venv` holds Python 3.13 with
-  `pydantic-ai-slim`, `openai`, `anthropic`, `httpx` and `uvicorn`.
+  `pydantic-ai-slim`, `openai`, `anthropic`, `httpx2` and `uvicorn`.
 - `uv` is installed. Make a separate venv for your own projects, for
   example in `/srv/<project>`. Do not change the venv of this agent.
 

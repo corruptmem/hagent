@@ -42,8 +42,10 @@ fi
 uv export --project "$repo/machine-agent" --frozen --no-dev --no-emit-project \
     --format requirements-txt --output-file "$stage/requirements.txt" --quiet
 
-# The source of the default agent, without caches.
+# The source of the default agent, without caches. The modes and owners
+# are fixed, so the umask of the checkout does not change the image.
 tar -C "$repo/machine-agent/src" --sort=name --exclude=__pycache__ \
+    --owner=0 --group=0 --numeric-owner --mode=u=rwX,go=rX \
     -cf "$stage/agent.tar" hagent_agent
 
 # uv, checked against its pinned hash.
