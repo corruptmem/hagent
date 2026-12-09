@@ -294,7 +294,7 @@ async def test_the_trace_of_a_turn_holds_its_tool_calls(rig: Rig) -> None:
     history = turn["history"]
     assert history["run_id"] == rid
     assert history["path"] == f".hagent/history/{rid}"
-    assert history["commit"] == await rig.repos.git(agent.id).head()
+    assert history["commit"] == await rig.repos.brain_head(agent.id)
     assert call["tool_call_id"]
     tree = rig.repos.paths(agent.id).tree
     assert (tree / history["path"]).is_dir()

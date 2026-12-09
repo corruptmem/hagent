@@ -259,16 +259,22 @@ def _split_stream(rig: Rig) -> Any:
 
 
 def _git_objects(rig: Rig, agent_id: str) -> bytes:
-    """Each object of the agent repository, loose and packed, as git
+    """Each object of the agent repository and of the brain repository
+    (TASK-200: the app commits the brain there), loose and packed, as git
     stores its content."""
-    git_dir = rig.repos.paths(agent_id).git_dir
-    command = ["git", "--git-dir", str(git_dir), "cat-file"]
-    done = subprocess.run(  # noqa: S603 - fixed arguments
-        [*command, "--batch-all-objects", "--batch"],
-        capture_output=True,
-        check=True,
-    )
-    return done.stdout
+    paths = rig.repos.paths(agent_id)
+    out = b""
+    for git_dir in (paths.git_dir, paths.brain_dir):
+        if not git_dir.is_dir():
+            continue
+        command = ["git", "--git-dir", str(git_dir), "cat-file"]
+        done = subprocess.run(  # noqa: S603 - fixed arguments
+            [*command, "--batch-all-objects", "--batch"],
+            capture_output=True,
+            check=True,
+        )
+        out += done.stdout
+    return out
 
 
 def _files(root: Path) -> Iterable[Path]:

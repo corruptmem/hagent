@@ -636,10 +636,10 @@ async def test_pre_pauses_and_snapshots_and_post_resumes(
 
 
 async def test_pre_without_a_running_app_makes_the_snapshot(
-    fake_ha: FakeHA, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    fake_ha: FakeHA, tmp_path: Path, sock_dir: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     data = tmp_path / "data"
-    monkeypatch.setenv(control.SOCKET_ENV, str(tmp_path / "none.sock"))
+    monkeypatch.setenv(control.SOCKET_ENV, str(sock_dir / "none.sock"))
     monkeypatch.setenv("HAGENT_DATA_DIR", str(data))
     monkeypatch.setenv("HAGENT_HA_TOKEN", "unused")
     config = _config(fake_ha, data)
