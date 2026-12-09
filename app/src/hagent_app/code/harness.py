@@ -16,6 +16,7 @@ from typing import TYPE_CHECKING, Any, Protocol
 from hagent_app.code.contract import invocation_kind
 from hagent_app.harness.interface import BaseHarness, HarnessRun
 from hagent_app.harness.kinds import CODE
+from hagent_app.router import outage
 from hagent_app.router.models import (
     CHAT_SOURCE,
     CODE_RUNTIME_MISSING,
@@ -191,14 +192,10 @@ class CodeHarness(BaseHarness):
         if run.request.source == CHAT_SOURCE:
             return await self._chat(run, code)
         if not await run.wait_for_ha():
-            from hagent_app.router.component import (  # noqa: PLC0415 - cycle
-                HA_WAIT_SECONDS,
-            )
-
             return await run.fallback(
                 "ha_unavailable",
                 error=(
-                    f"HA was not reachable for {HA_WAIT_SECONDS:g} s; the "
+                    f"HA was not reachable for {outage.HA_WAIT_SECONDS:g} s; the "
                     "handler did not run"
                 ),
             )

@@ -28,7 +28,7 @@ from hagent_app.ha import state_cache
 from hagent_app.ha.state_cache import OUTAGE_BOUND, OUTAGE_GRACE, StateCache
 from hagent_app.outputs.staleness import StaleOutput
 from hagent_app.router import InvocationRequest, RouterComponent
-from hagent_app.router import component as router_component
+from hagent_app.router import outage as router_outage
 from hagent_app.router.rules import HandlerStep, RuleOutcome, RuleRequest
 from hagent_app.storage import Database
 from hagent_app.tools import registry as registry_module
@@ -291,7 +291,7 @@ async def test_an_event_waits_for_ha_and_ends_with_the_outage_code(
     outage_rig: tuple[Rig, FakeOutage], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     rig, outage = outage_rig
-    monkeypatch.setattr(router_component, "HA_WAIT_SECONDS", 0.2)
+    monkeypatch.setattr(router_outage, "HA_WAIT_SECONDS", 0.2)
     agent = await rig.add_agent(on_failure={"mode": "fixed", "value": "safe"})
     rig.handler(agent, FAILING)
     outage.down = True

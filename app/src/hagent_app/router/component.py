@@ -78,7 +78,7 @@ from hagent_app.providers.meter import (
 )
 from hagent_app.providers.prices import from_pusd
 from hagent_app.providers.retry import RetryingModel, RetryPolicy
-from hagent_app.router import coalesce, store
+from hagent_app.router import coalesce, outage, store
 from hagent_app.router.api import RouterApi
 from hagent_app.router.config import REMOVED_OPTIONS, RouterConfig
 from hagent_app.router.errors import RouterNotRunningError
@@ -144,17 +144,6 @@ _MAX_CHANGES = coalesce.MAX_CHANGES
 
 # The reserved key of the turn data for the handler chain (task-51.1).
 PIPELINE_KEY = "_pipeline"
-# The sources of code agent invocations that wait for the end of an HA
-# outage before the handler runs (TASK-136). No caller waits for them.
-HA_WAIT_SOURCES = frozenset({"event", "schedule", "input"})
-# The longest wait for HA. HA Core usually starts again in 1 to 3 minutes.
-HA_WAIT_SECONDS = 300.0
-
-
-def _no_wait(states: OutageView) -> bool:
-    """True when a handler need not wait for HA (TASK-136): the cache is
-    current, or the outage episode expired."""
-    return states.current or not states.masking
 
 
 def _router_config(config: Config) -> RouterConfig:
@@ -1490,9 +1479,9 @@ class RouterComponent:
     async def _wait_for_ha(self, job: _Job) -> bool:
         """Wait for the end of an HA outage before a handler that reads HA
         state runs (TASK-136). Return False if HA is still not current after
-        ``HA_WAIT_SECONDS``.
+        ``outage.HA_WAIT_SECONDS``.
 
-        Only the sources in ``HA_WAIT_SOURCES`` wait: no caller waits for
+        Only the sources in ``outage.HA_WAIT_SOURCES`` wait: no caller waits for
         them. The lane of the agent waits too, so the invocations that
         arrive in this time merge by the concurrency mode of the agent. An
         app stop cancels the wait. After the outage episode expired
@@ -1500,19 +1489,19 @@ class RouterComponent:
         counts as an agent error.
         """
         states = self._outages()
-        if states is None or job.request.source not in HA_WAIT_SOURCES:
+        if states is None or job.request.source not in outage.HA_WAIT_SOURCES:
             return True
-        if _no_wait(states):
+        if outage.no_wait(states):
             return True
         _LOG.info("invocation %s waits for HA", job.id)
         with contextlib.suppress(TimeoutError):
-            async with asyncio.timeout(HA_WAIT_SECONDS):
+            async with asyncio.timeout(outage.HA_WAIT_SECONDS):
                 await states.wait_current()
-        if not _no_wait(states):
+        if not outage.no_wait(states):
             _LOG.warning(
                 "invocation %s: HA was not reachable for %g s",
                 job.id,
-                HA_WAIT_SECONDS,
+                outage.HA_WAIT_SECONDS,
             )
             return False
         return True
