@@ -543,11 +543,11 @@ class ProvidersComponent:
         compaction_max_output_tokens: int | None = None
         if provider == "anthropic":
             max_output_tokens = output_limit(
-                model, self._config.anthropic_max_output_tokens
+                model, self._config.anthropic_max_output_tokens, reasoning_effort
             )
             settings["max_tokens"] = max_output_tokens
             compaction_max_output_tokens = output_limit(
-                model, self._config.compaction_max_output_tokens
+                model, self._config.compaction_max_output_tokens, reasoning_effort
             )
         inner = build_chat_model(
             provider,

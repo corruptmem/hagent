@@ -44,7 +44,14 @@ from anthropic import AsyncAnthropic
 from pydantic_ai.messages import ModelResponse
 from pydantic_ai.models import ModelRequestContext
 from pydantic_ai.models.anthropic import AnthropicModel
-from pydantic_ai.profiles.anthropic import anthropic_model_profile
+from pydantic_ai.models.anthropic._request_params import (
+    _MIN_TOKENS_AFTER_THINKING_BUDGET,
+    default_max_tokens,
+)
+from pydantic_ai.profiles.anthropic import (
+    ANTHROPIC_THINKING_BUDGET_MAP,
+    anthropic_model_profile,
+)
 from pydantic_ai.providers.anthropic import AnthropicProvider
 from pydantic_ai.settings import ModelSettings
 
@@ -112,18 +119,37 @@ class AnthropicChatModel(AnthropicModel):
             raise
 
 
-def output_limit(model: str, limit: int) -> int:
-    """The ``max_tokens`` that a request of ``model`` sends for ``limit``.
+def output_limit(model: str, limit: int, effort: str | None = None) -> int:
+    """The ``max_tokens`` that a request of ``model`` sends for ``limit``
+    and the reasoning effort ``effort``. The meter reserves the same value.
 
-    Pydantic AI cuts a ``max_tokens`` above the maximum output of the
-    profile (``anthropic_max_output_tokens``) to that maximum. The meter
-    must reserve the value that the request sends, so the app cuts it
-    first. A model with no known maximum keeps ``limit``."""
-    profile = anthropic_model_profile(model) or {}
-    maximum = profile.get("anthropic_max_output_tokens")
-    if isinstance(maximum, int) and 0 < maximum < limit:
-        return maximum
-    return limit
+    - Pydantic AI cuts a ``max_tokens`` above the maximum output of the
+      profile (``anthropic_max_output_tokens``) to that maximum. The app
+      cuts it first.
+    - A model with no known maximum (Claude 3 and Claude 4.0 and 4.1)
+      gets the value that Pydantic AI sends when the settings have no
+      ``max_tokens`` (``default_max_tokens``). ``limit`` can be above the
+      maximum of such a model, and the API refuses that with 400.
+    - A model without adaptive thinking gets extended thinking with
+      ``budget_tokens`` for an effort. The API refuses a ``max_tokens``
+      that is not above the budget, so the value is at least the budget
+      plus the room of Pydantic AI for the reply."""
+    profile: dict[str, Any] = dict(anthropic_model_profile(model) or {})
+    thinking: dict[str, object] = {}
+    budget = 0
+    adaptive = profile.get("anthropic_supports_adaptive_thinking", False)
+    if effort is not None and profile.get("supports_thinking") and not adaptive:
+        budget = ANTHROPIC_THINKING_BUDGET_MAP.get(effort, 0)  # type: ignore[call-overload]
+        thinking = {"type": "enabled", "budget_tokens": budget}
+    found = profile.get("anthropic_max_output_tokens")
+    maximum = found if isinstance(found, int) and found > 0 else None
+    if maximum is not None:
+        value = min(limit, maximum)
+    else:
+        value = min(limit, default_max_tokens(thinking, profile))  # type: ignore[arg-type]
+    if budget:
+        value = max(value, budget + _MIN_TOKENS_AFTER_THINKING_BUDGET)
+    return value if maximum is None else min(value, maximum)
 
 
 def build_anthropic_model(  # noqa: PLR0913

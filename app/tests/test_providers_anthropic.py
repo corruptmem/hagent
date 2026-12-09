@@ -454,6 +454,44 @@ async def test_a_compaction_sends_its_own_max_tokens_and_reserves_it(
     assert [e.output_tokens for e in reserved] == [12_000, 32_000]
 
 
+@pytest.mark.parametrize(
+    ("model", "effort"),
+    [
+        # No known maximum output: Pydantic AI's own default (4,096), not
+        # 32,000, which the API refuses for these models.
+        ("claude-3-haiku", None),
+        ("claude-opus-4-1", None),
+        # Extended thinking with ``budget_tokens`` (no adaptive thinking):
+        # ``max_tokens`` stays above the budget.
+        ("claude-sonnet-4-5", "high"),
+        ("claude-sonnet-4-5", "xhigh"),
+        ("claude-3-7-sonnet-latest", "xhigh"),
+    ],
+)
+async def test_older_models_get_a_max_tokens_that_the_api_takes(
+    providers_env: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    model: str,
+    effort: str | None,
+) -> None:
+    env = await _env(providers_env, agent_daily_budget_usd=50.0)
+    env.fake.reply(route("anthropic", MESSAGES), Reply(json_body=ANSWER))
+    reserved = _spy_reservations(monkeypatch, env)
+    metered = env.component.chat_model(
+        "anthropic", model, agent_id="a1", reasoning_effort=effort
+    )
+    await Agent(metered).run("Colour?")
+    [seen] = env.fake.seen
+    max_tokens = seen.body["max_tokens"]
+    assert [e.output_tokens for e in reserved] == [max_tokens]
+    if effort is None:
+        assert max_tokens == 4096
+    else:
+        thinking = seen.body["thinking"]
+        assert thinking["type"] == "enabled"
+        assert thinking["budget_tokens"] < max_tokens
+
+
 async def test_other_providers_send_no_max_tokens(providers_env: Any) -> None:
     """The limit is for the direct Anthropic provider only."""
     env = await _env(providers_env, openrouter_api_key="sk-or-test-0004")
