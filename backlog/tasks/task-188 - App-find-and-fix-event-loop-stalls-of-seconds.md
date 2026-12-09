@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-07 02:03'
-updated_date: '2026-12-09 09:21'
+updated_date: '2026-12-09 12:31'
 labels:
   - performance
   - app
@@ -60,4 +60,6 @@ Other blocking calls (search 2026-12-09): skills/fetch.py measured the clone siz
 2026-12-09 review fix round (branch loop-stalls): the stop now waits 4 s at most for the writer (below the 5 s component stop budget) and clears _RUNNING, tracker and the context before the wait, so a cancelled stop leaves no state. A failed write retries once per RETRY_SECONDS (a new change does not end the wait), opens a new connection, and logs the traceback once per failure streak, then a warning at most each 5 min. add_job and update_job pickle the job before the memory change, so a job that cannot be pickled is refused as a whole. Review check on main: the component scenario with a 2 s commit on SQLAlchemyJobStore failed with a 12.0 s loop lag; the branch passes it.
 
 2026-12-09: fix merged into main (WriteBehindJobStore; full check 5408 passed). Waits for a release to the VM and then the live install, and a live check (no scheduler stall in diagnostics over a day).
+
+2026-12-09 12:28 UTC: deployed to the live install as 0.6.0 (VM first at 11:37). After start: migrations applied (code_retention 17 s), HA connected, link connected, /api/agents answers at once, HA host I/O pressure back under 2% within 3 minutes. Live check continues (observing).
 <!-- SECTION:NOTES:END -->

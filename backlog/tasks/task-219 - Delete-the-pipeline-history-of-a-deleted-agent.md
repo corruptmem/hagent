@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-09 08:51'
-updated_date: '2026-12-09 10:09'
+updated_date: '2026-12-09 12:32'
 labels:
   - app
   - storage
@@ -54,4 +54,6 @@ Review fix: invocation_records windows have their own pace (100-4000 rows read, 
 Fix round (review 219): merged main (clean). S1: the turn query of a live agent has the bound started_at <= max(before, through), so SQLite reads a range of turns_agent_started, not every turn of the agent; a test checks the query plan. S2: default turns_per_agent 500 (settings, docs, help, seed, changelog fragment); the texts say that the cap deletes turns before the age rule and that a backtest case of a pruned turn reads its context live. turn_pruned is now a StoreError: before, run raised ScopeDeniedError, which the executor does not catch in run, so the model got tool_error; a tool test now checks the code turn_pruned. The protocol docstring names revision 13. Not done: N2 (threshold change applies at the next read), N4 (unused DATABASE_REVISION, same pattern as CREDIT_REVISION), N5 (out of scope). Private-store cascade: follow-up TASK-221.
 
 2026-12-09: merged into main (full check passed). Waits for the release; live check: the prune runs, the database size in diagnostics, no repair issue below the threshold.
+
+2026-12-09 12:28 UTC: deployed to the live install as 0.6.0 (VM first at 11:37). After start: migrations applied (code_retention 17 s), HA connected, link connected, /api/agents answers at once, HA host I/O pressure back under 2% within 3 minutes. Live check continues (observing).
 <!-- SECTION:NOTES:END -->

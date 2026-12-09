@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-07 02:33'
-updated_date: '2026-12-09 11:34'
+updated_date: '2026-12-09 12:32'
 labels:
   - performance
   - app
@@ -83,4 +83,6 @@ Round 3 (2026-12-09), soak tests local (no live access):
 Round 3 review fixes: libc loads as libc.so.6 first (find_library runs ldconfig and can find nothing); the cache expiry compaction trims too; a brain file read asks os.read for the file size, not the 16/64 MiB limit (test fails on main: 64 MiB peak for a 1 KB file). Trim cost: 53 ms to give back about 500 MB of fragmented heap. No periodic reader of the pipeline tables: their reads are keyed by agent or turn and run per pipeline turn or per UI request (inspection search). Production store is history_store (LockedFileStepStore), so the cheap snapshot check applies live.
 
 2026-12-09: fix merged into main (full check 5468 passed); released in 0.6.0. AC3 stays open until the live check (rss_anon slope, heap.trims) after the deploy.
+
+2026-12-09 12:28 UTC: deployed to the live install as 0.6.0 (VM first at 11:37). After start: migrations applied (code_retention 17 s), HA connected, link connected, /api/agents answers at once, HA host I/O pressure back under 2% within 3 minutes. Live check continues (observing).
 <!-- SECTION:NOTES:END -->
