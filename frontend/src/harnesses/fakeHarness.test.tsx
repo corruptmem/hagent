@@ -1,0 +1,167 @@
+/**
+ * TASK-208.3: a new harness needs no change to the shared components.
+ *
+ * The test adds a fake harness to the descriptors of the fake API and
+ * registers its creation screen. The New agent button lists it, and its
+ * route opens its own screen. A fake harness that this install cannot run
+ * shows disabled with its reason, the main part of the button falls back
+ * to the first available harness, and an agent of the harness shows as
+ * unavailable.
+ */
+import { screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { afterEach, describe, expect, it } from "vitest";
+import type { HarnessDescriptor, HarnessList } from "../api/types";
+import {
+  AGENT_ID,
+  HARNESSES,
+  fakeApi,
+  harnessOf,
+  makeAgent,
+} from "../test/fakeApi";
+import { renderApp } from "../test/render";
+import type { NewAgentProps } from "./registry";
+import { registerHarnessUi, unregisterHarnessUi } from "./registry";
+
+const REASON = "Needs a standalone install with a machine runtime.";
+
+function fake(change: Partial<HarnessDescriptor> = {}): HarnessDescriptor {
+  return {
+    ...harnessOf("pipeline"),
+    kind: "fake",
+    title: "Fake",
+    features: [],
+    definition_fields: [],
+    hidden_fields: [],
+    tabs: [],
+    commands: [],
+    new_agent_default: false,
+    available: true,
+    unavailable_reason: null,
+    ...change,
+  };
+}
+
+function FakeNewAgent({ kind }: NewAgentProps) {
+  return <p>The creation screen of the {kind} harness.</p>;
+}
+
+/** The fake API with `harness` added to the descriptors. */
+function withHarness(harness: HarnessDescriptor, defaultKind?: string) {
+  const list: HarnessList = {
+    default_kind: defaultKind ?? HARNESSES.default_kind,
+    harnesses: [...HARNESSES.harnesses, harness],
+  };
+  const agent = makeAgent();
+  agent.definition = { ...agent.definition, kind: "fake" };
+  return fakeApi((call) => {
+    if (call.method !== "GET") return undefined;
+    if (call.path === "/api/harnesses") return { status: 200, body: list };
+    if (call.path === "/api/agents")
+      return {
+        status: 200,
+        body: {
+          agents: [{ ...agent, definition: undefined, kind: "fake" }],
+        },
+      };
+    if (call.path === `/api/agents/${AGENT_ID}`)
+      return { status: 200, body: agent };
+    return undefined;
+  });
+}
+
+afterEach(() => {
+  unregisterHarnessUi("fake");
+});
+
+describe("a new harness (TASK-208.3)", () => {
+  it("gets its own entry in the New agent menu and its own screen", async () => {
+    registerHarnessUi("fake", {
+      newAgent: () => Promise.resolve({ default: FakeNewAgent }),
+    });
+    withHarness(fake());
+    const { router } = renderApp("/agents");
+    // The main part makes an agent of the default harness.
+    const main = await screen.findByRole("link", { name: "New agent" });
+    await waitFor(() => {
+      expect(main).toHaveAttribute("href", "/agents/new/code");
+    });
+    await userEvent.click(
+      screen.getByRole("button", { name: "Other agent kinds" }),
+    );
+    const menu = screen.getByRole("menu", { name: "Other agent kinds" });
+    expect(
+      within(menu)
+        .getAllByRole("menuitem")
+        .map((m) => m.textContent),
+    ).toEqual(["New Pipeline agent", "New Fake agent"]);
+    await userEvent.click(
+      within(menu).getByRole("menuitem", { name: "New Fake agent" }),
+    );
+    await waitFor(() => {
+      expect(router.state.location.pathname).toBe("/agents/new/fake");
+    });
+    expect(
+      await screen.findByText("The creation screen of the fake harness."),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("heading", { name: "New Fake agent" }),
+    ).toBeInTheDocument();
+  });
+
+  it("shows an unavailable default harness disabled and falls back", async () => {
+    withHarness(
+      fake({
+        new_agent_default: true,
+        available: false,
+        unavailable_reason: REASON,
+      }),
+      "fake",
+    );
+    renderApp("/agents");
+    // The default harness is unavailable: the main part opens the first
+    // available harness.
+    const main = await screen.findByRole("link", { name: "New agent" });
+    await waitFor(() => {
+      expect(main).toHaveAttribute("href", "/agents/new/pipeline");
+    });
+    await userEvent.click(
+      screen.getByRole("button", { name: "Other agent kinds" }),
+    );
+    const menu = screen.getByRole("menu", { name: "Other agent kinds" });
+    expect(
+      within(menu).getByRole("menuitem", { name: "New Code agent" }),
+    ).not.toHaveAttribute("aria-disabled");
+    const off = within(menu).getByRole("menuitem", {
+      name: /New Fake agent/,
+    });
+    expect(off).toHaveAttribute("aria-disabled", "true");
+    expect(off).toHaveTextContent(REASON);
+    // The agent of the fake harness shows as unavailable in the list.
+    const chip = await screen.findByText("Unavailable");
+    expect(chip).toHaveAttribute("title", REASON);
+  });
+
+  it("shows an agent of an unavailable harness with the reason", async () => {
+    withHarness(fake({ available: false, unavailable_reason: REASON }));
+    renderApp(`/agents/${AGENT_ID}/chat`);
+    const note = await screen.findByText(/Fake agents are unavailable/);
+    expect(note.closest("[role=status]")).toHaveTextContent(REASON);
+    // The chat of the agent still shows: no empty screen.
+    expect(
+      await screen.findByPlaceholderText(/Message|commands/),
+    ).toBeInTheDocument();
+  });
+
+  it("refuses the creation screen of an unavailable harness", async () => {
+    registerHarnessUi("fake", {
+      newAgent: () => Promise.resolve({ default: FakeNewAgent }),
+    });
+    withHarness(fake({ available: false, unavailable_reason: REASON }));
+    renderApp("/agents/new/fake");
+    expect(await screen.findByText(REASON)).toBeInTheDocument();
+    expect(
+      screen.queryByText("The creation screen of the fake harness."),
+    ).toBeNull();
+  });
+});

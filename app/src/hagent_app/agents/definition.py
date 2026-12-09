@@ -1017,6 +1017,17 @@ def _expected(kinds: tuple[str, ...]) -> str:
     return f"{', '.join(names[:-1])} or {names[-1]}"
 
 
+def _harness(kind: str) -> str:
+    """The harness of ``kind`` in an error text."""
+    return f"the harness of the kind {kind!r}"
+
+
+def _not_a_field(path: str, kind: str) -> str:
+    """The error text of a harness field that the kind does not take
+    (TASK-208.3)."""
+    return f"{path} is not a field of {_harness(kind)}"
+
+
 def _known_kind(value: Any) -> Any:
     """Accept the kind of a registered harness (TASK-208.1). The error is
     the literal error of the former ``Literal`` type."""
@@ -1121,7 +1132,7 @@ class AgentDefinition(_Model):
     def _check_library(self) -> Self:
         names = self.library_skills or ()
         if names and not DESCRIPTORS.takes(self, "library_skills"):
-            msg = "library_skills is only for agents of the kind 'code'"
+            msg = _not_a_field("library_skills", self.kind)
             raise ValueError(msg)
         if len(set(names)) != len(names):
             msg = "a library skill is named twice"
@@ -1133,15 +1144,14 @@ class AgentDefinition(_Model):
         """The job models are for code agents, the summary model is for
         pipeline agents (TASK-143)."""
         if self.models.jobs.items() and not DESCRIPTORS.takes(self, "models.jobs"):
-            msg = "models.jobs is only for agents of the kind 'code'"
+            msg = _not_a_field("models.jobs", self.kind)
             raise ValueError(msg)
         if self.models.summary is not None and not DESCRIPTORS.takes(
             self, "models.summary"
         ):
-            msg = (
-                "models.summary is only for pipeline agents: a code agent "
-                "sets a model for each job in models.jobs"
-            )
+            msg = _not_a_field("models.summary", self.kind)
+            if DESCRIPTORS.takes(self, "models.jobs"):
+                msg += ": the kind sets a model for each job in models.jobs"
             raise ValueError(msg)
         return self
 
@@ -1150,17 +1160,23 @@ class AgentDefinition(_Model):
         if self.operator_instructions is not None and not DESCRIPTORS.takes(
             self, "operator_instructions"
         ):
-            msg = "operator_instructions is only for agents of the kind 'code'"
+            msg = _not_a_field("operator_instructions", self.kind)
             raise ValueError(msg)
         if self.mode == "shadow" and not DESCRIPTORS.has(self, Feature.SHADOW_MODE):
-            msg = "mode 'shadow' is only for agents of the kind 'code'"
+            msg = (
+                "mode 'shadow' needs a harness with shadow mode: "
+                f"{_harness(self.kind)} has none"
+            )
             raise ValueError(msg)
         if self.concurrency.mode == "parallel" and not DESCRIPTORS.has(
             self, Feature.PARALLEL
         ):
             # One worker runs one invocation at a time (design-code-first
             # 9.2).
-            msg = "concurrency 'parallel' is not available for code agents"
+            msg = (
+                "concurrency 'parallel' needs a harness with parallel runs: "
+                f"{_harness(self.kind)} has none"
+            )
             raise ValueError(msg)
         if self.concurrency.mode == "parallel" and self.outputs:
             msg = "concurrency 'parallel' is only for agents with no outputs"

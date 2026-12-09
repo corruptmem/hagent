@@ -73,13 +73,13 @@ def test_each_side_purpose_has_its_job() -> None:
 
 
 def test_a_code_agent_takes_no_summary_model() -> None:
-    with pytest.raises(ValidationError, match=r"models\.summary is only for pipeline"):
+    with pytest.raises(ValidationError, match=r"models\.summary is not a field"):
         _code(summary=NANO)
 
 
 def test_a_pipeline_agent_takes_no_job_models() -> None:
     data = definition(models__jobs={"advisor": NANO})
-    with pytest.raises(ValidationError, match=r"models\.jobs is only for agents"):
+    with pytest.raises(ValidationError, match=r"models\.jobs is not a field"):
         AgentDefinition.model_validate_json(json.dumps(data))
     # An empty table is the default.
     empty = AgentDefinition.model_validate_json(json.dumps(definition(models__jobs={})))

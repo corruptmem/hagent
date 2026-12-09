@@ -136,7 +136,7 @@ async def test_a_bad_default_set_is_refused(api: Api) -> None:
 
 
 def test_the_definition_refuses_a_pipeline_selection_and_a_duplicate() -> None:
-    with pytest.raises(ValidationError, match="only for agents of the kind"):
+    with pytest.raises(ValidationError, match="library_skills is not a field"):
         AgentDefinition.from_json(
             json.dumps(definition(library_skills=["agent-notes"]))
         )
