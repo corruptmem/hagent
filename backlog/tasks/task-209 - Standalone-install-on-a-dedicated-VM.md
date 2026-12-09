@@ -4,7 +4,7 @@ title: Standalone install on a dedicated VM
 status: In Progress
 assignee: []
 created_date: '2026-12-08 18:06'
-updated_date: '2026-12-09 01:48'
+updated_date: '2026-12-09 02:12'
 labels:
   - deployment
   - integration
@@ -25,5 +25,10 @@ Run the whole app as a standalone install on a dedicated Linux VM next to HA (AD
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
 - [ ] #1 All subtasks are done
-- [ ] #2 The live agents run on the VM install and the app install is off
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+2026-12-09: the move of the live agents (was TASK-209.4) waits for the operator's word; it is no longer part of this task.
+<!-- SECTION:NOTES:END -->

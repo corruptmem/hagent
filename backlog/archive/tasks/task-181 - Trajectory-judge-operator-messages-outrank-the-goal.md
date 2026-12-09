@@ -4,7 +4,7 @@ title: 'Trajectory judge: operator messages outrank the goal'
 status: To Do
 assignee: []
 created_date: '2026-12-06 18:39'
-updated_date: '2026-12-09 02:09'
+updated_date: '2026-12-09 02:12'
 labels:
   - bug
   - waiting-operator
@@ -33,4 +33,6 @@ The trajectory judge (purpose code_judge, judge_focus in code/goal.py) gets the 
 
 <!-- SECTION:NOTES:BEGIN -->
 2026-12-09: on hold by operator request ("add it as a backlog task but don't do it right now").
+
+2026-12-09: cancelled by the operator. Archived.
 <!-- SECTION:NOTES:END -->

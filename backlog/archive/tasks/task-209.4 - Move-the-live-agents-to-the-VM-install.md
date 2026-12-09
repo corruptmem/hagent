@@ -4,7 +4,7 @@ title: Move the live agents to the VM install
 status: To Do
 assignee: []
 created_date: '2026-12-08 18:06'
-updated_date: '2026-12-09 02:09'
+updated_date: '2026-12-09 02:12'
 labels:
   - waiting-operator
 dependencies:
@@ -33,4 +33,8 @@ Run the VM install beside the app install. Move the agents one at a time: copy, 
 
 <!-- SECTION:NOTES:BEGIN -->
 2026-12-09: moving the live agents changes the live house; the operator decides when ("we'll eventually port over the existing agents"). Releases go to the VM first.
+
+From TASK-209.3 (export/restore): a full restore keeps every agent on. For a one-at-a-time move, add per-agent export/import (or restore with --new-identity plus --agents-off). The app install maps no host folder for the export file (/share not mapped in hagent/config.yaml). Test a root restore in the real container on the VM.
+
+2026-12-09: removed by the operator ("kill this task, we'll do this when i say to do it later"). Archived; the operator starts the move later.
 <!-- SECTION:NOTES:END -->
