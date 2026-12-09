@@ -573,6 +573,8 @@ async def test_a_revert_shows_the_broken_version_at_mnt_broken(  # noqa: PLR0915
     await live.versions.delete(AGENT, result.broken)
     names_left = {s["name"] for s in await live.machines.snapshots(AGENT)}
     assert names_left == {good["id"]}
+    # The later tests expect a machine without versions.
+    await live.versions.delete(AGENT, good["id"])
 
 
 async def test_opt_hagent_is_read_only(live: Live) -> None:
