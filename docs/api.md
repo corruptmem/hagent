@@ -524,6 +524,13 @@ app and from each fire, not from the last fallback invocation.
 - For `read` and `control`, the scope must set `all` to true, or list at
   least one target.
 - A scope with `all` set to true must have empty lists.
+- `devices`, `areas`, `floors` and `labels` resolve with the HA target
+  rules (TASK-133): they leave out hidden entities, disabled entities and
+  entities with an entity category (config or diagnostic). To permit such
+  an entity, list it in `entities`. A read of such an entity outside the
+  scope fails with `out_of_scope`, and the message says that the entity
+  is hidden or has an entity category, and that the operator can add it by
+  its entity ID.
 - For `none` and `admin`, the scope must be empty, and `services` must be
   empty. `admin` has no narrower form (design section 8).
 - For `read`, `services` names response-only services that the read path

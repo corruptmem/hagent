@@ -232,19 +232,49 @@ def agent_scope(
 # ------------------------------------------------------------ read checks
 
 
-def check_read(scope: AgentScope, entity_ids: Iterable[str]) -> None:
-    """Deny unless the read scope permits every entity."""
+def _left_out_by_target_rules(reg: RegistrySnapshot | None, entity_id: str) -> bool:
+    """True if an area, device, floor or label scope leaves the entity out
+    because it is hidden or has an entity category (TASK-133)."""
+    entry = None if reg is None else reg.entities.get(entity_id)
+    return (
+        entry is not None
+        and not entry.disabled
+        and (entry.hidden or entry.entity_category is not None)
+    )
+
+
+def check_read(
+    scope: AgentScope,
+    entity_ids: Iterable[str],
+    reg: RegistrySnapshot | None = None,
+) -> None:
+    """Deny unless the read scope permits every entity.
+
+    The read scope resolves areas, devices, floors and labels with the HA
+    target rules, so it leaves out hidden entities and entities with an
+    entity category (TASK-133, design section 8). Only the entity ID (or
+    the domain, or ``all``) admits such an entity. With ``reg``, the denial
+    says so for each such entity.
+    """
     if not scope.can_read:
         raise ScopeDeniedError("level", "the agent has no HA read access")
     ids = list(entity_ids)
     for entity_id in ids:
         if not isinstance(entity_id, str) or not ENTITY_ID.fullmatch(entity_id):
             raise ScopeDeniedError("invalid_target", f"not an entity ID: {entity_id!r}")
-    outside = [e for e in ids if not scope.read.contains(e)]
-    if outside:
-        raise ScopeDeniedError(
-            "out_of_scope", f"outside the read scope: {', '.join(sorted(outside))}"
+    outside = sorted({e for e in ids if not scope.read.contains(e)})
+    if not outside:
+        return
+    message = f"outside the read scope: {', '.join(outside)}"
+    left_out = [e for e in outside if _left_out_by_target_rules(reg, e)]
+    if left_out:
+        message += (
+            f". {', '.join(left_out)}: hidden or with an entity category. An "
+            "area, device, floor or label scope leaves such an entity out, as "
+            "an HA target does. The operator can add it to the scope by its "
+            "entity ID"
         )
+    raise ScopeDeniedError("out_of_scope", message)
 
 
 # ---------------------------------------------------------- service calls

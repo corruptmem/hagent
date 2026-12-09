@@ -1133,6 +1133,17 @@ A narrowed `admin` would therefore be a false limit.
 - **Resolved targets.** Before each check, the runtime resolves area, label,
   device and floor targets to entity IDs. It checks each entity ID against
   the scope.
+- **Hidden entities** (TASK-133, decided 2026-12-09). An area, device,
+  floor or label in a `read` or `control` scope resolves with the HA
+  target rules. So it leaves out hidden entities, disabled entities and
+  entities with an entity category (config or diagnostic). Only the entity
+  ID, the domain or `all` admits such an entity. Reason: the scope check
+  must never widen access unexpectedly. An integration hides an entity or
+  gives it a category without a person, and an operator who picks an area
+  sees what HA shows for it. Area membership (as `ha.find_entities` uses
+  it) would silently add these entities to each existing area scope at
+  the update. A denial of such an entity names the rule and the route: the
+  operator adds the entity by its entity ID.
 - **Service data.** The runtime also checks entity IDs inside the service
   data, not only in the target. A call that names an entity outside the
   scope fails.
@@ -2671,7 +2682,9 @@ necessary.
   radiator in the back bedroom". It returns only entities in the agent's
   scope. Its area filter uses area membership: the entity area, else the
   area of its device. Hidden entities are members. Disabled entities are
-  not. A service target uses the HA rules instead (section 8).
+  not. A service target and the scope use the HA rules instead (section 8),
+  so a search finds only the hidden members that the scope names by entity
+  ID.
 
 **Agent-driven retrieval.** By default, the agent decides when to search.
 The always-loaded context tells it what it can search: the store
