@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-01 00:24'
-updated_date: '2026-12-09 14:25'
+updated_date: '2026-12-09 15:55'
 labels:
   - code-first
   - settings
@@ -22,9 +22,9 @@ Move to agent.toml, owned by the agent: models.chat and models.summary (provider
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Each moved setting is read from agent.toml at each reload point and takes effect without an operator change
-- [ ] #2 An invalid value keeps the last valid one and starts an error turn that names the field
-- [ ] #3 The operator definition no longer holds these fields for code agents; an old definition migrates them into agent.toml once
+- [x] #1 Each moved setting is read from agent.toml at each reload point and takes effect without an operator change
+- [x] #2 An invalid value keeps the last valid one and starts an error turn that names the field
+- [x] #3 The operator definition no longer holds these fields for code agents; an old definition migrates them into agent.toml once
 <!-- AC:END -->
 
 ## Implementation Plan
@@ -49,4 +49,10 @@ Not done in TASK-208.4 (branch harness-settings): moving runtime settings into a
 - Readers to switch for code agents (by Feature, not by kind): models.chat and models.cache_lifetime (conversation.py, message_model.py, capabilities.py, chat/component.py, providers/allowed_models.py, agents/component.py), concurrency and on_failure (router/component.py, outputs/component.py), scheduling (scheduler/component.py, tools/store_tools.py, declarations.py). Code agents do not read definition.tool_results today: decide what agent-controlled tool-result handling means for them (ToolOutputLimits in code/capabilities.py?).
 - Open design points: AC2 says an invalid value keeps the last valid one; the current path keeps the whole last valid file, not one field. A new agent needs a chat model before its agent.toml has one (keep the operator value as the first default?). The once-only migration writes into each agent repository: it must pass the guard and the accepted snapshot (repos/accepted.py). The frontend definition view must hide the moved fields for code agents and show the agent values.
 - Size: about the size of TASK-82.1 or more, with a migration. Split into: (a) [runtime] parse and store, (b) readers, (c) migration and definition removal, (d) UI.
+
+2026-12-09 (branch agent-runtime): parts (a) to (d) done in four commits (8f097d2e, e1a55eca, cc8cf274, 827727ab). Not merged into main.
+- Verification: tests/test_code_runtime_settings.py (AC1, AC2: per-field last valid value, error turn with fingerprint agent_toml:runtime that names the field), tests/test_code_runtime_migration.py (AC3: definition drop, once-only move into [runtime] through the sync commit). Cross-cutting tests pass. Full app suite: 5625 passed, 28 skipped. Frontend check: 678 tests pass.
+- Decisions: the runtime ceilings live in agents/runtime.py (min interval >= 10 s, max schedules <= 500, tool-result threshold <= 200000; parallel only with the feature). No debounce floor: 0 is valid, as before. The migration clamps old values to the ceilings and skips tool_results (code turns never read it).
+- Not moved: models.summary (pipeline only; code agents do not use it). tool_results retention does not apply to code turns (a spill lives until the end of the turn); only threshold_chars moved.
+- API: the agent object has runtime {values, effective}; the Definition tab shows it read-only.
 <!-- SECTION:NOTES:END -->
