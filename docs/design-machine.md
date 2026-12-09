@@ -193,6 +193,69 @@ Reasons:
 - Each response has the header `Hagent-Request`: the ID of the record of
   the call.
 
+### 3.5 The default image and the default agent (TASK-210.8)
+
+**Image.** The outer shell makes each new machine from the image alias
+`hagent-default` (setting `machine.image`).
+
+- Content: Debian 13 `minbase` with `systemd-sysv`, `dbus`,
+  `ca-certificates`, `curl`, `python3` (3.13), `python3-venv`, `procps`,
+  `iproute2`, `less`, `jq` and `tzdata`. uv is in `/usr/local/bin`.
+  Unpacked size: 363 MiB.
+- `/usr/bin/hagent` is a symlink to `/opt/hagent/hagent`. `/opt/hagent`
+  is an empty mount point. The disk device of the outer shell covers it,
+  so the image puts nothing else there.
+- `/etc/systemd/system/service.d/10-hagent-env.conf` gives each service
+  `EnvironmentFile=-/opt/hagent/env`. `/etc/profile.d/hagent.sh` loads the
+  file in each login shell. `incus exec` without a login shell does not
+  load it.
+- The image has no tmpfiles entry for `/run/hagent`: decision D1 (a)
+  mounts the channel directory there.
+- `/etc/machine-id` is empty, so each machine gets its own ID at its
+  first start. `/etc/hagent-image` names the image version.
+- `systemd-modules-load.service` is masked. A container cannot load
+  kernel modules, so without the mask each machine starts `degraded`.
+
+**Build.** `deploy/machine/image/build.sh` runs mmdebstrap in a builder
+container. The pins are in `deploy/machine/image/pins.env`:
+
+- the builder `debian:trixie-slim` by digest;
+- one time of `snapshot.debian.org` for every Debian package of the
+  builder and of the image;
+- the Python packages of `machine-agent/uv.lock`, installed offline from
+  the build with `--require-hashes` and wheels only;
+- uv by version and SHA-256.
+
+`SOURCE_DATE_EPOCH` is the snapshot time, so the tar files and the
+compiled Python files hold no build time. Two builds give the same
+fingerprint. The image metadata has the templates for `/etc/hostname` and
+`/etc/hosts`.
+
+**Default agent.** `machine-agent/` holds the source. It runs as
+`hagent-agent.service` (enabled, `Restart=always`).
+
+- It serves AG-UI on `127.0.0.1:8700` with the Pydantic AI 2.80
+  `AGUIAdapter`. At each start it declares the port `chat` with the mode
+  `agui` through `PUT /ports/chat`, and tries again until the channel
+  answers.
+- The app sends only the new message of each run (section 7.1). So the
+  agent keeps the history of each thread in its machine
+  (`/var/lib/hagent-agent/threads/`), with `manage_message_history`
+  `server`.
+- The model is `HAGENT_AGENT_MODEL` from `/etc/default/hagent-agent`,
+  else the first model of `GET /self`. A key that starts with
+  `anthropic/` uses the Anthropic path of the channel. Each other key uses
+  the OpenAI chat completions path.
+- The instructions are `/etc/hagent-agent/instructions.md` (the agent can
+  change them), then the operator instructions of `GET /self`.
+- The tool `shell` runs one command with `bash -lc` as root. The time
+  limit is 120 s by default, at most 600 s. Each output stream is cut
+  after 16 KiB.
+- A run loads the history at its start and appends its new messages at
+  its end, under a lock of the thread. Two runs of one thread at the same
+  time both keep their messages, but the second run does not see the
+  first one.
+
 ## 4. Error model
 
 ### 4.1 hagent error shape

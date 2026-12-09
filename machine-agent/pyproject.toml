@@ -1,0 +1,52 @@
+# The default agent of a machine (TASK-210.8).
+#
+# The agent runs inside a machine of the machine harness, not in the app.
+# It uses the Python of the default image (Debian 13: Python 3.13), so this
+# project has its own uv project, lock and tool settings, apart from the
+# root workspace (Python 3.14). The image build installs the locked
+# versions offline with hashes (deploy/machine/image/).
+
+[project]
+name = "hagent-agent"
+version = "1.0.0"
+description = "The default agent of a hagent machine"
+requires-python = ">=3.13,<3.14"
+dependencies = [
+    "pydantic-ai-slim[ag-ui,anthropic,openai]==2.80.0",
+    "openai==3.66.0",
+    "anthropic==2.18.0",
+    "uvicorn==0.56.0",
+    "httpx2==2.18.1",
+]
+
+# The image puts src/ on the path of its venv (a .pth file), so the
+# project needs no build back end.
+[tool.uv]
+package = false
+
+[dependency-groups]
+dev = [
+    "mypy>=1.18",
+    "pytest>=8.4",
+    "pytest-asyncio>=1.2",
+    "ruff>=0.14",
+]
+
+[tool.ruff]
+extend = "../pyproject.toml"
+# The Python of the image, not the 3.14 of the app.
+target-version = "py313"
+
+[tool.mypy]
+python_version = "3.13"
+strict = true
+warn_unreachable = true
+files = ["src", "tests"]
+mypy_path = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra"
+pythonpath = ["src"]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"

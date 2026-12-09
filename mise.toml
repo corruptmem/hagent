@@ -15,6 +15,7 @@ description = "Install dependencies and git hooks"
 run = [
   "uv sync --all-packages",
   "uv sync --project integration",
+  "uv sync --project machine-agent",
   "UV_PROJECT_ENVIRONMENT=.venv-ha2611 uv sync --project integration --no-default-groups --group ha2611",
   "npm ci --prefix frontend",
   "pre-commit install",
@@ -57,6 +58,22 @@ description = "Static type checking of the integration (HA Core 2026.11.1)"
 dir = "integration"
 run = "HAGENT_HEAVY_CLASS=typecheck {{config_root}}/scripts/heavy env UV_PROJECT_ENVIRONMENT=.venv-ha2611 uv run --no-default-groups --group ha2611 mypy"
 
+# The default agent of the machine image has its own uv project
+# (machine-agent/pyproject.toml): it runs on the Python 3.13 of the image.
+[tasks.check-machine-agent]
+description = "Lint, type check and test the default machine agent"
+dir = "machine-agent"
+run = [
+  "uv run ruff check .",
+  "uv run ruff format --check .",
+  "uv run mypy",
+  "{{config_root}}/scripts/heavy uv run pytest",
+]
+
+[tasks.machine-image]
+description = "Build the default machine image (needs Docker or Podman)"
+run = "deploy/machine/image/build.sh"
+
 [tasks.frontend]
 description = "Front end: eslint, prettier, tsc and vitest"
 dir = "frontend"
@@ -88,5 +105,6 @@ depends = [
   "test",
   "typecheck-integration",
   "test-integration",
+  "check-machine-agent",
   "frontend",
 ]

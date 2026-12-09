@@ -30,10 +30,12 @@ class MachineConfig:
     - ``incus_socket``: the Incus admin socket (decision D1).
     - ``project``: the Incus project of the machines.
     - ``pool``: the storage pool of the machines (decision D3: btrfs).
-    - ``image``: the image alias of a new machine.
+    - ``image``: the image alias of a new machine. The default is the
+      default image of ``deploy/machine/image`` (TASK-210.8).
     - ``image_size_mib``: the unpacked size of the image. The btrfs quota
       counts the shared image data, so the root disk gets this size on top
       of the disk limit. The Incus API does not report the unpacked size.
+      The default image (version 1) unpacks to 363 MiB.
     - ``root_dir``: the host directory of the machine files: ``opt/`` (the
       source of ``/opt/hagent``) and ``channels/<machine>/`` (the host
       endpoint of each machine).
@@ -76,7 +78,7 @@ class MachineConfig:
     incus_socket: str = "/var/lib/incus/unix.socket"
     project: str = "default"
     pool: str = "machines"
-    image: str = "debian13"
+    image: str = "hagent-default"
     image_size_mib: int = 512
     root_dir: str = "/var/lib/hagent-machines"
     name_prefix: str = "hagent-"

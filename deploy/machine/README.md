@@ -58,18 +58,37 @@ sudo incus storage create machines btrfs source=/dev/disk/by-id/<second disk>
 The app does not use the default profile: each machine has its own root
 device on the pool of the settings.
 
-## 3. Get the image
+## 3. Build and import the default image
 
 The machine harness makes each machine from an image alias (default
-`debian13`). The default image of TASK-210.8 replaces it later.
+`hagent-default`). The default image is Debian 13 with systemd, Python
+3.13, uv and the default agent (`docs/design-machine.md`, section 3.5).
+
+Build it on a computer with Docker or Podman and network access, from a
+copy of the repository:
 
 ```sh
-sudo incus image copy images:debian/13 local: --alias debian13
+deploy/machine/image/build.sh build/machine-image
 ```
 
+The build takes its inputs from `deploy/machine/image/pins.env` and
+`machine-agent/uv.lock`. Two builds with the same pins give the same
+fingerprint. Copy `meta.tar.xz` and `rootfs.tar.xz` to the sandbox host.
+Then:
+
+```sh
+sudo incus image import meta.tar.xz rootfs.tar.xz --alias hagent-default
+```
+
+The fingerprint that Incus shows must be the content of the file
+`fingerprint` of the build.
+
 The btrfs quota counts the shared data of the image. Set
-`machine.image_size_mib` to at least the unpacked size of the image
-(437 MB for `debian/13`; the default is 512).
+`machine.image_size_mib` to at least the unpacked size of the image (363
+MiB for version 1; the default is 512).
+
+A new image version gets the same alias. Delete the old image first, or
+move the alias. Machines that exist keep their root file system.
 
 ## 4. Make the machine directory
 
@@ -133,7 +152,7 @@ guardrail.
 | `incus_socket` | `/var/lib/incus/unix.socket` | The admin socket. |
 | `project` | `default` | The Incus project of the machines. |
 | `pool` | `machines` | The pool. |
-| `image` | `debian13` | The image alias of a new machine. |
+| `image` | `hagent-default` | The image alias of a new machine. |
 | `image_size_mib` | 512 | The unpacked image size. The root disk gets it on top of the disk limit. |
 | `root_dir` | `/var/lib/hagent-machines` | The machine directory. |
 | `name_prefix` | `hagent-` | The prefix of each machine name. |

@@ -4,8 +4,9 @@ The module runs only with ``HAGENT_INCUS_TEST=1`` and an Incus socket. It
 needs root on the sandbox host (the Incus admin socket and the host
 cgroup files). It uses the pool and the image of the machine settings
 (``HAGENT_INCUS_POOL``, ``HAGENT_INCUS_IMAGE``; defaults ``machines`` and
-``debian13``), small limits, and machines with the name prefix
-``h210t-``. It removes its machines at the end.
+``hagent-default``, the default image of ``deploy/machine/image``), small
+limits, and machines with the name prefix ``h210t-``. It removes its
+machines at the end.
 
 It covers:
 
@@ -24,10 +25,15 @@ It covers:
 - TASK-210.4: one model call through a fake provider and one HA read
   through the fake HA, from inside the machine. The key of the app never
   shows in the machine.
-- TASK-210.5: one AG-UI round trip. A small agent in the machine (Python
-  standard library only: the machine has no network) declares its
-  ``agui`` port through the channel. The app runs one chat over the
-  forwarded port, and records the run.
+- TASK-210.5 and TASK-210.8: the default agent of the image declares its
+  ``agui`` port through the channel. The app runs chats over the
+  forwarded port and records the runs. The agent runs a shell command,
+  keeps the history of the thread, and adds a systemd timer that stays
+  after a restart of the machine.
+- TASK-210.4 AC #1 with the default image: the stock OpenAI SDK, the stock
+  Anthropic SDK and Pydantic AI call the fake providers from inside the
+  machine with only the base URLs of ``/opt/hagent/env``. Each call is
+  metered, and a spent budget stops a call with 402 before the provider.
 - TASK-210.7: the agent saves a version through the channel. The
   operator reverts to it with the broken version at ``/mnt/broken``: the
   agent reads its old files there with their owners, root cannot write
@@ -45,6 +51,7 @@ import os
 import subprocess
 import tarfile
 import tempfile
+import textwrap
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
 from pathlib import Path
@@ -73,6 +80,7 @@ from hagent_app.machine.lifecycle import (
 )
 from hagent_app.machine.ui import MachineUi
 from hagent_app.machine.versions import MachineVersions
+from helpers.fake_providers import ANTHROPIC_BASE, OPENAI_BASE
 from helpers.providers_env import ProvidersEnv
 from helpers.tools import Harness, harness
 
@@ -90,7 +98,8 @@ AGENT = "inttest1"
 # A value that must never show in a machine: it stands in for the HA token
 # and the provider keys of the app.
 CANARY = "hagent-canary-3f9c1d7e"
-MEMORY_MIB = 256
+MEMORY_MIB = 512
+BUDGET_USD = 5.0
 PROCESSES = 100
 CPU_PERCENT = 50
 DISK_GIB = 1
@@ -140,10 +149,141 @@ class _OneAgent:
         return self._agent
 
 
+OPENAI_MODEL = "openai/gpt-4o-mini"
+ANTHROPIC_MODEL = "claude-opus-5-5"
+# A user message that starts with this marker makes the fake model call
+# the shell tool with the rest of the text.
+SHELL = "SHELL: "
+
+
+def _last_text(messages: list[dict[str, Any]], role: str) -> str:
+    for message in reversed(messages):
+        if message.get("role") != role:
+            continue
+        content = message.get("content")
+        if isinstance(content, str):
+            return content
+        if isinstance(content, list):
+            return "".join(
+                str(p.get("text", "")) for p in content if isinstance(p, dict)
+            )
+    return ""
+
+
+def _openai_turn(body: dict[str, Any]) -> tuple[str, str | None]:
+    """The scripted model: the text of the reply, or a shell command.
+
+    After a tool result it answers ``Done: <result>``. A user message with
+    the shell marker calls the shell tool. Else it answers ``Blue.``.
+    """
+    messages = body.get("messages") or []
+    if messages and messages[-1].get("role") == "tool":
+        return f"Done: {_last_text(messages, 'tool')}", None
+    user = _last_text(messages, "user")
+    if user.startswith(SHELL):
+        return "", user[len(SHELL) :]
+    return "Blue.", None
+
+
+def _openai_reply(body: dict[str, Any]) -> httpx2.Response:
+    text, command = _openai_turn(body)
+    usage = {"prompt_tokens": 20, "completion_tokens": 5, "total_tokens": 25}
+    call = {
+        "index": 0,
+        "id": "call_1",
+        "type": "function",
+        "function": {"name": "shell", "arguments": json.dumps({"command": command})},
+    }
+    finish = "stop" if command is None else "tool_calls"
+    if not body.get("stream"):
+        message: dict[str, Any] = {"role": "assistant", "content": text or None}
+        if command is not None:
+            message["tool_calls"] = [{k: v for k, v in call.items() if k != "index"}]
+        reply = {
+            **CHAT_REPLY,
+            "choices": [{"index": 0, "message": message, "finish_reason": finish}],
+        }
+        return httpx2.Response(200, json=reply)
+    base = {"id": "chatcmpl-2", "object": "chat.completion.chunk", "created": 1}
+    base["model"] = "gpt-4o-mini"
+    delta: dict[str, Any] = {"role": "assistant"}
+    if command is None:
+        delta["content"] = text
+    else:
+        delta["tool_calls"] = [call]
+    chunks = [
+        {**base, "choices": [{"index": 0, "delta": delta, "finish_reason": None}]},
+        {**base, "choices": [{"index": 0, "delta": {}, "finish_reason": finish}]},
+        {**base, "choices": [], "usage": usage},
+    ]
+    data = "".join(f"data: {json.dumps(c)}\n\n" for c in chunks) + "data: [DONE]\n\n"
+    return httpx2.Response(
+        200, content=data.encode(), headers={"content-type": "text/event-stream"}
+    )
+
+
+def _anthropic_reply(body: dict[str, Any]) -> httpx2.Response:
+    message = {
+        "id": "msg_1",
+        "type": "message",
+        "role": "assistant",
+        "model": ANTHROPIC_MODEL,
+        "content": [{"type": "text", "text": "Blue."}],
+        "stop_reason": "end_turn",
+        "stop_sequence": None,
+        "usage": {"input_tokens": 12, "output_tokens": 3},
+    }
+    if not body.get("stream"):
+        return httpx2.Response(200, json=message)
+    start = {**message, "content": [], "stop_reason": None}
+    start["usage"] = {"input_tokens": 12, "output_tokens": 1}
+    events = [
+        ("message_start", {"type": "message_start", "message": start}),
+        (
+            "content_block_start",
+            {
+                "type": "content_block_start",
+                "index": 0,
+                "content_block": {"type": "text", "text": ""},
+            },
+        ),
+        (
+            "content_block_delta",
+            {
+                "type": "content_block_delta",
+                "index": 0,
+                "delta": {"type": "text_delta", "text": "Blue."},
+            },
+        ),
+        ("content_block_stop", {"type": "content_block_stop", "index": 0}),
+        (
+            "message_delta",
+            {
+                "type": "message_delta",
+                "delta": {"stop_reason": "end_turn", "stop_sequence": None},
+                "usage": {"output_tokens": 3},
+            },
+        ),
+        ("message_stop", {"type": "message_stop"}),
+    ]
+    data = "".join(f"event: {n}\ndata: {json.dumps(d)}\n\n" for n, d in events)
+    return httpx2.Response(
+        200, content=data.encode(), headers={"content-type": "text/event-stream"}
+    )
+
+
 def _upstream(seen: list[httpx2.Request]) -> httpx2.MockTransport:
+    """The fake providers: OpenAI chat completions and Anthropic messages."""
+
     def handle(request: httpx2.Request) -> httpx2.Response:
         seen.append(request)
-        return httpx2.Response(200, json=CHAT_REPLY)
+        body = json.loads(request.content) if request.content else {}
+        url = str(request.url)
+        if url.startswith(f"{ANTHROPIC_BASE}/v1/messages"):
+            return _anthropic_reply(body)
+        if url.startswith(f"{OPENAI_BASE}/chat/completions"):
+            return _openai_reply(body)
+        return httpx2.Response(404, json={"error": {"message": f"no fake: {url}"}})
 
     return httpx2.MockTransport(handle)
 
@@ -218,7 +358,7 @@ async def live() -> AsyncIterator[Live]:
             incus_socket=SOCKET,
             pool=pool,
             pool_dir=f"/var/lib/incus/storage-pools/{pool}",
-            image=os.environ.get("HAGENT_INCUS_IMAGE", "debian13"),
+            image=os.environ.get("HAGENT_INCUS_IMAGE", "hagent-default"),
             root_dir=root,
             name_prefix="h210t-",
             idmap_base_first=510_000_000,
@@ -232,14 +372,28 @@ async def live() -> AsyncIterator[Live]:
         machines = Machines(config, incus)
 
         async def facts(agent_id: str) -> dict[str, Any] | None:
-            return {"name": "Integration", "kind": "machine", "seen": agent_id}
+            return {
+                "name": "Integration",
+                "kind": "machine",
+                "seen": agent_id,
+                "models": [OPENAI_MODEL],
+                "operator_instructions": "Answer in one line.",
+            }
 
         seen: list[httpx2.Request] = []
         (Path(root) / "ha").mkdir()
         providers = await ProvidersEnv.start(
             Path(root) / "providers",
             None,
-            {"openai_api_key": CANARY},
+            {
+                "openai_api_key": CANARY,
+                "anthropic_api_key": f"{CANARY}-a",
+                # Pydantic AI reserves the full output limit of the model
+                # (2.56 USD for the Anthropic call): above the default
+                # budget of 0.50 USD.
+                "agent_daily_budget_usd": BUDGET_USD,
+                "installation_daily_budget_usd": 10 * BUDGET_USD,
+            },
             http_client=httpx2.AsyncClient(transport=_upstream(seen)),
         )
         await providers.db.run(_machine_agent)
@@ -389,95 +543,218 @@ async def test_an_ha_read_from_the_machine(live: Live) -> None:
     assert out.strip() == "404"
 
 
-# A minimal AG-UI agent in Perl: the image has perl-base (Essential in
-# Debian), but no Python. It answers each run with "Echo: <text>" and
-# the result event of hagent. It reads the request with regular
-# expressions: enough for the one request of the test.
-AGUI_AGENT = r"""
-use strict;
-use IO::Socket::INET;
-my $s = IO::Socket::INET->new(
-    LocalAddr => "127.0.0.1", LocalPort => 8123, Listen => 5, ReuseAddr => 1
-) or die "listen: $!";
-while (my $c = $s->accept) {
-    my $req = <$c>;
-    my $len = 0;
-    while (defined(my $line = <$c>)) {
-        $line =~ s/\r?\n$//;
-        last if $line eq "";
-        $len = $1 if $line =~ /^content-length:\s*(\d+)/i;
-    }
-    my $body = "";
-    read($c, $body, $len) if $len;
-    if ($req !~ /^POST /) {
-        print $c "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n"
-            . "Connection: close\r\n\r\n";
-        close $c;
-        next;
-    }
-    my ($thread) = $body =~ /"threadId":\s*"([^"]*)"/;
-    my ($run) = $body =~ /"runId":\s*"([^"]*)"/;
-    my @texts = $body =~ /"content":\s*"([^"]*)"/g;
-    my $text = $texts[-1];
-    my ($source) = $body =~ /"source":\s*"([^"]*)"/;
-    my $ids = qq("threadId": "$thread", "runId": "$run");
-    print $c "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n"
-        . "Connection: close\r\n\r\n";
-    for my $e (
-        qq({"type": "RUN_STARTED", $ids}),
-        qq({"type": "TEXT_MESSAGE_START", "messageId": "m1", "role": "assistant"}),
-        qq({"type": "TEXT_MESSAGE_CONTENT", "messageId": "m1", "delta": "Echo: $text"}),
-        qq({"type": "TEXT_MESSAGE_END", "messageId": "m1"}),
-        qq({"type": "CUSTOM", "name": "hagent.result",)
-            . qq( "value": {"echo": "$text", "source": "$source"}}),
-        qq({"type": "RUN_FINISHED", $ids}),
-    ) {
-        print $c "data: $e\n\n";
-    }
-    close $c;
+ENV_VALUES = {
+    "OPENAI_BASE_URL": "http://127.0.0.1:3180/llm/openai/v1",
+    "ANTHROPIC_BASE_URL": "http://127.0.0.1:3180/llm/anthropic",
+    "HTTPS_PROXY": "http://127.0.0.1:3128",
 }
-"""
+PYTHON = "/usr/local/lib/hagent-agent/venv/bin/python"
 
 
-async def test_an_agui_round_trip(live: Live) -> None:
-    """TASK-210.5: the app runs one chat on the agui port of the machine."""
-    code, _, err = await sh(live, "command -v perl")
+async def test_the_image_loads_the_env_for_services_and_login_shells(
+    live: Live,
+) -> None:
+    """TASK-210.8, design-machine section 3.3."""
+    for name, value in ENV_VALUES.items():
+        _, out, _ = await sh(live, f"bash -lc 'printenv {name}'")
+        assert out.strip() == value
+        code, out, err = await sh(
+            live, f"systemd-run --quiet --wait --pipe printenv {name}"
+        )
+        assert code == 0, err
+        assert out.strip() == value
+    code, out, err = await sh(live, "hagent self")
     assert code == 0, err
-    script = base64.b64encode(AGUI_AGENT.encode()).decode()
-    code, _, err = await sh(
-        live,
-        f"echo {script} | base64 -d > /root/agui.pl && "
-        "systemd-run --unit=agui-test perl /root/agui.pl",
+    assert json.loads(out)["agent_id"] == AGENT
+    _, out, _ = await sh(live, "readlink /usr/bin/hagent")
+    assert out.strip() == "/opt/hagent/hagent"
+
+
+# The stock SDKs and Pydantic AI, with only the base URLs and dummy keys
+# of /opt/hagent/env: no argument names a URL or a key.
+STOCK_SDKS = textwrap.dedent(
+    f"""
+    import json
+
+    import anthropic
+    import openai
+    from pydantic_ai import Agent
+    from pydantic_ai.models.anthropic import AnthropicModel
+    from pydantic_ai.models.openai import OpenAIChatModel
+
+    out = {{}}
+    reply = openai.OpenAI().chat.completions.create(
+        model="{OPENAI_MODEL}", messages=[{{"role": "user", "content": "Hi"}}]
     )
-    assert code == 0, err
+    out["openai"] = reply.choices[0].message.content
+    message = anthropic.Anthropic().messages.create(
+        model="{ANTHROPIC_MODEL}",
+        max_tokens=64,
+        messages=[{{"role": "user", "content": "Hi"}}],
+    )
+    out["anthropic"] = message.content[0].text
+    agent = Agent(OpenAIChatModel("{OPENAI_MODEL}"))
+    out["pydantic_ai_openai"] = agent.run_sync("Hi").output
+    agent = Agent(AnthropicModel("{ANTHROPIC_MODEL}"))
+    out["pydantic_ai_anthropic"] = agent.run_sync("Hi").output
+    try:
+        openai.OpenAI().chat.completions.create(
+            model="{OPENAI_MODEL}",
+            max_tokens=20_000_000,
+            messages=[{{"role": "user", "content": "Hi"}}],
+        )
+    except openai.APIStatusError as err:
+        out["budget"] = [err.status_code, err.response.headers.get("x-should-retry")]
+    print(json.dumps(out))
+    """
+)
+
+
+async def test_stock_sdks_and_pydantic_ai_work_with_only_a_base_url(
+    live: Live,
+) -> None:
+    """TASK-210.4 AC #1: each call is metered, and a call past the budget
+    gets 402 and never reaches the provider."""
+    rows_before = len(await live.providers.calls())
+    seen_before = len(live.upstream)
+    script = base64.b64encode(STOCK_SDKS.encode()).decode()
     code, out, err = await sh(
         live,
-        "for i in $(seq 1 50); do"
-        " curl -s -o /dev/null http://127.0.0.1:8123/ && break;"
-        " sleep 0.2; done; curl -s -f -X PUT -H 'content-type: application/json'"
-        ' -d \'{"mode": "agui", "port": 8123}\''
-        " http://127.0.0.1:3180/ports/chat",
+        f"echo {script} | base64 -d > /root/sdks.py && "
+        f"systemd-run --quiet --wait --pipe {PYTHON} /root/sdks.py 2>&1",
     )
     assert code == 0, (out, err)
-    # The outer shell forwarded the port into the host directory.
-    assert Path(live.machines.port_path(AGENT, "agui")).exists()  # noqa: ASYNC240
+    result = json.loads(out.strip().splitlines()[-1])
+    assert result == {
+        "openai": "Blue.",
+        "anthropic": "Blue.",
+        "pydantic_ai_openai": "Blue.",
+        "pydantic_ai_anthropic": "Blue.",
+        "budget": [402, "false"],
+    }
+    sent = live.upstream[seen_before:]
+    assert [str(r.url).split("/")[-1] for r in sent] == [
+        "completions",
+        "messages",
+        "completions",
+        "messages",
+    ]
+    assert sent[0].headers["authorization"] == f"Bearer {CANARY}"
+    assert sent[1].headers["x-api-key"] == f"{CANARY}-a"
+    rows = (await live.providers.calls())[rows_before:]
+    assert [(r["provider"], r["status"], r["agent_id"]) for r in rows[:4]] == [
+        ("openai", "ok", AGENT),
+        ("anthropic", "ok", AGENT),
+        ("openai", "ok", AGENT),
+        ("anthropic", "ok", AGENT),
+    ]
+    assert all(r["status"] != "ok" for r in rows[4:])
+
+
+async def _agent_port(live: Live) -> None:
+    """Wait until the default agent declared its agui port."""
+    path = Path(live.machines.port_path(AGENT, "agui"))
+    for _ in range(120):
+        if await asyncio.to_thread(path.exists):
+            return
+        await asyncio.sleep(0.5)
+    _, out, _ = await sh(live, "journalctl -u hagent-agent -n 30 --no-pager")
+    msg = f"the default agent did not declare its port: {out}"
+    raise AssertionError(msg)
+
+
+async def _chat(live: Live, text: str) -> str:
+    """One chat run. Return the text of the last assistant message."""
     state = await live.endpoints.run(
         AGENT,
         thread=agui.thread_id(AGENT),
-        text="hello machine",
+        text=text,
         hagent={"source": "chat"},
         invocation_id=None,
         source="chat",
     )
     assert state.status == "finished", state.error
-    assert state.last_text() == "Echo: hello machine"
-    assert state.outcome() == {"echo": "hello machine", "source": "chat"}
+    return state.last_text() or ""
+
+
+async def test_the_default_agent_answers_a_chat_and_runs_a_shell_command(
+    live: Live,
+) -> None:
+    """TASK-210.8 AC #1 and TASK-210.5: the default agent answers the
+    operator chat over the forwarded agui port and runs a shell command."""
+    await _agent_port(live)
+    code, out, _ = await sh(live, "curl -s -f http://127.0.0.1:3180/ports")
+    assert code == 0
+    ports = json.loads(out)["ports"]
+    assert [(p["name"], p["mode"], p["port"]) for p in ports] == [
+        ("chat", "agui", 8700)
+    ]
+    reply = await _chat(live, f"{SHELL}hostname > /root/from-agent && echo made")
+    assert reply.startswith("Done: exit code: 0")
+    assert "made" in reply
+    _, host, _ = await sh(live, "hostname")
+    _, out, _ = await sh(live, "cat /root/from-agent")
+    assert out == host
+    # The model got the instructions of the image and of the operator.
+    body = json.loads(live.upstream[-1].content)
+    system = " ".join(
+        str(m["content"])
+        for m in body["messages"]
+        if m["role"] in {"system", "developer"}
+    )
+    assert "systemctl daemon-reload" in system
+    assert "Answer in one line." in system
+
+    # The app sends only the new message: the agent keeps the history.
+    assert await _chat(live, "And now?") == "Blue."
+    body = json.loads(live.upstream[-1].content)
+    users = [m["content"] for m in body["messages"] if m["role"] == "user"]
+    assert users[0].startswith(SHELL)
+    assert users[-1] == "And now?"
 
     def runs(conn: Any) -> list[dict[str, Any]]:
         return agui_runs.agent_runs(conn, AGENT, None, None)
 
     recorded = await live.providers.db.run(runs)
-    assert any(r["run_id"] == state.run_id for r in recorded)
+    assert len(recorded) >= 2
+
+
+# The timer that the agent adds: it writes a line at each start of the
+# machine.
+TIMER = (
+    r"printf '[Service]\nType=oneshot\n"
+    r"ExecStart=/bin/sh -c \"echo tick >> /root/ticks\"\n'"
+    " > /etc/systemd/system/tick.service && "
+    r"printf '[Timer]\nOnStartupSec=2s\n\n[Install]\nWantedBy=timers.target\n'"
+    " > /etc/systemd/system/tick.timer && "
+    "systemctl daemon-reload && systemctl enable --now tick.timer && echo timer"
+)
+
+
+async def test_the_agent_adds_a_timer_that_survives_a_restart(live: Live) -> None:
+    """TASK-210.8 AC #2: the agent adds its own systemd timer through its
+    shell tool, and the timer runs again after a restart of the machine."""
+    await _agent_port(live)
+    reply = await _chat(live, f"{SHELL}{TIMER}")
+    assert "exit code: 0" in reply, reply
+    _, out, _ = await sh(live, "systemctl is-enabled tick.timer")
+    assert out.strip() == "enabled"
+    await sh(live, "rm -f /root/ticks")
+    await live.machines.stop(AGENT)
+    await live.machines.start(AGENT)
+    await _wait_running(live)
+    _, out, _ = await sh(live, "systemctl is-enabled tick.timer")
+    assert out.strip() == "enabled"
+    for _ in range(30):
+        code, _, _ = await sh(live, "test -s /root/ticks")
+        if code == 0:
+            break
+        await asyncio.sleep(1)
+    assert code == 0, "the timer did not run after the restart"
+    # The default agent starts again and declares its port again.
+    _, out, _ = await sh(live, "systemctl is-active hagent-agent")
+    assert out.strip() == "active"
+    await _chat(live, "Still there?")
 
 
 async def test_a_revert_shows_the_broken_version_at_mnt_broken(
