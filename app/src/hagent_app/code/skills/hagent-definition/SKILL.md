@@ -1,6 +1,6 @@
 ---
 name: hagent-definition
-description: How to change your hagent agent definition - the declarations of agent.toml, its [core] table (models, budgets, scope, capabilities, library skills), the rules of the guarded files, packages and questions to the operator. Load it before you edit agent.toml, AGENTS.md, env/ or .agents/skills/, or when the app rejects a change.
+description: How to change your hagent agent definition - the declarations of agent.toml, its [core] table (models, budgets, scope, library skills), the rules of the guarded files, packages and questions to the operator. Load it before you edit agent.toml, AGENTS.md, env/ or .agents/skills/, or when the app rejects a change.
 ---
 
 # agent.toml, guarded files and packages
@@ -18,8 +18,9 @@ The file holds your declarations and the `[core]` table:
   `[devices.*]` (HA devices that group your outputs), `[inputs.*]` (HA entities that people use to tell you something),
   `[freshness]`, `[tools].llm_hidden` and `[index].exclude`.
 - **`[core]`:** the settings that the operator owned before: models,
-  budgets, limits, HA scope and services, `capabilities` and
-  `library_skills` (the library skills that your turns load).
+  budgets, limits, HA scope and services, and `library_skills` (the
+  library skills that your turns load). The capabilities of your turns and
+  the limits of your worker are fixed: no `[core]` key changes them.
 
 The app reads the file at each reload point (a commit or `code__reload`).
 A file that is not valid changes nothing: the last valid version stays in
@@ -77,8 +78,7 @@ result says why. Then:
   change and why. Go on with other work.
 
 Follow the operator instructions when you change `[core]`. Do not widen
-your reach (a tool group, a capability, the HA scope, a peer, a model or a
-limit) when the operator instructions do not ask for it. The operator sees
+your reach (a tool group, the HA scope, a peer, a model or a limit) when the operator instructions do not ask for it. The operator sees
 each change of a guarded file in the Code tab, and can undo it.
 
 An old `[judge]` table has no effect: the app ignores it.

@@ -28,8 +28,8 @@ import json
 from pathlib import Path
 from typing import Any
 
-from hagent_app.agents.definition import Capabilities
 from hagent_app.code.conversation import model_tool_name
+from hagent_app.code.fixed import Capabilities
 from hagent_app.pipeline.tools import ALL_TOOLS
 from hagent_app.tools.executor import CODE_TOOL_NAMES
 from pydantic_ai.messages import ModelMessage, ModelResponse

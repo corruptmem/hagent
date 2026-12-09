@@ -43,6 +43,7 @@ from hagent_app.code.contract import (
     check_result_async,
 )
 from hagent_app.code.declarations import entry_of, get_last_valid
+from hagent_app.code.fixed import worker_limits_of
 from hagent_app.code.runtree import RunTree, copy_tree
 from hagent_app.code.test_runs import copy_tree_for_test, uid_key_of_test_runs
 from hagent_app.code.worker import (
@@ -224,7 +225,7 @@ class OneOffRunner:
                 "dirty": folders.run.dirty,
             }
             quota, entries = self.parts.quota(definition)
-            own = definition.worker
+            own = worker_limits_of(agent.id)
             config = WorkerConfig(
                 agent_id=agent.id,
                 uid=uid,

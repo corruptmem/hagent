@@ -272,8 +272,9 @@ export interface AgentDefinition {
   budget: {
     /** null: the default agent budget of the settings. */
     daily_usd: number | null;
-    max_tool_calls: number;
-    max_tokens: number;
+    /** Pipeline agents only (TASK-82.1): a code agent has none. */
+    max_tool_calls?: number;
+    max_tokens?: number;
   };
   concurrency: {
     mode: ConcurrencyMode;
@@ -313,13 +314,8 @@ export interface AgentDefinition {
   };
   /** Each null: the sandbox_limits setting, else the built-in default. */
   sandbox: SandboxLimits<number | null>;
-  /** The limits of the warm worker of a code agent (task-66.4). */
-  worker: WorkerLimits;
   /** The rate limits of the conversation turns of a code agent (task-66.8.1). */
   turns: TurnLimits;
-  /** The capabilities of the conversation turns of a code agent
-   * (task-66.19, design-code-first 19). Each one is on by default. */
-  capabilities: Capabilities;
   /** The fallback skills of the core (design section 13.7). */
   skills: SkillRef[];
   /** Messages between peer agents (task-55): agent IDs and limits. */
@@ -429,17 +425,6 @@ export interface SandboxLimits<T = number> {
 }
 
 /** The limits of the warm worker of a code agent (design-code-first 9.4). */
-export interface WorkerLimits {
-  processes: number;
-  idle_cpu_seconds: number;
-  idle_minutes: number;
-  life_hours: number;
-  life_invocations: number;
-  output_kb: number;
-  tool_calls: number;
-  model_calls: number;
-}
-
 /** The turn settings of a code agent (design-code-first 13). The pacing
  * of the issues turns has fixed values (TASK-82.4). */
 export interface TurnLimits {
@@ -447,35 +432,6 @@ export interface TurnLimits {
    * (TASK-82.1). */
   commit_reminder_hours: number | null;
   goal_stall_turns: number;
-}
-
-/** The capabilities of the conversation turns of a code agent. */
-export interface Capabilities {
-  thinking: boolean;
-  announce_working_directory: boolean;
-  report_stale_files: boolean;
-  current_time: boolean;
-  goal: boolean;
-  report_tool_errors: boolean;
-  handle_deferred_tool_calls: boolean;
-  planning: boolean;
-  smart_search: boolean;
-  tool_search: boolean;
-  use_thread_executor: boolean;
-  native_compaction: boolean;
-  cache_expiry_compaction: boolean;
-  cold_cache_reset: boolean;
-  memory: boolean;
-  advisor: boolean;
-  background_tools: boolean;
-  file_understanding: boolean;
-  web_search: boolean;
-  web_fetch: boolean;
-  sub_agents: boolean;
-  dynamic_workflow: boolean;
-  code_mode: boolean;
-  trajectory_judge: boolean;
-  refine_output: boolean;
 }
 
 /** GET api/sandbox: the start-up probe and the default limits. */

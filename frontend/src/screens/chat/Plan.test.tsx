@@ -198,22 +198,6 @@ describe("/plan view", () => {
     );
   });
 
-  it("works when the goal capability is off", async () => {
-    const agent = codeAgent();
-    const off: Agent = {
-      ...agent,
-      definition: {
-        ...agent.definition,
-        capabilities: { ...agent.definition.capabilities, goal: false },
-      },
-    };
-    planApi(off);
-    renderApp(`/agents/${AGENT_ID}/chat?view=plan`);
-    const plan = await screen.findByRole("region", { name: "Plan" });
-    expect(within(plan).getByText("Fit the model")).toBeInTheDocument();
-    expect(screen.queryByText(NOTES.goalOff)).toBeNull();
-  });
-
   it("says that only a code agent has a plan, with no plan request", async () => {
     const { calls } = planApi(makeAgent());
     renderApp(`/agents/${AGENT_ID}/chat?view=plan`);

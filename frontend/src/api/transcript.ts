@@ -370,7 +370,7 @@ export interface ArchivedPlanStep {
 /** `GET api/agents/{id}/conversation/plan` (TASK-166). */
 export interface PlanView {
   agent_id: string;
-  /** `capabilities.planning`. */
+  /** The planning capability is on (always, since TASK-82.1). */
   enabled: boolean;
   steps: PlanStep[];
   /** The count of plan steps of each status, `total`, and `archived`. */

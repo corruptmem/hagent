@@ -39,7 +39,7 @@ from typing import Any
 
 import httpx2
 import pytest
-from hagent_app.agents.definition import Capabilities, ModelRef
+from hagent_app.agents.definition import ModelRef
 from hagent_app.agents.models import Agent
 from hagent_app.app import AppContext
 from hagent_app.code.conversation import (
@@ -223,7 +223,6 @@ class WireRig:
         """A code agent with the default capabilities on Opus 5.5 through
         OpenRouter, with a 1 hour cache lifetime."""
         changes.setdefault("operator_instructions", "Keep the rooms warm.")
-        changes.setdefault("capabilities", Capabilities().model_dump())
         changes.setdefault("budget", {"daily_usd": 1000})
         changes.setdefault(
             "models",

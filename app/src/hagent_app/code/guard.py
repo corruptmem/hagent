@@ -165,21 +165,11 @@ def _stores_grow(old: Mapping[str, Any] | None, new: Mapping[str, Any] | None) -
     )
 
 
-# The capabilities that reach outside the agent: turning one on widens it.
-_REACH_CAPABILITIES = (
-    "web_search",
-    "web_fetch",
-    "sub_agents",
-    "code_mode",
-    "dynamic_workflow",
-    "background_tools",
-)
 # Limits whose larger value (or ``None``: no limit) reaches further.
 _REACH_LIMITS = (
     ("peers", "max_depth"),
     ("peers", "max_per_hour"),
     ("budget", "daily_usd"),
-    ("budget", "max_tool_calls"),
     ("guardrails", "max_outputs"),
     ("guardrails", "max_model_calls"),
     ("guardrails", "sub_agent_depth"),
@@ -237,7 +227,7 @@ def wider_reach(old: Mapping[str, Any] | None, new: Mapping[str, Any] | None) ->
     """True when the core ``new`` reaches more than the core ``old``. It
     reads the parsed core (``parsed_core``: each missing key has its
     default) with the ``AgentDefinition`` field names. Wider: a tool group
-    or an outside capability turns on; the HA level rises, or its scope
+    turns on; the HA level rises, or its scope
     grows; a list of reach gets an entry
     (services, peers, inputs, allowed models, output keys and platforms);
     a limit grows or goes away; a knowledge store comes in or gets write
@@ -250,7 +240,6 @@ def wider_reach(old: Mapping[str, Any] | None, new: Mapping[str, Any] | None) ->
     )
     return (
         any(_turned_on(old, new, "tools", g) for g in groups)
-        or any(_turned_on(old, new, "capabilities", c) for c in _REACH_CAPABILITIES)
         or _rank(_get(new, "tools", "ha", "level"))
         > _rank(_get(old, "tools", "ha", "level"))
         or _scope_grows(old, new)

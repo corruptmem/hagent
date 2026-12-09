@@ -157,8 +157,8 @@ every default value.
 | `retrieval.token_limit` | integer | 1000 | 100 to 20,000. |
 | `assist.enabled` | true or false | `false` | |
 | `budget.daily_usd` | number or `null` | `null` | 0 to 1000. The daily budget of the agent in USD. `null` uses the default agent budget of the settings (see "Settings"). |
-| `budget.max_tool_calls` | integer | 10000 | 1 to 1000000. Limit for one agent turn of a pipeline agent. It does not apply to the conversation turns of a code agent. |
-| `budget.max_tokens` | integer | 200,000 | 1000 to 10,000,000. Limit for one agent turn of a pipeline agent. It does not apply to the conversation turns of a code agent. |
+| `budget.max_tool_calls` | integer | 10000 | 1 to 1000000. Pipeline agents only: the limit for one agent turn. A code agent definition does not hold it (TASK-82.1). |
+| `budget.max_tokens` | integer | 200,000 | 1000 to 10,000,000. Pipeline agents only: the limit for one agent turn. A code agent definition does not hold it (TASK-82.1). |
 | `concurrency.mode` | `queued`, `single`, `restart` or `parallel` | `queued` | `parallel` only for an agent with no outputs. |
 | `concurrency.queue_size` | integer | 10 | 1 to 100. |
 | `concurrency.coalesce` | true or false | `true` | Only for mode `queued`. Merge waiting invocations of `concurrency.coalesce_sources` into one invocation (see "Event and schedule data"). `false` turns the merge off. |
@@ -187,46 +187,22 @@ every default value.
 | `sandbox.run_memory_mb` | integer or `null` | `null` | 256 to 32,768. The private memory (RssAnon + VmSwap: in RAM and in swap) of all processes of one run in MiB. The app samples it every 0.1 s and stops the run above it (`limit` `memory`). It does not lower the process limit. For a code agent it is also the address space of the worker. |
 | `sandbox.output_kb` | integer or `null` | `null` | 1 to 1024. The output of stdout and of stderr that the app reads, in KiB. |
 | `sandbox.runs_per_turn` | integer or `null` | `null` | 1 to 10000. The sandbox runs in one agent turn. For a code agent, each test run and each one-off run of a turn counts too. The `sandbox_limits` setting, or else the built-in default, is a ceiling for each `sandbox` value: a definition value can only lower it. `null` uses the ceiling (see "Code sandbox"). |
-| `worker.processes` | integer | `32` | 1 to 64. Code agents only. The most threads of the worker. Above it, the app stops the worker (`processes`). The kernel limit of the worker is higher: it adds 2 for bwrap, 1 for a helper and room for one command (see "Code sandbox"). |
-| `worker.idle_cpu_seconds` | integer | `10` | 1 to 600. Code agents only. The most CPU time of the worker while no invocation runs, for each idle period. |
-| `worker.idle_minutes` | integer | `30` | 1 to 1440. Code agents only. A worker with no invocation for this time stops. |
-| `worker.life_hours` | integer | `24` | 1 to 168. Code agents only. The app replaces the worker after this time, at the next idle moment. |
-| `worker.life_invocations` | integer | `10000` | 1 to 1,000,000. Code agents only. The app replaces the worker after this count of invocations. |
-| `worker.output_kb` | integer | `64` | 1 to 1024. Code agents only. The stdout and the stderr of one invocation that the record keeps, in KiB. The app cuts the rest and records the cut. |
-| `worker.tool_calls` | integer | `100000` | 1 to 10,000,000. Code agents only. The most calls of one invocation through the client library. A call past it fails with `tool_call_limit`. |
-| `worker.model_calls` | integer | `1000` | 0 to 100000. Code agents only. The most `llm.ask` and `llm.decide` calls of one invocation. A call past it fails with `model_call_limit`. `guardrails.max_model_calls` also applies. |
 | `turns.commit_reminder_hours` | integer | `6` | 1 to 168. Code agents only. A working tree that stays dirty for this time adds the wake reason `commit_reminder`. |
 | `turns.goal_stall_turns` | integer | `6` | 1 to 100. Code agents only. The agent distils its goal from the operator instructions (design-code-first section 11.2). After this count of idle turns in a row, the goal escalates. An idle turn is an ok turn in which the goal loop ran, the agent had goal work that it could do (not every open milestone waits for time or outside data), and no milestone progressed. A turn that a runaway limit ends while the goal verifier rejects its answer also counts (TASK-118): the verifier accepts the answer of a scheduled or goal follow-up turn only after progress, a wait mark on each open milestone, an open pin (TASK-158) or a judged claim. A turn that ends only on an open request still counts. A turn that a chat message, a request decision, an error or an attention text woke ends at its answer and does not count. Then no follow-up turn comes, the goal panel shows "needs operator" with the reason (TASK-109), and the app pins one chat message about the stall (TASK-159). A reply of the operator to that pin, "Resume goal" (`POST .../goal/resume`), or a change of the operator instructions ends the escalation. "Resume goal" unpins the open stall pin. TASK-100 removed `turns.goal`: an old definition with it still loads, and the next save leaves it out. |
-| `capabilities.thinking` | true or false | `true` | Code agents only. `false` turns the capability off for the conversation turns (`docs/design-code-first.md` section 19.1). |
-| `capabilities.announce_working_directory` | true or false | `true` | Code agents only. `false` turns the capability off for the conversation turns (`docs/design-code-first.md` section 19.1). |
-| `capabilities.report_stale_files` | true or false | `true` | Code agents only. `false` turns the capability off for the conversation turns (`docs/design-code-first.md` section 19.1). |
-| `capabilities.current_time` | true or false | `true` | Code agents only. `false` turns the capability off for the conversation turns (`docs/design-code-first.md` section 19.1). |
-| `capabilities.goal` | true or false | `true` | Code agents only. The goal of the agent: distilled from the operator instructions with `set_goal`, closed only by the goal verifier after `claim_goal_done` (design-code-first section 11.2). `false` turns the capability off for the conversation turns (`docs/design-code-first.md` section 19.1): no goal, no goal tools. |
-| `capabilities.report_tool_errors` | true or false | `true` | Code agents only. `false` turns the capability off for the conversation turns (`docs/design-code-first.md` section 19.1). |
-| `capabilities.handle_deferred_tool_calls` | true or false | `true` | Code agents only. `false` turns the capability off for the conversation turns (`docs/design-code-first.md` section 19.1). |
-| `capabilities.planning` | true or false | `true` | Code agents only. `false` turns the capability off for the conversation turns (`docs/design-code-first.md` section 19.1). With `planning` off the goal has no milestones: the goal verifier gives no nudge, and no turn counts as an idle turn, so the goal never escalates. |
-| `capabilities.smart_search` | true or false | `true` | Code agents only. `false` turns the capability off for the conversation turns (`docs/design-code-first.md` section 19.1). |
-| `capabilities.tool_search` | true or false | `true` | Code agents only. `false` turns the capability off for the conversation turns (`docs/design-code-first.md` section 19.1). |
-| `capabilities.use_thread_executor` | true or false | `true` | Code agents only. `false` turns the capability off for the conversation turns (`docs/design-code-first.md` section 19.1). |
-| `capabilities.native_compaction` | true or false | `true` | Code agents only. `false` turns the capability off for the conversation turns (`docs/design-code-first.md` section 19.1). |
-| `capabilities.cache_expiry_compaction` | true or false | `true` | Code agents only. `false` turns off the compaction before the prompt cache expires (`docs/design-code-first.md` section 11.3, TASK-99). |
-| `capabilities.cold_cache_reset` | true or false | `true` | Code agents only. `false` turns off the reset before a model request that would miss the prompt cache (`docs/design-code-first.md` section 11.3, TASK-194). |
-| `capabilities.memory` | true or false | `true` | Code agents only. `false` turns the capability off for the conversation turns (`docs/design-code-first.md` section 19.1). |
-| `capabilities.advisor` | true or false | `true` | Code agents only. `false` turns the capability off for the conversation turns (`docs/design-code-first.md` section 19.1). The `advisor` tool is always visible (not behind the tool search, TASK-168), and the instructions say when to use it. |
-| `capabilities.background_tools` | true or false | `true` | Code agents only. `false` turns the capability off for the conversation turns (`docs/design-code-first.md` section 19.1). |
-| `capabilities.file_understanding` | true or false | `true` | Code agents only. `false` turns the capability off for the conversation turns (`docs/design-code-first.md` section 19.1). |
-| `capabilities.web_search` | true or false | `true` | Code agents only. `false` turns the capability off for the conversation turns (`docs/design-code-first.md` section 19.1). |
-| `capabilities.web_fetch` | true or false | `true` | Code agents only. `false` turns the capability off for the conversation turns (`docs/design-code-first.md` section 19.1). |
-| `capabilities.sub_agents` | true or false | `true` | Code agents only. `false` turns the capability off for the conversation turns (`docs/design-code-first.md` section 19.1). |
-| `capabilities.dynamic_workflow` | true or false | `true` | Code agents only. `false` turns the capability off for the conversation turns (`docs/design-code-first.md` section 19.1). |
-| `capabilities.code_mode` | true or false | `true` | Code agents only. `false` turns the capability off for the conversation turns (`docs/design-code-first.md` section 19.1). |
-| `capabilities.trajectory_judge` | true or false | `true` | Code agents only. `false` turns the capability off for the conversation turns (`docs/design-code-first.md` section 19.1). |
-| `capabilities.refine_output` | true or false | `false` | Code agents only. `false` turns the capability off for the conversation turns (`docs/design-code-first.md` section 19.1). |
 | `peers.send_to` | list of agent IDs | `[]` | At most 50, each once. The peer agents that the agent may send messages to. Each ID names an agent that is not this agent and not a sub-agent: else `definition_invalid` with the type `peer_not_found`, `peer_self` or `peer_sub_agent`. The ID of a deleted agent passes, so that a restore works; a message to it fails. A sub-agent has an empty list. |
 | `peers.accept_from` | list of agent IDs | `[]` | As `peers.send_to`. The peer agents whose messages the agent accepts. |
 | `peers.max_depth` | integer | 3 | 1 to 10. The most messages in one chain (see "Peer tools"). The app uses the lower value of the sender and the receiver. |
 | `peers.max_per_hour` | integer | 12 | 1 to 120. The most messages from one sender to one receiver in one hour. The app uses the lower value of the sender and the receiver. |
 | `skills` | list of skill references | `[]` | At most 20, each name once. A **skill reference** is `{"name": "<skill name>", "version": <integer> | null}`. `null` loads the current version. The runtime loads each skill into every turn of the agent, after the instructions (see "Skills"). A save does not check that the skill exists: a reference that the agent cannot see gives a "Not available" line in the prompt. |
+
+TASK-82.1 removed `worker.*` and `capabilities.*` from the definition. A
+code agent now gets fixed internal worker limits and fixed capabilities
+(`app/src/hagent_app/code/fixed.py`). The limits protect the host: only a
+runaway worker reaches them. Each capability of design-code-first section
+19.1 is on, except `refine_output` (TASK-114). A definition that holds
+`worker` or `capabilities` still loads. The next save leaves them out. A
+code agent definition also leaves out `budget.max_tool_calls` and
+`budget.max_tokens`.
 
 Formats:
 

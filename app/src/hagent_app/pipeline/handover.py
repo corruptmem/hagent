@@ -147,8 +147,8 @@ def handler_spec(
             "model": {"provider": provider, "model": name},
             "instructions": instructions[:MAX_HANDLER_INSTRUCTIONS],
             "tools": ["*"],
-            "max_tool_calls": min(budget.max_tool_calls, 100),
-            "max_tokens": min(budget.max_tokens, MAX_TOKENS),
+            "max_tool_calls": min(budget.tool_calls_limit, 100),
+            "max_tokens": min(budget.tokens_limit, MAX_TOKENS),
             "timeout_seconds": TIMEOUT_SECONDS,
         },
     }

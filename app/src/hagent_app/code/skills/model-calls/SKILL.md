@@ -106,8 +106,8 @@ Each failure raises `hagent.ToolError`. `err.code` is stable:
 | `model_unknown` | The app does not know the model. `hagent.llm.list_models` lists the known models. |
 | `model_not_allowed` | The installation setting `allowed_models` does not allow the model. |
 | `no_decision_model` | `decide` has no model and no default model. |
-| `model_call_limit` | The invocation used `worker.model_calls` model calls. |
-| `tool_call_limit` | The invocation used `worker.tool_calls` calls. |
+| `model_call_limit` | The invocation used its 1000 model calls (a fixed limit). |
+| `tool_call_limit` | The invocation used its 100,000 calls (a fixed limit). |
 | `tool_removed` | The tool was removed. The error text names what to use. |
 | `guardrail` | The daily budget stopped the call. |
 | `invalid_arguments` | The arguments are not valid. |

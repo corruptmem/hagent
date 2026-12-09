@@ -33,6 +33,7 @@ from hagent_app.agents.models import Agent
 from hagent_app.code import calls as calls_module
 from hagent_app.code import worker as worker_module
 from hagent_app.code.calls import CodeCalls
+from hagent_app.code.fixed import WORKER, worker_limits_of
 from hagent_app.guardrails.runtime import (
     InvocationGuard,
     current_guard,
@@ -372,6 +373,25 @@ async def test_the_tool_call_limit_of_one_invocation(h: Harness) -> None:
     assert [e.reason_code for e in entries if e.decision == "denied"] == [
         "tool_call_limit"
     ]
+
+
+async def test_the_fixed_tool_call_limit_stops_a_runaway_invocation(
+    h: Harness,
+) -> None:
+    """TASK-82.1 AC3: with no test value, the fixed internal limits apply.
+    They are finite, so an invocation that loops on tool calls still
+    stops."""
+    agent = await h.agent(kind="code", tools__peer=True)
+    assert worker_limits_of(agent.id) == WORKER
+    assert WORKER.tool_calls == 100_000
+    assert WORKER.model_calls == 1000
+    calls = _calls(h, agent)
+    # The calls before the limit: counting them one by one takes too long.
+    calls.tool_calls = WORKER.tool_calls - 1
+    assert (await calls.run("peer.list", {})).ok
+    refused = await calls.run("peer.list", {})
+    assert refused.error_code == "tool_call_limit"
+    assert "100000" in (refused.error or "")
 
 
 async def test_the_model_call_limit_of_one_invocation(h: Harness) -> None:

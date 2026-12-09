@@ -69,8 +69,9 @@ def test_old_defaults_are_lifted_and_other_values_stay(tmp_path: Path) -> None:
         ).fetchone()[0]
     )
     assert limits == {"runs_per_turn": 1000, "cpu_seconds": 30}
-    # The lifted definitions are valid.
-    assert store.get_agent(conn, old.id).definition.worker.model_calls == 1000
+    # The lifted definitions are valid (TASK-82.1 drops the worker limits
+    # on load).
+    assert store.get_agent(conn, old.id) is not None
 
 
 REVERT = (
@@ -176,6 +177,14 @@ def test_the_revert_lowers_a_row_written_after_the_upgrade(tmp_path: Path) -> No
         "UPDATE agent_versions SET definition = "
         "json_set(definition, '$.sandbox.runs_per_turn', 500) WHERE agent_id = ?",
         (agent.id,),
+    )
+    # A row written after the upgrade and before TASK-82.1 also holds the
+    # new worker limits and the turn limit of the budget. A row of a later
+    # release holds none of them (the definition drops them).
+    conn.execute(
+        "UPDATE agent_versions SET definition = json_set(definition, "
+        "'$.worker', json(?), '$.budget.max_tool_calls', 10000) WHERE agent_id = ?",
+        (json.dumps({"tool_calls": 100_000, "model_calls": 1000}), agent.id),
     )
     conn.execute(
         "UPDATE agents SET builtin_definition = (SELECT definition FROM "

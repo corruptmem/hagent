@@ -32,7 +32,7 @@ from dataclasses import replace
 from typing import Any
 
 import pytest
-from hagent_app.agents.definition import AgentDefinition, Capabilities
+from hagent_app.agents.definition import AgentDefinition
 from hagent_app.code import capabilities as caps
 from hagent_app.code.capabilities import (
     DEFAULT_EFFORT,
@@ -47,6 +47,7 @@ from hagent_app.code.capabilities import (
     turn_capabilities,
 )
 from hagent_app.code.conversation import model_tool_name
+from hagent_app.code.fixed import CAPABILITIES, Capabilities, capabilities_of
 from hagent_app.code.goal import LIVE_FOCUS, GoalFile, judge_focus
 from hagent_app.providers.chat import MeteredModel
 from hagent_app.providers.meter import current_purpose
@@ -191,12 +192,13 @@ def test_a_false_flag_turns_its_capability_off(flag: str) -> None:
     assert names == set(ADDS.values()) - {ADDS[flag]}
 
 
-def test_the_flags_are_in_the_core() -> None:
+def test_the_flags_are_not_in_the_core() -> None:
+    """TASK-82.1: the capabilities are fixed. An old definition with flags
+    loads, and the core of ``agent.toml`` holds no flag."""
     data = definition(kind="code", capabilities__refine_output=False)
     text = render.core_block(AgentDefinition.model_validate(data))
-    assert "[core.capabilities]" in text
-    assert "refine_output = false" in text
-    assert "code_mode = true" in text
+    assert "capabilities" not in text
+    assert "refine_output" not in text
 
 
 def test_native_compaction_replaces_the_tiers_for_a_model_that_supports_it(
@@ -1079,3 +1081,39 @@ def test_the_judge_has_one_focus_in_each_mode() -> None:
     focus = judge_focus(GoalFile(text="Keep the house warm"))
     assert "Keep the house warm" in focus
     assert focus.endswith(LIVE_FOCUS)
+
+
+def test_every_capability_but_refine_output_is_on_for_each_code_turn() -> None:
+    """TASK-82.1 AC2: no setting turns a capability off. The fixed flags of
+    an agent with no test value turn on each capability of the list, except
+    ``RefineOutput`` (TASK-114). ``ADDS`` lists each flag of the list."""
+    flags = capabilities_of("an-agent")
+    assert flags == CAPABILITIES
+    assert set(ADDS) <= set(Capabilities.model_fields)
+    off = {name for name, value in flags.model_dump().items() if not value}
+    assert off == {"refine_output"}
+    names = _names(turn_capabilities(_parts(flags)))
+    assert names == set(ADDS.values()) - {"RefineOutput"}
+    assert names == {
+        "Thinking",
+        "AnnounceWorkingDirectory",
+        "ReportStaleFiles",
+        "AnnounceCurrentTime",
+        "Goal",
+        "ReportToolErrors",
+        "HandleDeferredToolCalls",
+        "Planning",
+        "SmartSearch",
+        "ToolSearch",
+        "UseThreadExecutor",
+        "Memory",
+        "Advisor",
+        "BackgroundTools",
+        "FileUnderstanding",
+        "WebSearch",
+        "WebFetch",
+        "SubAgents",
+        "DynamicWorkflow",
+        "DirectCodeMode",
+        "TrajectoryJudge",
+    }

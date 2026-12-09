@@ -1,9 +1,9 @@
 """The Pydantic AI and harness capabilities of a code turn (TASK-66.19).
 
-Design-code-first section 19 lists them. Each one is on by default, and
-``[core.capabilities]`` of ``agent.toml`` (the definition section
-``Capabilities``) turns each one off. ``turn_capabilities`` builds the list
-for one turn from these flags.
+Design-code-first section 19 lists them. The capabilities are fixed
+(TASK-82.1): ``code/fixed.py`` holds the flags (``CAPABILITIES``), and no
+setting turns one off. ``turn_capabilities`` builds the list for one turn
+from these flags.
 
 Safety rules:
 
@@ -134,7 +134,8 @@ if TYPE_CHECKING:
     from pydantic_ai.tools import DeferredToolRequests, ToolDefinition
     from pydantic_ai_harness.memory import MemoryStore
 
-    from hagent_app.agents.definition import AgentDefinition, Capabilities
+    from hagent_app.agents.definition import AgentDefinition
+    from hagent_app.code.fixed import Capabilities
 
 # The effort of the ``thinking`` capability when the chat model names none.
 # Pydantic AI sends ``Thinking(True)`` as ``medium`` to OpenAI and to

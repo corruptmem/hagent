@@ -102,8 +102,8 @@ EOF
 
 ## Limits
 
-- One command can make at most `worker.tool_calls` calls, and at most
-  `worker.model_calls` LLM and decision calls.
+- One command can make at most 100,000 calls (a fixed limit), and at most
+  1000 LLM and decision calls.
 - Each `hagent` run starts Python: about 0.3 s for each call. A command
   has a wall time (60 s by default, `limits.wall_seconds`). So a shell loop
   of 300 `hagent` calls does not finish in time. For many calls, use the

@@ -64,6 +64,7 @@ from hagent_app.code.contract import (
     invocation_kind,
     limit_fingerprint,
 )
+from hagent_app.code.fixed import worker_limits_of
 from hagent_app.code.records import CodeRecord
 from hagent_app.code.runtree import (
     RunTree,
@@ -839,7 +840,7 @@ class CodeRuntime:
         definition = agent.definition
         limits = effective_limits(definition, parts.settings_limits())
         quota, entries = parts.quota(definition)
-        own = definition.worker
+        own = worker_limits_of(agent.id)
         return WorkerConfig(
             agent_id=agent.id,
             uid=uid,

@@ -68,6 +68,7 @@ from hagent_app.tools import ToolContext, ToolResult, ToolsComponent
 from hagent_app.tools.store_tools import SPEC_CHECKS
 from helpers.agents import definition
 from helpers.fake_ha import FakeHA
+from helpers.fixed import apply_fixed, pop_fixed
 from helpers.home import populate
 from helpers.wait import wait_until
 from pydantic_ai.messages import (
@@ -180,8 +181,11 @@ class Env:
 
     async def agent(self, **changes: Any) -> Agent:
         changes.setdefault("tools__self", True)
+        fixed = pop_fixed(changes)
         data = definition(**changes)
-        return await self.agents.create(AgentDefinition.from_json(json.dumps(data)))
+        agent = await self.agents.create(AgentDefinition.from_json(json.dumps(data)))
+        apply_fixed(agent.id, fixed)
+        return agent
 
     async def call(
         self, agent: Agent, tool: str, args: dict[str, Any], *, inv: str = "inv-1"

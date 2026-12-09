@@ -20,7 +20,6 @@ from types import SimpleNamespace
 from typing import Any, cast
 
 import pytest
-from hagent_app.agents.definition import Capabilities
 from hagent_app.code import spill_store
 from hagent_app.code.capabilities import (
     RUN_CODE_CALL,
@@ -31,6 +30,7 @@ from hagent_app.code.capabilities import (
     helper_agent,
     output_limits,
 )
+from hagent_app.code.fixed import Capabilities
 from hagent_app.code.redaction import REDACTED, secret_forms
 from hagent_app.repos import brain
 from pydantic import BaseModel

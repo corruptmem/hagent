@@ -697,8 +697,8 @@ class TurnRunner:
                 message_history=list(history.messages) or None,
                 usage_limits=UsageLimits(
                     request_limit=None,
-                    tool_calls_limit=definition.budget.max_tool_calls,
-                    total_tokens_limit=definition.budget.max_tokens,
+                    tool_calls_limit=definition.budget.tool_calls_limit,
+                    total_tokens_limit=definition.budget.tokens_limit,
                 ),
             )
         finally:
@@ -758,7 +758,7 @@ class TurnRunner:
             summary_max_chars=config.tool_summary_max_chars,
             retention_days=retention,
             quota_share=config.tool_result_quota_share,
-            token_limit=agent.definition.budget.max_tokens,
+            token_limit=agent.definition.budget.tokens_limit,
         )
 
     def _reducer(

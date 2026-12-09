@@ -238,6 +238,7 @@ from hagent_app.code.context import (
     on_request_target,
 )
 from hagent_app.code.declarations import APPLIED, APPLY_FAILED, get_last_valid
+from hagent_app.code.fixed import capabilities_of
 from hagent_app.code.goal import (
     ANSWER_REASONS,
     PURPOSE_GOAL_VERIFY,
@@ -1541,7 +1542,6 @@ class _Expiry:
 _SHAPE_FIELDS = frozenset(
     {
         "models",
-        "capabilities",
         "tools",
         "instructions",
         "operator_instructions",
@@ -1581,7 +1581,10 @@ _SHAPE_EXCLUDED = frozenset(
         "workspace",
         "tool_results",
         "sandbox",
+        # Removed fields (TASK-82.1): no dump holds them. The capabilities
+        # are fixed (``code/fixed.py``).
         "worker",
+        "capabilities",
         "turns",
         "peers",
     }
@@ -1607,7 +1610,7 @@ def _ref(ref: ModelRef) -> dict[str, Any]:
 def _provider_compacts(agent: Agent, chat: Model) -> bool:
     """True when the turns of ``agent`` with the chat model ``chat``
     compact at the provider (``NativeCompaction``), else they reset."""
-    return agent.definition.capabilities.native_compaction and (
+    return capabilities_of(agent.id).native_compaction and (
         supports_native_compaction(chat)
     )
 
@@ -2123,7 +2126,7 @@ class ConversationRunner:
         service) checks the running turn, the pending wake, the schedule
         and the budget."""
         found: _Expiry | None = None
-        if agent.definition.capabilities.cache_expiry_compaction:
+        if capabilities_of(agent.id).cache_expiry_compaction:
             try:
                 store = await self.prepare(agent.id)
                 found = await self._expiry_of(agent.id, store)
@@ -2149,7 +2152,7 @@ class ConversationRunner:
             else None
         )
         priced = await self._priced(agent.id, metered, found, target)
-        native = agent.definition.capabilities.native_compaction
+        native = capabilities_of(agent.id).native_compaction
         reads_cache = native and supports_native_compaction(model)
         if priced is None or not decide(priced, reads_cache=reads_cache):
             return None
@@ -2742,7 +2745,7 @@ class ConversationRunner:
 
         With ``turn_id``, the start of the turn ``turn_id``, the store moves
         the finished plan steps to the plan archive (TASK-170)."""
-        if not agent.definition.capabilities.planning:
+        if not capabilities_of(agent.id).planning:
             return None
         plan = await ArchivePlanStore.load(tree, agent.id)
         if turn_id is not None:
@@ -2768,7 +2771,7 @@ class ConversationRunner:
         operator or a reply to the stall pin (``decided``) ends an
         escalation."""
         definition = agent.definition
-        if not definition.capabilities.goal:
+        if not capabilities_of(agent.id).goal:
             return None
         agent_id = agent.id
         resumed_at = await self.parts.db.run(
@@ -3046,7 +3049,7 @@ class ConversationRunner:
         }
         if cache_compaction:
             metadata[META_CACHE] = "1"
-        flags = definition.capabilities
+        flags = capabilities_of(agent.id)
         lifetime = definition.models.cache_lifetime
         # The agent retries a failed request (RetryOnModelErrors).
         chat = self._chat_model(agent)
@@ -3520,11 +3523,10 @@ class ConversationRunner:
     ) -> Model:
         """The model ``ref`` of a turn of ``agent``, with the reasoning
         effort of the ``thinking`` capability (``_chat_model``)."""
-        definition = agent.definition
         lifetime = cache_lifetime
-        if not definition.capabilities.thinking:
+        if not capabilities_of(agent.id).thinking:
             return self.parts.model_for(ref, agent.id, cache_lifetime=lifetime)
-        effort = thinking_effort(definition.capabilities, ref.reasoning_effort)
+        effort = thinking_effort(capabilities_of(agent.id), ref.reasoning_effort)
         plain = ref.model_copy(update={"reasoning_effort": None})
         model = self.parts.model_for(plain, agent.id, cache_lifetime=lifetime)
         metered = _metered(model)
@@ -3636,7 +3638,7 @@ class ConversationRunner:
         ``None``: the setting ``capabilities.cold_cache_reset`` is off, or
         the chat model has no known cache lifetime. ``previous`` is the chat
         model of the run that the turn continues."""
-        if not agent.definition.capabilities.cold_cache_reset:
+        if not capabilities_of(agent.id).cold_cache_reset:
             return None
         metered = _metered(chat)
         window = None if metered is None else known_window(metered.cache)

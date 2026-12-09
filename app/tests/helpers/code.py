@@ -30,8 +30,8 @@ from typing import Any
 
 import pytest
 from hagent_app.agents import store
-from hagent_app.agents.definition import Capabilities
 from hagent_app.agents.models import Agent
+from hagent_app.code.fixed import Capabilities
 from hagent_app.code.runtime import CodeRuntime, RuntimeParts, quota_of
 from hagent_app.outputs.spec import OutputSpec
 from hagent_app.repos.service import RepoService
@@ -40,6 +40,7 @@ from hagent_app.sandbox.launcher import Runtime
 from hagent_app.sandbox.service import Sandbox, SandboxUids
 from hagent_app.storage import Database
 
+from helpers.fixed import apply_fixed, pop_fixed
 from helpers.sandbox import host_runtime, open_to_others
 
 PYTHON_HOME = Path(sys.base_prefix)
@@ -108,12 +109,14 @@ class Rig:
 
     async def add_agent(self, **changes: Any) -> Agent:
         """A new code agent with its repository and an empty build."""
+        fixed = pop_fixed(changes)
         data = json.loads(json.dumps(CODE_DEFINITION)) | changes
 
         def create(conn: Any) -> Agent:
             return store.create_agent(conn, store.parse_definition(json.dumps(data)))
 
         agent = await self.db.run(create)
+        apply_fixed(agent.id, fixed)
         await self.repos.sync(agent.id)
         build = self.base / "envs" / agent.id / "b-test"
         build.mkdir(parents=True)

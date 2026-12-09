@@ -609,7 +609,7 @@ short form. Sections 7.1 and 7.2 describe the earlier design.
 |---|---|---|
 | Models: conversation model, job models (TASK-143, before: summary model). LLM and decision calls from Python take any model that the app knows and that the installation setting `allowed_models` allows (TASK-157) | Operator | `core.toml` |
 | Budgets: daily cost, cost of one turn, cost of the LLM calls of one invocation | Operator | `core.toml` |
-| Limits: invocation wall time, CPU time and memory of the worker, tool calls per invocation, turns per day | Operator | `core.toml` |
+| Limits: invocation wall time, CPU time and memory of the worker (TASK-82.1: the other worker limits, such as tool calls per invocation, are fixed internal limits) | Operator | `core.toml` |
 | Scopes: HA scope, tool groups, knowledge store attachments, peers | Operator | `core.toml` |
 | Outputs allowlist: the maximum number of outputs, and optional allowed key patterns and platforms | Operator | `core.toml` |
 | Approval rules (removed by TASK-159) | Operator | `core.toml` |
@@ -1176,14 +1176,19 @@ A long-lived worker changes these parts of the current sandbox:
 | Processes of the worker | 32 tasks (threads), plus 2 for bwrap and 1 for the RLIMIT_FSIZE helper | The guard stops the worker above 32 threads (`processes`, TASK-187). The kernel limit is higher: it also holds room for one command. |
 | CPU time of the worker between invocations | 10 s for each idle period | The app stops the worker (`idle_cpu`). |
 | CPU time of the start (the import) | The CPU time of one invocation | The start fails (`start_cpu`). |
-| Tool calls of one invocation (`worker.tool_calls`) | 500 | The call fails with `tool_call_limit`. |
-| LLM and decision calls of one invocation (`worker.model_calls`) | 10 | The call fails with `model_call_limit`. `guardrails.max_model_calls` of the core also applies. |
+| Tool calls of one invocation (`tool_calls`) | 100,000 | The call fails with `tool_call_limit`. |
+| LLM and decision calls of one invocation (`model_calls`) | 1000 | The call fails with `model_call_limit`. `guardrails.max_model_calls` of the core also applies. |
 | Output of one invocation (stdout and stderr) | 64 KiB | The app cuts it and records the cut. |
 | Worker life | 24 h or 10,000 invocations | The app replaces the worker at the next idle moment. |
 
-The defaults are generous on purpose (C6). The operator changes each one
-in `core.toml`. The sandbox ceiling of the settings still applies: a
-definition value can only lower it.
+The defaults are generous on purpose (C6). The worker limits (threads,
+idle CPU time, output, tool calls, model calls and life) are fixed
+internal limits since TASK-82.1 (`app/src/hagent_app/code/fixed.py`). No
+setting changes them. They protect the host: only a runaway worker
+reaches them. The operator still sets the wall time, the CPU time and the
+memory of one invocation through `sandbox` in the core. The sandbox
+ceiling of the settings still applies: a definition value can only lower
+it.
 
 A failed invocation (an exception, a limit, or an invalid result) ends
 with the on-failure result of the core (`docs/design.md` section 9.7). The
@@ -1267,12 +1272,12 @@ forks. So each side holds room for the other (TASK-187):
 
 - A command gets the process limit of the definition plus room for the
   worker. The room is the full allowance of the worker
-  (`worker.processes` + 3).
+  (the fixed `processes` limit of `code/fixed.py` + 3).
 - The live worker gets its own allowance plus room for one command
   (`sandbox.processes` + 2 for bwrap). So a command cannot starve the
   worker.
 - The guard of the worker reads the thread count of the worker every
-  0.1 s. Above `worker.processes` threads it stops the worker
+  0.1 s. Above the fixed `processes` limit (32 threads) it stops the worker
   (`processes`). So the worker cannot take the room of a command, and the
   command keeps its own processes.
 - The commands of one agent take turns (`Sandbox.uid_lock`). A command
@@ -2522,7 +2527,7 @@ holds the runner. The app binds it to the wake service at start.
       turn with a few tool calls ends later and keeps the cache warm. A
       period that is shorter than the lifetime by a few minutes always
       reads the cache.
-    - The setting `capabilities.cold_cache_reset` (default on) turns it
+    - The flag `cold_cache_reset` (fixed on, TASK-82.1) turns it
       off.
   - After a reset that left more than 0.6 of the effective limit
     (`RESET_SKIP_FRACTION`), the kept shape alone is close to the limit,
@@ -2787,7 +2792,7 @@ holds the runner. The app binds it to the wake service at start.
     it. A reason that arrives meanwhile starts its turn after it. A stop
     of the agent cancels it. Each turn gets at most one compaction: the
     newest run is then the compaction run. The capability flag
-    `capabilities.cache_expiry_compaction` turns it off.
+    `cache_expiry_compaction` (fixed on, TASK-82.1) turns it off.
   - **Run.** The compaction uses the agent of a turn (`_agent`), so its
     request has the instructions, the tool definitions and the settings
     of the turns. Pydantic AI `Agent.compact_history` with the reason
@@ -4002,47 +4007,54 @@ is invisible to it.
 
 ### 19.1 Capabilities of a code turn (TASK-66.19)
 
-The operator decided on 2026-11-29: each capability of this table is on
-by default (TASK-114: except `RefineOutput`), and the operator turns each one off in `core.toml`, in the
-table `[capabilities]` (since TASK-109: `[core.capabilities]` of
-`agent.toml`). A **capability** is a Pydantic AI or harness part
-that adds instructions, tools, model settings or hooks to the agent run of
-a turn. `app/src/hagent_app/code/capabilities.py` builds the list for a
-turn from the flags. A pipeline agent ignores the table.
+A **capability** is a Pydantic AI or harness part that adds instructions,
+tools, model settings or hooks to the agent run of a turn. Each capability
+of this table is on for every code turn, except `RefineOutput`. The
+operator removed the capability flags as settings on 2026-12-01
+(TASK-82.1). `app/src/hagent_app/code/fixed.py` holds the fixed flags,
+and no definition field or `[core]` key changes them. An old definition
+with `capabilities` loads, and the next save leaves it out.
+`app/src/hagent_app/code/capabilities.py` builds the list for a turn from
+the flags. Only tests set other flags, for one agent at a time
+(`set_for_tests`). The column "Flag" names the flag in `fixed.py`.
 
-| Capability | On by default | Opt-out key | Notes |
+`RefineOutput` stays off (decision of TASK-82.1). It adds one model request
+after each final answer. TASK-114 found that this request mostly restated
+the answer with more hedges, and turned it off. That reason still holds.
+
+| Capability | On | Flag | Notes |
 |---|---|---|---|
-| Pydantic AI `Thinking` | yes | `capabilities.thinking` | Sends the `reasoning_effort` of the chat model. It replaces the reasoning settings of the model factory for the chat model of a turn. The meter still records the effort and whether the request carries it. With no effort set, the capability sends `medium`, and the meter records `medium`. This is the same request as `Thinking(True)`: Pydantic AI sends `True` as `medium` to OpenAI and to OpenRouter. On a hybrid model at OpenRouter it turns reasoning on, so it is not the provider default. Before TASK-66.19 nothing was sent. A pipeline agent still sends nothing for no effort. |
-| harness `AnnounceWorkingDirectory` | yes | `capabilities.announce_working_directory` | Names `/repo` in the instructions. `FileSystem` and `Shell` add the same line; the lines merge. |
-| harness `ReportStaleFiles` | yes | `capabilities.report_stale_files` | Before each request, names the files that changed since the model read or wrote them, for example a `state/` file of the code. |
-| harness `AnnounceCurrentTime` | yes | `capabilities.current_time` | The date and hour in the time zone of HA. A change of the hour is appended to the history, so the prompt cache stays valid. |
-| harness `Goal` | yes | `capabilities.goal` | The goal of the agent in the instructions, distilled from the operator instructions, with the goal tools `set_goal` and `claim_goal_done` (section 11.2, TASK-100). `headless=False` (TASK-114): no harness text "nobody is available ... claim success without evidence". The verifier checks a claim with the job model `goal_verify` (purpose `code_goal_verify`), and only it marks the goal done. Off: no goal and no goal tools; a turn ends at its final answer. |
-| harness `ReportToolErrors` | yes | `capabilities.report_tool_errors` | An exception of a tool goes to the model as a failed result with the tool name and the exception type. A budget stop still ends the turn: the next chat request goes through the same meter. |
-| Pydantic AI `HandleDeferredToolCalls` | yes | `capabilities.handle_deferred_tool_calls` | Refuses each deferred call (a harness approval request or an external call), so the turn continues. hagent has no approvals (TASK-159): the tool executor decides each call. |
-| harness `Planning` | yes | `capabilities.planning` | Plan tools for the turn. The plan stays in the tool results, so the prompt cache stays valid. The plan persists across turns in `.hagent/plan.json` (TASK-80.1) and holds the milestones of the goal (TASK-100). Own guidance (`PLANNING_GUIDANCE`, TASK-114): the plan holds the goal milestones, not the steps of one turn. It replaces the harness text "for multi-step work, call it first". Own store (`ArchivePlanStore`, TASK-170): the start of each turn moves the finished steps to `.hagent/plan-archive.jsonl` (section 11.2). |
-| harness `SmartSearch` | yes | `capabilities.smart_search` | Code search by description in the tree. It needs a workspace with commands and `rg`, so it is offered only with `run_command`. Its file listing is one sandbox run of `rg`, two with a glob. Each run counts toward `sandbox.runs_per_turn`. The run gets the raw output: no `hagent_data` frame and no app note, because the harness reads the exit status of `rg` from the last line of the error output. Only `run_command` frames the output of a command. The run has an output limit of 1 MiB on each stream (`RAW_OUTPUT_KB`), not `sandbox.output_kb`. A file listing of a tree at the default entry limit (10,000) is about 0.7 MiB or less, because paths in real trees have 30 to 70 bytes on average. The model never sees this output. A run that cannot start (for example `sandbox_run_limit`, `workspace_quota` or `unavailable`) fails the call with the code, not the turn. A run that stops at a sandbox limit fails the call with the name of the limit. At the output limit, the message tells the model to set `directory` to a smaller folder (TASK-206). The job model `smart_search` judges up to 128 snippets for each search: one model call each (purpose `code_smart_search`). It covers the code search of TASK-66.10, not the search of the invocation records and of the turns. |
-| Pydantic AI `ToolSearch` | yes | `capabilities.tool_search` | Each request sends only the eager set (`EAGER_TOOLS` in `code/capabilities.py`, TASK-124) in full. The eager set holds the most used tools of 326 live turns and the tools that the turn contract needs (the goal tools, `load_capability`, the tool search). The tool search defers each other tool, also the direct core tools (`ha.*`, `knowledge.*`, `llm.*`, `output.set`), until the model searches for it. Native search where the provider has it, a local keyword search elsewhere. A found tool is the same function, so it goes through the tool executor. |
-| Pydantic AI `UseThreadExecutor` | yes | `capabilities.use_thread_executor` | Synchronous tool functions run in a pool of 4 threads of the app. The context of the turn (meter purpose, invocation) goes with each call. |
-| Pydantic AI `NativeCompaction` | yes | `capabilities.native_compaction` | On a model that compacts on demand (the OpenAI Responses API, and Claude models on the direct Anthropic provider, TASK-195), the provider compacts the history when the context is above the effective limit of the turn (Pydantic AI `CompactionThreshold` with the limit in tokens, section 11.3, TASK-121 and TASK-167). The context is the reported usage of the last response, and an estimate of the messages after it. It then replaces `ResetCompaction`. Each compaction call goes through the meter (purpose `code_compaction`). Other models (OpenRouter, also its Claude models) reset. |
-| Cold cache reset (TASK-194) | yes | `capabilities.cold_cache_reset` | Before each model request of a turn that would miss the prompt cache (the cache window passed, or the turn runs on another model), the turn reset clears the history (section 11.3, "Reset before a cold request"). No model call. The notice gives the cause. |
-| Cache expiry compaction (TASK-99) | yes | `capabilities.cache_expiry_compaction` | Between turns, when no turn is due before the prompt cache expires, Pydantic AI `Agent.compact_history` (reason `cache_expiry`) compacts the conversation with the provider compaction, shortly before the expiry (section 11.3). Only when the cost model says that it costs less. The call goes through the meter (purpose `code_compaction`). |
+| Pydantic AI `Thinking` | yes | `thinking` | Sends the `reasoning_effort` of the chat model. It replaces the reasoning settings of the model factory for the chat model of a turn. The meter still records the effort and whether the request carries it. With no effort set, the capability sends `medium`, and the meter records `medium`. This is the same request as `Thinking(True)`: Pydantic AI sends `True` as `medium` to OpenAI and to OpenRouter. On a hybrid model at OpenRouter it turns reasoning on, so it is not the provider default. Before TASK-66.19 nothing was sent. A pipeline agent still sends nothing for no effort. |
+| harness `AnnounceWorkingDirectory` | yes | `announce_working_directory` | Names `/repo` in the instructions. `FileSystem` and `Shell` add the same line; the lines merge. |
+| harness `ReportStaleFiles` | yes | `report_stale_files` | Before each request, names the files that changed since the model read or wrote them, for example a `state/` file of the code. |
+| harness `AnnounceCurrentTime` | yes | `current_time` | The date and hour in the time zone of HA. A change of the hour is appended to the history, so the prompt cache stays valid. |
+| harness `Goal` | yes | `goal` | The goal of the agent in the instructions, distilled from the operator instructions, with the goal tools `set_goal` and `claim_goal_done` (section 11.2, TASK-100). `headless=False` (TASK-114): no harness text "nobody is available ... claim success without evidence". The verifier checks a claim with the job model `goal_verify` (purpose `code_goal_verify`), and only it marks the goal done. Off: no goal and no goal tools; a turn ends at its final answer. |
+| harness `ReportToolErrors` | yes | `report_tool_errors` | An exception of a tool goes to the model as a failed result with the tool name and the exception type. A budget stop still ends the turn: the next chat request goes through the same meter. |
+| Pydantic AI `HandleDeferredToolCalls` | yes | `handle_deferred_tool_calls` | Refuses each deferred call (a harness approval request or an external call), so the turn continues. hagent has no approvals (TASK-159): the tool executor decides each call. |
+| harness `Planning` | yes | `planning` | Plan tools for the turn. The plan stays in the tool results, so the prompt cache stays valid. The plan persists across turns in `.hagent/plan.json` (TASK-80.1) and holds the milestones of the goal (TASK-100). Own guidance (`PLANNING_GUIDANCE`, TASK-114): the plan holds the goal milestones, not the steps of one turn. It replaces the harness text "for multi-step work, call it first". Own store (`ArchivePlanStore`, TASK-170): the start of each turn moves the finished steps to `.hagent/plan-archive.jsonl` (section 11.2). |
+| harness `SmartSearch` | yes | `smart_search` | Code search by description in the tree. It needs a workspace with commands and `rg`, so it is offered only with `run_command`. Its file listing is one sandbox run of `rg`, two with a glob. Each run counts toward `sandbox.runs_per_turn`. The run gets the raw output: no `hagent_data` frame and no app note, because the harness reads the exit status of `rg` from the last line of the error output. Only `run_command` frames the output of a command. The run has an output limit of 1 MiB on each stream (`RAW_OUTPUT_KB`), not `sandbox.output_kb`. A file listing of a tree at the default entry limit (10,000) is about 0.7 MiB or less, because paths in real trees have 30 to 70 bytes on average. The model never sees this output. A run that cannot start (for example `sandbox_run_limit`, `workspace_quota` or `unavailable`) fails the call with the code, not the turn. A run that stops at a sandbox limit fails the call with the name of the limit. At the output limit, the message tells the model to set `directory` to a smaller folder (TASK-206). The job model `smart_search` judges up to 128 snippets for each search: one model call each (purpose `code_smart_search`). It covers the code search of TASK-66.10, not the search of the invocation records and of the turns. |
+| Pydantic AI `ToolSearch` | yes | `tool_search` | Each request sends only the eager set (`EAGER_TOOLS` in `code/capabilities.py`, TASK-124) in full. The eager set holds the most used tools of 326 live turns and the tools that the turn contract needs (the goal tools, `load_capability`, the tool search). The tool search defers each other tool, also the direct core tools (`ha.*`, `knowledge.*`, `llm.*`, `output.set`), until the model searches for it. Native search where the provider has it, a local keyword search elsewhere. A found tool is the same function, so it goes through the tool executor. |
+| Pydantic AI `UseThreadExecutor` | yes | `use_thread_executor` | Synchronous tool functions run in a pool of 4 threads of the app. The context of the turn (meter purpose, invocation) goes with each call. |
+| Pydantic AI `NativeCompaction` | yes | `native_compaction` | On a model that compacts on demand (the OpenAI Responses API, and Claude models on the direct Anthropic provider, TASK-195), the provider compacts the history when the context is above the effective limit of the turn (Pydantic AI `CompactionThreshold` with the limit in tokens, section 11.3, TASK-121 and TASK-167). The context is the reported usage of the last response, and an estimate of the messages after it. It then replaces `ResetCompaction`. Each compaction call goes through the meter (purpose `code_compaction`). Other models (OpenRouter, also its Claude models) reset. |
+| Cold cache reset (TASK-194) | yes | `cold_cache_reset` | Before each model request of a turn that would miss the prompt cache (the cache window passed, or the turn runs on another model), the turn reset clears the history (section 11.3, "Reset before a cold request"). No model call. The notice gives the cause. |
+| Cache expiry compaction (TASK-99) | yes | `cache_expiry_compaction` | Between turns, when no turn is due before the prompt cache expires, Pydantic AI `Agent.compact_history` (reason `cache_expiry`) compacts the conversation with the provider compaction, shortly before the expiry (section 11.3). Only when the cost model says that it costs less. The call goes through the meter (purpose `code_compaction`). |
 | harness `WorkLog` | always | none | TASK-167. Records each tool call of a turn with its full result when the tool returns, and each reply, in `.hagent/history/<run>/work-log.jsonl` (`code/work_log.py`). The tools `search_work_log` and `read_work_log` are in the eager set, because the notice of a reset asks for them. They read the log of the agent: all runs that the tree keeps. They read only that log and never reach HA or a knowledge store. The chat reads the original tool results from it. The store cuts one entry to 256 Ki characters. |
 | harness `ResetCompaction` | always | none | TASK-167. The automatic compaction at the effective limit on a model with no provider compaction, and the strategy of `compact_context`. It clears the history down to the first request, the user prompts of the current run and the newest 2 messages, and adds a notice that points the model at the work log and says that the reset kept the prompt of the current turn (TASK-197: the prompts of the current run come before the notice, so that the instructions stay at the start of the system prompt). It removes the prompt of the first request of the conversation (an old turn), and the tool returns of that request, whose calls the reset removed (TASK-207: a return with no call stops the snapshots of each later turn). After a reset that left more than 0.6 of the effective limit, the automatic reset waits until the context passes the effective ceiling. No model call. `StepsResetCompaction` keeps the prompts of the current run only (the harness option would keep the prompt of each old turn, and these hold up to 60,000 characters of events) and gives the removed steps to the steps file (TASK-116). |
 | harness `CompactOnRequest` | always | none | In the eager set (TASK-124), with `prune_tool_result`: the prompt asks for them. The tool `compact_context(focus)`: a reset, refused below 0.2 of the effective limit (section 11.3, "Context management", TASK-121). The reset puts the focus after its notice, and a later reset keeps it. |
 | harness `PruneToolResults` | always | none | The tool `prune_tool_result(tool_call_id, summary)`. |
 | harness `ClampOversizedMessages` | always | none | A standing guard. A part above 50,000 tokens keeps 2,000 characters at each end. It busts the prompt cache; a failed request is the other outcome. |
 | harness `ReportContextUsage` | always | none | The context gauge of the chat, as a share of the effective limit. |
-| harness `Memory` | yes | `capabilities.memory` | The notebook in `knowledge/memory/`, behind the tool executor (section 11.3). Only with the file tools. |
-| harness `Advisor` | yes | `capabilities.advisor` | The model asks the job model `advisor` for advice, at most 100 times in a turn. Local only, so the call goes through the meter (purpose `code_advisor`). The tool is in the eager tool set, so the model sees it with no search (TASK-168). The instructions say when to ask: before a risky or irreversible change to HA or to the agent's own code, after two failed attempts at the same problem, and when a design choice has no clear winner. |
-| harness `BackgroundTools` | yes | `capabilities.background_tools` | `run_command` (also with `hagent invoke`) runs in the background. Each call still goes through the tool executor. |
-| Pydantic AI `FileUnderstanding` | yes | `capabilities.file_understanding` | A file that the chat model cannot read goes to the job model `file_understanding` (purpose `code_file_understanding`). |
-| Pydantic AI `WebSearch` | yes | `capabilities.web_search` | Runs at the provider. The native tool is optional: a model without it leaves it out, and the turn does not fail. No local fallback. |
-| Pydantic AI `WebFetch` | yes | `capabilities.web_fetch` | As `WebSearch`. OpenAI and OpenRouter do not offer it today, so it has no effect there. |
-| harness `SubAgents` | yes | `capabilities.sub_agents` | `delegate_task` runs a helper agent on the installation default `sub_agent` of the setting `job_models` (TASK-168, default gpt-6-luna with reasoning effort low), else on the chat model (purpose `code_sub_agent`) with the same tool functions as the turn, so each of its tool calls goes through the tool executor. A model menu lets the model pick another model for one delegation (TASK-123). The menu holds the sub-agent default, the chat model and each job model of the agent, each with a note. The instructions say: use the lightest model that can do a bounded task (search, summary, test run, data check), and the chat model or a stronger one only for design work or a risky change (TASK-157: the core has no model allowlist). A model is on the menu only if the app knows it and the installation setting `allowed_models` allows it. `delegate_task` refuses a key off the menu before any request. The meter records each delegation with its model, so the turn footer and the step show it. A menu with one model is no menu. Definition files of sub-agents stay off. At most 100 delegations, 1000 requests and 2 hours each, depth 2: runaway detectors only, the cost budget is the real limit. |
-| harness `DynamicWorkflow` | yes | `capabilities.dynamic_workflow` | `run_workflow` runs a Monty script that calls the helper agent on the sub-agent default (TASK-168), else on the chat model. The harness has no model menu for a workflow. At most 100 helper calls, sharing the 1000 requests of the helper. The same tool rule as `SubAgents`. |
-| harness `CodeMode` | yes | `capabilities.code_mode` | `run_code` runs a Monty script that calls the hagent tools of the core (`ha.*`, `knowledge.*`, `llm.*`, `output.set`). Monty has no files and no network. Each tool call goes through the tool executor. The harness `CodeMode` puts a tool either in `run_code` or on the wire. `DirectCodeMode` wraps its own copy of the core tools, so each core tool is also a direct tool (TASK-124). The tool search does not defer the functions of `run_code`. `run_code` is in the eager set. `CodeModeHints` adds `CODE_MODE_GUIDANCE` to the instructions, and `DirectCodeMode` adds `CODE_MODE_TOOL_NOTE` to the `run_code` description: when to use `run_code`, and the cost reason (TASK-173). |
-| harness `TrajectoryJudge` | yes | `capabilities.trajectory_judge` | Every 10 requests, the job model `trajectory_judge` reviews the recent turn and can steer it (purpose `code_judge`). Its review focus states the mode: in shadow mode it steers towards delivery (`SHADOW_FOCUS`), in live mode it keeps its caution (`LIVE_FOCUS`, TASK-114). With an open goal, the focus also holds the goal, its criteria and the milestones. |
-| harness `RefineOutput` | no (TASK-114) | `capabilities.refine_output` | One more request before the turn ends: the model reviews its final text and gives it again. Own instructions (`REFINE_INSTRUCTIONS`, TASK-114): fix real errors and missing parts only, add no caveats or hedges. |
+| harness `Memory` | yes | `memory` | The notebook in `knowledge/memory/`, behind the tool executor (section 11.3). Only with the file tools. |
+| harness `Advisor` | yes | `advisor` | The model asks the job model `advisor` for advice, at most 100 times in a turn. Local only, so the call goes through the meter (purpose `code_advisor`). The tool is in the eager tool set, so the model sees it with no search (TASK-168). The instructions say when to ask: before a risky or irreversible change to HA or to the agent's own code, after two failed attempts at the same problem, and when a design choice has no clear winner. |
+| harness `BackgroundTools` | yes | `background_tools` | `run_command` (also with `hagent invoke`) runs in the background. Each call still goes through the tool executor. |
+| Pydantic AI `FileUnderstanding` | yes | `file_understanding` | A file that the chat model cannot read goes to the job model `file_understanding` (purpose `code_file_understanding`). |
+| Pydantic AI `WebSearch` | yes | `web_search` | Runs at the provider. The native tool is optional: a model without it leaves it out, and the turn does not fail. No local fallback. |
+| Pydantic AI `WebFetch` | yes | `web_fetch` | As `WebSearch`. OpenAI and OpenRouter do not offer it today, so it has no effect there. |
+| harness `SubAgents` | yes | `sub_agents` | `delegate_task` runs a helper agent on the installation default `sub_agent` of the setting `job_models` (TASK-168, default gpt-6-luna with reasoning effort low), else on the chat model (purpose `code_sub_agent`) with the same tool functions as the turn, so each of its tool calls goes through the tool executor. A model menu lets the model pick another model for one delegation (TASK-123). The menu holds the sub-agent default, the chat model and each job model of the agent, each with a note. The instructions say: use the lightest model that can do a bounded task (search, summary, test run, data check), and the chat model or a stronger one only for design work or a risky change (TASK-157: the core has no model allowlist). A model is on the menu only if the app knows it and the installation setting `allowed_models` allows it. `delegate_task` refuses a key off the menu before any request. The meter records each delegation with its model, so the turn footer and the step show it. A menu with one model is no menu. Definition files of sub-agents stay off. At most 100 delegations, 1000 requests and 2 hours each, depth 2: runaway detectors only, the cost budget is the real limit. |
+| harness `DynamicWorkflow` | yes | `dynamic_workflow` | `run_workflow` runs a Monty script that calls the helper agent on the sub-agent default (TASK-168), else on the chat model. The harness has no model menu for a workflow. At most 100 helper calls, sharing the 1000 requests of the helper. The same tool rule as `SubAgents`. |
+| harness `CodeMode` | yes | `code_mode` | `run_code` runs a Monty script that calls the hagent tools of the core (`ha.*`, `knowledge.*`, `llm.*`, `output.set`). Monty has no files and no network. Each tool call goes through the tool executor. The harness `CodeMode` puts a tool either in `run_code` or on the wire. `DirectCodeMode` wraps its own copy of the core tools, so each core tool is also a direct tool (TASK-124). The tool search does not defer the functions of `run_code`. `run_code` is in the eager set. `CodeModeHints` adds `CODE_MODE_GUIDANCE` to the instructions, and `DirectCodeMode` adds `CODE_MODE_TOOL_NOTE` to the `run_code` description: when to use `run_code`, and the cost reason (TASK-173). |
+| harness `TrajectoryJudge` | yes | `trajectory_judge` | Every 10 requests, the job model `trajectory_judge` reviews the recent turn and can steer it (purpose `code_judge`). Its review focus states the mode: in shadow mode it steers towards delivery (`SHADOW_FOCUS`), in live mode it keeps its caution (`LIVE_FOCUS`, TASK-114). With an open goal, the focus also holds the goal, its criteria and the milestones. |
+| harness `RefineOutput` | no (TASK-114) | `refine_output` | One more request before the turn ends: the model reviews its final text and gives it again. Own instructions (`REFINE_INSTRUCTIONS`, TASK-114): fix real errors and missing parts only, add no caveats or hedges. |
 
 Rules:
 

@@ -26,8 +26,10 @@ from pydantic import (
     ConfigDict,
     Field,
     JsonValue,
+    SerializerFunctionWrapHandler,
     StringConstraints,
     WithJsonSchema,
+    model_serializer,
     model_validator,
 )
 from pydantic.json_schema import SkipJsonSchema
@@ -607,43 +609,6 @@ class SandboxLimits(_Model):
     runs_per_turn: int | None = Field(default=None, ge=1, le=10_000)
 
 
-class WorkerLimits(_Model):
-    """Limits of the warm worker of a code agent (design-code-first 9.4).
-
-    A pipeline agent has no worker and ignores them. The wall time, the CPU
-    time and the memory of one invocation come from ``sandbox``
-    (``wall_seconds``, ``cpu_seconds`` and ``run_memory_mb``, under the
-    ``sandbox_limits`` ceiling). The worker is one process, so
-    ``run_memory_mb`` is its address space limit.
-
-    - ``processes``: the most threads of the worker. The kernel counts each
-      thread toward the process limit. bwrap adds two. The guard of the
-      app stops a worker with more threads (TASK-187): the kernel limit of
-      the worker also holds room for one command of a turn.
-    - ``idle_cpu_seconds``: the most CPU time of the worker while no
-      invocation runs, for each idle period.
-    - ``idle_minutes``: a worker with no invocation for this time stops.
-    - ``life_hours`` and ``life_invocations``: the app replaces a worker
-      after this time or this count, at the next idle moment.
-    - ``output_kb``: the most stdout and stderr of one invocation that the
-      record keeps. The app cuts the rest.
-    - ``tool_calls``: the most calls of one invocation through the client
-      library. Past it, a call fails with ``tool_call_limit``.
-    - ``model_calls``: the most ``llm.ask`` and ``llm.decide`` calls of one
-      invocation. Past it, a call fails with ``model_call_limit``. The
-      ``max_model_calls`` guardrail of the core also applies.
-    """
-
-    processes: int = Field(default=32, ge=1, le=64)
-    idle_cpu_seconds: int = Field(default=10, ge=1, le=600)
-    idle_minutes: int = Field(default=30, ge=1, le=1440)
-    life_hours: int = Field(default=24, ge=1, le=168)
-    life_invocations: int = Field(default=10_000, ge=1, le=1_000_000)
-    output_kb: int = Field(default=64, ge=1, le=1024)
-    tool_calls: int = Field(default=100_000, ge=1, le=10_000_000)
-    model_calls: int = Field(default=1000, ge=0, le=100_000)
-
-
 # The stop limits of a code turn that TASK-80.2 removed, and the operator
 # goal that TASK-100 removed (the agent distils its goal from the operator
 # instructions). An old definition that holds them still loads.
@@ -714,52 +679,27 @@ class TurnLimits(_Model):
         return data
 
 
-class Capabilities(_Model):
-    """The Pydantic AI and harness capabilities of the conversation turns of
-    a code agent (design-code-first 19). A pipeline agent ignores them.
-
-    Each capability is on by default, except ``refine_output`` (TASK-114:
-    off for new code agents; a stored definition keeps its explicit value).
-    ``false`` turns a capability off for the turns of the agent.
-    ``docs/design-code-first.md`` section 19 describes each one: what it
-    adds, its model calls and its safety rules.
-    """
-
-    thinking: bool = True
-    announce_working_directory: bool = True
-    report_stale_files: bool = True
-    current_time: bool = True
-    goal: bool = True
-    report_tool_errors: bool = True
-    handle_deferred_tool_calls: bool = True
-    planning: bool = True
-    smart_search: bool = True
-    tool_search: bool = True
-    use_thread_executor: bool = True
-    native_compaction: bool = True
-    cache_expiry_compaction: bool = True
-    cold_cache_reset: bool = True
-    memory: bool = True
-    advisor: bool = True
-    background_tools: bool = True
-    file_understanding: bool = True
-    web_search: bool = True
-    web_fetch: bool = True
-    sub_agents: bool = True
-    dynamic_workflow: bool = True
-    code_mode: bool = True
-    trajectory_judge: bool = True
-    refine_output: bool = False
-
-
 class Assist(_Model):
     """Assist exposure (design section 15). Off by default."""
 
     enabled: bool = False
 
 
+# The turn limits of the budget (TASK-82.1). They are harness fields
+# (``budget.max_tool_calls`` and ``budget.max_tokens``): only a kind that
+# takes them has a value. For another kind, the definition drops them, so
+# the next save leaves them out.
+TURN_LIMIT_FIELDS = ("max_tool_calls", "max_tokens")
+DEFAULT_MAX_TOOL_CALLS = 10_000
+DEFAULT_MAX_TOKENS = 200_000
+
+
 class Budget(_Model):
     """The daily cost limit and the limits for one agent turn.
+
+    ``max_tool_calls`` and ``max_tokens`` are harness fields (TASK-82.1):
+    a kind that takes them always has a value (the default fills it). A
+    kind that does not take them has ``None``, and no dump holds them.
 
     ``daily_usd`` ``None`` means the default agent budget of the settings
     (USD 0.50 unless the user changes it). ``GET api/agents/defaults`` fills
@@ -767,8 +707,28 @@ class Budget(_Model):
     """
 
     daily_usd: float | None = Field(default=None, ge=0, le=1000)
-    max_tool_calls: int = Field(default=10_000, ge=1, le=1_000_000)
-    max_tokens: int = Field(default=200_000, ge=1000, le=10_000_000)
+    max_tool_calls: int | None = Field(default=None, ge=1, le=1_000_000)
+    max_tokens: int | None = Field(default=None, ge=1000, le=10_000_000)
+
+    @model_serializer(mode="wrap")
+    def _leave_out_turn_limits(self, handler: SerializerFunctionWrapHandler) -> Any:
+        """Leave out a turn limit that the kind does not take (``None``)."""
+        data = handler(self)
+        if isinstance(data, dict):
+            for key in TURN_LIMIT_FIELDS:
+                if key in data and data[key] is None:
+                    del data[key]
+        return data
+
+    @property
+    def tool_calls_limit(self) -> int:
+        """``max_tool_calls``, or its default when the kind takes no value."""
+        return self.max_tool_calls or DEFAULT_MAX_TOOL_CALLS
+
+    @property
+    def tokens_limit(self) -> int:
+        """``max_tokens``, or its default when the kind takes no value."""
+        return self.max_tokens or DEFAULT_MAX_TOKENS
 
 
 type CoalesceSource = Literal["event", "schedule"]
@@ -1129,9 +1089,12 @@ class AgentDefinition(_Model):
     workspace: WorkspaceConfig = WorkspaceConfig()
     tool_results: ToolResults = ToolResults()
     sandbox: SandboxLimits = SandboxLimits()
-    worker: WorkerLimits = WorkerLimits()
+    # Removed by TASK-82.1: the fixed internal limits and capabilities of
+    # ``code/fixed.py`` replace them. Old data still loads: the fields
+    # take any value, and ``_drop_fixed`` clears them.
+    worker: SkipJsonSchema[Any] = Field(default=None, exclude=True, repr=False)
     turns: TurnLimits = TurnLimits()
-    capabilities: Capabilities = Capabilities()
+    capabilities: SkipJsonSchema[Any] = Field(default=None, exclude=True, repr=False)
     skills: Annotated[tuple[SkillRef, ...], Field(max_length=MAX_SKILL_REFS)] = ()
     # The library skills of a code agent (TASK-115): names of skills in the
     # skill library of the app. Each turn loads them read-only. ``None`` at
@@ -1156,6 +1119,37 @@ class AgentDefinition(_Model):
         A time trigger with ``deliver = "conversation"`` replaces it."""
         if self.wake_up is not None:
             object.__setattr__(self, "wake_up", None)
+        return self
+
+    @model_validator(mode="after")
+    def _drop_fixed(self) -> Self:
+        """Drop the removed worker limits and capability flags (TASK-82.1)
+        from old data."""
+        if self.worker is not None:
+            object.__setattr__(self, "worker", None)
+        if self.capabilities is not None:
+            object.__setattr__(self, "capabilities", None)
+        return self
+
+    @model_validator(mode="after")
+    def _turn_limits(self) -> Self:
+        """A kind that takes the turn limits of the budget gets their
+        defaults. Another kind drops them (TASK-82.1)."""
+        budget = self.budget
+        update: dict[str, Any] = {}
+        defaults = {
+            "max_tool_calls": DEFAULT_MAX_TOOL_CALLS,
+            "max_tokens": DEFAULT_MAX_TOKENS,
+        }
+        for key, default in defaults.items():
+            value = getattr(budget, key)
+            if DESCRIPTORS.takes(self, f"budget.{key}"):
+                if value is None:
+                    update[key] = default
+            elif value is not None:
+                update[key] = None
+        if update:
+            object.__setattr__(self, "budget", budget.model_copy(update=update))
         return self
 
     @model_validator(mode="after")

@@ -44,6 +44,7 @@ if TYPE_CHECKING:
 
 from helpers.agents import definition
 from helpers.fake_ha import FakeHA
+from helpers.fixed import apply_fixed, pop_fixed
 from helpers.home import populate
 from helpers.wait import wait_until
 
@@ -724,8 +725,10 @@ class Harness:
         """
         changes.setdefault("name", f"Agent {len(await self.agents.list_agents())}")
         decision_model: Mapping[str, Any] | None = changes.pop("decision_model", None)
+        fixed = pop_fixed(changes)
         data = definition(**changes)
         agent = await self.agents.create(AgentDefinition.from_json(json.dumps(data)))
+        apply_fixed(agent.id, fixed)
         if decision_model is None:
             return agent
         return await set_decision_model(self.db, agent.id, decision_model)
