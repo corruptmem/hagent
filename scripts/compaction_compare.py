@@ -55,7 +55,11 @@ Terms:
   answer cost is the metered cost of the answer run. The script runs offline
   on a cold cache: the live cache read of a compaction request is TASK-213.
 
-It writes ``report.md`` and ``rows.json`` to ``--out``.
+It writes ``report.md`` and ``rows.json`` to ``--out`` after each point, so
+a failure keeps the rows of the earlier points. A failure of the question
+model or of the baseline run goes into ``point_error`` of the rows of its
+point. An Anthropic compaction request sends ``max_tokens``
+(``--compaction-max-tokens``, the app default), as the app does.
 """
 
 from __future__ import annotations
@@ -73,7 +77,9 @@ from typing import Any
 from hagent_app.code.compaction_steps import STEPS_FILE, StepsResetCompaction
 from hagent_app.code.conversation import RESET_KEEP_MESSAGES
 from hagent_app.code.work_log import WORK_LOG_FILE, read_entries
+from hagent_app.providers.anthropic_model import output_limit
 from hagent_app.providers.cache import CacheTable
+from hagent_app.providers.config import ProvidersConfig
 from hagent_app.providers.errors import PriceUnknownError
 from hagent_app.providers.prices import TokenUsage
 from pydantic_ai import Agent
@@ -86,6 +92,8 @@ from pydantic_ai.messages import (
     UserPromptPart,
 )
 from pydantic_ai.models import Model, ModelRequestContext, ModelRequestParameters
+from pydantic_ai.settings import ModelSettings
+from pydantic_ai.usage import UsageLimits
 from pydantic_ai_harness.compaction import compact_now, estimate_token_count
 from pydantic_ai_harness.step_persistence import FileStepStore
 from pydantic_ai_harness.work_log import WorkLog, WorkLogEntry, WorkLogRecord
@@ -96,9 +104,9 @@ import compaction_eval as ce
 STRATEGIES = ("reset", "summary")
 # The conversation ID of the answer runs (the work log of a point).
 LOG_ID = "compaction-compare"
-# Tool calls of one answer run: the questions of a point, each with a
-# search and a read, and some slack.
-MAX_ANSWER_TOOL_CALLS = 3
+# Tool calls of one answer run: a search and a read for each question,
+# plus this slack.
+ANSWER_TOOL_CALL_SLACK = 3
 
 ANSWER_PROMPT = """\
 Answer each question below about the earlier work of this conversation. \
@@ -297,7 +305,21 @@ async def run_reset(
     )
 
 
-async def run_summary(model: Model, messages: list[ModelMessage]) -> list[ModelMessage]:
+def compaction_settings(spec: str, max_tokens: int | None) -> ModelSettings | None:
+    """The settings of a compaction request of the chat model of ``spec``.
+    An ``anthropic`` model sends ``max_tokens`` as the app does
+    (``compaction_max_output_tokens``, cut to the model maximum)."""
+    provider, model = ce.parse_model_spec(spec)
+    if provider != "anthropic" or max_tokens is None:
+        return None
+    return {"max_tokens": output_limit(model, max_tokens)}
+
+
+async def run_summary(
+    model: Model,
+    messages: list[ModelMessage],
+    settings: ModelSettings | None = None,
+) -> list[ModelMessage]:
     """The on-demand compaction of ``model``: the history and the summary
     response."""
     params = ModelRequestParameters()
@@ -306,7 +328,7 @@ async def run_summary(model: Model, messages: list[ModelMessage]) -> list[ModelM
         ModelRequestContext(
             model=model,
             messages=prepared,
-            model_settings=None,
+            model_settings=settings,
             model_request_parameters=params,
         )
     )
@@ -329,10 +351,12 @@ async def answer_with_log(
         model,
         capabilities=[WorkLog(log)] if log is not None else [],
     )
+    limit = 2 * len(questions) + ANSWER_TOOL_CALL_SLACK
     result = await agent.run(
         ANSWER_PROMPT.format(questions=listed),
         message_history=ce.pair_tool_calls(history),
         conversation_id=LOG_ID,
+        usage_limits=UsageLimits(tool_calls_limit=limit),
     )
     calls = sum(
         isinstance(p, ToolCallPart)
@@ -354,6 +378,9 @@ class Options:
     baseline: bool = True
     work_log: bool = True
     cache_lifetime: str | None = None
+    # The ``max_tokens`` of an Anthropic compaction request (the app
+    # setting ``compaction_max_output_tokens``).
+    compaction_max_tokens: int | None = ProvidersConfig().compaction_max_output_tokens
 
 
 @dataclass(slots=True)
@@ -376,6 +403,8 @@ class Row:
     answer: dict[str, Any] = field(default_factory=dict)
     answer_tool_calls: int = 0
     error: str | None = None
+    # A failure of the question model or of the baseline run of the point.
+    point_error: str | None = None
 
 
 def next_turn_usd(
@@ -413,7 +442,10 @@ async def _compact(  # noqa: PLR0913 - keyword-only parts
             out = await run_reset(point.messages, log)
         else:
             chat = models.chat.metered("compaction", ledger, pricer)
-            out = await run_summary(chat, point.messages)
+            settings = compaction_settings(
+                models.chat.spec, options.compaction_max_tokens
+            )
+            out = await run_summary(chat, point.messages, settings)
     except Exception as err:
         row.error = f"{type(err).__name__}: {err}"
         row.compaction = ledger.totals()
@@ -485,7 +517,12 @@ async def compare_point(
     ]
     eval_ledger = ce.Ledger()
     bank = ce.QuestionBank(models.question.metered("question", eval_ledger, pricer))
-    questions = await bank.pick(removed, options.questions) if compacted else []
+    questions: list[ce.Question] = []
+    if compacted:
+        try:
+            questions = list(await bank.pick(removed, options.questions))
+        except Exception as err:
+            _point_error(rows, f"questions: {type(err).__name__}: {err}")
     tools = log if options.work_log else None
     for row in rows:
         out = compacted.get(row.strategy)
@@ -493,7 +530,13 @@ async def compare_point(
             await _answer(row, out, questions, tools, models=models, pricer=pricer)
     if options.baseline and questions:
         chat = models.chat.metered("baseline", eval_ledger, pricer)
-        answers, _ = await answer_with_log(chat, messages, questions, tools)
+        try:
+            answers, _ = await answer_with_log(chat, messages, questions, tools)
+        except Exception as err:
+            # The full history at a point is near the context window, so
+            # the provider can refuse it.
+            _point_error(rows, f"baseline: {type(err).__name__}: {err}")
+            return rows
         for row in rows:
             for q, given in zip(row.questions, answers, strict=False):
                 q.baseline_answer = given
@@ -505,13 +548,26 @@ async def compare_point(
     return rows
 
 
+def _point_error(rows: Sequence[Row], text: str) -> None:
+    for row in rows:
+        row.point_error = text
+
+
 async def compare(
-    points: Sequence[Point], models: ce.Models, pricer: ce.Pricer, options: Options
+    points: Sequence[Point],
+    models: ce.Models,
+    pricer: ce.Pricer,
+    options: Options,
+    out: Path | None = None,
 ) -> list[Row]:
+    """Each point in turn. With ``out``, the output is written after each
+    point, so a failure keeps the rows of the earlier points."""
     rows: list[Row] = []
     for point in points:
         print(f"point {point.id}", file=sys.stderr)
         rows.extend(await compare_point(point, models, pricer, options))
+        if out is not None:
+            write_output(out, rows, options)
     return rows
 
 
@@ -566,7 +622,7 @@ def report(rows: Sequence[Row], options: Options) -> str:
                 f"{ce._num(r.tokens_after)} | {ce._pct(r.recall)} | "
                 f"{ce._pct(r.baseline_recall)} | "
                 f"{_usd(r.compaction.get('cost_usd'))} | {_usd(r.next_turn_usd)} | "
-                f"{r.answer_tool_calls} | {r.error or ''} |"
+                f"{r.answer_tool_calls} | {r.error or r.point_error or ''} |"
             )
     return "\n".join(lines) + "\n"
 
@@ -614,6 +670,12 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--no-baseline", action="store_true")
     parser.add_argument("--no-work-log", action="store_true")
     parser.add_argument("--cache-lifetime", help="for example 5m or 1h")
+    parser.add_argument(
+        "--compaction-max-tokens",
+        type=int,
+        default=ProvidersConfig().compaction_max_output_tokens,
+        help="max_tokens of an Anthropic compaction (app default)",
+    )
     parser.add_argument("--price-overrides", help="JSON file, as the app option")
     parser.add_argument("--openrouter-prices", action="store_true")
     return parser.parse_args(argv)
@@ -632,6 +694,7 @@ def options_of(args: argparse.Namespace) -> Options:
         baseline=not args.no_baseline,
         work_log=not args.no_work_log,
         cache_lifetime=args.cache_lifetime,
+        compaction_max_tokens=args.compaction_max_tokens,
     )
 
 
@@ -649,7 +712,7 @@ async def main(
     )
     models = ce.Models(chat=chat, summary=chat, question=question)
     points = await load_points(args.history, every=args.points == "all", last=args.last)
-    rows = await compare(points, models, ce._pricer(args), options)
+    rows = await compare(points, models, ce._pricer(args), options, out=args.out)
     write_output(args.out, rows, options)
     print(f"wrote {args.out / 'report.md'} and {args.out / 'rows.json'}")
     return 0

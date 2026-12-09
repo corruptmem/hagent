@@ -25,10 +25,19 @@ from hagent_app.providers.config import (
     ProvidersConfig,
     configured_keys,
 )
-from hagent_app.providers.errors import MissingKeyError, request_id_of
+from hagent_app.providers.errors import (
+    MissingKeyError,
+    provider_request_id,
+    request_id_of,
+)
 from hagent_app.providers.prices import PICO
 from helpers.fake_providers import Reply, route
 from pydantic_ai import Agent
+from pydantic_ai.exceptions import (
+    ModelOverloadedError,
+    ModelQuotaExceededError,
+    ModelUnavailableError,
+)
 from pydantic_ai.messages import (
     CompactionPart,
     ModelRequest,
@@ -452,6 +461,78 @@ async def test_other_providers_send_no_max_tokens(providers_env: Any) -> None:
         "openrouter", "anthropic/claude-opus-5.5", agent_id=None
     )
     assert "max_tokens" not in (routed.settings or {})
+
+
+# ------------------------------------------------------------ errors
+
+
+async def test_an_overload_is_retryable_and_keeps_the_request_id(
+    providers_env: Any,
+) -> None:
+    """N2: HTTP 529 ``overloaded_error`` gives ``ModelOverloadedError``, a
+    ``ModelUnavailableError`` that the runtime retries."""
+    env = await _env(providers_env)
+    env.fake.reply(
+        route("anthropic", MESSAGES),
+        Reply(
+            status=529,
+            json_body={
+                "type": "error",
+                "error": {"type": "overloaded_error", "message": "Overloaded"},
+            },
+            headers={"request-id": "req_529"},
+        ),
+    )
+    metered = env.component.chat_model("anthropic", MODEL, agent_id="a1")
+    with pytest.raises(ModelOverloadedError) as caught:
+        await Agent(metered).run("Colour?")
+    assert isinstance(caught.value, ModelUnavailableError)
+    assert provider_request_id(caught.value) == "req_529"
+
+
+async def test_a_low_credit_balance_is_a_quota_error(providers_env: Any) -> None:
+    """N2: "credit balance is too low" gives ``ModelQuotaExceededError``,
+    which the runtime does not retry."""
+    env = await _env(providers_env)
+    env.fake.reply(
+        route("anthropic", MESSAGES),
+        Reply(
+            status=400,
+            json_body={
+                "type": "error",
+                "error": {
+                    "type": "invalid_request_error",
+                    "message": "Your credit balance is too low to access the API.",
+                },
+            },
+        ),
+    )
+    metered = env.component.chat_model("anthropic", MODEL, agent_id="a1")
+    with pytest.raises(ModelQuotaExceededError):
+        await Agent(metered).run("Colour?")
+
+
+async def test_an_error_in_the_first_stream_event_keeps_the_request_id(
+    providers_env: Any,
+) -> None:
+    """N1: Pydantic AI reads the first event before the stream starts. An
+    error event there keeps the ``request-id`` of the response."""
+    env = await _env(providers_env)
+    error = {
+        "type": "error",
+        "error": {"type": "overloaded_error", "message": "Overloaded"},
+    }
+    env.fake.reply(
+        route("anthropic", MESSAGES),
+        Reply(
+            text=f"event: error\ndata: {json.dumps(error)}\n\n",
+            headers={"content-type": "text/event-stream", "request-id": "req_sse"},
+        ),
+    )
+    metered = env.component.chat_model("anthropic", MODEL, agent_id="a1")
+    with pytest.raises(Exception) as caught:
+        await Agent(metered).run("Colour?")
+    assert provider_request_id(caught.value) == "req_sse"
 
 
 # ------------------------------------------------------------ others

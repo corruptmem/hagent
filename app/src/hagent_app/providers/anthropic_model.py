@@ -23,8 +23,12 @@ reset.
   timeout of the SDK client. The model gives the call a copy of the
   client with ``compaction_timeout``. A context variable holds the copy,
   so a concurrent request of the model keeps the normal client.
-- An error in the first event of a stream gets the request ID of the
-  stream (TASK-91), as for the other chat models.
+- An error after the first event of a stream (for example a stream that
+  stops with no events after it) gets the request ID of the stream
+  (TASK-91), as for the other chat models. Pydantic AI reads the first
+  event before ``_process_streamed_response``. An error in that event is
+  a ``ModelHTTPError`` with the response headers, and
+  ``errors.request_id_of`` reads the ``request-id`` there.
 
 The SDK client does not retry (``max_retries=0``): the runtime retries
 around the meter (``retry.py``).
@@ -96,6 +100,8 @@ class AnthropicChatModel(AnthropicModel):
     async def _process_streamed_response(
         self, response: Any, *args: Any, **kwargs: Any
     ) -> Any:
+        """Attach the request ID to an error after the first event (module
+        docstring)."""
         try:
             return await super()._process_streamed_response(response, *args, **kwargs)
         except Exception as err:

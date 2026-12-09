@@ -179,7 +179,10 @@ def _without_own_searches(messages: list[dict[str, Any]]) -> list[dict[str, Any]
 class FakeAnthropic:
     """The fake Messages API and the fake question model."""
 
-    def __init__(self) -> None:
+    def __init__(self, *, refuse_full_history: bool = False) -> None:
+        # True: refuse each answer request on the full history (the
+        # baseline), as the provider refuses a prompt that is too long.
+        self.refuse_full_history = refuse_full_history
         self.tags: dict[str, str] = {}
         self.bodies: list[dict[str, Any]] = []
         self.headers: list[dict[str, str]] = []
@@ -248,6 +251,22 @@ class FakeAnthropic:
         body = json.loads(request.content)
         self.bodies.append(body)
         self.headers.append(dict(request.headers))
+        raw = json.dumps(body["messages"])
+        if (
+            self.refuse_full_history
+            and "Which value has the tag" in raw
+            and "sensor_value_1\\n" in raw
+        ):
+            return httpx2.Response(
+                400,
+                json={
+                    "type": "error",
+                    "error": {
+                        "type": "invalid_request_error",
+                        "message": "prompt is too long",
+                    },
+                },
+            )
         reply = self._reply(body)
         if body.get("stream"):
             sse = sse_from_json(reply)
@@ -341,6 +360,8 @@ async def test_the_comparison_runs_end_to_end_with_a_fake_anthropic_model(
     assert by["summary"]["compaction"]["cost_usd"] > 0
     compactions = [b for b in fake.bodies if "compaction" in b]
     assert len(compactions) == 1
+    # The compaction sends the app compaction limit (N3 of the review).
+    assert compactions[0]["max_tokens"] == 16_000
     index = fake.bodies.index(compactions[0])
     assert "compact-2026-09-04" in fake.headers[index].get("anthropic-beta", "")
     # A later request sends the summary, not the history before it.
@@ -398,3 +419,38 @@ async def test_a_model_without_on_demand_compaction_gives_an_error_row(
     [row] = rows
     assert row.error is not None
     assert row.questions == []
+
+
+async def test_a_failed_baseline_keeps_the_rows_of_each_point(
+    tmp_path: Path,
+) -> None:
+    """S2: the provider refuses the baseline on the full history. Each
+    point records the failure, and the output holds the rows."""
+    brain = await _store(tmp_path)
+    fake = FakeAnthropic(refuse_full_history=True)
+    out = tmp_path / "out"
+    code = await cc.main(
+        [
+            str(brain),
+            "--chat-model",
+            CHAT,
+            "--question-model",
+            QUESTION,
+            "--questions",
+            "2",
+            "--points",
+            "all",
+            "--out",
+            str(out),
+        ],
+        build=fake.build,
+    )
+    assert code == 0
+    rows = json.loads((out / "rows.json").read_text())
+    assert {r["point"] for r in rows} == {"history/run-1#1", "history/run-1#2"}
+    for row in rows:
+        assert row["error"] is None
+        assert row["recall"] == 1.0
+        assert row["baseline_recall"] is None
+        assert row["point_error"].startswith("baseline: ")
+    assert "baseline: " in (out / "report.md").read_text()
