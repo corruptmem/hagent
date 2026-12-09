@@ -1012,3 +1012,9 @@ def retire_code_private_stores(conn: sqlite3.Connection) -> list[RetiredStore]:
                 )
             done.append(RetiredStore(agent.id, store.id, store.name, action))
     return done
+
+
+def agent_kinds(conn: sqlite3.Connection) -> dict[str, str]:
+    """The kind of each agent, also of a deleted one (TASK-208.4). The
+    trigger ``agents_kind_on_create`` sets ``agents.kind`` from version 1."""
+    return {str(r[0]): str(r[1]) for r in conn.execute("SELECT id, kind FROM agents")}

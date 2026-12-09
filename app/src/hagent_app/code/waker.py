@@ -219,6 +219,7 @@ from hagent_app.providers.meter import (
     SpentBudget,
     current_operator,
 )
+from hagent_app.settings.model import DEFAULT_COMMIT_REMINDER_HOURS
 from hagent_app.storage.database import transaction
 
 if TYPE_CHECKING:
@@ -501,7 +502,11 @@ class CacheCompactor(Protocol):
 class WakeParts:
     """The parts of the app that the service uses.
 
-    - ``enabled``: the setting ``code_agents``.
+    - ``enabled``: false once the runtime closes (code agents are always
+      on, TASK-82.1).
+    - ``commit_reminder_hours``: the ``commit_reminder_hours`` setting of
+      the code harness (TASK-82.1). The definition field
+      ``turns.commit_reminder_hours`` of an agent wins when it is set.
     - ``repos``: the repository service, for the dirty check.
     - ``next_conversation``: the next due time of the conversation
       triggers of an agent, or ``None`` (TASK-160). The cache expiry check
@@ -511,7 +516,7 @@ class WakeParts:
       agent pays from is spent (TASK-131). With it, no turn starts while
       the budget is spent.
     - ``operator_left``: the rest of the budget that an operator turn of
-      an agent pays from (TASK-142): the installation budget only. 0 or
+      an agent pays from (TASK-142): the budget of its harness only. 0 or
       less while it is spent, ``None`` when the app cannot tell. Without
       it, a spent budget holds the chat messages too.
     - ``stale_outputs``: the stale required outputs of an agent in its
@@ -537,6 +542,7 @@ class WakeParts:
     outages: Callable[[], OutageView | None] = lambda: None
     holds: BudgetHolds | None = None
     now: Callable[[], datetime] = lambda: datetime.now(UTC)
+    commit_reminder_hours: Callable[[], int] = lambda: DEFAULT_COMMIT_REMINDER_HOURS
 
 
 @dataclass(slots=True)
@@ -2293,7 +2299,7 @@ class Waker:
             if self.running(agent.id):
                 state = "busy"
             elif agent.id not in pending or any(
-                b.agent_id not in keys for b in await holds.spent_budgets(agent.id)
+                b.payer not in keys for b in await holds.spent_budgets(agent.id)
             ):
                 state = "idle"
             else:
@@ -2420,7 +2426,9 @@ class Waker:
             return
         changes = await repos.git(agent.id).changes()
         now = self.parts.now()
-        interval = timedelta(hours=agent.definition.turns.commit_reminder_hours)
+        own = agent.definition.turns.commit_reminder_hours
+        hours = own if own is not None else self.parts.commit_reminder_hours()
+        interval = timedelta(hours=hours)
 
         def check(conn: sqlite3.Connection) -> None:
             with transaction(conn):

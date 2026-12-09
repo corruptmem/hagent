@@ -59,7 +59,6 @@ FLOW_ATTRIBUTES = {"min": 20, "max": 80, "step": 1, "friendly_name": "Flow"}
 @pytest.fixture
 async def h(tmp_path: Path) -> AsyncIterator[Harness]:
     async with harness(tmp_path) as value:
-        value.agents._code_agents = lambda: True
         await value.ha.set_state(FLOW, "65.0", FLOW_ATTRIBUTES)
         await value.ha.set_state(THERMO, "heat", {"temperature": 21.0})
         await value.ha.set_state(LIGHT, "off")
@@ -75,7 +74,6 @@ async def hr(tmp_path: Path) -> AsyncIterator[tuple[Harness, Rig]]:
     (tmp_path / "h").mkdir()
     (tmp_path / "rig").mkdir()
     async with harness(tmp_path / "h") as value:
-        value.agents._code_agents = lambda: True
         await value.ha.set_state(FLOW, "65.0", FLOW_ATTRIBUTES)
         await _wait_for(value, FLOW, "65.0")
         rig = await make_rig(

@@ -75,7 +75,7 @@ async def _rig(fake_ha: FakeHA, data_dir: Path) -> AsyncIterator[Rig]:
     http = HttpServer(host="127.0.0.1", port=0)
     settings = SettingsComponent(http.events)
     http.add_routes(settings.routes())
-    agents = AgentsComponent(http.events, code_agents=settings.code_agents)
+    agents = AgentsComponent(http.events)
     http.add_routes(agents.routes())
     repos = ReposComponent(http.events)
     app = App(config, [settings, agents, repos, http])
@@ -96,7 +96,6 @@ async def test_agent_commit_moves_changed_and_survives_a_restart(
 ) -> None:
     """AC1, AC3 and AC4."""
     async with _rig(fake_ha, tmp_path) as rig:
-        await rig.call("PATCH", "/api/settings", {"code_agents": True})
         created = await rig.call(
             "POST", "/api/agents", {"definition": definition(kind="code")}
         )
@@ -130,7 +129,6 @@ async def test_app_and_operator_commits_do_not_move_the_code_commit(
 ) -> None:
     """AC2."""
     async with _rig(fake_ha, tmp_path) as rig:
-        await rig.call("PATCH", "/api/settings", {"code_agents": True})
         created = await rig.call(
             "POST", "/api/agents", {"definition": definition(kind="code")}
         )

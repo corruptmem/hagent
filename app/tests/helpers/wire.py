@@ -266,7 +266,6 @@ async def wire_rig(tmp_path: Path, tests: Any) -> AsyncIterator[WireRig]:
     if shutil.which("git") is None:
         pytest.skip("needs git")
     async with harness(tmp_path) as h:
-        h.agents._code_agents = lambda: True
         script = Script()
         fake = ScriptedProviders(script)
         data = tmp_path / "data"

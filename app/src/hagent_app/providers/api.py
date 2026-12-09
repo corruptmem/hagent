@@ -34,7 +34,8 @@ def catalogue_listing(
     """The catalogue entries that match the filters, and the state of each
     source. ``total`` counts the matches before the limit. Each entry has:
 
-    - ``allowed``: the installation list of allowed models allows it;
+    - ``allowed``: the list of allowed models of one harness or more allows
+      it; ``allowed_kinds`` names those harnesses;
     - ``price_known``: the meter has a price for it. When it is false (no
       price, or a dynamic one), a call fails with ``provider_error``
       (``PriceUnknownError``), unless
@@ -51,7 +52,9 @@ def catalogue_listing(
             {
                 **e.to_data(),
                 "price_known": providers.price_known(e.provider, e.model),
-                "allowed": providers.model_allowed(e.provider, e.model),
+                # TASK-208.4: the harnesses whose allowed models list it.
+                "allowed": bool(kinds := providers.allowed_kinds(e.provider, e.model)),
+                "allowed_kinds": kinds,
             }
             for e in shown
         ],

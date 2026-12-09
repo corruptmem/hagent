@@ -18,13 +18,19 @@ if TYPE_CHECKING:
 
 
 def check_known_model(
-    env: ToolEnv, provider: str, model: str, *, decision: bool = False
+    env: ToolEnv,
+    provider: str,
+    model: str,
+    *,
+    decision: bool = False,
+    kind: str | None = None,
 ) -> None:
     """Refuse a model that the app does not know (TASK-157): raise
     ``ScopeDeniedError`` with ``model_unknown``. The provider checks each
     call too; this check gives the error at the write, when the agent can
-    still fix the ID."""
+    still fix the ID. ``kind`` names the harness of the caller: a decision
+    model must be one of that harness (TASK-208.4)."""
     if env.models is None:
         return
-    if not env.models.model_known(provider, model, decision=decision):
+    if not env.models.model_known(provider, model, decision=decision, kind=kind):
         raise ScopeDeniedError("model_unknown", unknown_message(provider, model))

@@ -26,6 +26,7 @@ import pytest
 from hagent_app.agents.models import Agent
 from hagent_app.app import AppContext
 from hagent_app.code import records
+from hagent_app.code import runtime as runtime_module
 from hagent_app.code import worker as worker_module
 from hagent_app.code.component import _reload_for_build
 from hagent_app.code.contract import (
@@ -1074,19 +1075,6 @@ async def test_an_idle_worker_stops_after_the_idle_time(rig: Rig) -> None:
     assert again.ok and again.record.worker_id != worker.id
 
 
-async def test_the_cap_on_resident_workers_holds(rig: Rig) -> None:
-    rig.max_workers[0] = 2
-    agents = [await rig.add_agent(name=f"A{n}") for n in range(3)]
-    for agent in agents:
-        rig.handler(agent, code("def handle(inv):\n    return None"))
-    for n, agent in enumerate(agents):
-        rig.clock.now += 1
-        assert (await rig.invoke(agent, f"inv-{n}")).ok
-        assert len(rig.runtime.live_workers()) <= 2
-    # The least recently used worker (the first agent) stopped.
-    assert set(rig.runtime.live_workers()) == {agents[1].id, agents[2].id}
-
-
 async def test_a_worker_is_replaced_at_the_end_of_its_life(rig: Rig) -> None:
     agent = await rig.add_agent(worker={"life_invocations": 2})
     rig.handler(agent, code("def handle(inv):\n    return None"))
@@ -1100,8 +1088,10 @@ async def test_a_worker_is_replaced_at_the_end_of_its_life(rig: Rig) -> None:
     assert first.stop_reason == "replaced"
 
 
-async def test_app_start_starts_the_most_recent_agents_first(rig: Rig) -> None:
-    rig.max_workers[0] = 2
+async def test_app_start_starts_the_most_recent_agents_first(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(runtime_module, "PRESTART_WORKERS", 2)
     agents = [await rig.add_agent(name=f"A{n}") for n in range(3)]
     for agent in agents:
         rig.handler(agent, code("def handle(inv):\n    return None"))
@@ -1146,37 +1136,6 @@ async def test_app_start_starts_the_most_recent_agents_first(rig: Rig) -> None:
 def _router_ctx(rig: Rig) -> AppContext:
     config = Config(ha_url="http://127.0.0.1:1", ha_token="t", data_dir=rig.base)  # noqa: S106
     return AppContext(config, rig.db, None, None, "test")  # type: ignore[arg-type]
-
-
-async def test_with_code_agents_off_nothing_changes(rig: Rig) -> None:
-    rig.flag[0] = False
-    agent = await rig.add_agent()
-    router = RouterComponent(turns=None)  # type: ignore[arg-type]
-    router.code = rig.runtime  # type: ignore[assignment]  # no chat or test here
-    await router.start(_router_ctx(rig))
-    try:
-        result = await router.invoke(InvocationRequest(agent.id, "event"))
-        # A chat message and a test invocation behave as before TASK-68.
-        chat = await router.invoke(
-            InvocationRequest(agent.id, "chat", text="hi", conversation_id="chat")
-        )
-        dry = await router.test(agent.id, text="x")
-    finally:
-        await router.stop()
-    assert result.status == "error"
-    assert result.error_code == "code_runtime_missing"
-    assert (chat.status, chat.error_code, chat.path) == (
-        "error",
-        "code_runtime_missing",
-        None,
-    )
-    assert (dry.result.error_code, dry.code) == ("code_runtime_missing", None)
-    assert rig.runtime.live_workers() == {}
-    assert not (rig.repos.paths(agent.id).base / RUN_DIR).exists()
-    count = await rig.db.run(
-        lambda c: c.execute("SELECT count(*) FROM code_invocations").fetchone()[0]
-    )
-    assert count == 0
 
 
 async def test_the_router_runs_a_code_agent_and_applies_on_failure(

@@ -1,11 +1,11 @@
 ---
 id: TASK-210.3
 title: 'Machine harness: outer shell, machine lifecycle and the channel server'
-status: In Progress
+status: Done
 assignee:
   - '@claude'
 created_date: '2026-12-08 18:06'
-updated_date: '2026-12-09 05:33'
+updated_date: '2026-12-09 05:54'
 labels:
   - machine
 dependencies:
@@ -71,3 +71,9 @@ Left (task stays In Progress): status values of section 13 and machine state rec
 
 Fix round after review (commits 3782f449 and the next one): B1 test_http_server lists machine; B2 lifecycle test waits for the channel directory (3 of 3 runs under -n 4 pass). S1 idmap_base_first 500,000,000, install lock around base choice and create, range overlap of isolated instances only (a plain container maps the whole root range of 1e9 IDs, tested on the VM), start check refuses a foreign isolated range in the hagent range, optional subuid_file. S2/S3 converge(agent) under one lock per agent for changed, the start reconcile (background task) and invocations. S4 channels/ 0711, machine directory 0700 owned by the idmap base (0700 of host root failed the LXC bind; tested). S5 qgroup script writes quota_off and check_failed. S6 an Incus fault at component start marks the harness incus_unreachable. Nits done: target checks on set_state/delete, full key set on create, security.guestapi=false, upstream_error 502, one open per channel, reserve from the root size, wait timeout named. VM integration run 13 of 13 passed; Incus takes a duplicate pinned base (so the lock is needed).
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+machine harness package behind the harness interface: descriptor (new_agent_order 0), availability check, Incus REST client over the admin socket with a config/device allowlist, machine lifecycle (no NIC, isolated pinned idmap above the Incus range, limits from outside, full-disk reserve, image size in the quota, qgroup check with quota_off/check_failed), converge per agent under one lock with reconciliation at start, per-machine channel socket (only the machine's root) and the channel server skeleton (/self, error model, 501 for later paths), /opt/hagent stub. Integration tests 13/13 on the VM against real Incus; live install untouched. Left items moved to 210.4/210.5; deploy to the VM is a lead step.
+<!-- SECTION:FINAL_SUMMARY:END -->

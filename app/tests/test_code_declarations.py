@@ -202,7 +202,6 @@ def home(fake_ha: FakeHA) -> FakeHA:
 async def s(home: FakeHA, tmp_path: Path) -> AsyncIterator[Sync]:
     (tmp_path / "env").mkdir()
     async with scheduler_env(home, tmp_path / "env") as env:
-        env.agents._code_agents = lambda: True
         outputs = OutputsComponent()
         outputs.bind(env.ctx.db)
         env.scheduler.state_store.outputs = outputs
@@ -984,32 +983,6 @@ async def test_a_linked_agent_toml_is_never_read(
 
 
 # ------------------------------------------------------------ AC 1: flag off
-
-
-async def test_with_code_agents_off_the_app_reads_and_syncs_nothing(
-    b: Both, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    agent = await _code_agent(b)
-    b.rig.write(agent, "agent.toml", FIRST)
-    calls: list[str] = []
-
-    async def spy(*args: Any) -> Any:
-        calls.append("prepare")
-        raise AssertionError
-
-    monkeypatch.setattr(b.s.sync, "prepare", spy)
-    b.rig.flag[0] = False
-    outcome = await b.rig.invoke(agent)
-    assert not outcome.ok
-    assert outcome.record.limit_name == "code_agents_off"
-    assert await b.rig.runtime.reload(agent.id, "test", start_if_idle=True) == (
-        "stopped"
-    )
-    assert calls == []
-    assert await b.s.items(agent) == {}
-    assert await b.s.output_specs(agent) == {}
-    assert await b.s.events(agent) == []
-    assert await b.s.sync.last_valid(agent.id) is None
 
 
 def test_the_stored_form_holds_only_checked_values() -> None:

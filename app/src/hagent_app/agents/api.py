@@ -27,6 +27,7 @@ from hagent_app.harness.descriptor import (
     HARNESS_FIELDS,
     HarnessDescriptor,
 )
+from hagent_app.harness.kinds import DEFAULT_KIND
 from hagent_app.http.errors import ApiError, json_response, read_json
 from hagent_app.skills_library import library_skills
 
@@ -38,7 +39,6 @@ _STATUS = {
     "private_store_in_use": 409,
     "sub_agent_limit": 409,
     "definition_invalid": 422,
-    "code_agents_off": 409,
     "private_store_choice_required": 400,
 }
 
@@ -149,8 +149,8 @@ class AgentsApi:
     def __init__(
         self,
         service: Callable[[], AgentService],
-        default_budget: Callable[[], float | None] | None = None,
-        prompt_settings: PromptSettings | None = None,
+        default_budget: Callable[[str], float | None] | None = None,
+        prompt_settings: Callable[[str], PromptSettings | None] | None = None,
         *,
         cache_lifetimes: Callable[[], dict[str, Any]] | None = None,
     ) -> None:
@@ -159,9 +159,14 @@ class AgentsApi:
         self._prompt_settings = prompt_settings
         self._cache_lifetimes = cache_lifetimes
 
+    def _prompts(self, kind: str) -> PromptSettings | None:
+        """The prompt settings of the harness of ``kind`` (TASK-208.4)."""
+        return None if self._prompt_settings is None else self._prompt_settings(kind)
+
     def agent_json(self, agent: Agent) -> dict[str, Any]:
-        """The JSON form of an agent with the prompt levels of the settings."""
-        return agent_json(agent, self._prompt_settings)
+        """The JSON form of an agent with the prompt levels of the settings
+        of its harness."""
+        return agent_json(agent, self._prompts(agent.definition.kind))
 
     def routes(self) -> list[web.RouteDef]:
         """The route table. ``HttpServer.add_routes`` takes it."""
@@ -213,14 +218,15 @@ class AgentsApi:
             }
         )
 
-    def new_agent_defaults(self) -> dict[str, Any]:
-        """The definition data of a new agent: the defaults and the default
-        agent budget of the settings. ``manage.create_agent`` merges its
-        patch over it (task-31.2)."""
+    def new_agent_defaults(self, kind: str | None = None) -> dict[str, Any]:
+        """The definition data of a new agent of ``kind`` (no kind: the
+        kind of a definition with no kind): the defaults and the default
+        agent budget of the settings of its harness. ``manage.create_agent``
+        merges its patch over it (task-31.2)."""
         data = default_definition_data()
         if self._default_budget is not None:
             with contextlib.suppress(RuntimeError):
-                data["budget"]["daily_usd"] = self._default_budget()
+                data["budget"]["daily_usd"] = self._default_budget(kind or DEFAULT_KIND)
         return data
 
     @staticmethod
@@ -233,20 +239,26 @@ class AgentsApi:
         """
         return default_definition_data()
 
-    async def defaults(self, _request: web.Request) -> web.Response:
-        """GET /api/agents/defaults: a definition with every default value.
+    async def defaults(self, request: web.Request) -> web.Response:
+        """GET /api/agents/defaults?kind=K: a definition with every default
+        value, for a new agent of the kind ``K`` (no kind: the kind of a
+        definition with no kind).
 
         ``budget.daily_usd`` is the current default agent budget of the
-        settings. If the settings are not loaded, it stays ``None``.
+        settings of the harness. If the settings are not loaded, it stays
+        ``None``.
         ``prompts`` holds the review prompt and the summary instructions that
         a new agent inherits, and their level (``settings`` or ``default``).
         The definition fields stay ``null``, so that the agent follows later
         changes of the settings.
         """
+        kind = request.query.get("kind") or DEFAULT_KIND
+        if kind not in DESCRIPTORS:
+            raise ApiError(400, "invalid_query", f"no harness has the kind {kind!r}")
         return json_response(
             {
-                "definition": self.new_agent_defaults(),
-                "prompts": effective_prompts(None, self._prompt_settings),
+                "definition": self.new_agent_defaults(kind),
+                "prompts": effective_prompts(None, self._prompts(kind)),
             }
         )
 
@@ -421,6 +433,8 @@ def descriptor_json(descriptor: HarnessDescriptor) -> dict[str, Any]:
         "tabs": list(descriptor.tabs),
         "commands": list(descriptor.commands),
         "new_agent_order": descriptor.new_agent_order,
+        # TASK-208.4: the harness settings, budgets first, without the kind.
+        "settings": list(descriptor.setting_names()),
         "available": reason is None,
         "unavailable_reason": reason,
         "schema": kind_schema(descriptor),

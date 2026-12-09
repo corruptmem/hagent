@@ -15,6 +15,7 @@ import type {
   SettingValues,
   SettingsHistoryEntry,
   SettingsResponse,
+  SettingsScope,
   Skill,
   SkillDetail,
   DiagnosticsStatus,
@@ -40,6 +41,7 @@ import {
 import { RULE_IDS } from "./inspect";
 import type { OutputState, OutputWrite } from "../../src/api/outputs";
 import { DAY, HOUR, MINUTE, ago, hexId } from "./util";
+import HARNESSES from "../../src/test/fixtures/harnesses.json";
 
 // ----------------------------------------------------------- knowledge
 
@@ -754,8 +756,9 @@ export function skillDetail(id: string): SkillDetail | undefined {
 // ---------------------------------------------------------- settings
 
 const SETTING_DEFAULTS: SettingValues = {
-  installation_daily_budget_usd: 5,
+  daily_budget_usd: 5,
   agent_daily_budget_usd: 1,
+  no_agent_daily_budget_usd: 5,
   low_credit_threshold_usd: 5,
   price_overrides: {},
   genai_prices_auto_update: true,
@@ -782,9 +785,8 @@ const SETTING_DEFAULTS: SettingValues = {
   sandbox_min_free_disk_mb: 500,
   rule_backtest_cases: 200,
   rule_backtest_seconds: 120,
-  code_agents: false,
-  max_workers: 4,
-  repo_git_warning_mb: 200,
+  repo_git_warning_mb: 8192,
+  commit_reminder_hours: 6,
   refusal_fallback_model: {
     provider: "openrouter",
     model: "anthropic/claude-opus-5.5",
@@ -795,7 +797,50 @@ const SETTING_DEFAULTS: SettingValues = {
     "systematic-debugging",
     "writing-plans",
   ],
+  code_retention: {
+    audit_read_days: 14,
+    audit_reads_per_agent: 100000,
+    turn_days: 400,
+    turns_per_agent: 20000,
+    trace_days: 30,
+    shadow_write_days: 30,
+  },
 };
+
+/** The general settings (TASK-208.4); each other setting belongs to the
+ * harnesses that name it in their descriptor. */
+const GENERAL_SETTINGS = [
+  "low_credit_threshold_usd",
+  "price_overrides",
+  "genai_prices_auto_update",
+  "openrouter_anthropic_first_party",
+  "cache_lifetime_overrides",
+  "no_agent_daily_budget_usd",
+  "pin_notify",
+];
+
+/** The scopes of the settings, as `GET api/settings` gives them. */
+const SCOPES: SettingsScope[] = [
+  { scope: "general", title: "General", settings: GENERAL_SETTINGS },
+  ...HARNESSES.harnesses.map((h) => ({
+    scope: h.kind,
+    title: h.title,
+    settings: h.settings.map((n) => `${h.kind}.${n}`),
+  })),
+];
+
+/** `values` by stored name: each setting of each scope. */
+function stored(values: Partial<SettingValues>): Record<string, unknown> {
+  const plain = values as Record<string, unknown>;
+  return Object.fromEntries(
+    SCOPES.flatMap((scope) =>
+      scope.settings.map((name) => {
+        const dot = scope.scope === "general" ? -1 : name.indexOf(".");
+        return [name, plain[name.slice(dot + 1)] ?? null];
+      }),
+    ),
+  );
+}
 
 export const SETTINGS: SettingsResponse = {
   keys: {
@@ -813,12 +858,14 @@ export const SETTINGS: SettingsResponse = {
     },
   },
   settings: {
-    ...SETTING_DEFAULTS,
-    installation_daily_budget_usd: 8,
-    code_agents: true,
-    decision_models: [{ provider: "openrouter", model: "vendor/model-mini" }],
+    ...stored({}),
+    "code.daily_budget_usd": 8,
+    "pipeline.decision_models": [
+      { provider: "openrouter", model: "vendor/model-mini" },
+    ],
   },
-  defaults: SETTING_DEFAULTS,
+  defaults: stored(SETTING_DEFAULTS),
+  scopes: SCOPES,
   built_in_decision_models: [{ provider: "openai", model: "gpt-5-mini" }],
 };
 
@@ -828,8 +875,8 @@ export const SETTINGS_HISTORY: SettingsHistoryEntry[] = [
     changed_at: ago(2 * DAY),
     actor: { kind: "person", id: "user-1" },
     action: "change",
-    names: ["installation_daily_budget_usd"],
-    before: { ...SETTINGS.settings, installation_daily_budget_usd: 5 },
+    names: ["code.daily_budget_usd"],
+    before: { ...SETTINGS.settings, "code.daily_budget_usd": null },
     after: SETTINGS.settings,
     keys_before: { openai: true, openrouter: true },
     keys_after: { openai: true, openrouter: true },
@@ -840,8 +887,8 @@ export const SETTINGS_HISTORY: SettingsHistoryEntry[] = [
     changed_at: ago(9 * DAY),
     actor: { kind: "person", id: "user-1" },
     action: "change",
-    names: ["code_agents"],
-    before: { ...SETTINGS.settings, code_agents: false },
+    names: ["pipeline.decision_models"],
+    before: { ...SETTINGS.settings, "pipeline.decision_models": null },
     after: SETTINGS.settings,
     keys_before: { openai: true, openrouter: true },
     keys_after: { openai: true, openrouter: true },

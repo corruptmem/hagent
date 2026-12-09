@@ -82,9 +82,9 @@ async def api(fake_ha: FakeHA, tmp_path: Path) -> AsyncIterator[Api]:
     http = HttpServer(host="127.0.0.1", port=0)
     agents = AgentsComponent(
         http.events,
-        default_budget=lambda: 0.75,
+        default_budget=lambda _kind: 0.75,
         cache_table=CACHE_TABLE,
-        default_cache_lifetime=lambda: "12h",
+        default_cache_lifetime=lambda _kind: "12h",
         # The app knows each model but this typing error (TASK-157).
         model_known=lambda _provider, model: model != TYPO,
     )

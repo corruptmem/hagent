@@ -37,16 +37,16 @@ from hagent_app.inspection.queries import cost
 from hagent_app.settings.component import SettingsComponent
 from hagent_app.settings.model import (
     DEFAULT_CODE_RETENTION,
-    OPERATOR_ONLY_SETTINGS,
-    SETTING_NAMES,
+    SettingsPatchError,
+    operator_only,
     parse_patch,
+    setting_names,
 )
 from hagent_app.storage import Database
 from hagent_app.storage.migrate import migrate
 from helpers.agents import definition
 from helpers.migrations import before
 from helpers.tools import Harness, harness
-from pydantic import ValidationError
 from test_code_calls import CONTROL_LIGHT, TURN_ON, _calls
 from test_code_shadow import _calls as shadow_calls
 from test_code_shadow import _forecast_handler
@@ -375,7 +375,9 @@ async def test_run_once_reads_the_stored_setting(tmp_path: Path) -> None:
     db = await Database.open(tmp_path / "hagent.db")
     settings = SettingsComponent(env={})
     ctx = AppContext(config, db, None, None, "test")  # type: ignore[arg-type]
-    component = CodeRetentionComponent(settings.code_retention, clock=lambda: NOW)
+    component = CodeRetentionComponent(
+        settings.harness("code").code_retention, clock=lambda: NOW
+    )
     try:
         await settings.start(ctx)
         await component.start(ctx)
@@ -387,7 +389,7 @@ async def test_run_once_reads_the_stored_setting(tmp_path: Path) -> None:
         report = await component.run_once()
         # The default (14 days) deletes the read of day 20 only.
         assert report.deleted == {"tool_audit": 1}
-        await settings.service().update({"code_retention": {"audit_read_days": 3}})
+        await settings.service().update({"code.code_retention": {"audit_read_days": 3}})
         report = await component.run_once()
         # The stored value (3 days) deletes the reads of day 10 and day 5.
         assert report.deleted == {"tool_audit": 2}
@@ -567,7 +569,6 @@ async def test_the_migration_removes_the_rows_of_deleted_agents(tmp_path: Path) 
 @pytest.fixture
 async def h(tmp_path: Path) -> AsyncIterator[Harness]:
     async with harness(tmp_path) as value:
-        value.agents._code_agents = lambda: True
         yield value
 
 
@@ -976,11 +977,13 @@ async def test_the_trace_of_a_pruned_turn_is_a_state(tmp_path: Path) -> None:
 
 
 def test_the_setting_has_defaults_floors_and_an_operator_only_flag() -> None:
-    assert "code_retention" in SETTING_NAMES
-    assert "code_retention" in OPERATOR_ONLY_SETTINGS
-    patch = parse_patch({"code_retention": {"turn_days": 30, "trace_days": None}})
+    # TASK-208.4: a setting of the code harness only.
+    assert "code.code_retention" in setting_names()
+    assert "pipeline.code_retention" not in setting_names()
+    assert operator_only("code.code_retention")
+    patch = parse_patch({"code.code_retention": {"turn_days": 30, "trace_days": None}})
     assert patch.changes() == {
-        "code_retention": {
+        "code.code_retention": {
             "audit_read_days": None,
             "audit_reads_per_agent": None,
             "turn_days": 30,
@@ -995,8 +998,8 @@ def test_the_setting_has_defaults_floors_and_an_operator_only_flag() -> None:
         {"audit_reads_per_agent": 10},
         {"unknown": 1},
     ):
-        with pytest.raises(ValidationError):
-            parse_patch({"code_retention": bad})
+        with pytest.raises(SettingsPatchError):
+            parse_patch({"code.code_retention": bad})
     policy = Policy.from_values({"turn_days": 30, "trace_days": None})
     assert policy.turn_days == 30
     assert policy.trace_days == DEFAULT_CODE_RETENTION["trace_days"]

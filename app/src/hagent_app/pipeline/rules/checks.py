@@ -122,7 +122,13 @@ def check_decision_model(
             "decision model of the pipeline settings (self.set_pipeline_settings)",
         )
     if env is not None:
-        check_known_model(env, ref.provider, ref.model, decision=True)
+        check_known_model(
+            env,
+            ref.provider,
+            ref.model,
+            decision=True,
+            kind=ctx.agent.definition.kind,
+        )
 
 
 _TOOLS = {tool.name: tool for tool in ALL_TOOLS}

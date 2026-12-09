@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING
 from pydantic_ai.models import Model
 
 from hagent_app.agents.definition import DefaultJob, ModelRef
-from hagent_app.agents.job_models import no_defaults
+from hagent_app.agents.job_models import no_harness_defaults
 from hagent_app.agents.models import Agent
 from hagent_app.agents.prompts import PromptSettings
 from hagent_app.common.models import ModelFactory
@@ -86,13 +86,17 @@ class TurnsComponent:
         tools.history = self.history
         self.knowledge_context: KnowledgeContextSource | None = None
         self.review_queue: ReviewQueue | None = None
-        # The stored prompt texts of the settings (task-26). The epoch
-        # summary reads the summary instructions through it.
-        self.prompt_settings: PromptSettings | None = None
-        # The installation default of each job model of a code agent
-        # (TASK-168, ``agents/job_models.py``): the epoch summary of a code
-        # agent uses the default of ``chat_compaction``.
-        self.job_default: Callable[[DefaultJob], ModelRef | None] = no_defaults
+        # The stored prompt texts of the settings of a harness (task-26,
+        # TASK-208.4), by kind. The epoch summary reads the summary
+        # instructions of the agent's own harness through it.
+        self.prompt_settings: Callable[[str], PromptSettings | None] | None = None
+        # The harness default of each job model (TASK-168,
+        # ``agents/job_models.py``), by kind and job: the epoch summary of a
+        # code agent (a manual compaction) uses the default of
+        # ``chat_compaction`` of the code harness.
+        self.job_default: Callable[[str, DefaultJob], ModelRef | None] = (
+            no_harness_defaults
+        )
         # The ``tool_result_threshold_chars`` setting (task-37).
         self.tool_result_threshold: Callable[[], int | None] | None = None
         self.tool_result_retention: Callable[[], int | None] | None = None

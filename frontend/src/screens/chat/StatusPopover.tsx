@@ -292,12 +292,13 @@ export function StatusPopover({
                 }
               />
               <Row
-                label={T.installation}
-                value={usedText(data.installation)}
-                bar={<BudgetBar b={data.installation} />}
+                label={T.harness}
+                value={usedText(data.harness)}
+                bar={<BudgetBar b={data.harness} />}
                 link={
                   <Link
                     to="/settings"
+                    search={{ tab: data.harness.kind }}
                     className="pop-link"
                     aria-label={T.changeInstallation}
                   >

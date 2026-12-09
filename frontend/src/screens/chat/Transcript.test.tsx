@@ -584,7 +584,12 @@ describe("chat of a code agent", () => {
       day: "2026-11-29",
       resets_at: "2026-11-30T00:00:00+00:00",
       agent: { spent_usd: 26.5, reserved_usd: 0.2, budget_usd: 50 },
-      installation: { spent_usd: 53.21, reserved_usd: 0, budget_usd: 120 },
+      harness: {
+        kind: "code",
+        spent_usd: 53.21,
+        reserved_usd: 0,
+        budget_usd: 120,
+      },
       usage: {
         model_calls: 962,
         input_tokens: 83_200_000,
@@ -625,9 +630,9 @@ describe("chat of a code agent", () => {
     ).toHaveTextContent("154k of 260k tokens · 59%");
     const budget = within(pop).getByRole("region", { name: "Budget" });
     expect(budget).toHaveTextContent("AgentChange$26.70 used of $50");
-    expect(budget).toHaveTextContent("InstallationChange$53.21 used of $120");
-    // The agent budget is in the definition; the installation budget is in
-    // Settings.
+    expect(budget).toHaveTextContent("HarnessChange$53.21 used of $120");
+    // The agent budget is in the definition; the harness budget is on the
+    // tab of the harness in Settings.
     expect(
       within(budget).getByRole("link", {
         name: "Change the agent budget in the definition",
@@ -635,9 +640,9 @@ describe("chat of a code agent", () => {
     ).toHaveAttribute("href", `/agents/${AGENT_ID}/chat?view=definition`);
     expect(
       within(budget).getByRole("link", {
-        name: "Change the installation budget in Settings",
+        name: "Change the harness budget in Settings",
       }),
-    ).toHaveAttribute("href", "/settings");
+    ).toHaveAttribute("href", "/settings?tab=code");
     // The spent part is solid, the reserved part a lighter segment.
     const fills = pop.querySelectorAll(".meter-held");
     expect(fills).toHaveLength(1);

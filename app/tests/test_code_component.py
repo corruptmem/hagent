@@ -84,8 +84,6 @@ def component(
     envs = FakeEnvs(FakeEnvService(EnvBuilder(tmp_path / "envs", tmp_path / "cache")))
     code = CodeComponent(
         events,
-        code_agents=lambda: flag[0],
-        max_workers=lambda: 4,
         sandbox_limits=dict,
         workspace_quota_mb=lambda: None,
         workspace_max_entries=lambda: None,
@@ -94,34 +92,6 @@ def component(
         running_poll_seconds=0.01,
     )
     return code, envs
-
-
-async def test_with_the_flag_off_the_component_starts_no_worker(
-    tmp_path: Path, db: Database
-) -> None:
-    flag = [False]
-    code, _ = component(tmp_path, flag)
-    ha = FakeHA()
-    await code.start(FakeCtx(db, ha))  # type: ignore[arg-type]
-    try:
-        assert not code.enabled()
-        calls: list[str] = []
-        runtime = code.runtime
-        assert runtime is not None
-
-        async def prestart() -> int:
-            calls.append("prestart")
-            return 0
-
-        runtime.prestart = prestart  # type: ignore[method-assign]
-        ha.up.set()
-        await asyncio.sleep(0.05)
-        assert calls == []
-        assert runtime.live_workers() == {}
-        # With the flag off, the component sends no command to HA.
-        assert ha.commands == []
-    finally:
-        await code.stop()
 
 
 async def test_workers_start_after_the_ha_connection(
@@ -206,33 +176,6 @@ async def test_each_runner_builds_a_missing_environment_on_demand(
         await code.stop()
 
 
-async def test_turning_the_flag_off_stops_each_worker(
-    tmp_path: Path, db: Database
-) -> None:
-    flag = [True]
-    events = ChangeEvents()
-    code, _ = component(tmp_path, flag, events)
-    await code.start(FakeCtx(db, FakeHA()))  # type: ignore[arg-type]
-    try:
-        runtime = code.runtime
-        assert runtime is not None
-        stops: list[str] = []
-
-        async def stop_all(reason: str = "stopped") -> None:
-            stops.append(reason)
-
-        runtime.stop_all = stop_all  # type: ignore[method-assign]
-        events.publish("settings", "updated", "settings")
-        await asyncio.sleep(0)
-        assert stops == []
-        flag[0] = False
-        events.publish("settings", "updated", "settings")
-        await wait_until(lambda: stops == ["code_agents_off"])
-        assert not code.enabled()
-    finally:
-        await code.stop()
-
-
 async def test_workers_wait_for_the_end_of_the_ha_boot(
     tmp_path: Path, db: Database
 ) -> None:
@@ -258,60 +201,6 @@ async def test_workers_wait_for_the_end_of_the_ha_boot(
         assert calls == []
         ha.state = "RUNNING"
         await wait_until(lambda: calls == ["prestart"])
-    finally:
-        await code.stop()
-
-
-async def test_the_wake_timers_start_turns_only_with_the_flag_on(
-    tmp_path: Path, db: Database
-) -> None:
-    """TASK-66.8.1: the component drives the wake service with its timers.
-    With the flag off, a failure adds no reason and no turn starts."""
-    import json  # noqa: PLC0415
-
-    from hagent_app.agents import store  # noqa: PLC0415
-    from hagent_app.code.waker import TurnOutcome  # noqa: PLC0415
-    from hagent_app.code.wakes import Failure  # noqa: PLC0415
-    from helpers.code import CODE_DEFINITION  # noqa: PLC0415
-
-    flag = [False]
-    envs = FakeEnvs(FakeEnvService(EnvBuilder(tmp_path / "envs", tmp_path / "cache")))
-    code = CodeComponent(
-        None,
-        code_agents=lambda: flag[0],
-        max_workers=lambda: 4,
-        sandbox_limits=dict,
-        workspace_quota_mb=lambda: None,
-        workspace_max_entries=lambda: None,
-        envs=envs,  # type: ignore[arg-type]
-        idle_check_seconds=3600,
-        running_poll_seconds=0.01,
-        wake_seconds=(0.01, 3600, 3600),
-    )
-    agent = await db.run(
-        lambda c: store.create_agent(
-            c, store.parse_definition(json.dumps(CODE_DEFINITION))
-        )
-    )
-    await code.start(FakeCtx(db, FakeHA()))  # type: ignore[arg-type]
-    turns: list[str] = []
-
-    async def starter(agent: Any, wake: Any, turn_id: int) -> TurnOutcome:
-        turns.append(agent.id)
-        return TurnOutcome()
-
-    try:
-        waker = code.waker
-        assert waker is not None
-        waker.starter = starter
-        failure = Failure("limit:wall:event", "error", "2026-11-01T08:00:00+00:00")
-        await waker.failure(agent.id, failure)
-        await asyncio.sleep(0.05)
-        assert turns == []
-        assert await code.blocked(agent.id) == ()
-        flag[0] = True
-        await waker.failure(agent.id, failure)
-        await wait_until(lambda: turns == [agent.id])
     finally:
         await code.stop()
 

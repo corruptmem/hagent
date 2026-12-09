@@ -2032,7 +2032,9 @@ async def test_a_spent_installation_budget_starts_no_failed_turns(
     meter = _meter_env(
         env, agent_daily_budget_usd=1.0, installation_daily_budget_usd=0.20
     )
-    async with meter.call(_meter_spec("other"), _MILLION) as call:
+    # Another agent of the same harness spends the harness budget.
+    other = await env.agent(name="Other")
+    async with meter.call(_meter_spec(other.id), _MILLION) as call:
         call.complete(_MILLION)
     await env.waker.trigger(agent.id, {"id": "r1"})
     assert len(await env.turn()) == 1
@@ -2051,12 +2053,12 @@ async def _stale_hold(
     env: Env, meter: Meter, payer: str | None, needed_usd: str
 ) -> None:
     """Store a refusal of the budget of ``payer`` (an agent, or ``None`` for
-    the installation) that needed ``needed_usd``, as a refusal under an
+    the code harness, TASK-208.4) that needed ``needed_usd``, as a refusal under an
     older, higher estimate or of a larger call did (TASK-164)."""
     day = meter.today()
     now = env.clock().isoformat()
     needed = to_pusd(Decimal(needed_usd))
-    key = "installation" if payer is None else f"agent:{payer}"
+    key = "harness:code" if payer is None else f"agent:{payer}"
     await env.db.run(
         lambda c: c.execute(
             "INSERT INTO budget_holds (payer, budget_day, needed_pusd, held_at)"
@@ -2089,7 +2091,7 @@ async def _held_until_check(env: Env, agent: Agent) -> None:
 
 
 async def _hold_row(env: Env, payer: str | None) -> tuple[int, str] | None:
-    key = "installation" if payer is None else f"agent:{payer}"
+    key = "harness:code" if payer is None else f"agent:{payer}"
     row = await env.db.run(
         lambda c: c.execute(
             "SELECT needed_pusd, held_at FROM budget_holds WHERE payer = ?", (key,)

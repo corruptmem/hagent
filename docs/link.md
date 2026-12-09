@@ -206,7 +206,7 @@ unknown. An integration before revision 11 ignores the field.
 ## Spent budgets
 
 A **daily budget** is the most money in USD that the model calls of one
-agent, or of all agents (the installation), can cost in one budget day. A
+agent, or of all agents of one harness, can cost in one budget day. A
 budget day starts at local midnight. A budget is **spent** while its rest
 is 0 or less. A budget is also spent after it refused a model call that
 did not fit, while its rest stays smaller than that call. A new budget
@@ -216,7 +216,8 @@ Each item of `budgets` has these fields:
 
 | Field | Content |
 |---|---|
-| `scope` | `agent` (the budget of the agent) or `installation`. |
+| `scope` | `agent` (the budget of the agent) or `installation` (the budget of the harness of the agent). |
+| `harness` | The kind of the harness of an `installation` budget (TASK-208.4). The app leaves it out for an `agent` budget. The integration does not read it. |
 | `agent_id` | The agent of an `agent` budget. It can be a parent agent that pays for the calls. The integration raises the agent issue only for the item with the ID of the agent itself. An `installation` budget has no `agent_id`. |
 | `budget_usd` | The daily budget in USD. |
 | `spent_usd` | The spend of the budget day in USD. |

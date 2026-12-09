@@ -2,9 +2,10 @@
 id: TASK-82
 title: 'Fewer code agent settings, more agent control'
 status: In Progress
-assignee: []
+assignee:
+  - '@claude'
 created_date: '2026-12-01 00:24'
-updated_date: '2026-12-08 17:29'
+updated_date: '2026-12-09 03:21'
 labels:
   - code-first
   - settings

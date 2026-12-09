@@ -104,13 +104,12 @@ async def rig(fake_ha: FakeHA, tmp_path: Path) -> AsyncIterator[Rig]:
     http = HttpServer(host="127.0.0.1", port=0)
     settings = SettingsComponent(http.events)
     http.add_routes(settings.routes())
-    agents = AgentsComponent(http.events, code_agents=settings.code_agents)
+    agents = AgentsComponent(http.events)
     http.add_routes(agents.routes())
     clock = Clock()
     repos = ReposComponent(
         http.events,
-        code_agents=settings.code_agents,
-        git_warning_mb=settings.repo_git_warning_mb,
+        git_warning_mb=settings.harness("code").repo_git_warning_mb,
         clock=clock,
     )
     http.add_routes(repos.routes())
@@ -119,7 +118,6 @@ async def rig(fake_ha: FakeHA, tmp_path: Path) -> AsyncIterator[Rig]:
     try:
         async with aiohttp.ClientSession() as session:
             rig = Rig(session, f"http://127.0.0.1:{http.port}", ctx, repos, clock)
-            await rig.settings(code_agents=True)
             yield rig
     finally:
         await app.stop()
@@ -369,13 +367,6 @@ async def test_pass_outside_the_quiet_hour_repacks_nothing_new(rig: Rig) -> None
     assert await rig.service.repack_record(agent_id) is None
 
 
-async def test_pass_with_code_agents_off_does_nothing(rig: Rig) -> None:
-    agent_id = await rig.create()
-    await rig.settings(code_agents=False)
-    assert await rig.repos.maintain() == []
-    assert await rig.service.repack_record(agent_id) is None
-
-
 # ------------------------------------------------------------- failures
 
 
@@ -444,14 +435,14 @@ async def test_storage_route_shows_the_size_and_the_warning(
     status, data = await rig.call("GET", f"/api/agents/{agent_id}/code/storage")
     assert status == 200, data
     assert data["git_bytes"] > 0
-    assert data["warning_bytes"] == 512 * 1024 * 1024
+    assert data["warning_bytes"] == 8192 * 1024 * 1024
     assert data["warning"] is False
     assert data["repack"] is None
 
     # 2 MiB of random bytes do not compress.
     git = rig.git(agent_id)
     await git.commit_files(APP, "Big", {".hagent/big.bin": os.urandom(2 << 20)})
-    await rig.settings(repo_git_warning_mb=1)
+    await rig.settings(**{"code.repo_git_warning_mb": 1})
     status, data = await rig.call("GET", f"/api/agents/{agent_id}/code/storage")
     assert status == 200, data
     assert data["warning_bytes"] == 1024 * 1024
@@ -473,11 +464,3 @@ async def test_git_size_counts_regular_files_only(tmp_path: Path) -> None:
     os.mkfifo(tmp_path / "fifo")
     assert stat.S_ISFIFO((tmp_path / "fifo").lstat().st_mode)
     assert repo_service.git_size(tmp_path) == 15
-
-
-async def test_storage_route_with_code_agents_off(rig: Rig) -> None:
-    agent_id = await rig.create()
-    await rig.settings(code_agents=False)
-    status, data = await rig.call("GET", f"/api/agents/{agent_id}/code/storage")
-    assert status == 409
-    assert data["error"]["code"] == "code_agents_off"

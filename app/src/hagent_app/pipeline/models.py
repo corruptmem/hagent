@@ -204,7 +204,12 @@ class ModelKnown(Protocol):
     """``ProvidersComponent.model_known``."""
 
     def __call__(
-        self, provider: str, model: str, *, decision: bool = False
+        self,
+        provider: str,
+        model: str,
+        *,
+        decision: bool = False,
+        kind: str | None = None,
     ) -> bool: ...
 
 
@@ -233,12 +238,21 @@ class ModelAccess:
         self.catalogue = catalogue
         self.known = known
 
-    def model_known(self, provider: str, model: str, *, decision: bool = False) -> bool:
+    def model_known(
+        self,
+        provider: str,
+        model: str,
+        *,
+        decision: bool = False,
+        kind: str | None = None,
+    ) -> bool:
         """True when the app knows the model (TASK-157), or when no check
-        is set. A pipeline write refuses a model that it does not know."""
+        is set. A pipeline write refuses a model that it does not know.
+        ``kind`` names the harness of the caller for a decision model
+        (TASK-208.4)."""
         if self.known is None:
             return True
-        return self.known(provider, model, decision=decision)
+        return self.known(provider, model, decision=decision, kind=kind)
 
     def _factory(self) -> ModelFactory:
         if self.model_for is None:

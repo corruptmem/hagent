@@ -1,10 +1,11 @@
 ---
 id: TASK-82.1
 title: Remove code agent settings that the operator dropped
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - '@claude'
 created_date: '2026-12-01 00:24'
-updated_date: '2026-12-01 00:31'
+updated_date: '2026-12-09 05:08'
 labels:
   - code-first
   - settings
@@ -27,8 +28,20 @@ Remove for code agents: guardrails.models (D8), budget.max_tool_calls and budget
 - [ ] #4 Pipeline agents keep all their settings; a test proves it
 <!-- AC:END -->
 
+## Implementation Plan
+
+<!-- SECTION:PLAN:BEGIN -->
+1. Remove settings code_agents and max_workers (fixed internal worker limits; workers stop when idle).
+2. Remove the option providers.chat_request_timeout_seconds.
+3. commit_reminder_hours becomes a code harness setting; repo_git_warning_mb default raised far above normal use.
+4. Code definitions: budget.max_tool_calls, budget.max_tokens, capabilities.*, worker.* dropped on load for code agents; next save drops them. Tests per acceptance criteria.
+5. Update docs, frontend and fixtures.
+<!-- SECTION:PLAN:END -->
+
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
 Also remove the installation setting max_workers (I8): workers stop when idle (fixed internal idle time); no installation-wide count.
+
+Branch harness-settings (cc1b710b): plan items 1-3 and the installation part of 5 are done. Removed the settings code_agents and max_workers (4 workers prestart, idle workers stop), the option chat_request_timeout_seconds (fixed 900 s request limit), added code.commit_reminder_hours (default 6), raised repo_git_warning_mb default to 8192. Not done: item 4 (drop budget.max_tool_calls, budget.max_tokens, capabilities.*, worker.* from code definitions). An after-validator on AgentDefinition broke about 140 code tests that toggle capabilities and worker limits per agent; it needs a test seam first. Note that all capabilities on includes refine_output (more model calls). AC3 can cite the runaway-worker tests in test_code_calls.py. No AC checked.
 <!-- SECTION:NOTES:END -->

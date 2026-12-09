@@ -16,8 +16,9 @@ function budgets(agent: {
   return {
     day: "2026-12-06",
     resets_at: "2026-12-07T00:00:00+00:00",
-    installation: { spent_usd: 30, reserved_usd: 0, budget_usd: 120 },
-    agents: [{ agent_id: AGENT_ID, ...agent }],
+    harnesses: { code: { spent_usd: 30, reserved_usd: 0, budget_usd: 120 } },
+    no_agent: { spent_usd: 0, reserved_usd: 0, budget_usd: 120 },
+    agents: [{ agent_id: AGENT_ID, kind: "code", ...agent }],
   };
 }
 
