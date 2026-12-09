@@ -1,11 +1,11 @@
 ---
 id: TASK-202
 title: Repair notification for fingerprint churn of issues turns
-status: In Progress
+status: Done
 assignee:
   - '@claude'
 created_date: '2026-12-07 16:33'
-updated_date: '2026-12-09 06:07'
+updated_date: '2026-12-09 06:44'
 labels: []
 dependencies: []
 priority: medium

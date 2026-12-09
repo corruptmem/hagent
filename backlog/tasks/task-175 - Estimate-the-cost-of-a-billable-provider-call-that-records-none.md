@@ -1,11 +1,11 @@
 ---
 id: TASK-175
 title: Estimate the cost of a billable provider call that records none
-status: In Progress
+status: Done
 assignee:
   - '@claude'
 created_date: '2026-12-06 03:27'
-updated_date: '2026-12-09 06:07'
+updated_date: '2026-12-09 06:44'
 labels:
   - providers
   - cost
