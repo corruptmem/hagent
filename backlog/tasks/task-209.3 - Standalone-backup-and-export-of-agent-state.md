@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-08 18:06'
-updated_date: '2026-12-09 02:10'
+updated_date: '2026-12-09 02:31'
 labels:
   - deployment
   - backup
@@ -45,4 +45,6 @@ HA backups do not hold the agent state of a standalone install. Add an app expor
 
 <!-- SECTION:NOTES:BEGIN -->
 Commit 539e6830 on branch standalone-backup. hagent_app.backup.export: export (CLI only; runs hot with the control-socket pause and the SQLite online backup via the new snapshot.copy_database) and restore (empty folder only; refuses unknown migrations; data-filter check per member, tar-filter attributes, numeric owners). Decisions: provider API keys and options.json stay behind; installation ID and link secret are kept (the HA config entry unique ID is the installation ID), --new-identity drops both; no HTTP route because the file holds the link secret and every repository. Left-out list LEFT_OUT; a test pins it to backup_exclude and the module constants. Docs: design.md (Export and restore), deploy/standalone/README.md section 10 (Proxmox VM backup first, then export and the move). Tests: app/tests/test_backup_export.py (10) plus test_backup, test_changelog, test_import_cycles: 58 passed. ruff and mypy (whole repo) clean.
+
+Review fix round (commit 78cf7126): S1 restore refuses .restore members, moves hagent.db last and removes moved entries on failure; S2 move guide stops the app before the export (podman run export of the stopped folder); S3 export fails if a backup marker appears during the copy and leaves resume to backup_post; N1 PermissionError/TimeoutError become ExportError, resume after a timeout; N2 warning when no control socket answers; N3 identity dropped in staging; N4 warning for a hard link outside data/; N5 keep/ and pins named in the left-out rows. 4 new tests. test_backup_export, test_backup, test_changelog: 59 passed.
 <!-- SECTION:NOTES:END -->
