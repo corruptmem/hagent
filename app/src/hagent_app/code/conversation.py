@@ -2718,7 +2718,7 @@ class ConversationRunner:
         the finished plan steps to the plan archive (TASK-170)."""
         if not agent.definition.capabilities.planning:
             return None
-        plan = await ArchivePlanStore.load(tree)
+        plan = await ArchivePlanStore.load(tree, agent.id)
         if turn_id is not None:
             await plan.archive(self.parts.now().isoformat(), turn_id)
         return plan

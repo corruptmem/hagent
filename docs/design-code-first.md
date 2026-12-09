@@ -182,6 +182,7 @@ requests/                 package requests (section 8.3)
 .hagent/chat.jsonl        chat transcript (app-written, section 11.5)
 .hagent/plan.json         plan: the milestones (app-written, section 11.2)
 .hagent/plan-archive.jsonl finished plan steps (app-written, section 11.2)
+.hagent/plan-archive.1.jsonl older finished plan steps (rotated, section 11.2)
 .hagent/goal.json         goal of the agent (app-written, section 11.2)
 ```
 
@@ -2053,6 +2054,31 @@ turn prompt gives one line with the count of archived steps. The guidance
 - A stop of the app after the `plan.json` write and before the restore
   entry leaves an archived step open in `plan.json`. The next load finds
   this step, and the next save appends its restore entry.
+
+TASK-177: the warning and the rotation of the plan archive. Each turn
+reads the whole archive. A read takes a file of at most 16 MiB
+(`MAX_FILE_BYTES`).
+
+- When a read of an archive file fails, or the read rules (section 5.4)
+  refuse the file, the app logs a warning with the agent ID. The read then
+  skips that file. A missing file gives no warning.
+- **Rotation**: when the archive has 4 MiB or more
+  (`PLAN_ARCHIVE_ROTATE_BYTES`), the next append first moves it to
+  `.hagent/plan-archive.1.jsonl`. This move replaces the older rotated
+  file. The new entries then start a new archive. 4 MiB holds about 20,000
+  finished plan steps.
+- Each read takes the rotated file and then the current file. So after one
+  rotation, the count of archived steps, the duplicate check and the list
+  of the plan route see each entry.
+- A second rotation drops the entries of the older rotated file from the
+  files that the app reads. The brain commits keep them in the git history.
+  The count in the prompt and the list of the plan route then leave out
+  these steps. The duplicate check needs only the newest entry of a step
+  that is still in `plan.json`. A turn archives such a step at its start,
+  so its entry is in the current file. A step whose entry was dropped and
+  that `write_plan` brings back is a new step: its next finish gets a new
+  entry.
+- The prompt line names both files.
 
 With an open goal, the preamble changes the chat rule: the agent goes on
 with the goal after a chat message, and the final text is a progress

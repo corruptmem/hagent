@@ -2003,6 +2003,14 @@ plan steps that the last turn finished. Query `archived=1` adds
 archived plan step by its ID and its content. A plan step with the ID of
 an archived plan step and other content is a different step.
 
+TASK-177. When the plan archive has 4 MiB or more, the next append moves
+it to `.hagent/plan-archive.1.jsonl` and starts a new file. This move
+replaces the older rotated file. The route reads both files. So
+`progress.archived` and `archived` leave out the steps of the older rotated
+file after a second rotation. When the app cannot read an archive file, it
+logs a warning with the agent ID, and the route leaves out the steps of
+that file.
+
 ```json
 {
   "agent_id": "<agent ID>",
