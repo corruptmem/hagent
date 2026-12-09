@@ -875,6 +875,10 @@ def _delete_one(
     # larger tables of the agent (code/retention.py).
     conn.execute("DELETE FROM code_wakes WHERE agent_id = ?", (agent.id,))
     conn.execute("DELETE FROM code_fingerprints WHERE agent_id = ?", (agent.id,))
+    # The ports and the sandbox origin of a machine agent (TASK-210.5): the
+    # machine goes with the agent. Its runs stay for history.
+    conn.execute("DELETE FROM machine_ports WHERE agent_id = ?", (agent.id,))
+    conn.execute("DELETE FROM machine_origins WHERE agent_id = ?", (agent.id,))
 
 
 # ------------------------------------------------------------------ diff

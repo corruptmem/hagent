@@ -42,6 +42,8 @@ from hagent_app.machine.allowlist import (
 )
 from hagent_app.machine.config import IDMAP_SIZE, MachineConfig
 from hagent_app.machine.incus import IncusClient, IncusError
+from hagent_app.machine.ports import INBOUND_MODES
+from hagent_app.machine.ports import socket_name as port_socket
 
 _LOG = logging.getLogger(__name__)
 
@@ -381,6 +383,28 @@ class Machines:
             },
         }
 
+    async def forward_port(self, agent_id: str, mode: str, port: int) -> str:
+        """Add or replace the proxy device of the port of ``mode``
+        (design-machine section 7.3). Return the host socket path that the
+        app connects to. The allowlist checks the device first."""
+        paths = self.paths(agent_id)
+        sock = f"{paths.channel_dir}/{port_socket(mode)}"
+        device = {
+            "type": "proxy",
+            "bind": "host",
+            "listen": f"unix:{sock}",
+            "connect": f"tcp:127.0.0.1:{port}",
+        }
+        async with self._lock(paths.machine):
+            await self._incus.patch(
+                paths.machine, {"devices": {f"hagent-port-{mode}": device}}, paths
+            )
+        return sock
+
+    def port_path(self, agent_id: str, mode: str) -> str:
+        """The host socket of the port of ``mode``."""
+        return f"{self.paths(agent_id).channel_dir}/{port_socket(mode)}"
+
     def _root(self, paths: MachinePaths, *, reserve: bool) -> dict[str, str]:
         # Set the size, never add to it: a second recovery gives the same
         # size as the first.
@@ -446,10 +470,14 @@ class Machines:
             )
 
     def _remove_channel_dir(self, paths: MachinePaths) -> None:
-        """Remove the socket file, then the empty directory. Nothing else."""
-        sock = paths.channel_socket
-        with contextlib.suppress(FileNotFoundError):
-            os.unlink(sock)  # noqa: PTH108
+        """Remove the socket files, then the empty directory. Nothing else."""
+        socks = [
+            paths.channel_socket,
+            *(f"{paths.channel_dir}/{port_socket(m)}" for m in INBOUND_MODES),
+        ]
+        for sock in socks:
+            with contextlib.suppress(FileNotFoundError):
+                os.unlink(sock)  # noqa: PTH108
         try:
             os.rmdir(paths.channel_dir)  # noqa: PTH106
         except FileNotFoundError:

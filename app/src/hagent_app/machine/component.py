@@ -24,20 +24,25 @@ import aiohttp
 
 from hagent_app import __version__
 from hagent_app.agents import AgentReader
+from hagent_app.agui_runs.store import Runs
 from hagent_app.harness.descriptor import DESCRIPTORS
 from hagent_app.harness.kinds import MACHINE
+from hagent_app.machine import agui
 from hagent_app.machine.channel import ChannelServer, ChannelServices
 from hagent_app.machine.check import machine_config
 from hagent_app.machine.client_dir import write_client_dir
 from hagent_app.machine.config import MachineConfig
+from hagent_app.machine.endpoint import Endpoints
 from hagent_app.machine.ha_api import HAFailure, HAGateway, HAServices
 from hagent_app.machine.harness import MachineHarness
 from hagent_app.machine.incus import IncusClient, IncusError
 from hagent_app.machine.lifecycle import Machines
+from hagent_app.machine.ui import MachineUi
 
 if TYPE_CHECKING:
     from hagent_app.app import AppContext
     from hagent_app.harness.interface import HarnessRuntimes
+    from hagent_app.http.events import ChangeEvents
     from hagent_app.providers import ProvidersComponent
     from hagent_app.providers.relay import ModelRelay
     from hagent_app.tools.component import ToolsComponent
@@ -61,7 +66,7 @@ class MachineComponent:
 
     name = "machine"
 
-    def __init__(
+    def __init__(  # noqa: PLR0913
         self,
         harnesses: HarnessRuntimes,
         *,
@@ -69,8 +74,13 @@ class MachineComponent:
         allowed_models: Callable[[], tuple[str, ...]] | None = None,
         providers: ProvidersComponent | None = None,
         tools: ToolsComponent | None = None,
+        events: ChangeEvents | None = None,
     ) -> None:
         self._harnesses = harnesses
+        self._events = events
+        self.runs: Runs | None = None
+        self.endpoints: Endpoints | None = None
+        self.ui: MachineUi | None = None
         self._providers = providers
         self._tools = tools
         self._relay: ModelRelay | None = None
@@ -108,6 +118,10 @@ class MachineComponent:
                 audit=lambda: None if self._tools is None else self._tools.audit,
             )
         )
+        self.runs = Runs(ctx.db, self._publish)
+        machines = self.machines
+        self.endpoints = Endpoints(ctx.db, self.runs, machines.port_path)
+        self.ui = MachineUi(ctx.db, self.runs, machines.forward_port)
         self.channel = ChannelServer(
             self._facts,
             ChannelServices(
@@ -115,6 +129,7 @@ class MachineComponent:
                 ha=self.ha if self._tools is not None else None,
                 ha_client=ctx.ha,
                 scope=self._scope,
+                ui=self.ui,
             ),
         )
         try:
@@ -130,6 +145,7 @@ class MachineComponent:
             )
             await self._incus.close()
             self._incus = self.machines = self.channel = None
+            self.runs = self.endpoints = self.ui = None
             return
         self._harnesses.bind(MachineHarness(self))
         self._tasks = [
@@ -158,6 +174,37 @@ class MachineComponent:
         else the router does not invoke it."""
         async with self._agent_lock(agent_id):
             await self._run_machine(agent_id)
+
+    async def deliver(  # noqa: PLR0913
+        self,
+        agent_id: str,
+        *,
+        thread: str,
+        text: str,
+        hagent: dict[str, Any],
+        invocation_id: str,
+        source: str,
+    ) -> agui.RunState:
+        """One AG-UI run on the ``agui`` port of the agent (section 7.1).
+        It runs outside the lock of the agent: a run can take an hour."""
+        if self.endpoints is None:
+            msg = "the machine harness is not running"
+            raise RuntimeError(msg)
+        return await self.endpoints.run(
+            agent_id,
+            thread=thread,
+            text=text,
+            hagent=hagent,
+            invocation_id=invocation_id,
+            source=source,
+        )
+
+    def _publish(self, agent_id: str, action: str) -> None:
+        """A change of a run: the chat and Inspect read again."""
+        if self._events is not None:
+            self._events.publish(
+                "invocations", f"machine_run_{action}", agent_id, {"agent_id": agent_id}
+            )
 
     async def halt(self, agent_id: str) -> None:
         async with self._agent_lock(agent_id):

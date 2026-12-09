@@ -408,6 +408,7 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
         allowed_models=machine_settings.allowed_models,
         providers=providers,
         tools=tools,
+        events=http.events,
     )
     rules.forks = pipeline_harness.forks
     sub_agents.peers.use_router(router)

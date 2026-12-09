@@ -30,6 +30,7 @@ from aiohttp import web
 from hagent_app.harness.kinds import MACHINE
 from hagent_app.http.errors import json_response
 from hagent_app.machine.ha_routes import HARoutes
+from hagent_app.machine.ui_routes import UiRoutes
 from hagent_app.providers.relay import (
     ChannelWriter,
     Family,
@@ -42,6 +43,7 @@ from hagent_app.providers.relay import (
 if TYPE_CHECKING:
     from hagent_app.ha.client import HAClient
     from hagent_app.machine.ha_api import HAGateway
+    from hagent_app.machine.ui import MachineUi
 
 _LOG = logging.getLogger(__name__)
 
@@ -54,10 +56,9 @@ MAX_MODEL_CALLS = 16
 # The paths of later tasks, by prefix.
 LATER_PATHS: tuple[tuple[str, str], ...] = (
     ("/outputs", "TASK-210.4"),
-    ("/ui/", "TASK-210.5"),
+    ("/ui/pins", "TASK-210.10"),
     ("/agents", "TASK-210.6"),
     ("/a2a/", "TASK-210.6"),
-    ("/ports", "TASK-210.6"),
     ("/versions", "TASK-210.7"),
     ("/backup", "TASK-210.7"),
 )
@@ -115,6 +116,8 @@ class ChannelServices:
     ha: HAGateway | None = None
     ha_client: HAClient | None = None
     scope: Scope | None = None
+    # The ports and the operator chat (TASK-210.5).
+    ui: MachineUi | None = None
 
 
 def _no_retry(response: web.StreamResponse, code: str | None) -> None:
@@ -243,6 +246,8 @@ class ChannelServer:
         services = self._services
         if services.ha is not None and services.ha_client is not None:
             HARoutes(services.ha, services.ha_client, lambda r: r.app[AGENT]).add(app)
+        if services.ui is not None:
+            UiRoutes(services.ui, channel_error, lambda r: r.app[AGENT]).add(app)
         app.router.add_route("*", "/{tail:.*}", self._other)
         runner = web.AppRunner(app, access_log=None, handle_signals=False)
         await runner.setup()

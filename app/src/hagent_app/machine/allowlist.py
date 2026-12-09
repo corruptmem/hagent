@@ -139,6 +139,38 @@ def _channel(device: Mapping[str, Any], paths: MachinePaths) -> bool:
     }
 
 
+# The modes of the ports that the outer shell forwards (TASK-210.5), and
+# the port range of section 8. ``ports.py`` holds the same rules for the
+# declaration; the allowlist checks them again before Incus.
+PORT_MODES = ("agui", "mcp")
+_PORT_TCP = re.compile(r"^tcp:127\.0\.0\.1:([1-9][0-9]{3,4})$")
+
+
+def _port(mode: str) -> Callable[[Mapping[str, Any], MachinePaths], bool]:
+    """The check of the proxy device of the port of ``mode``: it listens on
+    its own socket in the host directory of the machine (``bind=host``)
+    and connects to a TCP port on the loopback of the machine. Nothing
+    else: no other host path, no host address, no other target."""
+
+    def check(device: Mapping[str, Any], paths: MachinePaths) -> bool:
+        if set(device) != {"type", "bind", "listen", "connect"}:
+            return False
+        connect = device.get("connect")
+        found = _PORT_TCP.match(connect) if isinstance(connect, str) else None
+        if found is None:
+            return False
+        port = int(found.group(1))
+        return (
+            device["type"] == "proxy"
+            and device["bind"] == "host"
+            and device["listen"] == f"unix:{paths.channel_dir}/port-{mode}.sock"
+            and 1024 <= port <= 65535  # noqa: PLR2004 - section 8
+            and port not in {3128, 3180}
+        )
+
+    return check
+
+
 # Each device that the outer shell may add, by name, with its check. Every
 # other device name or type (nic, unix-char, unix-block, gpu, usb, pci,
 # infiniband, tpm and other disks or proxies) fails.
@@ -146,6 +178,10 @@ DEVICES: Mapping[str, Callable[[Mapping[str, Any], MachinePaths], bool]] = {
     ROOT_DEVICE: _root,
     OPT_DEVICE: _opt,
     CHANNEL_DEVICE: _channel,
+}
+# The port devices: a patch may add them, a create never has them.
+PORT_DEVICES: Mapping[str, Callable[[Mapping[str, Any], MachinePaths], bool]] = {
+    f"hagent-port-{mode}": _port(mode) for mode in PORT_MODES
 }
 
 
@@ -166,7 +202,7 @@ def check_config(
 def check_devices(devices: Mapping[str, Any], paths: MachinePaths) -> None:
     """Raise ``ForbiddenConfigError`` unless each device passes."""
     for name, device in devices.items():
-        check = DEVICES.get(name)
+        check = DEVICES.get(name) or PORT_DEVICES.get(name)
         if check is None:
             msg = f"device {name!r} is not on the allowlist"
             raise ForbiddenConfigError(msg)

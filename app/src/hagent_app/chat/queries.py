@@ -21,8 +21,10 @@ import json
 import sqlite3
 from typing import Any
 
+from hagent_app.agui_runs import store as agui_runs
 from hagent_app.common.reviews import REVIEW_KEY, review_reason
 from hagent_app.providers.prices import from_pusd
+from hagent_app.router.store import stored_path
 
 CHAT_SOURCE = "chat"
 # The one conversation ID of the chat of each agent. The router gives the
@@ -124,6 +126,10 @@ def timeline(
     # page also takes every older epoch.
     oldest = rows[-1]["created_at"] if more and rows else None
     entries += epochs_between(conn, agent_id, oldest, newest)
+    # The AG-UI runs of an agent that speaks AG-UI (TASK-210.5): the runs
+    # of each invocation go with it, and the runs that the agent started
+    # itself are entries of their own.
+    _add_runs(conn, agent_id, entries, oldest, newest)
     # Newest first. An epoch marker sorts just before (older than) the
     # turn at its anchor.
     entries.sort(
@@ -136,6 +142,25 @@ def timeline(
         "entries": entries,
         "next_cursor": str(rows[-1]["row_order"]) if more else None,
     }
+
+
+def _add_runs(
+    conn: sqlite3.Connection,
+    agent_id: str,
+    entries: list[dict[str, Any]],
+    oldest: str | None,
+    newest: str | None,
+) -> None:
+    ids = [e["invocation_id"] for e in entries if e["type"] == "turn"]
+    runs = agui_runs.runs_of_invocations(conn, ids)
+    for entry in entries:
+        found = runs.get(entry.get("invocation_id", ""))
+        if found:
+            entry["runs"] = found
+    entries += [
+        {"type": "run", "created_at": run["started_at"], **run}
+        for run in agui_runs.agent_runs(conn, agent_id, oldest, newest)
+    ]
 
 
 def epochs_between(
@@ -284,7 +309,7 @@ def describe(
                 "finished_at": row["finished_at"],
                 "status": message_status(row),
                 "invocation_status": row["status"],
-                "path": row["path"],
+                "path": stored_path(row),
                 "fallback_reason": row["fallback_reason"],
                 "error": error,
                 "reply": _load(row["result"]),

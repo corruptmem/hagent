@@ -8,7 +8,9 @@ no request.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import copy
+import os
 import tempfile
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable
@@ -61,6 +63,48 @@ class FakeIncus:
     # Each operation stays "Running": the wait reaches its time limit.
     pending_operations: bool = False
     _operations: dict[str, dict[str, Any]] = field(default_factory=dict)
+    # The bind=host proxy devices: a UNIX listener that forwards to a TCP
+    # port on the loopback, as Incus forwards into the machine
+    # (TASK-210.5). By listen path.
+    forwarders: dict[str, asyncio.Server] = field(default_factory=dict)
+
+    async def forward(self, device: dict[str, Any]) -> None:
+        """Serve one ``bind=host`` proxy device."""
+        listen = str(device["listen"]).removeprefix("unix:")
+        port = int(str(device["connect"]).rsplit(":", 1)[1])
+        old = self.forwarders.pop(listen, None)
+        if old is not None:
+            old.close()
+        with contextlib.suppress(FileNotFoundError):
+            os.unlink(listen)  # noqa: PTH108
+
+        async def pipe(src: asyncio.StreamReader, dst: asyncio.StreamWriter) -> None:
+            try:
+                while data := await src.read(65536):
+                    dst.write(data)
+                    await dst.drain()
+            except ConnectionError, OSError:
+                pass
+            finally:
+                with contextlib.suppress(Exception):
+                    dst.close()
+
+        async def handle(
+            reader: asyncio.StreamReader, writer: asyncio.StreamWriter
+        ) -> None:
+            try:
+                up_reader, up_writer = await asyncio.open_connection("127.0.0.1", port)
+            except OSError:
+                writer.close()
+                return
+            await asyncio.gather(pipe(reader, up_writer), pipe(up_reader, writer))
+
+        self.forwarders[listen] = await asyncio.start_unix_server(handle, listen)
+
+    def close_forwarders(self) -> None:
+        for server in self.forwarders.values():
+            server.close()
+        self.forwarders.clear()
 
     def writes(self) -> list[tuple[str, str, Any]]:
         """The requests that change state."""
@@ -175,6 +219,9 @@ def _app(fake: FakeIncus) -> web.Application:  # noqa: PLR0915 - one fake API
         body = request[BODY]
         found["config"].update(body.get("config", {}))
         found["devices"].update(copy.deepcopy(body.get("devices", {})))
+        for device in body.get("devices", {}).values():
+            if device.get("type") == "proxy" and device.get("bind") == "host":
+                await fake.forward(device)
         return _sync({})
 
     async def delete_instance(request: web.Request) -> web.Response:
@@ -257,4 +304,5 @@ async def fake_incus(folder: Path) -> AsyncIterator[FakeIncus]:
     try:
         yield fake
     finally:
+        fake.close_forwarders()
         await runner.cleanup()
