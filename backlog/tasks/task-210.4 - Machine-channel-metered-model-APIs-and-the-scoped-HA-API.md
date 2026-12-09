@@ -4,6 +4,7 @@ title: 'Machine channel: metered model APIs and the scoped HA API'
 status: To Do
 assignee: []
 created_date: '2026-12-08 18:06'
+updated_date: '2026-12-09 02:52'
 labels:
   - machine
   - providers
@@ -29,3 +30,9 @@ Serve OpenAI- and Anthropic-compatible model APIs on the channel through the sur
 - [ ] #2 Tests prove an out-of-scope HA call or a call past the budget never reaches HA or the provider
 - [ ] #3 HA event streaming works with the scope filter applied to each event
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Spike TASK-210.1 (docs/research/2026-12-09-machine-runtime-spike.md): no runtime change. The channel socket carries SSE without buffering (tested in containers, Incus VMs over vsock and Cloud Hypervisor).
+<!-- SECTION:NOTES:END -->
