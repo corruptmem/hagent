@@ -5575,7 +5575,12 @@ and the judge can run on other models (jobs `goal_verify` and
 `trajectory_judge`). Their calls are in `by_purpose` of their own models,
 but the goal outcomes count for the model of the turn. `outcomes` is
 `null` when the window has no goal outcome of the model. The `purpose`
-filter does not change it.
+filter does not change `outcomes`. But when the model has no call of
+that purpose, the whole `usage` block is `null`, and `outcomes` is not
+shown either. A turn that ends on the refusal fallback model still counts
+its goal outcomes for `models.chat`, so the outcomes and the meter can
+disagree for that turn. A judge review that ends after the turn has saved
+its outcomes is lost, so `steers_per_turn` can be a little low.
 
 | Field | Meaning |
 |---|---|
