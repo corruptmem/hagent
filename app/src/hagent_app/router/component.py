@@ -46,6 +46,13 @@ from hagent_app.agents.models import AgentNotFoundError, DefinitionInvalidError
 from hagent_app.agents.prompts import PromptSettings, effective_prompt
 from hagent_app.agents.service import DefinitionCheck
 from hagent_app.code.wakes import merge_trigger
+from hagent_app.common.reviews import (
+    REVIEW_KEY,
+    TRIGGER_REVIEW,
+    WAKE_UP_SOURCE,
+    FollowUp,
+    review_epoch,
+)
 from hagent_app.guardrails.runtime import (
     InvocationGuard,
     ancestor_guards,
@@ -117,16 +124,7 @@ from hagent_app.router.rules import (
     RuleRequest,
     RuleStage,
 )
-from hagent_app.turns.epochs import review_epoch
-from hagent_app.turns.models import (
-    REVIEW_KEY,
-    TRIGGER_REVIEW,
-    WAKE_UP_SOURCE,
-    FollowUp,
-    TurnInput,
-    TurnRecord,
-    TurnResult,
-)
+from hagent_app.turns.models import TurnInput, TurnRecord, TurnResult
 
 if TYPE_CHECKING:
     from hagent_app.app import AppContext

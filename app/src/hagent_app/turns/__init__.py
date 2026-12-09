@@ -4,12 +4,12 @@ See ``app/README.md`` (section "How to run an agent turn") and design
 sections 9.5, 11, 13.1 and 13.2.
 """
 
+from hagent_app.common.attachments import Attachment
 from hagent_app.turns.component import TurnsComponent, TurnsUnavailableError
 from hagent_app.turns.config import TurnsConfig
 from hagent_app.turns.epochs import EpochChange, EpochManager
 from hagent_app.turns.history import HistoryIndex, TurnHistory
 from hagent_app.turns.models import (
-    Attachment,
     CompactionRecord,
     EpochRecord,
     HistoryEntry,

@@ -34,6 +34,7 @@ from datetime import UTC, datetime
 from typing import Any, Protocol
 
 from hagent_app import json_text
+from hagent_app.common.history import conversation_key
 from hagent_app.storage import Database, transaction
 from hagent_app.tools.base import ToolUnavailableError
 from hagent_app.turns.models import (
@@ -50,20 +51,6 @@ from hagent_app.turns.models import (
 )
 
 _LOG = logging.getLogger(__name__)
-
-
-def conversation_key(source: str, conversation_id: str | None) -> str:
-    """The value of ``turns.source_key``: a label for the Inspect screens.
-
-    The history does not group turns by it (design section 13.1). The
-    router uses the same form for ``last_result`` and for the queue of the
-    conversation. A chat conversation of the management UI has the prefix
-    ``chat:``; every other conversation (Assist) has ``assist:``.
-    """
-    if not conversation_id:
-        return source
-    prefix = "chat" if source == "chat" else "assist"
-    return f"{prefix}:{conversation_id}"
 
 
 @dataclass(frozen=True, slots=True)

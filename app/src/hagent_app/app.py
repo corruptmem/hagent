@@ -31,6 +31,7 @@ from hagent_app.backup.snapshot import (
 )
 from hagent_app.code import CodeComponent
 from hagent_app.code.definition_writer import AcceptedDefinitionWriter
+from hagent_app.common.reviews import SYSTEM_SOURCE, FollowUp
 from hagent_app.config import Config
 from hagent_app.diagnostics import DiagnosticsComponent
 from hagent_app.envs import EnvsComponent
@@ -564,10 +565,6 @@ def review_queue(
     router job. It submits a follow-up (queued semantics in every mode) and
     does not wait for the result.
     """
-    from hagent_app.turns.models import (  # noqa: PLC0415 - import cycle
-        SYSTEM_SOURCE,
-        FollowUp,
-    )
 
     async def queue(agent_id: str, data: Mapping[str, Any]) -> None:
         reason = data.get("review", {}).get("reason")

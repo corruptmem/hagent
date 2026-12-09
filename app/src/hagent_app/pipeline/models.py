@@ -82,6 +82,7 @@ from hagent_app.providers.retry import agent_model
 
 if TYPE_CHECKING:
     from hagent_app.agents.models import Agent
+    from hagent_app.common.models import ModelFactory
     from hagent_app.providers.decisions import (
         DecisionClient,
         DecisionRequest,
@@ -93,7 +94,6 @@ if TYPE_CHECKING:
     from hagent_app.tools.stores import SkillAccess
     from hagent_app.turns.history import TurnHistory
     from hagent_app.turns.models import TurnUsage
-    from hagent_app.turns.summaries import ModelFactory
 
 _LOG = logging.getLogger(__name__)
 

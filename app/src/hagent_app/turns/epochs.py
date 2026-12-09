@@ -38,32 +38,15 @@ from hagent_app.agents.definition import DefaultJob, ModelRef
 from hagent_app.agents.job_models import no_defaults
 from hagent_app.agents.models import Agent
 from hagent_app.agents.prompts import PromptSettings, effective_prompt
+from hagent_app.common.history import conversation_key, update_entry
+from hagent_app.common.models import ModelFactory
+from hagent_app.common.reviews import REVIEW_REASON, SYSTEM_SOURCE, FollowUp
 from hagent_app.turns.config import TurnsConfig
-from hagent_app.turns.entries import (
-    next_state,
-    summary_entry,
-    update_entry,
-    update_lines,
-)
-from hagent_app.turns.history import (
-    NewEntry,
-    TurnHistory,
-    conversation_key,
-    now_iso,
-)
-from hagent_app.turns.models import (
-    SYSTEM_SOURCE,
-    EpochReason,
-    EpochRecord,
-    FollowUp,
-    HistoryEntry,
-)
+from hagent_app.turns.entries import next_state, summary_entry, update_lines
+from hagent_app.turns.history import NewEntry, TurnHistory, now_iso
+from hagent_app.turns.models import EpochReason, EpochRecord, HistoryEntry
 from hagent_app.turns.prompt import BaseParts
-from hagent_app.turns.summaries import (
-    ModelFactory,
-    summarize_epoch,
-    summary_model_ref,
-)
+from hagent_app.turns.summaries import summarize_epoch, summary_model_ref
 
 _LOG = logging.getLogger(__name__)
 
@@ -71,7 +54,6 @@ _LOG = logging.getLogger(__name__)
 type ReviewQueue = Callable[[str, Mapping[str, Any]], Awaitable[None]]
 
 _SETTINGS_PARTS: tuple[EpochReason, ...] = ("instructions", "definition", "stores")
-REVIEW_REASON = "instructions_changed"
 
 
 @dataclass(frozen=True, slots=True)
@@ -380,15 +362,6 @@ def pending_review(epoch: EpochRecord) -> tuple[FollowUp, ...]:
     if epoch.review is None:
         return ()
     return (FollowUp(SYSTEM_SOURCE, dict(epoch.review), {"review": REVIEW_REASON}),)
-
-
-def review_epoch(data: Mapping[str, Any]) -> int | None:
-    """The epoch of a review invocation after a change of instructions."""
-    review = data.get("review")
-    if not isinstance(review, Mapping) or review.get("reason") != REVIEW_REASON:
-        return None
-    epoch = review.get("epoch")
-    return epoch if isinstance(epoch, int) else None
 
 
 def review_follow_up(agent: Agent, current: EpochRecord, epoch: int) -> FollowUp:

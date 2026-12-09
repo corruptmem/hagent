@@ -7,39 +7,8 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, Literal
 
-# Reviews (task-59, ADR 2026-11-24 "Make reviews a convention"). The source
-# ``review`` is a conversation delivery of a trigger (TASK-160; before it,
-# the minimum wake-up); ``system`` is an invocation that the app makes, such
-# as the review after a change of instructions.
-WAKE_UP_SOURCE = "review"
-# The review reason of a trigger with ``deliver = "conversation"``. The
-# review block holds the trigger block under ``trigger`` (TASK-160).
-TRIGGER_REVIEW = "trigger"
-SYSTEM_SOURCE = "system"
-# The key of the review block in the caller data (task-59). A review is a
-# convention: an invocation whose data has ``review.reason``.
-REVIEW_KEY = "review"
-# The sources whose ``data.review`` only the app writes. The scheduler puts
-# the schedule data of the agent under ``data.data``, so an agent cannot
-# write ``data.review`` of a schedule invocation either.
-REVIEW_SOURCES = frozenset({WAKE_UP_SOURCE, SYSTEM_SOURCE, "schedule"})
-
-
-def review_reason(source: str, data: Mapping[str, Any]) -> str | None:
-    """The reason of a review invocation, or ``None`` (task-59).
-
-    A review is an invocation of a source of ``REVIEW_SOURCES`` whose data
-    has ``review.reason``. The source ``review`` is always a review, also
-    when an old queued row has no reason: it reads as the old minimum
-    wake-up (``wake_up``).
-    """
-    if source not in REVIEW_SOURCES:
-        return None
-    review = data.get(REVIEW_KEY)
-    if isinstance(review, Mapping) and isinstance(review.get("reason"), str):
-        return str(review["reason"])
-    return "wake_up" if source == WAKE_UP_SOURCE else None
-
+from hagent_app.common.attachments import Attachment
+from hagent_app.common.reviews import FollowUp
 
 type TurnStatus = Literal["running", "ok", "stopped", "failed", "cancelled"]
 type StopReason = Literal[
@@ -68,50 +37,6 @@ type EpochReason = Literal[
 # summary of the previous epoch. ``message``: a conversation turn that a
 # new epoch carries over in full.
 type EntryKind = Literal["turn", "update", "summary", "message"]
-
-
-# Attachments (design section 9.3, AI Task ``SUPPORT_ATTACHMENTS``). The
-# model receives images and PDF files as binary parts, and text files as
-# text. Other types are refused before the invocation starts.
-ATTACHMENT_BINARY_TYPES = frozenset(
-    {"image/png", "image/jpeg", "image/gif", "image/webp", "application/pdf"}
-)
-ATTACHMENT_TEXT_TYPES = frozenset(
-    {"text/plain", "text/markdown", "text/csv", "application/json"}
-)
-ATTACHMENT_TYPES = ATTACHMENT_BINARY_TYPES | ATTACHMENT_TEXT_TYPES
-# The sum of the attachment sizes of one invocation.
-ATTACHMENT_MAX_BYTES = 8 * 1024 * 1024
-
-
-@dataclass(frozen=True, slots=True)
-class Attachment:
-    """One file that goes to the model with the invocation."""
-
-    name: str
-    mime_type: str
-    data: bytes = field(repr=False)
-
-    def __post_init__(self) -> None:
-        if self.mime_type not in ATTACHMENT_TYPES:
-            msg = f"attachment type {self.mime_type!r} is not supported"
-            raise ValueError(msg)
-
-    @property
-    def summary(self) -> dict[str, Any]:
-        """The name, type and size, for the caller data and history."""
-        return {"name": self.name, "mime_type": self.mime_type, "size": len(self.data)}
-
-
-def check_attachments(attachments: tuple[Attachment, ...]) -> None:
-    """Raise ``ValueError`` if the attachments are larger than the limit."""
-    total = sum(len(a.data) for a in attachments)
-    if total > ATTACHMENT_MAX_BYTES:
-        msg = (
-            f"the attachments have {total} bytes; the limit is "
-            f"{ATTACHMENT_MAX_BYTES} bytes"
-        )
-        raise ValueError(msg)
 
 
 @dataclass(frozen=True, slots=True)
@@ -162,19 +87,6 @@ class TurnUsage:
     cache_read_tokens: int = 0
     cache_write_tokens: int = 0
     output_tokens: int = 0
-
-
-@dataclass(frozen=True, slots=True)
-class FollowUp:
-    """An invocation that the router submits after the turn's job ends.
-
-    The router submits it when the lane has freed the job, so that it never
-    cancels or waits for the turn that asked for it (design section 13.1).
-    """
-
-    source: str
-    data: Mapping[str, Any] = field(default_factory=dict)
-    caller: Mapping[str, Any] = field(default_factory=dict)
 
 
 @dataclass(frozen=True, slots=True)

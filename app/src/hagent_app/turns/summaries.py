@@ -15,10 +15,8 @@ one choice of the summary model.
 from __future__ import annotations
 
 from collections.abc import Sequence
-from typing import Protocol
 
 from pydantic_ai import Agent as ModelAgent
-from pydantic_ai.models import Model
 from pydantic_ai.usage import UsageLimits
 
 from hagent_app.agents.definition import ModelRef
@@ -28,6 +26,7 @@ from hagent_app.agents.prompts import (
     SUMMARY_RULES,
     summary_instructions_text,
 )
+from hagent_app.common.models import ModelFactory
 from hagent_app.harness.descriptor import Feature, has
 from hagent_app.providers.meter import current_purpose
 from hagent_app.providers.retry import agent_model
@@ -38,23 +37,9 @@ __all__ = [
     "INSTRUCTIONS_CHANGED",
     "SUMMARY_INSTRUCTIONS",
     "SUMMARY_RULES",
-    "ModelFactory",
     "summarize_epoch",
     "summary_model_ref",
 ]
-
-
-class ModelFactory(Protocol):
-    """Builds the chat model for a model reference and an agent ID.
-
-    ``cache_lifetime`` is the prompt cache lifetime of the agent definition
-    (``models.cache_lifetime``). The factory sends it only to a model that
-    supports it. The factory sends the ``reasoning_effort`` of ``ref``.
-    """
-
-    def __call__(
-        self, ref: ModelRef, agent_id: str, /, *, cache_lifetime: str | None = None
-    ) -> Model: ...
 
 
 # The built-in summary instructions. The effective text can come from the

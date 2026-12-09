@@ -14,8 +14,8 @@ from typing import Any
 
 import pytest
 from hagent_app.agents.definition import ModelRef
+from hagent_app.common.attachments import ATTACHMENT_BINARY_TYPES, Attachment
 from hagent_app.turns import TurnInput
-from hagent_app.turns.models import ATTACHMENT_BINARY_TYPES, Attachment
 from hagent_app.turns.reasoning import (
     Replay,
     capture,

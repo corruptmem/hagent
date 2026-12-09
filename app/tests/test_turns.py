@@ -21,6 +21,7 @@ from typing import Any
 import pytest
 from hagent_app.agents import Agent
 from hagent_app.agents.definition import AgentDefinition, ModelRef
+from hagent_app.common.reviews import FollowUp
 from hagent_app.providers.errors import BudgetExceededError
 from hagent_app.providers.meter import current_purpose
 from hagent_app.turns import (
@@ -31,7 +32,6 @@ from hagent_app.turns import (
     model_tool_name,
     turn_model_ref,
 )
-from hagent_app.turns.models import FollowUp
 from hagent_app.turns.runner import PLACEHOLDER
 from helpers.providers_env import ProvidersEnv
 from helpers.tools import Harness, harness

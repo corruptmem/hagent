@@ -151,11 +151,6 @@ def next_state(old: Mapping[str, Any], parts: BaseParts) -> dict[str, Any]:
     return state
 
 
-def update_entry(lines: Sequence[str], at: str) -> str:
-    """The text of one update entry."""
-    return "\n".join([f"### Update | {at}", *lines])
-
-
 def _file_lines(store: Mapping[str, Any], before: Mapping[str, Any]) -> list[str]:
     old_files: Mapping[str, str] = before.get("files") or {}
     files: Mapping[str, str] = store["files"]

@@ -16,9 +16,9 @@ from dataclasses import dataclass
 from typing import Any
 
 from hagent_app.agents import Agent
+from hagent_app.common.attachments import Attachment
 from hagent_app.harness.descriptor import Feature, has
 from hagent_app.router.models import InvocationRequest, InvocationResult
-from hagent_app.turns.models import Attachment
 
 # An integration closes the link when ``protocol`` is not the number that it
 # knows. A change that an old integration can ignore therefore raises the

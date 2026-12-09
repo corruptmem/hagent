@@ -28,6 +28,7 @@ import pytest
 from hagent_app.agents import Agent, AgentDefinition, AgentService
 from hagent_app.agents.bounds import child_definition_data
 from hagent_app.app import AppContext, Component, default_components
+from hagent_app.common.attachments import Attachment
 from hagent_app.config import Config
 from hagent_app.http import HttpServer
 from hagent_app.http.events import ChangeEvents
@@ -48,7 +49,7 @@ from hagent_app.link.protocol import PROTOCOL_REVISION
 from hagent_app.outputs import OutputsComponent
 from hagent_app.router import InvocationRequest, RouterComponent
 from hagent_app.tools.stores import StoreError
-from hagent_app.turns import Attachment, TurnInput, TurnResult
+from hagent_app.turns import TurnInput, TurnResult
 from hagent_app.turns.models import TurnRecord
 from hagent_app.turns.runner import user_prompt
 from helpers.agents import definition
