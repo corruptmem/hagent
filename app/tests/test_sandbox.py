@@ -512,8 +512,10 @@ async def test_cpu_time_limit_stops_the_run(
     data = await sandbox.run(
         workspaces.get(AGENT_A), limits(cpu_seconds=1), "bash", "while :; do :; done"
     )
+    # Only the kernel sends SIGXCPU (RLIMIT_CPU), so the limit proves that the
+    # CPU limit stopped the run and the wall limit (20 s) did not. The wall
+    # seconds are no proof: on a loaded host 1 s of CPU time takes longer.
     assert data["limit"] == "cpu_time"
-    assert data["seconds"] < 5
 
 
 async def test_wall_time_limit_stops_the_run_and_every_process(
@@ -581,6 +583,12 @@ async def test_a_file_cannot_pass_the_free_quota(
         "python",
         "open('big.bin', 'wb').write(b'x' * (2 * 1024 * 1024))",
     )
+    # Only a limit that stopped the run clears the hint. Name it on a failure
+    # (TASK-217: one failure under load, not reproduced in 20 loaded runs).
+    assert data["limit"] is None, {
+        k: data.get(k)
+        for k in ("limit", "seconds", "used_bytes", "exit_code", "notes", "stderr")
+    }
     assert data["limit_hint"] == "file_size"
     assert "File too large" in data["stderr"]
     # The file stops at the free quota; folder blocks can add a few KiB.

@@ -1,9 +1,10 @@
 ---
 id: TASK-217
 title: Harden the load-sensitive sandbox tests
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-09 06:34'
+updated_date: '2026-12-09 07:05'
 labels:
   - tests
 dependencies: []
@@ -21,3 +22,12 @@ In the full check after the TASK-208.4 merge (load 6-8, tests at nice 19) two sa
 <!-- AC:BEGIN -->
 - [ ] #1 Both tests pass 20 runs in a row while the host is loaded (for example with a parallel stress run)
 <!-- AC:END -->
+
+## Implementation Plan
+
+<!-- SECTION:PLAN:BEGIN -->
+1. CPU test: assert on the limit reason (SIGXCPU only from the kernel), drop the wall-clock bound.
+2. Free-quota hint: reproduce under load, find the race, fix the cause.
+3. test_n1 (lead note): prove the overlap of two agents with a long run that is still running when a short run ends, not with wall-clock windows.
+4. Prove: 20 runs in a row of the three tests under a busy loop on each core.
+<!-- SECTION:PLAN:END -->
