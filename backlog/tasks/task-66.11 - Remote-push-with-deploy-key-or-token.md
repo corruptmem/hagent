@@ -5,9 +5,10 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-11-28 04:39'
-updated_date: '2026-12-09 12:01'
+updated_date: '2026-12-09 12:12'
 labels:
   - code-first
+  - waiting-operator
 dependencies:
   - TASK-66.2
 documentation:
@@ -65,4 +66,6 @@ Open operator decisions:
 
 Fix after review (batch 6): a push that returned early before retry_at scheduled no timer, so after an app restart (or an early timer) the retry waited for the hourly pass. push() now schedules a timer for the rest of the delay. Test test_a_failed_push_retries_by_itself (real clock: the timer pushes by itself; a new pusher with a stored retry time retries at that time); it fails without the fix. test_code_push.py + test_code_repack.py: 54 passed.
 AC3 unticked: the second confirmation is an operator action with no path yet (allow_public has no source, open decision 2), and the daily warning is only a log line and changed_at. The design says the app shows a warning; the git size warning (TASK-66.21) uses an HA repair issue for that. Open: show the visibility warning (repair issue or UI).
+
+Batch 6 review (2026-12-09): the push machinery is merged and safe while no source sets a remote or a secret. Fix before a remote or secret source lands: (1) the SSH key file can go into a backup export (keep it out of the export); (2) a failed public-visibility check lets the first push go to a public remote (fail closed). Nits: a retry timer can start after stop(); the push error has no reason; the URL check allows a host that starts with '-'.
 <!-- SECTION:NOTES:END -->
