@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-08 18:06'
-updated_date: '2026-12-09 04:46'
+updated_date: '2026-12-09 05:33'
 labels:
   - machine
 dependencies:
@@ -68,4 +68,6 @@ Pool check on the second disk 2026-12-09 (docs/research/2026-12-09-machine-runti
 Evidence: unit tests on a fake Incus API (test_machine_shell, test_machine_channel, test_machine_harness: allowlist refusals send zero requests, lifecycle, reasons); integration tests test_machine_incus.py 9/9 passed as root on the sandbox host (Incus 6.0.4, pool machines, image debian13): os-release, lo only and no route, channel over socket and TCP 3180 (TCP proxy to host UNIX socket works), socket owned by root in the machine and not removable, /opt/hagent read-only, canary token not visible, root cannot raise memory/cpu/pids (host cgroup files unchanged, child cgroup OOM-killed), fork bomb hits pids.max, full disk: write stops, stop errors but stops, start grows by the 64 MiB reserve, idmap base and socket owner kept after restart. Live hagent healthy, UI 200, connections 1 before and after; test machines removed.
 Settled: channel path via raw.lxc tmpfs + read-only bind (D1a); qgroup check runs as a host timer (deploy/machine) because the app container has no btrfs tools; the app reads its status file hourly. Incus reports no unpacked image size, so image_size_mib is a setting (512).
 Left (task stays In Progress): status values of section 13 and machine state records (audit origin 'machine') for Report; a result path value 'machine' (needs an invocations table rebuild for the CHECK constraint; add with TASK-210.5 when the harness first ends with that path); Feature.CONVERSATION and the conversation refactor notes above (TASK-210.5); Settings 'check again' action; egress_down check (TASK-210.6); /self budget spend, HA entity count, egress and ports (TASK-210.4/210.6); per-harness settings instead of options.json; deploy of the drop-in on the live host (lead), including an AppArmor check of the Incus socket from the app container.
+
+Fix round after review (commits 3782f449 and the next one): B1 test_http_server lists machine; B2 lifecycle test waits for the channel directory (3 of 3 runs under -n 4 pass). S1 idmap_base_first 500,000,000, install lock around base choice and create, range overlap of isolated instances only (a plain container maps the whole root range of 1e9 IDs, tested on the VM), start check refuses a foreign isolated range in the hagent range, optional subuid_file. S2/S3 converge(agent) under one lock per agent for changed, the start reconcile (background task) and invocations. S4 channels/ 0711, machine directory 0700 owned by the idmap base (0700 of host root failed the LXC bind; tested). S5 qgroup script writes quota_off and check_failed. S6 an Incus fault at component start marks the harness incus_unreachable. Nits done: target checks on set_state/delete, full key set on create, security.guestapi=false, upstream_error 502, one open per channel, reserve from the root size, wait timeout named. VM integration run 13 of 13 passed; Incus takes a duplicate pinned base (so the lock is needed).
 <!-- SECTION:NOTES:END -->
