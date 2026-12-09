@@ -12,11 +12,16 @@ The tests prove these points:
   ``main`` and borrows its objects through the alternate object store.
 - The maintenance pass repacks the brain repository without the objects of
   the agent repository, and squashes it above its bound.
+- A crash in the middle of a brain commit leaves a usable state: the brain
+  branch names the last complete commit, the prune keeps each run that the
+  branch lacks, and the next turn commits.
 """
 
 from __future__ import annotations
 
+import asyncio
 import stat
+import subprocess
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -27,7 +32,7 @@ from hagent_app.code import turn_rows
 from hagent_app.code.conversation import run_id
 from hagent_app.repos import agent_git, brain, brain_repo
 from hagent_app.repos import service as service_module
-from hagent_app.repos.git import APP, BRANCH_REF
+from hagent_app.repos.git import APP, BRANCH_REF, Git, GitError
 from test_code_files import Rig
 
 # The fixture of the file tool tests, by another name: pytest finds it.
@@ -125,6 +130,24 @@ async def test_turns_add_no_commit_to_main(rig: Rig) -> None:
         await rig.turn(agent)
     assert await _count(rig, agent.id, branch="main") == before
     assert await _count(rig, agent.id, branch="brain") == 5
+
+
+async def test_main_gets_no_commit_with_the_author_app(rig: Rig) -> None:
+    """AC3: after the layout, ``main`` holds no commit of the author
+    ``app``: not for the turns, and not for a commit of the agent that
+    carries the brain folder."""
+    agent = await rig.agent()
+    start = (await _main(rig, agent.id, "rev-parse", BRANCH_REF)).strip()
+    for turn in range(4):
+        await rig.turn(agent)
+        if turn == 1:
+            rig.write(agent, "src/agent/__init__.py", "X = 5\n")
+            assert (await agent_git.commit(rig.repos, agent, "Change X")).sha
+    authors = await _main(
+        rig, agent.id, "log", "--format=%an", f"{start}..{BRANCH_REF}"
+    )
+    assert authors.split() == [agent.id]
+    assert await _count(rig, agent.id, branch="brain") == 4
 
 
 async def test_an_agent_commit_carries_the_brain_folder(rig: Rig) -> None:
@@ -354,3 +377,108 @@ async def test_the_git_size_counts_the_brain_repository(rig: Rig) -> None:
     after = await rig.repos.git_size(agent.id)
     assert after == service_module.git_size(paths.git_dir) + brain_bytes
     assert after > before
+
+
+# ------------------------------------------------------------ crash
+
+
+async def test_a_failed_brain_ref_update_leaves_a_usable_state(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A crash between ``commit-tree`` and ``update-ref`` of the brain
+    branch: the turn stays ok, ``main`` and the brain branch do not move,
+    ``history_commit`` is ``None``, and the run that the branch lacks stays
+    in the tree. The next turn commits it, and only then can the prune
+    remove it."""
+    monkeypatch.setattr(conversation_module, "PROTECTED_COMPLETE_RUNS", 1)
+    monkeypatch.setattr(brain, "MAX_TREE_RUNS", 1)
+    stored: list[tuple[int, str | None]] = []
+    monkeypatch.setattr(
+        turn_rows,
+        "set_history_commit",
+        lambda _c, turn_id, commit: stored.append((turn_id, commit)),
+    )
+    agent = await rig.agent()
+    await rig.turn(agent)
+    main_head = await _main(rig, agent.id, "rev-parse", BRANCH_REF)
+    brain_head = await rig.repos.brain_head(agent.id)
+    real = Git._internal
+    made: list[str] = []
+
+    async def crash(self: Git, *args: str, **kwargs: Any) -> str:
+        if self.bare and args[0] == "update-ref":
+            raise GitError("killed")
+        out = await real(self, *args, **kwargs)
+        if self.bare and args[0] == "commit-tree":
+            made.append(out)
+        return out
+
+    monkeypatch.setattr(Git, "_internal", crash)
+    await rig.turn(agent)
+    assert made
+    assert await rig.repos.brain_head(agent.id) == brain_head
+    assert await _main(rig, agent.id, "rev-parse", BRANCH_REF) == main_head
+    assert stored[-1] == (2, None)
+    history = rig.tree(agent) / HISTORY
+    assert run_id(agent.id, 2) in {p.name for p in history.iterdir()}
+    assert run_id(agent.id, 2) not in await rig.repos.brain_runs(agent.id)
+    brain_dir = rig.repos.paths(agent.id).brain_dir
+    fsck = await asyncio.to_thread(
+        subprocess.run,
+        ["git", f"--git-dir={brain_dir}", "fsck", "--no-dangling"],
+        capture_output=True,
+        check=False,
+    )
+    assert fsck.returncode == 0, fsck.stderr
+
+    monkeypatch.setattr(Git, "_internal", real)
+    await rig.turn(agent)
+    assert [p.name for p in history.iterdir()] == [run_id(agent.id, 3)]
+    log = await _brain(
+        rig, agent.id, "log", "--name-only", "--format=", brain_repo.BRAIN_REF
+    )
+    assert f"{HISTORY}/{run_id(agent.id, 2)}/run.json" in log.split()
+    assert stored[-1] == (3, await rig.repos.brain_head(agent.id))
+
+
+async def test_stale_lock_and_temporary_files_do_not_block_the_next_commit(
+    rig: Rig,
+) -> None:
+    """A crash during ``update-ref`` or during the tree build leaves a lock
+    file of git and a temporary index. Only the app writes the brain
+    repository, so the next commit removes them and commits."""
+    agent = await rig.agent()
+    await rig.turn(agent)
+    brain_dir = rig.repos.paths(agent.id).brain_dir
+    head = await rig.repos.brain_head(agent.id)
+    stale = [
+        brain_dir / "refs" / "heads" / "brain.lock",
+        brain_dir / "HEAD.lock",
+        brain_dir / "index.hagent-0123456789abcdef",
+    ]
+    for path in stale:
+        path.write_text("stale\n")
+    await rig.turn(agent)
+    assert not any(path.exists() for path in stale)
+    new = await rig.repos.brain_head(agent.id)
+    assert new is not None
+    assert new != head
+    parent = await _brain(rig, agent.id, "rev-parse", f"{brain_repo.BRAIN_REF}~1")
+    assert parent.strip() == head
+
+
+@pytest.mark.parametrize("part", ["HEAD", "config"])
+async def test_an_incomplete_brain_repository_is_completed(rig: Rig, part: str) -> None:
+    """A crash of ``git init`` leaves a repository without ``HEAD`` or
+    ``config``. The next commit runs ``git init`` again: the repository
+    keeps its objects and the brain branch, and the commit continues it."""
+    agent = await rig.agent()
+    await rig.turn(agent)
+    brain_dir = rig.repos.paths(agent.id).brain_dir
+    head = await rig.repos.brain_head(agent.id)
+    (brain_dir / part).unlink()
+    await rig.turn(agent)
+    assert (brain_dir / "HEAD").read_text() == f"ref: {brain_repo.BRAIN_REF}\n"
+    parent = await _brain(rig, agent.id, "rev-parse", f"{brain_repo.BRAIN_REF}~1")
+    assert parent.strip() == head
+    assert await _count(rig, agent.id, branch="brain") == 2

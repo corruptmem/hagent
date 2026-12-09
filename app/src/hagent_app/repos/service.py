@@ -560,9 +560,24 @@ class RepoService:
             fresh = await asyncio.to_thread(brain_repo.prepare_dir, paths.brain_dir)
         if fresh:
             await git.init()
+        await self._clear_brain_stale(agent_id)
         async with GIT_WRITES.write():
             await asyncio.to_thread(brain_repo.write_alternates, paths.brain_dir)
         return git
+
+    async def _clear_brain_stale(self, agent_id: str) -> None:
+        """Remove the stale lock files and temporary files of an interrupted
+        write in the brain repository (``brain_repo.clear_stale``). The
+        caller holds the repository lock."""
+        brain_dir = self.paths(agent_id).brain_dir
+        async with GIT_WRITES.write():
+            removed = await asyncio.to_thread(brain_repo.clear_stale, brain_dir)
+        if removed:
+            _LOG.warning(
+                "code agent %s: removed stale files of the brain repository: %s",
+                agent_id,
+                ", ".join(removed),
+            )
 
     async def brain_head(self, agent_id: str) -> str | None:
         """The last commit of the brain branch of ``agent_id``, or ``None``."""
@@ -1123,6 +1138,7 @@ class RepoService:
             head = await git.head()
             if head is None:
                 return None
+            await self._clear_brain_stale(agent_id)
             record = await asyncio.to_thread(read_repack, paths.brain_dir)
             commits = await _new_commits(git, None, head)
             before = await asyncio.to_thread(git_size, paths.brain_dir)

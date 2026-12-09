@@ -70,6 +70,11 @@ the review of TASK-200 part 1) to close the gap with a second repository.
 - The squash is a runaway bound. Above 2 GiB or 50,000 commits, the app
   squashes the brain branch and records `brain_squashed`. A run that only
   the old commits held is then lost. A run that `main` holds stays.
+- A crash during a brain commit leaves the brain branch at its last
+  complete commit. The prune keeps each run that the branch lacks. Only
+  the app writes the brain repository, so the next brain commit removes
+  stale lock files and temporary indexes, and completes an interrupted
+  `git init`.
 - The backup export copies the data folder, so it holds the brain
   repository. The restore brings it back.
 - Upgrade: the earlier app brain commits on `main` stay. From the release

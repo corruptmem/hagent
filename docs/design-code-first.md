@@ -341,7 +341,15 @@ file during the commit cannot change what the commit holds.
   The brain branch holds no other path. `main`, the index and the dirty
   files of the agent do not change, and the remote push does not run.
   `code_turns.history_commit` names the brain commit of the turn (the
-  Inspect view says "brain commit"). The commit runs on the ok
+  Inspect view says "brain commit"). A crash during a brain commit
+  leaves the brain branch at its last complete commit. Objects and a
+  commit that no ref names can stay, and a lock file of git or a
+  temporary index can stay. The prune keeps each run that the branch
+  lacks. Only the app writes the brain repository, under the repository
+  lock, so the next brain commit removes each such lock file and
+  temporary index (`brain_repo.clear_stale`). It also runs `git init`
+  again on a repository that lacks `HEAD`, `config`, `objects` or `refs`.
+  The commit runs on the ok
   path and on the error path of a turn, before the reload point. A failed
   commit is logged, and the next turn commits the folder. `git status`
   of the app (the dirty state, the commit reminders and the state part of

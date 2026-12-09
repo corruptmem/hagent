@@ -31,6 +31,17 @@ brain branch more than ``SQUASH_COMMITS`` commits, the app replaces the
 branch with one commit of its last tree and removes the old objects. A run
 that the prune removed from the tree and that ``main`` does not hold is
 then lost.
+
+**Crash.** A crash of the app during a brain commit can leave these files:
+loose objects that no ref names, a commit that no ref names, a temporary
+index (``index.hagent-*``), a lock file of git (for example
+``refs/heads/brain.lock``), or a repository that ``git init`` did not
+complete. The brain branch then still names the last complete commit, and
+the prune keeps each run that the branch lacks. Only the app writes the
+brain repository, in one process, under the repository lock. So each lock
+file and each temporary index that the app finds under that lock is
+stale: ``clear_stale`` removes them before the next write, and
+``prepare_dir`` runs ``git init`` again on an incomplete repository.
 """
 
 from __future__ import annotations
@@ -57,6 +68,18 @@ BRAIN_SQUASHED = "brain_squashed"
 SQUASH_BYTES = 2 * 1024 * 1024 * 1024
 SQUASH_COMMITS = 50_000
 _DIR_MODE = 0o700
+# The files of an interrupted write: the lock files of git and the
+# temporary files of the app (``clear_stale``).
+_STALE_FILES = (
+    "HEAD.lock",
+    "config.lock",
+    "packed-refs.lock",
+    f"{BRAIN_REF}.lock",
+    "objects/info/alternates.tmp",
+)
+_STALE_PATTERN = "index.hagent-*"
+# The parts of a complete repository (``prepare_dir``).
+_REPO_PARTS = ("HEAD", "config", "objects", "refs")
 
 
 def alternates_path(brain_dir: Path) -> Path:
@@ -81,10 +104,29 @@ def write_alternates(brain_dir: Path) -> None:
 
 def prepare_dir(brain_dir: Path) -> bool:
     """Make the folder of the brain repository (mode 0700). Return True
-    when it holds no repository yet. It runs in a thread."""
+    when it holds no complete repository: no repository yet, or one that a
+    crash of ``git init`` left without one of ``_REPO_PARTS``. ``git init``
+    on such a folder completes it and keeps each object. It runs in a
+    thread."""
     brain_dir.mkdir(mode=_DIR_MODE, exist_ok=True)
     os.chmod(brain_dir, _DIR_MODE)  # noqa: PTH101 - one call, no Path API gain
-    return not (brain_dir / "HEAD").is_file()
+    return not all((brain_dir / part).exists() for part in _REPO_PARTS)
+
+
+def clear_stale(brain_dir: Path) -> list[str]:
+    """Remove the lock files and the temporary files that an interrupted
+    write left in the brain repository ``brain_dir``, and return their
+    paths (relative to ``brain_dir``). The caller holds the repository
+    lock: no write of the app runs, so each such file is stale. It runs in
+    a thread."""
+    found = [brain_dir / name for name in _STALE_FILES]
+    found += sorted(brain_dir.glob(_STALE_PATTERN))
+    removed: list[str] = []
+    for path in found:
+        if path.is_file() and not path.is_symlink():
+            path.unlink(missing_ok=True)
+            removed.append(path.relative_to(brain_dir).as_posix())
+    return removed
 
 
 @dataclass(frozen=True, slots=True)
