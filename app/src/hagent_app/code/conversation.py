@@ -48,12 +48,14 @@ merged wake reasons. The runner runs one Pydantic AI agent run:
   invocation. At the end of each turn the runner removes the
   old runs (``brain.prune_plan``: past ``brain.MAX_TREE_RUNS``, and the
   oldest until the folder is at ``brain.TARGET_TOTAL_BYTES``), and commits
-  the brain folder with the author ``app`` (``RepoService.commit_brain``).
+  the brain folder with the author ``app`` to the brain branch of the
+  brain repository (``RepoService.commit_brain``, TASK-200). ``main`` gets
+  no commit of the app: each commit of the agent carries the brain folder.
   A failed turn with no provider call and no tool call keeps no run
   folder (TASK-130). The prune removes
-  only runs that ``main`` holds. Old runs that ``main`` lacks go first into
-  batch commits within the bounds of ``brain.files``. The commit holds
-  no other path, so the dirty files of the agent stay dirty.
+  only runs that ``main`` or the brain branch holds. Old runs that both
+  lack go first into batch commits of the brain branch within the bounds
+  of ``brain.files``.
   The context management is in ``code/context.py`` (TASK-121): the tools
   ``compact_context`` and ``prune_tool_result`` for the model, and the
   automatic compaction as the guardrail. ``ResetCompaction`` (TASK-167)
@@ -1827,9 +1829,10 @@ class ConversationRunner:
     async def _commit_brain(
         self, agent_id: str, repos: RepoService, message: str
     ) -> str | None:
-        """Commit the old runs that ``main`` lacks, remove the old runs, and
-        commit the brain folder. Return the commit of ``main`` that holds
-        the brain folder, or ``None``. A failure is logged and returns
+        """Commit the old runs that ``main`` and the brain branch lack,
+        remove the old runs, and commit the brain folder to the brain branch
+        (TASK-200). Return the commit of the brain branch that holds the
+        brain folder, or ``None``. A failure is logged and returns
         ``None``: the history stays in the tree, and the next commit tries
         again.
 
@@ -1837,15 +1840,16 @@ class ConversationRunner:
         newest ``brain.MAX_TREE_RUNS``, and the oldest runs until the brain
         folder holds at most ``brain.TARGET_TOTAL_BYTES`` bytes (TASK-130).
         The run that the next turn continues from stays. The prune removes
-        only runs that ``main`` holds, so each run reaches git before it
-        leaves the tree. The old runs that ``main`` lacks (for example
+        only runs that ``main`` or the brain branch holds, so each run
+        reaches git before it leaves the tree. The old runs that both lack
+        (for example
         after the migration of a large legacy history, or after full
         commits that failed on the byte bound) go first into commits of
         their own, oldest first. Each of these commits stays within the
         bounds of ``brain.files``. So a brain folder above
         ``brain.MAX_TOTAL_BYTES`` comes back under the bound at its next
         commit. A full commit that still fails on a bound records the
-        repository event ``brain_commit_failed``. A run that ``main`` holds
+        repository event ``brain_commit_failed``. A run that git holds
         only in part stays in the tree (``_drop_old_runs``, TASK-134)."""
         tree = repos.paths(agent_id).tree
         history = brain.history_root(tree)
@@ -1862,8 +1866,8 @@ class ConversationRunner:
                 await self._complete_ids(agent_id, PROTECTED_COMPLETE_RUNS)
             )
             old = brain.prune_plan(sizes, total, protect=protect)
-            in_main = await repos.brain_runs(agent_id)
-            pending = [r for r in sizes if r.name in old and r.name not in in_main]
+            in_git = await repos.brain_runs(agent_id)
+            pending = [r for r in sizes if r.name in old and r.name not in in_git]
             groups = brain.batches(pending)
             for index, group in enumerate(groups, 1):
                 try:
@@ -1882,10 +1886,9 @@ class ConversationRunner:
             except brain.BrainError as err:
                 await self._brain_failed(agent_id, message, err)
                 raise
-            if sha is None and repos.paths(agent_id).git_dir.exists():
-                # ``main`` already holds the brain files.
-                async with repos.lock(agent_id):
-                    sha = await repos.git(agent_id).head()
+            if sha is None:
+                # The brain branch already holds the brain files.
+                sha = await repos.brain_head(agent_id)
         except Exception:
             _LOG.exception(
                 "code agent %s: the brain commit failed (%s)", agent_id, message
@@ -1896,21 +1899,31 @@ class ConversationRunner:
     async def _drop_old_runs(
         self, agent_id: str, repos: RepoService, old: list[str]
     ) -> None:
-        """Remove the old runs ``old`` (oldest first) that ``main`` holds in
-        full: each file that the removal deletes is in ``main`` with the
-        same size. A run that ``main`` lacks stays in the tree.
+        """Remove the old runs ``old`` (oldest first) that ``main`` or the
+        brain branch holds in full: each file that the removal deletes is
+        in that branch with the same size. The app compares each branch on
+        its own (TASK-200). A run that both lack stays in the tree.
 
-        A run that ``main`` holds only in part (TASK-134; for example a
+        A run that git holds only in part (TASK-134; for example a
         snapshot above ``brain.MAX_SNAPSHOT_BYTES``, which the commit skips)
         also stays, up to the newest ``brain.MAX_PARTIAL_RUNS`` of them.
         Such a file can never reach git, so the prune removes the older
         ones all the same, and records the repository event
         ``brain_run_dropped`` with the paths that git lost."""
-        held = await repos.brain_held(agent_id)
+        sources = [
+            await repos.brain_held(agent_id, branch="brain"),
+            await repos.brain_held(agent_id),
+        ]
         tree = repos.paths(agent_id).tree
-        candidates = [n for n in old if n in held]
+        candidates = [n for n in old if any(n in h for h in sources)]
         local = await asyncio.to_thread(brain.run_files, tree, candidates)
-        gaps = {n: brain.lacking(local.get(n, {}), held[n]) for n in candidates}
+        gaps = {
+            n: min(
+                (brain.lacking(local.get(n, {}), h[n]) for h in sources if n in h),
+                key=len,
+            )
+            for n in candidates
+        }
         whole = [n for n in candidates if not gaps[n]]
         partial = [n for n in candidates if gaps[n]]
         lost = partial[: max(0, len(partial) - brain.MAX_PARTIAL_RUNS)]

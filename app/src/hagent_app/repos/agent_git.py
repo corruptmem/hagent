@@ -27,8 +27,10 @@ regular file with one link, on the same file system, at most
 bytes only (``Git.commit_files`` and ``Git.tree_with``: ``hash-object
 --no-filters`` and a temporary index). A refused file is not in the
 snapshot: ``git.commit`` refuses the commit and names the file, and
-``git.diff`` names it. The brain files keep the content of ``main``: only
-the app commits them.
+``git.diff`` names it. The snapshot leaves out the brain files: the agent
+cannot write them. ``commit`` adds the brain folder of the tree as the app
+reads it (``RepoService.brain_for_main``, TASK-200), so each commit of the
+agent carries the brain of that moment.
 
 The caller holds the repository lock for each function, except ``commit``
 and ``restore``: they take it themselves.
@@ -38,6 +40,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import logging
 import re
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -46,7 +49,7 @@ from typing import TYPE_CHECKING, Any
 
 from hagent_app.agents.store import record_code_commit
 from hagent_app.repos.accepted import AcceptedView
-from hagent_app.repos.brain import is_brain_path, refuses_agent_write
+from hagent_app.repos.brain import BrainError, is_brain_path, refuses_agent_write
 from hagent_app.repos.git import BRANCH_REF, Git, GitError, Identity
 from hagent_app.repos.tree import (
     Refusal,
@@ -60,6 +63,8 @@ from hagent_app.repos.tree import (
 if TYPE_CHECKING:
     from hagent_app.agents.models import Agent
     from hagent_app.repos.service import RepoService
+
+_LOG = logging.getLogger(__name__)
 
 REF_PATTERN = re.compile(r"^(?:[0-9a-f]{4,64}|main|HEAD)(?:~[0-9]{1,4}|\^)*$")
 # The largest file in a snapshot, as for the reload copy.
@@ -233,8 +238,8 @@ async def snapshot(  # noqa: PLR0912 - one branch for each kind of entry
         else:
             names.add(name)
     for path in sorted(names):
-        # Only the app commits the brain folder (TASK-66.18): the commit of
-        # the agent keeps the content of main.
+        # The app reads the brain folder itself (``commit``, TASK-200): the
+        # snapshot of the agent never holds it.
         if is_brain_path(path):
             continue
         read = await asyncio.to_thread(read_code_file, tree, path, MAX_FILE_BYTES)
@@ -351,11 +356,12 @@ async def commit(
             await _with_accepted(git, snap, view)
         if not snap.changed:
             return Commit(None, 0, 0)
+        files, removed = await _with_brain(repos, agent.id, git, snap, text)
         sha = await git.commit_files(
             author_of(agent),
             text,
-            snap.files,
-            removed=snap.removed,
+            files,
+            removed=removed,
             reset_index=True,
             executable=snap.executable,
         )
@@ -365,6 +371,28 @@ async def commit(
         agent_id, new = agent.id, sha
         await repos.database.run(lambda conn: record_code_commit(conn, agent_id, new))
     return Commit(sha, len(snap.files), len(snap.removed))
+
+
+async def _with_brain(
+    repos: RepoService, agent_id: str, git: Git, snap: Snapshot, message: str
+) -> tuple[dict[str, bytes], list[str]]:
+    """The files and the removed paths of a commit of the agent: the
+    changes of ``snap`` and the brain folder of the tree (TASK-200). When
+    the app cannot read the brain folder (``BrainError``: a bound), the
+    commit holds the changes of the agent only, and the app records
+    ``brain_commit_failed``. The brain branch still holds the brain. The
+    caller holds the repository lock."""
+    files = dict(snap.files)
+    removed = list(snap.removed)
+    try:
+        found, gone = await repos.brain_for_main(agent_id, git)
+    except BrainError as err:
+        _LOG.warning(
+            "code agent %s: the commit leaves out the brain folder: %s", agent_id, err
+        )
+        await repos.brain_failed(agent_id, message, err)
+        return files, removed
+    return files | found, removed + gone
 
 
 async def _with_accepted(git: Git, snap: Snapshot, view: AcceptedView) -> None:

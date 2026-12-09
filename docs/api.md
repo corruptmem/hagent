@@ -648,7 +648,10 @@ environment of the agent, and runs each invocation in a warm worker (see
   tree** is `<data folder>/agents/<agent ID>/tree/`. The **git
   directory**, which holds the history, is
   `<data folder>/agents/<agent ID>/git/`. The repository has the one
-  branch `main`. The first commit has the author `app`.
+  branch `main`. The first commit has the author `app`. The **brain
+  repository** `<data folder>/agents/<agent ID>/brain/` is a second, bare
+  repository. Only the app writes it. Its one branch `brain` holds the
+  brain folder (TASK-200).
 - TASK-109 replaced the protected files `core.toml` and `OPERATOR.md`.
   The definition without the two instruction texts is the `[core]` table
   of `agent.toml`, and `operator_instructions` is the operator section of
@@ -671,9 +674,11 @@ environment of the agent, and runs each invocation in a warm worker (see
   history of the agent (`.hagent/history/`, one folder for each turn) and
   the chat transcript (`.hagent/chat.jsonl`). Only the app writes it. At
   the end of each conversation turn, the app commits the folder with the
-  author `app`. The commit holds no other file, so the uncommitted changes
-  of the agent stay uncommitted. The tree keeps the newest 50 turns, and
-  git keeps the older ones. The app also removes the oldest turns until
+  author `app` to the branch `brain` of the brain repository. Since
+  TASK-200, `main` gets no commit of the app for the brain folder. Each
+  commit of the agent (`git.commit`) carries the brain folder of that
+  moment. Earlier brain commits of the app on `main` stay. The tree keeps
+  the newest 50 turns, and git keeps the older ones. The app also removes the oldest turns until
   the folder holds at most 192 MiB. The newest turn and the turn that the
   next turn continues from stay. A turn that
   fails before its first provider call (for example when the daily budget
@@ -695,9 +700,9 @@ environment of the agent, and runs each invocation in a warm worker (see
 - When the brain commit skips a file of `.hagent/` (for example a file
   above 16 MiB, or a conversation snapshot file
   `.hagent/history/<run>/snapshots/<file>` above 64 MiB), the app records the event `brain_file_skipped` with the
-  path and `detail.reason`. `main` keeps the old bytes of that path.
-- The app removes an old turn from the tree only when `main` holds each
-  file of the turn. A turn with a file that the commit skipped stays in
+  path and `detail.reason`. The branch keeps the old bytes of that path.
+- The app removes an old turn from the tree only when `main` or the
+  branch `brain` holds each file of the turn. A turn with a file that the commit skipped stays in
   the tree, up to the newest 3 such turns. When the app removes an older
   one, it records the event `brain_run_dropped`. `path` is the run folder.
   `detail.missing` lists the files that git lacks (at most 100), and
@@ -708,7 +713,15 @@ environment of the agent, and runs each invocation in a warm worker (see
   message), `error`, `limit_bytes` and `limit_files`. The tree keeps the
   history, and the next commit tries again. Before each commit, the app
   first commits the old turns to git in batches and then removes them
-  from the tree, so a folder above the limit comes back below it.
+  from the tree, so a folder above the limit comes back below it. A
+  commit of the agent that cannot read the brain folder leaves it out,
+  commits the changes of the agent, and records the same event.
+- The brain repository gets a repack after 100 new brain commits and once
+  a day at the quiet hour. Above 2 GiB or 50,000 commits, the app
+  replaces the branch `brain` with one commit of its last tree, removes
+  the old objects, and records the event `brain_squashed`. `detail` holds
+  `commits`, `before_bytes`, `after_bytes`, `limit_bytes` and
+  `limit_commits`. A turn that only the old commits held is then lost.
 - Each turn fails with an error that holds `diverged` when the history in
   the tree holds a run of that turn or of a later turn. The app database
   and the tree then diverged, for example after a restore of only one of
@@ -2247,7 +2260,8 @@ agents"), never with a pager. Each diff and show has `--no-ext-diff`,
 #### Show the git size
 
 TASK-66.20. The **git size** is the sum of the sizes of the regular files
-of the git directory, in bytes. The route runs no git.
+of the git directory and of the brain repository (TASK-200), in bytes. The
+route runs no git. `repack` is the last repack of the git directory.
 
 ```json
 {
@@ -6912,7 +6926,9 @@ conversation turn of a code agent has the differences in the list below.
   store, equal to the invocation ID), `path` (the folder of the run,
   `.hagent/history/<run ID>`) and `commit` (the brain commit of the turn
   that holds the run, or `null` when the commit failed or the turn is
-  older than TASK-71). For example: `"history": {"run_id":
+  older than TASK-71). Since TASK-200 the commit is on the branch `brain`
+  of the brain repository. An older turn names a commit of `main`. A
+  squash of the brain repository removes the old commits. For example: `"history": {"run_id":
   "code-<agent ID>-7", "path": ".hagent/history/code-<agent ID>-7",
   "commit": "<commit SHA>"}`. The trace of an invocation that is not a
   conversation turn has no `history`. `calls_pruned` is `true` when the

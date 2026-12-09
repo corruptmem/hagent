@@ -41,7 +41,8 @@ from hagent_app.code import step_log
 from hagent_app.code.history import LockedFileStepStore, conversation_id
 from hagent_app.common.heap import HeapTrim, trim_heap
 from hagent_app.repos import brain
-from hagent_app.repos.git import BRANCH_REF, Git, GitError
+from hagent_app.repos.brain_repo import BRAIN_REF
+from hagent_app.repos.git import Git, GitError
 from hagent_app.repos.tree import READ_CHUNK, blob_id, read_file
 from pydantic import ValidationError
 from test_code_conversation import _chat
@@ -99,7 +100,7 @@ def _change(history: Path) -> Path:
 
 
 async def _show(rig: Rig, agent_id: str, path: str) -> bytes:
-    return await rig.repos.git(agent_id).run("show", f"{BRANCH_REF}:{path}")
+    return await rig.repos.brain_git(agent_id).run("show", f"{BRAIN_REF}:{path}")
 
 
 @pytest.mark.usefixtures("traced")
@@ -132,16 +133,16 @@ async def test_a_commit_keeps_only_the_bytes_that_main_lacks(
         return await real(self, *args, **kwargs)
 
     monkeypatch.setattr(Git, "commit_files", spy)
-    before = await rig.repos.git(agent_id).run(
-        "ls-tree", "-r", "--name-only", BRANCH_REF
+    before = await rig.repos.brain_git(agent_id).run(
+        "ls-tree", "-r", "--name-only", BRAIN_REF
     )
     _change(history)
     assert await rig.repos.commit_brain(agent_id, "one change") is not None
     assert [sorted(files) for files in given] == [
         [f"{brain.HISTORY_DIR}/run-000/{brain.SNAPSHOTS_DIR}/s0.json"]
     ]
-    after = await rig.repos.git(agent_id).run(
-        "ls-tree", "-r", "--name-only", BRANCH_REF
+    after = await rig.repos.brain_git(agent_id).run(
+        "ls-tree", "-r", "--name-only", BRAIN_REF
     )
     assert after == before
     given.clear()
@@ -155,8 +156,8 @@ async def test_a_removed_brain_file_still_leaves_main(rig: Rig) -> None:
     path = history / "run-001" / brain.SNAPSHOTS_DIR / "s1.json"
     path.unlink()
     assert await rig.repos.commit_brain(agent_id, "remove") is not None
-    names = await rig.repos.git(agent_id).run(
-        "ls-tree", "-r", "--name-only", BRANCH_REF
+    names = await rig.repos.brain_git(agent_id).run(
+        "ls-tree", "-r", "--name-only", BRAIN_REF
     )
     assert b"run-001/snapshots/s1.json" not in names
     assert b"run-001/snapshots/s0.json" in names
@@ -189,12 +190,16 @@ async def test_the_file_bound_counts_the_files_that_main_holds(
 
 
 def _plumb(rig: Rig, agent_id: str, *args: str, data: bytes = b"") -> str:
-    """Run git on the repository of ``agent_id`` with a test index, outside
-    the app. The tests use it to put a path with another mode into main."""
-    git_dir = rig.repos.paths(agent_id).git_dir
+    """Run git on the brain repository of ``agent_id`` with a test index,
+    outside the app. The tests use it to put a path with another mode into
+    the brain branch. The repository is bare: the home folder is the work
+    tree of the test index."""
+    paths = rig.repos.paths(agent_id)
+    git_dir = paths.brain_dir
     env = {
         "PATH": os.environ.get("PATH", ""),
         "GIT_DIR": str(git_dir),
+        "GIT_WORK_TREE": str(paths.home),
         "GIT_INDEX_FILE": str(git_dir / "test-index"),
         "GIT_AUTHOR_NAME": "test",
         "GIT_AUTHOR_EMAIL": "test@example.invalid",
@@ -211,40 +216,35 @@ def _plumb(rig: Rig, agent_id: str, *args: str, data: bytes = b"") -> str:
     return done.stdout.decode().strip()
 
 
-def _put_in_main(rig: Rig, agent_id: str, path: str, mode: str, data: bytes) -> None:
-    """Commit ``data`` at ``path`` with ``mode`` on main."""
+def _put_in_branch(rig: Rig, agent_id: str, path: str, mode: str, data: bytes) -> None:
+    """Commit ``data`` at ``path`` with ``mode`` on the brain branch."""
     sha = _plumb(rig, agent_id, "hash-object", "-w", "--stdin", data=data)
-    _plumb(rig, agent_id, "read-tree", BRANCH_REF)
+    _plumb(rig, agent_id, "read-tree", BRAIN_REF)
     _plumb(rig, agent_id, "update-index", "--cacheinfo", f"{mode},{sha},{path}")
     tree = _plumb(rig, agent_id, "write-tree")
-    commit = _plumb(rig, agent_id, "commit-tree", tree, "-p", BRANCH_REF, "-m", "mode")
-    _plumb(rig, agent_id, "update-ref", BRANCH_REF, commit)
+    commit = _plumb(rig, agent_id, "commit-tree", tree, "-p", BRAIN_REF, "-m", "mode")
+    _plumb(rig, agent_id, "update-ref", BRAIN_REF, commit)
 
 
 @pytest.mark.parametrize("mode", ["100755", "120000"])
-async def test_a_path_that_main_holds_with_another_mode_is_read_again(
+async def test_a_path_that_the_branch_holds_with_another_mode_is_read_again(
     rig: Rig, mode: str
 ) -> None:
-    """A path that main holds as an executable file or as a symlink, with
-    the blob of the bytes in the tree, is not in ``same``: the commit reads
-    it again. A symlink of main becomes a file with mode 100644. An
-    executable file keeps the mode of main (TASK-216), so the bytes match
-    and the commit has nothing to change."""
+    """A path that the brain branch holds as an executable file or as a
+    symlink, with the blob of the bytes in the tree, is not in ``same``:
+    the commit reads it again. Each brain file of the brain branch gets the
+    mode 100644 (TASK-200)."""
     agent_id, history = await _history(rig)
     await rig.repos.commit_brain(agent_id, "first")
     path = history / "run-002" / brain.SNAPSHOTS_DIR / "s2.json"
     name = path.relative_to(history.parents[1]).as_posix()
-    _put_in_main(rig, agent_id, name, mode, path.read_bytes())
-    entry = await rig.repos.git(agent_id).run("ls-tree", BRANCH_REF, "--", name)
+    _put_in_branch(rig, agent_id, name, mode, path.read_bytes())
+    entry = await rig.repos.brain_git(agent_id).run("ls-tree", BRAIN_REF, "--", name)
     assert entry.startswith(mode.encode())
     committed = await rig.repos.commit_brain(agent_id, "mode")
-    entry = await rig.repos.git(agent_id).run("ls-tree", BRANCH_REF, "--", name)
-    if mode == "100755":
-        assert committed is None
-        assert entry.startswith(b"100755 blob ")
-    else:
-        assert committed is not None
-        assert entry.startswith(b"100644 blob ")
+    entry = await rig.repos.brain_git(agent_id).run("ls-tree", BRAIN_REF, "--", name)
+    assert committed is not None
+    assert entry.startswith(b"100644 blob ")
     assert await _show(rig, agent_id, name) == path.read_bytes()
 
 
@@ -268,16 +268,16 @@ async def test_a_batch_commit_keeps_only_the_bytes_that_main_lacks(
         return await real(self, *args, **kwargs)
 
     monkeypatch.setattr(Git, "commit_files", spy)
-    before = await rig.repos.git(agent_id).run(
-        "ls-tree", "-r", "--name-only", BRANCH_REF
+    before = await rig.repos.brain_git(agent_id).run(
+        "ls-tree", "-r", "--name-only", BRAIN_REF
     )
     runs = {"run-000", "run-001", "run-002"}
     assert await rig.repos.commit_brain(agent_id, "batch", runs=runs) is not None
     assert [sorted(files) for files in given] == [
         sorted(p.relative_to(tree).as_posix() for p in (changed, added))
     ]
-    after = await rig.repos.git(agent_id).run(
-        "ls-tree", "-r", "--name-only", BRANCH_REF
+    after = await rig.repos.brain_git(agent_id).run(
+        "ls-tree", "-r", "--name-only", BRAIN_REF
     )
     assert set(before.split(b"\n")) <= set(after.split(b"\n"))
 

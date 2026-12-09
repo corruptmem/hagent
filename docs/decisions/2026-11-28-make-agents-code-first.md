@@ -131,3 +131,8 @@ Tradeoffs:
 replaces the subscriptions, schedules and wake schedule of `agent.toml`
 with `[[triggers]]`. The wake schedule is a time trigger that delivers to
 the conversation.
+
+**Update 2026-12-09.** [Keep the app brain commits off the agent branch](2026-12-09-keep-app-brain-commits-off-the-agent-branch.md)
+moves the brain commits of the app from `main` to a separate brain
+repository. Each commit of the agent carries the brain folder. The
+repository stays the full agent brain.

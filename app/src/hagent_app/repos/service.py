@@ -45,7 +45,14 @@ the repository lock and records the result in ``REPACK_FILE`` in the git
 directory: the time, the commit of ``main``, the size of the git directory
 before and after, and the error of a failed repack. ``repack_due`` reads
 that record. The **git size** is the sum of the sizes of the regular files
-of the git directory (``git_size``).
+of the git directory and of the brain repository (``git_size``).
+
+**Brain repository** (TASK-200, ``repos/brain_repo.py``): the app commits
+the brain folder to the branch ``brain`` of a bare repository beside the
+git directory (``commit_brain``), never to ``main``. Each commit of the
+agent carries the brain folder (``brain_for_main``). The maintenance pass
+repacks the brain repository and squashes it above its bound
+(``maintain_brain``).
 """
 
 from __future__ import annotations
@@ -65,11 +72,18 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from hagent_app.agents.service import AgentReader
+from hagent_app.backup.gate import GIT_WRITES
 from hagent_app.envs.files import EnvFiles
 from hagent_app.envs.store import EnvStore
 from hagent_app.harness.descriptor import Feature, has
-from hagent_app.repos import accepted, brain
-from hagent_app.repos.git import APP, BRANCH_REF, OPERATOR, Git, GitError
+from hagent_app.repos import accepted, brain, brain_repo
+from hagent_app.repos.git import (
+    APP,
+    EMPTY_TREE,
+    OPERATOR,
+    Git,
+    GitError,
+)
 from hagent_app.repos.remote import PUSH_FILE, PushState, load_state
 from hagent_app.repos.render import (
     AGENT_TOML,
@@ -138,6 +152,11 @@ class RepoPaths:
     git_dir: Path
     home: Path
 
+    @property
+    def brain_dir(self) -> Path:
+        """The brain repository (``repos/brain_repo.py``, TASK-200)."""
+        return self.base / brain_repo.BRAIN_GIT_DIR
+
 
 @dataclass(frozen=True, slots=True)
 class Restored:
@@ -175,14 +194,15 @@ def _env_of(approved: dict[str, bytes]) -> EnvFiles:
 
 
 async def _brain_of_main(git: Git) -> tuple[set[str], dict[str, str]]:
-    """The brain paths of ``main``, and the git object ID of each regular
-    file among them (mode 100644, the mode of each brain commit)."""
+    """The brain paths of the branch of ``git`` (``main``, or the brain
+    branch), and the git object ID of each regular file among them (mode
+    100644, the mode of each brain commit)."""
     out = await git.run(
         "ls-tree",
         "-r",
         "-z",
         "--full-tree",
-        BRANCH_REF,
+        git.ref,
         "--",
         f":(literal){brain.BRAIN_DIR}",
     )
@@ -199,6 +219,38 @@ async def _brain_of_main(git: Git) -> tuple[set[str], dict[str, str]]:
         if mode == b"100644" and kind == b"blob" and sha:
             known[path] = sha.decode()
     return tracked, known
+
+
+async def _brain_tree(git: Git) -> str:
+    """The tree object of the brain folder in the branch of ``git``, or the
+    empty tree."""
+    return await git.object_id(f"{git.ref}:{brain.BRAIN_DIR}") or EMPTY_TREE
+
+
+def _held_runs(out: bytes) -> dict[str, dict[str, int]]:
+    """The runs of an ``ls-tree -r -z -l`` output of the history folder:
+    for each run with its ``run.json``, the path and the size of each
+    file."""
+    prefix = f"{brain.HISTORY_DIR}/"
+    held: dict[str, dict[str, int]] = {}
+    named: set[str] = set()
+    for item in out.split(b"\0"):
+        # <mode> <type> <object> <size, padded>\t<path>
+        meta, sep, raw = item.partition(b"\t")
+        if not sep:
+            continue
+        name = raw.decode("utf-8", "surrogateescape")
+        rest = name.removeprefix(prefix)
+        if rest == name or "/" not in rest:
+            continue
+        run, sub = rest.split("/", 1)
+        # A tree or a submodule has the size "-": it never matches.
+        size_field = meta.rsplit(b" ", 1)[-1].strip()
+        size = int(size_field) if size_field.isdigit() else -2
+        held.setdefault(run, {})[name] = size
+        if sub == "run.json":
+            named.add(run)
+    return {run: files for run, files in held.items() if run in named}
 
 
 def _sha256(data: bytes) -> str:
@@ -343,16 +395,16 @@ def _older_than(time: str, now: datetime, age: timedelta) -> bool:
 
 
 async def _new_commits(git: Git, old: str | None, head: str) -> int:
-    """The count of the commits of ``main`` after ``old``. All commits of
-    ``main`` count when ``old`` is ``None`` or is not in ``main``."""
+    """The count of the commits of the branch of ``git`` after ``old``. All
+    commits count when ``old`` is ``None`` or is not on the branch."""
     if old == head:
         return 0
     if old is None:
-        return int((await git.text("rev-list", "--count", BRANCH_REF)).strip() or 0)
+        return int((await git.text("rev-list", "--count", git.ref)).strip() or 0)
     try:
-        count = await git.text("rev-list", "--count", f"{old}..{BRANCH_REF}")
+        count = await git.text("rev-list", "--count", f"{old}..{git.ref}")
     except GitError:
-        count = await git.text("rev-list", "--count", BRANCH_REF)
+        count = await git.text("rev-list", "--count", git.ref)
     return int(count.strip() or 0)
 
 
@@ -489,20 +541,76 @@ class RepoService:
         ``brain.BrainError``."""
         return await asyncio.to_thread(brain.ensure, self.paths(agent_id).tree)
 
-    async def brain_runs(self, agent_id: str) -> set[str]:
-        """The names of the run folders of the history that ``main`` holds
-        (with their ``run.json``)."""
-        return set(await self.brain_held(agent_id))
-
-    async def brain_held(self, agent_id: str) -> dict[str, dict[str, int]]:
-        """For each run folder of the history that ``main`` holds (with its
-        ``run.json``): the path and the blob size of each file of the run
-        in ``main``. ``brain.lacking`` compares it with the tree
-        (TASK-134)."""
+    def brain_git(self, agent_id: str) -> Git:
+        """The git runner of the brain repository of ``agent_id``
+        (``repos/brain_repo.py``): bare, with the branch ``brain``, and no
+        ``on_commit`` callback (a brain commit pushes nothing)."""
         paths = self.paths(agent_id)
-        if not paths.git_dir.exists():
-            return {}
-        git = self._git(paths)
+        return self._factory(paths).sibling(
+            paths.brain_dir, ref=brain_repo.BRAIN_REF, bare=True
+        )
+
+    async def _ensure_brain_repo(self, agent_id: str) -> Git:
+        """Make the brain repository of ``agent_id`` when it does not exist,
+        and write its alternates file. The caller holds the repository
+        lock."""
+        paths = self.paths(agent_id)
+        git = self.brain_git(agent_id)
+        async with GIT_WRITES.write():
+            fresh = await asyncio.to_thread(brain_repo.prepare_dir, paths.brain_dir)
+        if fresh:
+            await git.init()
+        await self._clear_brain_stale(agent_id)
+        async with GIT_WRITES.write():
+            await asyncio.to_thread(brain_repo.write_alternates, paths.brain_dir)
+        return git
+
+    async def _clear_brain_stale(self, agent_id: str) -> None:
+        """Remove the stale lock files and temporary files of an interrupted
+        write in the brain repository (``brain_repo.clear_stale``). The
+        caller holds the repository lock."""
+        brain_dir = self.paths(agent_id).brain_dir
+        async with GIT_WRITES.write():
+            removed = await asyncio.to_thread(brain_repo.clear_stale, brain_dir)
+        if removed:
+            _LOG.warning(
+                "code agent %s: removed stale files of the brain repository: %s",
+                agent_id,
+                ", ".join(removed),
+            )
+
+    async def brain_head(self, agent_id: str) -> str | None:
+        """The last commit of the brain branch of ``agent_id``, or ``None``."""
+        paths = self.paths(agent_id)
+        if not await asyncio.to_thread((paths.brain_dir / "HEAD").is_file):
+            return None
+        async with self._lock(agent_id):
+            return await self.brain_git(agent_id).head()
+
+    async def brain_runs(self, agent_id: str) -> set[str]:
+        """The names of the run folders of the history that ``main`` or the
+        brain branch holds (with their ``run.json``)."""
+        main = await self.brain_held(agent_id)
+        kept = await self.brain_held(agent_id, branch="brain")
+        return set(main) | set(kept)
+
+    async def brain_held(
+        self, agent_id: str, branch: str = "main"
+    ) -> dict[str, dict[str, int]]:
+        """For each run folder of the history that ``branch`` holds (with
+        its ``run.json``): the path and the blob size of each file of the
+        run in that branch. ``branch`` is ``main`` of the agent repository,
+        or ``brain`` of the brain repository. ``brain.lacking`` compares it
+        with the tree (TASK-134)."""
+        paths = self.paths(agent_id)
+        if branch == "brain":
+            if not paths.brain_dir.exists():
+                return {}
+            git = self.brain_git(agent_id)
+        else:
+            if not paths.git_dir.exists():
+                return {}
+            git = self._git(paths)
         async with self._lock(agent_id):
             if await git.head() is None:
                 return {}
@@ -512,48 +620,30 @@ class RepoService:
                 "-z",
                 "-l",
                 "--full-tree",
-                BRANCH_REF,
+                git.ref,
                 "--",
                 f":(literal){brain.HISTORY_DIR}",
             )
-        prefix = f"{brain.HISTORY_DIR}/"
-        held: dict[str, dict[str, int]] = {}
-        named: set[str] = set()
-        for item in out.split(b"\0"):
-            # <mode> <type> <object> <size, padded>\t<path>
-            meta, sep, raw = item.partition(b"\t")
-            if not sep:
-                continue
-            name = raw.decode("utf-8", "surrogateescape")
-            rest = name.removeprefix(prefix)
-            if rest == name or "/" not in rest:
-                continue
-            run, sub = rest.split("/", 1)
-            # A tree or a submodule has the size "-": it never matches.
-            size_field = meta.rsplit(b" ", 1)[-1].strip()
-            size = int(size_field) if size_field.isdigit() else -2
-            held.setdefault(run, {})[name] = size
-            if sub == "run.json":
-                named.add(run)
-        return {run: files for run, files in held.items() if run in named}
+        return _held_runs(out)
 
     async def commit_brain(
         self, agent_id: str, message: str, runs: Collection[str] | None = None
     ) -> str | None:
-        """Commit the brain folder of ``agent_id`` with the author ``app``
-        (design-code-first 5.3, TASK-66.18). Return the new commit SHA, or
-        ``None`` when ``main`` already holds the brain files. Raise
-        ``brain.BrainError`` when the folder is not a folder of the app or
-        holds too many files or bytes: the app then commits nothing. Each
-        brain file that the read skips gets the repository event
-        ``brain_file_skipped``, and keeps the bytes of ``main``.
+        """Commit the brain folder of ``agent_id`` to the brain branch with
+        the author ``app`` (design-code-first 5.3, TASK-200). Return the new
+        commit SHA, or ``None`` when the brain branch already holds the
+        brain files. Raise ``brain.BrainError`` when the folder is not a
+        folder of the app or holds too many files or bytes: the app then
+        commits nothing. Each brain file that the read skips gets the
+        repository event ``brain_file_skipped``, and keeps the bytes of the
+        brain branch.
 
-        The commit holds the brain paths only: the bytes that the app reads
-        from the tree with the rules of design-code-first 5.4, and the
-        removal of each brain path of ``main`` that the tree no longer has.
-        Each other path keeps the content of ``main``, so the dirty files of
-        the agent stay dirty, and its index entries do not change. Raise
-        ``GitError``.
+        ``main`` gets no commit. The first commit of the brain branch starts
+        from the brain folder of ``main``: an agent of an earlier version
+        has its brain there, and the brain repository reads those objects
+        through its alternate object store. A path that the read refused
+        stays in the commit: only a path that the tree no longer has
+        leaves it. Raise ``GitError``.
 
         With ``runs``, the commit holds only the files of those run folders
         of the history, and removes no path. The batches of old runs use it
@@ -562,33 +652,54 @@ class RepoService:
         paths = self.paths(agent_id)
         if not paths.git_dir.exists():
             return None
-        git = self._git(paths)
+        main = self._git(paths)
         async with self._lock(agent_id):
-            if await git.head() is None:
+            if await main.head() is None:
                 return None
-            tracked, known = await _brain_of_main(git)
-            # The read keeps only the bytes that main lacks (TASK-192): a
-            # full commit reads each brain file, and most of them do not
+            git = await self._ensure_brain_repo(agent_id)
+            seed: tuple[str, str] | None = None
+            if await git.head() is None:
+                tracked, known = await _brain_of_main(main)
+                seed = (f"{brain.BRAIN_DIR}/", await _brain_tree(main))
+            else:
+                tracked, known = await _brain_of_main(git)
+            # The read keeps only the bytes that the branch lacks (TASK-192):
+            # a full commit reads each brain file, and most of them do not
             # change from one turn to the next.
             read = await asyncio.to_thread(brain.files, paths.tree, runs, known)
-            found = read.found
-            if runs is not None:
-                sha = await git.commit_files(APP, message, found, removed=[])
-                if read.skipped:
-                    await self._record_skipped(agent_id, read.skipped)
-                return sha
-            # A path that the read refused stays in main: only a path that
-            # the tree no longer has leaves it.
-            gone = tracked - set(found) - read.same
-            removed = sorted(
-                await asyncio.to_thread(
-                    lambda: [p for p in gone if brain.missing(paths.tree, p)]
+            removed: list[str] = []
+            if runs is None:
+                gone = tracked - set(read.found) - read.same
+                removed = sorted(
+                    await asyncio.to_thread(
+                        lambda: [p for p in gone if brain.missing(paths.tree, p)]
+                    )
                 )
+            sha = await git.commit_files(
+                APP, message, read.found, removed=removed, executable=(), seed=seed
             )
-            sha = await git.commit_files(APP, message, found, removed=removed)
         if read.skipped:
             await self._record_skipped(agent_id, read.skipped)
         return sha
+
+    async def brain_for_main(
+        self, agent_id: str, git: Git
+    ) -> tuple[dict[str, bytes], list[str]]:
+        """The brain files of the tree that ``main`` lacks, and the brain
+        paths of ``main`` that the tree no longer has: the brain part of a
+        commit of the agent (TASK-200). The caller holds the repository
+        lock. Each skipped file gets ``brain_file_skipped`` and keeps the
+        bytes of ``main``. Raise ``brain.BrainError``."""
+        tree = self.paths(agent_id).tree
+        tracked, known = await _brain_of_main(git)
+        read = await asyncio.to_thread(brain.files, tree, None, known)
+        gone = tracked - set(read.found) - read.same
+        removed = sorted(
+            await asyncio.to_thread(lambda: [p for p in gone if brain.missing(tree, p)])
+        )
+        if read.skipped:
+            await self._record_skipped(agent_id, read.skipped)
+        return read.found, removed
 
     async def _record_skipped(
         self, agent_id: str, skipped: list[tuple[str, str]]
@@ -939,8 +1050,14 @@ class RepoService:
         await self._db.run(insert)
 
     async def git_size(self, agent_id: str) -> int:
-        """The git size of the repository of ``agent_id`` in bytes."""
-        return await asyncio.to_thread(git_size, self.paths(agent_id).git_dir)
+        """The git size of the repository of ``agent_id`` in bytes: the git
+        directory and the brain repository."""
+        paths = self.paths(agent_id)
+
+        def measure() -> int:
+            return git_size(paths.git_dir) + git_size(paths.brain_dir)
+
+        return await asyncio.to_thread(measure)
 
     async def repack_record(self, agent_id: str) -> RepackRecord | None:
         """The record of the last repack of ``agent_id``, or ``None``."""
@@ -998,6 +1115,100 @@ class RepoService:
             after,
         )
         return record
+
+    async def maintain_brain(
+        self, agent_id: str, now: datetime, *, quiet: bool
+    ) -> RepackRecord | None:
+        """Repack the brain repository of ``agent_id`` when it is due, as
+        ``repack_due`` says for ``main``: after ``REPACK_COMMITS`` new brain
+        commits, or once a day at the quiet hour. The repack keeps the
+        objects of the agent repository out of the brain pack (``-l``).
+
+        Above the squash bound (``brain_repo.squash_due``), it first
+        replaces the brain branch with one commit of its last tree, then
+        drops the old objects, and records the repository event
+        ``brain_squashed``. Return the new record, or ``None`` when no
+        repack ran. A failed repack stores a record with its error and
+        raises ``GitError``."""
+        paths = self.paths(agent_id)
+        if not await asyncio.to_thread((paths.brain_dir / "HEAD").is_file):
+            return None
+        git = self.brain_git(agent_id)
+        async with self._lock(agent_id):
+            head = await git.head()
+            if head is None:
+                return None
+            await self._clear_brain_stale(agent_id)
+            record = await asyncio.to_thread(read_repack, paths.brain_dir)
+            commits = await _new_commits(git, None, head)
+            before = await asyncio.to_thread(git_size, paths.brain_dir)
+            squash = brain_repo.squash_due(before, commits)
+            seen = (
+                commits
+                if record is None
+                else await _new_commits(git, record.head, head)
+            )
+            stale = record is None or _older_than(record.time, now, REPACK_DAY)
+            due = squash or seen >= REPACK_COMMITS or (quiet and stale)
+            if not due:
+                return None
+            try:
+                if squash:
+                    head = await git.squash(APP, "Squash the brain history")
+                await git.repack(local=True, drop_unreachable=squash)
+            except GitError as err:
+                failed = RepackRecord(_now(), head, before, None, str(err)[:500])
+                await asyncio.to_thread(store_repack, paths.brain_dir, failed)
+                raise
+            after = await asyncio.to_thread(git_size, paths.brain_dir)
+            done = RepackRecord(_now(), head, before, after)
+            await asyncio.to_thread(store_repack, paths.brain_dir, done)
+        if squash:
+            facts = brain_repo.Squash(commits, before, after)
+            _LOG.warning(
+                "code agent %s: squashed the brain branch (%d commits, %d to %d bytes)",
+                agent_id,
+                commits,
+                before,
+                after,
+            )
+            await self._record_event(
+                agent_id, brain_repo.BRAIN_SQUASHED, brain.BRAIN_DIR, facts.detail()
+            )
+        return done
+
+    async def brain_failed(
+        self, agent_id: str, message: str, err: brain.BrainError
+    ) -> None:
+        """Record ``brain_commit_failed`` for a brain read that a bound of
+        ``brain.files`` refused (TASK-130, TASK-200)."""
+        await self._record_event(
+            agent_id,
+            brain.BRAIN_FAILED,
+            brain.BRAIN_DIR,
+            {
+                "commit": message[:200],
+                "error": str(err)[:2000],
+                "limit_bytes": brain.MAX_TOTAL_BYTES,
+                "limit_files": brain.MAX_FILES,
+            },
+        )
+
+    async def _record_event(
+        self, agent_id: str, kind: str, path: str, detail: dict[str, Any]
+    ) -> None:
+        """Record one repository event. A failure is only logged."""
+        row = (agent_id, kind, path, json.dumps(detail), _now())
+        try:
+            await self._db.run(
+                lambda conn: conn.execute(
+                    "INSERT INTO code_repo_events (agent_id, kind, path, detail, "
+                    "created_at) VALUES (?, ?, ?, ?, ?)",
+                    row,
+                )
+            )
+        except Exception:
+            _LOG.exception("code agent %s: cannot record the event %s", agent_id, kind)
 
     async def events(self, agent_id: str) -> list[dict[str, Any]]:
         """The repository events of ``agent_id``, oldest first."""

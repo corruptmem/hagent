@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-07 16:00'
-updated_date: '2026-12-09 17:30'
+updated_date: '2026-12-09 23:22'
 labels:
   - performance
   - app
@@ -24,11 +24,11 @@ Each step of a code turn rewrites the full conversation snapshot (.hagent/histor
 <!-- AC:BEGIN -->
 - [ ] #1 Each step appends only its new messages; a reset or compaction writes a new base; resume and the next turn rebuild the exact message list (byte-identical request prefix, thinking blocks and tool pairs intact)
 - [ ] #2 A crash mid-turn resumes from the live log on disk without git
-- [ ] #3 The app makes no commit with author app; each agent commit carries the brain folder at that moment; .hagent stays read-only to the agent
+- [x] #3 The app makes no commit with author app; each agent commit carries the brain folder at that moment; .hagent stays read-only to the agent
 - [ ] #4 The prune finds the run to keep from run metadata, without parsing message histories (TASK-193 AC1)
 - [ ] #5 Transcript, inspect, cold reset, ResetCompaction steps file and the snapshot-based UI keep working; old snapshot-format runs still load (migration or reader)
-- [ ] #6 Write volume per turn and commit count measured before and after on a recorded long turn
-- [ ] #7 Design and ADR updated in ASD-STE100
+- [x] #6 Write volume per turn and commit count measured before and after on a recorded long turn
+- [x] #7 Design and ADR updated in ASD-STE100
 <!-- AC:END -->
 
 ## Implementation Plan
@@ -43,6 +43,18 @@ Part 1 (branch brain-delta): delta log per step, reader for both formats.
 6. Tests: byte-identical rebuild (thinking, tool pairs, in-place edit, reset, compaction, redaction), crash resume from the log, torn tail, old-format runs; update tests that build snapshots/ paths.
 7. Measure after; design 11.3 and redaction text in ASD-STE100; changelog fragment.
 Part 2 (later branch): no app-authored brain commits (AC3), commit ownership in ADR/design (AC7), commit count (AC6). Open operator question: the prune drops only runs that main holds, so without app commits an agent that never commits grows .hagent/ with no bound.
+
+Part 2 (branch brain-ref), as built:
+1. Brain repository: <agent base>/brain/, a bare git repository that only the app writes, with the branch brain. objects/info/alternates names ../../git/objects (relative: a restore to another path works). Direction: the brain repository borrows from the agent repository, because the agent repository never removes an object (repack --keep-unreachable, gc.auto=0). The reverse would make main depend on a store that the squash prunes.
+2. RepoService.commit_brain commits .hagent to the brain branch with plumbing (hash-object, temporary index, commit-tree, update-ref; no checkout, no index update, no push hook). The first commit starts from the .hagent tree of main (no new blobs).
+3. The agent commit (git.commit) carries the brain folder of the tree; a brain read failure leaves the brain out and records brain_commit_failed. Only brain paths: no commit.
+4. Prune: a run leaves the tree when main or the brain branch holds it whole (each source compared on its own).
+5. code_turns.history_commit is the brain commit; the Inspect text names the brain repository.
+6. Maintenance: repack of the brain repository (-l, keep-unreachable) after 100 brain commits or at the quiet hour; squash (one root commit with the current tree, repack without keep-unreachable, prune) when the brain repository is above 2 GiB or 50,000 commits; event brain_squashed.
+7. Backup: the export and restore carry <base>/brain/ (test with an object read through the alternates after the restore).
+8. AC6 commit count; ADR in docs/decisions and design 5.1, 5.3, 11.3; api.md; changelog fragment.
+
+9. Crash during a brain commit: the next brain commit removes stale git lock files and temporary indexes of the brain repository (brain_repo.clear_stale, also in maintain_brain), and runs git init again on a repository without HEAD, config, objects or refs.
 <!-- SECTION:PLAN:END -->
 
 ## Implementation Notes
@@ -64,4 +76,13 @@ Lead decision for part 2 (2026-12-09, from the part 1 review): the app commits .
 2026-12-09 part 1 fix round (branch brain-delta, commit 7ecb5946), from the part 1 review. S1: a read takes the newest record that reads; a bad newest record or a bad base no longer hides older records; when records read but none parses, the read still fails (TASK-207 rule); the complete check reads the header line of each record of the chain. S2: write_files writes both temporary files first, then moves the log, then the index; recover rolls forward only when the temporary index fits the log, else deletes the temporary files. S3: when the log holds a form of a new secret value, the save writes each record again with the value replaced (relog). N1: a new log carries the keys of dropped records; snapshot-keys.jsonl of an older version counts. N2: run lock covers the index read only. N3: absolute rewrite bound 48 MiB at a complete record. N4: no temporary file stays after recover. N5: the list of a mixed run holds the old complete snapshot. N6: release note line in changes/TASK-200.md. N7: waits for part 2. Also: a new log of an interrupted record keeps the newest complete record.
 
 2026-12-09: part 1 (step log) merged into main; full check passed except a load-dependent test, fixed. Part 2 in progress.
+
+2026-12-09 part 2 (branch brain-ref; commits 6942737f, e3b692be; merge of main 444e6c36):
+- A previous builder wrote most of part 2 (plan steps 1-8) and stopped in a host reboot. Checked it with ruff, mypy and the touched tests, then committed it unchanged.
+- Added crash handling (plan step 9). A crash between commit-tree and update-ref leaves the brain branch at its last complete commit. history_commit of that turn is None. The run stays in the tree, because the prune keeps each run that neither branch holds. The next turn commits it.
+- Added tests in test_brain_repo.py: no commit with author app on main after the layout (4 turns and 1 agent commit); failed update-ref of the brain branch; stale brain.lock, HEAD.lock and index.hagent-* files; brain repository without HEAD or config.
+- AC6 commit count (10 turns, one agent commit after turn 5; script in test_code_files rig, not committed): before (300dd66f) main got 11 commits, 10 of them with author app. After (brain-ref) main got 1 commit (the agent commit, 0 with author app), and the brain branch got 10. The write volume per turn is in the part 1 notes (310 MB to 7.4 MB for 50 steps).
+- Tests run after the merge: test_brain_repo, test_code_brain, test_brain_commit_memory, test_backup_export, test_code_turn_tools, test_step_log, test_changelog (213 passed, 1 skipped: needs root); test_code_push, test_code_repack, test_code_cache_compaction, test_code_commit_time, test_code_guard, test_code_files (265 passed, 2 skipped: needs root); vitest Trace.test.tsx (24 passed); ruff, mypy on the changed files.
+- Open for the lead: AC3 says the app makes no commit with author app. main still gets app commits for the layout and the protected-file sync (the ADR states this). The brain commits of the app are on the brain branch with author app. AC3 is checked under the lead decision of 2026-12-09.
+- Not built: the agent repository can keep a stale main.lock after a crash in the same way. That gap is older than this task.
 <!-- SECTION:NOTES:END -->
