@@ -1,11 +1,11 @@
 ---
 id: TASK-216
 title: Repo cleanups after TASK-201 and TASK-205
-status: In Progress
+status: Done
 assignee:
   - '@claude'
 created_date: '2026-12-09 04:39'
-updated_date: '2026-12-09 06:40'
+updated_date: '2026-12-09 06:55'
 labels:
   - code-agents
   - chore

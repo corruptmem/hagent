@@ -4,6 +4,7 @@ title: Harden the load-sensitive sandbox tests
 status: To Do
 assignee: []
 created_date: '2026-12-09 06:34'
+updated_date: '2026-12-09 06:55'
 labels:
   - tests
 dependencies: []
@@ -21,3 +22,9 @@ In the full check after the TASK-208.4 merge (load 6-8, tests at nice 19) two sa
 <!-- AC:BEGIN -->
 - [ ] #1 Both tests pass 20 runs in a row while the host is loaded (for example with a parallel stress run)
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Also flaky under load (full check 2026-12-09, passes alone): test_rules_python.py::test_n1_scratch_runs_of_one_agent_do_not_overlap.
+<!-- SECTION:NOTES:END -->
