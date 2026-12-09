@@ -262,7 +262,12 @@ file during the commit cannot change what the commit holds.
   commit fails (`protected_file`). A new rendering of an operator change
   during the turn is no refusal. It also refuses a
   commit that holds a symlink, a hard link, a file that is not regular or a
-  file above 4 MiB (`refused_files`). The commit holds blobs only, so an
+  file above 4 MiB (`refused_files`). A symlink of `main` with the same
+  target is no change. A symlink of `main` with a new target is a refused
+  file: the app commits no symlink (TASK-205). A file whose owner can run
+  it in the tree (`S_IXUSR`) gets the mode 100755, each other file 100644,
+  as with `git add`. A change of this bit only is a change, and `git.diff`
+  shows it. The commit holds blobs only, so an
   embedded repository never becomes a gitlink. git does not list a FIFO,
   so the commit leaves it out. After the commit, the index of the
   repository names the new commit. The protected files keep the content of

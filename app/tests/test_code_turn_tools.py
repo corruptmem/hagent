@@ -51,6 +51,7 @@ from hagent_app.code.records import CodeRecord
 from hagent_app.code.test_runs import uid_key_of_test_runs
 from hagent_app.code.waker import TURN_RELOADS
 from hagent_app.repos import agent_git
+from hagent_app.repos.git import OPERATOR as GIT_OPERATOR
 from hagent_app.repos.git import GitError, Identity, refused_option
 from hagent_app.repos.render import operator_section, with_operator
 from hagent_app.repos.service import WRITTEN_FILE, RepoService
@@ -450,6 +451,67 @@ async def test_git_commit_refuses_entries_that_the_app_does_not_read(
         sha = line.split()[0]
         content = await git.run("cat-file", "-p", sha)
         assert b"SECRET OF OTHER" not in content
+
+
+async def _main_mode(turn: Turn, agent: Agent, path: str) -> str:
+    """The mode of ``path`` in the last commit of main, or an empty text."""
+    out = await turn.repos.git(agent.id).text("ls-tree", "main", "--", path)
+    return out.split(" ", 1)[0] if out else ""
+
+
+async def test_git_commit_keeps_the_executable_bit(turn: Turn) -> None:
+    """TASK-205: a changed executable file of main stays 100755, a new
+    executable file gets 100755, and a change of the bit only is a change."""
+    agent = await turn.agent()
+    tree = turn.tree(agent)
+    git = turn.repos.git(agent.id)
+    turn.write(agent, "bin/run.sh", "echo one\n")
+    (tree / "bin/run.sh").chmod(0o755)
+    await git.commit(GIT_OPERATOR, "An executable file")
+    assert await _main_mode(turn, agent, "bin/run.sh") == "100755"
+
+    turn.write(agent, "bin/run.sh", "echo two\n")
+    turn.write(agent, "bin/new.sh", "echo new\n")
+    (tree / "bin/new.sh").chmod(0o700)
+    result = await turn.call(agent, "git.commit", {"message": "work"})
+    assert result.ok, result
+    assert await _main_mode(turn, agent, "bin/run.sh") == "100755"
+    assert await _main_mode(turn, agent, "bin/new.sh") == "100755"
+
+    # The bit only: the commit drops it, and the diff shows it.
+    (tree / "bin/run.sh").chmod(0o644)
+    diff = await turn.call(agent, "git.diff", {})
+    assert "old mode 100755" in unframe(diff.data)["diff"], diff
+    result = await turn.call(agent, "git.commit", {"message": "not executable"})
+    assert result.ok and unframe(result.data)["commit"] is not None, result
+    assert await _main_mode(turn, agent, "bin/run.sh") == "100644"
+    assert await git.blob("bin/run.sh") == b"echo two\n"
+
+
+async def test_git_commit_refuses_a_changed_symlink_of_main(turn: Turn) -> None:
+    """TASK-205: a symlink of main with a new target refuses the commit
+    (the app commits no symlink, design-code-first 5.4). An unchanged
+    symlink of main is no change."""
+    agent = await turn.agent()
+    tree = turn.tree(agent)
+    git = turn.repos.git(agent.id)
+    (tree / "src/link").symlink_to("agent/__init__.py")
+    await git.commit(GIT_OPERATOR, "A symlink")
+    assert await _main_mode(turn, agent, "src/link") == "120000"
+
+    turn.write(agent, "src/agent/__init__.py", "X = 5\n")
+    result = await turn.call(agent, "git.commit", {"message": "work"})
+    assert result.ok, result
+    assert await _main_mode(turn, agent, "src/link") == "120000"
+
+    head = await turn.head(agent)
+    (tree / "src/link").unlink()
+    (tree / "src/link").symlink_to("/etc/hostname")
+    result = await turn.call(agent, "git.commit", {"message": "new target"})
+    assert result.error_code == "refused_files", result
+    assert "src/link (symlink)" in (result.error or "")
+    assert await turn.head(agent) == head
+    assert await git.blob("src/link") == b"agent/__init__.py"
 
 
 async def test_git_commit_stores_no_fifo_and_no_gitlink(turn: Turn) -> None:

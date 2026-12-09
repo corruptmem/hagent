@@ -571,7 +571,7 @@ async def changes(git: Git, tree: Path) -> dict[str, Any]:
             "truncated": False,
             "too_many_files": True,
         }
-    target = await git.tree_with(snap.files, snap.removed)
+    target = await git.tree_with(snap.files, snap.removed, snap.executable)
     names = await git.run("diff", *_DIFF_OPTIONS, "--name-status", "-z", head, target)
     patch = await git.run(
         "diff", *_DIFF_OPTIONS, head, target, max_output=MAX_DIFF_BYTES

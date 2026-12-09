@@ -44,7 +44,7 @@ import secrets
 import shutil
 import signal
 import stat
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -709,7 +709,7 @@ class Git:
             raise GitError(msg)
         return head
 
-    async def commit_files(
+    async def commit_files(  # noqa: PLR0913 - keyword-only options
         self,
         author: Identity,
         message: str,
@@ -717,6 +717,7 @@ class Git:
         *,
         removed: Sequence[str] = (),
         reset_index: bool = False,
+        executable: Collection[str] = (),
     ) -> str | None:
         """Commit ``files`` (path to bytes) on top of ``main``.
 
@@ -733,7 +734,9 @@ class Git:
         5. The index of the repository gets the new blobs of these paths,
            and loses the removed paths. Other staged changes stay.
 
-        ``removed`` names paths that the commit removes. With
+        ``removed`` names paths that the commit removes. Each path of
+        ``files`` in ``executable`` gets the mode 100755, each other path
+        100644 (TASK-205). With
         ``reset_index``, step 5 makes the whole index of the repository name
         the tree of the new commit (``git.commit`` of the agent: the app
         never stages a change, so the index has no other content to keep).
@@ -748,7 +751,7 @@ class Git:
         if old is None:
             msg = "main has no commit"
             raise GitError(msg)
-        tree, cacheinfo = await self._tree_with(files, removed)
+        tree, cacheinfo = await self._tree_with(files, removed, executable)
         if tree == (await self.text("rev-parse", BRANCH_REF + "^{tree}")).strip():
             return None
         new = await self._internal(
@@ -775,10 +778,14 @@ class Git:
         return new
 
     async def _tree_with(
-        self, files: Mapping[str, bytes], removed: Sequence[str] = ()
+        self,
+        files: Mapping[str, bytes],
+        removed: Sequence[str] = (),
+        executable: Collection[str] = (),
     ) -> tuple[str, list[str]]:
         """The tree of ``main`` with ``files`` (path to bytes) and without
-        ``removed``, and the ``--cacheinfo`` arguments of the files.
+        ``removed``, and the ``--cacheinfo`` arguments of the files. A path
+        in ``executable`` gets the mode 100755, each other file 100644.
 
         ``hash-object --no-filters`` stores each blob from stdin, and a
         temporary index in the git directory builds the tree. Git reads no
@@ -793,7 +800,10 @@ class Git:
         cacheinfo = [
             arg
             for path, sha in blobs.items()
-            for arg in ("--cacheinfo", f"100644,{sha},{path}")
+            for arg in (
+                "--cacheinfo",
+                f"{'100755' if path in executable else '100644'},{sha},{path}",
+            )
         ]
         removals = [arg for path in removed for arg in ("--force-remove", path)]
         index = self.git_dir / f"index.hagent-{secrets.token_hex(8)}"
@@ -842,12 +852,15 @@ class Git:
                         path.unlink()
 
     async def tree_with(
-        self, files: Mapping[str, bytes], removed: Sequence[str] = ()
+        self,
+        files: Mapping[str, bytes],
+        removed: Sequence[str] = (),
+        executable: Collection[str] = (),
     ) -> str:
         """The object ID of the tree of ``main`` with ``files`` and without
-        ``removed``. No commit and no ref changes (``git.diff`` of the
-        working tree)."""
-        tree, _ = await self._tree_with(files, removed)
+        ``removed``, and the mode 100755 for each path of ``executable``. No
+        commit and no ref changes (``git.diff`` of the working tree)."""
+        tree, _ = await self._tree_with(files, removed, executable)
         return tree
 
     async def code_identity(self, paths: Sequence[str] = CODE_PATHS) -> str:
