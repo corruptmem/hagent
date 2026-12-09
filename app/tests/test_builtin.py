@@ -199,7 +199,10 @@ async def test_a_start_removes_the_old_admin_agent_once(
     assert await _rows(install, count.format("managed_outputs"), old.id) == 0
     assert (
         await _rows(
-            install, "SELECT COUNT(*) FROM knowledge_stores WHERE id = ?", store_id
+            install,
+            # A deleted store is marked; the store prune removes it (TASK-221).
+            "SELECT COUNT(*) FROM knowledge_stores WHERE id = ? AND deleted_at IS NULL",
+            store_id,
         )
         == 0
     )

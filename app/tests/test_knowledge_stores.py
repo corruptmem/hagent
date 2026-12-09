@@ -148,6 +148,11 @@ async def test_store_delete_removes_items_and_index(k: KnowledgeEnv) -> None:
     )
     status, _ = await k.request("DELETE", f"/api/knowledge/stores/{store['id']}")
     assert status == 200
+    # The mark hides the store at once; the prune removes its rows (TASK-221).
+    status, _ = await k.request("GET", f"/api/knowledge/stores/{store['id']}")
+    assert status == 404
+    await k.component.store_prune.run_once()
+    assert not await k.rows("SELECT * FROM knowledge_stores WHERE id = ?", store["id"])
     assert not await k.rows("SELECT * FROM knowledge_items")
     assert not await k.rows("SELECT * FROM search_passages WHERE store_id IS NOT NULL")
     hits = await k.rows("SELECT rowid FROM search_fts WHERE search_fts MATCH 'boiler'")
@@ -170,6 +175,8 @@ async def test_agent_delete_with_its_private_store_cascades(k: KnowledgeEnv) -> 
     )
     assert wrote.ok
     await k.h.agents.delete(agent.id, "delete")
+    await k.component.store_prune.run_once()
+    assert not await k.rows("SELECT * FROM knowledge_stores WHERE id = ?", store_id)
     assert not await k.rows("SELECT * FROM knowledge_items")
     assert not await k.rows("SELECT * FROM knowledge_item_versions")
     fts = await k.rows("SELECT rowid FROM search_fts WHERE search_fts MATCH 'radiator'")

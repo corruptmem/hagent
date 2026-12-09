@@ -291,6 +291,13 @@ def _store_name(
     return name
 
 
+def _marked(row: sqlite3.Row) -> bool:
+    """Whether a store row is marked as deleted (TASK-221). The tests of
+    earlier migrations create agents on a table with no ``deleted_at``."""
+    # sqlite3.Row: "in" tests the values, keys() the column names.
+    return "deleted_at" in row.keys() and row["deleted_at"] is not None  # noqa: SIM118
+
+
 def _check_stores(
     conn: sqlite3.Connection,
     definition: AgentDefinition,
@@ -305,10 +312,9 @@ def _check_stores(
     errors: list[dict[str, Any]] = []
     for i, attachment in enumerate(definition.knowledge):
         row = conn.execute(
-            "SELECT builtin FROM knowledge_stores WHERE id = ?",
-            (attachment.store_id,),
+            "SELECT * FROM knowledge_stores WHERE id = ?", (attachment.store_id,)
         ).fetchone()
-        if row is None:
+        if row is None or _marked(row):
             errors.append(
                 {
                     "loc": ["knowledge", i, "store_id"],
@@ -797,6 +803,21 @@ def record_code_commit(
         )
 
 
+def mark_store_deleted(conn: sqlite3.Connection, store_id: str, now: str) -> None:
+    """Mark a knowledge store as deleted (TASK-221). The caller holds the
+    write transaction.
+
+    No reader of the app sees a marked store. The background prune
+    (``knowledge/prune.py``) removes its rows in batches. The new name
+    ``deleted-<id>`` frees the old name, and the store loses its private
+    owner, so that the private-owner index and its check stay correct."""
+    conn.execute(
+        "UPDATE knowledge_stores SET deleted_at = ?, name = 'deleted-' || id, "
+        "private = 0, owner_agent_id = NULL, updated_at = ? WHERE id = ?",
+        (now, now, store_id),
+    )
+
+
 def delete_agent(
     conn: sqlite3.Connection,
     agent_id: str,
@@ -845,7 +866,9 @@ def _delete_one(
         if users:
             msg = "other agents attach the private store"
             raise StoreInUseError(msg, {"agent_ids": users})
-        conn.execute("DELETE FROM knowledge_stores WHERE id = ?", (store.id,))
+        # The mark hides the store at once. The background prune removes its
+        # rows in batches (TASK-221, knowledge/prune.py).
+        mark_store_deleted(conn, store.id, _now())
     elif store is not None:
         conn.execute(
             "UPDATE knowledge_stores SET private = 0, owner_agent_id = NULL "

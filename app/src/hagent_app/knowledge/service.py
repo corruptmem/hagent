@@ -31,6 +31,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 from hagent_app.agents import AgentReader
+from hagent_app.agents.store import mark_store_deleted
 from hagent_app.http.events import ChangeEvents
 from hagent_app.knowledge.index import (
     IndexEntry,
@@ -150,6 +151,8 @@ _STORE_SQL = (
     "COUNT(CASE WHEN i.kind = 'file' THEN 1 END) AS files, "
     "COUNT(CASE WHEN i.kind = 'document' THEN 1 END) AS documents "
     "FROM knowledge_stores s LEFT JOIN knowledge_items i ON i.store_id = s.id "
+    # A marked store (TASK-221, knowledge/prune.py) is gone for each reader.
+    "WHERE s.deleted_at IS NULL "
 )
 
 
@@ -187,7 +190,7 @@ def check_not_builtin(store: StoreInfo) -> None:
 def get_store(conn: sqlite3.Connection, store_id: str) -> StoreInfo:
     """One store. Raise ``not_found``."""
     row = conn.execute(
-        _STORE_SQL + "WHERE s.id = ? GROUP BY s.id", (store_id,)
+        _STORE_SQL + "AND s.id = ? GROUP BY s.id", (store_id,)
     ).fetchone()
     if row is None:
         raise _not_found("the store")  # noqa: TRY003
@@ -205,7 +208,7 @@ def list_stores(
     else:
         rows = conn.execute(
             _STORE_SQL  # noqa: S608 - fixed SQL
-            + "WHERE s.id IN (SELECT value FROM json_each(?)) "
+            + "AND s.id IN (SELECT value FROM json_each(?)) "
             "GROUP BY s.id ORDER BY s.name COLLATE NOCASE",
             (json.dumps(list(store_ids)),),
         ).fetchall()
@@ -863,11 +866,9 @@ class KnowledgeService:
                 {"agent_ids": [a["agent_id"] for a in attached]},
             )
 
-        def delete(conn: sqlite3.Connection) -> None:
-            with transaction(conn):
-                conn.execute("DELETE FROM knowledge_stores WHERE id = ?", (store_id,))
-
-        await self._db.run(delete)
+        # The mark hides the store at once. The background prune removes its
+        # rows in batches (TASK-221, knowledge/prune.py).
+        await self._db.run(lambda c: _mark_store(c, store_id))
         self._changed("deleted", store_id, {})
 
     # ---------------------------------------------- KnowledgeStore protocol
@@ -1007,7 +1008,9 @@ class KnowledgeService:
         The query embedding counts towards ``agent_id`` (``None``: the
         installation, for a search from the management API).
         """
-        scope = Scope(("knowledge",), store_ids=tuple(store_ids))
+        # A marked store keeps its passages until the prune removes them.
+        live = [s.id for s in await self._db.run(lambda c: list_stores(c, store_ids))]
+        scope = Scope(("knowledge",), store_ids=tuple(live))
         return await self.index.search(scope, query, limit, charge_agent_id=agent_id)
 
     async def write(  # noqa: PLR0913
@@ -1311,6 +1314,11 @@ class KnowledgeService:
             }
 
         return await self._db.run(rows)
+
+
+def _mark_store(conn: sqlite3.Connection, store_id: str) -> None:
+    with transaction(conn):
+        mark_store_deleted(conn, store_id, _now())
 
 
 def _free_name(conn: sqlite3.Connection, name: str, store_id: str) -> str:

@@ -46,7 +46,8 @@ These rows of a deleted agent stay:
 - ``rules``, ``rule_versions``, ``rule_stats``, ``pipeline_versions`` and
   ``pipeline_rollbacks``: small rows, one for each change.
 - ``knowledge_stores`` and their items: the person chose at the delete to
-  keep or delete the private store.
+  keep or delete the private store. The prune of ``knowledge/prune.py``
+  removes a deleted store (TASK-221).
 - ``search_embeddings``: the vectors are keyed by the hash of a text, and
   other passages can share them.
 - the ``code_*`` tables: the code retention deletes them.
