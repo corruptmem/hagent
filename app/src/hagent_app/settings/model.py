@@ -16,6 +16,7 @@ the API never returns their value (see ``keys.py``).
 from __future__ import annotations
 
 import re
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from typing import Annotated, Any, Literal
 
@@ -35,6 +36,7 @@ from hagent_app.agents.definition import (
     SkillName,
 )
 from hagent_app.agents.prompts import MAX_PROMPT_CHARS
+from hagent_app.harness.descriptor import DESCRIPTORS, UnknownKindError
 from hagent_app.providers.allowed_models import MAX_ENTRIES, AllowedModelEntry
 from hagent_app.providers.cache import CacheLifetime, RequestForm, entry_from_data
 from hagent_app.providers.reasoning import ReasoningEffort
@@ -74,12 +76,6 @@ DEFAULT_SANDBOX_LIMITS: dict[str, int] = {
 # The least free space of the data folder (MiB) that a sandbox run leaves.
 # A run does not start, and a running one stops, below it.
 DEFAULT_SANDBOX_MIN_FREE_DISK_MB = 1024
-# The most resident workers of code agents (design-code-first 23). The
-# least recently used worker stops first.
-DEFAULT_MAX_WORKERS = 4
-# The git size of an agent repository (MiB) above which the app warns
-# (design-code-first 5.3, TASK-66.20).
-DEFAULT_REPO_GIT_WARNING_MB = 512
 # The default limits of a backtest of a python rule (design section 10.8):
 # the most matched cases, and the most clock time of the whole backtest.
 DEFAULT_RULE_BACKTEST_CASES = 50
@@ -118,45 +114,37 @@ DEFAULT_JOB_MODELS: dict[str, dict[str, str] | str] = {
     "goal_verify": JOB_CHAT,
     "sub_agent": dict(_LIGHT_JOB_MODEL),
 }
-# The names of the settings in SettingsPatch, in display order.
-SETTING_NAMES = (
-    "installation_daily_budget_usd",
-    "agent_daily_budget_usd",
+# TASK-82.1: the default git size warning is far above normal use.
+DEFAULT_REPO_GIT_WARNING_MB = 8192
+# The default time (hours) of a dirty working tree of a code agent before
+# the waker adds a commit reminder (TASK-82.1).
+DEFAULT_COMMIT_REMINDER_HOURS = 6
+
+# Setting scopes (TASK-208.4). A **general setting** applies to the whole
+# installation: the provider settings and the UX settings. A **harness
+# setting** applies to the agents of one harness. The descriptor of the
+# harness names its harness settings (``HarnessDescriptor.settings``), and
+# each harness has the budget settings. The store keeps a harness setting
+# under its **scoped name** ``<kind>.<name>``, for example
+# ``code.job_models``. A harness reads only its own scoped names.
+#
+# The general settings, in display order.
+GENERAL_SETTINGS = (
     "low_credit_threshold_usd",
     "price_overrides",
     "genai_prices_auto_update",
     "openrouter_anthropic_first_party",
-    "decision_models",
-    "default_cache_lifetime",
     "cache_lifetime_overrides",
-    "review_prompt",
-    "summary_instructions",
-    "workspace_quota_mb",
-    "tool_result_threshold_chars",
-    "tool_result_retention_days",
-    "workspace_max_entries",
-    "sandbox_limits",
-    "sandbox_min_free_disk_mb",
-    "rule_backtest_cases",
-    "rule_backtest_seconds",
-    "code_agents",
-    "max_workers",
-    "repo_git_warning_mb",
-    "refusal_fallback_model",
-    "job_models",
-    "allowed_models",
-    "library_skills_default",
+    "no_agent_daily_budget_usd",
     "pin_notify",
 )
-# The settings that only a person changes (design-code-first section 17).
-# An agent cannot change them, also with the manage group.
-PERSON_ONLY_SETTINGS = frozenset({"code_agents"})
-# The backstops of the operator (TASK-109): the installation budget, the
-# sandbox limits and the allowed models. An agent cannot change them, also
-# with the manage group.
+# The settings that an agent cannot change, also with the manage group
+# (TASK-109): the backstops of the operator. A harness setting is named
+# without its kind.
 OPERATOR_ONLY_SETTINGS = frozenset(
     {
-        "installation_daily_budget_usd",
+        "daily_budget_usd",
+        "no_agent_daily_budget_usd",
         "sandbox_limits",
         "allowed_models",
         "library_skills_default",
@@ -166,6 +154,98 @@ OPERATOR_ONLY_SETTINGS = frozenset(
         "low_credit_threshold_usd",
     }
 )
+# The settings before TASK-208.4, and the scoped names that took their
+# values. The migration ``20261209032602_harness_settings`` copies each
+# stored value into each of these names, and an old history entry reads
+# the same way. An empty tuple: the setting is gone (TASK-82.1).
+LEGACY_SETTINGS: dict[str, tuple[str, ...]] = {
+    "installation_daily_budget_usd": (
+        "pipeline.daily_budget_usd",
+        "code.daily_budget_usd",
+        "no_agent_daily_budget_usd",
+    ),
+    "agent_daily_budget_usd": (
+        "pipeline.agent_daily_budget_usd",
+        "code.agent_daily_budget_usd",
+    ),
+    "decision_models": ("pipeline.decision_models",),
+    "default_cache_lifetime": (
+        "pipeline.default_cache_lifetime",
+        "code.default_cache_lifetime",
+    ),
+    "review_prompt": ("pipeline.review_prompt",),
+    "summary_instructions": ("pipeline.summary_instructions",),
+    "workspace_quota_mb": ("pipeline.workspace_quota_mb", "code.workspace_quota_mb"),
+    "workspace_max_entries": (
+        "pipeline.workspace_max_entries",
+        "code.workspace_max_entries",
+    ),
+    "tool_result_threshold_chars": ("pipeline.tool_result_threshold_chars",),
+    "tool_result_retention_days": ("pipeline.tool_result_retention_days",),
+    "sandbox_limits": ("pipeline.sandbox_limits", "code.sandbox_limits"),
+    "sandbox_min_free_disk_mb": (
+        "pipeline.sandbox_min_free_disk_mb",
+        "code.sandbox_min_free_disk_mb",
+    ),
+    "rule_backtest_cases": ("pipeline.rule_backtest_cases",),
+    "rule_backtest_seconds": ("pipeline.rule_backtest_seconds",),
+    "code_agents": (),
+    "max_workers": (),
+    "repo_git_warning_mb": ("code.repo_git_warning_mb",),
+    "refusal_fallback_model": ("code.refusal_fallback_model",),
+    "job_models": ("pipeline.job_models", "code.job_models"),
+    "allowed_models": ("pipeline.allowed_models", "code.allowed_models"),
+    "library_skills_default": ("code.library_skills_default",),
+}
+
+
+def scoped(kind: str, name: str) -> str:
+    """The scoped name of the harness setting ``name`` of ``kind``."""
+    return f"{kind}.{name}"
+
+
+def split_name(name: str) -> tuple[str | None, str]:
+    """The kind and the setting of a scoped name, or ``(None, name)`` for a
+    general setting."""
+    kind, dot, rest = name.partition(".")
+    return (kind, rest) if dot else (None, name)
+
+
+def setting_names() -> tuple[str, ...]:
+    """Every setting name, in display order: the general settings, then the
+    scoped names of each registered harness."""
+    return GENERAL_SETTINGS + tuple(
+        scoped(d.kind, name) for d in DESCRIPTORS for name in d.setting_names()
+    )
+
+
+def operator_only(name: str) -> bool:
+    """True if an agent cannot change the setting ``name`` (scoped or
+    general)."""
+    return split_name(name)[1] in OPERATOR_ONLY_SETTINGS
+
+
+def legacy_values(values: Mapping[str, Any]) -> dict[str, Any]:
+    """``values`` with each setting name before TASK-208.4 replaced by its
+    scoped names. A scoped name in ``values`` wins over a copied value."""
+    out: dict[str, Any] = {}
+    for name, value in values.items():
+        for target in LEGACY_SETTINGS.get(name, ()):
+            out.setdefault(target, value)
+    out.update({n: v for n, v in values.items() if n not in LEGACY_SETTINGS})
+    return out
+
+
+def legacy_names(names: Iterable[str]) -> tuple[str, ...]:
+    """``names`` with each setting name before TASK-208.4 replaced by its
+    scoped names."""
+    out: list[str] = []
+    for name in names:
+        for target in LEGACY_SETTINGS.get(name, (name,)):
+            if target not in out:
+                out.append(target)
+    return tuple(out)
+
 
 Usd = Annotated[float, Field(ge=0, le=10000, allow_inf_nan=False)]
 Rate = Annotated[float, Field(ge=0, le=100000, allow_inf_nan=False)]
@@ -267,11 +347,9 @@ class PinNotifySettings(_Strict):
         return self
 
 
-class SettingsPatch(_Strict):
-    """A change to the settings. A field set to ``null`` returns to the default."""
+class GeneralPatch(_Strict):
+    """A change to the general settings. ``null`` returns to the default."""
 
-    installation_daily_budget_usd: Usd | None = None
-    agent_daily_budget_usd: Usd | None = None
     # TASK-186: the low credit warning of OpenRouter, in USD; 0 is off.
     low_credit_threshold_usd: Usd | None = None
     price_overrides: dict[str, PriceOverride] | None = None
@@ -279,18 +357,64 @@ class SettingsPatch(_Strict):
     # TASK-198: send the OpenRouter calls of anthropic/* models to the
     # first-party Anthropic upstream only.
     openrouter_anthropic_first_party: bool | None = None
+    cache_lifetime_overrides: dict[str, CacheLifetimeEntry] | None = None
+    # TASK-208.4: the daily budget of the model calls that no agent makes
+    # (for example the index of a knowledge store that a person changes).
+    no_agent_daily_budget_usd: Usd | None = None
+    # TASK-158: the targets of the pin notices. ``None``: no notice.
+    pin_notify: PinNotifySettings | None = None
+
+    @model_validator(mode="after")
+    def _check(self) -> GeneralPatch:
+        for key, entry in (self.cache_lifetime_overrides or {}).items():
+            try:
+                entry_from_data(key, entry.model_dump(mode="json"))
+            except ValueError as err:
+                msg = f"cache_lifetime_overrides: {err}"
+                raise ValueError(msg) from None
+        for key in self.price_overrides or {}:
+            if not PRICE_KEY.fullmatch(key):
+                msg = (
+                    f"price_overrides: {key!r} must be '<price provider>:<model>', "
+                    "for example 'openai:gpt-6'"
+                )
+                raise ValueError(msg)
+        return self
+
+
+class HarnessPatch(_Strict):
+    """A change to the harness settings of one harness. ``null`` returns to
+    the default. The descriptor of the harness names the fields that it
+    takes (``HarnessDescriptor.setting_names``)."""
+
+    # The daily budget of all agents of the harness, and the default daily
+    # budget of one agent of it.
+    daily_budget_usd: Usd | None = None
+    agent_daily_budget_usd: Usd | None = None
+    # TASK-109: the models that agents may use, as patterns of
+    # ``<provider>/<model>`` (``allowed_models.py``). ``None``: each model.
+    allowed_models: (
+        Annotated[list[AllowedModelEntry], Field(min_length=1, max_length=MAX_ENTRIES)]
+        | None
+    ) = None
+    # TASK-168: the default model of each job that ``models.jobs`` leaves
+    # unset, and of a sub-agent (``sub_agent``): a model, or "chat". A job
+    # that the map does not name keeps its built-in default
+    # (``DEFAULT_JOB_MODELS``).
+    job_models: dict[DefaultJob, JobModelEntry | Literal["chat"]] | None = None
     decision_models: list[DecisionModelEntry] | None = Field(
         default=None, max_length=100
     )
+    # The refusal fallback model (TASK-90): a model, or "off".
+    refusal_fallback_model: DecisionModelEntry | Literal["off"] | None = None
     default_cache_lifetime: CacheLifetime | None = None
-    cache_lifetime_overrides: dict[str, CacheLifetimeEntry] | None = None
     review_prompt: PromptText | None = None
     summary_instructions: PromptText | None = None
     workspace_quota_mb: Annotated[int, Field(ge=1, le=100_000)] | None = None
+    workspace_max_entries: Annotated[int, Field(ge=100, le=1_000_000)] | None = None
     tool_result_threshold_chars: Annotated[int, Field(ge=500, le=1_000_000)] | None = (
         None
     )
-    workspace_max_entries: Annotated[int, Field(ge=100, le=1_000_000)] | None = None
     tool_result_retention_days: Annotated[int, Field(ge=1, le=365)] | None = None
     # The default limits of the code sandbox (design section 19.1). Each
     # field of the object can be null: the built-in default applies.
@@ -299,43 +423,18 @@ class SettingsPatch(_Strict):
     # The limits of a backtest of a python rule (design section 10.8).
     rule_backtest_cases: Annotated[int, Field(ge=1, le=1000)] | None = None
     rule_backtest_seconds: Annotated[int, Field(ge=10, le=3600)] | None = None
-    # The feature flag of code-first agents (design-code-first section 17).
-    # Off by default: the app then makes no code agent.
-    code_agents: bool | None = None
-    # The most resident workers of code agents (design-code-first 23).
-    max_workers: Annotated[int, Field(ge=1, le=32)] | None = None
     # The git size warning of an agent repository (design-code-first 5.3).
     repo_git_warning_mb: Annotated[int, Field(ge=1, le=1_000_000)] | None = None
-    # The refusal fallback model of code agents (TASK-90): a model, or "off".
-    refusal_fallback_model: DecisionModelEntry | Literal["off"] | None = None
-    # TASK-168: the default model of each job of a code agent that
-    # ``models.jobs`` leaves unset, and of a sub-agent (``sub_agent``): a
-    # model, or "chat". A job that the map does not name keeps its built-in
-    # default (``DEFAULT_JOB_MODELS``).
-    job_models: dict[DefaultJob, JobModelEntry | Literal["chat"]] | None = None
-    # TASK-109: the models that agents may use, as patterns of
-    # ``<provider>/<model>`` (``allowed_models.py``). ``None``: each model.
-    allowed_models: (
-        Annotated[list[AllowedModelEntry], Field(min_length=1, max_length=MAX_ENTRIES)]
-        | None
-    ) = None
-
-    # TASK-115: the library skills of a new code agent. ``None``: the
-    # built-in default set (``skills_library.DEFAULT_LIBRARY_SKILLS``).
+    # TASK-82.1: the dirty time of a working tree before a commit reminder.
+    commit_reminder_hours: Annotated[int, Field(ge=1, le=168)] | None = None
+    # TASK-115: the library skills of a new agent. ``None``: the built-in
+    # default set (``skills_library.DEFAULT_LIBRARY_SKILLS``).
     library_skills_default: (
         Annotated[list[SkillName], Field(max_length=MAX_LIBRARY_SKILLS)] | None
     ) = None
-    # TASK-158: the targets of the pin notices. ``None``: no notice.
-    pin_notify: PinNotifySettings | None = None
 
     @model_validator(mode="after")
-    def _check(self) -> SettingsPatch:
-        for key, entry in (self.cache_lifetime_overrides or {}).items():
-            try:
-                entry_from_data(key, entry.model_dump(mode="json"))
-            except ValueError as err:
-                msg = f"cache_lifetime_overrides: {err}"
-                raise ValueError(msg) from None
+    def _check(self) -> HarnessPatch:
         names = self.library_skills_default or []
         if len(set(names)) != len(names):
             msg = "library_skills_default: a skill is named twice"
@@ -346,24 +445,94 @@ class SettingsPatch(_Strict):
                 f"library_skills_default: the skill library has no skill {unknown[0]!r}"
             )
             raise ValueError(msg)
-        for key in self.price_overrides or {}:
-            if not PRICE_KEY.fullmatch(key):
-                msg = (
-                    f"price_overrides: {key!r} must be '<price provider>:<model>', "
-                    "for example 'openai:gpt-6'"
-                )
-                raise ValueError(msg)
         return self
 
+
+@dataclass(frozen=True, slots=True)
+class SettingsPatch:
+    """A validated change to the settings, by setting name (scoped or
+    general). ``changes`` gives the JSON values; ``None`` resets."""
+
+    values: Mapping[str, Any]
+
     def changes(self) -> dict[str, Any]:
-        """The fields that the request named, as JSON values (``None`` resets)."""
-        data = self.model_dump(mode="json")
-        return {name: data[name] for name in self.model_fields_set}
+        """The settings that the request named, as JSON values."""
+        return dict(self.values)
+
+
+class SettingsPatchError(ValueError):
+    """A change request that is not valid. ``details`` holds the errors in
+    the API format (``validation_details``)."""
+
+    def __init__(self, details: list[dict[str, Any]]) -> None:
+        self.details = details
+        super().__init__(
+            "; ".join(
+                f"{'.'.join(str(p) for p in d['loc']) or 'settings'}: {d['msg']}"
+                for d in details
+            )
+        )
+
+
+def _details(err: ValidationError, kind: str | None) -> list[dict[str, Any]]:
+    """The errors of ``err`` in the API format, with the first part of each
+    location as a scoped name for a harness setting."""
+    out = validation_details(err)
+    if kind is not None:
+        for item in out:
+            loc = item["loc"]
+            if loc and isinstance(loc[0], str):
+                loc[0] = scoped(kind, loc[0])
+    return out
 
 
 def parse_patch(body: Any) -> SettingsPatch:
-    """Validate a change request. Raise ``ValidationError``."""
-    return SettingsPatch.model_validate(body)
+    """Validate a change request: an object of setting names (scoped or
+    general) to values. Raise ``SettingsPatchError``.
+
+    A scoped name must name a registered harness and one of its harness
+    settings (``HarnessDescriptor.setting_names``). Any other name is an
+    error, like an extra field.
+    """
+    if not isinstance(body, Mapping):
+        msg = "the body must be a JSON object"
+        raise SettingsPatchError([{"loc": [], "msg": msg, "type": "dict_type"}])
+    general: dict[str, Any] = {}
+    by_kind: dict[str, dict[str, Any]] = {}
+    details: list[dict[str, Any]] = []
+    for name, value in body.items():
+        kind, setting = split_name(str(name))
+        if kind is None:
+            general[setting] = value
+            continue
+        try:
+            names = DESCRIPTORS.get(kind).setting_names()
+        except UnknownKindError:
+            names = ()
+        if setting not in names:
+            msg = f"{name} is not a setting of a harness"
+            details.append({"loc": [str(name)], "msg": msg, "type": "extra_forbidden"})
+            continue
+        by_kind.setdefault(kind, {})[setting] = value
+    values: dict[str, Any] = {}
+    try:
+        patch = GeneralPatch.model_validate(general)
+    except ValidationError as err:
+        details.extend(_details(err, None))
+    else:
+        data = patch.model_dump(mode="json")
+        values.update({n: data[n] for n in patch.model_fields_set})
+    for kind, raw in by_kind.items():
+        try:
+            harness = HarnessPatch.model_validate(raw)
+        except ValidationError as err:
+            details.extend(_details(err, kind))
+            continue
+        data = harness.model_dump(mode="json")
+        values.update({scoped(kind, n): data[n] for n in harness.model_fields_set})
+    if details:
+        raise SettingsPatchError(details)
+    return SettingsPatch(values)
 
 
 def validation_details(err: ValidationError) -> list[dict[str, Any]]:

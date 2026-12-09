@@ -329,7 +329,7 @@ export const DEFINITION_FIELDS: Record<string, FieldText> = {
   },
   "turns.commit_reminder_hours": {
     label: "Commit reminder (h)",
-    help: "Code agents only. A working tree with changes that no commit holds for this time adds a commit reminder to the next conversation turn, 1 to 168 hours. The default is 6.",
+    help: "Code agents only. A working tree with changes that no commit holds for this time adds a commit reminder to the next conversation turn, 1 to 168 hours. Empty uses the Code harness setting (6 by default).",
   },
   "turns.goal_stall_turns": {
     label: "Goal stall turns",

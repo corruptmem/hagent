@@ -1,7 +1,7 @@
 """The code runtime: one warm worker for each code agent (design-code-first 9).
 
 The router sends each invocation of a code agent here (``CodeRuntime.invoke``)
-when the setting ``code_agents`` is on. The runtime:
+(code agents are always on, TASK-82.1). The runtime:
 
 - keeps at most one worker for each agent, and runs one invocation at a
   time on it. The concurrency mode of the core applies before, in the router
@@ -13,9 +13,8 @@ when the setting ``code_agents`` is on. The runtime:
   Then the runtime switches and stops the old worker. If the import fails,
   the old worker stays, and the runtime records the event ``import_failed``
   in the repository events.
-- keeps the installation cap ``max_workers``. A start at the cap stops the
-  least recently used idle worker of another agent first. Starts run one at
-  a time.
+- has no cap of workers (TASK-82.1): an idle worker stops after its idle
+  time. Starts run one at a time.
 - stops a worker after the idle time of the core, and replaces a worker at
   the end of its life (time or count) at the next idle moment
   (``check_idle``).
@@ -110,7 +109,9 @@ _LOG = logging.getLogger(__name__)
 IMPORT_FAILED = "import_failed"
 START_FAILED = "worker_start_failed"
 # How often a start that waits for a free worker slot checks again.
-_ROOM_SECONDS = 0.1
+# The most workers that ``prestart`` starts at app start (TASK-82.1). It is
+# no cap: an invocation starts the worker of its agent at any time.
+PRESTART_WORKERS = 4
 _ERROR_CHARS = 16_000
 
 # ``ha_unavailable``: the handler failed during an HA outage (TASK-136).
@@ -160,7 +161,6 @@ class RuntimeParts:
     repos: Callable[[], RepoService | None]
     build: Callable[[str], Path | None]
     enabled: Callable[[], bool]
-    max_workers: Callable[[], int]
     settings_limits: Callable[[], Mapping[str, Any]]
     quota: Callable[[AgentDefinition], tuple[int, int]]
     min_free_disk_bytes: Callable[[], int]
@@ -255,7 +255,8 @@ class CodeRuntime:
     # ------------------------------------------------------------ state
 
     def enabled(self) -> bool:
-        """True when the setting ``code_agents`` is on."""
+        """True until the runtime closes. Code agents are always on
+        (TASK-82.1)."""
         return self.parts.enabled() and not self._closed
 
     def _slot(self, agent_id: str) -> _Slot:
@@ -729,9 +730,7 @@ class CodeRuntime:
                 fingerprint="start:repository",
             )
         build = await self._build_of(agent.id)
-        limits = effective_limits(agent.definition, parts.settings_limits())
         async with self._start_lock:
-            await self._make_room(agent.id, float(limits.wall_seconds))
             uid = UID_BASE
             group: int | None = None
             if parts.uid_for is not None:
@@ -953,41 +952,6 @@ class CodeRuntime:
             code, message[:2000], fingerprint=fingerprint, traceback=text
         )
 
-    async def _make_room(self, agent_id: str, wait_seconds: float) -> None:
-        """Make room for one more worker under ``max_workers``.
-
-        An agent that has a live worker already holds its room (a reload).
-        Otherwise the least recently used idle worker of another agent stops.
-        When each worker is busy, wait at most ``wait_seconds``.
-        """
-        deadline = time.monotonic() + wait_seconds
-        while True:
-            if self.worker(agent_id) is not None:
-                return
-            others = {a: w for a, w in self.live_workers().items() if a != agent_id}
-            if len(others) < max(self.parts.max_workers(), 1):
-                return
-            idle = sorted(
-                (
-                    (w.last_used, a, w)
-                    for a, w in others.items()
-                    if not w.busy and not self._slot(a).lock.locked()
-                ),
-                key=lambda item: item[0],
-            )
-            if idle:
-                _, other, _worker = idle[0]
-                _LOG.info("code agent %s: worker stops for room (max_workers)", other)
-                await self.stop_worker(other, "max_workers")
-                continue
-            if time.monotonic() >= deadline:
-                raise _StartFailedError(
-                    "max_workers",
-                    "each worker slot is busy (max_workers)",
-                    fingerprint="start:max_workers",
-                )
-            await asyncio.sleep(_ROOM_SECONDS)
-
     # ------------------------------------------------------------ reload
 
     async def reload(
@@ -1109,7 +1073,7 @@ class CodeRuntime:
     async def prestart(self) -> int:
         """Start workers at app start (design-code-first 9.2).
 
-        At most ``max_workers`` workers start, one at a time, the agents with
+        At most ``PRESTART_WORKERS`` workers start, one at a time, the agents with
         the most recent invocations first. An agent with no current build or
         no earlier invocation starts on its first invocation. Return the count.
         """
@@ -1118,7 +1082,7 @@ class CodeRuntime:
         order = await self.parts.db.run(records.recent_agents)
         started = 0
         for agent_id in order:
-            if started >= self.parts.max_workers() or not self.enabled():
+            if started >= PRESTART_WORKERS or not self.enabled():
                 break
             agent = await self._reader.get(agent_id)
             if (

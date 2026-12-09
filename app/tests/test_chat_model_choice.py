@@ -61,7 +61,7 @@ CHOICE = {"provider": "openai", "model": "big-model", "reasoning_effort": "high"
 def _check() -> ModelChoiceCheck:
     return ModelChoiceCheck(
         known=lambda p, m: (p, m) in KNOWN,
-        allowed=lambda _p, m: m != "banned",
+        allowed=lambda _p, m, _kind: m != "banned",
         efforts=lambda p, m: EFFORTS.get((p, m), ()),
     )
 
@@ -99,14 +99,19 @@ def test_parse_refuses_a_bad_form(body: dict[str, Any]) -> None:
 def test_the_check_gives_the_stored_form() -> None:
     check = _check()
     stored = check(
-        Choice("openai", "big-model", "high"), ("openai", "chat-model"), code=True
+        Choice("openai", "big-model", "high"),
+        ("openai", "chat-model"),
+        code=True,
+        kind="code",
     )
     assert stored == CHOICE
-    assert check(Choice(), ("openai", "chat-model"), code=True) is None
+    assert check(Choice(), ("openai", "chat-model"), code=True, kind="code") is None
 
 
 def test_an_effort_alone_applies_to_the_chat_model_of_the_definition() -> None:
-    stored = _check()(Choice(None, None, "low"), ("openai", "chat-model"), code=True)
+    stored = _check()(
+        Choice(None, None, "low"), ("openai", "chat-model"), code=True, kind="code"
+    )
     assert stored == {
         "provider": "openai",
         "model": "chat-model",
@@ -124,14 +129,17 @@ def test_an_effort_alone_applies_to_the_chat_model_of_the_definition() -> None:
 )
 def test_the_check_refuses_a_choice_of_the_app(choice: Choice, code: str) -> None:
     with pytest.raises(ApiError) as err:
-        _check()(choice, ("openai", "chat-model"), code=True)
+        _check()(choice, ("openai", "chat-model"), code=True, kind="code")
     assert (err.value.status, err.value.code) == (422, code)
 
 
 def test_only_a_code_agent_takes_a_choice() -> None:
     with pytest.raises(ApiError) as err:
         _check()(
-            Choice("openai", "big-model", None), ("openai", "chat-model"), code=False
+            Choice("openai", "big-model", None),
+            ("openai", "chat-model"),
+            code=False,
+            kind="pipeline",
         )
     assert (err.value.status, err.value.code) == (422, "model_choice_unsupported")
 
@@ -145,7 +153,6 @@ async def env(
 ) -> AsyncIterator[ChatEnv]:
     monkeypatch.setattr(chat_component, "ModelChoiceCheck", _check)
     async with chat_env(tmp_path) as value:
-        value.a.h.agents._code_agents = lambda: True
         yield value
 
 

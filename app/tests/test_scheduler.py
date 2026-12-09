@@ -226,7 +226,7 @@ async def scheduler_env(
             tools,
             scheduler,
             router,
-            AgentService(ctx.db, events, code_agents=lambda: True),
+            AgentService(ctx.db, events),
             clock,
         )
     finally:

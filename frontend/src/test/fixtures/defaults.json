@@ -144,7 +144,7 @@
       "model_calls": 1000
     },
     "turns": {
-      "commit_reminder_hours": 6,
+      "commit_reminder_hours": null,
       "goal_stall_turns": 6
     },
     "capabilities": {

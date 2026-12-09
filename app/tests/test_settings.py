@@ -244,35 +244,35 @@ async def test_settings_key_wins_over_the_environment(tmp_path: Path) -> None:
 async def test_settings_survive_a_restart(tmp_path: Path) -> None:
     env, db = await _start(tmp_path, {}, {})
     await env.request("PUT", "/api/settings/keys/openrouter", {"key": NEW_KEY})
-    await env.request("PATCH", "/api/settings", {"installation_daily_budget_usd": 7})
+    await env.request("PATCH", "/api/settings", {"pipeline.daily_budget_usd": 7})
     await _stop(env, db)
     env, db = await _start(tmp_path, {}, {})
     try:
         _, body = await env.request("GET", "/api/settings")
         assert body["keys"]["openrouter"]["source"] == "settings"
-        assert body["settings"]["installation_daily_budget_usd"] == 7
-        assert env.providers.meter.installation_budget_usd() == Decimal(7)
+        assert body["settings"]["pipeline.daily_budget_usd"] == 7
+        assert env.providers.meter.harness_budget_usd("pipeline") == Decimal(7)
     finally:
         await _stop(env, db)
 
 
 async def test_budgets_follow_the_settings(env: Env) -> None:
     meter = env.providers.meter
-    assert meter.installation_budget_usd() == Decimal("5.0")
+    assert meter.harness_budget_usd("pipeline") == Decimal("5.0")
     assert await meter.agent_budget_usd("x" * 32) == Decimal("0.5")
     status, body = await env.request(
         "PATCH",
         "/api/settings",
-        {"installation_daily_budget_usd": 2.5, "agent_daily_budget_usd": 0.25},
+        {"pipeline.daily_budget_usd": 2.5, "pipeline.agent_daily_budget_usd": 0.25},
     )
     assert status == 200, body
-    assert body["settings"]["installation_daily_budget_usd"] == 2.5
-    assert body["defaults"]["installation_daily_budget_usd"] == 5.0
-    assert meter.installation_budget_usd() == Decimal("2.5")
+    assert body["settings"]["pipeline.daily_budget_usd"] == 2.5
+    assert body["defaults"]["pipeline.daily_budget_usd"] == 5.0
+    assert meter.harness_budget_usd("pipeline") == Decimal("2.5")
     assert await meter.agent_budget_usd("x" * 32) == Decimal("0.25")
     # null returns to the option value.
-    await env.request("PATCH", "/api/settings", {"installation_daily_budget_usd": None})
-    assert meter.installation_budget_usd() == Decimal("5.0")
+    await env.request("PATCH", "/api/settings", {"pipeline.daily_budget_usd": None})
+    assert meter.harness_budget_usd("pipeline") == Decimal("5.0")
     assert await meter.agent_budget_usd("x" * 32) == Decimal("0.25")
 
 
@@ -293,8 +293,8 @@ async def test_price_overrides_follow_the_settings(env: Env) -> None:
 
 
 def _default_lifetime(providers: ProvidersComponent) -> str | None:
-    # A function call, so that mypy does not narrow the property.
-    return providers.default_cache_lifetime
+    # An agent with no row reads as a pipeline agent.
+    return providers.default_cache_lifetime_for("x" * 32)
 
 
 async def test_cache_lifetime_settings_follow_the_settings(env: Env) -> None:
@@ -304,7 +304,7 @@ async def test_cache_lifetime_settings_follow_the_settings(env: Env) -> None:
         "PATCH",
         "/api/settings",
         {
-            "default_cache_lifetime": "12h",
+            "pipeline.default_cache_lifetime": "12h",
             "cache_lifetime_overrides": {
                 "openai:custom-model": {
                     "form": "openai_ttl",
@@ -321,7 +321,7 @@ async def test_cache_lifetime_settings_follow_the_settings(env: Env) -> None:
         },
     )
     assert status == 200
-    assert body["settings"]["default_cache_lifetime"] == "12h"
+    assert body["settings"]["pipeline.default_cache_lifetime"] == "12h"
     assert _default_lifetime(providers) == "12h"
     assert providers.cache_table.supported("openai", "custom-model") == ("30m", "12h")
     use = providers.cache_table.resolve("openai", "custom-model", "12h")
@@ -331,7 +331,7 @@ async def test_cache_lifetime_settings_follow_the_settings(env: Env) -> None:
     await env.request(
         "PATCH",
         "/api/settings",
-        {"default_cache_lifetime": None, "cache_lifetime_overrides": None},
+        {"pipeline.default_cache_lifetime": None, "cache_lifetime_overrides": None},
     )
     assert _default_lifetime(providers) is None
     assert providers.cache_table.supported("openai", "custom-model") == ()
@@ -343,7 +343,11 @@ async def test_decision_models_extend_the_built_in_list(env: Env) -> None:
     status, _ = await env.request(
         "PATCH",
         "/api/settings",
-        {"decision_models": [{"provider": "openrouter", "model": "vendor/new-1"}]},
+        {
+            "pipeline.decision_models": [
+                {"provider": "openrouter", "model": "vendor/new-1"}
+            ]
+        },
     )
     assert status == 200
     assert env.providers.decision_models[-1] == DecisionModel(
@@ -352,7 +356,7 @@ async def test_decision_models_extend_the_built_in_list(env: Env) -> None:
     assert len(env.providers.decision_models) == len(DEFAULT_DECISION_MODELS) + 1
 
 
-@pytest.mark.parametrize("name", ["refusal_fallback_model"])
+@pytest.mark.parametrize("name", ["code.refusal_fallback_model"])
 async def test_a_model_setting_refuses_a_model_that_the_app_does_not_know(
     env: Env, name: str
 ) -> None:
@@ -415,13 +419,13 @@ async def test_anthropic_first_party_toggle(env: Env) -> None:
 @pytest.mark.parametrize(
     "body",
     [
-        {"installation_daily_budget_usd": -1},
-        {"installation_daily_budget_usd": "5"},
-        {"agent_daily_budget_usd": True},
+        {"pipeline.daily_budget_usd": -1},
+        {"pipeline.daily_budget_usd": "5"},
+        {"pipeline.agent_daily_budget_usd": True},
         {"price_overrides": {"no-colon": {"input": 1}}},
         {"price_overrides": {"openai:m": {"output": 1}}},
-        {"decision_models": [{"provider": "other", "model": "m"}]},
-        {"default_cache_lifetime": "2h"},
+        {"pipeline.decision_models": [{"provider": "other", "model": "m"}]},
+        {"pipeline.default_cache_lifetime": "2h"},
         {"cache_lifetime_overrides": {"openai:m": {"form": "other"}}},
         {"cache_lifetime_overrides": {"no-colon": {"form": "openai_ttl"}}},
         {
@@ -486,7 +490,9 @@ async def test_meter_enforces_the_definition_budget(tmp_path: Path) -> None:
         # No budget in the definition: the settings default applies.
         assert agent.definition.budget.daily_usd is None
         assert await meter.agent_budget_usd(agent.id) == Decimal("0.5")
-        await env.request("PATCH", "/api/settings", {"agent_daily_budget_usd": 0.3})
+        await env.request(
+            "PATCH", "/api/settings", {"pipeline.agent_daily_budget_usd": 0.3}
+        )
         assert await meter.agent_budget_usd(agent.id) == Decimal("0.3")
 
         # A definition budget wins over the default, from the next call on.

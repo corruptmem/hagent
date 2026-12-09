@@ -11,19 +11,19 @@ from collections.abc import Callable, Mapping
 from typing import TYPE_CHECKING, Any, cast
 
 from aiohttp import web
-from pydantic import ValidationError
 
 from hagent_app.agents.prompts import DEFAULTS
+from hagent_app.harness.descriptor import DESCRIPTORS
 from hagent_app.http.errors import ApiError, json_response, read_json
 from hagent_app.http.users import SUPERVISOR_ADDRESS, USER_HEADER
 from hagent_app.providers.allowed_models import DEFAULT_ALLOWED_MODELS, unknown_message
-from hagent_app.providers.config import PROVIDERS, Provider
+from hagent_app.providers.config import PROVIDERS, Provider, ProvidersConfig
 from hagent_app.providers.credits import DEFAULT_LOW_CREDIT_THRESHOLD_USD
 from hagent_app.providers.decisions import DEFAULT_DECISION_MODELS
 from hagent_app.settings.keys import KeyFormatError, check_key, hint
 from hagent_app.settings.model import (
+    DEFAULT_COMMIT_REMINDER_HOURS,
     DEFAULT_JOB_MODELS,
-    DEFAULT_MAX_WORKERS,
     DEFAULT_REFUSAL_FALLBACK_MODEL,
     DEFAULT_REPO_GIT_WARNING_MB,
     DEFAULT_RULE_BACKTEST_CASES,
@@ -34,12 +34,15 @@ from hagent_app.settings.model import (
     DEFAULT_TOOL_RESULT_THRESHOLD_CHARS,
     DEFAULT_WORKSPACE_MAX_ENTRIES,
     DEFAULT_WORKSPACE_QUOTA_MB,
-    SETTING_NAMES,
+    GENERAL_SETTINGS,
     USER_ID,
     Actor,
     HistoryEntry,
+    SettingsPatchError,
     parse_patch,
-    validation_details,
+    scoped,
+    setting_names,
+    split_name,
 )
 from hagent_app.skills_library import DEFAULT_LIBRARY_SKILLS
 
@@ -108,46 +111,81 @@ def settings_view(component: SettingsComponent) -> dict[str, Any]:
     return {
         "keys": key_info,
         "settings": service.stored_values(),
-        "defaults": {
-            "installation_daily_budget_usd": base.installation_daily_budget_usd,
-            "agent_daily_budget_usd": base.agent_daily_budget_usd,
-            "low_credit_threshold_usd": DEFAULT_LOW_CREDIT_THRESHOLD_USD,
-            "price_overrides": dict(base.price_overrides),
-            "genai_prices_auto_update": base.genai_prices_auto_update,
-            "openrouter_anthropic_first_party": base.openrouter_anthropic_first_party,
-            "decision_models": [dict(m) for m in base.decision_models],
-            "review_prompt": DEFAULTS["review_prompt"],
-            "summary_instructions": DEFAULTS["summary_instructions"],
-            "workspace_quota_mb": DEFAULT_WORKSPACE_QUOTA_MB,
-            "tool_result_threshold_chars": DEFAULT_TOOL_RESULT_THRESHOLD_CHARS,
-            "tool_result_retention_days": DEFAULT_TOOL_RESULT_RETENTION_DAYS,
-            "workspace_max_entries": DEFAULT_WORKSPACE_MAX_ENTRIES,
-            "sandbox_limits": dict(DEFAULT_SANDBOX_LIMITS),
-            "sandbox_min_free_disk_mb": DEFAULT_SANDBOX_MIN_FREE_DISK_MB,
-            "rule_backtest_cases": DEFAULT_RULE_BACKTEST_CASES,
-            "rule_backtest_seconds": DEFAULT_RULE_BACKTEST_SECONDS,
-            "code_agents": False,
-            "max_workers": DEFAULT_MAX_WORKERS,
-            "repo_git_warning_mb": DEFAULT_REPO_GIT_WARNING_MB,
-            "refusal_fallback_model": dict(DEFAULT_REFUSAL_FALLBACK_MODEL),
-            "job_models": {
-                job: dict(value) if isinstance(value, dict) else value
-                for job, value in DEFAULT_JOB_MODELS.items()
-            },
-            "allowed_models": list(DEFAULT_ALLOWED_MODELS),
-            "library_skills_default": list(DEFAULT_LIBRARY_SKILLS),
-            "pin_notify": {"users": [], "services": []},
-            "default_cache_lifetime": base.default_cache_lifetime,
-            "cache_lifetime_overrides": dict(base.cache_lifetime_overrides),
-        },
+        "defaults": setting_defaults(base),
+        "scopes": setting_scopes(),
         "built_in_decision_models": [
             dataclasses.asdict(m) for m in DEFAULT_DECISION_MODELS
         ],
     }
 
 
-# The settings that name a chat model. A save refuses a model that the app
-# does not know (TASK-157, ``model_unknown``).
+def setting_scopes() -> list[dict[str, Any]]:
+    """The scopes of the settings (TASK-208.4): ``general`` first, then one
+    for each registered harness, with the setting names of each, in display
+    order. The Settings screen shows one tab for each scope."""
+    scopes: list[dict[str, Any]] = [
+        {"scope": "general", "title": "General", "settings": list(GENERAL_SETTINGS)}
+    ]
+    scopes.extend(
+        {
+            "scope": d.kind,
+            "title": d.title,
+            "settings": [scoped(d.kind, n) for n in d.setting_names()],
+        }
+        for d in DESCRIPTORS
+    )
+    return scopes
+
+
+def _harness_defaults(base: ProvidersConfig) -> dict[str, Any]:
+    """The default value of each harness setting, by unscoped name."""
+    return {
+        "daily_budget_usd": base.installation_daily_budget_usd,
+        "agent_daily_budget_usd": base.agent_daily_budget_usd,
+        "decision_models": [dict(m) for m in base.decision_models],
+        "review_prompt": DEFAULTS["review_prompt"],
+        "summary_instructions": DEFAULTS["summary_instructions"],
+        "workspace_quota_mb": DEFAULT_WORKSPACE_QUOTA_MB,
+        "tool_result_threshold_chars": DEFAULT_TOOL_RESULT_THRESHOLD_CHARS,
+        "tool_result_retention_days": DEFAULT_TOOL_RESULT_RETENTION_DAYS,
+        "workspace_max_entries": DEFAULT_WORKSPACE_MAX_ENTRIES,
+        "sandbox_limits": dict(DEFAULT_SANDBOX_LIMITS),
+        "sandbox_min_free_disk_mb": DEFAULT_SANDBOX_MIN_FREE_DISK_MB,
+        "rule_backtest_cases": DEFAULT_RULE_BACKTEST_CASES,
+        "rule_backtest_seconds": DEFAULT_RULE_BACKTEST_SECONDS,
+        "repo_git_warning_mb": DEFAULT_REPO_GIT_WARNING_MB,
+        "commit_reminder_hours": DEFAULT_COMMIT_REMINDER_HOURS,
+        "refusal_fallback_model": dict(DEFAULT_REFUSAL_FALLBACK_MODEL),
+        "job_models": {
+            job: dict(value) if isinstance(value, dict) else value
+            for job, value in DEFAULT_JOB_MODELS.items()
+        },
+        "allowed_models": list(DEFAULT_ALLOWED_MODELS),
+        "library_skills_default": list(DEFAULT_LIBRARY_SKILLS),
+        "default_cache_lifetime": base.default_cache_lifetime,
+    }
+
+
+def setting_defaults(base: ProvidersConfig) -> dict[str, Any]:
+    """The default value of each setting name (scoped or general)."""
+    defaults: dict[str, Any] = {
+        "low_credit_threshold_usd": DEFAULT_LOW_CREDIT_THRESHOLD_USD,
+        "price_overrides": dict(base.price_overrides),
+        "genai_prices_auto_update": base.genai_prices_auto_update,
+        "openrouter_anthropic_first_party": base.openrouter_anthropic_first_party,
+        "cache_lifetime_overrides": dict(base.cache_lifetime_overrides),
+        "no_agent_daily_budget_usd": base.installation_daily_budget_usd,
+        "pin_notify": {"users": [], "services": []},
+    }
+    harness = _harness_defaults(base)
+    for descriptor in DESCRIPTORS:
+        for name in descriptor.setting_names():
+            defaults[scoped(descriptor.kind, name)] = harness.get(name)
+    return defaults
+
+
+# The harness settings that name a chat model. A save refuses a model that
+# the app does not know (TASK-157, ``model_unknown``).
 MODEL_SETTINGS = ("refusal_fallback_model",)
 
 
@@ -171,18 +209,17 @@ def unknown_model_details(
         return []
     out: list[dict[str, Any]] = []
     named: list[tuple[list[str], Mapping[str, Any]]] = []
-    for name in MODEL_SETTINGS:
-        value = changes.get(name)
-        if isinstance(value, Mapping):
+    for name, value in changes.items():
+        setting = split_name(name)[1]
+        if setting in MODEL_SETTINGS and isinstance(value, Mapping):
             named.append(([name], value))
-    # TASK-168: a map of job to a model or "chat".
-    jobs = changes.get("job_models")
-    if isinstance(jobs, Mapping):
-        named.extend(
-            (["job_models", str(job)], value)
-            for job, value in jobs.items()
-            if isinstance(value, Mapping)
-        )
+        # TASK-168: a map of job to a model or "chat".
+        if setting == "job_models" and isinstance(value, Mapping):
+            named.extend(
+                ([name, str(job)], entry)
+                for job, entry in value.items()
+                if isinstance(entry, Mapping)
+            )
     for loc, value in named:
         provider, model = str(value["provider"]), str(value["model"])
         if not known(provider, model):
@@ -254,12 +291,9 @@ class SettingsApi:
             raise ApiError(400, "invalid_body", "the body must be a JSON object")
         try:
             patch = parse_patch(raw)
-        except ValidationError as err:
+        except SettingsPatchError as err:
             raise ApiError(
-                422,
-                "settings_invalid",
-                "the settings are not valid",
-                validation_details(err),
+                422, "settings_invalid", "the settings are not valid", err.details
             ) from err
         try:
             await apply_settings_change(
@@ -301,18 +335,19 @@ class SettingsApi:
                 "the body takes only settings, api_keys and preview",
             )
         names = raw.get("settings")
+        known = setting_names()
         if names is not None and (
             not isinstance(names, list)
-            or not all(isinstance(n, str) and n in SETTING_NAMES for n in names)
+            or not all(isinstance(n, str) and n in known for n in names)
         ):
             raise ApiError(
                 400,
                 "invalid_body",
-                f"settings must be a list of setting names: {list(SETTING_NAMES)}",
+                f"settings must be a list of setting names: {list(known)}",
             )
         api_keys = _flag(raw, "api_keys")
         service = self._component.service()
-        chosen = list(SETTING_NAMES) if names is None else list(dict.fromkeys(names))
+        chosen = list(known) if names is None else list(dict.fromkeys(names))
         if _flag(raw, "preview"):
             stored = body["settings"]
             return json_response(

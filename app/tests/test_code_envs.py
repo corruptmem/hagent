@@ -829,8 +829,8 @@ class Stack:
             return resp.status, await resp.json()
 
     async def flag(self, on: bool) -> None:
-        status, data = await self.call("PATCH", "/api/settings", {"code_agents": on})
-        assert status == 200, data
+        """Code agents are always on (TASK-82.1): nothing to do."""
+        del on
         await self.idle()
 
     async def idle(self) -> None:
@@ -869,12 +869,10 @@ async def _stack(
     http = HttpServer(host="127.0.0.1", port=0)
     settings = SettingsComponent(http.events)
     http.add_routes(settings.routes())
-    agents = AgentsComponent(http.events, code_agents=settings.code_agents)
+    agents = AgentsComponent(http.events)
     http.add_routes(agents.routes())
     repos = ReposComponent(http.events)
-    envs = EnvsComponent(
-        http.events, code_agents=settings.code_agents, builder=lambda _ctx: fake
-    )
+    envs = EnvsComponent(http.events, builder=lambda _ctx: fake)
     app = App(config, [settings, agents, repos, envs, http])
     ctx = await app.start()
     try:
@@ -895,30 +893,6 @@ async def stack(fake_ha: FakeHA, tmp_path: Path) -> AsyncIterator[Stack]:
 needs_git = pytest.mark.skipif(shutil.which("git") is None, reason="needs git")
 
 
-async def test_flag_off_builds_nothing(stack: Stack) -> None:
-    """AC1: with code_agents off, no uv runs and no folder appears."""
-    agent = await stack.create()
-    await stack.put(agent, instructions="Other text.")
-    await stack.call("PATCH", "/api/settings", {"workspace_quota_mb": 64})
-    await stack.idle()
-    assert stack.builder.calls == []
-    assert not (stack.data / "envs").exists()
-    assert not (stack.data / "uv-cache").exists()
-
-
-@needs_git
-async def test_flag_off_stops_builds_for_existing_code_agents(stack: Stack) -> None:
-    await stack.flag(True)
-    agent = await stack.create(kind="code")
-    assert len(stack.builder.calls) == 1
-    await stack.flag(False)
-    await stack.put(agent, instructions="Other text.")
-    service = stack.envs.service
-    assert service is not None
-    assert await service.build(agent["id"], retry=True) == "off"
-    assert len(stack.builder.calls) == 1
-
-
 @needs_git
 async def test_a_code_agent_gets_the_template_and_one_build(stack: Stack) -> None:
     await stack.flag(True)
@@ -936,22 +910,6 @@ async def test_a_code_agent_gets_the_template_and_one_build(stack: Stack) -> Non
     service = stack.envs.service
     assert service is not None
     assert await service.build(pipeline["id"]) == "not_code"
-
-
-@needs_git
-async def test_turning_the_flag_on_builds_existing_code_agents(stack: Stack) -> None:
-    await stack.flag(True)
-    stack.builder.fail = True
-    agent = await stack.create(kind="code")
-    assert len(stack.builder.calls) == 1
-    await stack.flag(False)
-    stack.builder.fail = False
-    await stack.flag(True)
-    # A failed digest waits for a retry (app start), not for a flag change.
-    assert len(stack.builder.calls) == 1
-    service = stack.envs.service
-    assert service is not None
-    assert await service.build(agent["id"], retry=True) == "built"
 
 
 @needs_git
@@ -1073,32 +1031,6 @@ async def test_an_agent_cannot_change_its_environment(stack: Stack) -> None:
     await stack.put(agent, instructions="Other text.")
     assert len(stack.builder.calls) == 1
     assert stack.builder.calls[0][1] == template()
-
-
-@needs_git
-async def test_no_build_runs_during_the_start_cleanup(
-    fake_ha: FakeHA, tmp_path: Path
-) -> None:
-    """S4: two settings events in a row. The second one must not start a
-    build while the cleanup of the first one runs."""
-    fake = FakeBuilder(tmp_path)
-    async for stack in _stack(fake_ha, tmp_path, fake):
-        await stack.flag(True)
-        agent = await stack.create(kind="code")
-        await stack.flag(False)
-    # Without the link, the agent needs a new build.
-    (fake.folder(agent["id"]) / CURRENT).unlink()
-    fake.calls.clear()
-    fake.cleanups = 0
-    fake.cleanup_seconds = 0.5
-    async for stack in _stack(fake_ha, tmp_path, fake):
-        first = await stack.call("PATCH", "/api/settings", {"code_agents": True})
-        second = await stack.call("PATCH", "/api/settings", {"workspace_quota_mb": 64})
-        assert (first[0], second[0]) == (200, 200)
-        await stack.idle()
-        assert fake.cleanups == 1
-        assert fake.calls
-        assert fake.during_cleanup == []
 
 
 @needs_git

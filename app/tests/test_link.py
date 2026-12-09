@@ -1007,7 +1007,6 @@ async def test_a_shadow_code_agent_keeps_its_outputs_and_devices(env: Env) -> No
     entities. The snapshot of a shadow agent holds them as in live mode, with
     the values that the agent sets, and a switch in either direction keeps
     them (revision 8)."""
-    env.agents._code_agents = lambda: True
     agent = await env.agent(name="Coder", kind="code")
     await env.outputs.create(agent.id, "device", {"key": "bed", "name": "Bed"})
     await env.outputs.create(agent.id, "output", {**ROOM_SPEC, "device": "bed"})
@@ -1042,7 +1041,6 @@ async def test_a_blocked_code_agent_has_the_status_error(env: Env) -> None:
     """TASK-66.8.1 AC4: a blocked fingerprint sets the status ``error`` and
     the snapshot field ``blocked``; an event of the topic ``code_wakes``
     sends the new snapshot. A pipeline agent has no field."""
-    env.agents._code_agents = lambda: True
     agent = await env.agent(name="Coder", kind="code")
     pipeline = await env.agent(name="Heating")
     blocked: dict[str, tuple[str, ...]] = {}
@@ -1070,7 +1068,6 @@ async def test_the_open_pins_are_in_the_snapshot(env: Env) -> None:
     count and the titles of its open pins. An event of the topic ``pins``
     sends the new snapshot. A pipeline agent has no field, and a read that
     fails leaves the field out."""
-    env.agents._code_agents = lambda: True
     agent = await env.agent(name="Coder", kind="code")
     pipeline = await env.agent(name="Heating")
     titles: list[str] = []
@@ -1331,7 +1328,6 @@ async def _input_agent(env: Env, **changes: Any) -> tuple[Agent, InputCode]:
     from hagent_app.code.agent_toml import Declarations, parse  # noqa: PLC0415
     from hagent_app.code.declarations import _put_last_valid  # noqa: PLC0415
 
-    env.agents._code_agents = lambda: True
     agent = await env.agent(kind="code", **changes)
     decl = parse(INPUTS_TOML.encode())
     assert isinstance(decl, Declarations), decl
@@ -1654,7 +1650,6 @@ async def test_a_code_agent_reports_turns_apart_from_handler_runs(env: Env) -> N
     """AC3: the turn rows of a code agent go to ``last_turn``. Chat
     invocations (answered, refused or cancelled) and forks are not handler
     runs."""
-    env.agents._code_agents = lambda: True
     agent = await env.agent(name="Coder", kind="code")
 
     def write(conn: Any) -> None:

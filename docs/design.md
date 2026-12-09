@@ -3654,10 +3654,10 @@ model reads the stream to the end and gives back the response. A reasoning
 model can think for minutes before its first output. A read timeout on the
 whole reply then ended the request. With a stream, the read timeout applies
 to the wait for each chunk. OpenRouter sends keep-alive comments while the
-model thinks. Two settings in the `providers` options limit a request:
-`chat_read_timeout_seconds` (the longest silent gap, default 120 s) and
-`chat_request_timeout_seconds` (the whole request with its retries, default
-900 s). The read timeout is on the SDK client of each chat model, with a
+model thinks. Two limits apply to a request: the option
+`chat_read_timeout_seconds` (the longest silent gap, default 120 s) and the
+fixed request limit `chat_request_timeout_seconds` (the whole request with
+its retries, 900 s; TASK-82.1 removed it from the options). The read timeout is on the SDK client of each chat model, with a
 10 s connect timeout. Pydantic AI enforces the request limit
 (`request_timeout`). The runtime retries a streamed request only before
 its first event.

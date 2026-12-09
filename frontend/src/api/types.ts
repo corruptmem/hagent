@@ -437,7 +437,9 @@ export interface WorkerLimits {
 /** The turn settings of a code agent (design-code-first 13). The pacing
  * of the issues turns has fixed values (TASK-82.4). */
 export interface TurnLimits {
-  commit_reminder_hours: number;
+  /** null: the code harness setting `commit_reminder_hours` applies
+   * (TASK-82.1). */
+  commit_reminder_hours: number | null;
   goal_stall_turns: number;
 }
 

@@ -106,8 +106,8 @@ class Api:
             return resp.status, await resp.json()
 
     async def flag(self, on: bool) -> None:
-        status, data = await self.call("PATCH", "/api/settings", {"code_agents": on})
-        assert status == 200, data
+        """Code agents are always on (TASK-82.1): nothing to do."""
+        del on
 
     async def create(self, **changes: Any) -> dict[str, Any]:
         status, data = await self.call(
@@ -142,7 +142,7 @@ async def api(fake_ha: FakeHA, tmp_path: Path) -> AsyncIterator[Api]:
     http = HttpServer(host="127.0.0.1", port=0)
     settings = SettingsComponent(http.events)
     http.add_routes(settings.routes())
-    agents = AgentsComponent(http.events, code_agents=settings.code_agents)
+    agents = AgentsComponent(http.events)
     http.add_routes(agents.routes())
     repos = ReposComponent(http.events)
     events: list[ChangeEvent] = []
@@ -170,43 +170,11 @@ async def _files(git: Git) -> set[str]:
 # ------------------------------------------------------------- the flag
 
 
-async def test_flag_off_refuses_code_agents_and_changes_nothing(api: Api) -> None:
-    status, data = await api.call(
-        "POST", "/api/agents", {"definition": definition(kind="code")}
-    )
-    assert status == 409
-    assert data["error"]["code"] == "code_agents_off"
-    # A pipeline agent works as before: no repository, no git.
-    agent = await api.create()
-    assert agent["definition"]["kind"] == "pipeline"
-    assert agent["definition"]["operator_instructions"] is None
-    agent = await api.put(agent, instructions="Keep the rooms cool.")
-    assert agent["version"] == 2
-    await api.repos.idle()
-    assert not api.root.exists()
-    assert [e.action for e in api.events if e.topic == "agents"] == [
-        "created",
-        "updated",
-    ]
-    status, data = await api.call("GET", "/api/settings")
-    assert data["settings"]["code_agents"] is None
-    assert data["defaults"]["code_agents"] is False
-
-
 async def test_flag_on_pipeline_agents_still_get_no_repository(api: Api) -> None:
     await api.flag(True)
     agent = await api.create()
     await api.put(agent, instructions="Other text.")
     assert not api.root.exists()
-
-
-async def test_flag_off_refuses_a_copy_of_a_code_agent(api: Api) -> None:
-    await api.flag(True)
-    agent = await api.create(kind="code")
-    await api.flag(False)
-    status, data = await api.call("POST", f"/api/agents/{agent['id']}/copy", {})
-    assert status == 409
-    assert data["error"]["code"] == "code_agents_off"
 
 
 async def test_operator_instructions_are_only_for_code_agents(api: Api) -> None:

@@ -318,10 +318,6 @@ class Env:
         )
 
     async def agent(self) -> Agent:
-        async with self.session.patch(
-            self.base + "/api/settings", json={"code_agents": True}
-        ) as resp:
-            assert resp.status == 200
         async with self.session.post(
             self.base + "/api/agents",
             json={
@@ -344,9 +340,9 @@ async def env(fake_ha: FakeHA, tmp_path: Path) -> AsyncIterator[Env]:
     http = HttpServer(host="127.0.0.1", port=0)
     settings = SettingsComponent(http.events)
     http.add_routes(settings.routes())
-    agents = AgentsComponent(http.events, code_agents=settings.code_agents)
+    agents = AgentsComponent(http.events)
     http.add_routes(agents.routes())
-    repos = ReposComponent(http.events, code_agents=settings.code_agents)
+    repos = ReposComponent(http.events)
     http.add_routes(repos.routes())
     app = App(config, [settings, agents, repos, http])
     ctx = await app.start()
@@ -638,17 +634,15 @@ async def test_an_accepted_core_becomes_a_definition_version(env: Env) -> None:
     tree = env.service.paths(agent.id).tree
     path = tree / AGENT_TOML
     text = path.read_text()
-    assert "commit_reminder_hours = 6" in text
-    path.write_text(
-        text.replace("commit_reminder_hours = 6", "commit_reminder_hours = 5")
-    )
+    assert "max_per_hour = 12" in text
+    path.write_text(text.replace("max_per_hour = 12", "max_per_hour = 11"))
     checker = env.checker()
     [record] = await checker.check(agent, source="command")
     assert record.accepted, record
     assert record.flags == ("core",)
     now = await env.reread(agent)
     assert now.version == agent.version + 1
-    assert now.definition.turns.commit_reminder_hours == 5
+    assert now.definition.peers.max_per_hour == 11
     assert record.applied == f"definition version {now.version}"
     # No ping-pong: the sync wrote the same core, and the snapshot has it.
     await env.repos.idle()
@@ -660,11 +654,7 @@ async def test_a_core_that_fails_the_checks_is_rejected(env: Env) -> None:
     tree = env.service.paths(agent.id).tree
     path = tree / AGENT_TOML
     accepted = path.read_bytes()
-    path.write_text(
-        path.read_text().replace(
-            "commit_reminder_hours = 6", "commit_reminder_hours = 999"
-        )
-    )
+    path.write_text(path.read_text().replace("max_per_hour = 12", "max_per_hour = 999"))
     checker = env.checker()
     [record] = await checker.check(agent, source="command")
     assert not record.accepted
@@ -866,18 +856,16 @@ async def test_two_core_changes_with_one_agent_object_are_two_versions(
     tree = env.service.paths(agent.id).tree
     path = tree / AGENT_TOML
     checker = env.checker()
-    for value in (5, 4):
+    for value in (11, 10):
         text = path.read_text()
-        old = next(
-            line for line in text.splitlines() if "commit_reminder_hours" in line
-        )
-        path.write_text(text.replace(old, f"commit_reminder_hours = {value}"))
+        old = next(line for line in text.splitlines() if "max_per_hour" in line)
+        path.write_text(text.replace(old, f"max_per_hour = {value}"))
         [record] = await checker.check(agent, source="command")
         assert record.accepted, record
         await env.repos.idle()
     now = await env.reread(agent)
     assert now.version == agent.version + 2
-    assert now.definition.turns.commit_reminder_hours == 4
+    assert now.definition.peers.max_per_hour == 10
 
 
 async def test_the_turn_hooks_read_the_agent_again_after_an_apply(env: Env) -> None:
@@ -886,11 +874,7 @@ async def test_the_turn_hooks_read_the_agent_again_after_an_apply(env: Env) -> N
     _snap, config = await checker.snapshot(agent.id)
     hooks = GuardHooks(checker, agent, 1, config)
     path = env.service.paths(agent.id).tree / AGENT_TOML
-    path.write_text(
-        path.read_text().replace(
-            "commit_reminder_hours = 6", "commit_reminder_hours = 5"
-        )
-    )
+    path.write_text(path.read_text().replace("max_per_hour = 12", "max_per_hour = 11"))
     records = await checker.check(agent, source="command")
     await hooks._refresh(records)
     assert hooks.agent.version == agent.version + 1
@@ -1210,11 +1194,7 @@ async def test_the_definition_writer_writes_only_an_accepted_changed_core(
     assert applied == Applied()
     # A changed core in the tree that the check has not accepted.
     path = env.service.paths(agent.id).tree / AGENT_TOML
-    path.write_text(
-        path.read_text().replace(
-            "commit_reminder_hours = 6", "commit_reminder_hours = 5"
-        )
-    )
+    path.write_text(path.read_text().replace("max_per_hour = 12", "max_per_hour = 11"))
     assert await writer.apply(agent.id, "core") == Applied()
     assert (await env.reread(agent)).version == agent.version
     # The check accepts it: the guard writes one version through the writer.
@@ -1222,7 +1202,7 @@ async def test_the_definition_writer_writes_only_an_accepted_changed_core(
     assert record.accepted, record
     now = await env.reread(agent)
     assert now.version == agent.version + 1
-    assert now.definition.turns.commit_reminder_hours == 5
+    assert now.definition.peers.max_per_hour == 11
     # Nothing more to write.
     assert await writer.apply(agent.id, "core") == Applied()
     assert (await env.reread(agent)).version == now.version

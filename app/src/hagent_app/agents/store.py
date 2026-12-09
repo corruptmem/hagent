@@ -552,9 +552,9 @@ def create_agent(  # noqa: PLR0913 - keyword-only options
         try:
             conn.execute(
                 "INSERT INTO agents (id, name, enabled, current_version, "
-                "created_at, updated_at, parent_agent_id) "
-                "VALUES (?, ?, 1, 1, ?, ?, ?)",
-                (agent_id, definition.name, now, now, parent_agent_id),
+                "created_at, updated_at, parent_agent_id, kind) "
+                "VALUES (?, ?, 1, 1, ?, ?, ?, ?)",
+                (agent_id, definition.name, now, now, parent_agent_id, definition.kind),
             )
         except sqlite3.IntegrityError as err:
             raise _name_conflict(definition.name) from err
@@ -1007,3 +1007,8 @@ def retire_code_private_stores(conn: sqlite3.Connection) -> list[RetiredStore]:
                 )
             done.append(RetiredStore(agent.id, store.id, store.name, action))
     return done
+
+
+def agent_kinds(conn: sqlite3.Connection) -> dict[str, str]:
+    """The kind of each agent, also of a deleted one (TASK-208.4)."""
+    return {str(r[0]): str(r[1]) for r in conn.execute("SELECT id, kind FROM agents")}

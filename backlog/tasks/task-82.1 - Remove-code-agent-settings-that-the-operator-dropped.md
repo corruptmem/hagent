@@ -1,10 +1,11 @@
 ---
 id: TASK-82.1
 title: Remove code agent settings that the operator dropped
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - '@claude'
 created_date: '2026-12-01 00:24'
-updated_date: '2026-12-01 00:31'
+updated_date: '2026-12-09 03:21'
 labels:
   - code-first
   - settings
@@ -26,6 +27,16 @@ Remove for code agents: guardrails.models (D8), budget.max_tool_calls and budget
 - [ ] #3 Worker processes keep fixed internal limits (memory, processes, output) and a test proves a runaway worker still stops
 - [ ] #4 Pipeline agents keep all their settings; a test proves it
 <!-- AC:END -->
+
+## Implementation Plan
+
+<!-- SECTION:PLAN:BEGIN -->
+1. Remove settings code_agents and max_workers (fixed internal worker limits; workers stop when idle).
+2. Remove the option providers.chat_request_timeout_seconds.
+3. commit_reminder_hours becomes a code harness setting; repo_git_warning_mb default raised far above normal use.
+4. Code definitions: budget.max_tool_calls, budget.max_tokens, capabilities.*, worker.* dropped on load for code agents; next save drops them. Tests per acceptance criteria.
+5. Update docs, frontend and fixtures.
+<!-- SECTION:PLAN:END -->
 
 ## Implementation Notes
 

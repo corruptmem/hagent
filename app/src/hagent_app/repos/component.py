@@ -9,8 +9,7 @@ interrupted completes.
 A pipeline agent never reaches git or the repository root. With no code
 agent, the component does nothing.
 
-``routes`` serves the read-only repository viewer (``repos/api.py``). With
-the setting ``code_agents`` off, the routes read nothing.
+``routes`` serves the read-only repository viewer (``repos/api.py``).
 
 **Maintenance** (TASK-66.20): a timer checks each code agent once an hour
 (``tick_seconds``). A repository that is due (``RepoService.repack_due``)
@@ -18,8 +17,7 @@ gets a repack, one repository at a time. The quiet hour is the local hour
 ``REPACK_HOUR``. An agent whose repository lock is held (a turn runs) waits
 for the next tick. A failed repack is logged, and the pass goes on with the
 next agent. Above the git size warning (setting ``repo_git_warning_mb``),
-the pass at the quiet hour logs a warning, once a day. With the setting
-``code_agents`` off, the pass does nothing.
+the pass at the quiet hour logs a warning, once a day.
 """
 
 from __future__ import annotations
@@ -64,12 +62,12 @@ class ReposComponent:
         self,
         events: ChangeEvents | None,
         *,
-        code_agents: Callable[[], bool] | None = None,
         git_warning_mb: Callable[[], int] | None = None,
         clock: Callable[[], datetime] | None = None,
     ) -> None:
         self._events = events
-        self._code_agents = code_agents or (lambda: False)
+        # Code agents are always on (TASK-82.1).
+        self._code_agents: Callable[[], bool] = lambda: True
         self._git_warning_mb = git_warning_mb or (lambda: DEFAULT_REPO_GIT_WARNING_MB)
         self._clock = clock or (lambda: datetime.now().astimezone())
         self._service: RepoService | None = None

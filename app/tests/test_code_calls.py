@@ -88,7 +88,6 @@ CODE_CASES = [c for c in map(_code_case, CASES) if c is not None]
 async def h(tmp_path: Path) -> AsyncIterator[Harness]:
     async with harness(tmp_path) as value:
         # The harness makes code agents as with the setting code_agents on.
-        value.agents._code_agents = lambda: True
         yield value
 
 
@@ -98,7 +97,6 @@ async def hr(tmp_path: Path) -> AsyncIterator[tuple[Harness, Rig]]:
     (tmp_path / "h").mkdir()
     (tmp_path / "rig").mkdir()
     async with harness(tmp_path / "h") as value:
-        value.agents._code_agents = lambda: True
         rig = await make_rig(
             tmp_path / "rig", db=value.db, client=True, executor=lambda: value.executor
         )
@@ -432,20 +430,6 @@ async def test_without_the_tools_component_each_call_is_unavailable(
 
 
 # ------------------------------------------------------------ flag off
-
-
-async def test_with_code_agents_off_no_call_reaches_the_executor(
-    hr: tuple[Harness, Rig],
-) -> None:
-    h, rig = hr
-    agent = await rig.add_agent()
-    rig.handler(agent, code("def handle(inv):\n    return None"))
-    rig.flag[0] = False
-    outcome = await rig.invoke(agent)
-    assert not outcome.ok
-    assert outcome.record.limit_name == "code_agents_off"
-    assert rig.runtime.worker(agent.id) is None
-    assert await h.audit.entries(agent.id) == []
 
 
 async def test_python_calls_a_tool_through_the_channel(

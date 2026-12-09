@@ -225,11 +225,15 @@ async def test_new_agent_defaults_follow_the_settings_budget(
                 body = await resp.json()
                 assert body["definition"]["budget"]["daily_usd"] == 0.5
             async with session.patch(
-                f"{base}/settings", json={"agent_daily_budget_usd": 0.3}
+                f"{base}/settings", json={"code.agent_daily_budget_usd": 0.3}
             ) as resp:
                 assert resp.status == 200
-            async with session.get(f"{base}/agents/defaults") as resp:
+            # TASK-208.4: each harness has its own default.
+            async with session.get(f"{base}/agents/defaults?kind=code") as resp:
                 body = await resp.json()
                 assert body["definition"]["budget"]["daily_usd"] == 0.3
+            async with session.get(f"{base}/agents/defaults") as resp:
+                body = await resp.json()
+                assert body["definition"]["budget"]["daily_usd"] == 0.5
     finally:
         await app.stop()

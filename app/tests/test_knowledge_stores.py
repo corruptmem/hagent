@@ -552,7 +552,6 @@ async def test_a_shadow_code_agent_writes_only_its_own_private_store(
     shared = await _create_store(k, "shared")
     other = await k.agent("Other")
     assert other.private_store is not None
-    k.h.agents._code_agents = lambda: True
     agent = await k.agent(
         "Shadow",
         [

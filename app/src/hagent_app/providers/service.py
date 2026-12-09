@@ -33,6 +33,7 @@ from aiohttp import web
 from genai_prices import UpdatePrices
 from pydantic_ai.settings import ModelSettings
 
+from hagent_app.harness.descriptor import DESCRIPTORS
 from hagent_app.providers.allowed_models import (
     ModelNotAllowedError,
     ModelUnknownError,
@@ -182,6 +183,16 @@ class ProvidersComponent:
         self.catalogue.set_openrouter(await load_facts(ctx.db))
         self._meter = Meter(ctx.db, config, prices, self._keys, self._clock)
         self._meter.budget_lookup = _definition_budgets(ctx)
+        if settings is not None:
+            # TASK-208.4: the budgets of each harness and of the calls of no
+            # agent are settings.
+            self._meter.harness_budget = lambda kind: settings.harness(
+                kind
+            ).daily_budget_usd()
+            self._meter.agent_default = lambda kind: settings.harness(
+                kind
+            ).agent_daily_budget_usd()
+            self._meter.no_agent_budget = settings.no_agent_daily_budget_usd
         cleared = await self._meter.clear_reservations()
         if cleared:
             _LOG.info("cleared %d budget reservations from the last run", cleared)
@@ -269,9 +280,11 @@ class ProvidersComponent:
             _LOG.exception("the cache lifetime overrides are not valid")
         self._default_cache_lifetime = config.default_cache_lifetime
 
-    @property
-    def default_cache_lifetime(self) -> str | None:
-        """The cache lifetime for definitions that set none, or ``None``."""
+    def default_cache_lifetime_for(self, agent_id: str | None) -> str | None:
+        """The cache lifetime for a definition that sets none: the setting
+        of the harness of ``agent_id`` (TASK-208.4), else the option."""
+        if self._settings is not None and agent_id is not None:
+            return self._settings.for_agent(agent_id).default_cache_lifetime()
         return self._default_cache_lifetime
 
     def _set_auto_update(self, enabled: bool) -> None:
@@ -331,12 +344,20 @@ class ProvidersComponent:
         """True when the app fetches the OpenRouter model lists."""
         return self._refresher is not None
 
-    def model_allowed(self, provider: str, model: str) -> bool:
-        """True when the installation list of allowed models allows the
-        model (no list: each model)."""
+    def model_allowed(self, provider: str, model: str, kind: str) -> bool:
+        """True when the list of allowed models of the harness of ``kind``
+        allows the model (no list: each model, TASK-208.4)."""
         if self._settings is None:
             return True
-        return model_allowed(self._settings.allowed_models(), provider, model)
+        allowed = self._settings.harness(kind).allowed_models()
+        return model_allowed(allowed, provider, model)
+
+    def allowed_kinds(self, provider: str, model: str) -> list[str]:
+        """The kinds of the harnesses whose list of allowed models allows
+        the model."""
+        return [
+            k for k in DESCRIPTORS.kinds() if self.model_allowed(provider, model, k)
+        ]
 
     def has_key(self, provider: str) -> bool:
         """True when the provider has an API key (TASK-168). False before
@@ -403,16 +424,17 @@ class ProvidersComponent:
     ) -> None:
         """Check a model call that the app charges to an agent, before any
         request. Raise ``ModelUnknownError`` when the app does not know the
-        model (TASK-157), and ``ModelNotAllowedError`` when the installation
-        list of allowed models (TASK-109) does not allow it. A call of no
-        agent passes."""
+        model (TASK-157), and ``ModelNotAllowedError`` when the list of
+        allowed models of the harness of the agent (TASK-109, TASK-208.4)
+        does not allow it. A call of no agent passes."""
         if agent_id is None:
             return
         if not self.model_known(provider, model, decision=decision):
             raise ModelUnknownError(provider, model)
         if self._settings is None:
             return
-        if not model_allowed(self._settings.allowed_models(), provider, model):
+        allowed = self._settings.for_agent(agent_id).allowed_models()
+        if not model_allowed(allowed, provider, model):
             raise ModelNotAllowedError(provider, model)
 
     def check_decision_allowed(
@@ -459,7 +481,7 @@ class ProvidersComponent:
             use = None
             cache_settings = no_cache_settings(entry)
         else:
-            requested = cache_lifetime or self._default_cache_lifetime
+            requested = cache_lifetime or self.default_cache_lifetime_for(agent_id)
             use = self.cache_table.resolve(provider, model, requested)
             cache_settings = self.cache_table.settings_for(provider, model, use)
         if cache_lifetime not in (None, NO_CACHE) and (use is None or not use.sent):

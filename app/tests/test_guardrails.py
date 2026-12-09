@@ -98,6 +98,9 @@ class _OnlyOpenAI:
     def allowed_models(self) -> tuple[str, ...]:
         return ("openai/*",)
 
+    def for_agent(self, _agent_id: str) -> _OnlyOpenAI:
+        return self
+
 
 @pytest.mark.parametrize(
     ("provider", "model", "error", "settings"),

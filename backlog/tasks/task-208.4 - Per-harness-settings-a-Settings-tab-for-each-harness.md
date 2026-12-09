@@ -1,9 +1,11 @@
 ---
 id: TASK-208.4
 title: 'Per-harness settings: a Settings tab for each harness'
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - '@claude'
 created_date: '2026-12-09 01:54'
+updated_date: '2026-12-09 03:21'
 labels:
   - harness
   - app
@@ -29,3 +31,16 @@ Operator decision (2026-12-09): the Settings screen gets a General tab and one t
 - [ ] #4 An upgrade copies each existing value into every harness that used it; a migration test proves the effective settings of code and pipeline agents are unchanged
 - [ ] #5 docs/api.md and docs/design.md describe the settings scopes
 <!-- AC:END -->
+
+## Implementation Plan
+
+<!-- SECTION:PLAN:BEGIN -->
+1. Settings catalogue: General settings (provider and UX) and harness settings stored as '<kind>.<name>'. Each descriptor declares its harness settings; every harness gets the budget pair (daily_budget_usd, agent_daily_budget_usd) automatically.
+2. Migration (timestamp version): copy each old row into every harness that read it, add agents.kind, back up old rows, revert file. Migration test: effective values per kind unchanged.
+3. Service: scoped names in update/reset/restore/history; old history entries map old names to scoped names; operator-only check on scoped names.
+4. Consumers take the kind: providers (allowed models, cache lifetime), agents (default budget, prompts, library default), workspaces, sandbox, code, pipeline turns, backtest. A sync agent-kind cache serves the providers.
+5. Meter: the installation payer becomes the harness payer of the agent kind; calls with no agent pay from a General budget. Test: an agent is stopped by its own harness budget and not by another.
+6. API (GET/PATCH/reset/history) with scopes; manage tools follow the scopes; docs/api.md and design.md.
+7. Frontend: General tab and one tab per harness from the descriptors.
+8. Changelog fragment, report.
+<!-- SECTION:PLAN:END -->

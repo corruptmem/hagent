@@ -1,20 +1,19 @@
 """The code component: the warm workers of code agents (design-code-first 9).
 
-With the setting ``code_agents`` off, the component starts no worker, makes
-no run folder and stores no record. The router then refuses each
-invocation of a code agent as before (``code_runtime_missing``). With it on:
+Code agents are always on (TASK-82.1: the setting ``code_agents`` is
+gone). The component reads the harness settings of the code harness
+(TASK-208.4):
 
 - At start, after the HA connection is up, it starts the workers of the
-  most recently invoked agents, one at a time, at most ``max_workers``
-  (``CodeRuntime.prestart``). It reads the HA time zone for the ``now`` of
-  each invocation.
+  most recently invoked agents, one at a time, at most
+  ``PRESTART_WORKERS`` (``CodeRuntime.prestart``). It reads the HA time
+  zone for the ``now`` of each invocation.
 - A changed code agent gets a reload point: a new definition can change
   the limits and the protected files. A deleted or turned-off agent loses
   its worker.
 - A new environment build gets a reload point. The builder keeps each build
   that a live worker uses.
 - A timer stops idle workers and replaces old ones (``check_idle``).
-- A change of the settings to ``code_agents`` off stops each worker.
 - At stop it stops each worker.
 - Each call of the client library goes through the tool executor of the
   tools component (``code/calls.py``).
@@ -83,6 +82,7 @@ from hagent_app.providers.chat import current_shapes
 from hagent_app.providers.meter import current_operator
 from hagent_app.sandbox.service import SandboxUids, effective_limits
 from hagent_app.settings.model import (
+    DEFAULT_COMMIT_REMINDER_HOURS,
     DEFAULT_WORKSPACE_MAX_ENTRIES,
     DEFAULT_WORKSPACE_QUOTA_MB,
 )
@@ -152,12 +152,14 @@ class CodeComponent:
         self,
         events: ChangeEvents | None,
         *,
-        code_agents: Callable[[], bool],
-        max_workers: Callable[[], int],
         sandbox_limits: Callable[[], Mapping[str, Any]],
         workspace_quota_mb: Callable[[], int | None],
         workspace_max_entries: Callable[[], int | None],
         refusal_fallback: Callable[[], ModelRef | None] = lambda: None,
+        sandbox_min_free_disk_mb: Callable[[], int | None] = lambda: None,
+        commit_reminder_hours: Callable[[], int] = lambda: (
+            DEFAULT_COMMIT_REMINDER_HOURS
+        ),
         sandbox: SandboxHandle | None = None,
         repos: ReposComponent | None = None,
         envs: EnvsComponent | None = None,
@@ -173,9 +175,12 @@ class CodeComponent:
         ),
     ) -> None:
         self._events = events
-        self._code_agents = code_agents
-        self._max_workers = max_workers
+        # Code agents are always on (TASK-82.1). The runtime and the waker
+        # keep their ``enabled`` check for a closed runtime.
+        self._code_agents: Callable[[], bool] = lambda: True
         self._sandbox_limits = sandbox_limits
+        self._min_free_mb = sandbox_min_free_disk_mb
+        self._commit_reminder_hours = commit_reminder_hours
         self._quota_mb = workspace_quota_mb
         self._max_entries = workspace_max_entries
         self._refusal_fallback = refusal_fallback
@@ -412,6 +417,11 @@ class CodeComponent:
             return "not started" if sandbox is None else sandbox.status.reason
 
         def min_free() -> int:
+            # The setting of the code harness (TASK-208.4), else the
+            # default of the sandbox.
+            own = self._min_free_mb()
+            if own is not None:
+                return own * 1024 * 1024
             sandbox = handle.sandbox if handle is not None else None
             return sandbox.min_free_disk_bytes() if sandbox is not None else 0
 
@@ -493,7 +503,6 @@ class CodeComponent:
             build=build,
             ensure_build=ensure_build,
             enabled=self._code_agents,
-            max_workers=self._max_workers,
             settings_limits=self._sandbox_limits,
             quota=quota,
             min_free_disk_bytes=min_free,
@@ -594,6 +603,7 @@ class CodeComponent:
             WakeParts(
                 db=ctx.db,
                 enabled=self._code_agents,
+                commit_reminder_hours=self._commit_reminder_hours,
                 repos=lambda: self._repos.service if self._repos is not None else None,
                 next_conversation=next_conversation,
                 time_zone=lambda: self._time_zone,
@@ -926,15 +936,6 @@ class CodeComponent:
             # next tick.
             self._track(waker.tick())
         if event.topic == "settings":
-            if not self._code_agents():
-                if waker is not None:
-                    # A running turn stops too, and does not resume
-                    # (review B3).
-                    self._track(waker.stop_turns("code_agents_off"))
-                self._track(runtime.stop_all("code_agents_off"))
-            elif self._ctx is not None and self._ctx.ha.connected:
-                # The flag may be new: read the time zone now.
-                self._track(self._load_time_zone(self._ctx))
             return
         if event.topic != "agents":
             return

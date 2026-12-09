@@ -1,7 +1,6 @@
 """The envs component: it builds the environment of each code agent.
 
-With the setting ``code_agents`` off, the component does nothing: it runs
-no uv, makes no folder and removes no folder. With it on:
+Code agents are always on (TASK-82.1). The component:
 
 - At start it removes half-built folders, then works in the background
   (the start does not wait): it brings the client wheel of the app into
@@ -9,7 +8,6 @@ no uv, makes no folder and removes no folder. With it on:
   builds the environment of each live code agent (a failed digest gets one
   more try).
 - A created or updated code agent gets a build when it needs one.
-- A change of the settings starts the builds when the flag is now on.
 - At stop it cancels the builds. The builder then kills uv.
 """
 
@@ -44,12 +42,12 @@ class EnvsComponent:
         self,
         events: ChangeEvents | None,
         *,
-        code_agents: Callable[[], bool],
         sandbox: SandboxHandle | None = None,
         builder: Callable[[AppContext], EnvBuilder] | None = None,
     ) -> None:
         self._events = events
-        self._code_agents = code_agents
+        # Code agents are always on (TASK-82.1).
+        self._code_agents: Callable[[], bool] = lambda: True
         self._sandbox = sandbox
         self._builder = builder
         self._service: EnvService | None = None
@@ -169,10 +167,6 @@ class EnvsComponent:
             return
         if event.topic == "agents" and event.action in _BUILD_ACTIONS:
             self._schedule(event.id, retry=False)
-        elif event.topic == "settings":
-            self._track(
-                asyncio.get_running_loop().create_task(self._start_all(retry=False))
-            )
 
     def _schedule(self, agent_id: str, *, retry: bool) -> None:
         if self._service is None:

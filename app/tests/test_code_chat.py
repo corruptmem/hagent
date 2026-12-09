@@ -202,10 +202,6 @@ async def test_a_chat_without_a_runner_is_refused_at_once(wenv: Env) -> None:
         await _ticket(wenv, agent, "inv-1")
     assert err.value.code == "code_chat_unavailable"
     wenv.waker.starter = wenv.starter
-    wenv.flag[0] = False
-    with pytest.raises(ChatRefusedError) as err:
-        await _ticket(wenv, agent, "inv-1")
-    assert err.value.code == "code_runtime_missing"
 
 
 # ------------------------------------------------------------ the router
@@ -654,37 +650,6 @@ async def _chat_component(env: Env, router: RouterComponent) -> Any:
     return chat
 
 
-async def test_with_the_flag_off_a_chat_message_is_accepted_as_before(
-    wenv: Env,
-) -> None:
-    """AC3 at the chat: the message gets 202 at once, and the timeline shows
-    it failed with code_runtime_missing."""
-    agent = await wenv.agent()
-    wenv.flag[0] = False
-    router = RouterComponent(turns=None)  # type: ignore[arg-type]
-    router.code = ChatCode(wenv.waker)
-    await router.start(_ctx(wenv.db, wenv.base))
-    try:
-        chat = await _chat_component(wenv, router)
-        sent = await chat.send(agent.id, "hello")
-        for _ in range(500):
-            row = await wenv.db.run(
-                lambda c: router_store.get(c, sent["invocation_id"])
-            )
-            if row is not None and row["status"] not in {"queued", "running"}:
-                break
-            await asyncio.sleep(0.01)
-    finally:
-        await router.stop()
-    assert sent["turn"]["state"] in {"ended", "queued"}
-    page = await wenv.db.run(lambda c: queries.timeline(c, agent.id, None, 10))
-    [entry] = page["entries"]
-    assert entry["invocation_id"] == sent["invocation_id"]
-    assert entry["status"] == "failed"
-    assert entry["error"]["code"] == "code_runtime_missing"
-    assert wenv.starter.turns == []
-
-
 async def test_the_chat_response_says_that_the_message_waits(wenv: Env) -> None:
     """A message that arrives while another turn runs: the response says
     that it waits, and why."""
@@ -931,23 +896,6 @@ async def test_a_chat_message_of_an_agent_turned_off_ends_with_an_error(
     wenv.starter.gate.set()
 
 
-async def test_a_chat_message_ends_with_an_error_when_code_agents_goes_off(
-    wenv: Env,
-) -> None:
-    """N1: the setting code_agents goes off while a chat message waits. The
-    next tick ends its ticket with ``code_runtime_missing``."""
-    agent = await wenv.agent()
-    future = await _pending_chat(wenv, agent, "inv-1")
-    wenv.flag[0] = False
-    await wenv.waker.tick()
-    reply = await asyncio.wait_for(future, 5)
-    assert (reply.ok, reply.code) == (False, "code_runtime_missing")
-    row = await wenv.db.run(lambda c: wake_store.load(c, agent.id))
-    assert row.wake.chat == []
-    assert wenv.starter.gate is not None
-    wenv.starter.gate.set()
-
-
 async def test_the_router_reports_the_code_of_an_ended_chat_ticket(
     wenv: Env,
 ) -> None:
@@ -1001,8 +949,6 @@ async def test_at_most_two_test_invocations_of_an_agent_run_at_once(
     monkeypatch.setattr(test_invocation, "run_test", fake_run_test)
     code = CodeComponent(
         None,
-        code_agents=lambda: True,
-        max_workers=lambda: 4,
         sandbox_limits=dict,
         workspace_quota_mb=lambda: None,
         workspace_max_entries=lambda: None,

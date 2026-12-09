@@ -26,6 +26,21 @@ response had one (``errors.provider_request_id``).
 The reservation check and insert run in one ``BEGIN IMMEDIATE`` transaction
 on the single database thread, so two reservations never interleave.
 
+**Payers** (TASK-208.4). A payer is a budget that a call pays from:
+
+- an agent: its ID. Its budget is ``budget.daily_usd`` of its definition,
+  else the default agent budget of its harness.
+- the harness of an agent: ``harness:<kind>`` (``harness_payer``). Its
+  budget is the daily budget of the harness, and its spend is the spend of
+  all agents of that kind (``agents.kind``). The API and the link call it
+  the ``installation`` scope, with the kind in ``harness``.
+- no agent: ``None``. A call of no agent (for example the index of a
+  knowledge store that a person changes) pays from the general budget
+  ``no_agent_daily_budget_usd`` only, and its spend counts only there.
+
+A call of an agent pays from the agent, each ancestor and its harness.
+So the budget of one harness never stops an agent of another harness.
+
 **Operator turns** (TASK-142). An operator turn is a turn that a person
 starts from the management UI or API: a chat message or a manual
 compaction. The entry point of such a turn sets ``current_operator`` to an
@@ -87,6 +102,8 @@ import anyio
 # A module import, not a name import: guardrails.runtime imports the
 # providers package, which imports this module (an import cycle).
 from hagent_app.guardrails import runtime as guardrails_runtime
+from hagent_app.harness.descriptor import DESCRIPTORS
+from hagent_app.harness.kinds import DEFAULT_KIND
 from hagent_app.providers.cache import CacheUse
 from hagent_app.providers.config import KeySource, ProvidersConfig, redact
 from hagent_app.providers.errors import (
@@ -213,9 +230,11 @@ class SpentBudget:
     """A spent daily budget (TASK-131).
 
     ``scope`` is ``agent`` (the budget of ``agent_id``) or ``installation``
-    (``agent_id`` is ``None``). ``needed_usd`` is the reservation that the
-    budget refused today, or ``None`` when its rest is 0 or less with no
-    refusal. ``resets_at`` is the start of the next budget day.
+    (the budget of the harness ``harness``, TASK-208.4; ``agent_id`` is
+    ``None``). ``payer`` is the payer of the budget (see the module
+    docstring). ``needed_usd`` is the reservation that the budget refused
+    today, or ``None`` when its rest is 0 or less with no refusal.
+    ``resets_at`` is the start of the next budget day.
     """
 
     scope: str
@@ -225,6 +244,8 @@ class SpentBudget:
     spent_usd: Decimal
     needed_usd: Decimal | None
     resets_at: datetime
+    payer: str | None = None
+    harness: str | None = None
 
     def to_data(self) -> dict[str, Any]:
         """The JSON form."""
@@ -236,6 +257,8 @@ class SpentBudget:
         }
         if self.agent_id is not None:
             data["agent_id"] = self.agent_id
+        if self.harness is not None:
+            data["harness"] = self.harness
         return data
 
 
@@ -296,6 +319,13 @@ class Meter:
         self._agent_budgets: dict[str, float] = dict(config.agent_budgets_usd)
         # Gives budget.daily_usd of an agent definition, or None (task-20).
         self.budget_lookup: BudgetLookup | None = None
+        # The budgets of the settings (TASK-208.4). ``harness_budget`` gives
+        # the daily budget of the harness of a kind, ``agent_default`` the
+        # default agent budget of a kind, and ``no_agent_budget`` the budget
+        # of the calls of no agent. Unset: the option values.
+        self.harness_budget: Callable[[str], float] | None = None
+        self.agent_default: Callable[[str], float] | None = None
+        self.no_agent_budget: Callable[[], float] | None = None
         # Runs with the provider of a call that failed with HTTP 402
         # (TASK-186): the credit watcher then reads the balance soon.
         self.on_payment_required: Callable[[str], None] | None = None
@@ -307,14 +337,20 @@ class Meter:
 
         The order: ``budget.daily_usd`` of the current agent definition (from
         ``budget_lookup``), then the ``agent_budgets_usd`` option, then the
-        default agent budget (settings, else the option).
+        default agent budget of the harness of the agent (settings, else the
+        option).
         """
         value: float | None = None
         if self.budget_lookup is not None:
             value = await self.budget_lookup(agent_id)
         if value is None:
-            value = self._agent_budgets.get(
-                agent_id, self._config.agent_daily_budget_usd
+            value = self._agent_budgets.get(agent_id)
+        if value is None:
+            kind = await self.kind_of(agent_id)
+            value = (
+                self.agent_default(kind)
+                if self.agent_default is not None
+                else self._config.agent_daily_budget_usd
             )
         return Decimal(str(value))
 
@@ -326,28 +362,57 @@ class Meter:
         """Replace the per-agent budgets (for the agent definitions)."""
         self._agent_budgets = dict(budgets)
 
-    def installation_budget_usd(self) -> Decimal:
-        """The daily budget of the installation."""
-        return Decimal(str(self._config.installation_daily_budget_usd))
+    def harness_budget_usd(self, kind: str) -> Decimal:
+        """The daily budget of the harness of ``kind`` (TASK-208.4)."""
+        value = (
+            self.harness_budget(kind)
+            if self.harness_budget is not None
+            else self._config.installation_daily_budget_usd
+        )
+        return Decimal(str(value))
+
+    def no_agent_budget_usd(self) -> Decimal:
+        """The daily budget of the calls of no agent (TASK-208.4)."""
+        value = (
+            self.no_agent_budget()
+            if self.no_agent_budget is not None
+            else self._config.installation_daily_budget_usd
+        )
+        return Decimal(str(value))
+
+    async def kind_of(self, agent_id: str) -> str:
+        """The kind of ``agent_id`` (``agents.kind``). An unknown agent is
+        of the default kind."""
+        row = await self._db.run(
+            lambda c: c.execute(
+                "SELECT kind FROM agents WHERE id = ?", (agent_id,)
+            ).fetchone()
+        )
+        return DEFAULT_KIND if row is None else str(row[0])
+
+    async def harness_payer_of(self, agent_id: str) -> str:
+        """The harness payer of ``agent_id``."""
+        return harness_payer(await self.kind_of(agent_id))
+
+    async def harness_state(self, agent_id: str, day: str | None = None) -> BudgetState:
+        """Today's state of the budget of the harness of ``agent_id``."""
+        return await self.budget_state(await self.harness_payer_of(agent_id), day)
 
     def today(self) -> str:
         """The current budget day as an ISO date."""
         return self._clock().date().isoformat()
 
     async def budget_state(
-        self, agent_id: str | None, day: str | None = None
+        self, payer: str | None, day: str | None = None
     ) -> BudgetState:
-        """Today's state of an agent budget, or of the installation (None).
+        """Today's state of the budget of ``payer``: an agent ID, a harness
+        payer (``harness_payer``) or ``None`` (the calls of no agent).
 
         ``day`` fixes the budget day, so that several reads agree.
         """
         day = self.today() if day is None else day
-        spent, reserved = await self._db.run(lambda c: _totals(c, day, agent_id))
-        budget = (
-            self.installation_budget_usd()
-            if agent_id is None
-            else await self.agent_budget_usd(agent_id)
-        )
+        spent, reserved = await self._db.run(lambda c: _totals(c, day, payer))
+        budget = from_pusd(await self._budget_of(payer))
         return BudgetState(day, from_pusd(spent), from_pusd(reserved), budget)
 
     async def usage_today(self, agent_id: str) -> dict[str, Any] | None:
@@ -382,13 +447,15 @@ class Meter:
         if usage is None:
             return None
         agent = await self.budget_state(agent_id, day)
-        installation = await self.budget_state(None, day)
+        kind = await self.kind_of(agent_id)
+        harness = await self.budget_state(harness_payer(kind), day)
         return {
             "agent_id": agent_id,
             "day": day,
             "resets_at": self.resets_at(now).isoformat(),
             "agent": _budget_data(agent),
-            "installation": _budget_data(installation),
+            # TASK-208.4: the budget of the harness of the agent.
+            "harness": {"kind": kind, **_budget_data(harness)},
             "usage": usage,
         }
 
@@ -402,23 +469,28 @@ class Meter:
         """
         now = self._clock()
         day = now.date().isoformat()
-        ids: list[str] = await self._db.run(
+        rows: list[tuple[str, str]] = await self._db.run(
             lambda c: [
-                str(r[0])
+                (str(r[0]), str(r[1]))
                 for r in c.execute(
-                    "SELECT id FROM agents WHERE deleted_at IS NULL ORDER BY id"
+                    "SELECT id, kind FROM agents WHERE deleted_at IS NULL ORDER BY id"
                 )
             ]
         )
         agents = []
-        for agent_id in ids:
+        for agent_id, kind in rows:
             state = await self.budget_state(agent_id, day)
-            agents.append({"agent_id": agent_id, **_budget_data(state)})
-        installation = await self.budget_state(None, day)
+            agents.append({"agent_id": agent_id, "kind": kind, **_budget_data(state)})
+        # TASK-208.4: the budget of each harness, and of the calls of no agent.
+        harnesses = {
+            kind: _budget_data(await self.budget_state(harness_payer(kind), day))
+            for kind in DESCRIPTORS.kinds()
+        }
         return {
             "day": day,
             "resets_at": self.resets_at(now).isoformat(),
-            "installation": _budget_data(installation),
+            "harnesses": harnesses,
+            "no_agent": _budget_data(await self.budget_state(None, day)),
             "agents": agents,
         }
 
@@ -469,17 +541,23 @@ class Meter:
         day = self.today()
         operator = current_operator.get()
         # The agent and its ancestors (task-51.5): the spend of a sub-agent
-        # counts toward the budget of each ancestor too.
-        payers: list[str] = []
-        if spec.agent_id is not None and (
-            operator is None or operator.agent_id != spec.agent_id
-        ):
+        # counts toward the budget of each ancestor too. Then the harness of
+        # the agent (TASK-208.4), or for a call of no agent, the budget of
+        # the calls of no agent.
+        payers: list[str | None] = []
+        if spec.agent_id is None:
+            payers = [None]
+        else:
             agent_id = spec.agent_id
-            payers = [agent_id, *await self._db.run(lambda c: _ancestors(c, agent_id))]
+            if operator is None or operator.agent_id != agent_id:
+                payers = [
+                    agent_id,
+                    *await self._db.run(lambda c: _ancestors(c, agent_id)),
+                ]
+            payers.append(await self.harness_payer_of(agent_id))
         budgets: list[tuple[str | None, int]] = [
-            (a, to_pusd(await self.agent_budget_usd(a))) for a in payers
+            (p, await self._budget_of(p)) for p in payers
         ]
-        budgets.append((None, to_pusd(self.installation_budget_usd())))
         now = self._clock().isoformat()
 
         def run(conn: sqlite3.Connection) -> Reservation | BudgetExceededError:
@@ -539,15 +617,18 @@ class Meter:
                 needed = None if row is None else int(row[0])
                 if rest > 0 and (needed is None or rest >= needed):
                     continue
+                kind = harness_kind(payer)
                 found.append(
                     SpentBudget(
-                        scope="agent" if payer is not None else "installation",
-                        agent_id=payer,
+                        scope="installation" if kind is not None else "agent",
+                        agent_id=None if kind is not None else payer,
                         day=day,
                         budget_usd=from_pusd(budget),
                         spent_usd=from_pusd(spent),
                         needed_usd=None if needed is None else from_pusd(needed),
                         resets_at=resets_at,
+                        payer=payer,
+                        harness=kind,
                     )
                 )
             return found
@@ -556,15 +637,19 @@ class Meter:
 
     async def payers(self, agent_id: str) -> list[str | None]:
         """The budgets that the calls of ``agent_id`` pay from: the agent,
-        each ancestor (the parent first), then the installation (``None``)."""
+        each ancestor (the parent first), then the harness of the agent
+        (``harness_payer``, TASK-208.4)."""
         ancestors = await self._db.run(lambda c: _ancestors(c, agent_id))
-        return [agent_id, *ancestors, None]
+        return [agent_id, *ancestors, await self.harness_payer_of(agent_id)]
 
     async def _budget_of(self, payer: str | None) -> int:
-        """The daily budget of an agent, or of the installation (``None``),
-        in pico-USD."""
+        """The daily budget of ``payer`` in pico-USD: an agent, a harness
+        or the calls of no agent (``None``)."""
         if payer is None:
-            return to_pusd(self.installation_budget_usd())
+            return to_pusd(self.no_agent_budget_usd())
+        kind = harness_kind(payer)
+        if kind is not None:
+            return to_pusd(self.harness_budget_usd(kind))
         return to_pusd(await self.agent_budget_usd(payer))
 
     async def due_holds(self) -> list[DueHold]:
@@ -863,10 +948,30 @@ def _refusal(name: str, budget: int, spent: int, held: int, needed: int) -> str:
     )
 
 
-def _payer_key(agent_id: str | None) -> str:
-    """The ``budget_holds.payer`` of an agent budget, or of the installation
-    (``None``)."""
-    return "installation" if agent_id is None else f"agent:{agent_id}"
+_HARNESS_PREFIX = "harness:"
+
+
+def harness_payer(kind: str) -> str:
+    """The payer of the budget of the harness of ``kind`` (TASK-208.4). An
+    agent ID never holds a colon, so it never looks like this."""
+    return _HARNESS_PREFIX + kind
+
+
+def harness_kind(payer: str | None) -> str | None:
+    """The kind of a harness payer, or ``None`` for another payer."""
+    if payer is None or not payer.startswith(_HARNESS_PREFIX):
+        return None
+    return payer.removeprefix(_HARNESS_PREFIX)
+
+
+def _payer_key(payer: str | None) -> str:
+    """The ``budget_holds.payer`` of a payer: ``agent:<id>``,
+    ``harness:<kind>``, or ``installation`` for the calls of no agent."""
+    if payer is None:
+        return "installation"
+    if harness_kind(payer) is not None:
+        return payer
+    return f"agent:{payer}"
 
 
 @dataclass(frozen=True, slots=True)
@@ -879,9 +984,12 @@ class DueHold:
 
 
 def _payer_of(key: str) -> str | None:
-    """The agent ID of a ``budget_holds.payer``, or ``None`` for the
-    installation."""
-    return None if key == "installation" else key.removeprefix("agent:")
+    """The payer of a ``budget_holds.payer`` (``_payer_key``)."""
+    if key == "installation":
+        return None
+    if harness_kind(key) is not None:
+        return key
+    return key.removeprefix("agent:")
 
 
 def _hold_due(held_at: str, now: datetime) -> bool:
@@ -902,17 +1010,24 @@ def _refused(
     agent_id: str | None,
 ) -> BudgetExceededError | None:
     """The refusal of a reservation of ``amount`` pico-USD, or ``None`` when
-    it fits. ``budgets`` are the payers and their budgets, the installation
-    (``None``) last. The first budget that it does not fit refuses it."""
+    it fits. ``budgets`` are the payers and their budgets, the harness (or
+    the calls of no agent, ``None``) last. The first budget that it does not
+    fit refuses it."""
     for payer, budget in budgets:
         spent, held = _totals(conn, day, payer)
         if spent + held + amount <= budget:
             continue
         if payer is None:
             msg = _refusal(
-                "daily budget of the installation", budget, spent, held, amount
+                "daily budget of the calls of no agent", budget, spent, held, amount
             )
-            return BudgetExceededError(msg, "installation")
+            return BudgetExceededError(msg, "installation", payer=None)
+        kind = harness_kind(payer)
+        if kind is not None:
+            msg = _refusal(
+                f"daily budget of the {kind} harness", budget, spent, held, amount
+            )
+            return BudgetExceededError(msg, "installation", payer=payer)
         name = (
             f"daily budget of agent {agent_id}"
             if payer == agent_id
@@ -978,13 +1093,25 @@ def _budget_data(state: BudgetState) -> dict[str, float]:
 def _totals(
     conn: sqlite3.Connection, day: str, agent_id: str | None
 ) -> tuple[int, int]:
-    """Return (spent, reserved) in pico-USD for one agent or for all (None).
+    """Return (spent, reserved) in pico-USD of one payer: an agent, a
+    harness (all agents of its kind, TASK-208.4), or the calls of no agent
+    (``None``).
 
     The totals of an agent include its sub-agents at every depth, because
     their spend counts toward its budget (task-51.5).
     """
     where, args = ("budget_day = ?", [day])
-    if agent_id is not None:
+    kind = harness_kind(agent_id)
+    if agent_id is None:
+        where += " AND agent_id IS NULL"
+    elif kind is not None:
+        # An agent ID with no agents row reads as the default kind.
+        where += (
+            " AND agent_id IS NOT NULL AND COALESCE((SELECT a.kind FROM agents AS a"
+            " WHERE a.id = agent_id), ?) = ?"
+        )
+        args.extend([DEFAULT_KIND, kind])
+    else:
         where += " AND " + _SUBTREE
         args.append(agent_id)
     spent = conn.execute(

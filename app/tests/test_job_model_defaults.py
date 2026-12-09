@@ -72,9 +72,9 @@ def test_the_built_in_defaults() -> None:
         "file_understanding",
         "sub_agent",
     ):
-        assert settings.job_model(job) == LUNA, job
-    assert settings.job_model("advisor") == OPUS
-    assert settings.job_model("goal_verify") is None
+        assert settings.harness("code").job_model(job) == LUNA, job
+    assert settings.harness("code").job_model("advisor") == OPUS
+    assert settings.harness("code").job_model("goal_verify") is None
     assert set(DEFAULT_JOB_MODELS) == {
         "compaction",
         "chat_compaction",
@@ -125,7 +125,7 @@ async def test_the_setting_replaces_a_default(env: Env) -> None:
         "PATCH",
         "/api/settings",
         {
-            "job_models": {
+            "code.job_models": {
                 "trajectory_judge": "chat",
                 "advisor": {"provider": "openai", "model": "gpt-6.2-sol"},
             }
@@ -133,20 +133,20 @@ async def test_the_setting_replaces_a_default(env: Env) -> None:
     )
     assert status == 200, body
     settings = env.settings
-    assert settings.job_model("trajectory_judge") is None
-    advisor = settings.job_model("advisor")
+    assert settings.harness("code").job_model("trajectory_judge") is None
+    advisor = settings.harness("code").job_model("advisor")
     assert advisor is not None
     assert (advisor.model, advisor.reasoning_effort) == ("gpt-6.2-sol", None)
     # A job that the map does not name keeps its built-in default.
-    assert settings.job_model("compaction") == LUNA
+    assert settings.harness("code").job_model("compaction") == LUNA
     _, view = await env.request("GET", "/api/settings")
-    assert view["defaults"]["job_models"]["compaction"] == {
+    assert view["defaults"]["code.job_models"]["compaction"] == {
         "provider": "openai",
         "model": "gpt-6-luna",
         "reasoning_effort": "low",
     }
-    assert view["defaults"]["job_models"]["goal_verify"] == "chat"
-    assert view["defaults"]["job_models"]["advisor"]["model"] == (
+    assert view["defaults"]["code.job_models"]["goal_verify"] == "chat"
+    assert view["defaults"]["code.job_models"]["advisor"]["model"] == (
         "anthropic/claude-opus-5.5"
     )
 
@@ -155,11 +155,15 @@ async def test_the_setting_refuses_an_unknown_model(env: Env) -> None:
     status, body = await env.request(
         "PATCH",
         "/api/settings",
-        {"job_models": {"compaction": {"provider": "openai", "model": "gpt-6-lunna"}}},
+        {
+            "code.job_models": {
+                "compaction": {"provider": "openai", "model": "gpt-6-lunna"}
+            }
+        },
     )
     assert status == 422
     assert body["error"]["code"] == "model_unknown"
-    assert body["error"]["details"][0]["loc"] == ["job_models", "compaction"]
+    assert body["error"]["details"][0]["loc"] == ["code.job_models", "compaction"]
 
 
 @pytest.mark.parametrize(
@@ -171,7 +175,7 @@ async def test_the_setting_refuses_an_unknown_model(env: Env) -> None:
     ],
 )
 async def test_the_setting_refuses_a_bad_value(env: Env, value: Any) -> None:
-    status, _ = await env.request("PATCH", "/api/settings", {"job_models": value})
+    status, _ = await env.request("PATCH", "/api/settings", {"code.job_models": value})
     assert status == 422
 
 
@@ -183,14 +187,14 @@ async def test_allowed_models_and_keys_decide_the_default(env: Env) -> None:
     def usable(provider: str, model: str) -> bool:
         return (
             providers.model_known(provider, model)
-            and providers.model_allowed(provider, model)
+            and providers.model_allowed(provider, model, "code")
             and providers.has_key(provider)
         )
 
-    defaults = JobDefaults(env.settings.job_model, usable)
+    defaults = JobDefaults(env.settings.harness("code").job_model, usable)
     assert defaults("trajectory_judge") == LUNA
     status, _ = await env.request(
-        "PATCH", "/api/settings", {"allowed_models": ["openrouter/*"]}
+        "PATCH", "/api/settings", {"code.allowed_models": ["openrouter/*"]}
     )
     assert status == 200
     assert defaults("trajectory_judge") is None
@@ -359,12 +363,12 @@ async def test_an_unusable_advisor_default_falls_back(env: Env) -> None:
 
     def usable(provider: str, model: str) -> bool:
         return providers.model_known(provider, model) and providers.model_allowed(
-            provider, model
+            provider, model, "code"
         )
 
-    defaults = JobDefaults(env.settings.job_model, usable)
+    defaults = JobDefaults(env.settings.harness("code").job_model, usable)
     assert defaults("advisor") == OPUS
-    await env.request("PATCH", "/api/settings", {"allowed_models": ["openai/*"]})
+    await env.request("PATCH", "/api/settings", {"code.allowed_models": ["openai/*"]})
     assert defaults("advisor") is None
     assert _code().models.job("advisor", defaults("advisor")) == _code().models.chat
 

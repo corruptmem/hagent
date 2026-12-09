@@ -154,6 +154,9 @@ class FakeMeter:
     async def budget_state(self, agent_id: str | None) -> BudgetState:
         return BudgetState("2026-11-15", Decimal(0), Decimal(0), self.remaining)
 
+    async def harness_state(self, agent_id: str) -> BudgetState:
+        return await self.budget_state(agent_id)
+
 
 class FakeProviders:
     def __init__(self, db: Any) -> None:

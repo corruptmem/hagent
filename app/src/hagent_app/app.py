@@ -38,6 +38,7 @@ from hagent_app.envs import EnvsComponent
 from hagent_app.ha import HAClient, StateCache, StatesConfig
 from hagent_app.ha_catalog import CatalogComponent
 from hagent_app.harness.descriptor import DESCRIPTORS
+from hagent_app.harness.kinds import CODE, PIPELINE
 from hagent_app.http import HttpServer
 from hagent_app.ingress import IngressGuard, UiComponent
 from hagent_app.repos import ReposComponent
@@ -156,6 +157,9 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
     from hagent_app.sandbox import SandboxComponent  # noqa: PLC0415 - import cycle
     from hagent_app.scheduler import SchedulerComponent  # noqa: PLC0415 - import cycle
     from hagent_app.settings import SettingsComponent  # noqa: PLC0415 - import cycle
+    from hagent_app.settings.component import (  # noqa: PLC0415 - import cycle
+        HarnessSettings,
+    )
     from hagent_app.skills.component import (  # noqa: PLC0415 - import cycle
         SkillsComponent,
     )
@@ -173,29 +177,34 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
     http.add_middleware(guard.middleware)
     settings = SettingsComponent(http.events)
     http.add_routes(settings.routes())
+    # TASK-208.4: each harness reads only its own harness settings.
+    code_settings = settings.harness(CODE.kind)
+    pipeline_settings = settings.harness(PIPELINE.kind)
     providers = ProvidersComponent(settings=settings)
     settings.model_known = providers.model_known
     http.add_routes(providers.routes())
-    # A new agent takes its daily budget from the settings (task-20). A
-    # save checks the cache lifetime against the lifetime table (task-29).
+    # A new agent takes its daily budget from the settings of its harness
+    # (task-20, TASK-208.4). A save checks the cache lifetime against the
+    # lifetime table (task-29).
     agents = AgentsComponent(
         http.events,
-        default_budget=lambda: settings.providers_config().agent_daily_budget_usd,
+        default_budget=lambda kind: settings.harness(kind).agent_daily_budget_usd(),
         cache_table=providers.cache_table,
-        default_cache_lifetime=lambda: providers.default_cache_lifetime,
-        prompt_settings=settings.prompt_text,
-        code_agents=settings.code_agents,
-        allowed_models=settings.allowed_models,
-        library_default=settings.library_skills_default,
+        default_cache_lifetime=lambda kind: settings.harness(
+            kind
+        ).default_cache_lifetime(),
+        prompt_settings=lambda kind: settings.harness(kind).prompt_text,
+        allowed_models=lambda kind: settings.harness(kind).allowed_models(),
+        library_default=lambda kind: settings.harness(kind).library_skills_default(),
         model_known=providers.model_known,
     )
+    # The settings read the harness of an agent from its kind.
+    settings.kind_of = agents.kinds
     http.add_routes(agents.routes())
     # The agent repositories of code agents (task-66.2). It does nothing
     # while no code agent exists.
     repos = ReposComponent(
-        http.events,
-        code_agents=settings.code_agents,
-        git_warning_mb=settings.repo_git_warning_mb,
+        http.events, git_warning_mb=code_settings.repo_git_warning_mb
     )
     http.add_routes(repos.routes())
     tools = ToolsComponent(http.events)
@@ -211,24 +220,24 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
     # folder when the agent is deleted.
     workspaces = WorkspacesComponent(
         http.events,
-        default_quota_mb=settings.workspace_quota_mb,
-        max_entries=settings.workspace_max_entries,
+        default_quota_mb=pipeline_settings.workspace_quota_mb,
+        max_entries=pipeline_settings.workspace_max_entries,
     )
     tools.workspaces = workspaces.handle
     http.add_routes(workspaces.routes())
     # The code sandbox (task-36). It runs the probe at start. The sandbox
     # tool group runs code in the workspace of the agent.
+    # The sandbox tool group runs for pipeline agents. Code agents pass
+    # their own limits to their runs.
     sandbox = SandboxComponent(
-        settings_limits=settings.sandbox_limits,
-        min_free_disk_mb=settings.sandbox_min_free_disk_mb,
+        settings_limits=pipeline_settings.sandbox_limits,
+        min_free_disk_mb=pipeline_settings.sandbox_min_free_disk_mb,
     )
     tools.sandbox = sandbox.handle
     http.add_routes(sandbox.routes())
     # The Python environment of each code agent (task-66.3). With the
     # setting code_agents off, it does nothing.
-    envs = EnvsComponent(
-        http.events, code_agents=settings.code_agents, sandbox=sandbox.handle
-    )
+    envs = EnvsComponent(http.events, sandbox=sandbox.handle)
 
     async def env_sync(agent_id: str) -> object:
         # Render env/ as operator after a new client wheel (TASK-93).
@@ -242,12 +251,12 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
     # so the router stops its jobs before the workers stop.
     code = CodeComponent(
         http.events,
-        code_agents=settings.code_agents,
-        max_workers=settings.max_workers,
-        sandbox_limits=settings.sandbox_limits,
-        workspace_quota_mb=settings.workspace_quota_mb,
-        workspace_max_entries=settings.workspace_max_entries,
-        refusal_fallback=settings.refusal_fallback_model,
+        sandbox_limits=code_settings.sandbox_limits,
+        sandbox_min_free_disk_mb=code_settings.sandbox_min_free_disk_mb,
+        workspace_quota_mb=code_settings.workspace_quota_mb,
+        workspace_max_entries=code_settings.workspace_max_entries,
+        refusal_fallback=code_settings.refusal_fallback_model,
+        commit_reminder_hours=code_settings.commit_reminder_hours,
         sandbox=sandbox.handle,
         repos=repos,
         envs=envs,
@@ -258,20 +267,24 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
     code.definition_check = agents.definition_check
     code.model_usable = lambda provider, model: (
         providers.model_known(provider, model)
-        and providers.model_allowed(provider, model)
+        and providers.model_allowed(provider, model, CODE.kind)
     )
-    # TASK-168: the installation default of each job model of a code agent.
-    # A default that the app does not know, that allowed_models refuses or
-    # whose provider has no API key falls back to the chat model.
-    job_defaults = JobDefaults(
-        settings.job_model,
-        lambda provider, model: (
-            providers.model_known(provider, model)
-            and providers.model_allowed(provider, model)
-            and providers.has_key(provider)
-        ),
-    )
-    code.job_default = job_defaults
+
+    def job_defaults_of(harness: HarnessSettings) -> JobDefaults:
+        # TASK-168: the default of each job model of the harness. A default
+        # that the app does not know, that allowed_models of the harness
+        # refuses or whose provider has no API key falls back to the chat
+        # model.
+        return JobDefaults(
+            harness.job_model,
+            lambda provider, model: (
+                providers.model_known(provider, model)
+                and providers.model_allowed(provider, model, harness.kind)
+                and providers.has_key(provider)
+            ),
+        )
+
+    code.job_default = job_defaults_of(code_settings)
     code.model_efforts = lambda provider, model: (
         ()
         if (entry := providers.catalogue.get(provider, model)) is None
@@ -311,18 +324,18 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
     # TurnsComponent plugs its history into tools.history.
     turns = TurnsComponent(providers, tools, model_for=models)
     # The review prompt and summary instructions of the settings (task-26).
-    turns.prompt_settings = settings.prompt_text
-    turns.job_default = job_defaults
+    turns.prompt_settings = pipeline_settings.prompt_text
+    turns.job_default = job_defaults_of(pipeline_settings)
     # The default threshold for large tool results (task-37).
-    turns.tool_result_threshold = settings.tool_result_threshold_chars
-    turns.tool_result_retention = settings.tool_result_retention_days
+    turns.tool_result_threshold = pipeline_settings.tool_result_threshold_chars
+    turns.tool_result_retention = pipeline_settings.tool_result_retention_days
     turns.history.index = knowledge.history_index
     turns.knowledge_context = knowledge.turn_context
     # The rule store serves the rule kind of the scheduler's state store.
     # The backtest component records each decision answer, wraps the rule
     # stage (records and trials) and serves the rule routes.
     backtest = BacktestComponent(tools, providers, http.events)
-    backtest.script_limits = settings.rule_backtest_limits
+    backtest.script_limits = pipeline_settings.rule_backtest_limits
     rules = RulesComponent(tools, backtest.decision_source())
     # Model-call handlers and the self.ask_model and self.decide tools
     # (task-51.3): metered chat models with retries, the decision client,
@@ -350,7 +363,7 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
     sub_agents.peers.use_router(router)
     sub_agents.service.history = turns.history
     rules.sub_agents = sub_agents.service
-    router.prompt_settings = settings.prompt_text
+    router.prompt_settings = pipeline_settings.prompt_text
     # The checker holds only the cache table, not the agents component.
     router.definition_check = agents.definition_check
     http.add_routes(router.routes())
@@ -371,7 +384,7 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
     # The agent-owned pipeline (task-51.1): its routes, and the service of
     # the self pipeline tools. It shows the live triggers of the scheduler.
     pipeline = PipelineComponent(http.events)
-    pipeline.prompt_settings = settings.prompt_text
+    pipeline.prompt_settings = pipeline_settings.prompt_text
     pipeline.service.items = scheduler.list_public
     tools.pipeline = pipeline.service
     http.add_routes(pipeline.routes())
@@ -406,11 +419,11 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
 
     async def operator_left(agent_id: str) -> Decimal | None:
         # An operator turn skips the budgets of the agent and of its
-        # ancestors (TASK-142): only the installation budget holds it.
+        # ancestors (TASK-142): only the budget of its harness holds it.
         spent = await providers.meter.spent_budgets(agent_id)
         if any(b.scope == "installation" for b in spent):
             return Decimal(0)
-        return (await providers.meter.budget_state(None)).remaining_usd
+        return (await providers.meter.harness_state(agent_id)).remaining_usd
 
     code.budget_left = agent_left
     code.operator_left = operator_left

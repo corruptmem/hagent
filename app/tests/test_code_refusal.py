@@ -58,8 +58,11 @@ from hagent_app.providers.errors import BudgetExceededError
 from hagent_app.providers.meter import current_purpose
 from hagent_app.providers.retry import RetryingModel, RetryPolicy
 from hagent_app.settings.component import SettingsComponent
-from hagent_app.settings.model import DEFAULT_REFUSAL_FALLBACK_MODEL, parse_patch
-from pydantic import ValidationError
+from hagent_app.settings.model import (
+    DEFAULT_REFUSAL_FALLBACK_MODEL,
+    SettingsPatchError,
+    parse_patch,
+)
 from pydantic_ai.exceptions import ModelHTTPError
 from pydantic_ai.messages import (
     CompactionPart,
@@ -775,9 +778,10 @@ def test_the_setting_defaults_to_opus_through_openrouter() -> None:
         "provider": "openrouter",
         "model": "anthropic/claude-opus-5.5",
     }
-    component = SettingsComponent.__new__(SettingsComponent)
-    component._service = None
-    assert component.refusal_fallback_model() == FALLBACK
+    component = SettingsComponent()
+    assert component.harness("code").refusal_fallback_model() == FALLBACK
+    # The pipeline harness has no such setting.
+    assert component.harness("pipeline").refusal_fallback_model() is None
 
 
 @pytest.mark.parametrize(
@@ -785,16 +789,16 @@ def test_the_setting_defaults_to_opus_through_openrouter() -> None:
     ["off", {"provider": "openai", "model": "gpt-5.5"}, None],
 )
 def test_the_setting_takes_a_model_or_off(value: Any) -> None:
-    patch = parse_patch({"refusal_fallback_model": value})
-    assert patch.changes() == {"refusal_fallback_model": value}
+    patch = parse_patch({"code.refusal_fallback_model": value})
+    assert patch.changes() == {"code.refusal_fallback_model": value}
 
 
 @pytest.mark.parametrize(
     "value", ["on", {"provider": "other", "model": "m"}, {"model": "m"}]
 )
 def test_the_setting_refuses_other_values(value: Any) -> None:
-    with pytest.raises(ValidationError):
-        parse_patch({"refusal_fallback_model": value})
+    with pytest.raises(SettingsPatchError):
+        parse_patch({"code.refusal_fallback_model": value})
 
 
 class _Stored:
@@ -806,10 +810,10 @@ class _Stored:
 
 
 def test_the_setting_off_gives_no_model() -> None:
-    component = SettingsComponent.__new__(SettingsComponent)
+    component = SettingsComponent()
     component._service = _Stored("off")  # type: ignore[assignment]
-    assert component.refusal_fallback_model() is None
+    assert component.harness("code").refusal_fallback_model() is None
     component._service = _Stored({"provider": "openai", "model": "gpt-5.5"})  # type: ignore[assignment]
-    assert component.refusal_fallback_model() == ModelRef(
+    assert component.harness("code").refusal_fallback_model() == ModelRef(
         provider="openai", model="gpt-5.5"
     )
