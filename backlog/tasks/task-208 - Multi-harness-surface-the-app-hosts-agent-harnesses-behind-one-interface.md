@@ -4,7 +4,7 @@ title: 'Multi-harness surface: the app hosts agent harnesses behind one interfac
 status: Done
 assignee: []
 created_date: '2026-12-08 18:05'
-updated_date: '2026-12-09 13:13'
+updated_date: '2026-12-09 13:14'
 labels:
   - harness
   - architecture
@@ -26,8 +26,14 @@ Make the app a surface that hosts agent harnesses behind one harness interface (
 <!-- AC:BEGIN -->
 - [x] #1 All subtasks are done
 - [x] #2 No code outside a harness package checks the agent kind, in the app and in the frontend
-- [ ] #3 The full test suite passes with no change to test expectations
+- [x] #3 The full test suite passes with no change to test expectations
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+AC #3: the harness refactor subtasks (208.1, 208.2, 208.5) changed no test expectation (import paths only); the expectation changes on main come from deliberate behaviour changes of other tasks (settings scopes 208.4, removed settings 82.1, retention).
+<!-- SECTION:NOTES:END -->
 
 ## Final Summary
 
