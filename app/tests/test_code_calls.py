@@ -57,6 +57,8 @@ from test_tool_executor import (
 
 # The refusals of an output file that come after the kind check.
 WORKSPACE_CODES = {"workspace_off", "output_format", "workspace_path"}
+# The shared store of the path cases of a code agent (TASK-98).
+SHARED_STORE = "5" * 32
 # The self tools whose code form is an llm tool.
 _LLM = {"self.ask_model": "llm.ask", "self.decide": "llm.decide"}
 
@@ -75,7 +77,15 @@ def _code_case(case: Case) -> Case | None:
         # output_file is refused before the checks of the workspace.
         expected = "output_file_retired"
     definition = {**case.definition, "kind": "code"}
-    return Case(tool, case.args, expected, definition, case.setup)
+    args = case.args
+    if args.get("store_id") == "<own>":
+        # A code agent has no private store (TASK-98): the path checks run
+        # on a shared store that the definition attaches with read_write.
+        args = {**args, "store_id": SHARED_STORE}
+        knowledge = [*definition.get("knowledge", [])]
+        knowledge.append({"store_id": SHARED_STORE, "access": "read_write"})
+        definition["knowledge"] = knowledge
+    return Case(tool, args, expected, definition, case.setup)
 
 
 CODE_CASES = [c for c in map(_code_case, CASES) if c is not None]
@@ -85,6 +95,14 @@ CODE_CASES = [c for c in map(_code_case, CASES) if c is not None]
 async def h(tmp_path: Path) -> AsyncIterator[Harness]:
     async with harness(tmp_path) as value:
         # The harness makes code agents as with the setting code_agents on.
+        # The shared store of the path cases of a code agent (TASK-98).
+        await value.db.run(
+            lambda c: c.execute(
+                "INSERT INTO knowledge_stores (id, name, created_at)"
+                " VALUES (?, 'shared', '2026-01-01T00:00:00+00:00')",
+                (SHARED_STORE,),
+            )
+        )
         yield value
 
 
