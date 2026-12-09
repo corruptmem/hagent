@@ -1,0 +1,777 @@
+"""TASK-210.7: the versions of a machine, the operator revert with the
+broken version at ``/mnt/broken``, retention, the disk cap and the backup
+exclusions of the export (design-machine sections 5.8 and 11).
+
+The tests use the fake Incus. Its restore brings back the config and the
+devices of the snapshot, as Incus does, so the tests show that the outer
+shell sets its own values again after a restore.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import io
+import json
+import tarfile
+from collections.abc import AsyncIterator
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from typing import Any, cast
+
+import aiohttp
+import pytest
+from aiohttp import web
+from aiohttp.test_utils import TestClient, TestServer
+from hagent_app.agents import Agent
+from hagent_app.agents.definition import AgentDefinition
+from hagent_app.app import AppContext
+from hagent_app.config import SUPERVISOR_WS_URL, Config
+from hagent_app.harness.descriptor import DESCRIPTORS
+from hagent_app.harness.kinds import MACHINE
+from hagent_app.http.server import HttpServer
+from hagent_app.machine.allowlist import (
+    BROKEN_DEVICE,
+    ForbiddenConfigError,
+    broken_device,
+    check_patch,
+)
+from hagent_app.machine.channel import channel_error
+from hagent_app.machine.component import MachineComponent
+from hagent_app.machine.config import MachineConfig
+from hagent_app.machine.export import (
+    ExcludeError,
+    excluded,
+    parse_exclude,
+    write_export,
+)
+from hagent_app.machine.incus import IncusClient
+from hagent_app.machine.lifecycle import Machines, machine_name
+from hagent_app.machine.version_routes import VersionRoutes
+from hagent_app.machine.versions import (
+    MachineVersions,
+    Reason,
+    VersionError,
+    reason_of,
+    snapshot_name,
+)
+from hagent_app.storage import Database
+from helpers.fake_agui import FakeAgent, fake_agui
+from helpers.fake_incus import FakeIncus, fake_incus, short_dir
+from helpers.router import make_router
+from helpers.tools import harness
+from helpers.wait import wait_until
+
+SUPERVISOR = Config(ha_url=SUPERVISOR_WS_URL, ha_token="t", data_dir=Path())  # noqa: S106
+AGENT = "v1"
+START = datetime(2026, 12, 9, 12, 0, tzinfo=UTC)
+GIB = 1024**3
+
+
+class Clock:
+    def __init__(self) -> None:
+        self.now = START
+
+    def __call__(self) -> datetime:
+        return self.now
+
+
+@dataclass
+class Box:
+    fake: FakeIncus
+    config: MachineConfig
+    machines: Machines
+    versions: MachineVersions
+    db: Database
+    clock: Clock
+    on: dict[str, bool]
+    wakes: list[tuple[str, dict[str, Any]]]
+    locks: dict[str, asyncio.Lock]
+
+    @property
+    def name(self) -> str:
+        return machine_name(self.config, AGENT)
+
+    def snaps(self) -> list[str]:
+        return [s["name"] for s in self.fake.snaps.get(self.name, [])]
+
+    def add_snap(self, reason: Reason, when: datetime, size: int = 0) -> str:
+        name = snapshot_name(reason, when)
+        found = self.fake.instances[self.name]
+        self.fake.snaps.setdefault(self.name, []).append(
+            {
+                "name": name,
+                "size": size,
+                "created_at": when.isoformat(),
+                "config": dict(found["config"]),
+                "devices": dict(found["devices"]),
+            }
+        )
+        return name
+
+
+def _agent_row(conn: Any) -> None:
+    with conn:
+        conn.execute(
+            "INSERT INTO agents (id, name, enabled, current_version, created_at,"
+            " updated_at, kind) VALUES (?, 'm', 1, 1, '2026-12-09', '2026-12-09',"
+            " 'machine')",
+            (AGENT,),
+        )
+
+
+async def _box(
+    fake: FakeIncus,
+    root: Path,
+    db: Database,
+    **settings: Any,
+) -> Box:
+    config = MachineConfig(
+        incus_socket=fake.socket,
+        root_dir=str(root),
+        pool_dir="/srv/pool",
+        **settings,
+    )
+    incus = IncusClient(config)
+    machines = Machines(config, incus)
+    clock = Clock()
+    on = {AGENT: True}
+    wakes: list[tuple[str, dict[str, Any]]] = []
+    locks: dict[str, asyncio.Lock] = {}
+
+    async def agent_on(agent_id: str) -> bool:
+        return on.get(agent_id, False)
+
+    async def wake(agent_id: str, event: dict[str, Any]) -> None:
+        wakes.append((agent_id, event))
+
+    versions = MachineVersions(
+        db,
+        config,
+        machines,
+        lambda a: locks.setdefault(a, asyncio.Lock()),
+        agent_on=agent_on,
+        wake=wake,
+        clock=clock,
+    )
+    await machines.provision(AGENT)
+    await machines.start(AGENT)
+    return Box(fake, config, machines, versions, db, clock, on, wakes, locks)
+
+
+@pytest.fixture
+async def box(tmp_path: Path) -> AsyncIterator[Box]:
+    db = await Database.open(tmp_path / "db.sqlite")
+    await db.run(_agent_row)
+    async with short_dir() as folder, fake_incus(folder) as fake:
+        root = folder / "m"
+        root.mkdir()
+        found = await _box(fake, root, db)
+        try:
+            yield found
+        finally:
+            await found.versions.close()
+            await found.machines._incus.close()
+            await db.close()
+
+
+# --------------------------------------------------------------- names
+
+
+def test_a_version_name_holds_its_reason_and_passes_the_allowlist_rule() -> None:
+    for reason in ("agent", "schedule", "definition_change", "before_revert"):
+        name = snapshot_name(reason, START)
+        assert reason_of(name) == reason
+    # A snapshot of another tool has no reason: retention leaves it.
+    assert reason_of("snap0") is None
+    assert reason_of("agent-20261209t120000z-ABCDEF") is None
+
+
+# ------------------------------------------------------------ allowlist
+
+
+def test_the_broken_device_takes_only_a_version_of_its_own_machine(
+    box: Box,
+) -> None:
+    paths = box.machines.paths(AGENT)
+    name = snapshot_name("before_revert", START)
+    good = broken_device(paths, name)
+    assert good["source"] == f"/srv/pool/containers-snapshots/{box.name}/{name}/rootfs"
+    check_patch({"devices": {BROKEN_DEVICE: good}}, paths, box.config)
+    other = box.machines.paths("other")
+    bad = [
+        broken_device(other, name),  # a version of another machine
+        {**good, "readonly": "false"},
+        {**good, "shift": "false"},
+        {**good, "path": "/root"},
+        {**good, "source": "/etc"},
+        {**good, "source": f"{paths.snapshots_dir}/../x/{name}/rootfs"},
+        {**good, "source": f"{paths.snapshots_dir}/snap0/rootfs"},
+    ]
+    for device in bad:
+        with pytest.raises(ForbiddenConfigError):
+            check_patch({"devices": {BROKEN_DEVICE: device}}, paths, box.config)
+
+
+async def test_the_client_removes_only_a_device_that_the_shell_adds(
+    box: Box,
+) -> None:
+    paths = box.machines.paths(AGENT)
+    before = len(box.fake.writes())
+    with pytest.raises(ForbiddenConfigError):
+        await box.machines._incus.remove_device(box.name, "root", paths)
+    with pytest.raises(ValueError, match="not the machine"):
+        await box.machines._incus.remove_device("other", BROKEN_DEVICE, paths)
+    with pytest.raises(ValueError, match="not a version name"):
+        await box.machines._incus.snapshot_delete(box.name, "../x", paths)
+    assert len(box.fake.writes()) == before
+
+
+# --------------------------------------------------------------- saves
+
+
+async def test_the_agent_saves_a_version_with_a_label(box: Box) -> None:
+    version = await box.versions.save(AGENT, "agent", "before the new pipeline")
+    assert version.reason == "agent"
+    assert box.snaps() == [version.id]
+    listing = await box.versions.listing(AGENT)
+    assert [v.label for v in listing.versions] == ["before the new pipeline"]
+    assert listing.disk_cap_bytes == 10 * GIB
+    assert listing.disk_used_bytes == 16384
+
+
+async def test_the_agent_saves_at_most_the_limit_in_one_day(tmp_path: Path) -> None:
+    db = await Database.open(tmp_path / "db.sqlite")
+    await db.run(_agent_row)
+    async with short_dir() as folder, fake_incus(folder) as fake:
+        root = folder / "m"
+        root.mkdir()
+        b = await _box(fake, root, db, version_agent_saves=2, versions_agent=1)
+        try:
+            await b.versions.save(AGENT, "agent")
+            b.clock.now += timedelta(minutes=1)
+            await b.versions.save(AGENT, "agent")
+            # Retention removed the first one, but it still counts.
+            assert len(b.snaps()) == 1
+            b.clock.now += timedelta(minutes=1)
+            with pytest.raises(VersionError) as err:
+                await b.versions.save(AGENT, "agent")
+            assert err.value.code == "rate_limited"
+            # Other reasons do not count.
+            await b.versions.save(AGENT, "schedule")
+            b.clock.now += timedelta(days=1, minutes=1)
+            await b.versions.save(AGENT, "agent")
+        finally:
+            await b.machines._incus.close()
+            await db.close()
+
+
+async def test_a_full_disk_gets_the_reserve_and_the_save_runs_again(
+    box: Box,
+) -> None:
+    box.fake.full_disk_snapshots = 1
+    version = await box.versions.save(AGENT, "agent")
+    assert box.snaps() == [version.id]
+    assert AGENT in box.machines.reserve_used
+
+
+# ----------------------------------------------------- retention and cap
+
+
+async def test_retention_keeps_the_newest_and_drops_old_versions(
+    tmp_path: Path,
+) -> None:
+    db = await Database.open(tmp_path / "db.sqlite")
+    await db.run(_agent_row)
+    async with short_dir() as folder, fake_incus(folder) as fake:
+        root = folder / "m"
+        root.mkdir()
+        b = await _box(fake, root, db, versions_scheduled=2, versions_agent=2)
+        try:
+            day = timedelta(days=1)
+            sched = [b.add_snap("schedule", START - i * day) for i in range(4)]
+            agent = [b.add_snap("agent", START - i * day) for i in range(3)]
+            old_def = b.add_snap("definition_change", START - 31 * day)
+            new_def = b.add_snap("definition_change", START - 29 * day)
+            old_broken = b.add_snap("before_revert", START - 31 * day)
+            new_broken = b.add_snap("before_revert", START - 2 * day)
+            foreign = "snap0"
+            fake.snaps[b.name].append(
+                {
+                    "name": foreign,
+                    "size": 0,
+                    "created_at": "",
+                    "config": {},
+                    "devices": {},
+                }
+            )
+            # The old broken version is at /mnt/broken: it goes too, and the
+            # device goes first.
+            await b.machines.mount_broken(AGENT, old_broken)
+            await b.versions.tick([AGENT])
+            left = set(b.snaps())
+            assert left >= {*sched[:2], *agent[:2], new_def, new_broken, foreign}
+            assert left.isdisjoint({*sched[2:], agent[2], old_def, old_broken})
+            assert BROKEN_DEVICE not in fake.instances[b.name]["devices"]
+        finally:
+            await b.versions.close()
+            await b.machines._incus.close()
+            await db.close()
+
+
+async def test_the_cap_drops_scheduled_versions_then_agent_versions(
+    tmp_path: Path,
+) -> None:
+    db = await Database.open(tmp_path / "db.sqlite")
+    await db.run(_agent_row)
+    async with short_dir() as folder, fake_incus(folder) as fake:
+        root = folder / "m"
+        root.mkdir()
+        b = await _box(fake, root, db, version_cap_gib=4)
+        try:
+            hour = timedelta(hours=1)
+            a_old = b.add_snap("agent", START - 9 * hour, GIB)
+            s_old = b.add_snap("schedule", START - 8 * hour, GIB)
+            a_new = b.add_snap("agent", START - 7 * hour, GIB)
+            s_new = b.add_snap("schedule", START - 6 * hour, GIB)
+            d = b.add_snap("definition_change", START - 5 * hour, GIB)
+            # 5 GiB > 4 GiB: the oldest scheduled version goes (4 GiB, still
+            # at the cap), then the newer one (3 GiB). The agent versions
+            # stay. Then the save fits.
+            await b.versions.save(AGENT, "agent")
+            left = set(b.snaps())
+            assert {a_old, a_new, d} <= left
+            assert left.isdisjoint({s_old, s_new})
+            # The definition-change versions alone fill the cap: retention
+            # cannot remove them, so the save fails with too_large.
+            for i in range(4):
+                b.add_snap("definition_change", START - i * hour, GIB)
+            with pytest.raises(VersionError) as err:
+                await b.versions.save(AGENT, "agent")
+            assert err.value.code == "too_large"
+            # The agent versions went first.
+            assert a_old not in b.snaps()
+            # A broken version skips the cap: the revert must keep it.
+            broken = await b.versions.save(AGENT, "before_revert")
+            assert broken.id in b.snaps()
+        finally:
+            await b.versions.close()
+            await b.machines._incus.close()
+            await db.close()
+
+
+# ---------------------------------------------------------------- revert
+
+
+async def test_the_revert_restores_mounts_the_broken_version_and_wakes(
+    box: Box,
+) -> None:
+    target = await box.versions.save(AGENT, "agent", "good")
+    # A later version that came from an earlier revert: its snapshot holds
+    # a /mnt/broken device that points at a version that is gone.
+    stale = snapshot_name("before_revert", START - timedelta(days=1))
+    box.fake.instances[box.name]["devices"][BROKEN_DEVICE] = broken_device(
+        box.machines.paths(AGENT), stale
+    )
+    box.fake.instances[box.name]["config"]["limits.memory"] = "1MiB"
+    box.clock.now += timedelta(minutes=5)
+    await box.versions.save(AGENT, "agent", "later")
+    box.fake.instances[box.name]["devices"].pop(BROKEN_DEVICE)
+
+    result = await box.versions.revert(AGENT, target.id, mount_broken=True)
+
+    instance = box.fake.instances[box.name]
+    assert instance["restored"] == target.id
+    assert instance["status"] == "Running"
+    assert result.started and result.mounted
+    # The broken version is a new version, the newer versions stay.
+    assert reason_of(result.broken) == "before_revert"
+    assert len(box.snaps()) == 3
+    assert instance["devices"][BROKEN_DEVICE] == broken_device(
+        box.machines.paths(AGENT), result.broken
+    )
+    # The outer shell set its limits again after the restore.
+    assert instance["config"]["limits.memory"] == "1024MiB"
+    listing = await box.versions.listing(AGENT)
+    assert listing.mounted == result.broken
+    assert [v.broken for v in listing.versions] == [True, False, False]
+    await wait_until(lambda: len(box.wakes) == 1)
+    assert box.wakes[0] == (
+        AGENT,
+        {
+            "event": "reverted",
+            "version": target.id,
+            "broken_version": result.broken,
+            "broken_mounted": True,
+            "broken_path": "/mnt/broken",
+        },
+    )
+    # The operator removes /mnt/broken; a second remove finds nothing.
+    assert await box.versions.unmount(AGENT)
+    assert BROKEN_DEVICE not in instance["devices"]
+    assert not await box.versions.unmount(AGENT)
+
+
+async def test_a_revert_without_mount_removes_a_restored_broken_device(
+    box: Box,
+) -> None:
+    paths = box.machines.paths(AGENT)
+    old = await box.versions.save(AGENT, "before_revert")
+    await box.machines.mount_broken(AGENT, old.id)
+    box.clock.now += timedelta(minutes=1)
+    # This version holds the /mnt/broken device of ``old``.
+    target = await box.versions.save(AGENT, "agent")
+    await box.versions.delete(AGENT, old.id)
+    result = await box.versions.revert(AGENT, target.id, mount_broken=False)
+    assert not result.mounted
+    assert BROKEN_DEVICE not in box.fake.instances[box.name]["devices"]
+    del paths
+
+
+async def test_a_revert_of_an_agent_that_is_off_does_not_start_it(
+    box: Box,
+) -> None:
+    target = await box.versions.save(AGENT, "agent")
+    box.on[AGENT] = False
+    result = await box.versions.revert(AGENT, target.id, mount_broken=False)
+    assert not result.started
+    assert box.fake.instances[box.name]["status"] == "Stopped"
+    await asyncio.sleep(0.05)
+    assert box.wakes == []
+
+
+async def test_a_revert_to_an_unknown_version_changes_nothing(box: Box) -> None:
+    before = len(box.fake.writes())
+    with pytest.raises(VersionError) as err:
+        await box.versions.revert(
+            AGENT, snapshot_name("agent", START), mount_broken=True
+        )
+    assert err.value.code == "not_found"
+    assert len(box.fake.writes()) == before
+
+
+async def test_a_delete_of_the_mounted_version_removes_the_device_first(
+    box: Box,
+) -> None:
+    broken = await box.versions.save(AGENT, "before_revert")
+    await box.machines.mount_broken(AGENT, broken.id)
+    await box.versions.delete(AGENT, broken.id)
+    assert box.snaps() == []
+    assert BROKEN_DEVICE not in box.fake.instances[box.name]["devices"]
+    writes = [w for w in box.fake.writes() if w[0] in {"PUT", "DELETE"}]
+    assert writes[-2][0] == "PUT"  # the device goes first
+    assert writes[-1][0] == "DELETE"
+
+
+# ------------------------------------------------------------- schedule
+
+
+async def test_the_schedule_saves_one_version_a_day_while_the_machine_runs(
+    box: Box,
+) -> None:
+    await box.versions.tick([AGENT])
+    await box.versions.tick([AGENT])
+    assert [reason_of(n) for n in box.snaps()] == ["schedule"]
+    box.clock.now += timedelta(hours=25)
+    await box.versions.tick([AGENT])
+    assert len(box.snaps()) == 2
+    await box.machines.stop(AGENT)
+    box.clock.now += timedelta(hours=25)
+    await box.versions.tick([AGENT])
+    assert len(box.snaps()) == 2
+
+
+# ------------------------------------------------------------- channel
+
+
+async def _channel(box: Box) -> TestClient[Any, Any]:
+    app = web.Application()
+    VersionRoutes(box.versions, channel_error, lambda _r: AGENT).add(app)
+    client: TestClient[Any, Any] = TestClient(TestServer(app))
+    await client.start_server()
+    return client
+
+
+async def test_the_channel_saves_lists_and_holds_the_backup_exclusions(
+    box: Box,
+) -> None:
+    client = await _channel(box)
+    try:
+        response = await client.post("/versions", json={"label": "x"})
+        assert response.status == 201
+        saved = await response.json()
+        assert saved["reason"] == "agent"
+        assert "mounted" not in saved
+        listing = await (await client.get("/versions")).json()
+        assert listing["disk_cap_bytes"] == 10 * GIB
+        assert [v["id"] for v in listing["versions"]] == [saved["id"]]
+        # Only the operator reverts or removes a version.
+        for method, path in (
+            ("POST", f"/versions/{saved['id']}/revert"),
+            ("DELETE", f"/versions/{saved['id']}"),
+        ):
+            response = await client.request(method, path)
+            assert response.status == 405
+            assert (await response.json())["error"]["code"] == "not_supported"
+        assert box.snaps() == [saved["id"]]
+        assert await (await client.get("/backup")).json() == {"exclude": []}
+        body = {"exclude": ["/var/cache/**", "/home/agent/models/**"]}
+        response = await client.put("/backup", json=body)
+        assert response.status == 200
+        assert await (await client.get("/backup")).json() == body
+        response = await client.put("/backup", json={"exclude": ["relative"]})
+        assert response.status == 400
+        response = await client.post("/versions", json={"label": "x" * 201})
+        assert response.status == 400
+    finally:
+        await client.close()
+
+
+# --------------------------------------------------------------- export
+
+
+def test_the_exclusion_list_has_rules() -> None:
+    assert parse_exclude({"exclude": ["/a/**", "/a/**"]}) == ["/a/**"]
+    bodies: list[Any] = [
+        {"exclude": "/a"},
+        {"exclude": ["a"]},
+        {"exclude": ["/a/../etc"]},
+        {"exclude": [f"/p{i}" for i in range(101)]},
+        {"exclude": [], "other": 1},
+        [],
+    ]
+    for body in bodies:
+        with pytest.raises(ExcludeError):
+            parse_exclude(body)
+    assert excluded("/var/cache/a/b", ["/var/cache/**"])
+    assert not excluded("/var/cache", ["/var/cache/**"])
+    assert excluded("/var/cache", ["/var/cache"])
+    assert excluded("/home/agent/models/x.bin", ["/home/*/models/**"])
+
+
+def test_the_export_applies_the_exclusions_and_never_follows_a_link(
+    tmp_path: Path,
+) -> None:
+    secret = tmp_path / "app-secret"
+    secret.write_text("app token")
+    (tmp_path / "secrets").mkdir()
+    (tmp_path / "secrets" / "key").write_text("app key")
+    root = tmp_path / "rootfs"
+    for rel, text in {
+        "etc/hostname": "m1",
+        "var/cache/apt/big": "x" * 100,
+        "home/agent/models/m.bin": "weights",
+        "home/agent/notes.txt": "keep",
+    }.items():
+        (root / rel).parent.mkdir(parents=True, exist_ok=True)
+        (root / rel).write_text(text)
+    # The agent made links to files of the host.
+    (root / "home/agent/leak").symlink_to(secret)
+    (root / "home/agent/leakdir").symlink_to(tmp_path / "secrets")
+    out = io.BytesIO()
+    count = write_export(root, ["/var/cache/**", "/home/agent/models/**"], out)
+    out.seek(0)
+    with tarfile.open(fileobj=out, mode="r:gz") as tar:
+        members = {m.name: m for m in tar.getmembers()}
+        assert count == len(members)
+        assert tar.extractfile("etc/hostname").read() == b"m1"  # type: ignore[union-attr]
+        names = set(members)
+        data = b"".join(
+            f.read()
+            for m in tar.getmembers()
+            if m.isfile() and (f := tar.extractfile(m)) is not None
+        )
+    assert "var/cache" in names
+    assert "home/agent/models" in names
+    assert not any(n.startswith("var/cache/") for n in names)
+    assert not any(n.startswith("home/agent/models/") for n in names)
+    assert "home/agent/notes.txt" in names
+    assert members["home/agent/leak"].issym()
+    assert members["home/agent/leakdir"].issym()
+    assert "home/agent/leakdir/key" not in names
+    assert b"app token" not in data
+    assert b"app key" not in data
+    assert all(m.uname == "" for m in members.values())
+
+
+# ---------------------------------------------- component and management
+
+
+@dataclass
+class Env:
+    machine: MachineComponent
+    fake: FakeIncus
+    agent: FakeAgent
+    api: TestClient[Any, Any]
+    h: Any
+
+    async def channel(
+        self, agent_id: str, method: str, path: str, body: Any = None
+    ) -> tuple[int, Any]:
+        root = Path(self.machine._machines().config.root_dir)
+        sock = root / "channels" / f"hagent-{agent_id}" / "hagent.sock"
+        connector = aiohttp.UnixConnector(path=str(sock))
+        async with (
+            aiohttp.ClientSession(connector=connector) as session,
+            session.request(method, f"http://127.0.0.1:3180{path}", json=body) as r,
+        ):
+            text = await r.text()
+            return r.status, json.loads(text) if text else None
+
+    async def machine_agent(self) -> Agent:
+        agent = await self.h.agent(kind="machine")
+        name = machine_name(self.machine._machines().config, agent.id)
+        await wait_until(
+            lambda: self.fake.instances.get(name, {}).get("status") == "Running"
+        )
+        status, body = await self.channel(
+            agent.id,
+            "PUT",
+            "/ports/chat",
+            {"port": self.agent.port, "mode": "agui", "path": "/agui"},
+        )
+        assert status == 201, body
+        return cast("Agent", agent)
+
+
+@pytest.fixture
+async def env(tmp_path: Path) -> AsyncIterator[Env]:
+    async with (
+        short_dir() as folder,
+        fake_incus(folder) as fake,
+        fake_agui() as endpoint,
+        harness(tmp_path) as h,
+    ):
+        root = folder / "m"
+        root.mkdir()
+        config = Config(
+            ha_url=h.ha.url,
+            ha_token=h.ha.token,
+            data_dir=tmp_path,
+            options={
+                "machine": {
+                    "incus_socket": fake.socket,
+                    "root_dir": str(root),
+                    "pool_dir": str(tmp_path / "pool"),
+                    "origin_host": "127.0.0.1",
+                }
+            },
+        )
+        await asyncio.to_thread(DESCRIPTORS.check, config)
+        ctx = AppContext(config, h.db, h.client, h.states, "test-installation")
+        router = make_router(cast("Any", object()))
+        router.agent_events = h.agents._events
+        machine = MachineComponent(router.harnesses)
+        http = HttpServer()
+        http.add_routes(machine.routes())
+        await machine.start(ctx)
+        await router.start(ctx)
+        assert machine.endpoints is not None
+        machine.endpoints.wait_seconds = 0.3
+        api: TestClient[Any, Any] = TestClient(TestServer(http.make_app()))
+        await api.start_server()
+        try:
+            yield Env(machine, fake, endpoint, api, h)
+        finally:
+            await api.close()
+            await router.stop()
+            await machine.stop()
+            await asyncio.to_thread(DESCRIPTORS.check, SUPERVISOR)
+
+
+def _snaps(env: Env, agent_id: str) -> list[str]:
+    name = machine_name(env.machine._machines().config, agent_id)
+    return [s["name"] for s in env.fake.snaps.get(name, [])]
+
+
+async def test_a_definition_change_saves_a_version_first(env: Env) -> None:
+    agent = await env.machine_agent()
+    assert _snaps(env, agent.id) == []
+    data = json.loads(agent.definition.to_json())
+    data["operator_instructions"] = "Keep the logs short."
+    await env.h.agents.update(agent.id, AgentDefinition.from_json(json.dumps(data)))
+    await wait_until(lambda: len(_snaps(env, agent.id)) == 1)
+    assert reason_of(_snaps(env, agent.id)[0]) == "definition_change"
+    # A turn off and on keeps the definition version: no version.
+    await env.h.agents.set_enabled(agent.id, False)
+    await env.h.agents.set_enabled(agent.id, True)
+    await asyncio.sleep(0.2)
+    assert len(_snaps(env, agent.id)) == 1
+
+
+async def test_the_operator_reverts_from_the_management_api(env: Env) -> None:
+    agent = await env.machine_agent()
+    status, saved = await env.channel(agent.id, "POST", "/versions", {"label": "ok"})
+    assert status == 201, saved
+    base = f"/api/agents/{agent.id}/machine"
+    response = await env.api.get(f"{base}/versions")
+    assert response.status == 200
+    listing = await response.json()
+    assert [v["label"] for v in listing["versions"]] == ["ok"]
+    assert listing["broken_mounted"] is None
+    response = await env.api.post(
+        f"{base}/versions/{saved['id']}/revert", json={"mount_broken": True}
+    )
+    assert response.status == 200, await response.text()
+    result = await response.json()
+    assert result["broken_mounted"] is True
+    assert result["started"] is True
+    # The wake run reaches the agui port with the reverted event.
+    await wait_until(
+        lambda: any(
+            i["forwardedProps"]["hagent"]["source"] == "wake" for i in env.agent.inputs
+        )
+    )
+    wake = next(
+        i for i in env.agent.inputs if i["forwardedProps"]["hagent"]["source"] == "wake"
+    )
+    event = wake["forwardedProps"]["hagent"]["event"]
+    assert event["version"] == saved["id"]
+    assert event["broken_version"] == result["broken_version"]
+    assert event["broken_mounted"] is True
+    # The export reads the snapshot path; without it the API says so.
+    response = await env.api.get(f"{base}/versions/{saved['id']}/export")
+    assert response.status == 503
+    assert (await response.json())["error"]["code"] == "export_unavailable"
+    response = await env.api.delete(f"{base}/broken")
+    assert response.status == 204
+    response = await env.api.delete(f"{base}/versions/{result['broken_version']}")
+    assert response.status == 204
+    response = await env.api.delete(f"{base}/versions/{result['broken_version']}")
+    assert response.status == 404
+
+
+async def test_the_export_route_streams_the_version_without_exclusions(
+    env: Env, tmp_path: Path
+) -> None:
+    agent = await env.machine_agent()
+    status, saved = await env.channel(agent.id, "POST", "/versions", {})
+    assert status == 201
+    status, _ = await env.channel(
+        agent.id, "PUT", "/backup", {"exclude": ["/var/cache/**"]}
+    )
+    assert status == 200
+    name = machine_name(env.machine._machines().config, agent.id)
+    rootfs = tmp_path / "pool" / "containers-snapshots" / name / saved["id"] / "rootfs"
+    (rootfs / "var/cache").mkdir(parents=True)
+    (rootfs / "var/cache/junk").write_text("junk")
+    (rootfs / "etc").mkdir()
+    (rootfs / "etc/hostname").write_text("m1")
+    base = f"/api/agents/{agent.id}/machine"
+    response = await env.api.get(f"{base}/versions/{saved['id']}/export")
+    assert response.status == 200
+    assert response.headers["Content-Type"] == "application/gzip"
+    raw = await response.read()
+    with tarfile.open(fileobj=io.BytesIO(raw), mode="r:gz") as tar:
+        names = set(tar.getnames())
+    assert {"etc/hostname", "var/cache"} <= names
+    assert "var/cache/junk" not in names
+
+
+async def test_the_version_routes_refuse_an_agent_of_another_harness(
+    env: Env,
+) -> None:
+    agent = await env.h.agent()
+    assert not MACHINE.owns(agent.definition)
+    response = await env.api.get(f"/api/agents/{agent.id}/machine/versions")
+    assert response.status == 404

@@ -31,6 +31,7 @@ from hagent_app.harness.kinds import MACHINE
 from hagent_app.http.errors import json_response
 from hagent_app.machine.ha_routes import HARoutes
 from hagent_app.machine.ui_routes import UiRoutes
+from hagent_app.machine.version_routes import VersionRoutes
 from hagent_app.providers.relay import (
     ChannelWriter,
     Family,
@@ -44,6 +45,7 @@ if TYPE_CHECKING:
     from hagent_app.ha.client import HAClient
     from hagent_app.machine.ha_api import HAGateway
     from hagent_app.machine.ui import MachineUi
+    from hagent_app.machine.versions import MachineVersions
 
 _LOG = logging.getLogger(__name__)
 
@@ -59,8 +61,6 @@ LATER_PATHS: tuple[tuple[str, str], ...] = (
     ("/ui/pins", "TASK-210.10"),
     ("/agents", "TASK-210.6"),
     ("/a2a/", "TASK-210.6"),
-    ("/versions", "TASK-210.7"),
-    ("/backup", "TASK-210.7"),
 )
 
 # The codes of section 4.2 that the channel uses so far, with their HTTP
@@ -118,6 +118,8 @@ class ChannelServices:
     scope: Scope | None = None
     # The ports and the operator chat (TASK-210.5).
     ui: MachineUi | None = None
+    # The versions and the backup exclusions (TASK-210.7).
+    versions: MachineVersions | None = None
 
 
 def _no_retry(response: web.StreamResponse, code: str | None) -> None:
@@ -248,6 +250,10 @@ class ChannelServer:
             HARoutes(services.ha, services.ha_client, lambda r: r.app[AGENT]).add(app)
         if services.ui is not None:
             UiRoutes(services.ui, channel_error, lambda r: r.app[AGENT]).add(app)
+        if services.versions is not None:
+            VersionRoutes(services.versions, channel_error, lambda r: r.app[AGENT]).add(
+                app
+            )
         app.router.add_route("*", "/{tail:.*}", self._other)
         runner = web.AppRunner(app, access_log=None, handle_signals=False)
         await runner.setup()

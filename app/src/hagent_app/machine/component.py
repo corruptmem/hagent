@@ -16,6 +16,7 @@ import contextlib
 import json
 import logging
 import time
+import uuid
 from collections.abc import Callable
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -29,17 +30,20 @@ from hagent_app.agui_runs.store import Runs
 from hagent_app.harness.descriptor import DESCRIPTORS
 from hagent_app.harness.kinds import MACHINE
 from hagent_app.machine import agui
+from hagent_app.machine.allowlist import PORT_MODES
 from hagent_app.machine.channel import ChannelServer, ChannelServices
 from hagent_app.machine.check import machine_config
 from hagent_app.machine.client_dir import write_client_dir
 from hagent_app.machine.config import MachineConfig
-from hagent_app.machine.endpoint import Endpoints
+from hagent_app.machine.endpoint import EndpointBusyError, Endpoints
 from hagent_app.machine.ha_api import HAFailure, HAGateway, HAServices
 from hagent_app.machine.harness import MachineHarness
 from hagent_app.machine.incus import IncusClient, IncusError
 from hagent_app.machine.lifecycle import Machines
 from hagent_app.machine.origins import SandboxOrigins
 from hagent_app.machine.ui import MachineUi
+from hagent_app.machine.version_api import VersionApi
+from hagent_app.machine.versions import MachineVersions
 from hagent_app.machine.view_routes import ViewRoutes
 
 if TYPE_CHECKING:
@@ -58,6 +62,11 @@ QGROUP_STATUS = "qgroup-status.json"
 QGROUP_CHECK_SECONDS = 3600.0
 # A status older than this means the host timer stopped.
 QGROUP_STALE_SECONDS = 3 * 3600.0
+# The upkeep of the versions: retention, the cap and the scheduled saves.
+VERSION_TICK_SECONDS = 3600.0
+# The waits before each try of the ``reverted`` wake run: the agent needs
+# time to boot and declare its port.
+WAKE_RETRY_SECONDS = (10.0, 30.0, 60.0, 300.0)
 
 
 class MachineComponent:
@@ -93,7 +102,11 @@ class MachineComponent:
         self._allowed_models = allowed_models
         self._incus: IncusClient | None = None
         self.machines: Machines | None = None
+        self.versions: MachineVersions | None = None
         self.channel: ChannelServer | None = None
+        # The definition version that each machine agent had at its last
+        # converge: a higher one is a definition change (TASK-210.7).
+        self._seen_versions: dict[str, int] = {}
         self._reader: AgentReader | None = None
         self._config: MachineConfig | None = None
         self._tasks: list[asyncio.Task[None]] = []
@@ -131,6 +144,15 @@ class MachineComponent:
         self.endpoints = Endpoints(ctx.db, self.runs, machines.port_path)
         self.ui = MachineUi(ctx.db, self.runs, machines.forward_port)
         self.origins = SandboxOrigins(ctx.db, config)
+        self.versions = MachineVersions(
+            ctx.db,
+            config,
+            machines,
+            self._agent_lock,
+            agent_on=self._agent_on,
+            wake=self._wake_reverted,
+            reforward=self._reforward,
+        )
         self.channel = ChannelServer(
             self._facts,
             ChannelServices(
@@ -139,6 +161,7 @@ class MachineComponent:
                 ha_client=ctx.ha,
                 scope=self._scope,
                 ui=self.ui,
+                versions=self.versions,
             ),
         )
         try:
@@ -155,12 +178,14 @@ class MachineComponent:
             await self._incus.close()
             self._incus = self.machines = self.channel = None
             self.runs = self.endpoints = self.ui = self.origins = None
+            self.versions = None
             return
         await self.origins.start()
         self._harnesses.bind(MachineHarness(self))
         self._tasks = [
             asyncio.create_task(self._reconcile(managed), name="machine-reconcile"),
             asyncio.create_task(self._qgroup_watch(), name="machine-qgroup"),
+            asyncio.create_task(self._version_upkeep(), name="machine-versions"),
         ]
         _LOG.info("the machine harness is bound (pool %s)", config.pool)
 
@@ -172,6 +197,8 @@ class MachineComponent:
             with contextlib.suppress(asyncio.CancelledError):
                 await task
         self._tasks = []
+        if self.versions is not None:
+            await self.versions.close()
         if self.channel is not None:
             await self.channel.close_all()
         if self.origins is not None:
@@ -181,11 +208,20 @@ class MachineComponent:
             await self._incus.close()
 
     def routes(self) -> list[web.RouteDef]:
-        """The management routes of the MCP Apps views (TASK-210.5)."""
-        return ViewRoutes(
-            self._view_parts,
-            lambda: None if self._tools is None else self._tools.audit,
-        ).routes()
+        """The management routes of the MCP Apps views (TASK-210.5) and of
+        the versions (TASK-210.7)."""
+        return [
+            *ViewRoutes(
+                self._view_parts,
+                lambda: None if self._tools is None else self._tools.audit,
+            ).routes(),
+            *VersionApi(self._version_parts).routes(),
+        ]
+
+    def _version_parts(self) -> tuple[AgentReader, MachineVersions] | None:
+        if self._reader is None or self.versions is None:
+            return None
+        return self._reader, self.versions
 
     def _view_parts(self) -> tuple[AgentReader, SandboxOrigins, Endpoints] | None:
         if self._reader is None or self.origins is None or self.endpoints is None:
@@ -207,7 +243,7 @@ class MachineComponent:
         thread: str,
         text: str,
         hagent: dict[str, Any],
-        invocation_id: str,
+        invocation_id: str | None,
         source: str,
     ) -> agui.RunState:
         """One AG-UI run on the ``agui`` port of the agent (section 7.1).
@@ -235,11 +271,16 @@ class MachineComponent:
         async with self._agent_lock(agent_id):
             await self._machines().stop(agent_id)
 
-    async def converge(self, agent_id: str) -> None:
+    async def converge(self, agent_id: str, *, updated: bool = False) -> None:
         """Make the machine of ``agent_id`` match the agent as it is now:
         no agent, no machine; agent off, machine stopped; agent on, machine
         running. The step reads the agent under the lock of the agent, so a
-        later change always wins (review S2, S3)."""
+        later change always wins (review S2, S3).
+
+        A saved change with a higher definition version first saves a
+        machine version (design-machine section 11). The save runs before
+        the outer shell applies the change to the machine. A turn on or
+        off keeps the definition version and saves nothing."""
         if self.ha is not None:
             # A definition change can change the HA scope at once.
             self.ha.invalidate(agent_id)
@@ -247,15 +288,102 @@ class MachineComponent:
             agent = None if self._reader is None else await self._reader.get(agent_id)
             if agent is None:
                 await self._remove(agent_id)
-            elif not MACHINE.owns(agent.definition):
                 return
-            elif agent.enabled:
+            if not MACHINE.owns(agent.definition):
+                return
+            await self._version_before_change(agent_id, agent.version, updated)
+            if agent.enabled:
                 await self._run_machine(agent_id)
             elif await self._machines().get(agent_id) is not None:
                 await self._open_channel(agent_id)
                 await self._machines().stop(agent_id)
 
     # ---------------------------------------------------------- helpers
+
+    async def _version_before_change(
+        self, agent_id: str, version: int, updated: bool
+    ) -> None:
+        seen = self._seen_versions.get(agent_id)
+        self._seen_versions[agent_id] = version
+        if not updated or seen is None or version <= seen or self.versions is None:
+            return
+        try:
+            await self.versions.definition_changed(agent_id, version)
+        except Exception:
+            _LOG.exception(
+                "no machine version before the definition change of agent %s",
+                agent_id,
+            )
+
+    async def _agent_on(self, agent_id: str) -> bool:
+        agent = None if self._reader is None else await self._reader.get(agent_id)
+        return agent is not None and agent.enabled
+
+    async def _reforward(self, agent_id: str) -> None:
+        """Forward the declared ports again: a restore brings back the
+        port devices of the version."""
+        if self.ui is None:
+            return
+        for port in await self.ui.ports(agent_id):
+            if port.get("mode") in PORT_MODES:
+                await self._machines().forward_port(
+                    agent_id, str(port["mode"]), int(port["port"])
+                )
+
+    async def _wake_reverted(self, agent_id: str, event: dict[str, Any]) -> None:
+        """The AG-UI wake run with the ``reverted`` event (section 11). The
+        agent needs time to boot, so a port that does not answer gets more
+        tries."""
+        frame = {"source": "system", "event": "reverted", "data": event}
+        hagent = {
+            "source": "wake",
+            "invocation_id": None,
+            "result_schema": None,
+            "trigger": None,
+            "peer": None,
+            "event": event,
+        }
+        for wait in (*WAKE_RETRY_SECONDS, None):
+            try:
+                state = await self.deliver(
+                    agent_id,
+                    thread=f"hagent-wake-{uuid.uuid4().hex}",
+                    text=json.dumps(frame),
+                    hagent=hagent,
+                    invocation_id=None,
+                    source="wake",
+                )
+            except EndpointBusyError as err:
+                if wait is None:
+                    _LOG.warning(
+                        "the reverted wake run of agent %s found no port: %s",
+                        agent_id,
+                        err,
+                    )
+                    return
+                await asyncio.sleep(wait)
+            else:
+                if state.status == "error":
+                    _LOG.warning(
+                        "the reverted wake run of agent %s failed: %s",
+                        agent_id,
+                        state.error,
+                    )
+                return
+
+    async def _version_upkeep(self) -> None:
+        """Retention, the cap and the scheduled versions of each machine,
+        once an hour."""
+        while True:
+            await asyncio.sleep(VERSION_TICK_SECONDS)
+            if self.versions is None or self.machines is None:
+                return
+            try:
+                managed = await self.machines.managed()
+            except OSError, aiohttp.ClientError, IncusError, TimeoutError:
+                _LOG.exception("the version upkeep cannot list the machines")
+                continue
+            await self.versions.tick(list(managed.values()))
 
     def _agent_lock(self, agent_id: str) -> asyncio.Lock:
         return self._agent_locks.setdefault(agent_id, asyncio.Lock())
@@ -272,6 +400,7 @@ class MachineComponent:
             )
 
     async def _remove(self, agent_id: str) -> None:
+        self._seen_versions.pop(agent_id, None)
         if self.channel is not None:
             await self.channel.close(agent_id)
         # The store deleted the origin row with the agent: free its port

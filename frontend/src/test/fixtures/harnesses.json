@@ -141,7 +141,7 @@
         "turns",
         "assist"
       ],
-      "tabs": [],
+      "tabs": ["machine"],
       "commands": [],
       "new_agent_order": 0,
       "settings": [
