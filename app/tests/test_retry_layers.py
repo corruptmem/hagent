@@ -22,9 +22,9 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from hagent_app.agents.definition import Capabilities
 from hagent_app.agents.models import Agent
 from hagent_app.code.capabilities import CapabilityParts, helper_agent
+from hagent_app.code.fixed import Capabilities
 from hagent_app.common.errors import ModelCallError
 from hagent_app.pipeline.models import ModelAccess
 from hagent_app.pipeline.rules.spec import ModelAction

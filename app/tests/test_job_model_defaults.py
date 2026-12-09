@@ -396,8 +396,8 @@ def test_the_advisor_is_always_visible_with_its_guidance() -> None:
 
 
 def _guidance(flags: dict[str, bool]) -> list[str]:
-    from hagent_app.agents.definition import Capabilities  # noqa: PLC0415
     from hagent_app.code import capabilities as caps  # noqa: PLC0415
+    from hagent_app.code.fixed import Capabilities  # noqa: PLC0415
     from test_code_capabilities import _parts  # noqa: PLC0415
 
     parts = _parts(Capabilities(**{**PLAIN, **flags}))

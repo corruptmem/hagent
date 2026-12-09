@@ -48,8 +48,16 @@ async def test_the_route_lists_each_harness(api: Api) -> None:  # noqa: F811
         "models.jobs",
         "operator_instructions",
     ]
-    assert code["other_fields"] == ["models.summary"]
-    assert pipeline["definition_fields"] == ["models.summary"]
+    assert code["other_fields"] == [
+        "budget.max_tokens",
+        "budget.max_tool_calls",
+        "models.summary",
+    ]
+    assert pipeline["definition_fields"] == [
+        "budget.max_tokens",
+        "budget.max_tool_calls",
+        "models.summary",
+    ]
     assert "conversation" in code["features"]
     assert code["tabs"] == ["repository"]
     assert pipeline["tabs"][0] == "pipeline"

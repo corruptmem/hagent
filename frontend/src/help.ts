@@ -291,145 +291,13 @@ export const DEFINITION_FIELDS: Record<string, FieldText> = {
     label: "Runs per turn",
     help: "The most sandbox runs in one agent turn, 1 to 10,000. Each run also counts as a tool call for the tool call limit of the turn. For a code agent, each test run and each one-off run of a turn counts too. The value of the settings is a ceiling: a value here can only lower it. Empty: the default sandbox limit of the settings.",
   },
-  "worker.processes": {
-    label: "Worker threads",
-    help: "Code agents only. The most threads of the warm worker, 1 to 64. The kernel counts each thread toward the process limit; bwrap adds two and the file size helper one. Above this count the app stops the worker. The worker cannot start a child process. The default is 32.",
-  },
-  "worker.idle_cpu_seconds": {
-    label: "Worker CPU between invocations (s)",
-    help: "Code agents only. The most CPU time of the worker while no invocation runs, for each idle period, 1 to 600 seconds. A worker over it stops with the limit idle_cpu. The default is 10.",
-  },
-  "worker.idle_minutes": {
-    label: "Worker idle time (min)",
-    help: "Code agents only. A worker with no invocation for this time stops, 1 to 1440 minutes. The next invocation starts a new worker. The default is 30.",
-  },
-  "worker.life_hours": {
-    label: "Worker life (h)",
-    help: "Code agents only. The app replaces the worker after this time, at the next idle moment, 1 to 168 hours. The default is 24.",
-  },
-  "worker.life_invocations": {
-    label: "Worker life (invocations)",
-    help: "Code agents only. The app replaces the worker after this count of invocations, at the next idle moment, 1 to 1,000,000. The default is 10,000.",
-  },
-  "worker.output_kb": {
-    label: "Worker output per invocation (KiB)",
-    help: "Code agents only. The most stdout and stderr of one invocation that the record keeps, 1 to 1024 KiB. The app cuts the rest and records the cut. The default is 64.",
-  },
-  "worker.tool_calls": {
-    label: "Tool calls per invocation",
-    help: "Code agents only. The most calls of one invocation through the client library, 1 to 10,000,000. A call past it fails with tool_call_limit. The default is 100,000.",
-  },
-  "worker.model_calls": {
-    label: "LLM calls per invocation",
-    help: "Code agents only. The most llm.ask and llm.decide calls of one invocation, 0 to 100,000. A call past it fails with model_call_limit. The max_model_calls guardrail, the price limits and the daily budget also apply. The default is 1000.",
-  },
   "turns.commit_reminder_hours": {
     label: "Commit reminder (h)",
     help: "Code agents only. A working tree with changes that no commit holds for this time adds a commit reminder to the next conversation turn, 1 to 168 hours. Empty uses the Code harness setting (6 by default).",
   },
   "turns.goal_stall_turns": {
     label: "Goal stall turns",
-    help: "Code agents only. The agent distils its goal from the operator instructions. A turn makes progress when it completes a plan step, or when the verifier accepts the goal. A scheduled or follow-up turn ends only after progress, a mark that each open plan step waits for time or outside data, a pinned question to you, or a judged claim. A turn with no progress counts only when the agent had goal work it could do: a turn while each open plan step waits does not count. With the Planning capability off, no turn counts. A turn that a runaway rule stops while the verifier rejects its answer counts. A turn that answers your message, an error or an attention text ends at its answer and does not count. After this count of turns in a row, the goal escalates: the goal view shows that it needs the operator, with the reason. Resume goal, a reply to the pin of the app, or a change of the operator instructions ends the escalation. 1 to 100. The default is 6.",
-  },
-  "capabilities.thinking": {
-    label: "Thinking",
-    help: "Code agents only. The model reasons before it answers. The effort is the reasoning effort of the chat model. With no effort set, the requests carry medium. Reasoning tokens cost as output tokens. On by default.",
-  },
-  "capabilities.announce_working_directory": {
-    label: "Announce the working directory",
-    help: "Code agents only. The instructions name the working directory /repo, so the model uses relative paths. On by default.",
-  },
-  "capabilities.report_stale_files": {
-    label: "Report changed files",
-    help: "Code agents only. Before each model request, the app tells the model which files that it read or wrote have changed since then, for example because the agent code wrote them. On by default.",
-  },
-  "capabilities.current_time": {
-    label: "Current time",
-    help: "Code agents only. The instructions give the current date and hour in the time zone of Home Assistant. On by default.",
-  },
-  "capabilities.goal": {
-    label: "Goal",
-    help: "Code agents only. The agent distils a goal from the operator instructions, with done criteria that quote them. The agent keeps the work for the goal in its plan (the Planning capability). Only a verifier marks the goal done: the summary model checks each criterion against the operator instructions and the evidence. The cost counts against the agent budget. Off: no goal, and a turn ends at its final answer. On by default.",
-  },
-  "capabilities.report_tool_errors": {
-    label: "Report tool errors",
-    help: "Code agents only. An exception of a tool goes back to the model as a failed tool result, so the turn continues. The model sees the tool name and the exception type. On by default.",
-  },
-  "capabilities.handle_deferred_tool_calls": {
-    label: "Refuse deferred tool calls",
-    help: "Code agents only. A tool call that the model defers (a deferred tool call) is refused, and the turn continues. On by default.",
-  },
-  "capabilities.planning": {
-    label: "Planning",
-    help: "Code agents only. The agent keeps a plan: a list of plan steps, each with a status. It changes the plan with the plan tools. The plan persists across turns in .hagent/plan.json, and the /plan view shows it. At the start of each turn, the app moves the completed and cancelled plan steps to the plan archive (.hagent/plan-archive.jsonl), so the agent sees only the open plan steps. The plan works with the Goal capability off. With a goal, the plan steps are the work for the goal, and a completed plan step is goal progress. On by default.",
-  },
-  "capabilities.smart_search": {
-    label: "Smart search",
-    help: "Code agents only. A smart_search tool finds code in the working tree by a description. The summary model rates each candidate snippet: one model call for each snippet, up to 128 for each search. The cost counts against the agent budget. On by default.",
-  },
-  "capabilities.tool_search": {
-    label: "Tool search",
-    help: "Code agents only. Each request sends only the most used tools in full. The model finds each other tool with a search. This keeps the tool list of each request short. On by default.",
-  },
-  "capabilities.use_thread_executor": {
-    label: "Thread pool for sync tools",
-    help: "Code agents only. Synchronous tool functions run in a thread pool of the app, not in the default pool. On by default.",
-  },
-  "capabilities.native_compaction": {
-    label: "Provider compaction",
-    help: "Code agents only. When the context is above its target, the provider compacts the history where the model supports it (OpenAI Responses, and Claude models on the direct Anthropic provider). Other models, also Claude models through OpenRouter, use the compaction of the app. The compaction call counts against the agent budget. On by default.",
-  },
-  "capabilities.cache_expiry_compaction": {
-    label: "Compaction before the cache expires",
-    help: "Code agents only. When no turn is due before the provider prompt cache of the conversation expires, the app compacts the conversation shortly before that time. The compaction reads the history at the cached price, so the next turn starts from a smaller history. The app compacts only when its cost model says that this costs less, and only with provider compaction. The call counts against the agent budget. The chat shows a note on the turn. On by default.",
-  },
-  "capabilities.cold_cache_reset": {
-    label: "Reset before a cold request",
-    help: "Code agents only. Before a model request that would not read the prompt cache of the conversation, the app clears the older history. This happens after the cache expired or when the turn runs on another model. The reset makes no model call, and the agent finds its earlier work in its work log. The chat shows the reset with its cause. On by default.",
-  },
-  "capabilities.memory": {
-    label: "Memory notebook",
-    help: "Code agents only. Memory tools keep a notebook in knowledge/memory/ of the working tree. Each write goes through the tool executor. A short part of MEMORY.md goes into each turn. On by default.",
-  },
-  "capabilities.advisor": {
-    label: "Advisor",
-    help: "Code agents only. The model can ask the summary model for advice, at most 3 times in a turn. The advisor sees the conversation and has no tools. The cost counts against the agent budget. On by default.",
-  },
-  "capabilities.background_tools": {
-    label: "Background tools",
-    help: "Code agents only. Slow tools (run_command, which also runs hagent invoke) can run in the background while the model works on. Each call still goes through the tool executor. On by default.",
-  },
-  "capabilities.file_understanding": {
-    label: "File understanding",
-    help: "Code agents only. A file that the chat model cannot read (for example a PDF or an image) goes to the summary model, which describes it. The cost counts against the agent budget. On by default.",
-  },
-  "capabilities.web_search": {
-    label: "Web search",
-    help: "Code agents only. The provider searches the web for the model, where the model supports it. The search runs at the provider, not in the app. On by default.",
-  },
-  "capabilities.web_fetch": {
-    label: "Web fetch",
-    help: "Code agents only. The provider reads a web page for the model, where the model supports it. The fetch runs at the provider, not in the app. On by default.",
-  },
-  "capabilities.sub_agents": {
-    label: "Sub-agents",
-    help: "Code agents only. The model can give a self-contained task to a helper agent with the same tools. The helper runs on the chat model. The model can pick a job model of the agent for one task. Each tool call of the helper goes through the tool executor. The cost counts against the agent budget. On by default.",
-  },
-  "capabilities.dynamic_workflow": {
-    label: "Dynamic workflow",
-    help: "Code agents only. The model can run a short script that calls helper agents on the chat model, in parallel or in sequence. The script runs in the Monty sandbox. Each tool call of a helper goes through the tool executor. On by default.",
-  },
-  "capabilities.code_mode": {
-    label: "Code mode",
-    help: "Code agents only. The model can call several tools from one Python script and return only the part of the results that it needs, so a large result does not fill the context. The script gets the full result of each call. The script runs in the Monty sandbox, with no files and no network. Each tool call goes through the tool executor. On by default.",
-  },
-  "capabilities.trajectory_judge": {
-    label: "Trajectory judge",
-    help: "Code agents only. Every 10 model requests, the summary model reviews the recent turn and can steer the model back to its goal. The cost counts against the agent budget. On by default.",
-  },
-  "capabilities.refine_output": {
-    label: "Refine the reply",
-    help: "Code agents only. Before the turn ends, the model reviews its final text once and gives it again, revised. This adds at least one model request. Off by default.",
+    help: "Code agents only. The agent distils its goal from the operator instructions. A turn makes progress when it completes a plan step, or when the verifier accepts the goal. A scheduled or follow-up turn ends only after progress, a mark that each open plan step waits for time or outside data, a pinned question to you, or a judged claim. A turn with no progress counts only when the agent had goal work it could do: a turn while each open plan step waits does not count. A turn that a runaway rule stops while the verifier rejects its answer counts. A turn that answers your message, an error or an attention text ends at its answer and does not count. After this count of turns in a row, the goal escalates: the goal view shows that it needs the operator, with the reason. Resume goal, a reply to the pin of the app, or a change of the operator instructions ends the escalation. 1 to 100. The default is 6.",
   },
   "tool_results.summaries": {
     label: "Summarise large tool results",
@@ -532,11 +400,11 @@ export const DEFINITION_FIELDS: Record<string, FieldText> = {
   },
   "budget.max_tool_calls": {
     label: "Maximum tool calls per turn",
-    help: "When a turn reaches this number of tool calls, the turn stops and returns the fallback result. 1 to 1,000,000. A code agent uses the tool calls per turn of its turn limits instead.",
+    help: "Pipeline agents only. When a turn reaches this number of tool calls, the turn stops and returns the fallback result. 1 to 1,000,000.",
   },
   "budget.max_tokens": {
     label: "Maximum tokens per turn",
-    help: "When a turn reaches this number of tokens, the turn stops and returns the fallback result. 1,000 to 10,000,000.",
+    help: "Pipeline agents only. When a turn reaches this number of tokens, the turn stops and returns the fallback result. 1,000 to 10,000,000.",
   },
   "concurrency.mode": {
     label: "When a call arrives during a run",

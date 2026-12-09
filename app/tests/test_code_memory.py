@@ -14,6 +14,7 @@ from typing import Any
 import pytest
 from hagent_app.code.capabilities import BACKGROUND_TOOLS
 from hagent_app.code.conversation import model_tool_name
+from hagent_app.code.fixed import capabilities_of
 from hagent_app.code.goal import GoalFile, operator_sha
 from hagent_app.code.memory_store import MEMORY_FOLDER, TreeMemoryStore
 from hagent_app.code.repo_tools import Gate
@@ -120,7 +121,7 @@ async def test_a_turn_with_the_file_tools_and_every_capability_runs(
     rig = files_rig
     # Each capability on: refine_output is off by default (TASK-114).
     agent = await rig.agent(capabilities={"refine_output": True})
-    assert all(agent.definition.capabilities.model_dump().values())
+    assert all(capabilities_of(agent.id).model_dump().values())
     # A goal that the verifier accepted: the goal tests cover the rest.
     _done_goal(rig.tree(agent), agent.definition.operator_instructions)
     await rig.turn(

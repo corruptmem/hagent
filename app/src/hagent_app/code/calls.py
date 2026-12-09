@@ -41,6 +41,8 @@ import logging
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
+from hagent_app.code.fixed import worker_limits_of
+
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
 
@@ -125,11 +127,11 @@ class CodeCalls:
         if not self.shadow and self.shadow_now is not None:
             self.shadow = await self._shadow_now(self.shadow_now)
         ctx = self.context
-        worker = self.agent.definition.worker
+        worker = worker_limits_of(self.agent.id)
         if self.tool_calls >= worker.tool_calls:
             message = (
-                f"this invocation made {self.tool_calls} calls; the core allows "
-                f"{worker.tool_calls} (worker.tool_calls)"
+                f"this invocation made {self.tool_calls} calls; the app allows "
+                f"{worker.tool_calls} (the fixed worker limit)"
             )
             return await self._refuse(executor, tool, args, TOOL_CALL_LIMIT, message)
         self.tool_calls += 1
@@ -137,8 +139,8 @@ class CodeCalls:
             if self.model_calls >= worker.model_calls:
                 message = (
                     f"this invocation made {self.model_calls} LLM and decision "
-                    f"calls; the core allows {worker.model_calls} "
-                    "(worker.model_calls)"
+                    f"calls; the app allows {worker.model_calls} "
+                    "(the fixed worker limit)"
                 )
                 return await self._refuse(
                     executor, tool, args, MODEL_CALL_LIMIT, message

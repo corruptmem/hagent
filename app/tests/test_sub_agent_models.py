@@ -19,7 +19,7 @@ from __future__ import annotations
 import json
 from dataclasses import dataclass, field
 
-from hagent_app.agents.definition import AgentDefinition, Capabilities, ModelRef
+from hagent_app.agents.definition import AgentDefinition, ModelRef
 from hagent_app.code import capabilities as caps
 from hagent_app.code.capabilities import (
     PURPOSE_SUB_AGENT,
@@ -28,6 +28,7 @@ from hagent_app.code.capabilities import (
     model_menu,
     turn_capabilities,
 )
+from hagent_app.code.fixed import Capabilities
 from hagent_app.providers.allowed_models import ModelNotAllowedError
 from hagent_app.providers.errors import MissingKeyError
 from hagent_app.providers.meter import current_purpose

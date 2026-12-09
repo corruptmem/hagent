@@ -150,7 +150,15 @@ class HarnessDescriptor:
 # The harness fields: the definition fields that only some harnesses take.
 # ``HarnessDescriptor.definition_fields`` names the ones of a harness.
 HARNESS_FIELDS = frozenset(
-    {"operator_instructions", "library_skills", "models.jobs", "models.summary"}
+    {
+        "operator_instructions",
+        "library_skills",
+        "models.jobs",
+        "models.summary",
+        # TASK-82.1: the turn limits of the budget.
+        "budget.max_tool_calls",
+        "budget.max_tokens",
+    }
 )
 
 

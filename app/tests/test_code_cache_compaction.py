@@ -30,6 +30,7 @@ from hagent_app.code.conversation import (
     _TurnShapes,
     run_id,
 )
+from hagent_app.code.fixed import capabilities_of
 from hagent_app.code.history import NEW_CONVERSATION
 from hagent_app.code.precompaction import (
     EVENT,
@@ -609,7 +610,7 @@ async def test_the_compaction_runs_with_each_capability_on(
     seen = _install(rig, monkeypatch)
     # Each capability on: refine_output is off by default (TASK-114).
     agent = await rig.agent(capabilities={"refine_output": True})
-    assert all(agent.definition.capabilities.model_dump().values())
+    assert all(capabilities_of(agent.id).model_dump().values())
     _write_goal(rig, agent, status="done")
     outcome = await rig.turn(agent)
     assert outcome.ok, outcome.error

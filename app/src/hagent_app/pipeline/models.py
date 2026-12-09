@@ -400,8 +400,8 @@ class ModelAccess:
         budget = agent.definition.budget
         limits = UsageLimits(
             request_limit=None,
-            tool_calls_limit=min(action.max_tool_calls, budget.max_tool_calls),
-            total_tokens_limit=min(action.max_tokens, budget.max_tokens),
+            tool_calls_limit=min(action.max_tool_calls, budget.tool_calls_limit),
+            total_tokens_limit=min(action.max_tokens, budget.tokens_limit),
         )
         token = current_purpose.set(HANDLER_PURPOSE)
         messages: list[ModelMessage] = []

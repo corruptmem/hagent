@@ -21,9 +21,9 @@ import logging
 from typing import Any
 
 import pytest
-from hagent_app.agents.definition import Capabilities
 from hagent_app.code.capabilities import PURPOSE_COMPACTION
 from hagent_app.code.context import AUTO_COMPACTION_FRACTION, FALLBACK_CONTEXT_WINDOW
+from hagent_app.code.fixed import Capabilities, capabilities_of
 from hagent_app.providers.meter import current_purpose
 from pydantic_ai import Tool
 from pydantic_ai.capabilities import Toolset
@@ -127,7 +127,7 @@ async def _long_turns(
     # A goal that the verifier accepted: these turns test the compaction,
     # not the goal.
     _write_goal(rig, agent, status="done")
-    assert all(agent.definition.capabilities.model_dump().values())
+    assert all(capabilities_of(agent.id).model_dump().values())
     # A large AGENTS.md (30,000 characters) and a large prompt.
     rig.write(agent, "AGENTS.md", "# Agent\n\n" + "a rule of the agent " * 1500)
     # The function model has no context window: the fallback applies.

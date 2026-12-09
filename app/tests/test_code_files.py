@@ -44,6 +44,7 @@ from hagent_app.code.conversation import (
     FileToolParts,
     run_id,
 )
+from hagent_app.code.fixed import worker_limits_of
 from hagent_app.code.history import history_store
 from hagent_app.code.repo_tools import (
     DEFAULT_READ_LINES,
@@ -823,7 +824,7 @@ async def test_a_command_runs_in_place_as_the_worker_uid(
         assert call["workspace_mount"] == "/repo"
         assert call["file_binds"] == ((tree / ".hagent", "/repo/.hagent"),)
         limits = effective_limits(agent.definition, {})
-        room = worker_tasks(agent.definition.worker.processes)
+        room = worker_tasks(worker_limits_of(agent.id).processes)
         assert room > 5
         assert call["limits"].processes == limits.processes + room
         assert sandbox.runs_in("turn-1") == 1

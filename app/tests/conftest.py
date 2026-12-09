@@ -11,6 +11,7 @@ from typing import Any
 
 import httpx2
 import pytest
+from hagent_app.code.fixed import clear_for_tests
 from hagent_app.diagnostics import component as diagnostics_component
 from hagent_app.diagnostics import loop_watch
 from hagent_app.providers import service as providers_service
@@ -84,6 +85,14 @@ def _no_stall_fallback() -> Iterator[None]:
             functools.partial(loop_watch.LoopWatch, fallback_seconds=None),
         )
         yield
+
+
+@pytest.fixture(autouse=True)
+def fixed_values() -> Iterator[None]:
+    """Remove the test values of the fixed capabilities and worker limits
+    (``helpers/fixed.py``) after each test."""
+    yield
+    clear_for_tests()
 
 
 @pytest.fixture(autouse=True)

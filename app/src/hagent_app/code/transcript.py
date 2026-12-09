@@ -126,6 +126,7 @@ from hagent_app.code.conversation import (
     run_id,
 )
 from hagent_app.code.declarations import APPLY_FAILED
+from hagent_app.code.fixed import capabilities_of
 from hagent_app.code.history import (
     SNAPSHOT_MISSING,
     conversation_id,
@@ -1680,7 +1681,7 @@ class TranscriptApi:
         return await self._json(
             {
                 "agent_id": agent_id,
-                "enabled": definition.capabilities.goal,
+                "enabled": capabilities_of(agent_id).goal,
                 "stall_turns": definition.turns.goal_stall_turns,
                 "goal": body,
                 "milestones": milestones,
@@ -1720,7 +1721,7 @@ class TranscriptApi:
         goal = goal_file.load(data)
         # Only the goal prunes the wait marks, so the marks of a goal that
         # is now off can be stale: show them only with the goal on.
-        goal_on = found.definition.capabilities.goal
+        goal_on = capabilities_of(agent_id).goal
         waits = {w.milestone: w for w in goal.waits} if goal and goal_on else {}
         steps: list[dict[str, Any]] = []
         counts: dict[str, int] = {"total": 0}
@@ -1745,7 +1746,7 @@ class TranscriptApi:
         turns = {s["wait"]["turn"] for s in steps if s["wait"] is not None}
         body: dict[str, Any] = {
             "agent_id": agent_id,
-            "enabled": found.definition.capabilities.planning,
+            "enabled": capabilities_of(agent_id).planning,
             "steps": steps,
             "progress": counts,
         }

@@ -94,6 +94,7 @@ from pydantic_ai.workspaces import (
 )
 
 from hagent_app.code.cli_channel import CHANNEL_ENV, open_channel
+from hagent_app.code.fixed import worker_limits_of
 from hagent_app.code.runtree import MAX_FILES, allow_group_search, allow_search
 from hagent_app.code.worker import worker_tasks
 from hagent_app.repos.accepted import AcceptedView, read_accepted
@@ -514,7 +515,7 @@ class TestRunner:
                 workspace_mount=REPO_MOUNT,
                 extra_env=env_of_test_runs(extra),
                 inherit_fds=fds,
-                reserve_tasks=worker_tasks(definition.worker.processes),
+                reserve_tasks=worker_tasks(worker_limits_of(agent.id).processes),
             )
 
         try:

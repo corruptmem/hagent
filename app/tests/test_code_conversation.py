@@ -32,7 +32,6 @@ from typing import Any, Protocol
 
 import pytest
 from hagent_app.agents import store as agent_store
-from hagent_app.agents.definition import Capabilities
 from hagent_app.agents.models import Agent
 from hagent_app.code import records, turn_rows, wake_store
 from hagent_app.code.agent_toml import Declarations
@@ -60,6 +59,7 @@ from hagent_app.code.conversation import (
     turn_skills,
 )
 from hagent_app.code.declarations import APPLIED, _put_last_valid
+from hagent_app.code.fixed import Capabilities
 from hagent_app.code.goal import (
     DISTIL_GAP,
     PURPOSE_GOAL_VERIFY,

@@ -158,10 +158,6 @@ def test_a_wider_reach_is_flagged(old: dict[str, Any], new: dict[str, Any]) -> N
 @pytest.mark.parametrize(
     ("old", "new"),
     [
-        ({"capabilities": {"web_fetch": False}}, {}),
-        ({"capabilities": {"web_search": False}}, {}),
-        ({"capabilities": {"sub_agents": False}}, {}),
-        ({"capabilities": {"code_mode": False}}, {}),
         ({"guardrails": {"max_outputs": 5}}, {"guardrails": {"max_outputs": 50}}),
         (
             {"guardrails": {"output_keys": ["k"]}},

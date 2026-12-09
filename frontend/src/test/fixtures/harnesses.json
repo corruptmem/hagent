@@ -10,7 +10,11 @@
         "private_store",
         "sub_agent"
       ],
-      "definition_fields": ["models.summary"],
+      "definition_fields": [
+        "budget.max_tokens",
+        "budget.max_tool_calls",
+        "models.summary"
+      ],
       "other_fields": [
         "library_skills",
         "models.jobs",
@@ -59,7 +63,11 @@
         "models.jobs",
         "operator_instructions"
       ],
-      "other_fields": ["models.summary"],
+      "other_fields": [
+        "budget.max_tokens",
+        "budget.max_tool_calls",
+        "models.summary"
+      ],
       "hidden_fields": [
         "guardrails.max_pipeline_changes_per_day",
         "guardrails.sub_agent_depth",
@@ -75,7 +83,6 @@
         "skills",
         "retrieval",
         "knowledge.inject_main",
-        "budget.max_tokens",
         "summary"
       ],
       "tabs": ["repository"],
@@ -107,7 +114,13 @@
       "title": "Machine",
       "features": [],
       "definition_fields": ["operator_instructions"],
-      "other_fields": ["library_skills", "models.jobs", "models.summary"],
+      "other_fields": [
+        "budget.max_tokens",
+        "budget.max_tool_calls",
+        "library_skills",
+        "models.jobs",
+        "models.summary"
+      ],
       "hidden_fields": [
         "guardrails.max_pipeline_changes_per_day",
         "guardrails.sub_agent_depth",
@@ -123,12 +136,9 @@
         "skills",
         "retrieval",
         "knowledge.inject_main",
-        "budget.max_tokens",
         "summary",
         "sandbox",
-        "worker",
         "turns",
-        "capabilities",
         "assist"
       ],
       "tabs": [],

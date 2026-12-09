@@ -402,9 +402,6 @@ describe("help module", () => {
     // agent tools and the stored files say "milestone".
     expect(texts.filter((t) => /milestone/i.test(t))).toEqual([]);
     expect(helpSource).not.toMatch(/milestone/i);
-    const planning = DEFINITION_FIELDS["capabilities.planning"]?.help ?? "";
-    expect(planning).toContain("persists across turns");
-    expect(planning).not.toMatch(/for the turn/);
   });
 
   it("names no real entity: entity IDs use placeholders", () => {

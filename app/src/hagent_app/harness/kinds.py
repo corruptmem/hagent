@@ -26,7 +26,9 @@ PIPELINE = HarnessDescriptor(
             Feature.PARALLEL,
         }
     ),
-    definition_fields=frozenset({"models.summary"}),
+    definition_fields=frozenset(
+        {"models.summary", "budget.max_tool_calls", "budget.max_tokens"}
+    ),
     tabs=("pipeline", "rules", "versions", "workspace"),
     commands=("review",),
     new_agent_order=2,
@@ -93,7 +95,6 @@ CODE = HarnessDescriptor(
         "skills",
         "retrieval",
         "knowledge.inject_main",
-        "budget.max_tokens",
         "summary",
     ),
     tabs=("repository",),
@@ -143,9 +144,7 @@ MACHINE = HarnessDescriptor(
     hidden_fields=(
         *CODE.hidden_fields,
         "sandbox",
-        "worker",
         "turns",
-        "capabilities",
         "assist",
     ),
     new_agent_order=0,
