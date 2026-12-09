@@ -97,6 +97,7 @@ if TYPE_CHECKING:
     from hagent_app.code.definition_writer import AcceptedDefinitionWriter
     from hagent_app.code.oneoff import OneOffRunner
     from hagent_app.code.test_invocation import CodeTestRun
+    from hagent_app.common.models import ModelFactory
     from hagent_app.envs.component import EnvsComponent
     from hagent_app.http.events import ChangeEvent, ChangeEvents
     from hagent_app.inputs.component import InputsComponent
@@ -107,7 +108,6 @@ if TYPE_CHECKING:
     from hagent_app.tools.base import StateView
     from hagent_app.tools.component import ToolsComponent
     from hagent_app.tools.executor import ToolExecutor
-    from hagent_app.turns.summaries import ModelFactory
 
 _LOG = logging.getLogger(__name__)
 

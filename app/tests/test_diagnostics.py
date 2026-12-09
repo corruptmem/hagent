@@ -247,7 +247,7 @@ def _proc_tree(root: Path) -> Owners:
         300,
         APP_PID,
         rss_kib=30_000,
-        cmdline=b"python3\0-I\0-m\0hagent_app.rules.render_worker\0",
+        cmdline=b"python3\0-I\0-m\0hagent_app.pipeline.rules.render_worker\0",
     )
     _process(root, 400, APP_PID, name="python3", uid=200_002, pss_kib=None)
     _process(root, 500, APP_PID, name="git", rss_kib=5000)

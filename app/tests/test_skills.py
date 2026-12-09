@@ -15,6 +15,8 @@ from typing import Any
 
 import pytest
 from hagent_app.agents.definition import AgentDefinition, SkillRef
+from hagent_app.pipeline.turns.config import TurnsConfig
+from hagent_app.pipeline.turns.prompt import PromptBuilder, dumps, sha256
 from hagent_app.skills.context import build_skill_context
 from hagent_app.skills.fetch import Download, FetchError, GitTree
 from hagent_app.skills.format import (
@@ -31,8 +33,6 @@ from hagent_app.skills.importer import (
 from hagent_app.skills.service import SkillLibrary
 from hagent_app.skills.store import SkillError
 from hagent_app.tools import ToolContext
-from hagent_app.turns.config import TurnsConfig
-from hagent_app.turns.prompt import PromptBuilder, dumps, sha256
 from helpers.tools import Harness, harness
 from pydantic import ValidationError
 

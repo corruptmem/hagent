@@ -1070,7 +1070,7 @@ async def test_a_cancelled_download_open_closes_the_descriptor(
 
 
 async def test_history_invocations_reads_own_records_only(h: Harness) -> None:
-    from hagent_app.turns.history import TurnHistory  # noqa: PLC0415
+    from hagent_app.pipeline.turns.history import TurnHistory  # noqa: PLC0415
 
     agent = await h.agent()
     other = await h.agent(name="Other")
@@ -1364,8 +1364,8 @@ async def test_history_invocations_batches_the_tool_call_query(
     h: Harness, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     # L5: the tool-call query reads only the selected invocations.
-    from hagent_app.turns import history as history_module  # noqa: PLC0415
-    from hagent_app.turns.history import TurnHistory  # noqa: PLC0415
+    from hagent_app.pipeline.turns import history as history_module  # noqa: PLC0415
+    from hagent_app.pipeline.turns.history import TurnHistory  # noqa: PLC0415
 
     monkeypatch.setattr(history_module, "_ID_BATCH", 2)
     agent = await h.agent()

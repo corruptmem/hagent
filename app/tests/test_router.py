@@ -23,7 +23,10 @@ from hagent_app.agents import store as agents_store
 from hagent_app.agents.models import DefinitionInvalidError
 from hagent_app.app import AppContext
 from hagent_app.code.wakes import MAX_TRIGGER_CHANGES
+from hagent_app.common.reviews import FollowUp
 from hagent_app.config import Config
+from hagent_app.pipeline.turns import TurnHistory, TurnInput, TurnResult, TurnRunner
+from hagent_app.pipeline.turns.models import TurnRecord
 from hagent_app.providers import (
     BudgetExceededError,
     ConfigKeySource,
@@ -47,8 +50,6 @@ from hagent_app.router import (
 from hagent_app.router import store as router_store
 from hagent_app.router.rules import HandlerStep
 from hagent_app.tools import StateView
-from hagent_app.turns import TurnHistory, TurnInput, TurnResult, TurnRunner
-from hagent_app.turns.models import FollowUp, TurnRecord
 from helpers.tools import Harness, harness
 from helpers.wait import wait_until
 from pydantic_ai.exceptions import ModelHTTPError

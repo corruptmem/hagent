@@ -8,7 +8,7 @@ from zoneinfo import ZoneInfo
 
 import pytest
 from hagent_app.ha import State
-from hagent_app.rules.templates import (
+from hagent_app.pipeline.rules.templates import (
     MAX_TEMPLATE,
     ScopedStates,
     TemplateClock,

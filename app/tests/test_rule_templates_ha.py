@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from hagent_app.rules.templates import (
+from hagent_app.pipeline.rules.templates import (
     ScopedStates,
     TemplateClock,
     TemplateEngine,

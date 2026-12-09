@@ -338,7 +338,7 @@ def _history(component: KnowledgeComponent) -> HistoryIndex:
 
 
 class _TurnIndex:
-    """The ``HistoryIndex`` of ``turns/history.py`` that ``TurnHistory`` gets
+    """The ``HistoryIndex`` of ``pipeline/turns/history.py`` that ``TurnHistory`` gets
     at build time. It forwards to the running history index."""
 
     def __init__(self, component: KnowledgeComponent) -> None:

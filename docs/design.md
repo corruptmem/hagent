@@ -266,8 +266,11 @@ one `Harness` object for each kind. For each invocation, the router:
 `HarnessRun` is the surface side of one invocation. The harness ends the
 invocation only through it: `finish`, `fallback` or `refuse`. It can also
 wait for the end of an HA outage (`wait_for_ha`), and free or hold the
-lane (`release`, `take_lane`). The harness never writes the invocation
-row, the result or the trace itself.
+lane (`release`, `take_lane`). It reads the input values of the agent
+(`inputs`) and the guard of the ancestors of a sub-agent (`parent_guard`).
+It records the handler chain and the agent turn (`record_chain`,
+`record_turn`), so that a stop or a cancel keeps them in the result. The
+harness never writes the invocation row, the result or the trace itself.
 
 A stop reaches the harness in two ways:
 
@@ -296,10 +299,32 @@ model call of a harness goes through the scope check, the budget, the
 meter, the tool audit and the own-write tracking. A harness gets no path
 around them.
 
-**Current state.** The code harness (`code/harness.py`) holds the
-refusal, the run, the stop and the resume of code agents. The pipeline
-harness calls the handler stage and the fallback turn, which stay in the
-router until TASK-208.2 moves them into the pipeline package. A test
+**Packages.** Each built-in harness has one package, with the name of its
+kind:
+
+- `hagent_app/code/`: the code harness. `code/harness.py` holds the
+  refusal, the run, the stop and the resume of code agents.
+- `hagent_app/pipeline/`: the pipeline harness. `pipeline/harness.py` runs
+  the handler stage and then the fallback turn. The subpackages
+  `pipeline/turns/` (the agent turn and the history in epochs),
+  `pipeline/rules/` (the handlers) and `pipeline/backtest/` (backtests,
+  trials and shadow runs) hold the rest of the pipeline code (TASK-208.2).
+
+The **common package** `hagent_app/common/` holds the helpers that the
+surface and the harnesses share: the review convention, the attachments, the
+conversation key, the update entry and the chat model factory. The
+surface and each harness can import it.
+
+**Import rule.** No harness package imports another harness package. A
+harness imports the surface and the common package only. A test
+(`tests/test_harness_imports.py`) reads every import of the harness
+packages and fails on a cross import.
+
+**Current state.** Some surface packages still import parts of the
+harnesses. Outputs, pins, environments, inspection and diagnostics import
+parts of the code harness. Other surface packages import parts of the
+pipeline harness: for example the pipeline tools, the forks and the test
+invocation of the router, the chat and the inspect reader. A test
 (`tests/test_harness_fake.py`) registers a fake third harness and runs an
 agent of it through the surface: wake, chat and stop.
 
@@ -2962,6 +2987,78 @@ each database twice: the live file and the snapshot.
 
 The control socket is not an HTTP route: through Ingress, each HA user
 could pause the app.
+
+**Export and restore** (TASK-209.3). A standalone install has no HA
+backup. The **export** is one file with the agent state of an
+installation. A **restore** writes it into an empty data folder on a new
+host. The module `hagent_app.backup.export` holds both. Terms:
+
+- **Export file**: a gzip-compressed tar file, mode 0600. It holds
+  `manifest.json` and `data/`, a copy of the data folder without the
+  left-out entries. The default place is `/data/exports`.
+- **Manifest**: the first member. It holds the format version, the time,
+  the installation ID, the applied migrations, the database files and the
+  agents.
+
+The export runs while the app runs. It reuses the parts of the hot backup:
+
+1. It refuses to start while a backup marker exists. The pause has no
+   count, so the end of the export would end the pause of an HA backup.
+2. It pauses the git writes through the control socket. A stopped app
+   needs no pause.
+3. It copies each database with the SQLite online backup API
+   (`copy_database`). The copy of `hagent.db` loses the provider API keys
+   (the `api_key.*` rows of `app_settings`). `secure_delete` and `VACUUM`
+   remove their bytes.
+4. It adds the copies and the other entries of the data folder. The git
+   directories do not change during the pause. A turn can change a tree
+   file during the export, as in a hot backup.
+5. It ends the pause. The export fails if the pause came close to its
+   30-minute limit. It also fails if a backup marker appeared during the
+   export: the pause of that HA backup replaced the pause of the export.
+   Then the export does not end the pause, and `backup_post` ends it.
+
+The export holds every entry of the data folder except these (`LEFT_OUT`):
+
+| Entry | Reason |
+|---|---|
+| `workspaces/`, `tool-output/`, `envs/`, `uv-cache/`, `backup-token` | The same as `backup_exclude` of an HA backup (see above). This includes the `keep/` folder and the pinned files of each workspace. |
+| `backup/` | The snapshots of a hot backup. The export makes its own copies. |
+| The live database files and their `-wal`, `-shm` and `-journal` files | The export holds the consistent copies instead. |
+| `options.json` | Host settings (allowed addresses, link host) and the provider API keys. The operator writes it on the new host. |
+| `exports/` | Earlier export files. |
+| `skill-imports/`, `sandbox-probe/`, `sandbox-rules/` | Work folders. The app makes them again. |
+
+So the export holds the database (agents, versions, settings, knowledge
+stores, pins, triggers, budgets, environment files and the run history),
+the agent repositories with their full git history, the scheduler job
+store and the link secret. A new state folder of a later version comes
+along by default. The export never holds the HA token: the token is in the
+environment, not in the data folder.
+
+The restore runs on a stopped app (`podman run`, not `podman exec`). It
+refuses a data folder that is not empty, and an export with a migration
+that the image does not know: an older image cannot open a migrated
+database. It extracts a member only if the `data` filter of `tarfile`
+accepts it. It leaves out a link to an absolute path or a path outside the
+folder, and logs it. It also leaves out a member in its staging folder
+(`.restore`). It moves `hagent.db` into the data folder last. If a step
+fails, it removes the entries that it moved, so the data folder stays
+empty. When it runs as root, it keeps the numeric owner of
+each file: the tree of a code agent belongs to the sandbox UID of the
+agent, and `sandbox_uids` comes back with the database.
+
+Identity: the restore keeps the installation ID (in `app_info`) and the
+link secret. The HA integration uses the installation ID as the unique ID
+of its config entry. So the entry, its entities and their history go on;
+the operator changes only the host. Two installs with the same ID must not
+run at the same time. `--new-identity` drops both values: the app makes
+new ones at the first start, and the operator adds the integration again.
+
+Only a CLI runs the export (`python -m hagent_app.backup export`), not an
+HTTP route. The file holds the link secret and every agent repository.
+A standalone install has no login, and through Ingress each HA user could
+download it.
 
 **Stop.** After SIGTERM, the app stops each component in reverse start
 order. Each component stop has 5 seconds at most, and the whole stop has

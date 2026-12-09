@@ -1,0 +1,31 @@
+#!/usr/bin/env bash
+# Run a CPU-heavy check (pytest, mypy) under one lock for the whole host, at
+# low CPU and I/O priority. Several worktrees and agents can then work at the
+# same time without overloading the host: their heavy checks run one at a
+# time.
+#
+# Usage: scripts/heavy <command...>
+#
+# - HAGENT_HEAVY_LOCK sets the lock file (default: a file in
+#   XDG_RUNTIME_DIR, else /tmp).
+# - HAGENT_HEAVY_WAIT sets the longest wait for the lock in seconds
+#   (default 3600). After it, the command fails with exit code 75.
+# - A command that already holds the lock (HAGENT_HEAVY_HELD=1 in its
+#   environment) runs at once. So `scripts/heavy mise run check` holds the
+#   lock once, and its tasks run in parallel inside it.
+# - HAGENT_HEAVY_OFF=1 runs the command with no lock and no priority change.
+set -u
+if [ "${HAGENT_HEAVY_OFF:-}" = 1 ] || [ "${HAGENT_HEAVY_HELD:-}" = 1 ]; then
+  exec "$@"
+fi
+lock=${HAGENT_HEAVY_LOCK:-${XDG_RUNTIME_DIR:-/tmp}/hagent-heavy.lock}
+prio=()
+command -v nice >/dev/null && prio+=(nice -n 19)
+command -v ionice >/dev/null && prio+=(ionice -c 3)
+exec {fd}>>"$lock"
+if ! flock -w "${HAGENT_HEAVY_WAIT:-3600}" "$fd"; then
+  echo "scripts/heavy: no lock after ${HAGENT_HEAVY_WAIT:-3600} s: $lock" >&2
+  exit 75
+fi
+export HAGENT_HEAVY_HELD=1
+"${prio[@]}" "$@"

@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from hagent_app.turns.prompt import _workspace_line
+from hagent_app.pipeline.turns.prompt import _workspace_line
 from hagent_app.workspace import AgentWorkspace, WorkspaceError, Workspaces
 from hagent_app.workspace import files as files_module
 from hagent_app.workspace.files import disk_size

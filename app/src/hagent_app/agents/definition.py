@@ -547,7 +547,7 @@ class ToolResults(_Model):
     ``retention_days``: the runtime deletes result files of turns older than
     this. ``None`` uses the ``tool_result_retention_days`` setting.
     ``collapse`` turns on the early collapse of tool results inside a turn
-    (``turns/collapse.py``). Each tool result goes in full to the next
+    (``pipeline/turns/collapse.py``). Each tool result goes in full to the next
     model request. When it is no longer one of the ``keep_full`` newest
     results, later requests carry a fixed compact form instead. Off: each
     request carries every earlier result as the model first received it.

@@ -4,7 +4,7 @@ title: 'Machine harness: outer shell, machine lifecycle and the channel server'
 status: To Do
 assignee: []
 created_date: '2026-12-08 18:06'
-updated_date: '2026-12-08 20:56'
+updated_date: '2026-12-09 02:00'
 labels:
   - machine
 dependencies:
@@ -30,10 +30,13 @@ Implement the machine harness behind the harness interface: provision, start, st
 - [ ] #1 The harness passes the harness interface tests and runs a machine with the default image
 - [ ] #2 No app data, key or token is visible inside the machine (test)
 - [ ] #3 Limits stop a runaway machine without effect on the app (test)
+- [ ] #4 The machine harness checks its prerequisites at app start (a machine runtime and its storage pool on a standalone install); without them it reports itself unavailable with a reason, binds no runtime, and the UI shows it as unavailable (TASK-208.3)
 <!-- AC:END -->
 
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
 From the 208.1 review, before the machine harness sets the feature 'conversation': conversation delivery and state still go to code-harness internals (scheduler _wake, chat/api.py _code_states, chat/component.py _code_turn, link durations and wake blocks). Move them behind the harness interface. Add a lifecycle hook (e.g. Harness.changed(agent, change) from ChangeEvents) for provision/start/stop/remove instead of another feature-gated component. Move the CHAT_SOURCE pre-filter in router _recover into Harness.resumes. Add a result path value for the new harness.
+
+Operator request 2026-12-09: the machine harness is the default of the New agent split button (descriptor field from TASK-208.3); pipeline and code are in its dropdown.
 <!-- SECTION:NOTES:END -->

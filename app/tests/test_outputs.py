@@ -27,10 +27,10 @@ from hagent_app.outputs import OutputsComponent, OutputSpec, check_value
 from hagent_app.outputs import store as store_module
 from hagent_app.outputs.spec import OutputValueError
 from hagent_app.outputs.store import new_context_id
-from hagent_app.rules.spec import RuleSpec
+from hagent_app.pipeline.rules.spec import RuleSpec
+from hagent_app.pipeline.turns.prompt import _identity
 from hagent_app.tools import ToolContext, ToolExecutor, ToolResult
 from hagent_app.tools.stores import StoreError
-from hagent_app.turns.prompt import _identity
 from helpers.wait import wait_until
 from pydantic import ValidationError
 from test_backtest import AGREE_WITHIN_ONE, Env, _const, _history, _start

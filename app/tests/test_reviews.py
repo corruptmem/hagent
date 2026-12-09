@@ -17,12 +17,12 @@ from typing import Any
 
 import pytest
 from hagent_app.agents import Agent
+from hagent_app.common.reviews import FollowUp, review_reason
 from hagent_app.link.protocol import LinkError, parse_invoke
 from hagent_app.router import InvocationRequest, RuleOutcome, RuleRequest
 from hagent_app.router.coalesce import merge_key
 from hagent_app.router.forks import ForkOutcome
 from hagent_app.router.models import NO_RULE_SOURCES, SOURCES
-from hagent_app.turns.models import FollowUp, review_reason
 from test_router import Env, env, req, started
 
 __all__ = ["env"]

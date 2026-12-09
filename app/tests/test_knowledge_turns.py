@@ -16,8 +16,8 @@ from typing import Any
 from hagent_app.agents.definition import ModelRef
 from hagent_app.app import default_components
 from hagent_app.knowledge import KnowledgeComponent
-from hagent_app.turns import TurnHistory, TurnInput, TurnRunner, TurnsConfig
-from hagent_app.turns.component import TurnsComponent
+from hagent_app.pipeline.turns import TurnHistory, TurnInput, TurnRunner, TurnsConfig
+from hagent_app.pipeline.turns.component import TurnsComponent
 from helpers.knowledge import MODEL, KnowledgeEnv, knowledge_env
 from pydantic_ai.messages import ModelMessage, ModelResponse, TextPart, ToolCallPart
 from pydantic_ai.models import Model

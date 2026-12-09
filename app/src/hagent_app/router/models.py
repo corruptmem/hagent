@@ -10,13 +10,12 @@ from decimal import Decimal
 from typing import Any, Literal
 
 from hagent_app import json_text
-from hagent_app.turns.history import conversation_key
-from hagent_app.turns.models import (
+from hagent_app.common.attachments import Attachment, check_attachments
+from hagent_app.common.history import conversation_key
+from hagent_app.common.reviews import (
     REVIEW_KEY,
     REVIEW_SOURCES,
     WAKE_UP_SOURCE,
-    Attachment,
-    check_attachments,
     review_reason,
 )
 

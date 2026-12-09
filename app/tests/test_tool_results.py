@@ -21,19 +21,15 @@ from typing import Any
 import pytest
 from hagent_app.agents import Agent
 from hagent_app.agents.definition import ModelRef
-from hagent_app.providers.errors import BudgetExceededError, ProviderError
-from hagent_app.providers.meter import current_invocation, current_purpose
-from hagent_app.tools import ToolExecutor
-from hagent_app.tools.stores import StoreError
-from hagent_app.turns import (
+from hagent_app.pipeline.turns import (
     TurnHistory,
     TurnInput,
     TurnResult,
     TurnRunner,
     TurnsConfig,
 )
-from hagent_app.turns.models import TurnRecord
-from hagent_app.turns.tool_results import (
+from hagent_app.pipeline.turns.models import TurnRecord
+from hagent_app.pipeline.turns.tool_results import (
     RESULT_DIR,
     RESULT_MODE_ARG,
     SUMMARY_PURPOSE,
@@ -45,6 +41,10 @@ from hagent_app.turns.tool_results import (
     structure,
     with_result_mode,
 )
+from hagent_app.providers.errors import BudgetExceededError, ProviderError
+from hagent_app.providers.meter import current_invocation, current_purpose
+from hagent_app.tools import ToolExecutor
+from hagent_app.tools.stores import StoreError
 from helpers.providers_env import ProvidersEnv
 from helpers.tools import Harness, harness
 from pydantic_ai.messages import ModelResponse, TextPart, ToolCallPart, ToolReturnPart
@@ -1107,7 +1107,7 @@ async def test_l3_call_ids_that_clean_alike_get_different_files(h: Harness) -> N
 async def test_l4_a_large_result_is_parsed_once_and_off_the_loop(
     h: Harness, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    import hagent_app.turns.tool_results as module  # noqa: PLC0415
+    import hagent_app.pipeline.turns.tool_results as module  # noqa: PLC0415
 
     parses: list[int] = []
     real = module._analyse

@@ -14,12 +14,12 @@ from collections.abc import Awaitable, Callable
 from typing import Any
 
 import pytest
+from hagent_app.pipeline.turns.collapse import CollapseLedger, ToolResultCollapse
 from hagent_app.providers.breakpoints import (
     collapse_keep,
     moving_breakpoint,
     previous_breakpoint,
 )
-from hagent_app.turns.collapse import CollapseLedger, ToolResultCollapse
 from helpers.fake_providers import Reply, fixture, route
 from helpers.providers_env import ProvidersEnv
 from pydantic_ai import Agent, CachePoint, ModelRetry

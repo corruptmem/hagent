@@ -19,7 +19,9 @@ from typing import TYPE_CHECKING, Any, Protocol
 
 if TYPE_CHECKING:
     from hagent_app.agents import Agent
+    from hagent_app.guardrails.runtime import InvocationGuard
     from hagent_app.harness.descriptor import HarnessDescriptor
+    from hagent_app.pipeline.turns.models import TurnResult
     from hagent_app.router.models import (
         FallbackReason,
         InvocationRequest,
@@ -33,7 +35,8 @@ class HarnessRun(Protocol):
 
     ``agent`` is the admitted agent. ``dry_run`` is true for a test
     invocation. ``fork`` is true for a fork turn. ``states`` is the state
-    view of a test invocation, or ``None``.
+    view of a test invocation, or ``None``. ``parent_guard`` is the guard of
+    the ancestors of a sub-agent (task-51.5), or ``None``.
     """
 
     @property
@@ -54,14 +57,36 @@ class HarnessRun(Protocol):
     @property
     def states(self) -> StateView | None: ...
 
+    @property
+    def parent_guard(self) -> InvocationGuard | None: ...
+
+    async def inputs(self) -> tuple[dict[str, Any], dict[str, dict[str, str]]]:
+        """The current values of the input entities of the agent, and the
+        ``last_changed`` and ``last_reported`` of each known one (design
+        section 9.4). A test invocation reads its sample states first."""
+        ...
+
+    def record_chain(
+        self, chain: tuple[dict[str, Any], ...], pipeline_version: int | None
+    ) -> None:
+        """Keep the handler chain and the pipeline version for each result
+        of the invocation, also for a stop or a cancel."""
+        ...
+
+    def record_turn(self, turn: TurnResult) -> None:
+        """Keep the agent turn of the invocation: the router submits its
+        follow-ups, and a test returns it."""
+        ...
+
     async def finish(self, status: str, **fields: Any) -> InvocationResult:
         """End the invocation with ``status`` and the result fields."""
         ...
 
     async def fallback(
-        self, reason: FallbackReason, *, error: str | None = None
+        self, reason: FallbackReason, *, error: str | None = None, **fields: Any
     ) -> InvocationResult:
-        """End the invocation with the ``on_failure`` result of the agent."""
+        """End the invocation with the ``on_failure`` result of the agent.
+        ``fields`` are more result fields, for example ``turn_id``."""
         ...
 
     async def refuse(self, code: str, message: str) -> InvocationResult:

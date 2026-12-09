@@ -3,7 +3,7 @@
 ``ModelAccess`` is the one path from the pipeline to a model:
 
 - ``run_handler`` runs a **model-call handler** (``ModelAction`` in
-  ``rules/spec.py``): one Pydantic AI run with the model, the instructions,
+  ``pipeline/rules/spec.py``): one Pydantic AI run with the model, the instructions,
   the skills and the tools of the handler. The run has no agent history.
   The invocation values go to the model as data. The model ends the run
   with the output tool ``answer`` or ``decline``.
@@ -28,7 +28,7 @@ Guardrails:
   ``handler`` or ``ask``.
 
 A handler run does not use the early collapse of tool results of the
-fallback turn (``turns/collapse.py``, task-48): it has no history, at most
+fallback turn (``pipeline/turns/collapse.py``, task-48): it has no history, at most
 ``max_tool_calls`` tool calls, and each tool result is cut to
 ``MAX_TOOL_RESULT_CHARS``, so its input stays small; and the compact forms
 need the workspace result files of the reducer, which a handler run does
@@ -82,18 +82,18 @@ from hagent_app.providers.retry import agent_model
 
 if TYPE_CHECKING:
     from hagent_app.agents.models import Agent
+    from hagent_app.common.models import ModelFactory
+    from hagent_app.pipeline.rules.spec import ModelAction
+    from hagent_app.pipeline.turns.history import TurnHistory
+    from hagent_app.pipeline.turns.models import TurnUsage
     from hagent_app.providers.decisions import (
         DecisionClient,
         DecisionRequest,
         DecisionResult,
     )
-    from hagent_app.rules.spec import ModelAction
     from hagent_app.tools.base import ToolContext, ToolSpec
     from hagent_app.tools.executor import ToolExecutor
     from hagent_app.tools.stores import SkillAccess
-    from hagent_app.turns.history import TurnHistory
-    from hagent_app.turns.models import TurnUsage
-    from hagent_app.turns.summaries import ModelFactory
 
 _LOG = logging.getLogger(__name__)
 
@@ -481,7 +481,7 @@ class ModelAccess:
         prompt: str,
     ) -> None:
         # Imported here: turns.prompt imports the tools (import cycle).
-        from hagent_app.turns.prompt import sha256  # noqa: PLC0415
+        from hagent_app.pipeline.turns.prompt import sha256  # noqa: PLC0415
 
         assert self.history is not None  # noqa: S101 - checked by the caller
         await self.history.begin(
@@ -658,7 +658,7 @@ def _call_error(  # noqa: PLR0911 - one mapping
 
 def _usage(messages: list[ModelMessage], tool_calls: int) -> TurnUsage:
     # Imported here: the turns package imports the tools (import cycle).
-    from hagent_app.turns.models import TurnUsage  # noqa: PLC0415
+    from hagent_app.pipeline.turns.models import TurnUsage  # noqa: PLC0415
 
     responses = [m for m in messages if isinstance(m, ModelResponse)]
     return TurnUsage(

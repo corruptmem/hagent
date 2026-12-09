@@ -15,10 +15,10 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from hagent_app.pipeline.turns import TurnHistory, TurnInput
+from hagent_app.pipeline.turns.history import NewEntry
+from hagent_app.pipeline.turns.reasoning import Replay, capture, refused_replay
 from hagent_app.providers.errors import ProviderHTTPError
-from hagent_app.turns import TurnHistory, TurnInput
-from hagent_app.turns.history import NewEntry
-from hagent_app.turns.reasoning import Replay, capture, refused_replay
 from helpers.tools import Harness, harness
 from pydantic_ai.exceptions import ModelHTTPError
 from pydantic_ai.messages import ModelResponse, TextPart, ThinkingPart
