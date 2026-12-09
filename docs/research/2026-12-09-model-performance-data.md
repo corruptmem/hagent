@@ -126,7 +126,7 @@ cost sum. It has no TTFT, no decode rate, no error class, no turn outcome
 and no verifier data. The raw file stays out of the repository. The
 table below rounds the values and gives no agent names.
 
-Total: 25 groups, about 159 000 calls, about USD 1 000.
+Total: 25 groups, about 159 000 calls.
 
 | Provider:model | Purpose | Calls | Error % | Mean input | Cache read % | Mean output (reasoning) | Mean s | USD per call |
 |---|---|---|---|---|---|---|---|---|
