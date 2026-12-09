@@ -35,13 +35,13 @@ from hagent_app.agents.definition import AgentDefinition
 from hagent_app.chat import queries as chat_queries
 from hagent_app.config import ConfigError
 from hagent_app.guardrails import rollback
+from hagent_app.pipeline.rules.spec import RuleSpec
 from hagent_app.pipeline.turns.prompt import FORK_TASK_NOTE
 from hagent_app.router import coalesce
 from hagent_app.router import store as router_store
 from hagent_app.router.config import RouterConfig
 from hagent_app.router.forks import ForkError, fork_request
 from hagent_app.router.models import InvocationRequest, InvocationResult
-from hagent_app.rules.spec import RuleSpec
 from hagent_app.tools import ToolContext
 from helpers.agents import definition
 from helpers.fake_ha import FakeHA

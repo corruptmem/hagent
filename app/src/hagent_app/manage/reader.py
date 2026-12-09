@@ -50,8 +50,8 @@ if TYPE_CHECKING:
     from hagent_app.app import AppContext
     from hagent_app.ha_catalog import CatalogComponent
     from hagent_app.knowledge import KnowledgeComponent
+    from hagent_app.pipeline.rules.store import RuleStore
     from hagent_app.pipeline.turns.history import TurnHistory
-    from hagent_app.rules.store import RuleStore
     from hagent_app.settings import SettingsComponent
     from hagent_app.storage import Database
 

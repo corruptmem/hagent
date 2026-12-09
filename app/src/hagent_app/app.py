@@ -139,6 +139,7 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
     from hagent_app.pipeline.component import (  # noqa: PLC0415 - import cycle
         PipelineComponent,
     )
+    from hagent_app.pipeline.rules import RulesComponent  # noqa: PLC0415 - import cycle
     from hagent_app.pipeline.turns import TurnsComponent  # noqa: PLC0415 - import cycle
     from hagent_app.pipeline.turns.component import (  # noqa: PLC0415 - import cycle
         provider_chat_model,
@@ -151,7 +152,6 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
         RetryingChatModels,
         RouterComponent,
     )
-    from hagent_app.rules import RulesComponent  # noqa: PLC0415 - import cycle
     from hagent_app.sandbox import SandboxComponent  # noqa: PLC0415 - import cycle
     from hagent_app.scheduler import SchedulerComponent  # noqa: PLC0415 - import cycle
     from hagent_app.settings import SettingsComponent  # noqa: PLC0415 - import cycle

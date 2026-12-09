@@ -857,7 +857,7 @@ def _spec_message(err: ValidationError) -> str:
 
 def _rule_spec(ctx: ToolContext, env: ToolEnv, spec: Spec) -> dict[str, Any]:
     # Imported here: the rules package imports the tools (import cycle).
-    from hagent_app.rules.checks import check_rule_spec  # noqa: PLC0415
+    from hagent_app.pipeline.rules.checks import check_rule_spec  # noqa: PLC0415
 
     return check_rule_spec(ctx, env, spec)
 
@@ -909,7 +909,7 @@ async def check_spec_skills(
     if kind != "rule":
         return
     # Imported here: the rules package imports the tools (import cycle).
-    from hagent_app.rules.checks import (  # noqa: PLC0415
+    from hagent_app.pipeline.rules.checks import (  # noqa: PLC0415
         check_handler_skills,
         check_handler_sub_agent,
         check_output_keys,

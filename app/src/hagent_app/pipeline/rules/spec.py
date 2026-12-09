@@ -45,7 +45,7 @@ from hagent_app.agents.definition import (
     ModelRef,
     SkillRef,
 )
-from hagent_app.rules.templates import MAX_TEMPLATE
+from hagent_app.pipeline.rules.templates import MAX_TEMPLATE
 
 Template = Annotated[str, StringConstraints(min_length=1, max_length=MAX_TEMPLATE)]
 Name = Annotated[str, StringConstraints(pattern=r"^[a-z][a-z0-9_]{0,63}$")]

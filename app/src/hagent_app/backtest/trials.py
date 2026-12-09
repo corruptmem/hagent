@@ -32,18 +32,18 @@ from typing import Any, Protocol
 from hagent_app.agents import Agent
 from hagent_app.backtest import store
 from hagent_app.backtest.evaluate import agreement
-from hagent_app.pipeline.turns.models import TurnInput, TurnResult
-from hagent_app.providers.meter import BudgetState, current_invocation
-from hagent_app.router import store as invocations
-from hagent_app.router.rules import RuleOutcome, RuleRequest
-from hagent_app.rules.spec import RuleSpec
-from hagent_app.rules.stage import visible_entities
-from hagent_app.rules.templates import (
+from hagent_app.pipeline.rules.spec import RuleSpec
+from hagent_app.pipeline.rules.stage import visible_entities
+from hagent_app.pipeline.rules.templates import (
     ScopedStates,
     TemplateClock,
     TemplateEngine,
     TemplateError,
 )
+from hagent_app.pipeline.turns.models import TurnInput, TurnResult
+from hagent_app.providers.meter import BudgetState, current_invocation
+from hagent_app.router import store as invocations
+from hagent_app.router.rules import RuleOutcome, RuleRequest
 from hagent_app.storage import Database
 from hagent_app.tools.base import StateView
 from hagent_app.tools.executor import ToolExecutor

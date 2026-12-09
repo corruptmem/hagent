@@ -16,7 +16,7 @@ from hagent_app.backtest import store
 from hagent_app.backtest.runner import BacktestError, BacktestOptions
 from hagent_app.http.errors import ApiError, json_response, read_json
 from hagent_app.pipeline.author import authored
-from hagent_app.rules.templates import TemplateError, check_template
+from hagent_app.pipeline.rules.templates import TemplateError, check_template
 from hagent_app.tools.stores import StoreError
 
 if TYPE_CHECKING:

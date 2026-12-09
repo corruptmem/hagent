@@ -83,6 +83,7 @@ from hagent_app.providers.retry import agent_model
 if TYPE_CHECKING:
     from hagent_app.agents.models import Agent
     from hagent_app.common.models import ModelFactory
+    from hagent_app.pipeline.rules.spec import ModelAction
     from hagent_app.pipeline.turns.history import TurnHistory
     from hagent_app.pipeline.turns.models import TurnUsage
     from hagent_app.providers.decisions import (
@@ -90,7 +91,6 @@ if TYPE_CHECKING:
         DecisionRequest,
         DecisionResult,
     )
-    from hagent_app.rules.spec import ModelAction
     from hagent_app.tools.base import ToolContext, ToolSpec
     from hagent_app.tools.executor import ToolExecutor
     from hagent_app.tools.stores import SkillAccess

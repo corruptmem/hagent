@@ -45,8 +45,8 @@ from select import POLLIN
 from select import poll as select_poll
 from typing import Any
 
-from hagent_app.rules.render_worker import MAX_REPLY, frame
-from hagent_app.rules.templates import (
+from hagent_app.pipeline.rules.render_worker import MAX_REPLY, frame
+from hagent_app.pipeline.rules.templates import (
     RENDER_WORKERS,
     ScopedStates,
     TemplateClock,
@@ -79,7 +79,7 @@ class _Worker:
                 sys.executable,
                 "-I",
                 "-m",
-                "hagent_app.rules.render_worker",
+                "hagent_app.pipeline.rules.render_worker",
                 str(memory),
             ],
             stdin=subprocess.PIPE,

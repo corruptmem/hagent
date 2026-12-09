@@ -20,8 +20,8 @@ from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 from hagent_app import json_text
 from hagent_app.http import HttpServer, json_response, read_json
+from hagent_app.pipeline.rules.store import RuleStore
 from hagent_app.router.models import InvocationRequest
-from hagent_app.rules.store import RuleStore
 from hagent_app.skills.format import extra_json, parse_skill
 from hagent_app.skills.service import SkillLibrary
 from hagent_app.tools import ToolContext

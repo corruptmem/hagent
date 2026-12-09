@@ -87,7 +87,7 @@ def handler_views(conn: sqlite3.Connection, agent_id: str) -> list[dict[str, Any
     decision-model or model-call handler, if it names one.
     """
     # Imported here: the rules package imports this module (import cycle).
-    from hagent_app.rules.spec import handler_type_of  # noqa: PLC0415
+    from hagent_app.pipeline.rules.spec import handler_type_of  # noqa: PLC0415
 
     rows = conn.execute(
         "SELECT r.id, r.current_version, r.state, v.spec FROM rules r"

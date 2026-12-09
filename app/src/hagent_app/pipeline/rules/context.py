@@ -27,8 +27,8 @@ from collections.abc import Callable, Mapping
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from hagent_app.rules.checks import _check_store, check_action_response
-from hagent_app.rules.spec import (
+from hagent_app.pipeline.rules.checks import _check_store, check_action_response
+from hagent_app.pipeline.rules.spec import (
     ActionResponseItem,
     ContextItem,
     HistoryItem,

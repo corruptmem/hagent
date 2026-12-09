@@ -44,10 +44,9 @@ from hagent_app.backtest.evaluate import (
 )
 from hagent_app.backtest.records import item_key
 from hagent_app.backtest.runner import past_invocation
-from hagent_app.router.overlay import StateOverlay
-from hagent_app.rules.spec import RuleSpec, TemplateAction
-from hagent_app.rules.stage import visible_entities
-from hagent_app.rules.templates import (
+from hagent_app.pipeline.rules.spec import RuleSpec, TemplateAction
+from hagent_app.pipeline.rules.stage import visible_entities
+from hagent_app.pipeline.rules.templates import (
     ScopedStates,
     TemplateClock,
     TemplateEngine,
@@ -56,6 +55,7 @@ from hagent_app.rules.templates import (
     parse_result,
     seen_states,
 )
+from hagent_app.router.overlay import StateOverlay
 from hagent_app.storage import Database
 from hagent_app.tools.executor import ToolExecutor
 from hagent_app.tools.registry import RegistrySnapshot

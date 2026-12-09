@@ -68,7 +68,7 @@ from jinja2.utils import Namespace
 
 if TYPE_CHECKING:
     from hagent_app.ha import State
-    from hagent_app.rules.render_pool import RenderPool
+    from hagent_app.pipeline.rules.render_pool import RenderPool
 
 MAX_TEMPLATE = 10_000
 MAX_OUTPUT = 256 * 1024
@@ -1569,7 +1569,7 @@ class TemplateEngine:
     async def render(self, source: str, variables: Mapping[str, Any]) -> str:
         """Render a template to text, in a worker process with hard limits."""
         # A lazy import: render_pool imports this module.
-        from hagent_app.rules.render_pool import shared_pool  # noqa: PLC0415
+        from hagent_app.pipeline.rules.render_pool import shared_pool  # noqa: PLC0415
 
         pool = self.pool or shared_pool()
         return await pool.render(

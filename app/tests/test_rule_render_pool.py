@@ -16,8 +16,8 @@ from pathlib import Path
 
 import pytest
 from hagent_app.ha import State
-from hagent_app.rules.render_pool import RenderPool
-from hagent_app.rules.templates import (
+from hagent_app.pipeline.rules.render_pool import RenderPool
+from hagent_app.pipeline.rules.templates import (
     ScopedStates,
     TemplateClock,
     TemplateEngine,

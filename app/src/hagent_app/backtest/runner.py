@@ -54,18 +54,18 @@ from hagent_app.backtest import store
 from hagent_app.backtest.config import BacktestConfig
 from hagent_app.backtest.evaluate import DryRunEvaluator, PastInvocation
 from hagent_app.backtest.store import Case, Totals
-from hagent_app.providers.errors import BudgetExceededError
-from hagent_app.providers.meter import current_invocation
-from hagent_app.providers.prices import from_pusd
-from hagent_app.router import store as invocations
-from hagent_app.router.models import NO_RULE_SOURCES, InvocationRequest
-from hagent_app.rules.spec import (
+from hagent_app.pipeline.rules.spec import (
     DecisionAction,
     ModelAction,
     PythonAction,
     RuleSpec,
     SubAgentAction,
 )
+from hagent_app.providers.errors import BudgetExceededError
+from hagent_app.providers.meter import current_invocation
+from hagent_app.providers.prices import from_pusd
+from hagent_app.router import store as invocations
+from hagent_app.router.models import NO_RULE_SOURCES, InvocationRequest
 from hagent_app.settings.model import (
     DEFAULT_RULE_BACKTEST_CASES,
     DEFAULT_RULE_BACKTEST_SECONDS,

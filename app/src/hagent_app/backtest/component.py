@@ -57,16 +57,16 @@ from hagent_app.backtest.simulate import (
     rule_template,
 )
 from hagent_app.backtest.trials import BudgetReader, TrialRunner, TurnRunner
+from hagent_app.pipeline.rules.config import RulesConfig
+from hagent_app.pipeline.rules.spec import RuleSpec
 from hagent_app.providers.decisions import DecisionClient
 from hagent_app.router.rules import RuleOutcome, RuleRequest
-from hagent_app.rules.config import RulesConfig
-from hagent_app.rules.spec import RuleSpec
 from hagent_app.tools.stores import StoreError
 
 if TYPE_CHECKING:
     from hagent_app.app import AppContext
     from hagent_app.http.events import ChangeEvents
-    from hagent_app.rules import RulesComponent
+    from hagent_app.pipeline.rules import RulesComponent
     from hagent_app.storage import Database
     from hagent_app.tools import ToolsComponent
 

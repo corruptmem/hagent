@@ -13,11 +13,14 @@ import importlib
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
-    from hagent_app.rules.component import RulesComponent, RulesUnavailableError
-    from hagent_app.rules.config import RulesConfig
-    from hagent_app.rules.spec import RuleSpec
-    from hagent_app.rules.stage import RuleEngine
-    from hagent_app.rules.store import AgentStateStores, RuleStore
+    from hagent_app.pipeline.rules.component import (
+        RulesComponent,
+        RulesUnavailableError,
+    )
+    from hagent_app.pipeline.rules.config import RulesConfig
+    from hagent_app.pipeline.rules.spec import RuleSpec
+    from hagent_app.pipeline.rules.stage import RuleEngine
+    from hagent_app.pipeline.rules.store import AgentStateStores, RuleStore
 
 _EXPORTS = {
     "AgentStateStores": "store",

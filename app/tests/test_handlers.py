@@ -44,6 +44,7 @@ from hagent_app.pipeline.models import (
     ModelAccess,
     cut_tool_result,
 )
+from hagent_app.pipeline.rules import RulesComponent
 from hagent_app.pipeline.turns import TurnsComponent
 from hagent_app.providers import (
     ConfigKeySource,
@@ -60,7 +61,6 @@ from hagent_app.providers.decisions import (
 )
 from hagent_app.providers.prices import TokenUsage
 from hagent_app.router import InvocationRequest, InvocationResult, RouterComponent
-from hagent_app.rules import RulesComponent
 from hagent_app.scheduler import SchedulerComponent
 from hagent_app.skills.component import SkillsComponent
 from hagent_app.storage import migrate

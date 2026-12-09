@@ -34,8 +34,8 @@ from typing import Any
 
 from pydantic import ValidationError
 
-from hagent_app.rules.python import sandbox_problem
-from hagent_app.rules.spec import (
+from hagent_app.pipeline.rules.python import sandbox_problem
+from hagent_app.pipeline.rules.spec import (
     ALL_AGENT_TOOLS,
     ActionResponseItem,
     DecisionAction,
@@ -47,7 +47,7 @@ from hagent_app.rules.spec import (
     StoreFileItem,
     WriteSpec,
 )
-from hagent_app.rules.templates import TemplateError, check_template
+from hagent_app.pipeline.rules.templates import TemplateError, check_template
 from hagent_app.tools.base import Prepared, ToolContext, ToolEnv
 from hagent_app.tools.executor import ALL_TOOLS
 from hagent_app.tools.ha_tools import (

@@ -27,7 +27,7 @@ from datetime import date, datetime
 from decimal import Decimal
 from typing import TYPE_CHECKING, Any
 
-from hagent_app.rules.spec import (
+from hagent_app.pipeline.rules.spec import (
     PYTHON_CPU_SECONDS,
     PYTHON_WALL_SECONDS,
     PythonAction,

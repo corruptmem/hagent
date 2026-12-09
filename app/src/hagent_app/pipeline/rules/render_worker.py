@@ -1,4 +1,5 @@
-"""The template worker process (``python -I -m hagent_app.rules.render_worker``).
+"""The template worker process
+(``python -I -m hagent_app.pipeline.rules.render_worker``).
 
 The app starts a small pool of these processes (``rules.render_pool``). Each
 worker renders one rule template at a time with ``templates.render_sync``.
@@ -38,7 +39,7 @@ import sys
 from pathlib import Path
 from typing import Any, BinaryIO
 
-from hagent_app.rules.templates import (
+from hagent_app.pipeline.rules.templates import (
     MAX_OUTPUT,
     ScopedStates,
     TemplateClock,
