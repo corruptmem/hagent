@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-07 16:00'
-updated_date: '2026-12-09 16:58'
+updated_date: '2026-12-09 17:30'
 labels:
   - performance
   - app
@@ -62,4 +62,6 @@ Left for part 2: no app-authored brain commits (AC3), commit count before and af
 Lead decision for part 2 (2026-12-09, from the part 1 review): the app commits .hagent to its own brain ref in a separate bare repository that only the app writes (the agent repository as an alternate object store), with git plumbing at the end of each run and no checkout; the agent's main gets no app commits; the prune drops runs that main or the brain ref holds; code_turns.history_commit points at the brain ref commit; the brain ref can be squashed if it grows. Not chosen: pruning by age and size independent of git (breaks the brain-is-the-repository decision) and an app commit on main per run (the noise part 2 removes). Fix the rewrite gap (review S2) before part 2.
 
 2026-12-09 part 1 fix round (branch brain-delta, commit 7ecb5946), from the part 1 review. S1: a read takes the newest record that reads; a bad newest record or a bad base no longer hides older records; when records read but none parses, the read still fails (TASK-207 rule); the complete check reads the header line of each record of the chain. S2: write_files writes both temporary files first, then moves the log, then the index; recover rolls forward only when the temporary index fits the log, else deletes the temporary files. S3: when the log holds a form of a new secret value, the save writes each record again with the value replaced (relog). N1: a new log carries the keys of dropped records; snapshot-keys.jsonl of an older version counts. N2: run lock covers the index read only. N3: absolute rewrite bound 48 MiB at a complete record. N4: no temporary file stays after recover. N5: the list of a mixed run holds the old complete snapshot. N6: release note line in changes/TASK-200.md. N7: waits for part 2. Also: a new log of an interrupted record keeps the newest complete record.
+
+2026-12-09: part 1 (step log) merged into main; full check passed except a load-dependent test, fixed. Part 2 in progress.
 <!-- SECTION:NOTES:END -->
