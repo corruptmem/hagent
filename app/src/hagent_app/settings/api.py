@@ -51,7 +51,8 @@ if TYPE_CHECKING:
     from hagent_app.settings.component import SettingsComponent
 
 _BASE = "/api/settings"
-_KEY = _BASE + "/keys/{provider:openai|openrouter}"
+# Each provider of ``PROVIDERS`` (TASK-195: also ``anthropic``).
+_KEY = _BASE + "/keys/{provider:" + "|".join(PROVIDERS) + "}"
 _ENTRY = _BASE + "/history/{entry_id:[0-9]{1,12}}"
 _MAX_HISTORY = 200
 
@@ -175,6 +176,8 @@ def setting_defaults(base: ProvidersConfig) -> dict[str, Any]:
         "price_overrides": dict(base.price_overrides),
         "genai_prices_auto_update": base.genai_prices_auto_update,
         "openrouter_anthropic_first_party": base.openrouter_anthropic_first_party,
+        "anthropic_max_output_tokens": base.anthropic_max_output_tokens,
+        "compaction_max_output_tokens": base.compaction_max_output_tokens,
         "cache_lifetime_overrides": dict(base.cache_lifetime_overrides),
         "no_agent_daily_budget_usd": base.installation_daily_budget_usd,
         "pin_notify": {"users": [], "services": []},

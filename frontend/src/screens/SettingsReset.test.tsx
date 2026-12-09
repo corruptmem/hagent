@@ -67,6 +67,7 @@ function makeSettings(
         default_source: "options",
       },
       openrouter: { set: false, hint: null, source: null },
+      anthropic: { set: false, hint: null, source: null },
     },
     settings,
     defaults: DEFAULTS as unknown as Record<string, unknown>,
@@ -326,8 +327,8 @@ describe("settings defaults", () => {
       names: ["pipeline.daily_budget_usd"],
       before: { ...stored(), "pipeline.daily_budget_usd": 3 },
       after: stored(),
-      keys_before: { openai: false, openrouter: false },
-      keys_after: { openai: false, openrouter: false },
+      keys_before: { openai: false, openrouter: false, anthropic: false },
+      keys_after: { openai: false, openrouter: false, anthropic: false },
       restored_from: null,
     };
     const api = settingsApi(

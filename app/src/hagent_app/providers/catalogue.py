@@ -5,8 +5,9 @@ for each provider, with the facts that the app has about each model. It
 has no store of its own. It joins three sources:
 
 1. genai-prices, the price library of Pydantic AI. Its data snapshot lists
-   the models of the ``openai`` and ``openrouter`` providers, with the
-   name, the context window and the prices. With the setting
+   the models of the ``openai``, ``openrouter`` and ``anthropic`` providers,
+   with the name, the context window and the prices. The ``anthropic``
+   provider (TASK-195) lists only the Claude models (``claude-*``). With the setting
    ``genai_prices_auto_update``, genai-prices fetches its newest data once
    an hour; the catalogue reads the snapshot that is active.
 2. The OpenRouter model list (``openrouter_prices.py``), fetched once a day
@@ -14,8 +15,9 @@ has no store of its own. It joins three sources:
    yet, and the context length, the reasoning support and the first-seen
    time of each model.
 3. The Pydantic AI model profiles. They give the reasoning support and the
-   reasoning efforts of a model (``openai_model_profile``, and the
-   OpenRouter profile for an OpenRouter ID).
+   reasoning efforts of a model (``openai_model_profile``, the OpenRouter
+   profile for an OpenRouter ID, and the Anthropic profile for a direct
+   Claude model).
 
 For an OpenRouter model, a fact of the OpenRouter list wins over a fact of
 genai-prices, because the list is the newer source.
@@ -52,7 +54,7 @@ if TYPE_CHECKING:
 
 _LOG = logging.getLogger(__name__)
 
-CATALOGUE_PROVIDERS = ("openai", "openrouter")
+CATALOGUE_PROVIDERS = ("openai", "openrouter", "anthropic")
 
 
 @dataclass(frozen=True, slots=True)
@@ -123,6 +125,16 @@ def _openrouter_profile_reasoning(model: str) -> bool | None:
     if profile is None:
         return None
     return bool(profile.get("supports_thinking"))
+
+
+def _anthropic_reasoning(model: str) -> bool | None:
+    """The reasoning support of a direct Claude model (Anthropic profile)."""
+    from pydantic_ai.providers.anthropic import (  # noqa: PLC0415 - heavy import
+        AnthropicProvider,
+    )
+
+    profile = AnthropicProvider.model_profile(model)
+    return None if profile is None else bool(profile.get("supports_thinking"))
 
 
 def _genai_models(provider_id: str) -> list[ModelInfo]:
@@ -199,6 +211,18 @@ class ModelCatalogue:
                 rates=_genai_entry_rates(info, now),
                 reasoning=reasoning,
                 reasoning_efforts=efforts,
+                sources=("genai-prices",),
+            )
+        for info in _genai_models("anthropic"):
+            if info.deprecated or not info.id.startswith("claude-"):
+                continue
+            out["anthropic", info.id] = CatalogueEntry(
+                "anthropic",
+                info.id,
+                name=info.name,
+                context_window=info.context_window,
+                rates=_genai_entry_rates(info, now),
+                reasoning=_anthropic_reasoning(info.id),
                 sources=("genai-prices",),
             )
         genai_openrouter = {

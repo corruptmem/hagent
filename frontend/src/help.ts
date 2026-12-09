@@ -377,7 +377,7 @@ export const DEFINITION_FIELDS: Record<string, FieldText> = {
   },
   "capabilities.native_compaction": {
     label: "Provider compaction",
-    help: "Code agents only. When the context is above its target, the provider compacts the history where the model supports it (OpenAI Responses). Other models use the compaction of the app. The compaction call counts against the agent budget. On by default.",
+    help: "Code agents only. When the context is above its target, the provider compacts the history where the model supports it (OpenAI Responses, and Claude models on the direct Anthropic provider). Other models, also Claude models through OpenRouter, use the compaction of the app. The compaction call counts against the agent budget. On by default.",
   },
   "capabilities.cache_expiry_compaction": {
     label: "Compaction before the cache expires",
@@ -806,6 +806,14 @@ export const SETTINGS_FIELDS: Record<string, FieldText> = {
     label: "Send Claude models on OpenRouter to Anthropic only",
     help: "On: each OpenRouter call of an anthropic/* model goes to the first-party Anthropic API, with no fallback to another upstream provider such as Amazon Bedrock or Google Vertex. Each upstream has its own prompt cache, so one upstream keeps the cache of an agent in one place. When Anthropic is not available, the call fails. Off: OpenRouter selects the upstream. A change applies from the next turn of each agent, without a restart. A turn in progress keeps the old routing. The trace of each call shows the upstream. The default is on.",
   },
+  anthropic_max_output_tokens: {
+    label: "Anthropic output limit (tokens)",
+    help: "The output token limit (max_tokens) of each request of a chat model of the provider Anthropic. The app reserves the cost of this many output tokens before each request, so the daily budget limits a long reply. Thinking tokens count against the limit: a low value can stop a reply after a long thought. A value above the maximum of the model uses that maximum. Other providers do not use this setting. 1,024 to 128,000.",
+  },
+  compaction_max_output_tokens: {
+    label: "Anthropic compaction output limit (tokens)",
+    help: "The output token limit (max_tokens) of each compaction request of an Anthropic chat model. In a compaction, the model writes a summary of the conversation in place of the old messages. The summary and the thinking of the model must fit in the limit, else the compaction fails. The app reserves the cost of this many output tokens. 1,024 to 128,000.",
+  },
   decision_models: {
     label: "",
     name: "Decision models",
@@ -837,6 +845,10 @@ export const SETTINGS_FIELDS: Record<string, FieldText> = {
   "api_key.openrouter": {
     label: "OpenRouter",
     help: "The key for chat, decision and embedding calls through OpenRouter.",
+  },
+  "api_key.anthropic": {
+    label: "Anthropic",
+    help: "The key for chat calls to Claude models through the Anthropic API. Claude models there compact the history at the provider, where the agent allows it. Anthropic has no decision models and no embeddings, and the app reads no credit balance for it.",
   },
   "embedding.provider": {
     label: "Provider",
@@ -909,6 +921,11 @@ export const SETTINGS_SECTIONS = {
     title: "Prompt cache",
     intro:
       "The cache lifetime is how long the provider keeps the prompt cache of an agent. A longer lifetime keeps the cache warm for agents that run less often, but a cache write can cost more.",
+  },
+  outputLimits: {
+    title: "Output limits",
+    intro:
+      "The most output tokens of one request. The app reserves the cost of the full limit before the request, and the daily budget must hold that reservation.",
   },
   workspace: {
     title: "Workspaces",

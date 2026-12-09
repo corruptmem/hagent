@@ -12,6 +12,8 @@ export const GENERAL_SETTINGS = [
   "price_overrides",
   "genai_prices_auto_update",
   "openrouter_anthropic_first_party",
+  "anthropic_max_output_tokens",
+  "compaction_max_output_tokens",
   "cache_lifetime_overrides",
   "no_agent_daily_budget_usd",
   "pin_notify",
@@ -61,6 +63,7 @@ export function settingsBody(change: {
     keys: change.keys ?? {
       openai: { set: true, hint: "…abcd", source: "options" },
       openrouter: { set: false, hint: null, source: null },
+      anthropic: { set: false, hint: null, source: null },
     },
     settings: stored(change.settings),
     defaults: stored(change.defaults),

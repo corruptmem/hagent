@@ -156,6 +156,8 @@ GENERAL_SETTINGS = (
     "price_overrides",
     "genai_prices_auto_update",
     "openrouter_anthropic_first_party",
+    "anthropic_max_output_tokens",
+    "compaction_max_output_tokens",
     "cache_lifetime_overrides",
     "no_agent_daily_budget_usd",
     "pin_notify",
@@ -276,6 +278,9 @@ def legacy_names(names: Iterable[str]) -> tuple[str, ...]:
 
 
 Usd = Annotated[float, Field(ge=0, le=10000, allow_inf_nan=False)]
+# TASK-195: an output token limit (``max_tokens``) of a request. Claude
+# models give at most 128,000 output tokens.
+OutputTokens = Annotated[int, Field(ge=1024, le=128_000)]
 Rate = Annotated[float, Field(ge=0, le=100000, allow_inf_nan=False)]
 Multiplier = Annotated[float, Field(ge=0, le=100, allow_inf_nan=False)]
 
@@ -333,7 +338,7 @@ class DecisionModelEntry(_Strict):
 class JobModelEntry(_Strict):
     """The default model of a job of a code agent (TASK-168)."""
 
-    provider: Literal["openai", "openrouter"]
+    provider: Literal["openai", "openrouter", "anthropic"]
     model: Annotated[str, Field(min_length=1, max_length=200, pattern=r"^\S+$")]
     reasoning_effort: ReasoningEffort | None = None
 
@@ -403,6 +408,10 @@ class GeneralPatch(_Strict):
     # TASK-198: send the OpenRouter calls of anthropic/* models to the
     # first-party Anthropic upstream only.
     openrouter_anthropic_first_party: bool | None = None
+    # TASK-195: the ``max_tokens`` of the requests of a direct Anthropic
+    # chat model, and of its on-demand compaction requests.
+    anthropic_max_output_tokens: OutputTokens | None = None
+    compaction_max_output_tokens: OutputTokens | None = None
     cache_lifetime_overrides: dict[str, CacheLifetimeEntry] | None = None
     # TASK-208.4: the daily budget of the model calls that no agent makes
     # (for example the index of a knowledge store that a person changes).
