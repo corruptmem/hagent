@@ -23,7 +23,8 @@ Spec parts:
 - ``writes``: service calls on output entities, with data templates, and
   values of managed outputs (``output`` and a ``value`` template, task-64).
 - ``cache``: the rule result cache.
-- ``agreement`` and ``trial``: for backtests and trials (``hagent_app.backtest``).
+- ``agreement`` and ``trial``: for backtests and trials
+  (``hagent_app.pipeline.backtest``).
 """
 
 from __future__ import annotations

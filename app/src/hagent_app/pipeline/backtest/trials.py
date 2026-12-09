@@ -30,8 +30,8 @@ from collections.abc import Callable
 from typing import Any, Protocol
 
 from hagent_app.agents import Agent
-from hagent_app.backtest import store
-from hagent_app.backtest.evaluate import agreement
+from hagent_app.pipeline.backtest import store
+from hagent_app.pipeline.backtest.evaluate import agreement
 from hagent_app.pipeline.rules.spec import RuleSpec
 from hagent_app.pipeline.rules.stage import visible_entities
 from hagent_app.pipeline.rules.templates import (

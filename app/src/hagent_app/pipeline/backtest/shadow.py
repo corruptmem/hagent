@@ -60,10 +60,10 @@ from typing import Any
 
 from pydantic import ValidationError
 
-from hagent_app.backtest import store
-from hagent_app.backtest.evaluate import DryRunEvaluator, PastInvocation
-from hagent_app.backtest.store import Case
-from hagent_app.backtest.trials import BudgetReader
+from hagent_app.pipeline.backtest import store
+from hagent_app.pipeline.backtest.evaluate import DryRunEvaluator, PastInvocation
+from hagent_app.pipeline.backtest.store import Case
+from hagent_app.pipeline.backtest.trials import BudgetReader
 from hagent_app.pipeline.rules.spec import (
     DecisionAction,
     ModelAction,

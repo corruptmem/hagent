@@ -37,10 +37,10 @@ from typing import TYPE_CHECKING, Any
 from hagent_app.agents import AgentReader
 from hagent_app.agents.api import agent_json, version_json
 from hagent_app.agents.models import AgentError
-from hagent_app.backtest import store as backtest_store
 from hagent_app.inspection import queries
 from hagent_app.inspection.api import cost_since, redact_secrets_text
 from hagent_app.link.secret import load_or_create_secret
+from hagent_app.pipeline.backtest import store as backtest_store
 from hagent_app.scheduler.redact import redact as redact_approval_ids
 from hagent_app.settings.api import settings_view
 from hagent_app.tools.base import ToolUnavailableError

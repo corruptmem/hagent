@@ -35,15 +35,15 @@ from typing import Any
 from pydantic import ValidationError
 
 from hagent_app.agents import Agent
-from hagent_app.backtest.evaluate import (
+from hagent_app.pipeline.backtest.evaluate import (
     MAX_SEEN_CHARS,
     PastInvocation,
     fixed_clock,
     past_states,
     sim_owner,
 )
-from hagent_app.backtest.records import item_key
-from hagent_app.backtest.runner import past_invocation
+from hagent_app.pipeline.backtest.records import item_key
+from hagent_app.pipeline.backtest.runner import past_invocation
 from hagent_app.pipeline.rules.spec import RuleSpec, TemplateAction
 from hagent_app.pipeline.rules.stage import visible_entities
 from hagent_app.pipeline.rules.templates import (

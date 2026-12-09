@@ -26,11 +26,11 @@ import pytest
 from hagent_app.agents import Agent, AgentReader, AgentsComponent, AgentService
 from hagent_app.agents.definition import AgentDefinition
 from hagent_app.app import App, default_components
-from hagent_app.backtest import store as backtest_store
 from hagent_app.config import Config
 from hagent_app.knowledge import KnowledgeComponent
 from hagent_app.link import LinkComponent
 from hagent_app.manage import ManageComponent
+from hagent_app.pipeline.backtest import store as backtest_store
 from hagent_app.settings import SettingsComponent
 from hagent_app.storage import Database
 from hagent_app.tools import ToolContext, ToolResult, ToolsComponent

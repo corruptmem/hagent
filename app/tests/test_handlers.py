@@ -36,8 +36,8 @@ import pytest
 from hagent_app.agents import Agent, AgentsComponent, AgentService
 from hagent_app.agents.definition import AgentDefinition
 from hagent_app.app import App, default_components
-from hagent_app.backtest import BacktestComponent
 from hagent_app.config import DATABASE_FILE, Config
+from hagent_app.pipeline.backtest import BacktestComponent
 from hagent_app.pipeline.handover import NOTICE_KEY
 from hagent_app.pipeline.models import (
     MAX_TOOL_RESULT_CHARS,

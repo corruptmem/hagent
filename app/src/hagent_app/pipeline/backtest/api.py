@@ -12,16 +12,16 @@ from typing import TYPE_CHECKING, Any
 
 from aiohttp import web
 
-from hagent_app.backtest import store
-from hagent_app.backtest.runner import BacktestError, BacktestOptions
 from hagent_app.http.errors import ApiError, json_response, read_json
 from hagent_app.pipeline.author import authored
+from hagent_app.pipeline.backtest import store
+from hagent_app.pipeline.backtest.runner import BacktestError, BacktestOptions
 from hagent_app.pipeline.rules.templates import TemplateError, check_template
 from hagent_app.tools.stores import StoreError
 
 if TYPE_CHECKING:
     from hagent_app.agents import Agent
-    from hagent_app.backtest.component import BacktestComponent
+    from hagent_app.pipeline.backtest.component import BacktestComponent
 
 _ID = "{agent_id:[a-f0-9]{32}}"
 _RULE = "{rule_id:[a-f0-9]{32}}"

@@ -50,10 +50,10 @@ from typing import TYPE_CHECKING, Any
 from pydantic import ValidationError
 
 from hagent_app.agents import Agent
-from hagent_app.backtest import store
-from hagent_app.backtest.config import BacktestConfig
-from hagent_app.backtest.evaluate import DryRunEvaluator, PastInvocation
-from hagent_app.backtest.store import Case, Totals
+from hagent_app.pipeline.backtest import store
+from hagent_app.pipeline.backtest.config import BacktestConfig
+from hagent_app.pipeline.backtest.evaluate import DryRunEvaluator, PastInvocation
+from hagent_app.pipeline.backtest.store import Case, Totals
 from hagent_app.pipeline.rules.spec import (
     DecisionAction,
     ModelAction,
@@ -74,7 +74,7 @@ from hagent_app.storage import Database
 from hagent_app.tools.stores import StoreError
 
 if TYPE_CHECKING:
-    from hagent_app.backtest.trials import BudgetReader
+    from hagent_app.pipeline.backtest.trials import BudgetReader
 
 _LOG = logging.getLogger(__name__)
 

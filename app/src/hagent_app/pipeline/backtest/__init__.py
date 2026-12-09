@@ -3,9 +3,13 @@
 See ``app/README.md`` (section "Backtests and trials").
 """
 
-from hagent_app.backtest.component import BacktestComponent
-from hagent_app.backtest.config import BacktestConfig
-from hagent_app.backtest.runner import Backtester, BacktestError, BacktestOptions
+from hagent_app.pipeline.backtest.component import BacktestComponent
+from hagent_app.pipeline.backtest.config import BacktestConfig
+from hagent_app.pipeline.backtest.runner import (
+    Backtester,
+    BacktestError,
+    BacktestOptions,
+)
 
 __all__ = [
     "BacktestComponent",

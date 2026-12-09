@@ -117,7 +117,6 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
     section 6.1), except on the integration link path. ``UiComponent``
     serves the UI files on every path that does not start with ``api/``.
     """
-    from hagent_app.backtest import BacktestComponent  # noqa: PLC0415 - import cycle
     from hagent_app.builtin import BuiltinComponent  # noqa: PLC0415 - import cycle
     from hagent_app.chat import ChatComponent  # noqa: PLC0415 - import cycle
     from hagent_app.chat.model_choice import ModelChoiceCheck  # noqa: PLC0415
@@ -136,6 +135,7 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
     from hagent_app.pins.component import (  # noqa: PLC0415 - import cycle
         PinsComponent,
     )
+    from hagent_app.pipeline.backtest import BacktestComponent  # noqa: PLC0415 - import cycle
     from hagent_app.pipeline.component import (  # noqa: PLC0415 - import cycle
         PipelineComponent,
     )

@@ -39,24 +39,28 @@ from aiohttp import web
 from pydantic import ValidationError
 
 from hagent_app.agents import Agent, AgentReader
-from hagent_app.backtest import records
-from hagent_app.backtest import store as backtest_store
-from hagent_app.backtest.config import BacktestConfig
-from hagent_app.backtest.evaluate import DryRunEvaluator
-from hagent_app.backtest.records import (
+from hagent_app.pipeline.backtest import records
+from hagent_app.pipeline.backtest import store as backtest_store
+from hagent_app.pipeline.backtest.config import BacktestConfig
+from hagent_app.pipeline.backtest.evaluate import DryRunEvaluator
+from hagent_app.pipeline.backtest.records import (
     Recorder,
     RecordingContextCollector,
     RecordingDecisions,
 )
-from hagent_app.backtest.runner import Backtester, BacktestOptions, invocation_owner
-from hagent_app.backtest.shadow import ShadowRunner
-from hagent_app.backtest.simulate import (
+from hagent_app.pipeline.backtest.runner import (
+    Backtester,
+    BacktestOptions,
+    invocation_owner,
+)
+from hagent_app.pipeline.backtest.shadow import ShadowRunner
+from hagent_app.pipeline.backtest.simulate import (
     TemplateTester,
     TemplateTestError,
     parse_spec,
     rule_template,
 )
-from hagent_app.backtest.trials import BudgetReader, TrialRunner, TurnRunner
+from hagent_app.pipeline.backtest.trials import BudgetReader, TrialRunner, TurnRunner
 from hagent_app.pipeline.rules.config import RulesConfig
 from hagent_app.pipeline.rules.spec import RuleSpec
 from hagent_app.providers.decisions import DecisionClient
@@ -230,7 +234,7 @@ class BacktestComponent:
 
     def routes(self) -> list[web.RouteDef]:
         """The rule routes of the management API (``docs/api.md``)."""
-        from hagent_app.backtest.api import RulesApi  # noqa: PLC0415 - import cycle
+        from hagent_app.pipeline.backtest.api import RulesApi  # noqa: PLC0415 - import cycle
 
         return RulesApi(self._running).routes()
 
