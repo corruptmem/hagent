@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-11-28 04:39'
-updated_date: '2026-12-09 11:16'
+updated_date: '2026-12-09 11:37'
 labels:
   - code-first
 dependencies:
@@ -27,9 +27,9 @@ Push `main` from the app after each commit when the core sets a remote (design s
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
 - [ ] #1 With `code_agents` off, no behaviour changes, and a test proves it
-- [ ] #2 The push secret never enters the working tree, the sandbox or the logs
-- [ ] #3 A public remote needs a second confirmation, and a daily check warns when visibility changes
-- [ ] #4 A push failure does not block commits; the app retries with backoff and shows the state
+- [x] #2 The push secret never enters the working tree, the sandbox or the logs
+- [x] #3 A public remote needs a second confirmation, and a daily check warns when visibility changes
+- [x] #4 A push failure does not block commits; the app retries with backoff and shows the state
 <!-- AC:END -->
 
 ## Implementation Plan
@@ -43,3 +43,23 @@ Build the push machinery against injected inputs; record the operator decisions 
 5. Read-only state route, docs/api.md, design-code-first section 21.
 6. Tests offline with a local bare repository (file protocol in tests only), example.invalid hosts.
 <!-- SECTION:PLAN:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Batch 6: the push machinery is built and tested; the sources of the remote and the secret are open (operator decisions below), so no agent pushes yet. Keep In Progress.
+Built:
+- repos/remote.py: RemoteConfig (url, push, allow_public), check_url (https, ssh, user@host:path; no credentials in the URL; file:// only for the test transport), anonymous_url (HTTPS form for the public check), PushSecret (token or key), credential() (token via an app askpass program and the process environment; key in a 0600 file in a new 0700 folder under <data>/agents/.push; folder removed in finally; ssh BatchMode=yes, accept-new into a known hosts file in the git directory), redact(), PushState JSON hagent-push.json in the git directory.
+- repos/git.py: internal steps push (by URL, refs/heads/main:refs/heads/main, no force, no named remote) and ls-remote, with their own protocol allowlist (https, ssh); Git.on_commit hook after each commit that moves main.
+- repos/push.py: RemotePusher: nudge from RepoService.on_commit, one push per agent at a time (a nudge during a push runs one more), waits for the repository lock but pushes without it, backoff 60 s doubling to 1 h, a nudge before retry_at waits, public check before the first push to a URL and daily from the maintenance pass (warning and changed_at on a change), public remote needs allow_public, no_push_secret error.
+- ReposComponent: remote and push_secret sources (default None: no push), pusher started with the service, maintain() per agent in the hourly pass. Storage route: new field push (state or null). docs/api.md and design-code-first section 21 (as built + open decisions).
+Tests: app/tests/test_code_push.py (38 tests, real git, local bare repo as remote over the test-only file protocol, example.invalid hosts): no remote runs no remote step and writes no state; push off; commit pushes main and two more commits push again; no remote/tracking ref in the git dir; the token never on argv, in tree, git dir, bare repo, state or logs, scratch folder empty; failure keeps the commit, error + retry_at, nudge waits, delay doubles and caps, fixed remote pushes; no secret waits; public remote needs allow_public; daily check warns on change; new URL new state; no tool can run push/ls-remote/fetch; production transport refuses file; URL rules; key file mode and removal; redact. With test_code_repack: 53 passed. ruff, mypy clean.
+AC1 not ticked: the setting code_agents is gone (TASK-82.1). The analogue (no remote set: no remote step, no task, no state) is tested. Please reword AC1.
+AC2-AC4 ticked for the machinery; they hold for users only once the sources exist.
+Open operator decisions:
+1. Secret store: no store exists (API keys are settings). Where the push secret lives, how the operator sets it (route, HA app option), token, deploy key or both. Its values must join inspect_secrets for the redaction.
+2. Remote settings: the URL, push and allow_public belong in the definition and the [core] block of agent.toml (design 7.1); a new definition field needs a control in the agent form (frontend fixture test).
+3. SSH host keys: trust on first use now; pin a key instead?
+4. Diverged remote: no force push; force or mirror mode is the operator's choice.
+5. Token user name: x-access-token (GitHub); other hosts can need another name.
+<!-- SECTION:NOTES:END -->

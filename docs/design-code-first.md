@@ -4235,6 +4235,63 @@ until the switch.
   check each day and warns when the result changes.
 - The app never fetches from the remote (section 7.2).
 
+**As built (TASK-66.11, part).** The push machinery is in place. The
+sources of the remote and of the secret are open (see below), so no agent
+pushes yet.
+
+- `RemotePusher` (`app/src/hagent_app/repos/push.py`) pushes `main` of an
+  agent with a remote. `RepoService` calls it after each commit that
+  moves `main` (`on_commit`), and the hourly maintenance pass of the
+  repos component calls it too. So a missed call heals within an hour.
+  With no remote, it runs no git command, starts no task and writes no
+  state.
+- One push of an agent runs at a time. The push waits until the
+  repository lock is free (a commit or a repack ends) and reads `main`
+  under it. The network step runs without the lock.
+- `Git.push` and `Git.ls_remote` are internal steps: no tool can run them.
+  They name the remote by URL, so the git directory gets no remote and no
+  tracking ref. They allow only the https and ssh protocols. The push has
+  no force: a remote with other commits refuses it, and the error stays
+  until the operator acts.
+- The URL is `https://`, `ssh://` or `user@host:path`. A URL with a user
+  name (HTTPS), a password or a token is refused, because git writes the
+  URL into its error text (`repos/remote.py`, `check_url`).
+- The secret never goes on the command line, into the URL, into the git
+  configuration or into the tree. A token goes to an askpass program of
+  the app through the environment of the git process. An SSH key goes to
+  a file with mode 0600 in a new folder with mode 0700 under
+  `<data>/agents/.push`. The folder goes after each step. SSH runs with
+  `BatchMode=yes` and its own known hosts file in the git directory: the
+  first push trusts the host key, and a changed key fails each later
+  push. The app removes the secret from each error text before it keeps
+  or logs it.
+- A failure does not block a commit. The app keeps the error and tries
+  again after 60 seconds, then after a delay that doubles up to one hour.
+  An earlier commit waits for the retry time.
+- The public check runs `git ls-remote` with no credential on the HTTPS
+  form of the URL (`git@host:owner/repo` gives
+  `https://host/owner/repo`), before the first push to a URL and then
+  once a day. A public remote gets a push only when the operator sets
+  `allow_public`. A change of the result logs a warning.
+- The state is JSON in the git directory (`hagent-push.json`). The
+  storage route shows it (`docs/api.md`, "Show the git size").
+
+Open decisions of the operator:
+
+- **Secret store.** The app has no store for a push secret. The API keys
+  are settings. Where the secret lives, how the operator sets it, and if
+  the app takes a token, a deploy key or both. The store must give its
+  values to the redaction of secret values (`inspect_secrets`).
+- **Remote settings.** The URL, `push` and `allow_public` belong in the
+  definition (section 7.1) and in the `[core]` block of `agent.toml`. A new
+  definition field needs a control in the agent form.
+- **Host keys.** The first push trusts the SSH host key. The operator can
+  want a pinned key instead.
+- **A remote with other commits.** The push has no force. A force push or
+  a mirror mode is a choice of the operator.
+- **User name of a token.** The askpass gives `x-access-token` (GitHub).
+  Another host can need another name.
+
 ## 22. Build order
 
 The Backlog epic TASK-66 holds one subtask for each step. Each step works behind

@@ -70,6 +70,7 @@ from hagent_app.envs.store import EnvStore
 from hagent_app.harness.descriptor import Feature, has
 from hagent_app.repos import accepted, brain
 from hagent_app.repos.git import APP, BRANCH_REF, OPERATOR, Git, GitError
+from hagent_app.repos.remote import PUSH_FILE, PushState, load_state
 from hagent_app.repos.render import (
     AGENT_TOML,
     AGENTS_MD,
@@ -375,7 +376,10 @@ class RepoService:
         self._db = db
         self._root = root
         self._owner = owner
-        self._git = git or (lambda p: Git(p.git_dir, p.tree, p.home))
+        self._factory = git or (lambda p: Git(p.git_dir, p.tree, p.home))
+        # Called with the agent ID after each commit that moves ``main``
+        # (TASK-66.11: ``RemotePusher.nudge``). It must not block.
+        self.on_commit: Callable[[str], None] | None = None
         self._reader = AgentReader(db)
         self._envs = envs or EnvStore(db)
         self._locks: dict[str, asyncio.Lock] = {}
@@ -413,6 +417,26 @@ class RepoService:
     def git(self, agent_id: str) -> Git:
         """The hardened git runner of the repository of ``agent_id``."""
         return self._git(self.paths(agent_id))
+
+    def _git(self, paths: RepoPaths) -> Git:
+        """The git runner of ``paths``. Each commit that it makes calls
+        ``on_commit`` with the agent ID."""
+        git = self._factory(paths)
+        agent_id = paths.base.name
+        git.on_commit = lambda _sha: self._committed(agent_id)
+        return git
+
+    def _committed(self, agent_id: str) -> None:
+        if self.on_commit is not None:
+            self.on_commit(agent_id)
+
+    async def push_state(self, agent_id: str) -> PushState | None:
+        """The stored push state of ``agent_id`` (TASK-66.11), or ``None``
+        when the repository has never had a remote."""
+        git_dir = self.paths(agent_id).git_dir
+        if not await asyncio.to_thread((git_dir / PUSH_FILE).is_file):
+            return None
+        return await asyncio.to_thread(load_state, git_dir)
 
     def lock(self, agent_id: str) -> asyncio.Lock:
         """The repository lock of ``agent_id``. The app holds it only for git
