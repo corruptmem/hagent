@@ -22,9 +22,9 @@ from typing import TYPE_CHECKING, Any
 from aiohttp import web
 
 from hagent_app.agents.store import find_agent
-from hagent_app.guardrails import rollback
 from hagent_app.harness.kinds import PIPELINE
 from hagent_app.http.errors import ApiError, json_response
+from hagent_app.pipeline import rollback
 from hagent_app.pipeline.harness import PipelineHarness
 
 if TYPE_CHECKING:

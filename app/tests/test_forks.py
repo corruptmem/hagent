@@ -34,7 +34,7 @@ from hagent_app.agents import Agent
 from hagent_app.agents.definition import AgentDefinition
 from hagent_app.chat import queries as chat_queries
 from hagent_app.config import ConfigError
-from hagent_app.guardrails import rollback
+from hagent_app.pipeline import rollback
 from hagent_app.pipeline.forks import ForkError, fork_request
 from hagent_app.pipeline.rules.spec import RuleSpec
 from hagent_app.pipeline.turns.prompt import FORK_TASK_NOTE

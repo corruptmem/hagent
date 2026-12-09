@@ -23,10 +23,10 @@ from hagent_app.app import AppContext
 from hagent_app.code.records import CodeRecord
 from hagent_app.code.waker import failure_of
 from hagent_app.config import Config
-from hagent_app.guardrails import rollback
 from hagent_app.ha import state_cache
 from hagent_app.ha.state_cache import OUTAGE_BOUND, OUTAGE_GRACE, StateCache
 from hagent_app.outputs.staleness import StaleOutput
+from hagent_app.pipeline import rollback
 from hagent_app.pipeline.stage import HandlerStep, RuleOutcome, RuleRequest
 from hagent_app.router import InvocationRequest
 from hagent_app.router import outage as router_outage

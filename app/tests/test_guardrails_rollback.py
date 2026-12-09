@@ -30,10 +30,10 @@ from aiohttp.test_utils import TestClient, TestServer
 from hagent_app.agents import Agent, AgentDefinition, AgentsComponent
 from hagent_app.app import App, AppContext, default_components
 from hagent_app.config import Config
-from hagent_app.guardrails import rollback
-from hagent_app.guardrails.component import GuardrailsComponent
 from hagent_app.http import HttpServer
+from hagent_app.pipeline import rollback
 from hagent_app.pipeline import store as pipeline_store
+from hagent_app.pipeline.guardrails import GuardrailsComponent
 from hagent_app.pipeline.rules import AgentStateStores, RuleStore
 from hagent_app.pipeline.service import PipelineService
 from hagent_app.pipeline.turns import TurnInput, TurnResult
