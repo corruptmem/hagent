@@ -30,9 +30,10 @@ from hagent_app.code.api import CodeApi
 from hagent_app.code.calls import CodeCalls
 from hagent_app.code.contract import invocation_data
 from hagent_app.outputs.spec import OutputSpec
+from hagent_app.pipeline.tools import ALL_TOOLS
 from hagent_app.repos.render import core_block
 from hagent_app.tools.base import ShadowEntry, ToolContext
-from hagent_app.tools.executor import ALL_TOOLS, CODE_TOOL_NAMES, ToolExecutor
+from hagent_app.tools.executor import CODE_TOOL_NAMES, ToolExecutor
 from hagent_app.tools.shadow import (
     MAX_ARGUMENT_CHARS,
     ShadowLog,

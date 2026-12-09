@@ -27,10 +27,10 @@ from hagent_app.chat import queries
 from hagent_app.chat.api import ChatApi
 from hagent_app.chat.model_choice import Choice, ModelChoiceCheck
 from hagent_app.code.message_model import MODEL_KEY
+from hagent_app.common.errors import TurnsUnavailableError
 from hagent_app.common.reviews import SYSTEM_SOURCE, FollowUp
 from hagent_app.harness.descriptor import Feature, has
 from hagent_app.http.errors import ApiError
-from hagent_app.pipeline.turns.component import TurnsUnavailableError
 from hagent_app.providers.errors import BudgetExceededError
 from hagent_app.providers.meter import BudgetWait, OperatorTurn, current_operator
 from hagent_app.router.errors import RouterNotRunningError

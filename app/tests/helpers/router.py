@@ -12,7 +12,10 @@ from typing import Any
 from hagent_app.code.harness import CodeHarness
 from hagent_app.harness.kinds import PIPELINE
 from hagent_app.pipeline.harness import PipelineHarness
+from hagent_app.pipeline.rules.checks import PipelineRuleChecks
+from hagent_app.pipeline.tools import PIPELINE_TOOLS
 from hagent_app.router import RouterComponent
+from hagent_app.tools import ToolsComponent
 
 
 def make_router(
@@ -35,3 +38,11 @@ def pipeline_of(router: RouterComponent) -> PipelineHarness:
     harness = router.harnesses.get(PIPELINE.kind)
     assert isinstance(harness, PipelineHarness)
     return harness
+
+
+def with_pipeline_tools(tools: ToolsComponent) -> ToolsComponent:
+    """``tools`` with the pipeline tools and the rule checks, as
+    ``default_components`` gives them (TASK-208.5)."""
+    tools.harness_tools = PIPELINE_TOOLS
+    tools.rule_checks = PipelineRuleChecks()
+    return tools

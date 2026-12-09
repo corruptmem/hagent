@@ -151,6 +151,10 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
         PipelineHarness,
     )
     from hagent_app.pipeline.rules import RulesComponent  # noqa: PLC0415 - import cycle
+    from hagent_app.pipeline.rules.checks import (  # noqa: PLC0415 - import cycle
+        PipelineRuleChecks,
+    )
+    from hagent_app.pipeline.tools import PIPELINE_TOOLS  # noqa: PLC0415 - import cycle
     from hagent_app.pipeline.turns import TurnsComponent  # noqa: PLC0415 - import cycle
     from hagent_app.pipeline.turns.component import (  # noqa: PLC0415 - import cycle
         provider_chat_model,
@@ -376,6 +380,10 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
     # A pipeline write refuses a model that the app does not know (TASK-157).
     rules.models.known = providers.model_known
     tools.models = rules.models
+    # The pipeline tools and the rule checks of the self state tools
+    # (TASK-208.5).
+    tools.harness_tools = PIPELINE_TOOLS
+    tools.rule_checks = PipelineRuleChecks()
     backtest.rules = rules
     backtest.turns = turns
     http.add_routes(backtest.routes())

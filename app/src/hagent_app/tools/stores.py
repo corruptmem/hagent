@@ -463,6 +463,24 @@ class PinAccess(Protocol):
         ...
 
 
+class RuleChecks(Protocol):
+    """The checks of a rule spec of the ``self`` state tools (task-13).
+
+    The pipeline harness implements it (``pipeline/rules/checks.py``,
+    TASK-208.5). ``check`` checks the spec and returns its stored form.
+    ``check_refs`` checks the skill references, the sub-agent target and
+    the output keys of a handler.
+    """
+
+    def check(self, ctx: Any, env: Any, spec: Any) -> dict[str, Any]:
+        """Check the spec. Raise ``ScopeDeniedError``."""
+        ...
+
+    async def check_refs(self, ctx: Any, env: Any, spec: dict[str, Any]) -> None:
+        """Check the references of the spec. Raise ``ScopeDeniedError``."""
+        ...
+
+
 class ForkAccess(Protocol):
     """Forks of the invocation agent, for ``self.fork`` (task-58).
 

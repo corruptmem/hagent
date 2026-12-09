@@ -33,9 +33,9 @@ from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
+from hagent_app.common.decisions import answer_data
 from hagent_app.pipeline.rules.context import ContextCollector
 from hagent_app.pipeline.rules.spec import ContextItem
-from hagent_app.pipeline.rules.stage import answer_data
 from hagent_app.providers.decisions import (
     DecisionClient,
     DecisionRequest,

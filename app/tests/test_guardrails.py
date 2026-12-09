@@ -31,6 +31,7 @@ from hagent_app.guardrails.runtime import (
 from hagent_app.pipeline import store as pipeline_store
 from hagent_app.pipeline.rules import AgentStateStores, RuleEngine, RuleStore
 from hagent_app.pipeline.stage import RuleOutcome, RuleRequest
+from hagent_app.pipeline.tools import ALL_TOOLS
 from hagent_app.providers import BudgetExceededError, DecisionModel, DecisionRequest
 from hagent_app.providers.allowed_models import (
     ModelNotAllowedError,
@@ -300,6 +301,7 @@ async def rule_env(tmp_path: Path) -> AsyncIterator[RuleEnv]:
         executor = ToolExecutor(
             replace(h.executor.env, agent_state=AgentStateStores({"rule": store})),
             h.audit,
+            tools=ALL_TOOLS,
         )
         decisions = FakeDecisions()
         engine = RuleEngine(

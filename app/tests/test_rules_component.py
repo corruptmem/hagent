@@ -16,7 +16,7 @@ from hagent_app.pipeline.turns.models import TurnInput, TurnRecord, TurnResult
 from hagent_app.router import InvocationRequest, RouterComponent
 from hagent_app.router import store as router_store
 from hagent_app.tools import StateView, ToolContext, ToolsComponent
-from helpers.router import make_router
+from helpers.router import make_router, with_pipeline_tools
 from helpers.tools import Harness, harness
 from helpers.wait import wait_until
 
@@ -64,7 +64,7 @@ async def env(tmp_path: Path) -> AsyncIterator[Env]:
         h.ha.time_zone = "Europe/London"
         config = Config(ha_url=h.ha.url, ha_token=h.ha.token, data_dir=tmp_path)
         ctx = AppContext(config, h.db, h.client, h.states, "test-installation")
-        tools = ToolsComponent()
+        tools = with_pipeline_tools(ToolsComponent())
         rules = RulesComponent(tools, NoProviders())
         tools.agent_state = rules.agent_state
         turns = FakeTurns()

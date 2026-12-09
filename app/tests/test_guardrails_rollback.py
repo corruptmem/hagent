@@ -36,6 +36,7 @@ from hagent_app.pipeline import store as pipeline_store
 from hagent_app.pipeline.guardrails import GuardrailsComponent
 from hagent_app.pipeline.rules import AgentStateStores, RuleStore
 from hagent_app.pipeline.service import PipelineService
+from hagent_app.pipeline.tools import ALL_TOOLS
 from hagent_app.pipeline.turns import TurnInput, TurnResult
 from hagent_app.router import InvocationRequest, RouterComponent
 from hagent_app.router import store as router_store
@@ -171,6 +172,7 @@ async def env(tmp_path: Path) -> AsyncIterator[Env]:
         executor = ToolExecutor(
             replace(h.executor.env, agent_state=AgentStateStores({"rule": store})),
             h.audit,
+            tools=ALL_TOOLS,
         )
         yield Env(h, executor, datetime.now(UTC))
 

@@ -61,11 +61,11 @@ from apscheduler.triggers.date import DateTrigger
 from apscheduler.triggers.interval import IntervalTrigger
 
 from hagent_app.agents import Agent, AgentReader
+from hagent_app.common.author import change_author
 from hagent_app.common.reviews import REVIEW_KEY, TRIGGER_REVIEW, WAKE_UP_SOURCE
 from hagent_app.harness.descriptor import Feature, has
 from hagent_app.http.events import ChangeEvent, ChangeEvents
 from hagent_app.own_writes import Classified, OwnWriteTracker
-from hagent_app.pipeline.author import change_author
 from hagent_app.router.models import InvocationRequest, InvocationResult
 from hagent_app.scheduler import store
 from hagent_app.scheduler.config import SchedulerConfig

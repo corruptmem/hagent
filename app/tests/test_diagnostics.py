@@ -40,7 +40,7 @@ from hagent_app.diagnostics.memory import (
 )
 from hagent_app.http import HttpServer
 from hagent_app.ingress import IngressGuard
-from hagent_app.tools.executor import ALL_TOOLS
+from hagent_app.pipeline.tools import ALL_TOOLS
 
 SRC = Path(__file__).resolve().parents[1] / "src" / "hagent_app"
 APP_PID = 100

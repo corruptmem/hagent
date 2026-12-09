@@ -41,7 +41,7 @@ from hagent_app.providers.prices import TokenUsage
 from hagent_app.router import InvocationRequest, RouterComponent
 from hagent_app.router.models import InvocationResult
 from hagent_app.tools import StateView, ToolContext, ToolsComponent
-from helpers.router import make_router
+from helpers.router import make_router, with_pipeline_tools
 from helpers.sandbox import SandboxSource, probe_or_skip
 from helpers.tools import Harness, harness
 from helpers.wait import wait_until
@@ -277,7 +277,7 @@ async def _start(tmp_path: Path, sandbox: Any = None) -> AsyncIterator[Env]:
         h.ha.time_zone = "Europe/London"
         config = Config(ha_url=h.ha.url, ha_token=h.ha.token, data_dir=tmp_path)
         ctx = AppContext(config, h.db, h.client, h.states, "test-installation")
-        tools = ToolsComponent()
+        tools = with_pipeline_tools(ToolsComponent())
         if sandbox is not None:
             tools.sandbox = sandbox
         providers = FakeProviders(h.db)
@@ -1352,7 +1352,7 @@ async def test_the_template_check_route(env: Env, api: TestClient[Any, Any]) -> 
 
 async def test_the_rule_routes_answer_503_before_start(tmp_path: Path) -> None:
     async with harness(tmp_path) as h:
-        tools = ToolsComponent()
+        tools = with_pipeline_tools(ToolsComponent())
         backtest = BacktestComponent(tools, FakeProviders(h.db))
         http = HttpServer(host="127.0.0.1", port=0)
         http.add_routes(backtest.routes())

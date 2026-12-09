@@ -11,10 +11,11 @@ from hagent_app.tools.audit import AuditLog
 from hagent_app.tools.base import (
     SandboxSource,
     ServiceCallObserver,
+    Tool,
     ToolEnv,
     WorkspaceSource,
 )
-from hagent_app.tools.executor import ToolExecutor
+from hagent_app.tools.executor import ToolExecutor, tools_with
 from hagent_app.tools.manage import ManageReader
 from hagent_app.tools.manage_change import ManageWriter
 from hagent_app.tools.monitor import ScopeMonitor
@@ -31,6 +32,7 @@ from hagent_app.tools.stores import (
     PeerAccess,
     PinAccess,
     PipelineStore,
+    RuleChecks,
     SkillAccess,
     SubAgentAccess,
 )
@@ -82,8 +84,12 @@ class ToolsComponent:
         self.peers: PeerAccess | None = None
         # The pins of chat messages (TASK-158).
         self.pins: PinAccess | None = None
-        # The forks of ``self.fork`` (task-58): the router.
+        # The forks of ``self.fork`` (task-58): the pipeline harness.
         self.forks: ForkAccess | None = None
+        # The tools of the harnesses and the rule checks of the self state
+        # tools (TASK-208.5): ``app.py`` gives those of the pipeline harness.
+        self.harness_tools: tuple[Tool, ...] = ()
+        self.rule_checks: RuleChecks | None = None
         # The managed outputs of ``output.set`` (task-64).
         self.outputs: OutputAccess | None = None
         self.registry: HARegistry | None = None
@@ -136,11 +142,14 @@ class ToolsComponent:
             peers=self.peers,
             pins=self.pins,
             forks=self.forks,
+            rule_checks=self.rule_checks,
             outputs=self.outputs,
             shadow=shadow_log,
             shadow_overlay=shadow_log,
         )
-        self._executor = ToolExecutor(env, self.audit)
+        self._executor = ToolExecutor(
+            env, self.audit, tools=tools_with(self.harness_tools)
+        )
         await self.registry.start()
 
     async def stop(self) -> None:

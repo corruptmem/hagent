@@ -36,7 +36,7 @@ from hagent_app.router import InvocationRequest
 from hagent_app.router.models import InvocationResult
 from hagent_app.tools import ToolContext, ToolsComponent
 from hagent_app.tools.audit import AuditCall
-from helpers.router import make_router
+from helpers.router import make_router, with_pipeline_tools
 from helpers.tools import Harness, harness
 from helpers.wait import wait_until
 
@@ -139,7 +139,7 @@ async def env(tmp_path: Path) -> AsyncIterator[Env]:
         events = ChangeEvents()
         seen: list[ChangeEvent] = []
         events.subscribe(seen.append)
-        tools = ToolsComponent()
+        tools = with_pipeline_tools(ToolsComponent())
         link_secret = load_or_create_secret(tmp_path)
         inspect = InspectComponent(
             events,
