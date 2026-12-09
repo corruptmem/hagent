@@ -17,6 +17,7 @@ import json
 from typing import Any
 
 import pytest
+from hagent_app.agents import Agent
 from hagent_app.agents.definition import AgentDefinition
 from hagent_app.agents.runtime import FIELDS, AgentRuntime
 from hagent_app.code import fixed
@@ -26,6 +27,9 @@ from hagent_app.code.declarations import (
     RUNTIME_INVALID,
     DeclarationSync,
 )
+from hagent_app.code.message_model import with_chat_model
+from hagent_app.router.component import fallback_result
+from hagent_app.router.models import InvocationRequest, InvocationResult
 from helpers.code import Rig
 from test_code_declarations import Sync, home, s  # noqa: F401 - fixtures
 from test_code_wakes import Env, rig_env  # noqa: F401 - fixtures
@@ -394,3 +398,58 @@ async def test_the_scheduler_reads_the_runtime_after_the_apply(
     async with asyncio.timeout(10):
         while await floor() != 2.0:  # noqa: ASYNC110 - polls test state
             await asyncio.sleep(0.005)
+
+
+def test_a_chat_model_choice_wins_over_the_runtime_chat_model() -> None:
+    """A chat message that names a model runs with that model, also when
+    the agent set its chat model in [runtime]."""
+    agent = _agent_with(RUNTIME)
+    assert agent.effective.models.chat.model == "claude-sonnet-5-5"
+    chosen = with_chat_model(agent, {"provider": "openai", "model": "gpt-5"})
+    assert chosen.effective.models.chat.model == "gpt-5"
+    # The choice of the own model with no effort keeps the effort of the
+    # agent.
+    same = with_chat_model(
+        agent, {"provider": "anthropic", "model": "claude-sonnet-5-5"}
+    )
+    assert same.effective.models.chat.reasoning_effort == "low"
+
+
+async def test_the_on_failure_result_of_the_runtime_applies() -> None:
+    """The router applies the on-failure result of the agent."""
+    agent = _agent_with(RUNTIME)
+    base = InvocationResult(invocation_id="i", agent_id=agent.id, status="ok")
+    request = InvocationRequest(agent_id=agent.id, source="event")
+    result = await fallback_result(
+        # A fixed result reads no database.
+        None,  # type: ignore[arg-type]
+        base,
+        request,
+        agent.effective,
+        "code_failed",
+    )
+    assert result.result == 21.5
+
+
+def _agent_with(text: str) -> Agent:
+    definition = AgentDefinition.from_json(
+        json.dumps(
+            {
+                "name": "Coder",
+                "kind": "code",
+                "instructions": "x",
+                "models": {"chat": {"provider": "openai", "model": "gpt-5-mini"}},
+            }
+        )
+    )
+    return Agent(
+        id="a1",
+        name="Coder",
+        enabled=True,
+        version=1,
+        definition=definition,
+        private_store=None,
+        created_at="2026-12-09T00:00:00+00:00",
+        updated_at="2026-12-09T00:00:00+00:00",
+        runtime=AgentRuntime(_parsed(text).runtime),
+    )

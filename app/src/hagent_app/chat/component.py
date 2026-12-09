@@ -160,7 +160,7 @@ class ChatComponent:
         if reply_to is not None:
             caller[queries.REPLY_TO] = reply_to
         if choice is not None:
-            chat = agent.definition.models.chat
+            chat = agent.effective.models.chat
             stored = self.model_check(
                 choice,
                 (chat.provider, chat.model),

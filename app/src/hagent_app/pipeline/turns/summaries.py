@@ -59,7 +59,7 @@ def summary_model_ref(agent: Agent, default: ModelRef | None = None) -> ModelRef
     model of a pipeline agent, or the model of the job
     ``chat_compaction`` of a code agent (TASK-143). ``default`` is the
     installation default of that job (TASK-168)."""
-    models = agent.definition.models
+    models = agent.effective.models
     if takes(agent.definition, "models.jobs"):
         return models.job("chat_compaction", default)
     return models.summary_model
@@ -86,7 +86,7 @@ async def summarize_epoch(  # noqa: PLR0913
     if ref is None:
         ref = summary_model_ref(agent)
     model, retries = agent_model(
-        model_for(ref, agent.id, cache_lifetime=agent.definition.models.cache_lifetime)
+        model_for(ref, agent.id, cache_lifetime=agent.effective.models.cache_lifetime)
     )
     model_agent = ModelAgent(
         model,

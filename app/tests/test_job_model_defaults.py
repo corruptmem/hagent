@@ -108,6 +108,8 @@ def test_the_epoch_summary_uses_the_chat_compaction_default() -> None:
     class _Agent:
         def __init__(self, d: AgentDefinition) -> None:
             self.definition = d
+            # TASK-82.2: no runtime settings, so the definition.
+            self.effective = d
 
     unset = _Agent(_code())
     assert summary_model_ref(unset, LUNA) == LUNA  # type: ignore[arg-type]

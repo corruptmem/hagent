@@ -1657,7 +1657,7 @@ def _summary_ref(agent: Agent) -> dict[str, Any]:
     """The model reference of the summary call of a turn compaction of
     ``agent``: the chat model, because only the provider compaction makes
     a model call (the reset makes none, TASK-167)."""
-    return _ref(agent.definition.models.chat)
+    return _ref(agent.effective.models.chat)
 
 
 @dataclass(frozen=True, slots=True)
@@ -2082,7 +2082,7 @@ class ConversationRunner:
             shape = kept.turn.shape
             model = (
                 shape.model
-                if kept.turn.ref == _ref(agent.definition.models.chat)
+                if kept.turn.ref == _ref(agent.effective.models.chat)
                 else metered
             )
         if model is None:
@@ -2136,7 +2136,7 @@ class ConversationRunner:
         if old is not None and old.key != key:
             old = None
         turn = (
-            _Kept(found.turn, _ref(agent.definition.models.chat))
+            _Kept(found.turn, _ref(agent.effective.models.chat))
             if found.turn is not None
             else (None if old is None else old.turn)
         )
@@ -2203,7 +2203,7 @@ class ConversationRunner:
         compaction, when it is not the chat model of the definition and the
         app still allows it, else ``None`` (TASK-161). The compaction reads
         the cache of the model that wrote it."""
-        if model is None or model == agent.definition.models.chat.model_dump(
+        if model is None or model == agent.effective.models.chat.model_dump(
             mode="json", include={"provider", "model", "reasoning_effort"}
         ):
             return None
@@ -3075,7 +3075,7 @@ class ConversationRunner:
         guard: GuardHooks | None = None,
         previous_model: dict[str, Any] | None = None,
     ) -> ModelAgent[None, str]:
-        definition = agent.definition
+        definition = agent.effective
         metadata = {
             META_TURN: str(turn_id),
             META_CURSOR: str(cursor),
@@ -3156,8 +3156,9 @@ class ConversationRunner:
             # The steps that a compaction removes (TASK-116).
             steps,
             # TASK-215: the limits redact each result first.
+            # TASK-82.2: the agent sets the threshold in [runtime].
             *output_limits(
-                TOOL_RESULT_CHARS,
+                definition.tool_results.threshold_chars or TOOL_RESULT_CHARS,
                 store=self._spill_store(agent.id, rid),
                 secrets=secrets,
             ),
@@ -3410,7 +3411,7 @@ class ConversationRunner:
         built = self._refusal_model(agent)
         ref = self._refusal_ref(agent) if built is not None else None
         name = None if ref is None else f"{ref.provider}:{ref.model}"
-        own = agent.definition.models.chat
+        own = agent.effective.models.chat
         recovery = RefusalRecovery(
             record=record,
             primary=model,
@@ -3549,7 +3550,7 @@ class ConversationRunner:
         the factory. With no effort in the definition, the capability sends
         ``DEFAULT_EFFORT`` (``thinking_effort``). The meter records the
         effort that the requests carry, and whether they carry it."""
-        definition = agent.definition
+        definition = agent.effective
         return self._model_of(
             agent,
             definition.models.chat,
@@ -3682,7 +3683,7 @@ class ConversationRunner:
         window = None if metered is None else known_window(metered.cache)
         if window is None:
             return None
-        current = agent.definition.models.chat
+        current = agent.effective.models.chat
         changed = previous is not None and (
             previous.get("provider"),
             previous.get("model"),

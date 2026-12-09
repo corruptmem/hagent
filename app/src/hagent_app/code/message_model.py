@@ -93,11 +93,14 @@ def to_ref(model: Mapping[str, Any]) -> ModelRef:
 
 def with_chat_model(agent: Agent, model: Mapping[str, Any]) -> Agent:
     """A copy of ``agent`` whose chat model is the choice ``model``. A
-    choice of the chat model of the definition with no effort keeps the
-    effort of the definition: the chip of the chat shows that effort."""
+    choice of the chat model of the agent with no effort keeps the effort of
+    the agent: the chip of the chat shows that effort. The chat model of the
+    agent is the one of its runtime settings (TASK-82.2), else the one of
+    the definition. The copy has the choice in the definition and no chat
+    model in its runtime settings, so ``effective`` gives the choice."""
     definition = agent.definition
     ref = to_ref(model)
-    chat = definition.models.chat
+    chat = agent.effective.models.chat
     if (
         ref.reasoning_effort is None
         and ref.provider == chat.provider
@@ -105,8 +108,11 @@ def with_chat_model(agent: Agent, model: Mapping[str, Any]) -> Agent:
     ):
         ref = chat
     models = definition.models.model_copy(update={"chat": ref})
+    runtime = None if agent.runtime is None else agent.runtime.without("models.chat")
     return dataclasses.replace(
-        agent, definition=definition.model_copy(update={"models": models})
+        agent,
+        definition=definition.model_copy(update={"models": models}),
+        runtime=runtime,
     )
 
 
