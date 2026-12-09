@@ -5,8 +5,9 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-03 01:28'
-updated_date: '2026-12-09 10:53'
-labels: []
+updated_date: '2026-12-09 11:15'
+labels:
+  - waiting-operator
 dependencies: []
 priority: low
 type: feature
