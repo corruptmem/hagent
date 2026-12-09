@@ -50,6 +50,7 @@ from __future__ import annotations
 import contextlib
 import json
 import logging
+import time
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
 from decimal import Decimal
@@ -121,8 +122,21 @@ CHARS_PER_TOKEN = 3
 # Bytes per token, for the estimate of the streamed output (the same value
 # as ``chat.STREAM_CHARS_PER_TOKEN``).
 STREAM_CHARS_PER_TOKEN = 4
-# The keys of a stream delta that hold no model output.
-_DELTA_META = frozenset({"type", "role", "index", "id", "call_id", "item_id"})
+# The keys of a stream delta that hold no model output (also signatures,
+# as in ``chat.py``).
+_DELTA_META = frozenset(
+    {
+        "type",
+        "role",
+        "index",
+        "id",
+        "call_id",
+        "item_id",
+        "signature",
+        "stop_reason",
+        "stop_sequence",
+    }
+)
 MAX_ERROR_BYTES = 64 * 1024
 # A provider reply with one of these statuses can echo a part of the key.
 _AUTH_STATUSES = frozenset({401, 403})
@@ -285,6 +299,43 @@ class _Seen:
     # The UTF-8 bytes of the streamed output: the text, the thinking text
     # and the tool call arguments of each delta.
     output_bytes: int = 0
+    # The stream statistics of ``chat.py`` (TASK-110): the events, their
+    # times (``time.monotonic``) and the parts by kind.
+    started: float = field(default_factory=time.monotonic)
+    events: int = 0
+    first_event: float | None = None
+    last_event: float | None = None
+    parts: dict[str, int] = field(default_factory=dict)
+    _part_keys: set[tuple[Any, ...]] = field(default_factory=set)
+
+    def event(self, family: Family, event: Any) -> None:
+        """Read one stream event: its usage, its output and its time."""
+        now = time.monotonic()
+        self.events += 1
+        if self.first_event is None:
+            self.first_event = now
+        self.last_event = now
+        if isinstance(event, Mapping):
+            for kind in _new_parts(family, event, self._part_keys):
+                self.parts[kind] = self.parts.get(kind, 0) + 1
+        self.read(family, event)
+
+    def stats(self) -> dict[str, Any]:
+        """The stream statistics of the call (``chat.py``, TASK-110)."""
+        now = time.monotonic()
+        return {
+            "streamed": True,
+            "events": self.events,
+            "first_event_s": self._offset(self.first_event),
+            "last_event_s": self._offset(self.last_event),
+            "silent_s": round(now - (self.last_event or self.started), 3),
+            "parts": dict(self.parts),
+            "bytes": self.output_bytes,
+            "estimated_output_tokens": -(-self.output_bytes // STREAM_CHARS_PER_TOKEN),
+        }
+
+    def _offset(self, value: float | None) -> float | None:
+        return None if value is None else round(value - self.started, 3)
 
     def read(self, family: Family, body: Any) -> None:
         """Read one JSON reply or one stream event."""
@@ -319,6 +370,47 @@ class _Seen:
             if isinstance(value, int) and not isinstance(value, bool):
                 self.anthropic[key] = value
         self.usage = anthropic_usage(self.anthropic)
+
+
+def _new_parts(
+    family: Family, event: Mapping[str, Any], seen: set[tuple[Any, ...]]
+) -> list[str]:
+    """The kinds of the response parts that start in one stream event."""
+    if family == "anthropic_messages":
+        block = event.get("content_block")
+        if event.get("type") == "content_block_start" and isinstance(block, Mapping):
+            return [str(block.get("type") or "unknown")]
+        return []
+    if family == "openai_responses":
+        item = event.get("item")
+        if event.get("type") == "response.output_item.added" and isinstance(
+            item, Mapping
+        ):
+            return [str(item.get("type") or "unknown")]
+        return []
+    kinds: list[str] = []
+    choices = event.get("choices")
+    for choice in choices if isinstance(choices, list) else []:
+        delta = choice.get("delta") if isinstance(choice, Mapping) else None
+        if not isinstance(delta, Mapping):
+            continue
+        index = choice.get("index")
+        candidates: list[tuple[Any, ...]] = []
+        if delta.get("content"):
+            candidates.append(("text", index))
+        if delta.get("reasoning") or delta.get("reasoning_content"):
+            candidates.append(("thinking", index))
+        calls = delta.get("tool_calls")
+        candidates.extend(
+            ("tool-call", index, call.get("index"))
+            for call in (calls if isinstance(calls, list) else [])
+            if isinstance(call, Mapping)
+        )
+        for key in candidates:
+            if key not in seen:
+                seen.add(key)
+                kinds.append(str(key[0]))
+    return kinds
 
 
 def _delta_bytes(family: Family, event: Mapping[str, Any]) -> int:
@@ -598,6 +690,7 @@ class ModelRelay:
         call: MeteredCall,
         writer: ChannelWriter,
     ) -> None:
+        seen = _Seen()  # its clock starts with the call
         response = await self._client.send(request, stream=True)
         try:
             out_headers = {
@@ -605,13 +698,13 @@ class ModelRelay:
             }
             if response.status_code >= _HTTP_ERROR:
                 await self._error(family, response, out_headers, writer)
-            seen = _Seen()
             if stream and "text/event-stream" in response.headers.get(
                 "content-type", ""
             ):
                 await self._stream(family, response, out_headers, seen, writer, call)
                 self._complete(call, seen)
             else:
+                call.stream = {"streamed": False}
                 raw = await response.aread()
                 try:
                     body = json.loads(raw)
@@ -672,7 +765,7 @@ class ModelRelay:
         try:
             async for data in response.aiter_bytes():
                 for event in parser.feed(data):
-                    seen.read(family, event)
+                    seen.event(family, event)
                 await writer.write(data)
         except httpx2.HTTPError as err:
             call.usage_unknown()
@@ -685,14 +778,9 @@ class ModelRelay:
             # The agent closed the stream; the provider bills what it made.
             call.usage_unknown()
         finally:
-            # The estimate of a stream with no usage (meter module docstring).
-            call.stream = {
-                "streamed": True,
-                "bytes": seen.output_bytes,
-                "estimated_output_tokens": -(
-                    -seen.output_bytes // STREAM_CHARS_PER_TOKEN
-                ),
-            }
+            # The statistics give the estimate of a stream with no usage
+            # (meter module docstring).
+            call.stream = seen.stats()
 
     @staticmethod
     def _complete(call: MeteredCall, seen: _Seen) -> None:

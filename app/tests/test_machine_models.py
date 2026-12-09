@@ -434,6 +434,12 @@ async def test_a_stream_without_usage_costs_an_estimate(
     [row] = await env.rows()
     assert row["cost_source"] == "estimated"
     stats = json.loads(row["stream_stats"])
+    # The shape of chat.py (TASK-110), so the trace view can show it.
+    assert stats["streamed"] is True
+    assert stats["events"] == 3
+    assert stats["parts"] == {"text": 1, "tool-call": 1}
+    assert 0 <= stats["first_event_s"] <= stats["last_event_s"]
+    assert stats["silent_s"] >= 0
     # 300 + 1 (name) + 100 bytes, 4 bytes for each token.
     assert stats["bytes"] == 401
     assert stats["estimate"]["output_tokens"] == 101
@@ -759,6 +765,7 @@ async def test_an_anthropic_stream_with_only_the_start_usage_is_an_estimate(
     [row] = await env.rows()
     assert row["cost_source"] == "estimated"
     stats = json.loads(row["stream_stats"])
+    assert (stats["events"], stats["parts"]) == (4, {"text": 1})
     assert stats["bytes"] == len(("Blue. " * 40).encode())
     assert stats["estimate"]["output_tokens"] == 60
     assert row["output_tokens"] == 0
