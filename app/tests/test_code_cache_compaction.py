@@ -641,12 +641,12 @@ async def test_a_compaction_with_no_stored_snapshot_fails(
     await _clock_at(rig, agent, timedelta(minutes=28))
     plan = await rig.runner.cache_plan(agent)
     assert plan is not None
-    old = await rig.runner._newest_complete(agent.id)
+    old = await rig.runner._newest_complete_id(agent.id)
 
-    async def stale(_agent_id: str, *, warn: bool = False) -> Any:
+    async def stale(_agent_id: str) -> str | None:
         return old
 
-    monkeypatch.setattr(rig.runner, "_newest_complete", stale)
+    monkeypatch.setattr(rig.runner, "_newest_complete_id", stale)
     assert await rig.runner.compact_before_expiry(agent, plan) == "failed"
     events = await rig.h.db.run(
         lambda c: c.execute(

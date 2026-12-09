@@ -30,6 +30,7 @@ from typing import TYPE_CHECKING, Any
 
 from aiohttp import web
 
+from hagent_app.common.heap import heap_report
 from hagent_app.diagnostics.allocations import (
     MAX_FRAMES,
     MAX_TOP,
@@ -218,6 +219,7 @@ class DiagnosticsComponent:
         return {
             "now": datetime.now(UTC).isoformat(),
             **report,
+            "heap": await asyncio.to_thread(heap_report),
             "allocations": allocations,
         }
 

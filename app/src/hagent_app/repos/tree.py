@@ -52,6 +52,10 @@ type RefusalReason = Literal[
 ]
 # The mode of each file that the app writes. A read refuses another mode.
 FILE_MODE = 0o600
+# The smallest request of one read. A read asks for the file size, not for
+# the limit: ``os.read`` allocates the whole request before it reads, and a
+# brain file limit is 16 or 64 MiB (TASK-192).
+READ_CHUNK = 64 * 1024
 # The mode of a file that the owner can run (git mode 100755).
 EXEC_MODE = 0o700
 
@@ -135,7 +139,9 @@ def _read_open(
         return too_large, info.st_mode
     data = b""
     while len(data) <= limit:
-        chunk = os.read(fd, limit + 1 - len(data))
+        # One byte past the size finds a file that grew since the fstat.
+        want = max(info.st_size + 1 - len(data), READ_CHUNK)
+        chunk = os.read(fd, min(limit + 1 - len(data), want))
         if not chunk:
             break
         data += chunk

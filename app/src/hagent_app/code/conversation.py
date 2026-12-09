@@ -304,6 +304,7 @@ from hagent_app.code.tree_workspace import (
 )
 from hagent_app.code.waker import TurnOutcome
 from hagent_app.code.work_log import BrainWorkLogStore
+from hagent_app.common.heap import HEAP_TRIM
 from hagent_app.common.history import update_entry
 from hagent_app.envs.store import CLIENT_UPDATED
 from hagent_app.guardrails.runtime import clear_context, start_invocation
@@ -388,6 +389,10 @@ UPDATE_KINDS = (APPLIED, APPLY_FAILED, CLIENT_UPDATED)
 # The most update events in one prompt, and the most characters of all of
 # them. Older ones stay out, and a line gives their count.
 MAX_UPDATES = 50
+# The newest runs with a complete snapshot file that the prune of a brain
+# commit keeps (TASK-192): the run that the next turn continues from, and
+# the run before it, for the case that the newest file has bad messages.
+PROTECTED_COMPLETE_RUNS = 2
 MAX_UPDATE_CHARS = 60_000
 # The most bytes of AGENTS.md in the instructions.
 AGENTS_FILE = "AGENTS.md"
@@ -1457,6 +1462,9 @@ class ConversationParts:
     model_efforts: Callable[[str, str], Sequence[str]] | None = None
     spill_root: Path | None = None
     secrets: Callable[[], Iterable[str]] = tuple
+    # Gives the free heap memory of the turn back to the system after each
+    # turn (TASK-192, ``common/heap.py``).
+    release_memory: Callable[[], Awaitable[None]] = HEAP_TRIM
 
 
 async def _snapshot_saved(store: StepStore, rid: str) -> bool:
@@ -1799,8 +1807,13 @@ class ConversationRunner:
             total = await asyncio.to_thread(brain.brain_bytes, tree)
             # The run that the next turn continues from always stays, also
             # behind many failed turns that left no complete snapshot.
-            found = await self._newest_complete(agent_id)
-            protect = frozenset() if found is None else frozenset({found[0].run_id})
+            # Only the run IDs: no parse of the messages (TASK-192). The
+            # second run stays too: when the newest complete file has bad
+            # messages, ``history()`` fails, and the operator recovers
+            # from the run before it.
+            protect = frozenset(
+                await self._complete_ids(agent_id, PROTECTED_COMPLETE_RUNS)
+            )
             old = brain.prune_plan(sizes, total, protect=protect)
             in_main = await repos.brain_runs(agent_id)
             pending = [r for r in sizes if r.name in old and r.name not in in_main]
@@ -1932,6 +1945,9 @@ class ConversationRunner:
             current_shapes.reset(recorder)
             current_invocation.reset(invocation)
             current_purpose.reset(purpose)
+            # The turn parsed and wrote the whole history: glibc keeps that
+            # memory after the free until a trim (TASK-192).
+            await self.parts.release_memory()
 
     async def _spills(
         self, action: Callable[..., object], agent_id: str, *args: Any, **kw: Any
@@ -2263,6 +2279,9 @@ class ConversationRunner:
         finally:
             current_invocation.reset(invocation)
             current_purpose.reset(purpose)
+            # The compaction reads and writes the whole history, as a turn
+            # does (TASK-192).
+            await self.parts.release_memory()
         if action == "skipped":
             return action
         detail["action"] = action
@@ -2338,8 +2357,7 @@ class ConversationRunner:
             return "unchanged"
         # The next turn continues from the newest complete snapshot. A
         # compaction that left none paid for nothing: say so.
-        found = await self._newest_complete(agent.id)
-        if found is None or found[0].run_id != rid:
+        if await self._newest_complete_id(agent.id) != rid:
             detail["error"] = "the compacted history has no complete snapshot"
             return "failed"
         return "compacted"
@@ -2596,13 +2614,12 @@ class ConversationRunner:
         model response, so its history holds the turn prompt. A failure is
         logged and gives False."""
         try:
-            found = await self._newest_complete(agent_id)
+            return await self._newest_complete_id(agent_id) == rid
         except Exception:
             _LOG.exception(
                 "code agent %s: cannot read the snapshot of %s", agent_id, rid
             )
             return False
-        return found is not None and found[0].run_id == rid
 
     def _message_model(self, agent: Agent, wake: Wake) -> Agent:
         """``agent`` with the model choice of the chat messages of the turn
@@ -3770,6 +3787,30 @@ class ConversationRunner:
         if start is not None and _turn_of(record) <= start:
             return _History([], cursor, new=True)
         return _History(messages, cursor, model=_run_model(record.metadata))
+
+    async def _newest_complete_id(self, agent_id: str) -> str | None:
+        """The ID of the newest run of the conversation of the agent with a
+        complete snapshot file, or ``None`` (``_complete_ids``)."""
+        found = await self._complete_ids(agent_id, 1)
+        return found[0] if found else None
+
+    async def _complete_ids(self, agent_id: str, count: int) -> list[str]:
+        """The IDs of the newest ``count`` runs of the conversation of the
+        agent with a complete snapshot file, newest first. Unlike
+        ``_newest_complete``, it reads only the file names and the states,
+        not the messages (``_snapshot_saved``): a snapshot holds the whole
+        history, so each parse of it costs memory in the size of the
+        history (TASK-192). A complete file with bad messages counts here,
+        but ``history()`` fails on it."""
+        store = self.store(agent_id)
+        runs = await store.list_runs(conversation_id=conversation_id(agent_id))
+        found: list[str] = []
+        for record in reversed(runs):
+            if len(found) >= count:
+                break
+            if await _snapshot_saved(store, record.run_id):
+                found.append(record.run_id)
+        return found
 
     async def _newest_complete(
         self, agent_id: str, *, warn: bool = False
