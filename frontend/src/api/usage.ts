@@ -2,8 +2,8 @@ import { queryOptions } from "@tanstack/react-query";
 import { request } from "./client";
 
 // The use of an agent today (TASK-162, docs/api.md "Use of an agent
-// today"): the daily budgets of the agent and of the installation, and
-// the calls and tokens of the agent. The status next to Send shows it.
+// today"): the daily budgets of the agent and of its harness (TASK-208.4),
+// and the calls and tokens of the agent. The status next to Send shows it.
 
 export interface BudgetUse {
   spent_usd: number;
@@ -17,7 +17,8 @@ export interface UsageToday {
   day: string;
   resets_at: string;
   agent: BudgetUse;
-  installation: BudgetUse;
+  /** The budget of all agents of the harness of the agent. */
+  harness: BudgetUse & { kind: string };
   usage: {
     model_calls: number;
     input_tokens: number;
@@ -59,8 +60,11 @@ export interface CreditStatus {
 export interface BudgetsToday {
   day: string;
   resets_at: string;
-  installation: BudgetUse;
-  agents: (BudgetUse & { agent_id: string })[];
+  /** The budget of each harness, by kind (TASK-208.4). */
+  harnesses: Record<string, BudgetUse>;
+  /** The budget of the calls of no agent. */
+  no_agent: BudgetUse;
+  agents: (BudgetUse & { agent_id: string; kind: string })[];
   credit: CreditStatus | null;
 }
 

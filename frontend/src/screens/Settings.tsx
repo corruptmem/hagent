@@ -1,8 +1,17 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useState, type ReactNode } from "react";
+import { Link, useSearch } from "@tanstack/react-router";
+import { createContext, useContext, useState, type ReactNode } from "react";
 import { ApiError, api } from "../api/client";
 import { Diagnostics } from "./settings/Diagnostics";
 import { ThemeSetting } from "./settings/ThemeSetting";
+import {
+  GENERAL,
+  baseName,
+  findScope,
+  scopeView,
+  scopedChanges,
+  storedName,
+} from "./settings/scopes";
 import {
   cacheLifetimesQuery,
   haUsersQuery,
@@ -29,6 +38,7 @@ import {
   type Provider,
   type ReasoningEffort,
   type SandboxLimits,
+  type ScopedSettings,
   type SettingName,
   type SettingValues,
   type SettingsHistoryEntry,
@@ -42,11 +52,7 @@ import {
   DefaultsProvider,
   FormSection,
 } from "../components/defaults";
-import {
-  changesUnder,
-  formatValue,
-  sameValue,
-} from "../components/defaultsContext";
+import { formatValue, sameValue } from "../components/defaultsContext";
 import { Checkbox, Field, PromptField } from "../components/fields";
 import { fieldProps, helpContent, helpId } from "../components/helpProps";
 import { HelpText, Intro } from "../components/helpText";
@@ -65,6 +71,7 @@ import {
   PageHeader,
   SectionIndex,
   TableWrap,
+  Tabs,
 } from "../components/ui";
 import { formatDate } from "../components/dateTime";
 import { budgetsKey, budgetsTodayQuery } from "../api/usage";
@@ -82,10 +89,18 @@ const PROVIDER_NAMES: Record<Provider, string> = {
   openrouter: "OpenRouter",
 };
 
-/** The settings area (design section 7.2). */
+/**
+ * The settings area (design section 7.2). One tab holds the general
+ * settings; each harness has a tab with its own settings (TASK-208.4). The
+ * API gives the tabs (`scopes`), so the screen names no harness.
+ */
 export function Settings() {
   const settings = useQuery(settingsQuery());
+  const { tab } = useSearch({ from: "/settings" });
   const [resetAll, setResetAll] = useState(false);
+  const scope = settings.data ? findScope(settings.data, tab) : undefined;
+  const view =
+    settings.data && scope ? scopeView(settings.data, scope) : undefined;
   return (
     <section>
       <PageHeader title="Settings">
@@ -101,7 +116,8 @@ export function Settings() {
         ) : null}
       </PageHeader>
       <Intro id="settings" />
-      <ThemeSetting />
+      {/* The theme is a browser setting: it shows without the API data. */}
+      {!view && (!tab || tab === GENERAL) ? <ThemeSetting /> : null}
       <ErrorMessage error={settings.error} />
       {settings.data && resetAll ? (
         <ResetAllDialog
@@ -111,69 +127,29 @@ export function Settings() {
           }}
         />
       ) : null}
-      {settings.data ? (
-        <SectionIndex label="Sections of the settings">
-          <SettingsDefaults data={settings.data}>
-            <ApiKeys data={settings.data} />
-            <Embedding />
-            <Budgets key={budgetKey(settings.data)} data={settings.data} />
-            <WorkspaceQuota
-              key={JSON.stringify([
-                settings.data.settings.workspace_quota_mb,
-                settings.data.settings.workspace_max_entries,
-                settings.data.settings.tool_result_threshold_chars,
-                settings.data.settings.tool_result_retention_days,
-              ])}
-              data={settings.data}
-            />
-            <SandboxSettings
-              key={JSON.stringify([
-                settings.data.settings.sandbox_limits,
-                settings.data.settings.sandbox_min_free_disk_mb,
-                settings.data.settings.rule_backtest_cases,
-                settings.data.settings.rule_backtest_seconds,
-              ])}
-              data={settings.data}
-            />
-            <CodeAgents data={settings.data} />
-            <JobModels
-              key={JSON.stringify(settings.data.settings.job_models ?? null)}
-              data={settings.data}
-            />
-            <PinNotify
-              key={JSON.stringify(settings.data.settings.pin_notify)}
-              data={settings.data}
-            />
-            <Prices
-              key={JSON.stringify([
-                settings.data.settings.price_overrides,
-                settings.data.settings.genai_prices_auto_update,
-              ])}
-              data={settings.data}
-            />
-            <DecisionModels
-              key={JSON.stringify(settings.data.settings.decision_models)}
-              data={settings.data}
-            />
-            <PromptSettings
-              key={JSON.stringify([
-                settings.data.settings.review_prompt,
-                settings.data.settings.summary_instructions,
-              ])}
-              data={settings.data}
-            />
-            <PromptCache
-              key={JSON.stringify([
-                settings.data.settings.default_cache_lifetime,
-                settings.data.settings.cache_lifetime_overrides,
-                settings.data.settings.openrouter_anthropic_first_party,
-              ])}
-              data={settings.data}
-            />
-            <Diagnostics />
-            <SettingsHistory data={settings.data} />
-          </SettingsDefaults>
-        </SectionIndex>
+      {settings.data && view ? (
+        <>
+          <Tabs label="Settings tabs">
+            {settings.data.scopes.map((s) => (
+              <Link
+                key={s.scope}
+                to="/settings"
+                search={{ tab: s.scope }}
+                className={s.scope === view.scope.scope ? "active" : undefined}
+                aria-current={s.scope === view.scope.scope ? "page" : undefined}
+              >
+                {s.title}
+              </Link>
+            ))}
+          </Tabs>
+          <ViewContext.Provider value={view}>
+            {view.scope.scope === GENERAL ? (
+              <GeneralTab data={view} raw={settings.data} />
+            ) : (
+              <HarnessSettings key={view.scope.scope} data={view} />
+            )}
+          </ViewContext.Provider>
+        </>
       ) : settings.isPending ? (
         <Loading />
       ) : null}
@@ -181,39 +157,135 @@ export function Settings() {
   );
 }
 
-function budgetKey(data: SettingsResponse): string {
-  return `${data.settings.installation_daily_budget_usd}-${data.settings.agent_daily_budget_usd}-${data.settings.low_credit_threshold_usd}`;
+/** The general tab: the provider keys and provider settings, and the
+ * settings of the app and the screen that belong to no harness. */
+function GeneralTab({
+  data,
+  raw,
+}: {
+  data: ScopedSettings;
+  raw: SettingsResponse;
+}) {
+  return (
+    <>
+      <ThemeSetting />
+      <SectionIndex label="Sections of the general settings">
+        <SettingsDefaults data={data}>
+          <ApiKeys data={data} />
+          <Embedding />
+          <Budgets key={budgetKey(data)} data={data} />
+          <PinNotify
+            key={JSON.stringify(data.settings.pin_notify)}
+            data={data}
+          />
+          <Prices
+            key={JSON.stringify([
+              data.settings.price_overrides,
+              data.settings.genai_prices_auto_update,
+            ])}
+            data={data}
+          />
+          <PromptCache
+            key={JSON.stringify([
+              data.settings.cache_lifetime_overrides,
+              data.settings.openrouter_anthropic_first_party,
+            ])}
+            data={data}
+          />
+          <Diagnostics />
+          <SettingsHistory data={raw} />
+        </SettingsDefaults>
+      </SectionIndex>
+    </>
+  );
 }
 
-const SETTING_NAMES: readonly SettingName[] = [
-  "installation_daily_budget_usd",
-  "agent_daily_budget_usd",
-  "low_credit_threshold_usd",
-  "price_overrides",
-  "genai_prices_auto_update",
-  "openrouter_anthropic_first_party",
-  "decision_models",
-  "review_prompt",
-  "summary_instructions",
-  "default_cache_lifetime",
-  "cache_lifetime_overrides",
-  "workspace_quota_mb",
-  "workspace_max_entries",
-  "tool_result_threshold_chars",
-  "tool_result_retention_days",
-  "sandbox_limits",
-  "sandbox_min_free_disk_mb",
-  "rule_backtest_cases",
-  "rule_backtest_seconds",
-  "code_agents",
-  "max_workers",
-  "repo_git_warning_mb",
-  "refusal_fallback_model",
-  "job_models",
-  "allowed_models",
-  "library_skills_default",
-  "pin_notify",
-];
+/** The tab of one harness: only the settings that its descriptor names.
+ * A section with no setting of the harness shows nothing. */
+function HarnessSettings({ data }: { data: ScopedSettings }) {
+  return (
+    <SectionIndex label={`Sections of the ${data.scope.title} settings`}>
+      <SettingsDefaults data={data}>
+        <Budgets key={budgetKey(data)} data={data} />
+        <AgentModels key={agentsKey(data)} data={data} />
+        <JobModels
+          key={JSON.stringify(data.settings.job_models ?? null)}
+          data={data}
+        />
+        <DecisionModels
+          key={JSON.stringify(data.settings.decision_models)}
+          data={data}
+        />
+        <PromptSettings
+          key={JSON.stringify([
+            data.settings.review_prompt,
+            data.settings.summary_instructions,
+          ])}
+          data={data}
+        />
+        <PromptCache
+          key={JSON.stringify(data.settings.default_cache_lifetime)}
+          data={data}
+        />
+        <WorkspaceQuota
+          key={JSON.stringify([
+            data.settings.workspace_quota_mb,
+            data.settings.workspace_max_entries,
+            data.settings.tool_result_threshold_chars,
+            data.settings.tool_result_retention_days,
+          ])}
+          data={data}
+        />
+        <SandboxSettings
+          key={JSON.stringify([
+            data.settings.sandbox_limits,
+            data.settings.sandbox_min_free_disk_mb,
+            data.settings.rule_backtest_cases,
+            data.settings.rule_backtest_seconds,
+          ])}
+          data={data}
+        />
+      </SettingsDefaults>
+    </SectionIndex>
+  );
+}
+
+/** The view of the open tab, for `usePatch`. */
+const ViewContext = createContext<ScopedSettings | null>(null);
+
+/** True when the open tab holds the setting `name`. */
+function has(data: ScopedSettings, name: SettingName): boolean {
+  return data.names.includes(name);
+}
+
+/** True when the open tab holds one of `names`. */
+function hasAny(data: ScopedSettings, names: readonly SettingName[]): boolean {
+  return names.some((n) => has(data, n));
+}
+
+/** The paths of `paths` whose setting the open tab holds. */
+function inScope(data: ScopedSettings, paths: readonly string[]): string[] {
+  return paths.filter((p) => has(data, p.split(".")[0] as SettingName));
+}
+
+function budgetKey(data: ScopedSettings): string {
+  return JSON.stringify([
+    data.settings.daily_budget_usd,
+    data.settings.agent_daily_budget_usd,
+    data.settings.no_agent_daily_budget_usd,
+    data.settings.low_credit_threshold_usd,
+  ]);
+}
+
+function agentsKey(data: ScopedSettings): string {
+  return JSON.stringify([
+    data.settings.repo_git_warning_mb,
+    data.settings.commit_reminder_hours,
+    data.settings.refusal_fallback_model,
+    data.settings.allowed_models,
+    data.settings.library_skills_default,
+  ]);
+}
 
 /**
  * Settings that inherit a built-in text when they are `null`. Such a
@@ -225,9 +297,9 @@ const INHERITED: readonly SettingName[] = [
 ];
 
 /** Each setting with its value in use: the stored value or the default. */
-function effective(data: SettingsResponse): SettingValues {
+function effective(data: ScopedSettings): SettingValues {
   const out = { ...data.settings };
-  for (const name of SETTING_NAMES) {
+  for (const name of data.names) {
     if (
       (out[name] === null || out[name] === undefined) &&
       !INHERITED.includes(name)
@@ -250,7 +322,7 @@ function count(n: number, one: string, many: string): string {
 }
 
 /** The defaults for the marks: an inherited text has the default `null`. */
-function markDefaults(data: SettingsResponse): SettingValues {
+function markDefaults(data: ScopedSettings): SettingValues {
   const out = { ...data.defaults };
   for (const name of INHERITED) {
     (out as Record<string, unknown>)[name] = null;
@@ -325,23 +397,28 @@ function SettingsDefaults({
   data,
   children,
 }: {
-  data: SettingsResponse;
+  data: ScopedSettings;
   children: ReactNode;
 }) {
   const client = useQueryClient();
   const reset = useMutation({
     mutationFn: async (next: SettingValues) => {
-      const names = SETTING_NAMES.filter(
+      const names = data.names.filter(
         (n) => !sameValue(next[n], effective(data)[n]),
       );
       const marks = markDefaults(data);
       const whole = names.filter((n) => sameValue(next[n], marks[n]));
       if (whole.length === names.length) {
-        return api.resetSettings({ settings: names });
+        return api.resetSettings({
+          settings: names.map((n) => storedName(data.scope, n)),
+        });
       }
       return api.patchSettings(
-        Object.fromEntries(
-          names.map((n) => [n, whole.includes(n) ? null : next[n]]),
+        scopedChanges(
+          data,
+          Object.fromEntries(
+            names.map((n) => [n, whole.includes(n) ? null : next[n]]),
+          ),
         ),
       );
     },
@@ -379,11 +456,16 @@ async function settingsSaved(
   await client.invalidateQueries({ queryKey: budgetsKey });
 }
 
-/** Save a settings change and put the response in the query cache. */
+/** Save a settings change of the open tab and put the response in the
+ * query cache. A name that the tab does not hold is left out. */
 function usePatch() {
   const client = useQueryClient();
+  const view = useContext(ViewContext);
   return useMutation({
-    mutationFn: (changes: Partial<SettingValues>) => api.patchSettings(changes),
+    mutationFn: (changes: Partial<SettingValues>) => {
+      if (!view) throw new Error("no settings tab");
+      return api.patchSettings(scopedChanges(view, changes));
+    },
     onSuccess: async (data) => {
       await settingsSaved(client, data);
     },
@@ -422,7 +504,7 @@ const SOURCE_TEXT = {
   options: "from the app options",
 } as const;
 
-function ApiKeys({ data }: { data: SettingsResponse }) {
+function ApiKeys({ data }: { data: ScopedSettings }) {
   return (
     <fieldset>
       <legend>
@@ -441,7 +523,7 @@ function ApiKey({
   data,
 }: {
   provider: Provider;
-  data: SettingsResponse;
+  data: ScopedSettings;
 }) {
   const client = useQueryClient();
   const info = data.keys[provider];
@@ -773,82 +855,53 @@ function numberText(value: number | null): string {
   return value === null ? "" : String(value);
 }
 
-function Budgets({ data }: { data: SettingsResponse }) {
+/** The budget fields of the tabs, in display order. */
+const BUDGET_FIELDS: readonly SettingName[] = [
+  "daily_budget_usd",
+  "agent_daily_budget_usd",
+  "no_agent_daily_budget_usd",
+  "low_credit_threshold_usd",
+];
+
+/** The budgets of the open tab: the budgets of a harness, or the budget of
+ * the calls of no agent and the credit warning. */
+function Budgets({ data }: { data: ScopedSettings }) {
   const patch = usePatch();
-  const [installation, setInstallation] = useState(
-    numberText(data.settings.installation_daily_budget_usd),
+  const fields = BUDGET_FIELDS.filter((n) => has(data, n));
+  const [values, setValues] = useState<Record<string, string>>(() =>
+    Object.fromEntries(
+      fields.map((n) => [n, numberText(data.settings[n] as number | null)]),
+    ),
   );
-  const [agent, setAgent] = useState(
-    numberText(data.settings.agent_daily_budget_usd),
-  );
-  const [lowCredit, setLowCredit] = useState(
-    numberText(data.settings.low_credit_threshold_usd),
-  );
-  const toValue = (text: string) => (text.trim() ? Number(text) : null);
+  if (!fields.length) return null;
+  const toValue = (text: string | undefined) =>
+    text?.trim() ? Number(text) : null;
   return (
     <FormSection
       legend={SECTION.budgets.title}
       help={SECTION.budgets.intro}
-      paths={[
-        "installation_daily_budget_usd",
-        "agent_daily_budget_usd",
-        "low_credit_threshold_usd",
-      ]}
+      paths={fields}
     >
       <div className="row">
-        <Field
-          path="installation_daily_budget_usd"
-          {...fieldProps(text("installation_daily_budget_usd"))}
-        >
-          <input
-            id="installation_daily_budget_usd"
-            aria-describedby={helpId("installation_daily_budget_usd")}
-            type="number"
-            min={0}
-            step="0.01"
-            placeholder={String(data.defaults.installation_daily_budget_usd)}
-            value={installation}
-            onChange={(e) => {
-              setInstallation(e.target.value);
-            }}
-          />
-        </Field>
-        <Field
-          path="agent_daily_budget_usd"
-          {...fieldProps(text("agent_daily_budget_usd"))}
-        >
-          <input
-            id="agent_daily_budget_usd"
-            aria-describedby={helpId("agent_daily_budget_usd")}
-            type="number"
-            min={0}
-            step="0.01"
-            placeholder={String(data.defaults.agent_daily_budget_usd)}
-            value={agent}
-            onChange={(e) => {
-              setAgent(e.target.value);
-            }}
-          />
-        </Field>
-        <Field
-          path="low_credit_threshold_usd"
-          {...fieldProps(text("low_credit_threshold_usd"))}
-        >
-          <input
-            id="low_credit_threshold_usd"
-            aria-describedby={helpId("low_credit_threshold_usd")}
-            type="number"
-            min={0}
-            step="0.01"
-            placeholder={String(data.defaults.low_credit_threshold_usd)}
-            value={lowCredit}
-            onChange={(e) => {
-              setLowCredit(e.target.value);
-            }}
-          />
-        </Field>
+        {fields.map((name) => (
+          <Field key={name} path={name} {...fieldProps(text(name))}>
+            <input
+              id={name}
+              aria-describedby={helpId(name)}
+              type="number"
+              min={0}
+              step="0.01"
+              placeholder={numberText(data.defaults[name] as number | null)}
+              value={values[name] ?? ""}
+              onChange={(e) => {
+                const value = e.target.value;
+                setValues((old) => ({ ...old, [name]: value }));
+              }}
+            />
+          </Field>
+        ))}
       </div>
-      <CreditBalance />
+      {has(data, "low_credit_threshold_usd") ? <CreditBalance /> : null}
       <SettingsError error={patch.error} />
       <button
         type="button"
@@ -856,11 +909,9 @@ function Budgets({ data }: { data: SettingsResponse }) {
         disabled={patch.isPending}
         aria-busy={patch.isPending}
         onClick={() => {
-          patch.mutate({
-            installation_daily_budget_usd: toValue(installation),
-            agent_daily_budget_usd: toValue(agent),
-            low_credit_threshold_usd: toValue(lowCredit),
-          });
+          patch.mutate(
+            Object.fromEntries(fields.map((n) => [n, toValue(values[n])])),
+          );
         }}
       >
         Save budgets
@@ -889,7 +940,7 @@ function CreditBalance() {
 
 // ------------------------------------------------------------- workspaces
 
-function WorkspaceQuota({ data }: { data: SettingsResponse }) {
+function WorkspaceQuota({ data }: { data: ScopedSettings }) {
   const patch = usePatch();
   const [quota, setQuota] = useState(
     numberText(data.settings.workspace_quota_mb),
@@ -903,89 +954,99 @@ function WorkspaceQuota({ data }: { data: SettingsResponse }) {
   const [retention, setRetention] = useState(
     numberText(data.settings.tool_result_retention_days),
   );
+  const paths = inScope(data, [
+    "workspace_quota_mb",
+    "workspace_max_entries",
+    "tool_result_threshold_chars",
+    "tool_result_retention_days",
+  ]);
+  if (!paths.length) return null;
   return (
     <FormSection
       legend={SECTION.workspace.title}
       help={SECTION.workspace.intro}
-      paths={[
-        "workspace_quota_mb",
-        "workspace_max_entries",
-        "tool_result_threshold_chars",
-        "tool_result_retention_days",
-      ]}
+      paths={paths}
     >
-      <Field
-        path="workspace_quota_mb"
-        {...fieldProps(text("workspace_quota_mb"))}
-      >
-        <input
-          id="workspace_quota_mb"
-          aria-describedby={helpId("workspace_quota_mb")}
-          type="number"
-          min={1}
-          max={100000}
-          step="1"
-          placeholder={String(data.defaults.workspace_quota_mb)}
-          value={quota}
-          onChange={(e) => {
-            setQuota(e.target.value);
-          }}
-        />
-      </Field>
-      <Field
-        path="workspace_max_entries"
-        {...fieldProps(text("workspace_max_entries"))}
-      >
-        <input
-          id="workspace_max_entries"
-          aria-describedby={helpId("workspace_max_entries")}
-          type="number"
-          min={100}
-          max={1000000}
-          step="1"
-          placeholder={String(data.defaults.workspace_max_entries)}
-          value={entries}
-          onChange={(e) => {
-            setEntries(e.target.value);
-          }}
-        />
-      </Field>
-      <Field
-        path="tool_result_threshold_chars"
-        {...fieldProps(text("tool_result_threshold_chars"))}
-      >
-        <input
-          id="tool_result_threshold_chars"
-          aria-describedby={helpId("tool_result_threshold_chars")}
-          type="number"
-          min={500}
-          max={1000000}
-          step="100"
-          placeholder={String(data.defaults.tool_result_threshold_chars)}
-          value={threshold}
-          onChange={(e) => {
-            setThreshold(e.target.value);
-          }}
-        />
-      </Field>
-      <Field
-        path="tool_result_retention_days"
-        {...fieldProps(text("tool_result_retention_days"))}
-      >
-        <input
-          id="tool_result_retention_days"
-          aria-describedby={helpId("tool_result_retention_days")}
-          type="number"
-          min={1}
-          max={365}
-          step="1"
-          placeholder={String(data.defaults.tool_result_retention_days)}
-          value={retention}
-          onChange={(e) => {
-            setRetention(e.target.value);
-          }}
-        />
-      </Field>
+      {has(data, "workspace_quota_mb") ? (
+        <Field
+          path="workspace_quota_mb"
+          {...fieldProps(text("workspace_quota_mb"))}
+        >
+          <input
+            id="workspace_quota_mb"
+            aria-describedby={helpId("workspace_quota_mb")}
+            type="number"
+            min={1}
+            max={100000}
+            step="1"
+            placeholder={String(data.defaults.workspace_quota_mb)}
+            value={quota}
+            onChange={(e) => {
+              setQuota(e.target.value);
+            }}
+          />
+        </Field>
+      ) : null}
+      {has(data, "workspace_max_entries") ? (
+        <Field
+          path="workspace_max_entries"
+          {...fieldProps(text("workspace_max_entries"))}
+        >
+          <input
+            id="workspace_max_entries"
+            aria-describedby={helpId("workspace_max_entries")}
+            type="number"
+            min={100}
+            max={1000000}
+            step="1"
+            placeholder={String(data.defaults.workspace_max_entries)}
+            value={entries}
+            onChange={(e) => {
+              setEntries(e.target.value);
+            }}
+          />
+        </Field>
+      ) : null}
+      {has(data, "tool_result_threshold_chars") ? (
+        <Field
+          path="tool_result_threshold_chars"
+          {...fieldProps(text("tool_result_threshold_chars"))}
+        >
+          <input
+            id="tool_result_threshold_chars"
+            aria-describedby={helpId("tool_result_threshold_chars")}
+            type="number"
+            min={500}
+            max={1000000}
+            step="100"
+            placeholder={String(data.defaults.tool_result_threshold_chars)}
+            value={threshold}
+            onChange={(e) => {
+              setThreshold(e.target.value);
+            }}
+          />
+        </Field>
+      ) : null}
+      {has(data, "tool_result_retention_days") ? (
+        <Field
+          path="tool_result_retention_days"
+          {...fieldProps(text("tool_result_retention_days"))}
+        >
+          <input
+            id="tool_result_retention_days"
+            aria-describedby={helpId("tool_result_retention_days")}
+            type="number"
+            min={1}
+            max={365}
+            step="1"
+            placeholder={String(data.defaults.tool_result_retention_days)}
+            value={retention}
+            onChange={(e) => {
+              setRetention(e.target.value);
+            }}
+          />
+        </Field>
+      ) : null}
       <SettingsError error={patch.error} />
       <button
         type="button"
@@ -1020,7 +1081,7 @@ const SANDBOX_LIMITS: readonly [keyof SandboxLimits, number, number][] = [
   ["processes", 1, 1024],
   ["run_memory_mb", 256, 32768],
   ["output_kb", 1, 1024],
-  ["runs_per_turn", 1, 20],
+  ["runs_per_turn", 1, 10000],
 ];
 
 /** The result of the start-up probe of the sandbox, with a new probe. */
@@ -1061,7 +1122,7 @@ function SandboxStatusView() {
   );
 }
 
-function SandboxSettings({ data }: { data: SettingsResponse }) {
+function SandboxSettings({ data }: { data: ScopedSettings }) {
   const patch = usePatch();
   const stored = data.settings.sandbox_limits;
   const defaults = data.defaults.sandbox_limits;
@@ -1100,63 +1161,70 @@ function SandboxSettings({ data }: { data: SettingsResponse }) {
       rule_backtest_seconds: ruleSeconds.trim() ? Number(ruleSeconds) : null,
     });
   };
+  const paths = inScope(data, [
+    ...SANDBOX_LIMITS.map(([name]) => `sandbox_limits.${name}`),
+    "sandbox_min_free_disk_mb",
+    "rule_backtest_cases",
+    "rule_backtest_seconds",
+  ]);
+  if (!paths.length) return null;
+  const backtest = (
+    [
+      ["rule_backtest_cases", 1, 1000, ruleCases, setRuleCases],
+      ["rule_backtest_seconds", 10, 3600, ruleSeconds, setRuleSeconds],
+    ] as const
+  ).filter(([path]) => has(data, path));
   return (
     <FormSection
       legend={SECTION.sandbox.title}
       help={SECTION.sandbox.intro}
-      paths={[
-        ...SANDBOX_LIMITS.map(([name]) => `sandbox_limits.${name}`),
-        "sandbox_min_free_disk_mb",
-        "rule_backtest_cases",
-        "rule_backtest_seconds",
-      ]}
+      paths={paths}
     >
       <SandboxStatusView />
-      {SANDBOX_LIMITS.map(([name, min, max]) => {
-        const path = `sandbox_limits.${name}`;
-        return (
-          <Field key={name} path={path} {...fieldProps(text(path))}>
-            <input
-              id={path}
-              aria-describedby={helpId(path)}
-              type="number"
-              min={min}
-              max={max}
-              step="1"
-              placeholder={String(defaults?.[name] ?? "")}
-              value={values[name] ?? ""}
-              onChange={(e) => {
-                const value = e.target.value;
-                setValues((old) => ({ ...old, [name]: value }));
-              }}
-            />
-          </Field>
-        );
-      })}
-      <Field
-        path="sandbox_min_free_disk_mb"
-        {...fieldProps(text("sandbox_min_free_disk_mb"))}
-      >
-        <input
-          id="sandbox_min_free_disk_mb"
-          aria-describedby={helpId("sandbox_min_free_disk_mb")}
-          type="number"
-          min={100}
-          max={1000000}
-          step="1"
-          placeholder={String(data.defaults.sandbox_min_free_disk_mb ?? "")}
-          value={disk}
-          onChange={(e) => {
-            setDisk(e.target.value);
-          }}
-        />
-      </Field>
-      {(
-        [
-          ["rule_backtest_cases", 1, 1000, ruleCases, setRuleCases],
-          ["rule_backtest_seconds", 10, 3600, ruleSeconds, setRuleSeconds],
-        ] as const
-      ).map(([path, min, max, value, setValue]) => (
+      {(has(data, "sandbox_limits") ? SANDBOX_LIMITS : []).map(
+        ([name, min, max]) => {
+          const path = `sandbox_limits.${name}`;
+          return (
+            <Field key={name} path={path} {...fieldProps(text(path))}>
+              <input
+                id={path}
+                aria-describedby={helpId(path)}
+                type="number"
+                min={min}
+                max={max}
+                step="1"
+                placeholder={String(defaults?.[name] ?? "")}
+                value={values[name] ?? ""}
+                onChange={(e) => {
+                  const value = e.target.value;
+                  setValues((old) => ({ ...old, [name]: value }));
+                }}
+              />
+            </Field>
+          );
+        },
+      )}
+      {has(data, "sandbox_min_free_disk_mb") ? (
+        <Field
+          path="sandbox_min_free_disk_mb"
+          {...fieldProps(text("sandbox_min_free_disk_mb"))}
+        >
+          <input
+            id="sandbox_min_free_disk_mb"
+            aria-describedby={helpId("sandbox_min_free_disk_mb")}
+            type="number"
+            min={100}
+            max={1000000}
+            step="1"
+            placeholder={String(data.defaults.sandbox_min_free_disk_mb ?? "")}
+            value={disk}
+            onChange={(e) => {
+              setDisk(e.target.value);
+            }}
+          />
+        </Field>
+      ) : null}
+      {backtest.map(([path, min, max, value, setValue]) => (
         <Field key={path} path={path} {...fieldProps(text(path))}>
           <input
             id={path}
@@ -1206,7 +1274,7 @@ function userLabel(user: HaUser): string {
 // ------------------------------------------------------------- pin notices
 
 /** Who gets a notice of a new pin of a code agent (TASK-158). */
-function PinNotify({ data }: { data: SettingsResponse }) {
+function PinNotify({ data }: { data: ScopedSettings }) {
   const patch = usePatch();
   const users = useQuery(haUsersQuery());
   const stored = data.settings.pin_notify ?? data.defaults.pin_notify;
@@ -1357,7 +1425,7 @@ function fromRows(rows: PriceRow[]): Record<string, PriceOverride> {
 
 const RATE_FIELDS = ["input", "output", "cache_read", "cache_write"] as const;
 
-function Prices({ data }: { data: SettingsResponse }) {
+function Prices({ data }: { data: ScopedSettings }) {
   const patch = usePatch();
   const [rows, setRows] = useState<PriceRow[]>(
     toRows(data.settings.price_overrides),
@@ -1503,12 +1571,24 @@ function Prices({ data }: { data: SettingsResponse }) {
 
 // ------------------------------------------------------------ code agents
 
-function CodeAgents({ data }: { data: SettingsResponse }) {
+/** The settings of this section, in display order. */
+const AGENT_FIELDS: readonly SettingName[] = [
+  "allowed_models",
+  "refusal_fallback_model",
+  "library_skills_default",
+  "repo_git_warning_mb",
+  "commit_reminder_hours",
+];
+
+/** The models that the agents of a harness may use, and the defaults of
+ * their agents. Each field shows only when the harness has the setting. */
+function AgentModels({ data }: { data: ScopedSettings }) {
   const patch = usePatch();
-  const on = data.settings.code_agents ?? data.defaults.code_agents ?? false;
-  const [workers, setWorkers] = useState(numberText(data.settings.max_workers));
   const [gitWarning, setGitWarning] = useState(
     numberText(data.settings.repo_git_warning_mb),
+  );
+  const [reminder, setReminder] = useState(
+    numberText(data.settings.commit_reminder_hours ?? null),
   );
   const fallback =
     data.settings.refusal_fallback_model ??
@@ -1526,7 +1606,10 @@ function CodeAgents({ data }: { data: SettingsResponse }) {
       .filter(Boolean);
     return lines.length ? lines : null;
   }
-  const library = useQuery(librarySkillsQuery());
+  const library = useQuery({
+    ...librarySkillsQuery(),
+    enabled: has(data, "library_skills_default"),
+  });
   const skillsDefault = data.defaults.library_skills_default ?? [];
   const [skills, setSkills] = useState<string[]>(
     data.settings.library_skills_default ?? skillsDefault,
@@ -1559,158 +1642,161 @@ function CodeAgents({ data }: { data: SettingsResponse }) {
       return null;
     return chosen;
   }
+  if (!hasAny(data, AGENT_FIELDS)) return null;
   return (
     <FormSection
-      legend={SECTION.codeAgents.title}
-      help={SECTION.codeAgents.intro}
-      paths={[
-        "code_agents",
-        "max_workers",
-        "repo_git_warning_mb",
-        "refusal_fallback_model",
-        "allowed_models",
-        "library_skills_default",
-      ]}
+      legend={SECTION.agents.title}
+      help={SECTION.agents.intro}
+      paths={AGENT_FIELDS.filter((n) => has(data, n))}
     >
-      <Checkbox
-        path="code_agents"
-        label={text("code_agents").label}
-        help={helpContent(text("code_agents"))}
-        value={on}
-        disabled={patch.isPending}
-        onChange={(checked) => {
-          patch.mutate({ code_agents: checked });
-        }}
-      />
-      <Field path="max_workers" {...fieldProps(text("max_workers"))}>
-        <input
-          id="max_workers"
-          aria-describedby={helpId("max_workers")}
-          type="number"
-          min={1}
-          max={32}
-          step="1"
-          placeholder={String(data.defaults.max_workers ?? "")}
-          value={workers}
-          onChange={(e) => {
-            setWorkers(e.target.value);
-          }}
-        />
-      </Field>
-      <Field
-        path="repo_git_warning_mb"
-        {...fieldProps(text("repo_git_warning_mb"))}
-      >
-        <input
-          id="repo_git_warning_mb"
-          aria-describedby={helpId("repo_git_warning_mb")}
-          type="number"
-          min={1}
-          max={1000000}
-          step="1"
-          placeholder={String(data.defaults.repo_git_warning_mb ?? "")}
-          value={gitWarning}
-          onChange={(e) => {
-            setGitWarning(e.target.value);
-          }}
-        />
-      </Field>
-      <Field
-        path="refusal_fallback_model"
-        {...fieldProps(text("refusal_fallback_model"))}
-      >
-        <label className="row">
+      {has(data, "allowed_models") ? (
+        <Field path="allowed_models" {...fieldProps(text("allowed_models"))}>
+          <textarea
+            id="allowed_models"
+            aria-describedby={helpId("allowed_models")}
+            rows={4}
+            placeholder={(data.defaults.allowed_models ?? []).join("\n")}
+            value={allowed}
+            onChange={(e) => {
+              setAllowed(e.target.value);
+            }}
+          />
+        </Field>
+      ) : null}
+      {has(data, "repo_git_warning_mb") ? (
+        <Field
+          path="repo_git_warning_mb"
+          {...fieldProps(text("repo_git_warning_mb"))}
+        >
           <input
-            type="checkbox"
-            aria-describedby={helpId("refusal_fallback_model")}
-            checked={fallbackOn}
+            id="repo_git_warning_mb"
+            aria-describedby={helpId("repo_git_warning_mb")}
+            type="number"
+            min={1}
+            max={1000000}
+            step="1"
+            placeholder={String(data.defaults.repo_git_warning_mb ?? "")}
+            value={gitWarning}
             onChange={(e) => {
-              setFallbackOn(e.target.checked);
+              setGitWarning(e.target.value);
             }}
           />
-          Use a refusal fallback model
-        </label>
-        <div className="row" data-path="refusal_fallback_model">
-          <select
-            aria-label="Refusal fallback provider"
-            aria-describedby={helpId("refusal_fallback_model")}
-            disabled={!fallbackOn}
-            value={fallbackProvider}
-            onChange={(e) => {
-              setFallbackProvider(e.target.value as Provider);
-            }}
-          >
-            {PROVIDERS.map((p) => (
-              <option key={p} value={p}>
-                {PROVIDER_NAMES[p]}
-              </option>
-            ))}
-          </select>
+        </Field>
+      ) : null}
+      {has(data, "commit_reminder_hours") ? (
+        <Field
+          path="commit_reminder_hours"
+          {...fieldProps(text("commit_reminder_hours"))}
+        >
           <input
-            aria-label="Refusal fallback model"
-            aria-describedby={helpId("refusal_fallback_model")}
-            list="refusal-fallback-models"
-            disabled={!fallbackOn}
-            value={fallbackModel}
+            id="commit_reminder_hours"
+            aria-describedby={helpId("commit_reminder_hours")}
+            type="number"
+            min={1}
+            max={168}
+            step="1"
+            placeholder={String(data.defaults.commit_reminder_hours ?? "")}
+            value={reminder}
             onChange={(e) => {
-              setFallbackModel(e.target.value);
+              setReminder(e.target.value);
             }}
           />
-          <ModelSuggestions
-            id="refusal-fallback-models"
-            provider={fallbackProvider}
-          />
-        </div>
-      </Field>
-      <Field path="allowed_models" {...fieldProps(text("allowed_models"))}>
-        <textarea
-          id="allowed_models"
-          aria-describedby={helpId("allowed_models")}
-          rows={4}
-          placeholder={(data.defaults.allowed_models ?? []).join("\n")}
-          value={allowed}
-          onChange={(e) => {
-            setAllowed(e.target.value);
-          }}
-        />
-      </Field>
-      <Field
-        path="library_skills_default"
-        {...fieldProps(text("library_skills_default"))}
-      >
-        {library.data ? (
-          <ul className="checkbox-list" data-path="library_skills_default">
-            {library.data.map((skill) => (
-              <li key={skill.name}>
-                <label className="row">
-                  <input
-                    type="checkbox"
-                    aria-describedby={helpId("library_skills_default")}
-                    checked={skills.includes(skill.name)}
-                    onChange={(e) => {
-                      setSkills(
-                        e.target.checked
-                          ? [...skills, skill.name]
-                          : skills.filter((n) => n !== skill.name),
-                      );
-                    }}
-                  />
-                  <code>{skill.name}</code>
-                </label>
-              </li>
-            ))}
-          </ul>
-        ) : (
-          <ErrorMessage error={library.error} />
-        )}
-      </Field>
+        </Field>
+      ) : null}
+      {has(data, "refusal_fallback_model") ? (
+        <Field
+          path="refusal_fallback_model"
+          {...fieldProps(text("refusal_fallback_model"))}
+        >
+          <label className="row">
+            <input
+              type="checkbox"
+              aria-describedby={helpId("refusal_fallback_model")}
+              checked={fallbackOn}
+              onChange={(e) => {
+                setFallbackOn(e.target.checked);
+              }}
+            />
+            Use a refusal fallback model
+          </label>
+          <div className="row" data-path="refusal_fallback_model">
+            <select
+              aria-label="Refusal fallback provider"
+              aria-describedby={helpId("refusal_fallback_model")}
+              disabled={!fallbackOn}
+              value={fallbackProvider}
+              onChange={(e) => {
+                setFallbackProvider(e.target.value as Provider);
+              }}
+            >
+              {PROVIDERS.map((p) => (
+                <option key={p} value={p}>
+                  {PROVIDER_NAMES[p]}
+                </option>
+              ))}
+            </select>
+            <input
+              aria-label="Refusal fallback model"
+              aria-describedby={helpId("refusal_fallback_model")}
+              list="refusal-fallback-models"
+              disabled={!fallbackOn}
+              value={fallbackModel}
+              onChange={(e) => {
+                setFallbackModel(e.target.value);
+              }}
+            />
+            <ModelSuggestions
+              id="refusal-fallback-models"
+              provider={fallbackProvider}
+            />
+          </div>
+        </Field>
+      ) : null}
+      {has(data, "library_skills_default") ? (
+        <Field
+          path="library_skills_default"
+          {...fieldProps(text("library_skills_default"))}
+        >
+          {library.data ? (
+            <ul className="checkbox-list" data-path="library_skills_default">
+              {library.data.map((skill) => (
+                <li key={skill.name}>
+                  <label className="row">
+                    <input
+                      type="checkbox"
+                      aria-describedby={helpId("library_skills_default")}
+                      checked={skills.includes(skill.name)}
+                      onChange={(e) => {
+                        setSkills(
+                          e.target.checked
+                            ? [...skills, skill.name]
+                            : skills.filter((n) => n !== skill.name),
+                        );
+                      }}
+                    />
+                    <code>{skill.name}</code>
+                  </label>
+                </li>
+              ))}
+            </ul>
+          ) : (
+            <ErrorMessage error={library.error} />
+          )}
+        </Field>
+      ) : null}
       <button
         type="button"
-        disabled={patch.isPending || (fallbackOn && !fallbackModel.trim())}
+        className="primary"
+        disabled={
+          patch.isPending ||
+          (has(data, "refusal_fallback_model") &&
+            fallbackOn &&
+            !fallbackModel.trim())
+        }
         onClick={() => {
           patch.mutate({
-            max_workers: workers.trim() ? Number(workers) : null,
             repo_git_warning_mb: gitWarning.trim() ? Number(gitWarning) : null,
+            commit_reminder_hours: reminder.trim() ? Number(reminder) : null,
             refusal_fallback_model: fallbackValue(),
             allowed_models: allowedValue(),
             library_skills_default: skillsValue(),
@@ -1776,7 +1862,7 @@ function jobValue(row: JobRow): ModelRef | "chat" {
  * sends only the jobs that differ from the built-in default, or null when
  * no job differs.
  */
-function JobModels({ data }: { data: SettingsResponse }) {
+function JobModels({ data }: { data: ScopedSettings }) {
   const patch = usePatch();
   const defaults = data.defaults.job_models ?? {};
   const stored = data.settings.job_models ?? {};
@@ -1803,7 +1889,7 @@ function JobModels({ data }: { data: SettingsResponse }) {
     (job) => rows[job].provider !== "chat" && !rows[job].model.trim(),
   );
   const describedBy = helpId("job_models");
-  return (
+  return !has(data, "job_models") ? null : (
     <FormSection
       legend={SECTION.jobModels.title}
       help={SECTION.jobModels.intro}
@@ -1916,12 +2002,12 @@ function JobModels({ data }: { data: SettingsResponse }) {
 
 // -------------------------------------------------------- decision models
 
-function DecisionModels({ data }: { data: SettingsResponse }) {
+function DecisionModels({ data }: { data: ScopedSettings }) {
   const patch = usePatch();
   const [rows, setRows] = useState<ModelRef[]>(
     data.settings.decision_models ?? data.defaults.decision_models ?? [],
   );
-  return (
+  return !has(data, "decision_models") ? null : (
     <FormSection
       legend={SECTION.decisionModels.title}
       help={SECTION.decisionModels.intro}
@@ -2118,7 +2204,7 @@ function ResetAllDialog({
         <ChangeList
           changes={changes}
           show={(path, value) =>
-            formatSetting(path, value) ?? formatValue(value)
+            formatSetting(baseName(path), value) ?? formatValue(value)
           }
         />
       )}
@@ -2257,14 +2343,22 @@ function UndoDialog({
       onClose();
     },
   });
-  const changes = changesUnder(data.settings, entry.before, [
-    ...SETTING_NAMES,
-  ]).map((c) => ({
-    ...c,
-    // A stored null means the default.
-    old: c.old ?? "default",
-    new: c.new ?? "default",
-  }));
+  // Each stored name of each tab (TASK-208.4). A stored name holds a dot,
+  // so the change list compares whole values, not the parts of a value.
+  const changes = data.scopes
+    .flatMap((s) => s.settings)
+    .filter((name) => !sameValue(data.settings[name], entry.before[name]))
+    .map((name) => ({
+      path: name,
+      old: data.settings[name],
+      new: entry.before[name],
+    }))
+    .map((c) => ({
+      ...c,
+      // A stored null means the default.
+      old: c.old ?? "default",
+      new: c.new ?? "default",
+    }));
   return (
     <Dialog
       label={`Undo change ${entry.id}`}
@@ -2297,7 +2391,7 @@ function UndoDialog({
         show={(path, value) =>
           value === "default"
             ? "default"
-            : (formatSetting(path, value) ?? formatValue(value))
+            : (formatSetting(baseName(path), value) ?? formatValue(value))
         }
       />
       <ErrorMessage error={restore.error} />
@@ -2314,19 +2408,19 @@ const PROMPT_FIELDS: readonly PromptName[] = [
 
 /** The wake-up note (of conversation triggers without instructions) and
  * the summary instructions of all agents (task-26). */
-function PromptSettings({ data }: { data: SettingsResponse }) {
+function PromptSettings({ data }: { data: ScopedSettings }) {
   const patch = usePatch();
   const [values, setValues] = useState<Record<PromptName, string | null>>({
     review_prompt: data.settings.review_prompt,
     summary_instructions: data.settings.summary_instructions,
   });
-  return (
+  return !hasAny(data, PROMPT_FIELDS) ? null : (
     <FormSection
       legend={SECTION.prompts.title}
       help={SECTION.prompts.intro}
-      paths={["review_prompt", "summary_instructions"]}
+      paths={PROMPT_FIELDS.filter((n) => has(data, n))}
     >
-      {PROMPT_FIELDS.map((name) => (
+      {PROMPT_FIELDS.filter((n) => has(data, n)).map((name) => (
         <Field key={name} path={name} {...fieldProps(text(name))}>
           <PromptField
             path={name}
@@ -2364,7 +2458,7 @@ const OVERRIDE_EXAMPLE = `{
   }
 }`;
 
-function PromptCache({ data }: { data: SettingsResponse }) {
+function PromptCache({ data }: { data: ScopedSettings }) {
   const patch = usePatch();
   const table = useQuery(cacheLifetimesQuery());
   const stored = data.settings.cache_lifetime_overrides;
@@ -2379,98 +2473,109 @@ function PromptCache({ data }: { data: SettingsResponse }) {
     data.settings.openrouter_anthropic_first_party ??
     data.defaults.openrouter_anthropic_first_party ??
     true;
+  const paths = inScope(data, [
+    "default_cache_lifetime",
+    "cache_lifetime_overrides",
+    "openrouter_anthropic_first_party",
+  ]);
+  if (!paths.length) return null;
+  const overridesHere = has(data, "cache_lifetime_overrides");
   return (
     <FormSection
       legend={SECTION.cache.title}
       help={SECTION.cache.intro}
-      paths={[
-        "default_cache_lifetime",
-        "cache_lifetime_overrides",
-        "openrouter_anthropic_first_party",
-      ]}
+      paths={paths}
     >
-      <Field
-        path="default_cache_lifetime"
-        {...fieldProps(text("default_cache_lifetime"))}
-      >
-        <select
-          id="default_cache_lifetime"
-          aria-describedby={helpId("default_cache_lifetime")}
-          value={value}
-          disabled={patch.isPending}
-          aria-busy={patch.isPending}
-          onChange={(e) => {
-            patch.mutate({
-              default_cache_lifetime: e.target.value
-                ? (e.target.value as CacheLifetime)
-                : null,
-            });
-          }}
+      {has(data, "default_cache_lifetime") ? (
+        <Field
+          path="default_cache_lifetime"
+          {...fieldProps(text("default_cache_lifetime"))}
         >
-          <option value="">Provider default</option>
-          {lifetimes.map((l) => (
-            <option key={l.id} value={l.id}>
-              {l.label}
-            </option>
-          ))}
-        </select>
-      </Field>
-      <Field
-        path="cache_lifetime_overrides"
-        {...fieldProps(text("cache_lifetime_overrides"))}
-      >
-        <textarea
-          id="cache_lifetime_overrides"
-          aria-describedby={helpId("cache_lifetime_overrides")}
-          rows={6}
-          placeholder={OVERRIDE_EXAMPLE}
-          value={overridesText}
-          onChange={(e) => {
-            setOverridesText(e.target.value);
+          <select
+            id="default_cache_lifetime"
+            aria-describedby={helpId("default_cache_lifetime")}
+            value={value}
+            disabled={patch.isPending}
+            aria-busy={patch.isPending}
+            onChange={(e) => {
+              patch.mutate({
+                default_cache_lifetime: e.target.value
+                  ? (e.target.value as CacheLifetime)
+                  : null,
+              });
+            }}
+          >
+            <option value="">Provider default</option>
+            {lifetimes.map((l) => (
+              <option key={l.id} value={l.id}>
+                {l.label}
+              </option>
+            ))}
+          </select>
+        </Field>
+      ) : null}
+      {overridesHere ? (
+        <>
+          <Field
+            path="cache_lifetime_overrides"
+            {...fieldProps(text("cache_lifetime_overrides"))}
+          >
+            <textarea
+              id="cache_lifetime_overrides"
+              aria-describedby={helpId("cache_lifetime_overrides")}
+              rows={6}
+              placeholder={OVERRIDE_EXAMPLE}
+              value={overridesText}
+              onChange={(e) => {
+                setOverridesText(e.target.value);
+              }}
+            />
+          </Field>
+          <button
+            type="button"
+            className="primary"
+            disabled={patch.isPending}
+            aria-busy={patch.isPending}
+            onClick={() => {
+              let overrides: Record<string, CacheLifetimeEntry> | null = null;
+              if (overridesText.trim()) {
+                try {
+                  overrides = JSON.parse(overridesText) as Record<
+                    string,
+                    CacheLifetimeEntry
+                  >;
+                } catch {
+                  setParseError("The overrides are not valid JSON.");
+                  return;
+                }
+              }
+              setParseError(null);
+              patch.mutate({ cache_lifetime_overrides: overrides });
+            }}
+          >
+            Save overrides
+          </button>
+          {parseError ? (
+            <div className="error-box" role="alert">
+              {parseError}
+            </div>
+          ) : null}
+        </>
+      ) : null}
+      {has(data, "openrouter_anthropic_first_party") ? (
+        <Checkbox
+          path="openrouter_anthropic_first_party"
+          label={text("openrouter_anthropic_first_party").label}
+          help={helpContent(text("openrouter_anthropic_first_party"))}
+          value={firstParty}
+          disabled={patch.isPending}
+          onChange={(checked) => {
+            patch.mutate({ openrouter_anthropic_first_party: checked });
           }}
         />
-      </Field>
-      <button
-        type="button"
-        className="primary"
-        disabled={patch.isPending}
-        aria-busy={patch.isPending}
-        onClick={() => {
-          let overrides: Record<string, CacheLifetimeEntry> | null = null;
-          if (overridesText.trim()) {
-            try {
-              overrides = JSON.parse(overridesText) as Record<
-                string,
-                CacheLifetimeEntry
-              >;
-            } catch {
-              setParseError("The overrides are not valid JSON.");
-              return;
-            }
-          }
-          setParseError(null);
-          patch.mutate({ cache_lifetime_overrides: overrides });
-        }}
-      >
-        Save overrides
-      </button>
-      {parseError ? (
-        <div className="error-box" role="alert">
-          {parseError}
-        </div>
       ) : null}
-      <Checkbox
-        path="openrouter_anthropic_first_party"
-        label={text("openrouter_anthropic_first_party").label}
-        help={helpContent(text("openrouter_anthropic_first_party"))}
-        value={firstParty}
-        disabled={patch.isPending}
-        onChange={(checked) => {
-          patch.mutate({ openrouter_anthropic_first_party: checked });
-        }}
-      />
       <SettingsError error={patch.error} />
-      {table.data ? (
+      {table.data && overridesHere ? (
         <details
           onToggle={(e) => {
             setTableOpen(e.currentTarget.open);

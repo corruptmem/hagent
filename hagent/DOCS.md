@@ -74,7 +74,7 @@ Settings page replaces the option. The options are defaults only.
 | `providers.openai_api_key` | Optional. An OpenAI API key. |
 | `providers.openrouter_api_key` | Optional. An OpenRouter API key. |
 | `providers.agent_daily_budget_usd` | Optional. The daily cost limit of an agent with no own budget. The app default is 0.50 USD. |
-| `providers.installation_daily_budget_usd` | Optional. The daily cost limit of all agents together. The app default is 5.00 USD. |
+| `providers.installation_daily_budget_usd` | Optional. The default of the daily budget of each harness, and of the calls that belong to no agent. The settings screen can set each budget on its own. The app default is 5.00 USD. |
 | `providers.chat_read_timeout_seconds` | Optional. The longest wait for the next chunk of a streamed chat request, in seconds. The default is 120. |
 | `providers.genai_prices_auto_update` | Fetch new model prices and models from GitHub each hour. On by default. The model catalogue then lists a new OpenAI model without an app release. |
 | `link.discovery` | Send the link address to the Supervisor, so that HA offers the integration set-up. |

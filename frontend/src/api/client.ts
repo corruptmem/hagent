@@ -57,8 +57,6 @@ import type {
   StoreFolderSort,
   Provider,
   ReasoningEffort,
-  SettingName,
-  SettingValues,
   SettingsHistoryEntry,
   SettingsResetPreview,
   SettingsResponse,
@@ -449,15 +447,15 @@ export const api = {
 
   // Settings
   settings: () => request<SettingsResponse>("GET", "api/settings"),
-  patchSettings: (changes: Partial<SettingValues>) =>
+  /** Change settings by stored name: a harness setting as
+   * `<kind>.<name>` (TASK-208.4, `scopedChanges`). */
+  patchSettings: (changes: Record<string, unknown>) =>
     request<SettingsResponse>("PATCH", "api/settings", changes),
-  /** Reset the named settings, or every setting when `settings` is absent. */
-  resetSettings: (body: { settings?: SettingName[]; api_keys?: boolean }) =>
+  /** Reset the named settings (stored names), or every setting when
+   * `settings` is absent. */
+  resetSettings: (body: { settings?: string[]; api_keys?: boolean }) =>
     request<SettingsResponse>("POST", "api/settings/reset", body),
-  previewSettingsReset: (body: {
-    settings?: SettingName[];
-    api_keys?: boolean;
-  }) =>
+  previewSettingsReset: (body: { settings?: string[]; api_keys?: boolean }) =>
     request<SettingsResetPreview>("POST", "api/settings/reset", {
       ...body,
       preview: true,

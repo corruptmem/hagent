@@ -245,7 +245,19 @@ the order of the New agent button (`new_agent_order`). The available
 harness with the lowest order is the default. Code has 1 and pipeline has
 2. The machine harness (TASK-210) takes 0.
 `GET api/harnesses` serves the descriptors with a definition schema for
-each kind. The frontend builds the agent screens, the New agent button
+each kind.
+
+**Settings.** A descriptor names the harness settings of its kind
+(`settings`, TASK-208.4). A **harness setting** applies only to the agents
+of one harness, for example the job models or the daily budget of the
+harness. The store keeps it under the scoped name `<kind>.<name>`. Each
+harness reads only its own scoped names, through
+`SettingsService.harness(kind)`. The other settings are **general
+settings**: the provider keys, prices and routing, the low credit warning,
+the budget of calls of no agent and the pin notices. Each harness has a
+daily budget: the meter charges each call of an agent to the agent, to
+its ancestors and to the harness of the agent. A spent harness budget
+stops only the agents of that harness. The frontend builds the agent screens, the New agent button
 and the definition view from them. Each harness has its own folder in
 `frontend/src/harnesses/`, with its own creation screen. A frontend test
 fails on a kind check outside these folders.
@@ -361,8 +373,8 @@ with `core_owned_by_user`. `manage.copy_agent` refuses a copy of the
 calling agent too: `manage.update_agent` could widen such a twin.
 `manage.create_agent` stays open: an agent with the `manage` group can
 create agents. `manage.change_settings` refuses each setting
-that would widen a limit of the calling agent: the installation budget,
-the sandbox ceiling, the price overrides (the cost that budgets count),
+that would widen a limit of the calling agent: the budget of a harness
+and the budget of calls of no agent, the sandbox ceiling, the price overrides (the cost that budgets count),
 and the default agent
 budget when the definition sets no budget of its own. An agent therefore cannot widen its own scope,
 outputs, store access, budget or other guardrails through any tool. An agent with the `manage` group can still
@@ -505,18 +517,36 @@ The other screens of the earlier Inspect area moved:
 
 **Settings**
 
-- Providers and API keys.
-- The embedding model for the installation (section 13.3).
-- The installation-wide daily budget (section 17).
+The settings screen has one tab for the general settings and one tab for
+each harness (TASK-208.4). The descriptors give the tabs, so the screen
+names no harness (section 6.3).
+
+The General tab holds:
+
+- Providers and API keys, the provider prices, the provider routing and
+  the low credit warning.
+- The embedding model for the installation (section 13.3), and the daily
+  budget of calls of no agent (section 17).
 - The HA users and notify services that get a notice of a new pin
   (TASK-158).
 - The theme of this browser: Light, Dark or System. The browser keeps it.
+- The diagnostics and the settings history.
+
+The tab of a harness holds the settings that its descriptor names:
+
+- The harness budget and the default agent budget (section 17).
+- The allowed models, the job models, the decision models and the refusal
+  fallback model.
 - The wake-up note (setting `review_prompt`) and the summary instructions
-  for all agents (sections 13.1 and 14). A field that is not set shows the built-in default.
-- The default quota of the agent workspaces (section 13.5).
-- The default summary threshold for large tool results (section 13.6).
+  (sections 13.1 and 14). A field that is not set shows the built-in
+  default.
+- The default cache lifetime, the default quota of the agent workspaces
+  (section 13.5) and the default summary threshold for large tool results
+  (section 13.6).
 - The default limits of the code sandbox, and the result of its start-up
   probe (section 19.1).
+- The default library skills of a new agent.
+- The retention settings (TASK-66.16) go on this tab too.
 
 ### 7.3 Built-in reference store
 
@@ -1415,7 +1445,7 @@ the router returns the **on-failure result** of the definition
 The response path of this result stays `fallback`, so the link protocol
 does not change. This happens when:
 
-- the daily budget of the agent, or the installation budget, is spent;
+- the daily budget of the agent, or the budget of its harness, is spent;
 - the fallback model provider is not reachable, for example because the
   internet connection is down;
 - the agent turn reaches its tool-call or token limit;
@@ -1902,7 +1932,7 @@ to `shadow` again. Statistics belong to one version (section 10.6).
   decision request for each run, and a python rule starts one sandbox run.
   The match costs nothing, so it runs first. After a match, and before
   such a run, the runtime reads the budget. When the agent budget
-  or the installation budget is spent, the run ends with `budget`. The
+  or the budget of its harness is spent, the run ends with `budget`. The
   provider calls of a run carry the run ID, so its cost is exact and
   counts towards the agent budget.
 - One shadow run at a time runs for each rule. A match during a run of the
@@ -2319,7 +2349,7 @@ it. These events start a new epoch:
   therefore shows the epoch change and its summary in its trace. The
   summary call counts toward the spend of the agent. A manual request is
   an operator turn (section 17): a spent agent budget does not stop it,
-  but the installation budget does.
+  but the budget of its harness does.
 
 **Lazy compaction.** The runtime checks for a new epoch only at the start
 of a turn. Many changes between two turns therefore cause one compaction.
@@ -3925,8 +3955,8 @@ keys to HA and never writes them to logs.
   turn runs when the daily budget of its agent (or of an ancestor) is
   spent. The entry point of the turn marks it explicitly; the app never
   infers it from text. The meter still records each call of the turn, and
-  its cost counts toward the spend of the agent and of the installation.
-  The installation budget still stops an operator turn. Turns that the
+  its cost counts toward the spend of the agent and of its harness.
+  The harness budget still stops an operator turn. Turns that the
   agent or the app starts (events, schedules, wakes, resumes, fix attempts,
   sub-agent messages, follow-up reviews) stay blocked, also when they
   follow an operator turn. Assist conversations are no operator turns:
@@ -3939,8 +3969,11 @@ keys to HA and never writes them to logs.
 - A peer message runs on the budget of the receiver. A depth limit and an
   hourly limit for each pair bound message loops, and a refused message
   costs nothing (section 7.7).
-- The installation has a daily budget too, set in the management UI. It also
-  covers costs that belong to no agent, for example document embeddings.
+- Each harness has a daily budget too, set on its tab of the settings
+  (TASK-208.4). It covers all agents of that harness. A spent harness
+  budget does not stop the agents of another harness. The costs that
+  belong to no agent, for example document embeddings, have their own
+  daily budget (the general setting `no_agent_daily_budget_usd`).
 - Each agent turn has a maximum number of tool calls and tokens.
 - Before each model call, the runtime reserves the expected cost against the
   budget, so that parallel turns cannot spend more than the budget. The

@@ -75,7 +75,6 @@ Each error response has this body:
 | 409 | `private_store_in_use` | Other agents attach the private store, so the app cannot delete it. `details.agent_ids` lists them. |
 | 409 | `sub_agent_limit` | The parent has 20 live sub-agents, or the tree below its top agent has 50 (a create or a copy of a sub-agent). |
 | 409 | `builtin_store` | The store is a built-in store. The app writes it, and nobody can change it. |
-| 409 | `code_agents_off` | The setting `code_agents` is off, so the app makes no code agent (a create or a copy of an agent with the kind `code`). |
 | 422 | `definition_invalid` | The definition is not valid. `details` lists the errors. |
 | 503 | `not_ready` | The app is starting or stopping. Try again later. |
 
@@ -598,12 +597,9 @@ app makes the repository, keeps its protected files, builds the Python
 environment of the agent, and runs each invocation in a warm worker (see
 "Code agent invocations").
 
-- The setting `code_agents` is the feature flag. It is off by default.
-  Only a person changes it: `manage.change_settings` refuses it with
-  `person_only_setting`.
-  With the flag off, a create or a copy of a code agent fails with 409
-  `code_agents_off`, and no behaviour changes. A code agent that exists
-  stays, and the app keeps its protected files.
+- Code agents are always on. TASK-82.1 removed the setting `code_agents`
+  (the feature flag) and the error `code_agents_off`. A stored value of
+  the setting has no effect.
 - A code agent cannot be a sub-agent.
 - A code agent has no private store and no analysis workspace
   (`docs/design-code-first.md` section 18). `knowledge/` and `workspace/`
@@ -611,7 +607,7 @@ environment of the agent, and runs each invocation in a warm worker (see
   tools are not in the tool set of a code agent. A data tool refuses
   `output_file` (see "Output files of the data tools").
 - An earlier version made a private store for each code agent. At each
-  start with the setting `code_agents` on, the app removes the private
+  start, the app removes the private
   store of each live code agent:
   - The store is empty and no other live agent attaches it: the app
     deletes the store and its attachment.
@@ -664,7 +660,7 @@ environment of the agent, and runs each invocation in a warm worker (see
   cost, error fingerprints, fix attempts and blocks) stay in the app
   database.
 - An earlier version kept the conversation history in the app database.
-  At each start with `code_agents` on, and before the first turn of an
+  At each start, and before the first turn of an
   agent, the app copies the history of each code agent into the tree once.
   It then records the event `history_migrated` with the count of copied
   turns (`detail.runs`). Then it commits the old runs to git in batches,
@@ -850,9 +846,8 @@ function is `def` or `async def`.
   `agent.toml` (see "agent.toml").
 - At app start, after the HA connection is up, the app starts the workers
   of the most recently invoked code agents, one at a time, at most
-  `max_workers`. Each other agent starts its worker on its first
-  invocation. At `max_workers` the least recently used idle worker stops
-  first. A worker with no invocation for `worker.idle_minutes` stops. The
+  4 (a fixed value; TASK-82.1 removed the setting `max_workers`). Each
+  other agent starts its worker on its first invocation. A worker with no invocation for `worker.idle_minutes` stops. The
   app replaces a worker after `worker.life_hours` or
   `worker.life_invocations`.
 - The app records each invocation of a code agent: the kind, the commit
@@ -1342,7 +1337,7 @@ The query parameters are optional:
 | `limit` | 1 to 1000, default 200. |
 
 An unknown agent gives 404 `agent_not_found`. A bad parameter gives 400
-`invalid_query`. The route works also with `code_agents` off.
+`invalid_query`.
 
 ### Wake reasons of a code agent
 
@@ -1438,7 +1433,7 @@ decision, a `resume`, a goal follow-up) stays pending until the budget is
 free, also when it arrives during the operator turn. The provider calls of
 an operator turn skip the budget of the agent and of its parent agents.
 The meter still reserves and records each call, so its cost counts toward
-the spend of the agent and of the installation. The installation budget
+the spend of the agent and of its harness. The harness budget
 still stops an operator turn: it is the global limit of the operator, and
 the operator can raise it in the settings. The budget stays spent, so the
 link status stays `budget_spent` and the repair issue stays. A turn that
@@ -1493,10 +1488,9 @@ at most 100 times in a row, a runaway detector only (the cost budget is
 the real limit). This limit is fixed. It is not
 `turns.goal_stall_turns`, which counts the idle turns.
 
-When the operator turns an agent off or deletes it, or turns the setting
-`code_agents` off, the app stops the running turn of the agent. The turn
-ends `interrupted` with the `error` `stopped: disabled`, `stopped:
-deleted` or `stopped: code_agents_off`. It puts its chat messages and
+When the operator turns an agent off or deletes it, the app stops the
+running turn of the agent. The turn ends `interrupted` with the `error`
+`stopped: disabled` or `stopped: deleted`. It puts its chat messages and
 request decisions back, and it gets no `resume` reason. Each write call
 of a turned-off agent is a shadow call.
 
@@ -1566,7 +1560,7 @@ drops them and logs a warning. Failed turns of other reasons do not count.
 | `fingerprints` | The fix attempts of each blocked fingerprint, then of the 100 other fingerprints with the newest `last_at`: `fingerprint`, `failed_attempts`, `attempt_at`, `attempt_turn`, `adopted_at` (the time when the new worker of the attempt took over), `blocked_at`, `blocked_count`, `last_at`, `attempt_code` (the code identity at the reload point of the open attempt), `failed_code` (the code identity of the last failed attempt), `shown_count` (the count of deliveries) and `shown_at` (the start of the last delivery). A code identity is one git object ID for each of `src`, `agent.toml` and `env`, with the changes that no commit holds. A fingerprint has a row only from its first delivery on. The row of an attention text has the fingerprint `attention:<hash of the text>`. `blocked_at` is the time of the repair issue. Each part of a fingerprint (a class, file or function name, a result path) has at most 120 characters: a longer part ends with `~` and a hash. |
 | `turns` | The 20 newest turns: `id`, `number` (the number of the turn within its agent, TASK-119), `started_at`, `ended_at`, `reasons`, `status` (`running`, `ok`, `failed` or `interrupted`), `reloaded`, `error`. The list leaves out the wake of each turn. |
 | `running` | True while a turn runs. |
-| `runner` | True when a conversation runner is bound and the setting `code_agents` is on. |
+| `runner` | True when a conversation runner is bound. |
 
 An unknown agent gives 404 `agent_not_found`. A pipeline agent gives 409
 `not_code_agent`.
@@ -1865,8 +1859,7 @@ key is the run of the turn and the sequence, change time and size of its
 newest snapshot file. The app reads no history folder that is a symlink.
 
 Errors: 400 `invalid_query`; 404 `agent_not_found`, `turn_not_found` (also
-for a turn of another agent) or `part_not_found`; 409 `code_agents_off`
-(the routes then read nothing) or `not_code_agent`; 503 `not_ready`.
+for a turn of another agent) or `part_not_found`; 409 `not_code_agent`; 503 `not_ready`.
 
 #### Start a new conversation
 
@@ -2067,8 +2060,6 @@ brain paths and the protected files: the app writes and commits them.
 
 Common errors:
 
-- With the setting `code_agents` off, each route gives 409
-  `code_agents_off`. The app then reads no file and runs no git.
 - An unknown agent gives 404 `agent_not_found`. A pipeline agent gives
   409 `not_code_agent`.
 - A code agent without a repository gives 404 `no_repository`.
@@ -2238,7 +2229,6 @@ pack. The app runs it under the repository lock, at most once a day at
 03:00 local time, and also after 100 new commits of `main`. Each repack
 has a time limit of 120 seconds. A failed repack waits for the next day.
 The Code tab footer shows the error text of a failed repack.
-With the setting `code_agents` off, the app runs no repack.
 
 #### List the guarded changes
 
@@ -2408,7 +2398,7 @@ or `shadow`).
 Body: `{"definition": <definition>}`.
 
 The app creates the agent and version 1. It returns the agent with status
-201. A code agent needs the setting `code_agents` (409 `code_agents_off`).
+201.
 A model of the definition (chat, summary, job or refusal fallback) that
 the app does not know fails with 422 `definition_invalid`, with the error
 type `model_unknown` at the field (TASK-157). The same check applies to
@@ -2454,8 +2444,7 @@ Body: `{"enabled": true | false}`. Returns the agent. The app adds no version.
 `POST api/agents/{id}/copy`
 
 Body: `{"name": "<name>"}`, or no body. Without a name, the app uses
-`<name> (copy)`, with a number suffix if the name is in use. The copy of a
-code agent needs the setting `code_agents` (409 `code_agents_off`).
+`<name> (copy)`, with a number suffix if the name is in use.
 
 The copy starts at version 1, with the current definition of the source.
 The copy of a pipeline agent gets its own new private store. Its
@@ -2544,9 +2533,11 @@ current definition, the app adds no version. `base_version` works as in
 ### Definition schema and defaults
 
 - `GET api/agents/schema` returns the JSON schema of a definition.
-- `GET api/agents/defaults` returns `{"definition": <definition>,
-  "prompts": <prompts>}` with every default value, for a new-agent form.
-  `budget.daily_usd` is the current default agent budget of the settings.
+- `GET api/agents/defaults?kind=<kind>` returns `{"definition":
+  <definition>, "prompts": <prompts>}` with every default value, for a
+  new-agent form. Without `kind`, the route uses the default harness.
+  `budget.daily_usd` is the setting `agent_daily_budget_usd` of that
+  harness.
   `summary.instructions` stays `null`. `prompts` holds
   the texts that apply when a definition sets none: the settings text
   (`level` `settings`) or the built-in default (`level` `default`).
@@ -2578,6 +2569,8 @@ kind name.
    "tabs": ["repository"],
    "commands": ["goal", "plan", "shadow", "live"],
    "new_agent_order": 1,
+   "settings": ["daily_budget_usd", "agent_daily_budget_usd",
+                "allowed_models", "job_models", "..."],
    "available": true, "unavailable_reason": null,
    "schema": {"...": "..."}}]}
 ```
@@ -2593,6 +2586,7 @@ kind name.
 | `tabs` | The screens of the harness below the Code tab, the first one first: `repository`, or `pipeline`, `rules`, `versions` and `workspace`. |
 | `commands` | The chat commands that only this harness has. |
 | `new_agent_order` | The order of the harness for the New agent button. A lower number comes first. |
+| `settings` | The harness settings of the harness, by plain name (TASK-208.4, see "Settings scopes"). Each harness has `daily_budget_usd` and `agent_daily_budget_usd`. |
 | `available` | `false` when this install cannot run the harness. |
 | `unavailable_reason` | One sentence for the operator when `available` is `false`, else `null`. |
 | `schema` | The JSON schema of a definition of the kind: the schema of `GET api/agents/schema` with `kind` fixed to the kind and with no harness field of another harness. |
@@ -2706,10 +2700,14 @@ setting adds or replaces entries, and an override wins over a rule.
       ]
     }
   },
-  "default_cache_lifetime": null
+  "default_cache_lifetime": null,
+  "default_cache_lifetimes": {"pipeline": null, "code": "1h"}
 }
 ```
 
+- `default_cache_lifetimes` holds the setting `default_cache_lifetime` of
+  each harness, by kind (TASK-208.4). `default_cache_lifetime` is the
+  value of the default harness.
 - `lifetimes` lists every lifetime with its label, in display order.
 - `models` is keyed by `"<provider>:<model>"`. It lists each model of the
   model catalogue (see "Models") that a rule covers, and each override. A
@@ -2847,7 +2845,7 @@ Errors: `agent_not_found`, `definition_invalid`, `invalid_body`, and 503
 
 #### Test invocation of a code agent
 
-TASK-68. With `code_agents` on, a test invocation of a code agent runs its
+TASK-68. A test invocation of a code agent runs its
 entry function once on a **one-off worker**: a new sandbox process on a
 copy of the working tree, as `hagent invoke` in a command of the conversation
 does. It never uses the warm worker of the agent.
@@ -2860,8 +2858,6 @@ does. It never uses the warm worker of the agent.
 - The code reads `states` in place of the state cache.
 - `definition` applies as for a pipeline agent: the run uses its limits,
   scopes and result type.
-- With `code_agents` off, the test ends with the status `error` and the
-  code `code_runtime_missing`, as before.
 
 The response has the fields above. `path` is `code`, `result` is the
 `response` of the result, and `tokens` is 0. `tool_calls` is the count of
@@ -2921,7 +2917,7 @@ the start of each history epoch. Chat messages from an earlier version
 can have other conversation IDs. The timeline shows them as chat messages
 too.
 
-A chat message to a **code agent** (TASK-68, with `code_agents` on) does
+A chat message to a **code agent** (TASK-68) does
 not run an agent turn. The chat screen of a code agent shows its
 conversation turns instead of the timeline (see "Conversation of a code
 agent"). It goes to the conversation of the code agent as a
@@ -2937,13 +2933,11 @@ says why. A message that waits when the app stops runs again after the
 restart, and its turn answers it once. When a turn answered the message
 before the app stopped, the invocation ends with the reply of that turn,
 and no second turn runs. With no chat model, the message ends at once with
-the error `code_chat_unavailable`. With `code_agents` off, it ends with
-`code_runtime_missing`, as before.
+the error `code_chat_unavailable`.
 
 A waiting message ends with the status `error` when no turn can come:
 
 - The agent is turned off or deleted: `agent_off`.
-- `code_agents` goes off: `code_runtime_missing`.
 
 The message then leaves the pending wake. A cancel of the invocation also
 removes the message from the pending wake.
@@ -3210,7 +3204,7 @@ of each recent conversation in full. The call waits for the summary
 model. The provider call counts toward the spend of the agent. A person
 starts the compaction, so it is an operator turn (TASK-142, see "Code
 agents"): a spent daily budget of the agent does not refuse it, but a spent
-installation budget does.
+budget of its harness does.
 
 Response (status 200):
 
@@ -3231,7 +3225,7 @@ epoch therefore records the epoch change and the summary in its trace (a
 compaction with kind `epoch`). "Read an epoch" names that turn.
 
 Errors: 404 `agent_not_found`; 409 `agent_off`; 409 `budget_exceeded`
-when the installation budget blocks the summary call; 502 `compaction_failed` when the
+when the harness budget blocks the summary call; 502 `compaction_failed` when the
 summary model fails (the history does not change); 503 `not_ready`.
 
 #### Read an epoch
@@ -5189,7 +5183,9 @@ Query parameters, each optional:
   `provider_error` (`PriceUnknownError`), unless the setting `unknown_price_reserve_usd` is set.
   `prices` can show rates of one source while the meter refuses the model,
   for example when the OpenRouter list gives a dynamic price.
-- `allowed` is `true` when the setting `allowed_models` allows the model.
+- `allowed` is `true` when the setting `allowed_models` of at least one
+  harness allows the model. `allowed_kinds` lists the kinds of those
+  harnesses (TASK-208.4).
 
 A bad query parameter returns 400 `invalid_query`.
 
@@ -5235,6 +5231,15 @@ for the embedding model.
 
 Terms:
 
+- **General setting**: a setting of the whole app, for example the
+  provider prices. Its stored name is its plain name.
+- **Harness setting**: a setting that applies only to the agents of one
+  harness (TASK-208.4). The descriptor of the harness lists it (`settings`
+  in "Harnesses"). The app stores it under its **scoped name**
+  `<kind>.<name>`, for example `code.job_models`. A harness reads only
+  its own scoped names. Two harnesses can have different values of the
+  same setting.
+
 - **Stored value**: a value that the user set. `null` means that the user
   set no value.
 - **Default**: the value from the app options. The app uses it when the
@@ -5259,81 +5264,51 @@ The app never writes a key to the log.
                    "default_source": null}
   },
   "settings": {
-    "installation_daily_budget_usd": 5.0,
-    "agent_daily_budget_usd": null,
     "low_credit_threshold_usd": null,
     "price_overrides": null,
-    "genai_prices_auto_update": null,
-    "openrouter_anthropic_first_party": null,
-    "decision_models": null,
-    "review_prompt": null,
-    "summary_instructions": null,
-    "default_cache_lifetime": null,
-    "cache_lifetime_overrides": null,
-    "workspace_quota_mb": null,
-    "tool_result_threshold_chars": null,
-    "tool_result_retention_days": null,
-    "workspace_max_entries": null,
-    "sandbox_limits": null,
-    "sandbox_min_free_disk_mb": null,
-    "rule_backtest_cases": null,
-    "rule_backtest_seconds": null,
-    "code_agents": null,
-    "max_workers": null,
-    "repo_git_warning_mb": null,
-    "refusal_fallback_model": null,
-    "job_models": null,
-    "allowed_models": null,
-    "library_skills_default": null
+    "no_agent_daily_budget_usd": null,
+    "...": null,
+    "pipeline.daily_budget_usd": 5.0,
+    "pipeline.decision_models": null,
+    "code.daily_budget_usd": 5.0,
+    "code.job_models": null,
+    "code.refusal_fallback_model": null,
+    "...": null
   },
   "defaults": {
-    "installation_daily_budget_usd": 5.0,
-    "agent_daily_budget_usd": 0.5,
     "low_credit_threshold_usd": 5.0,
     "price_overrides": {},
-    "genai_prices_auto_update": true,
-    "openrouter_anthropic_first_party": true,
-    "decision_models": [],
-    "review_prompt": "<built-in wake-up note>",
-    "summary_instructions": "<built-in summary instructions>",
-    "default_cache_lifetime": null,
-    "cache_lifetime_overrides": {},
-    "workspace_quota_mb": 100,
-    "tool_result_threshold_chars": 4000,
-    "tool_result_retention_days": 7,
-    "workspace_max_entries": 10000,
-    "sandbox_min_free_disk_mb": 1024,
-    "rule_backtest_cases": 50,
-    "rule_backtest_seconds": 120,
-    "code_agents": false,
-    "max_workers": 4,
-    "repo_git_warning_mb": 512,
-    "refusal_fallback_model": {"provider": "openrouter",
-                               "model": "anthropic/claude-opus-5.5"},
-    "job_models": {"compaction": {"provider": "openai",
-                                  "model": "gpt-6-luna",
-                                  "reasoning_effort": "low"},
-                   "chat_compaction": {"...": "the same model"},
-                   "advisor": {"provider": "openrouter",
-                               "model": "anthropic/claude-opus-5.5",
-                               "reasoning_effort": "high"},
-                   "trajectory_judge": {"...": "the same model"},
-                   "smart_search": {"...": "the same model"},
-                   "file_understanding": {"...": "the same model"},
-                   "goal_verify": "chat",
-                   "sub_agent": {"...": "the same model as compaction"}},
-    "allowed_models": ["*"],
-    "library_skills_default": ["agent-notes", "choosing-a-model", "..."],
-    "sandbox_limits": {"cpu_seconds": 30, "wall_seconds": 60,
-                       "memory_mb": 1024, "processes": 48,
-                       "run_memory_mb": 2048,
-                       "output_kb": 32, "runs_per_turn": 1000}
+    "no_agent_daily_budget_usd": 5.0,
+    "...": null,
+    "pipeline.daily_budget_usd": 5.0,
+    "pipeline.decision_models": [],
+    "code.daily_budget_usd": 5.0,
+    "code.job_models": {"compaction": {"provider": "openai",
+                                       "model": "gpt-6-luna",
+                                       "reasoning_effort": "low"},
+                        "...": "..."},
+    "code.refusal_fallback_model": {"provider": "openrouter",
+                                    "model": "anthropic/claude-opus-5.5"},
+    "...": null
   },
+  "scopes": [
+    {"scope": "general", "title": "General",
+     "settings": ["low_credit_threshold_usd", "price_overrides", "..."]},
+    {"scope": "pipeline", "title": "Pipeline",
+     "settings": ["pipeline.daily_budget_usd", "..."]},
+    {"scope": "code", "title": "Code",
+     "settings": ["code.daily_budget_usd", "..."]}
+  ],
   "built_in_decision_models": [
     {"provider": "openai", "model": "gpt-6-luna"}
   ]
 }
 ```
+
+`settings` and `defaults` hold each stored name of each scope. `scopes`
+lists the general scope first, then one scope for each harness in the
+order of `GET api/harnesses`. `scopes[].settings` lists the stored names
+of the scope in display order. The UI shows one tab for each scope.
 
 `keys.<provider>.source` says where the key in use comes from:
 `settings` (the UI), `environment` (`HAGENT_OPENAI_API_KEY` or
@@ -5343,12 +5318,35 @@ or `null` (no key). A key in the settings wins over the other sources.
 settings hold no key: `environment`, `options` or `null`. A key with
 `source` `settings` is therefore modified.
 
-The settings:
+### Settings scopes
+
+The general settings are `low_credit_threshold_usd`, `price_overrides`,
+`genai_prices_auto_update`, `openrouter_anthropic_first_party`,
+`cache_lifetime_overrides`, `no_agent_daily_budget_usd` and `pin_notify`.
+Each other setting is a harness setting. A harness has a harness setting
+only when its descriptor lists it. For example, only the pipeline harness
+has `decision_models`, and only the code harness has
+`refusal_fallback_model`.
+
+Retention settings (TASK-66.16) are harness settings. A new retention
+setting goes into the `settings` list of each harness descriptor that
+reads it, and into the table below.
+
+The upgrade to TASK-208.4 (the migration
+`20261209032602_harness_settings`) copies each stored value of a setting
+of the earlier version into each harness that used it. The behaviour does
+not change. `installation_daily_budget_usd` goes into
+`pipeline.daily_budget_usd`, `code.daily_budget_usd` and
+`no_agent_daily_budget_usd`. The migration also rewrites each settings
+history entry, so that a restore of an old entry works.
+
+The settings (the plain names):
 
 | Setting | Content |
 |---|---|
-| `installation_daily_budget_usd` | The daily budget of the installation in USD, 0 to 10000. |
-| `agent_daily_budget_usd` | The default daily budget of an agent in USD, 0 to 10000. It applies to an agent whose definition has `budget.daily_usd` set to `null`, and it is the budget of a new agent in `GET api/agents/defaults`. |
+| `daily_budget_usd` | Harness setting. The daily budget of all agents of the harness together, in USD, 0 to 10000. When it is spent, the turns of these agents stop until the next day. Agents of another harness continue. The default is the option `installation_daily_budget_usd`. |
+| `no_agent_daily_budget_usd` | General setting. The daily budget of the model calls of no agent (for example document embeddings), in USD, 0 to 10000. The default is the option `installation_daily_budget_usd`. |
+| `agent_daily_budget_usd` | Harness setting. The default daily budget of an agent of the harness in USD, 0 to 10000. It applies to an agent whose definition has `budget.daily_usd` set to `null`, and it is the budget of a new agent in `GET api/agents/defaults?kind=<kind>`. |
 | `low_credit_threshold_usd` | TASK-186. The credit balance of the OpenRouter account below which HA shows the repair issue `low_credit`, in USD, 0 to 10000. 0 turns the warning off. The default is 5. Only the operator changes it, so that an agent cannot turn off the warning. See "Budgets of all agents today" and `docs/link.md`, "Credit balance". |
 | `price_overrides` | Prices in USD per million tokens, keyed by `"<price provider>:<model>"`, for example `"openai:gpt-6"`. Each value has `input`, and can have `output`, `cache_read`, `cache_write` and `cache_write_lifetimes`. `cache_write_lifetimes` maps a cache lifetime to its cache-write rate, for example `{"12h": 5.0}`. An override wins over the other price sources. |
 | `genai_prices_auto_update` | `true` lets genai-prices fetch its newest price data from GitHub once an hour. The model catalogue then lists a new OpenAI model without an app release. The default is `true`. |
@@ -5366,8 +5364,7 @@ The settings:
 | `sandbox_min_free_disk_mb` | The least free space of the data folder in MiB, 100 to 1,000,000. A sandbox run does not start, and a running one stops, below it. The default is 1024. |
 | `rule_backtest_cases` | The default `limit` of a backtest of a python rule, 1 to 1000. Each case starts one sandbox run. The default is 50. |
 | `rule_backtest_seconds` | The time budget of one backtest of a python rule in seconds, 10 to 3600. At the budget the backtest stops the running case and ends with the status `time_limit`. The default is 120. |
-| `code_agents` | `true` lets the app make agents with the kind `code` (see "Code agents"). The default is `false`. |
-| `max_workers` | The most warm workers of code agents at the same time, 1 to 32. At the limit, the least recently used idle worker stops first (see "Code agent invocations"). The default is 4. |
+| `commit_reminder_hours` | Harness setting of the code harness. The hours after which a code agent with uncommitted changes gets a reminder to commit, 1 to 168. `turns.commit_reminder_hours` of a definition replaces it for one agent. The default is 6. |
 | `repo_git_warning_mb` | The git size warning of an agent repository in MiB, 1 to 1,000,000. Above it, `GET api/agents/{id}/code/storage` gives `warning: true`, and the maintenance pass at 03:00 local time logs a warning once a day (see "Repository of a code agent"). The default is 512. |
 | `refusal_fallback_model` | The refusal fallback model of code agents: `{"provider", "model"}` (`openai` or `openrouter`), or `"off"`. A conversation request that the chat model refuses goes to it after the automatic recovery (see "Refusal recovery"). `models.refusal_fallback` of a definition replaces it for one agent. The default is `{"provider": "openrouter", "model": "anthropic/claude-opus-5.5"}`. It costs more per token than the usual models; the budgets still apply. A change to a model that the app does not know fails with 422 `model_unknown` (TASK-157). When a turn cannot build the fallback model (the app does not know it, or `allowed_models` does not allow it), the turn runs with no fallback, and the app logs one warning. |
 | `job_models` | The default model of each job of a code agent (TASK-168). A **job** is a part of a code turn that makes model calls of its own (see `models.jobs` in "Agent definition"). The value is an object. Each key is a job: `compaction`, `chat_compaction`, `advisor`, `trajectory_judge`, `smart_search`, `file_understanding` or `goal_verify`, or `sub_agent`. `sub_agent` is the model of a sub-agent of `delegate_task` and of a helper of `run_workflow` when the agent names no model; a definition has no such job. Each value is `{"provider", "model", "reasoning_effort"}` (`openai` or `openrouter`; `reasoning_effort` is optional) or `"chat"`. `"chat"` uses the chat model of the agent (`models.chat`). A job that the object does not name keeps its built-in default. A change replaces the whole stored object, so send each job that must differ from its built-in default. `null` removes the object. The built-in defaults: `{"provider": "openai", "model": "gpt-6-luna", "reasoning_effort": "low"}` for `compaction`, `chat_compaction`, `trajectory_judge`, `smart_search`, `file_understanding` and `sub_agent`; `{"provider": "openrouter", "model": "anthropic/claude-opus-5.5", "reasoning_effort": "high"}` for `advisor`; and `"chat"` for `goal_verify`. The goal verifier judges if the work of the agent is correct, so it keeps the chat model. The advisor is the stronger model that the agent asks before a risky change, so its default is above the chat model. A job model in `models.jobs` of a definition replaces the setting for that agent. A change to a model that the app does not know fails with 422 `model_unknown` at `["job_models", "<job>"]`. When the app does not know the default model, `allowed_models` does not allow it, or its provider has no API key, the job uses the chat model, and the app logs one warning for each job and model. The model of the job `compaction` counts in the context limit of the turns, so a default with a small context window makes the compaction start earlier. |
@@ -5378,7 +5375,8 @@ The settings:
 A change takes effect for the next call. It needs no restart.
 
 Only the operator changes the backstop settings (TASK-109):
-`installation_daily_budget_usd`, `sandbox_limits` and `allowed_models`.
+`daily_budget_usd` and `no_agent_daily_budget_usd`, `sandbox_limits` and
+`allowed_models`. The rule applies to the scoped name of each harness.
 TASK-159 removed the settings `approvals` and `guard_judge_model`. Only the
 operator changes `pin_notify` (TASK-158) and
 `library_skills_default` (TASK-115) too: it is not a backstop, but it
@@ -5390,12 +5388,16 @@ and `manage.change_settings` refuses it with `operator_only_setting`.
 ### Change settings
 
 `PATCH api/settings` with an object that names some settings changes only
-those settings. A setting with the value `null` returns to its default.
-The response is the settings object.
+those settings. The object uses stored names: the plain name of a general
+setting, the scoped name of a harness setting. A setting with the value
+`null` returns to its default. The response is the settings object.
 
 ```json
-{"installation_daily_budget_usd": 3, "price_overrides": null}
+{"code.daily_budget_usd": 3, "price_overrides": null}
 ```
+
+A plain name of a harness setting, or a scoped name that the descriptor
+of the harness does not list, is an unknown setting.
 
 Errors: 400 `invalid_json`, 400 `invalid_body` (the body is not an
 object), 422 `settings_invalid` (`details` lists the errors in the format
@@ -5416,7 +5418,7 @@ To reset one setting or some settings, send `null` for each of them with
 Body (each field is optional):
 
 ```json
-{"settings": ["installation_daily_budget_usd"], "api_keys": false,
+{"settings": ["code.daily_budget_usd"], "api_keys": false,
  "preview": false}
 ```
 
@@ -5452,9 +5454,9 @@ entries first. `limit` is 1 to 200. `before` returns older entries only.
   "changed_at": "<time>",
   "actor": {"kind": "person", "id": "<HA user ID or null>"},
   "action": "reset",
-  "names": ["installation_daily_budget_usd"],
-  "before": {"installation_daily_budget_usd": 3.0, "...": null},
-  "after": {"installation_daily_budget_usd": null, "...": null},
+  "names": ["code.daily_budget_usd"],
+  "before": {"code.daily_budget_usd": 3.0, "...": null},
+  "after": {"code.daily_budget_usd": null, "...": null},
   "keys_before": {"openai": true, "openrouter": false},
   "keys_after": {"openai": true, "openrouter": false},
   "restored_from": null
@@ -6745,8 +6747,8 @@ shows them next to the message box.
 {"agent_id": "<32 hex>", "day": "2026-12-05",
  "resets_at": "2026-12-06T00:00:00+00:00",
  "agent": {"spent_usd": 26.7, "reserved_usd": 0.0, "budget_usd": 50.0},
- "installation": {"spent_usd": 53.21, "reserved_usd": 0.12,
-                  "budget_usd": 120.0},
+ "harness": {"kind": "code", "spent_usd": 53.21, "reserved_usd": 0.12,
+             "budget_usd": 120.0},
  "usage": {"model_calls": 962, "input_tokens": 83200000,
            "cache_read_tokens": 74000000, "output_tokens": 154000,
            "reasoning_tokens": 31000}}
@@ -6757,7 +6759,8 @@ shows them next to the message box.
 - `agent` is the budget of the agent: the spend of the agent and of each
   sub-agent below it, the reservations of the calls that run now, and the
   daily budget (`budget.daily_usd` of the definition, else the default of
-  the settings). `installation` is the budget of the installation. These
+  the settings of its harness). `harness` is the budget of the harness of
+  the agent (TASK-208.4): the spend of all agents of the harness. These
   are the numbers that the budget check uses.
 - `usage` sums the provider calls of the same agents on the same day:
   `model_calls` counts the calls, and the token fields are as in "Cost".
@@ -6767,15 +6770,18 @@ shows them next to the message box.
 
 ### Budgets of all agents today
 
-TASK-182. `GET api/usage/today` returns the daily budget of each agent and
-of the installation. The agent list shows a budget bar for each agent from
+TASK-182. `GET api/usage/today` returns the daily budget of each agent, of
+each harness and of the calls of no agent. The agent list shows a budget bar for each agent from
 this one request.
 
 ```json
 {"day": "2026-12-05", "resets_at": "2026-12-06T00:00:00+00:00",
- "installation": {"spent_usd": 53.21, "reserved_usd": 0.12,
-                  "budget_usd": 120.0},
- "agents": [{"agent_id": "<32 hex>", "spent_usd": 26.7,
+ "harnesses": {"code": {"spent_usd": 53.21, "reserved_usd": 0.12,
+                        "budget_usd": 120.0},
+               "pipeline": {"spent_usd": 0.0, "reserved_usd": 0.0,
+                            "budget_usd": 5.0}},
+ "no_agent": {"spent_usd": 0.01, "reserved_usd": 0.0, "budget_usd": 5.0},
+ "agents": [{"agent_id": "<32 hex>", "kind": "code", "spent_usd": 26.7,
              "reserved_usd": 0.0, "budget_usd": 50.0}],
  "credit": {"balance_usd": 42.5, "total_usd": 100.0, "used_usd": 57.5,
             "checked_at": "2026-12-05T11:45:00+00:00",
@@ -6787,7 +6793,11 @@ this one request.
 - Each entry has the same numbers as `agent` in "Use of an agent today":
   the spend of the agent and of each sub-agent below it, the reservations
   of the calls that run now, and the daily budget.
-- `day`, `resets_at` and `installation` are as in "Use of an agent today".
+- `harnesses` holds the budget of each harness, by kind. `no_agent` is
+  the budget of the model calls of no agent (the setting
+  `no_agent_daily_budget_usd`). Each agent entry has the `kind` of its
+  harness.
+- `day` and `resets_at` are as in "Use of an agent today".
 - The route gives no calls and no tokens. Use the route of one agent for
   them.
 - `credit` (TASK-186) is the credit balance of the OpenRouter account:

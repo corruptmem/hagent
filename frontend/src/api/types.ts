@@ -943,9 +943,20 @@ export interface PinNotifySettings {
   services: string[];
 }
 
+/**
+ * The settings of one scope (TASK-208.4): the general settings, or the
+ * settings of one harness without the `<kind>.` prefix. The API stores a
+ * harness setting as `<kind>.<name>`; `scopeView` (`screens/settings/
+ * scopes.ts`) makes this view. A name that the scope does not hold has no
+ * value in the view.
+ */
 export interface SettingValues {
-  installation_daily_budget_usd: number | null;
+  /** Harness: the daily budget of all agents of the harness. */
+  daily_budget_usd: number | null;
+  /** Harness: the daily budget of an agent with no budget of its own. */
   agent_daily_budget_usd: number | null;
+  /** General: the daily budget of the calls of no agent. */
+  no_agent_daily_budget_usd: number | null;
   low_credit_threshold_usd: number | null;
   price_overrides: Record<string, PriceOverride> | null;
   genai_prices_auto_update: boolean | null;
@@ -964,10 +975,8 @@ export interface SettingValues {
   sandbox_min_free_disk_mb: number | null;
   rule_backtest_cases: number | null;
   rule_backtest_seconds: number | null;
-  /** The feature flag of code agents (task-66.2). */
-  code_agents: boolean | null;
-  /** The most resident workers of code agents (task-66.4). */
-  max_workers: number | null;
+  /** The commit reminder of code agents in hours (TASK-82.1). */
+  commit_reminder_hours?: number | null;
   /** The git size warning of an agent repository in MiB (task-66.20). */
   repo_git_warning_mb: number | null;
   /** The refusal fallback model of code agents (TASK-90), or "off". */
@@ -1072,10 +1081,33 @@ export interface WorkspaceFilePart {
   next_offset: number | null;
 }
 
+/** One scope of the settings (TASK-208.4): "general", or the kind of a
+ * harness. `settings` holds the names as the API stores them. */
+export interface SettingsScope {
+  scope: string;
+  title: string;
+  settings: string[];
+}
+
+/** `GET api/settings`: the values and defaults by stored name (a harness
+ * setting as `<kind>.<name>`), and the scopes in display order. */
 export interface SettingsResponse {
+  keys: Record<Provider, KeyInfo>;
+  settings: Record<string, unknown>;
+  defaults: Record<string, unknown>;
+  scopes: SettingsScope[];
+  built_in_decision_models: ModelRef[];
+}
+
+/** The settings of one scope, as the sections of the Settings screen read
+ * them (`scopeView`). `names` are the setting names of the scope without
+ * the prefix. */
+export interface ScopedSettings {
   keys: Record<Provider, KeyInfo>;
   settings: SettingValues;
   defaults: SettingValues;
+  scope: SettingsScope;
+  names: SettingName[];
   built_in_decision_models: ModelRef[];
 }
 
@@ -1083,7 +1115,7 @@ export type SettingName = keyof SettingValues;
 
 export interface SettingsResetPreview {
   preview: true;
-  changes: { name: SettingName; old: unknown; new: null; default: unknown }[];
+  changes: { name: string; old: unknown; new: null; default: unknown }[];
   api_keys: Provider[];
 }
 
@@ -1093,8 +1125,8 @@ export interface SettingsHistoryEntry {
   actor: { kind: "person" | "agent" | "app"; id: string | null };
   action: "change" | "reset" | "restore" | "key_set" | "key_delete";
   names: string[];
-  before: SettingValues;
-  after: SettingValues;
+  before: Record<string, unknown>;
+  after: Record<string, unknown>;
   keys_before: Record<Provider, boolean>;
   keys_after: Record<Provider, boolean>;
   restored_from: number | null;
