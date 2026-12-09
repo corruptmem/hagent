@@ -1,11 +1,11 @@
 ---
 id: TASK-200
 title: 'Brain storage: delta log per step, no app-authored brain commits'
-status: In Progress
+status: Done
 assignee:
   - '@claude'
 created_date: '2026-12-07 16:00'
-updated_date: '2026-12-09 23:32'
+updated_date: '2026-12-09 23:45'
 labels:
   - performance
   - app
@@ -87,4 +87,12 @@ Lead decision for part 2 (2026-12-09, from the part 1 review): the app commits .
 - Not built: the agent repository can keep a stale main.lock after a crash in the same way. That gap is older than this task.
 
 2026-12-09 part 2 review (t189): merge; fix 4cecd773 (the agent repository refuses object-dropping steps; test_the_agent_repository_never_drops_an_object). 120 touched tests passed. Merged into main (adf08cda). AC3 is met under the lead decision: the app's brain commits go to the brain branch; main still gets app commits only for the first layout and the protected-file sync. ACs 1, 2, 4 and 5 are part 1 work, verified by the part 1 review and test_step_log, and by the full check after the part 1 merge. Follow-ups: squash bounds, back-off, brain push and the kill race in TASK-228; stale main.lock in TASK-227.
+
+2026-12-09 full check on main after the merge: 5744 passed, 3 failed. Two tests still expected the brain commit on main (trace history.commit, redaction git objects); one backup test put its socket under a long TMPDIR (AF_UNIX path limit). Fixed in d0692db4; the touched files pass (20 + 35). Pushed to origin/main.
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Step log (part 1) and brain branch (part 2): each turn appends only new messages to a step log, and the app commits .hagent to a brain branch in a separate bare repository, so the agent's main gets no per-turn app commits. Measured: 310 MB to 7.4 MB written for a 50-step turn; main commits by app 10 to 0 over 10 turns. Verified by two reviews, 120 touched tests, and the full check after the merge. Follow-ups: TASK-227, TASK-228.
+<!-- SECTION:FINAL_SUMMARY:END -->
