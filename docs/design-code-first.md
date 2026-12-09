@@ -2178,6 +2178,35 @@ holds the runner. The app binds it to the wake service at start.
   call goes through the tool executor. The runner reads the current
   definition before each call: a switch to shadow takes effect at the next
   call. No call waits for a person (TASK-159).
+- A narrower definition applies at the next tool call (TASK-203). The
+  runner reads the current agent before each call. `calls.call_agent`
+  compares the reach of the current definition with the reach of the
+  definition at the start of the turn (`guard.wider_reach`). Reach is the
+  tool groups, the HA level and scope, the knowledge attachments and the
+  other lists and limits that the guard checks.
+  - The current definition is not wider: the call runs under the current
+    definition. So a narrower scope or a turned-off tool group takes
+    effect at the next tool call of a running turn. A tool that filters by
+    the scope (for example `ha.find_entities`) filters by the current
+    scope.
+  - The current definition is wider only: the call runs under the start
+    definition. A wider definition takes effect at the next turn. This
+    also holds when the agent widens its own `[core]` during the turn.
+  - The current definition is wider in one part and narrower in another:
+    the call fails with `definition_changed` (fail closed). The next turn
+    gets the new definition.
+  - The agent is deleted or turned off, or the app cannot read it: the
+    call fails with `agent_off` (fail closed).
+
+  The rule applies to each call of the turn: a call of the model, of a
+  sub-agent of the turn and of a command of the turn (`CodeCalls`). The
+  call of a worker invocation follows the same rule, with the invocation
+  in place of the turn. The audit log records the first refusal of each
+  code in a turn or an invocation. The audit row of a call names the
+  definition version that the call ran under. The tool list of the model
+  stays as it was at the start of the turn. Disable, delete and
+  `code_agents` off also stop the turn (TASK-80). Before TASK-203, a
+  narrower definition applied only at the next turn.
 - A turn that ends ok, or that made a tool call, ends with the reload
   point `turn_end`. A turn that failed before any tool call (a provider
   outage or a used-up budget) makes no reload point, so it is no fix
@@ -3735,8 +3764,10 @@ commit. The agent keeps its mode. `ToolContext.shadow` comes from the definition
 the snapshot, so each tool context of a shadow agent is a shadow context,
 also one that a caller makes without the flag. The mode fails closed: a
 call is a shadow call if the definition at the start of the invocation or
-the current definition says `shadow`, so a switch to shadow takes effect at
-the next call, and a switch to live at the next invocation. The outputs of
+a current definition says `shadow`, so a switch to shadow takes effect at
+the next call, and a switch to live at the next invocation. For the
+other parts of the definition, a narrower definition applies at the next
+call and a wider one at the next invocation (TASK-203). The outputs of
 a result are the agent's own entities, so the app sets them in both modes
 (TASK-150).
 

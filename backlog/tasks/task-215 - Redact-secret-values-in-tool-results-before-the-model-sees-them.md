@@ -1,11 +1,11 @@
 ---
 id: TASK-215
 title: Redact secret values in tool results before the model sees them
-status: In Progress
+status: Done
 assignee:
   - '@claude'
 created_date: '2026-12-09 04:04'
-updated_date: '2026-12-09 12:37'
+updated_date: '2026-12-09 13:12'
 labels:
   - security
   - code-agents

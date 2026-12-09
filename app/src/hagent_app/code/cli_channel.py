@@ -46,7 +46,7 @@ program and the client library in that process call the app through the
   write is only recorded (``ToolContext.record_own``). The audit row of a
   recorded write has the status ``dry_run``. With ``live`` a write is real,
   under the normal checks. The mode of the agent caps ``live`` (fail
-  closed, ``CodeCalls.shadow_now``): in shadow mode the app records the
+  closed, ``CodeCalls.current_now``): in shadow mode the app records the
   write with ``live`` too, and the reply is the result of a live write
   (TASK-146). Only a write without ``live`` gets a ``dry_run`` reply.
 """
@@ -182,7 +182,7 @@ def cli_calls(
         turn_id,
         "code_turn",
         shadow=tools.shadow,
-        shadow_now=tools.shadow_now,
+        current_now=tools.current_now,
     )
     return CliCalls(calls, services)
 

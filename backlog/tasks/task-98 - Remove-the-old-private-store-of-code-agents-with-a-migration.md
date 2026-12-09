@@ -1,11 +1,11 @@
 ---
 id: TASK-98
 title: Remove the old private store of code agents with a migration
-status: In Progress
+status: Done
 assignee:
   - '@claude'
 created_date: '2026-12-01 22:03'
-updated_date: '2026-12-09 12:29'
+updated_date: '2026-12-09 13:12'
 labels: []
 dependencies: []
 priority: low
