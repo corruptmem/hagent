@@ -2674,8 +2674,13 @@ holds the runner. The app binds it to the wake service at start.
     | Bytes written by the turn | 310 MB | 7.4 MB |
     | Store time of the turn | 14.4 s | 4.2 s to 5.3 s |
     | Traced memory peak of the saves | 33 MB | 20 MB |
+    | Traced memory peak of the read at the next turn start | 16.5 MB | 18.4 MB |
     | Worst loop lag of a save | 111 ms to 168 ms | 67 ms to 78 ms |
     | Worst loop lag of the read at the next turn start | 42 ms to 52 ms | 8 ms to 10 ms |
+
+    The read keeps the bytes of the log, their text and the list of
+    lines at the same time, so its peak went up by about 2 MB. The peak
+    of the turn (the saves) went down.
 - **Loop time** (TASK-220). The app runs on a GIL build of Python. The
   GIL (global interpreter lock) lets one thread run Python at a time. One
   call of compiled code holds the GIL until it returns, so a worker thread
