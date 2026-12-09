@@ -276,6 +276,10 @@ class MachineComponent:
     async def _remove(self, agent_id: str) -> None:
         if self.channel is not None:
             await self.channel.close(agent_id)
+        # The store deleted the origin row with the agent: free its port
+        # for the next agent (TASK-210.5).
+        if self.origins is not None:
+            await self.origins.close(agent_id)
         await self._machines().remove(agent_id)
 
     async def _reconcile(self, managed: dict[str, str]) -> None:

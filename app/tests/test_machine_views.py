@@ -258,6 +258,24 @@ async def test_the_proxy_page_needs_a_token_of_its_agent(env: Env) -> None:
             assert r.status == 404
 
 
+async def test_a_deleted_agent_frees_its_sandbox_origin(env: Env) -> None:
+    one = await env.machine_agent(mcp=False)
+    view = await env.view(one.id)
+    name = machine_name(env.machine._machines().config, one.id)
+    await env.h.agents.delete(one.id, "delete")
+    await wait_until(lambda: name not in env.fake.instances)
+    async with aiohttp.ClientSession() as session:
+        with pytest.raises(aiohttp.ClientConnectionError):
+            async with session.get(view["proxy_url"]):
+                pass
+    # The next agent gets the free port, and its proxy page answers.
+    two = await env.machine_agent(mcp=False)
+    again = await env.view(two.id)
+    assert again["origin"] == view["origin"]
+    async with aiohttp.ClientSession() as session, session.get(again["proxy_url"]) as r:
+        assert r.status == 200
+
+
 async def test_views_only_for_machine_agents(env: Env) -> None:
     pipeline = await env.h.agent()
     response = await env.api.get(f"/api/agents/{pipeline.id}/machine/view")
