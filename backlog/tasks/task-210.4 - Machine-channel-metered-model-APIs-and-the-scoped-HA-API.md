@@ -1,11 +1,11 @@
 ---
 id: TASK-210.4
 title: 'Machine channel: metered model APIs and the scoped HA API'
-status: In Progress
+status: Done
 assignee:
   - '@claude'
 created_date: '2026-12-08 18:06'
-updated_date: '2026-12-09 09:00'
+updated_date: '2026-12-09 09:15'
 labels:
   - machine
   - providers
