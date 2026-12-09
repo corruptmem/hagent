@@ -1025,4 +1025,43 @@ describe("conversation turns of code agents (TASK-71)", () => {
     expect(row).toHaveTextContent("denied");
     expect(screen.getByLabelText("Result")).toHaveTextContent("done");
   });
+
+  it("shows a pruned turn as a state, not an error (TASK-66.16)", async () => {
+    fakeApi((call) =>
+      call.path === `/api/inspect/invocations/${INV_ID}`
+        ? {
+            status: 410,
+            body: {
+              error: {
+                code: "invocation_pruned",
+                message: "the retention rule deleted this conversation turn",
+              },
+            },
+          }
+        : undefined,
+    );
+    renderApp(`/agents/${AGENT_ID}/invocations/${INV_ID}`);
+    expect(
+      await screen.findByText(/past its retention time/),
+    ).toBeInTheDocument();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  });
+
+  it("says when the tool call index of a turn is pruned (TASK-66.16)", async () => {
+    const trace = makeTrace();
+    const turns = trace.turns.map((t) => ({
+      ...t,
+      tool_calls: [],
+      calls_pruned: true,
+    }));
+    fakeApi((call) =>
+      call.path === `/api/inspect/invocations/${INV_ID}`
+        ? { status: 200, body: { ...trace, turns } }
+        : undefined,
+    );
+    renderApp(`/agents/${AGENT_ID}/invocations/${INV_ID}`);
+    expect(
+      await screen.findByText(/tool calls of this turn is past its retention/),
+    ).toBeInTheDocument();
+  });
 });

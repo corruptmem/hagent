@@ -69,6 +69,9 @@ class AuditCall:
     level: str
     request: Any
     origin: str | None = None
+    # TASK-66.16: a permitted read from code (``tool_audit.code_read``).
+    # Only such rows go by the retention rule (``code/retention.py``).
+    code_read: bool = False
 
 
 class AuditLog:
@@ -117,8 +120,8 @@ class AuditLog:
             cur = conn.execute(
                 "INSERT INTO tool_audit (created_at, agent_id, agent_version,"
                 " invocation_id, tool, level, request, decision, status,"
-                " previous, previous_note, origin)"
-                " VALUES (?, ?, ?, ?, ?, ?, ?, 'allowed', 'pending', ?, ?, ?)",
+                " previous, previous_note, origin, code_read)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, 'allowed', 'pending', ?, ?, ?, ?)",
                 (
                     _now(),
                     call.agent_id,
@@ -130,6 +133,7 @@ class AuditLog:
                     None if previous is None else _json(previous),
                     previous_note,
                     call.origin,
+                    int(call.code_read),
                 ),
             )
             return int(cur.lastrowid or 0)

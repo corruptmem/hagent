@@ -31,6 +31,7 @@ from hagent_app.backup.snapshot import (
 )
 from hagent_app.code import CodeComponent
 from hagent_app.code.definition_writer import AcceptedDefinitionWriter
+from hagent_app.code.retention import CodeRetentionComponent
 from hagent_app.common.reviews import SYSTEM_SOURCE, FollowUp
 from hagent_app.config import Config
 from hagent_app.diagnostics import DiagnosticsComponent
@@ -279,6 +280,9 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
     )
     code.definitions = AcceptedDefinitionWriter(agents.service, lambda: repos.service)
     http.add_routes(code.routes())
+    # The background prune of the audit and trace rows of code agents
+    # (TASK-66.16).
+    code_retention = CodeRetentionComponent(settings.code_retention)
     knowledge = KnowledgeComponent(
         http.events, providers=providers, registry=tools.registry_handle
     )
@@ -534,6 +538,7 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
         sandbox,
         envs,
         code,
+        code_retention,
         tools,
         knowledge,
         skills,

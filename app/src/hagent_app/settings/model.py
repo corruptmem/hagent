@@ -80,6 +80,27 @@ DEFAULT_MAX_WORKERS = 4
 # The git size of an agent repository (MiB) above which the app warns
 # (design-code-first 5.3, TASK-66.20).
 DEFAULT_REPO_GIT_WARNING_MB = 512
+# The retention of the audit and trace rows of code agents (TASK-66.16,
+# ``code/retention.py``). Each value is a default of a field of the
+# ``code_retention`` setting. The floors of ``CodeRetention`` keep the reads
+# of the app: the rate limits of turns and the shadow overlay look back one
+# day.
+DEFAULT_CODE_RETENTION: dict[str, int] = {
+    # Permitted reads from code in tool_audit.
+    "audit_read_days": 14,
+    "audit_reads_per_agent": 100_000,
+    # Conversation turns: code_turns, code_turn_chats and the turn rows of
+    # invocations. The cost report looks back at most 366 days: the age
+    # limit keeps that window, the cap does not (the cost of a pruned turn
+    # moves to the path 'none'). A cap below the turns of one day changes
+    # the pacing of wakes.py, which reads the turns of the last day.
+    "turn_days": 400,
+    "turns_per_agent": 20_000,
+    # The tool call index of a turn (code_turn_tool_calls).
+    "trace_days": 30,
+    # The would-be writes of shadow mode (code_shadow_writes).
+    "shadow_write_days": 30,
+}
 # The default limits of a backtest of a python rule (design section 10.8):
 # the most matched cases, and the most clock time of the whole backtest.
 DEFAULT_RULE_BACKTEST_CASES = 50
@@ -147,6 +168,7 @@ SETTING_NAMES = (
     "allowed_models",
     "library_skills_default",
     "pin_notify",
+    "code_retention",
 )
 # The settings that only a person changes (design-code-first section 17).
 # An agent cannot change them, also with the manage group.
@@ -164,6 +186,8 @@ OPERATOR_ONLY_SETTINGS = frozenset(
         "pin_notify",
         # TASK-186: an agent must not turn off the low credit warning.
         "low_credit_threshold_usd",
+        # TASK-66.16: an agent must not shorten its own audit trail.
+        "code_retention",
     }
 )
 
@@ -267,6 +291,24 @@ class PinNotifySettings(_Strict):
         return self
 
 
+class CodeRetention(_Strict):
+    """The retention of the audit and trace rows of code agents
+    (TASK-66.16, ``code/retention.py``). Each field can be null: the
+    built-in default (``DEFAULT_CODE_RETENTION``) applies. A row goes when
+    it is older than the days or past the count of its agent.
+
+    The names stay free of the harness name, so that the setting can move to
+    the settings of the code harness (TASK-208.4) as one object.
+    """
+
+    audit_read_days: Annotated[int, Field(ge=1, le=3660)] | None = None
+    audit_reads_per_agent: Annotated[int, Field(ge=1000, le=100_000_000)] | None = None
+    turn_days: Annotated[int, Field(ge=2, le=3660)] | None = None
+    turns_per_agent: Annotated[int, Field(ge=100, le=10_000_000)] | None = None
+    trace_days: Annotated[int, Field(ge=1, le=3660)] | None = None
+    shadow_write_days: Annotated[int, Field(ge=2, le=3660)] | None = None
+
+
 class SettingsPatch(_Strict):
     """A change to the settings. A field set to ``null`` returns to the default."""
 
@@ -327,6 +369,8 @@ class SettingsPatch(_Strict):
     ) = None
     # TASK-158: the targets of the pin notices. ``None``: no notice.
     pin_notify: PinNotifySettings | None = None
+    # TASK-66.16: the retention of the audit and trace rows of code agents.
+    code_retention: CodeRetention | None = None
 
     @model_validator(mode="after")
     def _check(self) -> SettingsPatch:
