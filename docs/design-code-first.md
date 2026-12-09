@@ -2214,6 +2214,30 @@ harness has no judge that gives a verdict for each criterion and can
 reject a final answer, so the verifier runs its own Pydantic AI agent with
 a structured output on the model of the job `goal_verify`.
 
+TASK-224: the goal outcomes. A **goal outcome** is one verdict of the
+verifier judge on a claim (`accepted`, `rejected`, or `failed` when the
+judge model gave no verdict) or one review of the trajectory judge
+(`steer` or `all_good`). The turn runner keeps the goal outcomes of the
+turn in memory (`code/outcomes.py`). The trajectory judge reports each
+review through its `on_verdict` callback, and that callback is not async.
+After the run, the runner writes the rows to `code_goal_outcomes` in one
+database step. Each row holds the invocation ID of the turn, the provider
+and the model of the turn (`models.chat`, after a message model), the
+kind and the time. It holds no agent ID.
+
+- The `usage` block of a model (`providers/usage.py`, TASK-222) gets
+  `outcomes`: the acceptance rate of the verifier and the steers per
+  judged turn, an aggregate over all agents. A rate is `null` below 20
+  verdicts or 20 judged turns. A **judged turn** is a turn with one
+  review or more.
+- The goal outcomes rate the model of the turn, not the model of the
+  verifier or the judge.
+- The code retention deletes the goal outcomes of a turn with the turn
+  (`prune_turn_batch`).
+- A stop of the app during a turn loses the goal outcomes of the turn. A
+  judge review that still runs at the end of the run is cancelled and
+  records nothing. The figures are an aggregate, so this is acceptable.
+
 With a done goal, or with the `goal` capability off, a turn ends at its final answer. The app does not
 reuse the autonomy guidance of the harness `Coder` (`autonomy='max'`).
 That text is private to the `coder` package and is written for a general
@@ -4308,7 +4332,7 @@ the answer with more hedges, and turned it off. That reason still holds.
 | harness `SubAgents` | yes | `sub_agents` | `delegate_task` runs a helper agent on the installation default `sub_agent` of the setting `job_models` (TASK-168, default gpt-6-luna with reasoning effort low), else on the chat model (purpose `code_sub_agent`) with the same tool functions as the turn, so each of its tool calls goes through the tool executor. A model menu lets the model pick another model for one delegation (TASK-123). The menu holds the sub-agent default, the chat model and each job model of the agent, each with a note. The instructions say: use the lightest model that can do a bounded task (search, summary, test run, data check), and the chat model or a stronger one only for design work or a risky change (TASK-157: the core has no model allowlist). A model is on the menu only if the app knows it and the installation setting `allowed_models` allows it. `delegate_task` refuses a key off the menu before any request. The meter records each delegation with its model, so the turn footer and the step show it. A menu with one model is no menu. Definition files of sub-agents stay off. At most 100 delegations, 1000 requests and 2 hours each, depth 2: runaway detectors only, the cost budget is the real limit. |
 | harness `DynamicWorkflow` | yes | `dynamic_workflow` | `run_workflow` runs a Monty script that calls the helper agent on the sub-agent default (TASK-168), else on the chat model. The harness has no model menu for a workflow. At most 100 helper calls, sharing the 1000 requests of the helper. The same tool rule as `SubAgents`. |
 | harness `CodeMode` | yes | `code_mode` | `run_code` runs a Monty script that calls the hagent tools of the core (`ha.*`, `knowledge.*`, `llm.*`, `output.set`). Monty has no files and no network. Each tool call goes through the tool executor. The harness `CodeMode` puts a tool either in `run_code` or on the wire. `DirectCodeMode` wraps its own copy of the core tools, so each core tool is also a direct tool (TASK-124). The tool search does not defer the functions of `run_code`. `run_code` is in the eager set. `CodeModeHints` adds `CODE_MODE_GUIDANCE` to the instructions, and `DirectCodeMode` adds `CODE_MODE_TOOL_NOTE` to the `run_code` description: when to use `run_code`, and the cost reason (TASK-173). |
-| harness `TrajectoryJudge` | yes | `trajectory_judge` | Every 10 requests, the job model `trajectory_judge` reviews the recent turn and can steer it (purpose `code_judge`). Its review focus states the mode: in shadow mode it steers towards delivery (`SHADOW_FOCUS`), in live mode it keeps its caution (`LIVE_FOCUS`, TASK-114). With an open goal, the focus also holds the goal, its criteria and the milestones. |
+| harness `TrajectoryJudge` | yes | `trajectory_judge` | Every 10 requests, the job model `trajectory_judge` reviews the recent turn and can steer it (purpose `code_judge`). Its review focus states the mode: in shadow mode it steers towards delivery (`SHADOW_FOCUS`), in live mode it keeps its caution (`LIVE_FOCUS`, TASK-114). With an open goal, the focus also holds the goal, its criteria and the milestones. Each review is a goal outcome of the turn (TASK-224). |
 | harness `RefineOutput` | no (TASK-114) | `refine_output` | One more request before the turn ends: the model reviews its final text and gives it again. Own instructions (`REFINE_INSTRUCTIONS`, TASK-114): fix real errors and missing parts only, add no caveats or hedges. |
 
 Rules:

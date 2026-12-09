@@ -29,6 +29,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import replace
+from datetime import UTC, datetime
 from typing import Any
 
 import pytest
@@ -49,6 +50,7 @@ from hagent_app.code.capabilities import (
 from hagent_app.code.conversation import model_tool_name
 from hagent_app.code.fixed import CAPABILITIES, Capabilities, capabilities_of
 from hagent_app.code.goal import LIVE_FOCUS, GoalFile, judge_focus
+from hagent_app.code.outcomes import OutcomeRecorder
 from hagent_app.providers.chat import MeteredModel
 from hagent_app.providers.meter import current_purpose
 from hagent_app.providers.reasoning import effort_applies
@@ -83,6 +85,7 @@ from pydantic_ai_harness.tool_output_limits import (
     ToolOutputLimits,
     Truncate,
 )
+from pydantic_ai_harness.trajectory_judge import AllGood, Steer
 from pydantic_ai_harness.work_log import InMemoryWorkLogStore, WorkLog
 from test_code_calls import TURN_ON
 from test_code_conversation import (
@@ -1030,6 +1033,26 @@ def test_the_judge_gets_the_focus_of_the_parts() -> None:
         c for c in turn_capabilities(parts) if type(c).__name__ == "TrajectoryJudge"
     )
     assert judge.instructions == "FOCUS"  # type: ignore[attr-defined]
+
+
+def test_the_judge_reports_each_verdict_to_the_parts() -> None:
+    """TASK-224: the judge calls ``on_verdict`` of the parts, and the
+    outcome recorder maps a steer and an all-good review to their kinds."""
+    now = datetime(2026, 12, 9, tzinfo=UTC)
+    recorder = OutcomeRecorder("code-a-1", "openai", "m", lambda: now)
+    flags = Capabilities(**{**PLAIN_CAPABILITIES, "trajectory_judge": True})
+    parts = replace(_parts(flags), on_verdict=recorder.judge_verdict)
+    judge = next(
+        c for c in turn_capabilities(parts) if type(c).__name__ == "TrajectoryJudge"
+    )
+    assert judge.on_verdict == recorder.judge_verdict  # type: ignore[attr-defined]
+    recorder.judge_verdict(Steer(message="go on"))
+    recorder.judge_verdict(AllGood())
+    assert recorder.take() == [
+        ("code-a-1", "openai", "m", "steer", now.isoformat()),
+        ("code-a-1", "openai", "m", "all_good", now.isoformat()),
+    ]
+    assert recorder.take() == []
 
 
 # ------------------------------------------- TASK-114: the caution-bias review

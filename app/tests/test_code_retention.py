@@ -26,6 +26,7 @@ from aiohttp.test_utils import TestClient, TestServer
 from hagent_app.agents import store
 from hagent_app.app import AppContext
 from hagent_app.code import retention, turn_rows, wake_store
+from hagent_app.code.outcomes import write_rows
 from hagent_app.code.retention import CodeRetentionComponent, Policy, prune
 from hagent_app.code.turn_rows import ToolCallRecord, invocation_id
 from hagent_app.code.wakes import Wake
@@ -325,6 +326,40 @@ async def test_the_turn_cap_and_the_kept_turns(db: Database) -> None:
     ids = rows["a"]
     assert await db.run(lambda c: left(c, a)) == [ids[1], *ids[5:]]
     assert await db.run(lambda c: left(c, b)) == [rows["lone"]]
+
+
+async def test_the_goal_outcomes_go_with_their_turn(db: Database) -> None:
+    """TASK-224: the verdicts of the goal verifier and the reviews of the
+    trajectory judge go with their turn. The outcomes of a pinned turn and of
+    the newest turn stay."""
+    agent = await make_agent(db, "A")
+
+    def fill(conn: sqlite3.Connection) -> list[int]:
+        ids = [add_turn(conn, agent, at(500 - i)) for i in range(3)]
+        conn.execute(
+            "INSERT INTO code_pins (id, agent_id, message_id, title, pinned_at)"
+            " VALUES ('p1', ?, ?, 't', ?)",
+            (agent, f"turn-{ids[1]}", at(9)),
+        )
+        for turn_id in ids:
+            write_rows(
+                conn,
+                [
+                    (invocation_id(agent, turn_id), "openai", "m", kind, at(1))
+                    for kind in ("accepted", "steer")
+                ],
+            )
+        return ids
+
+    old, pinned, newest = await db.run(fill)
+    await prune(db, POLICY, NOW, pause=0)
+    left = await db.run(
+        lambda c: sorted(
+            {r[0] for r in c.execute("SELECT invocation_id FROM code_goal_outcomes")}
+        )
+    )
+    assert left == sorted([invocation_id(agent, pinned), invocation_id(agent, newest)])
+    assert old < pinned
 
 
 async def test_the_turn_cap_moves_the_cost_of_a_pruned_turn_to_path_none(

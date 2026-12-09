@@ -33,6 +33,7 @@ from typing import Any, Protocol
 import pytest
 from hagent_app.agents import store as agent_store
 from hagent_app.agents.models import Agent
+from hagent_app.code import capabilities as caps
 from hagent_app.code import records, step_log, turn_rows, wake_store
 from hagent_app.code.agent_toml import Declarations
 from hagent_app.code.calls import AGENT_OFF, DEFINITION_CHANGED, CodeCalls
@@ -1814,6 +1815,19 @@ def _judging(turn: Reply, *, met: bool, faithful: bool = True) -> Reply:
     return reply
 
 
+async def _outcomes(rig: Rig) -> list[tuple[str, str, str, str]]:
+    """The goal outcomes (TASK-224): invocation ID, provider, model, kind."""
+    return await rig.h.db.run(
+        lambda c: [
+            tuple(r)
+            for r in c.execute(
+                "SELECT invocation_id, provider, model, kind FROM"
+                " code_goal_outcomes ORDER BY id"
+            )
+        ]
+    )
+
+
 CLAIM = (
     "claim_goal_done",
     {
@@ -1943,6 +1957,11 @@ async def test_the_verifier_accepts_a_claim_with_evidence(rig: Rig) -> None:
     ]
     assert [e["event"] for e in goal["history"]] == ["claimed", "done"]
     assert outcome.goal is None
+    # TASK-224: the verdict is a goal outcome of the turn and its model.
+    chat = agent.definition.models.chat
+    assert await _outcomes(rig) == [
+        (run_id(agent.id, 1), chat.provider, chat.model, "accepted")
+    ]
     # The judge got the evidence file that the app read, and the operator
     # instructions.
     judge = next(m for m, i in rig.script.requests if i.output_tools)
@@ -1969,6 +1988,61 @@ class _Tagged(WrapperModel):
         if params.output_tools:
             self.seen.append((self.tag, current_purpose.get()))
         return await super().request(*args, **kwargs)
+
+
+async def test_the_outcome_keeps_the_model_of_the_turn(rig: Rig) -> None:
+    """TASK-224: a verifier on its own job model records the model of the
+    turn, not the model of the verifier."""
+    agent = await rig.agent(
+        capabilities=GOAL_CAPABILITIES,
+        models__jobs={"goal_verify": {"provider": "openai", "model": "verify-model"}},
+    )
+    _write_goal(rig, agent)
+    rig.write(agent, "knowledge/heating.md", "EVIDENCE_TEXT: on all week\n")
+    rig.script.reply = _judging(_steps(CLAIM), met=True)
+    outcome = await rig.goal_turn(agent)
+    assert outcome.ok, outcome.error
+    [(_rid, _provider, model, kind)] = await _outcomes(rig)
+    assert (model, kind) == (agent.definition.models.chat.model, "accepted")
+
+
+async def test_each_review_of_the_trajectory_judge_is_an_outcome(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """TASK-224: the trajectory judge reviews the turn after each request
+    here. A review that steers and a review that finds the turn on track
+    each write a row with the turn and its model."""
+    monkeypatch.setattr(caps, "JUDGE_EVERY", 1)
+    agent = await rig.agent(
+        capabilities={**PLAIN_CAPABILITIES, "trajectory_judge": True}
+    )
+    reviews: list[str] = []
+    turn = _steps(*[("read_file", {"path": "AGENTS.md"})] * 6)
+
+    def reply(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        names = [t.name for t in info.output_tools]
+        if names:
+            steer = next(n for n in names if "Steer" in n)
+            good = next(n for n in names if "AllGood" in n)
+            reviews.append("steer" if not reviews else "all_good")
+            if reviews[-1] == "steer":
+                return ModelResponse(
+                    parts=[ToolCallPart(steer, {"message": "go on"}, tool_call_id="j")]
+                )
+            return ModelResponse(parts=[ToolCallPart(good, {}, tool_call_id="j")])
+        return turn(messages, info)
+
+    rig.script.reply = reply
+    outcome = await rig.turn(agent)
+    assert outcome.ok, outcome.error
+    rows = await _outcomes(rig)
+    chat = agent.definition.models.chat
+    # A review still in flight at the end of the run is cancelled: it
+    # records nothing.
+    assert rows
+    assert {r[:3] for r in rows} == {(run_id(agent.id, 1), chat.provider, chat.model)}
+    assert [r[3] for r in rows] == reviews[: len(rows)]
+    assert rows[0][3] == "steer"
 
 
 @pytest.mark.parametrize(
@@ -2019,6 +2093,10 @@ async def test_the_verifier_rejects_a_claim_and_the_agent_goes_on(rig: Rig) -> N
     assert goal["status"] == "active"
     assert goal["verdicts"][-1]["accepted"] is False
     assert goal["claim"] is None
+    chat = agent.definition.models.chat
+    assert await _outcomes(rig) == [
+        (run_id(agent.id, 1), chat.provider, chat.model, "rejected")
+    ]
 
 
 async def test_a_second_claim_in_the_turn_of_a_rejection_is_refused(
@@ -2188,6 +2266,7 @@ async def test_a_failed_judge_leaves_the_goal_open(
     assert goal["claim"] is None
     assert goal["verdicts"] == []
     assert [e["event"] for e in goal["history"]] == ["claimed", "verify_failed"]
+    assert [r[3] for r in await _outcomes(rig)] == ["failed"]
 
 
 async def test_a_budget_stop_of_the_judge_ends_the_turn(rig: Rig) -> None:
