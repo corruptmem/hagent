@@ -10,21 +10,25 @@ brain folder of its tree, at ``.hagent/history/`` (``repos/brain.py``).
   cursor in its metadata.
 - ``<run ID>/events.jsonl``: the step events.
 - ``<run ID>/tool_effects.jsonl``: the tool effect ledger.
-- ``<run ID>/snapshot-keys.jsonl``: the keys that stop a second save of
-  the same snapshot.
-- ``<run ID>/snapshots/<seq>.json``: the newest complete snapshot of the
-  run (``max_snapshots_per_run=1``). The store also keeps the newest
-  snapshot when it is not complete. The compaction summaries are in the
-  snapshots.
+- ``<run ID>/step-log.jsonl`` and ``<run ID>/step-log-index.jsonl``: the
+  step log of the run (TASK-200, ``code/step_log.py``). Each save of a
+  snapshot appends one record with only the messages that changed since
+  the last save. A reset or a compaction writes a new base. The index
+  holds the state of each record, so a check of a run reads no message.
+  The compaction summaries are in the records.
+- ``<run ID>/snapshots/<seq>.json`` and ``<run ID>/snapshot-keys.jsonl``:
+  the snapshot files of a run of an older version. The store still reads
+  them (``max_snapshots_per_run=1``) when the run has no step log record.
 
-The store has no media store, so a large part stays in the snapshot JSON.
+The store has no media store, so a large part stays in the log JSON.
 
 **Redaction** (TASK-176): git keeps these files, and they hold tool results
 and model messages. The store replaces each secret value
 (``code/redaction.py``) before it writes: in the messages of a snapshot,
 in the error and the metadata of an event, in the summary of a tool effect
 and in the metadata of a run record. A turn then continues from the
-redacted history.
+redacted history. The step log replaces them in each message line; a
+change of the secret values makes the next record a base.
 
 A **log race** (TASK-207): the harness ``FileStepStore`` checks the key of
 an event in ``events.jsonl`` under a lock, but it writes the line after it
@@ -72,6 +76,7 @@ import re
 import shutil
 import sqlite3
 import threading
+from collections import OrderedDict
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import replace
 from datetime import UTC, datetime
@@ -101,7 +106,12 @@ from pydantic_ai_harness.step_persistence import (
     ToolEffectRecord,
 )
 
-from hagent_app.code.message_pieces import dump_messages, load_messages, load_object
+from hagent_app.code import step_log
+from hagent_app.code.message_pieces import (
+    dump_message_bytes,
+    load_messages,
+    load_object,
+)
 from hagent_app.code.redaction import SecretRedactor
 from hagent_app.common.threads import run_to_end
 from hagent_app.providers.errors import ProviderError
@@ -111,9 +121,10 @@ if TYPE_CHECKING:
 
 _LOG = logging.getLogger(__name__)
 
-# The most snapshots that the store keeps for one run (one turn): the
-# newest complete one, which the next turn continues from. git keeps the
-# older states of the tree.
+# The most snapshot files that the store keeps for one run of an older
+# version (one turn): the newest complete one, which the next turn
+# continues from. A run with a step log keeps all its records in the log
+# (TASK-200). git keeps the older states of the tree.
 MAX_SNAPSHOTS_PER_RUN = 1
 # The repository event of a migration (``code_repo_events``). It is the
 # durable marker: an agent with this event never migrates again.
@@ -138,6 +149,11 @@ REFUSAL_HINT_TURNS = 2
 # the same lock only wait for each other.
 RUN_LOCKS = 64
 _RUN_LOCKS = tuple(threading.Lock() for _ in range(RUN_LOCKS))
+# The count of runs of which a store keeps the step log state in memory
+# (``step_log.LogState``). A run that is not in memory writes a base at its
+# next save. One store writes one run at a time; the transcript and the
+# search stores only read.
+LOG_STATE_RUNS = 8
 
 
 def _run_lock(run_dir: Path) -> threading.Lock:
@@ -166,6 +182,8 @@ class LockedFileStepStore(FileStepStore):
     ) -> None:
         super().__init__(directory, **options)
         self._redactor = SecretRedactor(secrets)
+        self._log_states: OrderedDict[str, step_log.LogState] = OrderedDict()
+        self._log_guard = threading.Lock()
 
     def _lock(self, run_id: str) -> threading.Lock:
         return _run_lock(self._run_dir(run_id))
@@ -217,16 +235,176 @@ class LockedFileStepStore(FileStepStore):
     # saves keep their order.
 
     async def save_snapshot(self, snapshot: ContinuableSnapshot) -> None:
-        """Save ``snapshot``. The caller gives its own copy of the messages
-        (the step persistence capability gives a deep copy), so the worker
-        thread reads messages that nothing changes."""
+        """Save ``snapshot`` as one record of the step log of its run
+        (``code/step_log.py``, TASK-200). The caller gives its own copy of
+        the messages (the step persistence capability gives a deep copy),
+        so the worker thread reads messages that nothing changes."""
         if self._media_store is not None:
             await super().save_snapshot(snapshot)
             return
         await run_to_end(self._dump_and_save, snapshot)
 
     def _dump_and_save(self, snapshot: ContinuableSnapshot) -> None:
-        self._sync_save_snapshot(snapshot, dump_messages(snapshot.messages))
+        self._write_log(snapshot, dump_message_bytes(snapshot.messages))
+
+    def _log_state(self, run_dir: Path) -> step_log.LogState:
+        """The writer state of the run folder ``run_dir``: from memory when
+        the files did not change since the last save, else from the index,
+        with no message hashes (the next save writes a base). The caller
+        holds the run lock."""
+        key = str(run_dir)
+        with self._log_guard:
+            state = self._log_states.get(key)
+        sizes = []
+        for name in (step_log.LOG_FILE, step_log.INDEX_FILE):
+            try:
+                sizes.append((run_dir / name).stat().st_size)
+            except FileNotFoundError:
+                sizes.append(0)
+        if state is not None and [state.log_end, state.index_end] == sizes:
+            return state
+        index = step_log.read_index(run_dir)
+        return step_log.LogState(
+            hashes=[],
+            sizes=[],
+            forms=(),
+            seq=index.entries[-1].seq if index.entries else -1,
+            log_end=index.log_end,
+            index_end=index.index_end,
+            keys={e.key for e in index.entries if e.key is not None},
+        )
+
+    def _keep_log_state(self, run_dir: Path, state: step_log.LogState) -> None:
+        key = str(run_dir)
+        with self._log_guard:
+            self._log_states[key] = state
+            self._log_states.move_to_end(key)
+            while len(self._log_states) > LOG_STATE_RUNS:
+                self._log_states.popitem(last=False)
+
+    def _line(self, dump: bytes) -> str:
+        """The log line of the message dump ``dump``: its JSON data with
+        each secret value replaced, as the harness store writes a message
+        of a snapshot."""
+        return json.dumps(self._redactor.value(json.loads(dump)))
+
+    def _write_log(self, snapshot: ContinuableSnapshot, dumps: Sequence[bytes]) -> None:
+        """Append the record of ``snapshot`` to the step log of its run. The
+        record keeps the messages of the last record that have the same
+        dump, and holds the messages after them. A save with a key that
+        the log already holds writes nothing."""
+        run_dir = self._run_dir(snapshot.run_id)
+        hashes = [step_log.message_hash(d) for d in dumps]
+        forms = self._redactor.forms()
+        with self._lock(snapshot.run_id):
+            state = self._log_state(run_dir)
+            key = snapshot.idempotency_key
+            if key is not None and key in state.keys:
+                return
+            keep = (
+                step_log.common_prefix(state.hashes, hashes)
+                if state.forms == forms
+                else 0
+            )
+            lines = [self._line(d) for d in dumps[keep:]]
+            sizes = state.sizes[:keep] + [len(line.encode()) + 1 for line in lines]
+            seq = state.seq + 1
+            header = {
+                "seq": seq,
+                "keep": keep,
+                "count": len(lines),
+                "run_id": snapshot.run_id,
+                "step_index": snapshot.step_index,
+                "conversation_id": snapshot.conversation_id,
+                "parent_run_id": snapshot.parent_run_id,
+                "agent_name": snapshot.agent_name,
+                "timestamp": snapshot.timestamp.isoformat(),
+                "state": snapshot.state,
+                "idempotency_key": key,
+            }
+            record = step_log.record_bytes(header, lines)
+            grown = state.log_end + len(record)
+            if (
+                keep
+                and grown > step_log.REWRITE_MIN_BYTES
+                and grown > step_log.REWRITE_FACTOR * sum(sizes)
+            ):
+                keep = 0
+                lines = [self._line(d) for d in dumps]
+                header.update(keep=0, count=len(lines))
+                record = step_log.record_bytes(header, lines)
+                entry = self._entry(header, 0, len(record))
+                step_log.rewrite(run_dir, record, entry)
+                log_end, index_end = len(record), len(entry.line().encode())
+            else:
+                entry = self._entry(header, state.log_end, len(record))
+                step_log.append(
+                    run_dir, (state.log_end, state.index_end), record, entry
+                )
+                log_end = state.log_end + len(record)
+                index_end = state.index_end + len(entry.line().encode())
+            keys = state.keys | ({key} if key is not None else set())
+            self._keep_log_state(
+                run_dir,
+                step_log.LogState(
+                    hashes=hashes,
+                    sizes=sizes,
+                    forms=forms,
+                    seq=seq,
+                    log_end=log_end,
+                    index_end=index_end,
+                    keys=keys,
+                ),
+            )
+
+    @staticmethod
+    def _entry(header: dict[str, Any], offset: int, length: int) -> step_log.Entry:
+        return step_log.Entry(
+            seq=header["seq"],
+            offset=offset,
+            length=length,
+            keep=header["keep"],
+            count=header["count"],
+            state=header["state"],
+            step_index=header["step_index"],
+            key=header["idempotency_key"],
+        )
+
+    def _read_log(
+        self, run_id: str, *, include_interrupted: bool, kept: bool
+    ) -> list[tuple[dict[str, Any], list[str]]] | None:
+        """The header and the message lines of the newest record of the step
+        log of ``run_id`` (with ``kept``: of each record that the harness
+        store would keep, in write order). ``None`` when the run has no
+        such record: the caller then reads the snapshot files of an older
+        version. A record that the store cannot read is skipped and
+        logged."""
+        run_dir = self._run_dir(run_id)
+        with self._lock(run_id):
+            index = step_log.read_index(run_dir)
+            if kept:
+                entries = [
+                    e
+                    for e in index.kept()
+                    if include_interrupted or e.state == "complete"
+                ]
+            else:
+                newest = index.newest(include_interrupted=include_interrupted)
+                entries = [] if newest is None else [newest]
+            if not entries:
+                return None
+            found: list[tuple[dict[str, Any], list[str]]] = []
+            for entry in entries:
+                try:
+                    found.append(step_log.read_record(run_dir, index, entry))
+                except OSError, ValueError, UnicodeDecodeError:
+                    _LOG.warning(
+                        "Skipping unreadable step log record %d for run %s",
+                        entry.seq,
+                        run_id,
+                        exc_info=True,
+                    )
+            return found
 
     async def latest_snapshot(
         self, *, run_id: str, include_interrupted: bool = False
@@ -241,6 +419,15 @@ class LockedFileStepStore(FileStepStore):
     def _read_latest(
         self, run_id: str, include_interrupted: bool
     ) -> ContinuableSnapshot | None:
+        logged = self._read_log(
+            run_id, include_interrupted=include_interrupted, kept=False
+        )
+        if logged:
+            [(header, lines)] = logged
+            return _snapshot_of(run_id, header, [load_line(t) for t in lines])
+        if logged is not None:
+            # The newest record is unreadable: no older format to read.
+            return None
         loaded = self._sync_load_latest_snapshot(run_id, include_interrupted)
         if loaded is None:
             return None
@@ -263,6 +450,20 @@ class LockedFileStepStore(FileStepStore):
         self, run_id: str, include_interrupted: bool
     ) -> list[ContinuableSnapshot]:
         found: list[ContinuableSnapshot] = []
+        logged = self._read_log(
+            run_id, include_interrupted=include_interrupted, kept=True
+        )
+        if logged is not None:
+            for header, lines in logged:
+                try:
+                    found.append(
+                        _snapshot_of(run_id, header, [load_line(t) for t in lines])
+                    )
+                except Exception:
+                    _LOG.warning(
+                        "Skipping unparsable snapshot for run %s", run_id, exc_info=True
+                    )
+            return found
         for text in self._sync_read_snapshot_texts(run_id):
             try:
                 data = load_object(text)
@@ -286,7 +487,12 @@ class LockedFileStepStore(FileStepStore):
         return await asyncio.to_thread(self._sync_complete_saved, run_id)
 
     def _sync_complete_saved(self, run_id: str) -> bool:
-        folder = self._run_dir(run_id) / "snapshots"
+        run_dir = self._run_dir(run_id)
+        with self._lock(run_id):
+            index = step_log.read_index(run_dir)
+        if index.newest(include_interrupted=False) is not None:
+            return True
+        folder = run_dir / "snapshots"
         if not folder.is_dir():
             return False
         for path in folder.glob("*.json"):
@@ -336,8 +542,13 @@ def _optional_text(value: object) -> str | None:
     raise ValueError(msg)
 
 
+def load_line(text: str) -> object:
+    """The JSON data of one message line of the step log."""
+    return json.loads(text)
+
+
 def _snapshot_of(
-    run_id: str, data: dict[str, object], messages: object
+    run_id: str, data: dict[str, Any], messages: object
 ) -> ContinuableSnapshot:
     """The snapshot of the file data ``data`` with the message data
     ``messages``, as the harness file store builds it."""

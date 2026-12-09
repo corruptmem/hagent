@@ -28,6 +28,7 @@ from typing import Any
 import pytest
 from hagent_app.code import conversation as conversation_module
 from hagent_app.code import history as history_module
+from hagent_app.code import step_log
 from hagent_app.code.component import CodeComponent
 from hagent_app.code.conversation import ConversationRunner, run_id
 from hagent_app.code.history import (
@@ -116,7 +117,8 @@ async def test_the_history_is_in_the_tree_and_a_restart_continues(rig: Rig) -> N
     assert outcome.ok, outcome.error
     run = rig.tree(agent) / HISTORY / run_id(agent.id, 1)
     assert (run / "run.json").is_file()
-    assert list((run / "snapshots").glob("*.json"))
+    assert (run / step_log.LOG_FILE).is_file()
+    assert not list((run / "snapshots").glob("*"))
     assert await rig.h.db.run(_tables) == before
     restarted = ConversationRunner(rig.runner.parts)
     outcome = await restarted(agent, _chat("SECOND_MESSAGE"), 2)
@@ -580,9 +582,9 @@ async def test_the_brain_holds_no_operational_record(rig: Rig) -> None:
         # TASK-167: the work log of the turn is history of the agent.
         f"{run}/{WORK_LOG_FILE}",
     }
-    snapshots = {n for n in names if n.startswith(f"{run}/snapshots/")}
-    assert snapshots
-    assert names - snapshots <= allowed
+    logs = {f"{run}/{step_log.LOG_FILE}", f"{run}/{step_log.INDEX_FILE}"}
+    assert logs <= names
+    assert names - logs <= allowed
     assert await _entries(rig, agent, "tree.write_file")
 
 
@@ -905,8 +907,8 @@ async def test_a_lost_snapshot_logs_a_warning(
     assert (await rig.runner(agent, _chat("FIRST"), 1)).ok
     assert (await rig.runner(agent, _chat("SECOND"), 2)).ok
     run = rig.tree(agent) / HISTORY / run_id(agent.id, 2)
-    for snapshot in (run / "snapshots").glob("*.json"):
-        snapshot.unlink()
+    (run / step_log.LOG_FILE).unlink()
+    (run / step_log.INDEX_FILE).unlink()
     with caplog.at_level(logging.WARNING):
         history = await rig.runner.history(agent.id)
     assert "FIRST" in " ".join(str(m) for m in history.messages)
@@ -1109,15 +1111,13 @@ async def test_a_failed_turn_with_a_provider_call_keeps_its_run(rig: Rig) -> Non
 
 
 def _pad_snapshots(run: Path, size: int) -> list[str]:
-    """Pad each snapshot of ``run`` to ``size`` bytes with trailing white
-    space: the JSON stays valid. Return the paths, relative to the tree."""
-    found: list[str] = []
-    for snapshot in sorted((run / "snapshots").glob("*.json")):
-        data = snapshot.read_bytes()
-        snapshot.write_bytes(data + b" " * (size - len(data)))
-        found.append(snapshot.relative_to(run.parents[2]).as_posix())
-    assert found
-    return found
+    """Pad the step log of ``run`` to ``size`` bytes: a reader ignores the
+    bytes after the last record of the index. Return the path, relative to
+    the tree."""
+    log = run / step_log.LOG_FILE
+    data = log.read_bytes()
+    log.write_bytes(data + b" " * (size - len(data)))
+    return [log.relative_to(run.parents[2]).as_posix()]
 
 
 async def test_the_prune_keeps_a_run_whose_snapshot_git_skipped(

@@ -45,6 +45,12 @@ def dump_messages(messages: Sequence[ModelMessage]) -> list[Any]:
     return [json.loads(_MESSAGE.dump_json(message)) for message in messages]
 
 
+def dump_message_bytes(messages: Sequence[ModelMessage]) -> list[bytes]:
+    """The JSON text of each message of ``messages``, as
+    ``ModelMessagesTypeAdapter.dump_json`` writes it (TASK-200)."""
+    return [_MESSAGE.dump_json(message) for message in messages]
+
+
 def load_messages(data: object, context: Mapping[str, Any]) -> list[ModelMessage]:
     """The messages of the JSON data ``data``, one message at a time. Data
     that is not a list goes to the whole validation, which gives the same

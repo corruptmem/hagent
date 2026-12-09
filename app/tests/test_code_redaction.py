@@ -24,6 +24,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from hagent_app.code import step_log
 from hagent_app.code.compaction_steps import STEPS_FILE, CompactionSteps
 from hagent_app.code.history import history_store
 from hagent_app.code.redaction import (
@@ -326,8 +327,8 @@ async def test_a_secret_in_a_large_result_never_reaches_a_brain_commit(
     history = brain.history_root(tree)
     [run] = [p for p in history.iterdir() if p.is_dir()]
     work_log = (run / WORK_LOG_FILE).read_bytes()
-    snapshots = list((run / "snapshots").glob("*.json"))
-    assert snapshots
+    snapshots = [run / step_log.LOG_FILE]
+    assert snapshots[0].is_file()
     assert REDACTED.encode() in work_log
     assert any(REDACTED.encode() in p.read_bytes() for p in snapshots)
     [big] = [e for e in read_entries(run / WORK_LOG_FILE) if e["tool_call_id"] == "c1"]

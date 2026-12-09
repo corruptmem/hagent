@@ -1,10 +1,11 @@
 ---
 id: TASK-200
 title: 'Brain storage: delta log per step, no app-authored brain commits'
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - '@claude'
 created_date: '2026-12-07 16:00'
-updated_date: '2026-12-09 13:45'
+updated_date: '2026-12-09 14:40'
 labels:
   - performance
   - app
@@ -29,6 +30,20 @@ Each step of a code turn rewrites the full conversation snapshot (.hagent/histor
 - [ ] #6 Write volume per turn and commit count measured before and after on a recorded long turn
 - [ ] #7 Design and ADR updated in ASD-STE100
 <!-- AC:END -->
+
+## Implementation Plan
+
+<!-- SECTION:PLAN:BEGIN -->
+Part 1 (branch brain-delta): delta log per step, reader for both formats.
+1. Measure before (current store): a turn of 150 steps on a large history: bytes written to .hagent/history, tracemalloc peak, worst loop lag of a save and of a turn-start read.
+2. Run log: <run>/step-log.jsonl. Each record holds keep (count of messages of the previous record that stay), the new messages, state, step index, time and idempotency key. keep 0 is a base (run start, reset, compaction). The store hashes the redacted dump of each message and finds the common prefix with the last record (hash list in memory per run, bounded; rebuilt from the log after a restart).
+3. Run marker: <run>/step-log-index.jsonl, one short line per record (seq, offset, length, keep, state). A record counts only with its index line; a torn tail is cut before the next append.
+4. Reader: latest_snapshot, list_snapshots, complete_snapshot_saved read the log when the run has one, else the old snapshots/ files (no conversion: old runs stay readable until the prune drops them; the next turn writes a base).
+5. Prune and _complete_ids read only the index (AC4). transcript snapshot_mark covers the log. brain.file_limit gives the log the snapshot limit.
+6. Tests: byte-identical rebuild (thinking, tool pairs, in-place edit, reset, compaction, redaction), crash resume from the log, torn tail, old-format runs; update tests that build snapshots/ paths.
+7. Measure after; design 11.3 and redaction text in ASD-STE100; changelog fragment.
+Part 2 (later branch): no app-authored brain commits (AC3), commit ownership in ADR/design (AC7), commit count (AC6). Open operator question: the prune drops only runs that main holds, so without app commits an agent that never commits grows .hagent/ with no bound.
+<!-- SECTION:PLAN:END -->
 
 ## Implementation Notes
 

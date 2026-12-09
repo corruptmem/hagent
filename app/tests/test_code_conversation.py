@@ -33,7 +33,7 @@ from typing import Any, Protocol
 import pytest
 from hagent_app.agents import store as agent_store
 from hagent_app.agents.models import Agent
-from hagent_app.code import records, turn_rows, wake_store
+from hagent_app.code import records, step_log, turn_rows, wake_store
 from hagent_app.code.agent_toml import Declarations
 from hagent_app.code.calls import AGENT_OFF, DEFINITION_CHANGED, CodeCalls
 from hagent_app.code.capabilities import GOAL_RETRIES, PLANNING_GUIDANCE
@@ -69,7 +69,6 @@ from hagent_app.code.goal import (
 )
 from hagent_app.code.guard_service import GuardChecker
 from hagent_app.code.history import (
-    MAX_SNAPSHOTS_PER_RUN,
     NEW_CONVERSATION,
     REFUSAL_PREFIX,
     conversation_id,
@@ -1631,11 +1630,17 @@ async def test_the_step_store_keeps_few_snapshots_of_a_turn(rig: Rig) -> None:
     outcome = await rig.turn(agent, _chat("SECOND_PROMPT"))
     assert outcome.ok, outcome.error
     history = rig.tree(agent) / ".hagent/history"
-    counts = [
-        len(list((run / "snapshots").glob("*.json"))) for run in history.iterdir()
-    ]
-    assert len(counts) == 2
-    assert all(0 < n <= MAX_SNAPSHOTS_PER_RUN for n in counts)
+    # TASK-200: each run holds one step log and no snapshot file. The steps
+    # of the tool loop after the first save append only their messages.
+    runs = sorted(history.iterdir())
+    assert len(runs) == 2
+    for run in runs:
+        assert step_log.read_index(run).newest(include_interrupted=False)
+        assert not list((run / "snapshots").glob("*"))
+    entries = step_log.read_index(runs[0]).entries
+    assert entries[0].keep == 0
+    assert len(entries) > 2
+    assert all(e.keep > 0 for e in entries[1:])
     messages, _info = rig.script.requests[-1]
     text = json.dumps([str(m) for m in messages])
     assert "FIRST_PROMPT" in text

@@ -2,9 +2,10 @@
 (TASK-176).
 
 The brain git of an agent keeps the files of its history folder: the
-snapshots, the step events, the tool effect ledger, the run records, the
-work log and the steps file (``.hagent/history/<run>/``), and the chat
-transcript (``.hagent/chat.jsonl``). These files hold tool results and
+step log (and the snapshots of older runs), the step events, the tool
+effect ledger, the run records, the work log and the steps file
+(``.hagent/history/<run>/``), and the chat transcript
+(``.hagent/chat.jsonl``). These files hold tool results and
 model messages. A tool result can hold a secret value, for example a
 configuration dump. Each writer of these files replaces each secret value
 before it writes, so no secret reaches a brain commit. The transcript of

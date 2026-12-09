@@ -27,7 +27,6 @@ from __future__ import annotations
 import asyncio
 import dataclasses
 import gc
-import json
 import os
 import shutil
 import stat
@@ -38,6 +37,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from hagent_app.code import step_log
 from hagent_app.code.history import LockedFileStepStore, conversation_id
 from hagent_app.common.heap import HeapTrim, trim_heap
 from hagent_app.repos import brain
@@ -439,10 +439,13 @@ async def test_the_prune_keeps_the_run_before_a_bad_complete_snapshot(
     )
     good, bad = runs[-2].run_id, runs[-1].run_id
     history = rig.tree(agent) / brain.HISTORY_DIR
-    for path in (history / bad / brain.SNAPSHOTS_DIR).glob("*.json"):
-        data = json.loads(path.read_bytes())
-        data["messages"] = [{"kind": "no such kind"}]
-        path.write_text(json.dumps(data))
+    # The first message line of the step log gets a bad kind, with the
+    # same length: the index stays good.
+    path = history / bad / step_log.LOG_FILE
+    lines = path.read_bytes().split(b"\n")
+    bad_line = b'{"kind": "no such kind"}'
+    lines[1] = bad_line + b" " * (len(lines[1]) - len(bad_line))
+    path.write_bytes(b"\n".join(lines))
     assert await rig.runner._newest_complete_id(agent.id) == bad
     with pytest.raises((ValidationError, ValueError)):
         await rig.runner.history(agent.id)
