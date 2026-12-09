@@ -4,8 +4,9 @@ title: Integration sends approval notifications to the exact phone
 status: To Do
 assignee: []
 created_date: '2026-12-03 01:28'
-updated_date: '2026-12-08 16:56'
-labels: []
+updated_date: '2026-12-09 11:11'
+labels:
+  - waiting-operator
 dependencies: []
 priority: low
 type: feature
