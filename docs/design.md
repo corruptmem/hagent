@@ -2938,6 +2938,73 @@ each database twice: the live file and the snapshot.
 The control socket is not an HTTP route: through Ingress, each HA user
 could pause the app.
 
+**Export and restore** (TASK-209.3). A standalone install has no HA
+backup. The **export** is one file with the agent state of an
+installation. A **restore** writes it into an empty data folder on a new
+host. The module `hagent_app.backup.export` holds both. Terms:
+
+- **Export file**: a gzip-compressed tar file, mode 0600. It holds
+  `manifest.json` and `data/`, a copy of the data folder without the
+  left-out entries. The default place is `/data/exports`.
+- **Manifest**: the first member. It holds the format version, the time,
+  the installation ID, the applied migrations, the database files and the
+  agents.
+
+The export runs while the app runs. It reuses the parts of the hot backup:
+
+1. It refuses to start while a backup marker exists. The pause has no
+   count, so the end of the export would end the pause of an HA backup.
+2. It pauses the git writes through the control socket. A stopped app
+   needs no pause.
+3. It copies each database with the SQLite online backup API
+   (`copy_database`). The copy of `hagent.db` loses the provider API keys
+   (the `api_key.*` rows of `app_settings`). `secure_delete` and `VACUUM`
+   remove their bytes.
+4. It adds the copies and the other entries of the data folder. The git
+   directories do not change during the pause. A turn can change a tree
+   file during the export, as in a hot backup.
+5. It ends the pause. The export fails if the pause came close to its
+   30-minute limit.
+
+The export holds every entry of the data folder except these (`LEFT_OUT`):
+
+| Entry | Reason |
+|---|---|
+| `workspaces/`, `tool-output/`, `envs/`, `uv-cache/`, `backup-token` | The same as `backup_exclude` of an HA backup (see above). |
+| `backup/` | The snapshots of a hot backup. The export makes its own copies. |
+| The live database files and their `-wal`, `-shm` and `-journal` files | The export holds the consistent copies instead. |
+| `options.json` | Host settings (allowed addresses, link host) and the provider API keys. The operator writes it on the new host. |
+| `exports/` | Earlier export files. |
+| `skill-imports/`, `sandbox-probe/`, `sandbox-rules/` | Work folders. The app makes them again. |
+
+So the export holds the database (agents, versions, settings, knowledge
+stores, pins, triggers, budgets, environment files and the run history),
+the agent repositories with their full git history, the scheduler job
+store and the link secret. A new state folder of a later version comes
+along by default. The export never holds the HA token: the token is in the
+environment, not in the data folder.
+
+The restore runs on a stopped app (`podman run`, not `podman exec`). It
+refuses a data folder that is not empty, and an export with a migration
+that the image does not know: an older image cannot open a migrated
+database. It extracts a member only if the `data` filter of `tarfile`
+accepts it. It leaves out a link to an absolute path or a path outside the
+folder, and logs it. When it runs as root, it keeps the numeric owner of
+each file: the tree of a code agent belongs to the sandbox UID of the
+agent, and `sandbox_uids` comes back with the database.
+
+Identity: the restore keeps the installation ID (in `app_info`) and the
+link secret. The HA integration uses the installation ID as the unique ID
+of its config entry. So the entry, its entities and their history go on;
+the operator changes only the host. Two installs with the same ID must not
+run at the same time. `--new-identity` drops both values: the app makes
+new ones at the first start, and the operator adds the integration again.
+
+Only a CLI runs the export (`python -m hagent_app.backup export`), not an
+HTTP route. The file holds the link secret and every agent repository.
+A standalone install has no login, and through Ingress each HA user could
+download it.
+
 **Stop.** After SIGTERM, the app stops each component in reverse start
 order. Each component stop has 5 seconds at most, and the whole stop has
 15 seconds (`STOP_SECONDS`). The HTTP server waits at most 1 second for

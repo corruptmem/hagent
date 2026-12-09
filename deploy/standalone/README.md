@@ -33,7 +33,7 @@ has a replacement or does without each one:
 | `TZ` from the HA time zone | You set `TZ` in the env file. |
 | The AppArmor profile | You load `hagent/apparmor.txt` on the host. |
 | The Docker seccomp profile | Podman has a different default. `make-seccomp.py` makes a profile for the code sandbox. |
-| HA backups of the app data | Not available. Back up the host (TASK-209.3). |
+| HA backups of the app data | Not available. Back up the VM on the hypervisor. Use an export to move to a new host (section 10). |
 
 ## Requirements
 
@@ -317,3 +317,123 @@ sudo bash -c 'journalctl -u hagent | grep -cFf <(sed -n "s/^HAGENT_HA_TOKEN=//p"
 ```
 
 The result is `0`.
+
+## 10. Backup and move to a new host
+
+An HA backup does not hold the data of a standalone install. Use two
+other tools:
+
+- **VM backup**: the hypervisor copies the whole disk of the VM. This is
+  the backup. Use it first.
+- **Export**: one file that holds the agent state of the install. Use it
+  to move the install to a new host. It is not a replacement for the VM
+  backup.
+
+### VM backup on Proxmox
+
+1. In the Proxmox UI, open Datacenter > Backup. Select "Add".
+2. Select the VM of the install. Set the storage, the schedule (for
+   example each day at 03:30) and the retention.
+3. Set Mode to "Snapshot". The VM runs on during the backup.
+4. Select "Create". To make a backup now, select the job and "Run now".
+
+A snapshot-mode backup is crash-consistent: it holds the disk as it was at
+one time, the same as after a power cut. SQLite (with its WAL file) and git
+recover from that state at the next start. With the QEMU guest agent in
+the VM (`sudo apt-get install -y qemu-guest-agent`, and "QEMU Guest Agent"
+on in the VM options), Proxmox also freezes the file systems for the
+snapshot.
+
+To restore, select the backup in the storage of Proxmox and "Restore".
+The restored VM starts with the app as it was at the backup.
+
+### What the export holds
+
+The export holds:
+
+- The database: the agents, their definition versions, the settings, the
+  knowledge stores, the pins, the triggers, the budgets, the approved
+  environment files and the run history.
+- The repository of each code agent, with its full git history and the
+  files in its tree.
+- The job store of the scheduler.
+- The link secret and the installation ID.
+
+The export leaves out:
+
+| Left out | Reason |
+|---|---|
+| The provider API keys (in the settings and in `options.json`) | The export can leave the host. You set the keys again on the new host. |
+| `options.json` | It holds the settings of the host (allowed addresses, link host) and the provider API keys. You write it on the new host. |
+| The HA token | It is in `/etc/hagent/hagent.env`, not in the data folder. |
+| `envs/`, `uv-cache/` | The Python environments of the code agents and the download cache. The app builds them again from the approved environment files. The first start takes longer. |
+| `workspaces/` | Derived data files of the agents. An agent saves a file that it must keep to a knowledge store. |
+| `tool-output/` | Copies of tool results. They live for one turn. |
+| `backup/`, `backup-token`, `exports/`, `skill-imports/`, `sandbox-probe/`, `sandbox-rules/` | Work files. The app makes them again. |
+
+The export file holds the link secret and every agent repository. It has
+mode 600. Keep it where only you can read it, and delete it after the
+move.
+
+### Make an export
+
+The app can run during the export. The export pauses the git writes of
+the agents until it ends. Agent turns go on.
+
+```sh
+sudo podman exec hagent python -m hagent_app.backup export
+```
+
+The log line shows the file, for example
+`/data/exports/hagent-export-20261209T101500Z.tar.gz`. On the host, the
+file is in `/var/lib/hagent/exports/`. To write the file to another path
+in the container, add `--output <path>`.
+
+The export does not run while an HA backup runs. It ends with an error,
+and you try again later.
+
+### Move to a new host
+
+Do not run the old and the new install at the same time. Both have the
+same installation ID and the same agents, so both would write the same HA
+entities.
+
+1. On the old host, make an export (see above). Then stop the app:
+   `sudo systemctl stop hagent`. Disable the unit, so that it does not
+   start at the next boot:
+   `sudo mv /etc/containers/systemd/hagent.container /etc/containers/systemd/hagent.container.off`
+   and `sudo systemctl daemon-reload`.
+2. Copy the export file to the new host, for example with `scp`. Keep its
+   mode at 600.
+3. On the new host, do steps 1 to 3 of this guide (use the token of the
+   old install or make a new one). Then do step 4.1 only: make the empty
+   data folder `/var/lib/hagent`.
+4. Restore the export into the empty data folder. The app must not run.
+   Replace `<export>` with the path of the file:
+
+   ```sh
+   sudo podman run --rm --entrypoint /opt/venv/bin/python \
+     -v /var/lib/hagent:/data \
+     -v <export>:/restore/export.tar.gz:ro \
+     localhost/hagent:latest \
+     -m hagent_app.backup restore /restore/export.tar.gz --data-dir /data
+   ```
+
+   The restore refuses a data folder that is not empty. It refuses an
+   export from a newer version of the app: build the same or a newer
+   version on the new host.
+5. Do steps 4.2 to 4.5 and step 5 of this guide. Set the provider API
+   keys in `options.json` or in the UI again.
+6. Update the HA integration: in HA, open Settings > Devices & services >
+   Add integration, and select `hagent`. Set the address of the new host
+   and the link secret (the same as before). HA finds the existing entry by
+   the installation ID and updates its host. The entities and their
+   history stay.
+7. Check the agents in the UI. Then delete the export file on both
+   hosts.
+
+To start the new install as a separate install (for example next to the
+old one), add `--new-identity` to the restore command. The app then makes a
+new installation ID and a new link secret at the first start, and you add
+the integration as a new entry (step 6 of this guide). Turn off on one
+install each agent that runs on the other.
