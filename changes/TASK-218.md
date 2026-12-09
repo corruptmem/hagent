@@ -1,0 +1,1 @@
+- Code agents: a rejected change of an executable guarded file now keeps the executable bit when the app writes the accepted bytes back, so the next commit keeps the git mode 100755.

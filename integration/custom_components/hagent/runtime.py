@@ -85,6 +85,20 @@ sends. It keeps HA in step with the app:
   true raises one repair issue for the installation (severity warning).
   ``large`` false removes it. ``large`` null (no read yet) and a ``hello``
   without the field change no issue.
+- Installation budgets (link revision 14, TASK-208.6): the ``hello`` field
+  and the message ``installation_budgets`` list the spent budgets of the
+  harnesses (scope ``installation``, with ``harness``) and of the calls of
+  no agent (scope ``no_agent``). Each item raises one repair issue
+  (severity warning). An item that leaves the list removes its issue. With
+  the list (in the ``hello`` or a message), the runtime ignores the
+  installation items of the snapshots, and removes the single installation
+  issue of an older app. A ``hello`` without the field keeps the behaviour
+  of revision 5 until the next message.
+- Repository size (link revision 14, TASK-66.21): the snapshot field
+  ``repo_size`` of a code agent is an object while its git directory is
+  above the warning limit, else null. An object raises one repair issue
+  for the agent (severity warning), null removes it. A snapshot without
+  the field changes no issue.
 - State writes (TASK-179): a dispatcher signal is an HA event inside one
   process that the runtime sends to its entities. The signal
   ``signal_agents`` tells the platforms to add the entities of new agents,
@@ -120,16 +134,21 @@ from .const import (
     DOMAIN,
     EVENT_RESULT,
     INPUTS_REVISION,
+    INSTALLATION_BUDGETS,
     ISSUE_AGENT_BUDGET,
     ISSUE_APPROVAL_DELIVERY,
     ISSUE_BLOCKED,
     ISSUE_DATABASE_SIZE,
+    ISSUE_HARNESS_BUDGET,
     ISSUE_INSTALLATION_BUDGET,
     ISSUE_LOW_CREDIT,
+    ISSUE_NO_AGENT_BUDGET,
+    ISSUE_REPO_SIZE,
     MANUFACTURER,
     MAX_DELIVERY_PROBLEMS,
     MAX_PROBLEM_CHARS,
     OUTPUTS_REVISION,
+    REPO_SIZE,
     TRANSPORT_GRACE,
     signal_agent,
     signal_agents,
@@ -266,6 +285,22 @@ def installation_issue_id(entry_id: str) -> str:
     return f"{ISSUE_INSTALLATION_BUDGET}_{entry_id}"
 
 
+def harness_issue_id(entry_id: str, harness: str) -> str:
+    """The ID of the repair issue of a spent harness budget (TASK-208.6)."""
+    return f"{ISSUE_HARNESS_BUDGET}_{entry_id}_{harness}"
+
+
+def no_agent_issue_id(entry_id: str) -> str:
+    """The ID of the repair issue of the spent budget of the calls of no
+    agent (TASK-208.6)."""
+    return f"{ISSUE_NO_AGENT_BUDGET}_{entry_id}"
+
+
+def repo_issue_id(entry_id: str, agent_id: str) -> str:
+    """The ID of the repair issue of a large agent repository (TASK-66.21)."""
+    return f"{ISSUE_REPO_SIZE}_{entry_id}_{agent_id}"
+
+
 def delivery_issue_id(entry_id: str) -> str:
     """The ID of the repair issue of the approval delivery (TASK-138)."""
     return f"{ISSUE_APPROVAL_DELIVERY}_{entry_id}"
@@ -287,6 +322,9 @@ def issue_prefixes(entry_id: str) -> tuple[str, ...]:
         issue_id(entry_id, ""),
         budget_issue_id(entry_id, ""),
         installation_issue_id(entry_id),
+        harness_issue_id(entry_id, ""),
+        no_agent_issue_id(entry_id),
+        repo_issue_id(entry_id, ""),
         delivery_issue_id(entry_id),
         credit_issue_id(entry_id),
         database_issue_id(entry_id),
@@ -327,6 +365,7 @@ def _usd(value: Any) -> str:
 
 
 def _mib(value: Any) -> str:
+    """A size in MiB for the issue text."""
     try:
         return f"{float(value):.0f}"
     except TypeError, ValueError:
@@ -393,6 +432,10 @@ class HagentRuntime:
         self.client: LinkClient | None = None
         self.installation_id: str | None = entry.unique_id
         self.revision = 1
+        # True after a ``hello`` with the field ``installation_budgets``
+        # (revision 14, TASK-208.6): that list, not the snapshots, gives the
+        # installation budget issues.
+        self.installation_list = False
         # Agent IDs that each platform added entities for.
         self.added: dict[str, set[str]] = {}
         # The index of the last snapshot of each agent, with that snapshot.
@@ -451,6 +494,8 @@ class HagentRuntime:
         self.installation_id = str(hello.get("installation_id") or "") or None
         revision = hello.get("revision")
         self.revision = revision if isinstance(revision, int) else 1
+        installation = hello.get(INSTALLATION_BUDGETS)
+        self.installation_list = isinstance(installation, list)
         agents = {str(a["id"]): dict(a) for a in hello.get("agents") or []}
         for agent_id, agent in agents.items():
             self._keep_outputs(self.agents.get(agent_id), agent)
@@ -471,7 +516,10 @@ class HagentRuntime:
             self._sync_devices(agent)
             self._sync_issue(agent)
             self._sync_budget_issue(agent)
+            self._sync_repo_issue(agent)
         self._sync_installation_issue()
+        if isinstance(installation, list):
+            self._sync_installation_budgets(installation)
         problems = hello.get(ISSUE_APPROVAL_DELIVERY)
         if isinstance(problems, list):
             self._sync_delivery_issue(problems)
@@ -490,7 +538,8 @@ class HagentRuntime:
     @callback
     def on_message(self, msg: Mapping[str, Any]) -> None:
         """Handle an ``agent``, ``agent_removed``, ``result``,
-        ``approval_delivery``, ``credit`` or ``database`` message."""
+        ``approval_delivery``, ``credit``, ``database`` or
+        ``installation_budgets`` message."""
         kind = msg.get("type")
         if kind == "agent":
             agent = dict(msg["agent"])
@@ -508,6 +557,7 @@ class HagentRuntime:
             self._sync_devices(agent)
             self._sync_issue(agent)
             self._sync_budget_issue(agent)
+            self._sync_repo_issue(agent)
             self._sync_installation_issue()
             async_dispatcher_send(self.hass, signal_agents(self.entry.entry_id))
             self._signal_agent(agent_id)
@@ -527,6 +577,15 @@ class HagentRuntime:
             self._sync_credit_issue(msg[CREDIT])
         elif kind == DATABASE and isinstance(msg.get(DATABASE), Mapping):
             self._sync_database_issue(msg[DATABASE])
+        elif kind == INSTALLATION_BUDGETS and isinstance(
+            msg.get(INSTALLATION_BUDGETS), list
+        ):
+            # The app gives the list now, also after a hello without it
+            # (review S2): the single installation issue of the snapshots
+            # goes.
+            self.installation_list = True
+            self._sync_installation_issue()
+            self._sync_installation_budgets(msg[INSTALLATION_BUDGETS])
 
     def _keep_outputs(self, old: Agent | None, new: dict[str, Any]) -> None:
         """Keep the last output list if an app of revision 2 left it out,
@@ -564,6 +623,9 @@ class HagentRuntime:
         )
         ir.async_delete_issue(
             self.hass, DOMAIN, budget_issue_id(self.entry.entry_id, agent_id)
+        )
+        ir.async_delete_issue(
+            self.hass, DOMAIN, repo_issue_id(self.entry.entry_id, agent_id)
         )
         self._indexes.pop(agent_id, None)
         for ids in self.added.values():
@@ -642,8 +704,13 @@ class HagentRuntime:
     def _sync_installation_issue(self) -> None:
         """Raise the repair issue of the spent installation budget while a
         snapshot reports it, and remove it when the snapshots with the
-        field ``budgets`` report none (TASK-131)."""
+        field ``budgets`` report none (TASK-131). After a ``hello`` with
+        ``installation_budgets`` (TASK-208.6), that list gives the issues
+        and this issue goes."""
         ident = installation_issue_id(self.entry.entry_id)
+        if self.installation_list:
+            ir.async_delete_issue(self.hass, DOMAIN, ident)
+            return
         known = [a for a in self.agents.values() if isinstance(a.get("budgets"), list)]
         if not known:
             if not self.agents:
@@ -668,6 +735,76 @@ class HagentRuntime:
                 "budget": _usd(spent.get("budget_usd")),
                 "spent": _usd(spent.get("spent_usd")),
                 "resets": _reset_time(spent.get("resets_at")),
+            },
+        )
+
+    def _sync_installation_budgets(self, items: list[Any]) -> None:
+        """Raise one repair issue for each spent harness budget and for the
+        spent budget of the calls of no agent, and remove the issues of the
+        budgets that are not in ``items`` (TASK-208.6)."""
+        entry_id = self.entry.entry_id
+        wanted: set[str] = set()
+        for item in items:
+            if not isinstance(item, Mapping):
+                continue
+            scope = item.get("scope")
+            harness = item.get("harness")
+            placeholders = {
+                "budget": _usd(item.get("budget_usd")),
+                "spent": _usd(item.get("spent_usd")),
+                "resets": _reset_time(item.get("resets_at")),
+            }
+            if scope == "installation" and isinstance(harness, str) and harness:
+                ident = harness_issue_id(entry_id, harness)
+                key = ISSUE_HARNESS_BUDGET
+                placeholders["harness"] = harness
+            elif scope == "no_agent":
+                ident = no_agent_issue_id(entry_id)
+                key = ISSUE_NO_AGENT_BUDGET
+            else:
+                continue
+            wanted.add(ident)
+            ir.async_create_issue(
+                self.hass,
+                DOMAIN,
+                ident,
+                is_fixable=False,
+                is_persistent=False,
+                severity=ir.IssueSeverity.WARNING,
+                translation_key=key,
+                translation_placeholders=placeholders,
+            )
+        prefix = harness_issue_id(entry_id, "")
+        gone = no_agent_issue_id(entry_id)
+        for domain, ident in list(ir.async_get(self.hass).issues):
+            if domain != DOMAIN or ident in wanted:
+                continue
+            if ident.startswith(prefix) or ident == gone:
+                ir.async_delete_issue(self.hass, DOMAIN, ident)
+
+    def _sync_repo_issue(self, agent: Agent) -> None:
+        """Raise or remove the repair issue of a code agent whose git
+        directory is above the warning limit (TASK-66.21)."""
+        if REPO_SIZE not in agent:
+            return  # An older app, a pipeline agent or no measure yet.
+        agent_id = str(agent["id"])
+        ident = repo_issue_id(self.entry.entry_id, agent_id)
+        size = agent[REPO_SIZE]
+        if not isinstance(size, Mapping):
+            ir.async_delete_issue(self.hass, DOMAIN, ident)
+            return
+        ir.async_create_issue(
+            self.hass,
+            DOMAIN,
+            ident,
+            is_fixable=False,
+            is_persistent=False,
+            severity=ir.IssueSeverity.WARNING,
+            translation_key=ISSUE_REPO_SIZE,
+            translation_placeholders={
+                "agent": str(agent.get("name") or agent_id),
+                "size": _mib(size.get("git_mb")),
+                "limit": _mib(size.get("warning_mb")),
             },
         )
 
@@ -751,6 +888,7 @@ class HagentRuntime:
         prefixes = (
             issue_id(self.entry.entry_id, ""),
             budget_issue_id(self.entry.entry_id, ""),
+            repo_issue_id(self.entry.entry_id, ""),
         )
         for domain, ident in list(ir.async_get(self.hass).issues):
             if domain != DOMAIN:
