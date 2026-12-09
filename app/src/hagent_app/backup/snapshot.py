@@ -210,6 +210,18 @@ def make_snapshot(database: Path, deadline: float | None = None) -> Path | None:
         return None
     target = snapshot_path(database)
     target.parent.mkdir(mode=0o700, exist_ok=True)
+    copy_database(database, target, deadline)
+    return target
+
+
+def copy_database(database: Path, target: Path, deadline: float | None = None) -> None:
+    """Copy ``database`` to ``target`` with the online backup API.
+
+    The snapshots and the export (``hagent_app.backup.export``) use it. The
+    copy goes to a temporary file next to ``target`` first, passes
+    ``quick_check`` and then replaces ``target`` (mode 0600). See
+    ``make_snapshot`` for ``deadline``. Raise ``SnapshotError``.
+    """
     temp = target.with_name(target.name + ".tmp")
     temp.unlink(missing_ok=True)
 
@@ -248,7 +260,6 @@ def make_snapshot(database: Path, deadline: float | None = None) -> Path | None:
         raise SnapshotError(msg) from err
     finally:
         temp.unlink(missing_ok=True)
-    return target
 
 
 def remove_snapshots(databases: list[Path]) -> int:
