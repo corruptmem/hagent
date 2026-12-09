@@ -1,1 +1,0 @@
-- Scopes: an area, device, floor or label in an HA scope keeps leaving out hidden entities and entities with an entity category, as an HA target does. A read of such an entity now fails with a message that names this rule and the fix: add the entity to the scope by its entity ID (TASK-133).

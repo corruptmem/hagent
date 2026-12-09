@@ -1,5 +1,172 @@
 # Changelog
 
+## 0.6.0
+
+- Code agents: a background task now deletes old audit and trace rows of code agents, so the database no longer grows with no limit. It deletes permitted reads from code after 14 days (at most 100,000 for each agent), the tool call index of a turn after 30 days, turns after 400 days (at most 20,000 for each agent) and would-be writes of shadow mode after 30 days. Rows of HA changes, of `manage` tools and of denied calls stay. The new operator setting `code_retention` changes the limits. A deleted agent now takes its pending wake and its fix attempts with it, and the task deletes its other rows. The trace of a deleted turn shows that the turn is past its retention time.
+
+- HA: a code agent whose git directory is above `repo_git_warning_mb` gets the repair issue "The repository of hagent agent <name> is large". The app measures the size at start and every hour, and the issue clears when the size falls to the limit or below. Link revision 14 adds the snapshot field `repo_size`.
+
+- Code agents: the settings `code_agents` and `max_workers` are gone. Code agents are always on, and the app keeps up to 4 warm workers at start. The app option `chat_request_timeout_seconds` is gone from the options: a chat request has a fixed limit of 900 s. An old stored option value still applies, so remove it from the options to get the fixed limit (TASK-82.1).
+
+- Scopes: an area, device, floor or label in an HA scope keeps leaving out hidden entities and entities with an entity category, as an HA target does. A read of such an entity now fails with a message that names this rule and the fix: add the entity to the scope by its entity ID (TASK-133).
+
+- The code agent job `compaction` is gone from `models.jobs`, from the setting `job_models`, from the definition editor and from the Settings job models table. It did nothing since the turn compaction stopped making a model call. A migration removes the key from the stored definitions and the stored setting. An old client, an old definition version and an old `agent.toml` still load: the app drops the key.
+
+- A provider call that can have cost money but reports no usage now
+  records an estimate (`cost_source` `estimated`), not cost 0 (`none`).
+  This covers a cancelled or timed-out unstreamed request (chat with
+  streaming off, compaction, decision, embedding), a stream that a cancel
+  or a timeout ends before its first chunk, a transport error after the
+  request left the app, a 2xx response that does not parse, and an error
+  event inside an open stream with no visible output (for example after hidden reasoning). The estimate is the
+  input of the reservation at the uncached input rate, plus the streamed
+  output estimate, at most the reservation. A connection that never sent
+  the request and an HTTP error before the stream opens still cost
+  nothing.
+
+- Code agents: the brain git no longer gets secret values. The app replaces the link secret, the HA access token and each API key with `[redacted]` before it writes the snapshots, the step events, the work log, the steps file and the chat transcript of a code agent. Commits made before this version can still hold them.
+
+- The plan archive of a code agent rotates: at 4 MiB, the next append moves `.hagent/plan-archive.jsonl` to `.hagent/plan-archive.1.jsonl` and starts a new file. The reads take both files. A second rotation drops the oldest entries from the files that the app reads. The git history keeps them. The app now logs a warning with the agent ID when it cannot read an archive file. Before, the archive turned silently empty past 16 MiB.
+
+- The scheduler no longer writes its job store on the event loop. The job store keeps the jobs in memory, and a writer thread writes each change to the same SQLite file. A slow SQLite commit (37.5 s once on a live install) stopped the whole app before. The writer logs a write of 1 s or more. The file format does not change, so the jobs and their next run times stay after the update (TASK-188).
+- A skill import measures the size of the clone in a thread, not on the event loop (TASK-188).
+
+- Sandbox: a host memory guard stops the one-off sandbox run with the most memory (a command, a workspace run or a `code.test_invoke` worker) when the host runs short of memory, so that HA keeps running. The agent gets a `host_memory` note. Live workers and rule runs never stop. The new general setting "Host memory guard" sets the least available memory (default 256 MiB) and the most memory pressure (default 20 %) (TASK-189).
+
+- Code agents: the result of a `code.test_invoke` run that hits a limit now names the limit (wall time, CPU time, memory, threads or file size) with the same note as a sandbox command (TASK-190).
+
+- Settings: the field "Default runs per turn" of the code sandbox accepts 1 to 10,000, the range of the API (TASK-191).
+
+- App: the memory of the app process grows much less with the code turns. A code turn parses and writes the whole conversation history. glibc kept the freed memory of each turn, so the RSS grew to the peak of the largest turn and stayed there. Now the app gives the free heap memory back to the system after each code turn and after each cache expiry compaction (`malloc_trim`, in a thread, one at a time). The brain commit after a turn no longer parses the history snapshot: it reads only the snapshot states, so each turn parses the history once, not twice. A read of a brain file asks for the file size, not for the limit of 16 or 64 MiB. In a soak test with three code agents and 450 turns, the app RSS grew from 241 MB to 469 MB before the change, and from 240 MB to 294 MB after it. A live measurement must still confirm the effect (TASK-192).
+- App: the memory report of the diagnostics (`GET api/diagnostics/memory`) has a new section `heap`: the glibc heap of the app process, with the memory in use, the free memory that glibc keeps, and the count of heap trims. When the RSS grows and the memory in use stays flat, the growth is free memory, not live objects (TASK-192).
+- App: the prune of the brain commit keeps the two newest runs with a complete snapshot, not only the newest. When the newest snapshot has bad messages, each turn fails. The operator removes that run, and the next turn continues from the run before it. Before, the prune could remove that run from the tree (TASK-192).
+
+- New provider `anthropic`: Claude chat models through the Anthropic Messages API, with its own API key in the settings (TASK-195). The model catalogue lists the Claude models, and the meter prices cache writes at 1.25x input (5 minutes) or 2x (1 hour). Claude models on this provider compact on demand, so the provider compaction and the cache expiry compaction apply to them. Claude models through OpenRouter keep the reset. The low credit warning stays an OpenRouter warning: an Anthropic key or a failed Anthropic call starts no balance read. The provider serves chat models only: no decision models and no embeddings.
+- `scripts/compaction_compare.py` compares the reset and the on-demand summary, each with the work log, at the recorded compaction points of a history store (TASK-195). The live run waits for an Anthropic key (TASK-213).
+- New general settings `anthropic_max_output_tokens` (default 32,000) and `compaction_max_output_tokens` (default 16,000) (TASK-195). Each Anthropic chat request sends the first as `max_tokens`, and each Anthropic compaction request sends the second. The meter reserves the same value, so the daily budget bounds the cost of a long reply. The value is cut to the maximum of the model, and older Claude models keep the limit that they had before.
+
+- A chat message that a spent daily budget blocks now names the budget.
+  The status reads "Waiting for more agent budget" or "Waiting for more
+  harness budget" instead of "Waiting for a turn". The harness budget
+  wins when both are spent. The status shows the amount that the
+  next call needs, the spent amount and the limit, and a link to the
+  budget setting: the agent definition, or the Settings tab of the
+  harness. When the budget is free again, the normal status comes
+  back. The chat timeline (`code_turn.budget`) and the conversation
+  (`pending_chat[].budget`) carry the budget.
+
+- A code agent whose failure fingerprint changes after each reload now
+  gets the HA repair issue too. After three issues turns in a row that
+  reloaded the code while the failures did not fall (at least as many
+  failure fingerprints, and a new one), the app raises the repair issue
+  for the agent. The reserved fingerprint `churn:issues_turns` carries it
+  in the `blocked` list of the link. It is a notification only. It clears
+  after 24 hours with no issues turn, or when you clear it in the app.
+  After a clear, four more issues turns of that kind raise it again. The HA
+  issue now counts "repair items", so the text fits both a failure class
+  and the churn.
+  Before, such an agent could run an issues turn every 10 minutes with no
+  notification, bounded only by the cost budget.
+
+- `git.commit` of a code agent keeps the executable bit: a file that its
+  owner can run in the tree gets the mode 100755, as with `git add`. A
+  change of the bit only is now a change, and `git.diff` shows it.
+  Before, each committed file got the mode 100644.
+- `git.commit` refuses a symlink of `main` with a new target
+  (`refused_files`). Before, the commit left the change out with no error.
+
+- App: the app is now a surface with agent harnesses behind one interface (ADR 2026-12-08). The router hands each invocation to the harness of its agent, and the surface components ask the harness for a feature instead of the agent kind. The pipeline and code agents behave as before.
+
+- App: the pipeline code is now one harness package. `turns/`, `rules/` and `backtest/` moved under `pipeline/`, and the pipeline run (the handler stage and the fallback turn) moved from the router into `pipeline/harness.py`. The helpers that the surface and the harnesses share moved to the new package `common/`. A test fails when one harness package imports another. The pipeline and code agents behave as before.
+
+- UI: the management UI builds the agent screens, the New agent button and the definition view from the harness descriptors (`GET api/harnesses`). The New agent button is a split button: its main part makes an agent of the default harness, and its menu lists the other harnesses. A number in the descriptor (`new_agent_order`) sets the order: code comes first, then pipeline. When the default harness is unavailable, the main part makes an agent of the next available harness. Each harness has its own creation screen (`agents/new/<kind>`). The code and pipeline screens look and work as before.
+- App: `GET api/harnesses` lists the harness descriptors with the definition fields, the screens, the chat commands, a definition schema for each kind and the availability. A harness whose prerequisite check fails at start shows as unavailable, and the router refuses the invocations of its agents. A check that raises an exception makes only its own harness unavailable.
+- App: a definition error about a harness field or a harness feature names the field or the feature, for example "models.jobs is not a field of the harness of the kind 'pipeline'".
+
+- Settings: the settings screen has a General tab and one tab for each harness. The provider keys, prices, provider routing, the low credit warning, the pin notices and the budget of calls of no agent are general. The budgets, models, prompts, cache lifetime, workspace and sandbox defaults and the library skills are settings of each harness. Each harness reads only its own values (TASK-208.4).
+- Budgets: each harness has its own daily budget. A spent budget of one harness no longer stops the agents of another harness. The model calls of no agent (for example embeddings) have their own daily budget (TASK-208.4).
+- Upgrade: the migration copies each stored setting into each harness that used it, so the behaviour does not change. The installation budget goes into the budget of each harness and into the budget of calls of no agent. The job models go to the code harness only, because no pipeline agent reads them. The decision models and the summary instructions go to both harnesses (TASK-208.4).
+- API: `PATCH api/settings`, the reset and the settings history use scoped names such as `code.job_models`. `GET api/settings` adds `scopes`. The usage routes give the harness budget in place of the installation budget (TASK-208.4).
+
+- HA: a spent harness budget now gives the repair issue "hagent has spent the daily budget of the <harness> harness". The issue names the harness and its numbers, and says that the agents of the other harnesses continue. Two spent harness budgets give two issues. A spent `no_agent_daily_budget_usd` gives its own repair issue. The single installation budget issue goes. Link revision 14 adds the `hello` field and the message `installation_budgets`.
+
+- Standalone install: the app can run on a Linux VM under systemd, not under the HA Supervisor, from the same container image. It connects to HA with `HAGENT_HA_URL` and the long-lived token of an HA user in `HAGENT_HA_TOKEN`. `deploy/standalone/` holds a Podman Quadlet unit, an env file template, an options example, a build script and the install guide. Without the Supervisor, you add the integration by hand. The app logs that the Supervisor discovery is not available.
+- The app removes the HA token from its log output and from its process environment after the start. So no child process (sandbox run, environment build, git command) inherits it. The sandbox self-check (`python -m hagent_app.sandbox`) now also checks `HAGENT_HA_TOKEN` and the HA address of a standalone install.
+
+- Export and restore of the agent state for a standalone install. `python -m hagent_app.backup export` writes one file (mode 600) with the database, the repository of each code agent with its full history, the scheduler job store, the installation ID and the link secret. It runs while the app runs: it pauses the git writes and copies each database with the SQLite online backup API. It leaves out the provider API keys, `options.json`, the agent environments, the workspaces and other work files. `python -m hagent_app.backup restore` writes the export into an empty data folder on a new host. `--new-identity` makes a new installation ID and link secret. `deploy/standalone/README.md` gives the VM backup on Proxmox and the move to a new host.
+
+- Machine harness, first part (TASK-210.3): the new agent kind `machine`
+  is the default of the New agent button on a standalone install with
+  Incus. The app checks its prerequisites at start (Incus socket and
+  access, a btrfs pool, the image, the machine directory) and shows the
+  harness as unavailable with a reason code otherwise. The outer shell
+  makes, starts, stops and removes one unprivileged Incus container for
+  each machine agent: no network interface, a pinned isolated user ID
+  range, memory, CPU, process and disk limits from outside, a disk
+  reserve for a full machine, and a read-only `/opt/hagent`. Each machine
+  has its own channel socket; the channel knows the agent from the
+  socket and serves `GET /self`. Each Incus write passes an allowlist of
+  config keys and devices. At start the app brings each machine in line
+  with its agent (start, stop or remove). Only host root and the machine
+  can reach its channel socket. `deploy/machine/README.md` gives the
+  install, with an hourly host check of the btrfs quota groups.
+
+- Machine harness, model and HA APIs (TASK-210.4): a machine calls models
+  with a stock OpenAI or Anthropic SDK or Pydantic AI and only a base URL
+  change. The channel serves OpenAI chat completions, responses and the
+  model list, and Anthropic messages (for the direct Anthropic provider of
+  TASK-195), with streams that pass through unbuffered. The model name is
+  a model key such as `openai/gpt-5.2` or
+  `openrouter/anthropic/claude-sonnet-5.5`. The app adds its own key,
+  checks the allowed models of the machine harness, reserves the cost
+  before the call and records it after. The call pays from the agent and
+  from the budget of the machine harness; a spent budget refuses with HTTP
+  402 before the provider, also for a call that the operator asked for. No
+  key reaches the machine. The channel also serves a subset of the HA REST
+  and WebSocket APIs (states, services, service calls, history, logbook,
+  event and entity subscriptions, registry lists) through the scope check
+  of the agent: lists and event streams hold only entities in the read
+  scope, each event is checked against the scope at that time, service
+  calls go through the tool executor, and each call has an audit row with
+  the origin `machine`. `GET /self` shows the spend of today and the
+  number of HA entities in the scope, and `GET /self/scope` lists the
+  scope.
+- Machine channel details (TASK-210.4): a model stream with no usage, or a
+  stream that ends early, pays an estimate of its streamed output. A
+  provider error such as 503 passes with its own retry headers, so the SDK
+  can retry it. The channel refuses the OpenRouter fields `models` and
+  `route`, because they can serve a model that the harness does not allow.
+  The logbook hides a cause outside the scope. The audit table gets one
+  new column; the migration reads the table once and does not rewrite it.
+
+- Code agents: the background retention task now also deletes old code
+  invocation records (with their stdout and stderr), the other invocation
+  rows of code agents (events, tests and chat messages) and the posts with
+  no turn. They follow `turn_days` and `turns_per_agent` of the setting
+  `code.code_retention`. The cap keeps the rows of the last 8 days, each
+  invocation with provider calls and each pinned post, so the cost report
+  and the budgets do not change. The posts of a deleted turn and the chat
+  messages that it answered go with it.
+- The audit row of a would-be write of shadow mode now goes with its last
+  would-be write, after `shadow_write_days`. The audit rows of `llm.ask`
+  and `llm.decide` from code now count as reads: they go after
+  `audit_read_days`.
+
+- `git.restore` of a code agent keeps the executable bit: a file of mode
+  100755 in the commit gets the mode 0700 in the tree, so a later
+  `git.commit` keeps the mode 100755. Before, each restored file got the
+  mode 0600, and the next commit stored 100644.
+- The commits of the app and of the operator keep the mode of each file of
+  `main`. Before, each file of these commits got the mode 100644.
+
+- Sandbox: when the workspace quota stops a run after a write failed at the file size limit, the run result keeps the hint `file_size` (TASK-217).
+
+- Code agents: a rejected change of an executable guarded file now keeps the executable bit when the app writes the accepted bytes back, so the next commit keeps the git mode 100755.
+
+- Delete the pipeline rows of a deleted agent in the background: its turns with their tool calls and compactions, its history entries and epochs, invocation records, backtests, trials, output writes and history search passages. The runs, the provider calls and the audit log stay. Before this change these rows stayed, and the turns of two deleted agents filled 9.2 GB of a 12 GB database (TASK-219).
+- Delete old turns of live pipeline agents: the new pipeline setting `pipeline_retention` holds the age (default 30 days) and the cap per agent (default 500 turns). Running turns, the newest turn and (by the cap) the turns of the last day stay. Each batch is one short transaction with an adaptive size, and a pause of at least its own time. `memory.read_turn` answers `turn_pruned` for a deleted turn (TASK-219).
+- Show the database size (file, WAL, free and used bytes) in the diagnostics. Above the new general setting `database_warning_mb` (default 4,096 MiB of used pages), link revision 13 raises the HA repair issue `database_size` (TASK-219).
+
 ## 0.5.65
 
 - Code agents: a background tool no longer fails a turn with "EOF while parsing a string". The step store wrote a line of `events.jsonl` or `tool_effects.jsonl` outside its lock. So a check from another thread could read half a line. Now one lock of the run covers each check, write and read of these logs, and each snapshot save.

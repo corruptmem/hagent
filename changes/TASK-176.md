@@ -1,1 +1,0 @@
-- Code agents: the brain git no longer gets secret values. The app replaces the link secret, the HA access token and each API key with `[redacted]` before it writes the snapshots, the step events, the work log, the steps file and the chat transcript of a code agent. Commits made before this version can still hold them.

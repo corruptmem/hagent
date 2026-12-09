@@ -1,1 +1,0 @@
-- Settings: the field "Default runs per turn" of the code sandbox accepts 1 to 10,000, the range of the API (TASK-191).

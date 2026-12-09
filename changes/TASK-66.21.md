@@ -1,1 +1,0 @@
-- HA: a code agent whose git directory is above `repo_git_warning_mb` gets the repair issue "The repository of hagent agent <name> is large". The app measures the size at start and every hour, and the issue clears when the size falls to the limit or below. Link revision 14 adds the snapshot field `repo_size`.

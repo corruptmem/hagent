@@ -1,2 +1,0 @@
-- The scheduler no longer writes its job store on the event loop. The job store keeps the jobs in memory, and a writer thread writes each change to the same SQLite file. A slow SQLite commit (37.5 s once on a live install) stopped the whole app before. The writer logs a write of 1 s or more. The file format does not change, so the jobs and their next run times stay after the update (TASK-188).
-- A skill import measures the size of the clone in a thread, not on the event loop (TASK-188).
