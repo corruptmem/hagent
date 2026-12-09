@@ -133,6 +133,11 @@
       "tabs": [],
       "commands": [],
       "new_agent_order": 0,
+      "settings": [
+        "daily_budget_usd",
+        "agent_daily_budget_usd",
+        "allowed_models"
+      ],
       "available": false,
       "unavailable_reason": "app_install: Machines need a standalone install, not an HA app."
     }

@@ -597,7 +597,7 @@ describe("settings tabs", () => {
       within(tabs)
         .getAllByRole("link")
         .map((l) => l.textContent),
-    ).toEqual(["General", "Pipeline", "Code"]);
+    ).toEqual(["General", "Pipeline", "Code", "Machine"]);
     // The general tab has the no-agent budget, not a harness budget.
     expect(
       screen.getByLabelText("Budget of calls of no agent (USD per day)"),
