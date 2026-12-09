@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-08 18:06'
-updated_date: '2026-12-09 10:51'
+updated_date: '2026-12-09 12:03'
 labels:
   - machine
   - frontend
@@ -67,4 +67,6 @@ Evidence: tests/test_machine_chat.py, test_machine_views.py, test_migration_mach
 Left: TASK-210.10 (pins over /ui/pins, interrupts as pins with resume, stored view HTML, declared view CSP, busy retry with backoff, conversation refactor behind the harness interface, Settings 'check again').
 
 Review round: removing a machine agent now closes its sandbox listener, so the next agent can take the free port (commit above; test_a_deleted_agent_frees_its_sandbox_origin fails without the fix). Evidence limits: the committed AC #2 tests check the proxy page text, its headers, the token and the routes. The behaviour in a browser (hostile view blocked) comes from a Chrome script that is not committed (scratchpad shots-210.5/serve.py and check.mjs). The VM run covered only the AG-UI path: the origin listener, the view routes and the Origin check did not run in a real deploy, because the VM does not publish the origin port range. Machine tabs are not built: the Code tab of a machine agent opens the definition view. That item is now in TASK-210.10.
+
+Fix round after review (2026-12-09): merged main (B1 fixed in the merge commit: raw soft delete in test_pipeline_retention). B2: the first run after a machine start retries the connect until the port wait ends, then machine_busy; a header timeout after the connect gives machine_busy without a resend. S1/S2: the Origin check moved to ingress/origin.py (OriginGuard) and runs on each standalone install; Host must be a UI host (loopback, link.host, new option ingress.ui_origins), Origin must match Host with its port; the HA app install passes requests from the Supervisor address (Ingress forwards the HA Origin and Host). S3: 600 runs or 512 MiB per agent per hour on /ui/events (429 rate_limited); the pipeline retention deletes machine runs of deleted agents; stale running runs end at start. S4: machine_runs.items stores the fold at the end; updated events at most 1/s. S5: scripts/view-isolation (manual Chrome check, PASS). Remaining nits: TASK-210.10 AC #9.
 <!-- SECTION:NOTES:END -->
