@@ -1,3 +1,8 @@
+import {
+  hasCommand,
+  useHarness,
+  useHarnesses,
+} from "../../harnesses/descriptors";
 import { useQuery } from "@tanstack/react-query";
 import { Navigate } from "@tanstack/react-router";
 import { agentQuery } from "../../api/queries";
@@ -13,8 +18,11 @@ import { GoalPanel } from "./Goal";
  */
 export function GoalTab({ agentId }: { agentId: string }) {
   const agent = useQuery(agentQuery(agentId));
-  if (agent.isPending) return <Loading />;
-  if (agent.data?.definition.kind !== "code") {
+  const harness = useHarness(agent.data?.definition.kind);
+  const harnesses = useHarnesses();
+  if (agent.isPending || (agent.data && !harness && harnesses.isPending))
+    return <Loading />;
+  if (!hasCommand(harness, "goal")) {
     return <Navigate to="/agents/$agentId" params={{ agentId }} replace />;
   }
   return (

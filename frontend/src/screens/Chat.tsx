@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import { useAgentKind } from "../api/prefetch";
+import { hasFeature, useAgentHarness } from "../harnesses/descriptors";
 import { agentQuery } from "../api/queries";
 import { useMediaQuery } from "../components/ui";
 import { Thread } from "./chat/Thread";
@@ -43,8 +43,10 @@ export function Chat({
   // in the round trip before the warning shows (TASK-185).
   const agentLoading = !agent.data;
   // A known kind shows the view before the agent request ends (TASK-185).
-  const { kind } = useAgentKind(agentId);
-  const code = kind === "code";
+  // The harness of the agent picks the view (TASK-208.3): an agent with
+  // one persistent conversation shows its conversation turns.
+  const { harness } = useAgentHarness(agentId);
+  const conversation = hasFeature(harness, "conversation");
   const action = useChatAction(agentId);
   const docked = useMediaQuery(SIDE_PANEL_QUERY);
   const onCommand = (command: SlashCommand) => {
@@ -94,8 +96,8 @@ export function Chat({
             ? `${VIEW_TITLE[view]} is open in the side panel.`
             : ""}
         </span>
-        {/* Wait for the kind: it picks the view. */}
-        {!kind ? null : code ? (
+        {/* Wait for the harness: it picks the view. */}
+        {!harness ? null : conversation ? (
           <Transcript
             key={agentId}
             agentId={agentId}

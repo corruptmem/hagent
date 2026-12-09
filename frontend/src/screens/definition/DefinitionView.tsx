@@ -1,8 +1,17 @@
+import {
+  takesField,
+  useHarness,
+  useHarnesses,
+} from "../../harnesses/descriptors";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { ApiError, api } from "../../api/client";
 import { agentQuery, keys, settingsQuery } from "../../api/queries";
-import type { Agent, AgentDefinition } from "../../api/types";
+import type {
+  Agent,
+  AgentDefinition,
+  HarnessDescriptor,
+} from "../../api/types";
 import { ErrorMessage } from "../../components/ErrorMessage";
 import { Intro } from "../../components/helpText";
 import { Readable, ShowRaw } from "../../components/ShowRaw";
@@ -22,8 +31,11 @@ import "./definition.css";
  */
 export function DefinitionView({ agentId }: { agentId: string }) {
   const agent = useQuery(agentQuery(agentId));
+  // The harness of the agent picks the rows and the controls (TASK-208.3).
+  const harnesses = useHarnesses();
+  const harness = useHarness(agent.data?.definition.kind);
   if (agent.error) return <ErrorMessage error={agent.error} />;
-  if (!agent.data) return <Loading />;
+  if (!agent.data || (!harness && harnesses.isPending)) return <Loading />;
   const a = agent.data;
   return (
     <section className="definition-view">
@@ -43,24 +55,25 @@ export function DefinitionView({ agentId }: { agentId: string }) {
           ) : null}
         </span>
       </div>
-      {a.definition.kind === "code" ? (
-        <>
-          <OperatorInstructions
-            agent={a}
-            onReload={async () => {
-              await agent.refetch();
-            }}
-          />
-          <LibrarySkills
-            agent={a}
-            onReload={async () => {
-              await agent.refetch();
-            }}
-          />
-        </>
+      {/* The operator edits these harness fields (TASK-208.3). */}
+      {takesField(harness, "operator_instructions") ? (
+        <OperatorInstructions
+          agent={a}
+          onReload={async () => {
+            await agent.refetch();
+          }}
+        />
+      ) : null}
+      {takesField(harness, "library_skills") ? (
+        <LibrarySkills
+          agent={a}
+          onReload={async () => {
+            await agent.refetch();
+          }}
+        />
       ) : null}
       <ShowRaw label="Definition" value={a.definition}>
-        <Sections definition={a.definition} />
+        <Sections definition={a.definition} harness={harness} />
       </ShowRaw>
     </section>
   );
@@ -197,7 +210,13 @@ function OperatorInstructions({
 }
 
 /** The definition in sections of label and value rows. */
-function Sections({ definition: d }: { definition: AgentDefinition }) {
+function Sections({
+  definition: d,
+  harness,
+}: {
+  definition: AgentDefinition;
+  harness: HarnessDescriptor | undefined;
+}) {
   const agentName = useAgentNames();
   // The settings give the model of each unset job (TASK-168). Without them
   // the row shows only "Settings default".
@@ -211,7 +230,7 @@ function Sections({ definition: d }: { definition: AgentDefinition }) {
   return (
     <div className="definition-sections">
       {SECTIONS.map((section) => {
-        const rows = rowsOf(section, d);
+        const rows = rowsOf(section, harness);
         if (!rows.length) return null;
         return (
           <details

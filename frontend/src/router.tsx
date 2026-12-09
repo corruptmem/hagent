@@ -7,20 +7,22 @@ import {
   redirect,
   type RouterHistory,
 } from "@tanstack/react-router";
-import { PageHeader } from "./components/ui";
 import { AgentShell, Shell } from "./screens/Shell";
 import { AgentsList } from "./screens/AgentsList";
 import { Chat } from "./screens/Chat";
 import type { CodeSection } from "./screens/CodeView";
-import { PipelineOnly } from "./screens/PipelineOnly";
+import { HarnessTab } from "./screens/HarnessTab";
 import { api } from "./api/client";
-import { prefetchChat, useAgentKind } from "./api/prefetch";
+import { harnessesQuery } from "./api/queries";
+import "./harnesses";
+import { NewAgentScreen, NewDefaultAgent } from "./harnesses/NewAgentScreen";
+import { prefetchChat } from "./api/prefetch";
+import { hasTab, useAgentHarness } from "./harnesses/descriptors";
 import { Loading, PagePending } from "./components/ui";
 import { isInvocationId } from "./api/invocationId";
 import {
   CodeView,
   KnowledgeList,
-  NewAgent,
   Pipeline,
   Report,
   RuleView,
@@ -40,6 +42,11 @@ interface RouterContext {
 }
 
 const rootRoute = createRootRouteWithContext<RouterContext>()({
+  // The harness descriptors pick the views of each agent (TASK-208.3).
+  // Start their request at once, next to the first request of the screen.
+  loader: ({ context }) => {
+    context.queryClient.query(harnessesQuery()).catch(() => undefined);
+  },
   component: Shell,
   notFoundComponent: () => <p>The page does not exist.</p>,
 });
@@ -59,15 +66,21 @@ const agentsRoute = createRoute({
   component: AgentsList,
 });
 
+// The New agent button opens the creation screen of a harness
+// (TASK-208.3). `/agents/new` opens the one of the main part.
 const newAgentRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: "/agents/new",
-  component: () => (
-    <section>
-      <PageHeader title="New agent" />
-      <NewAgent />
-    </section>
-  ),
+  component: NewDefaultAgent,
+});
+
+const newAgentKindRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/agents/new/$kind",
+  component: function NewAgentKindPage() {
+    const { kind } = newAgentKindRoute.useParams();
+    return <NewAgentScreen kind={kind} />;
+  },
 });
 
 const agentRoute = createRoute({
@@ -127,9 +140,9 @@ const agentVersionsRoute = createRoute({
   component: function AgentVersionsPage() {
     const { agentId } = agentVersionsRoute.useParams();
     return (
-      <PipelineOnly>
+      <HarnessTab tab="versions">
         <Versions agentId={agentId} />
-      </PipelineOnly>
+      </HarnessTab>
     );
   },
 });
@@ -142,9 +155,9 @@ const agentPipelineRoute = createRoute({
   component: function AgentPipelinePage() {
     const { agentId } = agentPipelineRoute.useParams();
     return (
-      <PipelineOnly>
+      <HarnessTab tab="pipeline">
         <Pipeline agentId={agentId} />
-      </PipelineOnly>
+      </HarnessTab>
     );
   },
 });
@@ -204,17 +217,18 @@ const agentWorkspaceRoute = createRoute({
     const { agentId } = agentWorkspaceRoute.useParams();
     const search = agentWorkspaceRoute.useSearch();
     const navigate = agentWorkspaceRoute.useNavigate();
-    const { kind, settled } = useAgentKind(agentId);
-    // A code agent has no analysis workspace: its repository replaces it
-    // (TASK-66.13.1). Wait for the kind, so that no workspace request runs.
-    if (!kind && !settled) return <Loading />;
-    if (kind === "code") {
+    const { harness, settled } = useAgentHarness(agentId);
+    // An agent with a repository has no analysis workspace: its
+    // repository replaces it (TASK-66.13.1). Wait for the harness, so that
+    // no workspace request runs.
+    if (!harness && !settled) return <Loading />;
+    if (hasTab(harness, "repository")) {
       return (
         <Navigate to="/agents/$agentId/code" params={{ agentId }} replace />
       );
     }
     return (
-      <PipelineOnly>
+      <HarnessTab tab="workspace">
         <Workspace
           agentId={agentId}
           path={searchText(search.path) ?? ""}
@@ -226,7 +240,7 @@ const agentWorkspaceRoute = createRoute({
             void navigate({ search: next });
           }}
         />
-      </PipelineOnly>
+      </HarnessTab>
     );
   },
 });
@@ -270,14 +284,15 @@ const agentCodeRoute = createRoute({
     const { agentId } = agentCodeRoute.useParams();
     const search = agentCodeRoute.useSearch();
     const navigate = agentCodeRoute.useNavigate();
-    const { kind, settled } = useAgentKind(agentId);
-    // A pipeline agent has no repository: its Code tab is its pipeline.
-    if (!kind && !settled) return <Loading />;
-    if (kind && kind !== "code")
+    const { harness, settled } = useAgentHarness(agentId);
+    // The Code tab shows the first screen of the harness (TASK-208.3): the
+    // repository, or the pipeline.
+    if (!harness && !settled) return <Loading />;
+    if (harness && !hasTab(harness, "repository"))
       return (
-        <PipelineOnly>
+        <HarnessTab tab="pipeline">
           <Pipeline agentId={agentId} />
-        </PipelineOnly>
+        </HarnessTab>
       );
     return (
       <CodeView
@@ -338,9 +353,9 @@ const agentRulesRoute = createRoute({
   path: "/rules",
   component: function AgentRulesPage() {
     return (
-      <PipelineOnly>
+      <HarnessTab tab="rules">
         <Rules />
-      </PipelineOnly>
+      </HarnessTab>
     );
   },
 });
@@ -351,9 +366,9 @@ const agentRuleRoute = createRoute({
   component: function AgentRulePage() {
     const { agentId, ruleId } = agentRuleRoute.useParams();
     return (
-      <PipelineOnly>
+      <HarnessTab tab="rules">
         <RuleView key={ruleId} agentId={agentId} ruleId={ruleId} />
-      </PipelineOnly>
+      </HarnessTab>
     );
   },
 });
@@ -501,6 +516,7 @@ export const routeTree = rootRoute.addChildren([
   indexRoute,
   agentsRoute,
   newAgentRoute,
+  newAgentKindRoute,
   agentRoute.addChildren([
     agentIndexRoute,
     agentVersionsRoute,

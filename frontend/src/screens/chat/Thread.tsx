@@ -1,3 +1,4 @@
+import { useAgentHarness } from "../../harnesses/descriptors";
 import {
   useInfiniteQuery,
   useMutation,
@@ -100,6 +101,8 @@ export function Thread({
   onCommand: (command: SlashCommand) => void;
 }) {
   const client = useQueryClient();
+  // The harness of the agent picks the slash commands (TASK-208.3).
+  const { harness } = useAgentHarness(agentId);
   const panelRef = useRef<HTMLElement>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
   const boxRef = useRef<HTMLTextAreaElement>(null);
@@ -485,7 +488,7 @@ export function Thread({
         boxRef={boxRef}
         text={text}
         setText={setText}
-        kind="pipeline"
+        harness={harness}
         disabled={disabled}
         agentLoading={agentLoading}
         pending={send.isPending}

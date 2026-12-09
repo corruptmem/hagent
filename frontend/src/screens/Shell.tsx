@@ -14,6 +14,11 @@ import { useChangeEvents, type EventsStatus } from "../events";
 import { formatUsd } from "./inspect/format";
 import { InspectAgentScope } from "./inspect/common";
 import { agentMode, initials, MODE_WORD } from "./agentMode";
+import {
+  findHarness,
+  useAgentHarness,
+  useHarnesses,
+} from "../harnesses/descriptors";
 
 /**
  * The page frame (TASK-161): one top bar and the page. The bar holds the
@@ -101,6 +106,7 @@ function AgentMenu({ agentId }: { agentId: string | null }) {
   const button = useRef<HTMLButtonElement>(null);
   const navigate = useNavigate();
   const agents = useQuery(agentsQuery());
+  const harnesses = useHarnesses();
   const current = useQuery({
     ...agentQuery(agentId ?? ""),
     enabled: agentId != null,
@@ -199,7 +205,9 @@ function AgentMenu({ agentId }: { agentId: string | null }) {
           </div>
           {list.map((a) => {
             const m = agentMode(a);
-            const kind = a.kind === "code" ? "Code" : "Pipeline";
+            // The title of the harness of the agent (TASK-208.3).
+            const harness = findHarness(harnesses.data, a.kind);
+            const kind = harness?.title ?? a.kind ?? "";
             const spent = today.get(a.id);
             return (
               <button
@@ -225,7 +233,10 @@ function AgentMenu({ agentId }: { agentId: string | null }) {
                 <span className="menu-item-main">
                   <span className="menu-item-name">{a.name}</span>
                   <span className="menu-item-sub">
-                    {kind} · {MODE_WORD[m]}
+                    {kind} ·{" "}
+                    {harness && !harness.available
+                      ? "Unavailable"
+                      : MODE_WORD[m]}
                   </span>
                 </span>
                 {spent != null ? (
@@ -264,7 +275,26 @@ export function AgentShell() {
   const { agentId } = useParams({ from: "/agents/$agentId" });
   return (
     <InspectAgentScope agentId={agentId}>
+      <Unavailable agentId={agentId} />
       <Outlet />
     </InspectAgentScope>
+  );
+}
+
+/**
+ * A note above the screens of an agent whose harness this install cannot
+ * run (TASK-208.3). The router refuses each invocation of the agent; the
+ * screens still show its history.
+ */
+function Unavailable({ agentId }: { agentId: string }) {
+  const { harness } = useAgentHarness(agentId);
+  if (!harness || harness.available) return null;
+  return (
+    <div className="warning-box agent-unavailable" role="status">
+      <p>
+        <strong>{harness.title} agents are unavailable.</strong>{" "}
+        {harness.unavailable_reason}
+      </p>
+    </div>
   );
 }

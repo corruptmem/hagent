@@ -1,3 +1,4 @@
+import { hasFeature, useHarness } from "../../harnesses/descriptors";
 import { useQuery } from "@tanstack/react-query";
 import { agentQuery } from "../../api/queries";
 import { outputStatesQuery, type OutputState } from "../../api/outputs";
@@ -51,14 +52,16 @@ export function Outputs({
   const agent = useQuery(agentQuery(agentId));
   const outputs = useQuery(outputStatesQuery(agentId));
   const phone = usePhoneLayout();
-  const definition = agent.data?.definition;
-  const code = definition?.kind === "code";
+  const harness = useHarness(agent.data?.definition.kind);
+  // An agent that declares its outputs in its own files marks each one
+  // required or not (TASK-208.3: the feature, not the kind).
+  const declared = hasFeature(harness, "declarations");
   const items = outputs.data?.items ?? [];
   const groups = groupByDevice(items, outputs.data?.devices ?? []);
   const shadowMode = items.some((o) => o.mode === "shadow");
-  // live or shadow: each code agent shows it. A pipeline agent is always
-  // live.
-  const anyShadow = code || shadowMode;
+  // live or shadow: each agent of a harness with shadow mode shows it.
+  // Another agent is always live (TASK-208.3).
+  const anyShadow = hasFeature(harness, "shadow_mode") || shadowMode;
   const open = items.find((o) => o.key === selected) ?? null;
 
   return (
@@ -73,7 +76,7 @@ export function Outputs({
       ) : groups.length === 1 && groups[0]?.device === null ? (
         <OutputList
           items={items}
-          code={code}
+          declared={declared}
           anyShadow={anyShadow}
           phone={phone}
           selected={selected}
@@ -101,7 +104,7 @@ export function Outputs({
                 <OutputList
                   label={`Outputs on ${name}`}
                   items={g.items}
-                  code={code}
+                  declared={declared}
                   anyShadow={anyShadow}
                   phone={phone}
                   selected={selected}
@@ -131,7 +134,7 @@ export function Outputs({
 function OutputList({
   label = "Outputs",
   items,
-  code,
+  declared,
   anyShadow,
   phone,
   selected,
@@ -139,7 +142,8 @@ function OutputList({
 }: {
   label?: string;
   items: OutputState[];
-  code: boolean;
+  /** The agent declares its outputs: show "Required". */
+  declared: boolean;
   anyShadow: boolean;
   phone: boolean;
   selected: string | null;
@@ -151,7 +155,7 @@ function OutputList({
         <li key={o.key}>
           <OutputCard
             output={o}
-            code={code}
+            declared={declared}
             anyShadow={anyShadow}
             open={o.key === selected}
             onOpen={() => {
@@ -168,7 +172,7 @@ function OutputList({
           <tr>
             <th>Output</th>
             <th>Type</th>
-            {code ? (
+            {declared ? (
               <ExplainedHeader label="Required" term="output.required" />
             ) : null}
             <th>Value</th>
@@ -201,7 +205,7 @@ function OutputList({
                   <div className="muted output-key">{o.entity_id ?? o.key}</div>
                 </td>
                 <td>{typeText(o)}</td>
-                {code ? <td>{requiredText(o)}</td> : null}
+                {declared ? <td>{requiredText(o)}</td> : null}
                 <td>
                   {last ? valueText(last.value, o) : "–"}
                   <Attributes write={last} />
@@ -252,13 +256,14 @@ function WrittenAt({ output }: { output: OutputState }) {
 /** One output as a card, for a phone. */
 function OutputCard({
   output,
-  code,
+  declared,
   anyShadow,
   open,
   onOpen,
 }: {
   output: OutputState;
-  code: boolean;
+  /** The agent declares its outputs: show "Required". */
+  declared: boolean;
   anyShadow: boolean;
   open: boolean;
   onOpen: () => void;
@@ -309,7 +314,7 @@ function OutputCard({
           <dt>Type</dt>
           <dd>{typeText(output)}</dd>
         </div>
-        {code ? (
+        {declared ? (
           <div>
             <dt>Required</dt>
             <dd>{requiredText(output)}</dd>

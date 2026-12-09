@@ -1,3 +1,6 @@
+import type { HarnessDescriptor } from "../../api/types";
+import { hasCommand } from "../../harnesses/descriptors";
+
 // The slash commands of the chat composer (TASK-161). They replace the
 // removed tabs. A command opens a view in the chat or runs an action. A
 // view is local to the operator: the chat does not send it to the agent.
@@ -25,8 +28,9 @@ export interface SlashCommand {
   group: "Look" | "Configure" | "Mode" | "Context";
   view?: ChatView;
   action?: ChatAction;
-  /** Only for this agent kind. */
-  kind?: "code" | "pipeline";
+  /** Only for a harness that names the command in its descriptor
+   * (`commands`, TASK-208.3). */
+  harness?: true;
   /** Other names of the command, for example the name of an old tab. */
   aliases?: string[];
 }
@@ -37,14 +41,14 @@ export const COMMANDS: SlashCommand[] = [
     help: "Goal, done criteria and status",
     group: "Look",
     view: "goal",
-    kind: "code",
+    harness: true,
   },
   {
     name: "plan",
     help: "Plan steps and their waits",
     group: "Look",
     view: "plan",
-    kind: "code",
+    harness: true,
   },
   {
     name: "outputs",
@@ -83,14 +87,14 @@ export const COMMANDS: SlashCommand[] = [
     help: "Record external writes, do not make them",
     group: "Mode",
     action: "shadow",
-    kind: "code",
+    harness: true,
   },
   {
     name: "live",
     help: "Make external writes",
     group: "Mode",
     action: "live",
-    kind: "code",
+    harness: true,
   },
   {
     name: "disable",
@@ -115,7 +119,7 @@ export const COMMANDS: SlashCommand[] = [
     help: "Run a review now",
     group: "Context",
     action: "review",
-    kind: "pipeline",
+    harness: true,
   },
 ];
 
@@ -157,14 +161,16 @@ export function chatSearch(search: Record<string, unknown>): {
   return out;
 }
 
-/** The commands of an agent of `kind` that match the typed `query`. */
+/** The commands of an agent of the harness `harness` that match the typed
+ * `query`. With no harness, only the commands of every harness. */
 export function matchCommands(
   query: string,
-  kind: string | undefined,
+  harness?: HarnessDescriptor,
 ): SlashCommand[] {
   const q = query.replace(/^\//, "").trim().toLowerCase();
-  const own = kind === "code" ? "code" : "pipeline";
-  return COMMANDS.filter((c) => !c.kind || c.kind === own).filter(
+  return COMMANDS.filter(
+    (c) => !c.harness || hasCommand(harness, c.name),
+  ).filter(
     (c) =>
       !q ||
       c.name.startsWith(q) ||
@@ -176,12 +182,12 @@ export function matchCommands(
 /** The command that the text names exactly ("/goal"), or null. */
 export function exactCommand(
   text: string,
-  kind: string | undefined,
+  harness?: HarnessDescriptor,
 ): SlashCommand | null {
   const name = slashWord(text);
   if (!name) return null;
   return (
-    matchCommands("", kind).find(
+    matchCommands("", harness).find(
       (c) => c.name === name || (c.aliases ?? []).includes(name),
     ) ?? null
   );

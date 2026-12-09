@@ -1,3 +1,4 @@
+import { storeHarnesses, storedHarnesses } from "./harnessStore";
 import {
   infiniteQueryOptions,
   keepPreviousData,
@@ -82,6 +83,7 @@ export const keys = {
   // The pipeline of an agent (task-51.6). The pipeline, rules and
   // invocations events refresh it.
   pipeline: ["pipeline"] as const,
+  harnesses: ["harnesses"] as const,
   agentPipeline: (agentId: string) => ["pipeline", agentId] as const,
   // The managed outputs of an agent (task-64).
   outputs: ["outputs"] as const,
@@ -191,6 +193,26 @@ export const diffQuery = (id: string, from: number, to: number) =>
     queryKey: keys.diff(id, from, to),
     queryFn: () => api.diff(id, from, to),
     staleTime: Infinity,
+  });
+
+/**
+ * The harness descriptors (TASK-208.3). They change only at an app start.
+ * The root route starts the request at once. Until it ends, the query
+ * holds the descriptors that this browser stored last (`harnessStore.ts`).
+ * They are stale at once, so the query loads them again; the loaded
+ * descriptors stay fresh.
+ */
+export const harnessesQuery = () =>
+  queryOptions({
+    queryKey: keys.harnesses,
+    queryFn: async () => {
+      const list = await api.harnesses();
+      storeHarnesses(list);
+      return list;
+    },
+    initialData: storedHarnesses,
+    initialDataUpdatedAt: 0,
+    staleTime: (query) => (query.state.dataUpdatedAt === 0 ? 0 : Infinity),
   });
 
 export const defaultsQuery = () =>

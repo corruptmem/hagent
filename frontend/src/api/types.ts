@@ -150,8 +150,45 @@ export interface RollbackLimits {
  * One version of the core of an agent (design section 7.1). The agent owns
  * its pipeline apart from it (see Pipeline).
  */
-/** The kind of an agent (design-code-first section 17). */
-export type AgentKind = "pipeline" | "code";
+/**
+ * The kind of an agent (design-code-first section 17): the kind of a
+ * harness of `GET api/harnesses`. The UI never compares it with a kind
+ * name outside the folder of one harness (`src/harnesses/`, TASK-208.3).
+ */
+export type AgentKind = string;
+
+/** The descriptor of one harness (`GET api/harnesses`, TASK-208.3). */
+export interface HarnessDescriptor {
+  kind: AgentKind;
+  /** A short name for people, for example "Code". */
+  title: string;
+  /** The features of the harness, for example "conversation". */
+  features: string[];
+  /** The harness fields that the kind takes, for example "models.jobs". */
+  definition_fields: string[];
+  /** The harness fields of other harnesses: the kind does not take them. */
+  other_fields: string[];
+  /** The common fields (or path prefixes) that the harness does not read. */
+  hidden_fields: string[];
+  /** The screens of the harness below the Code tab, the first one first. */
+  tabs: string[];
+  /** The chat commands that only this harness has. */
+  commands: string[];
+  /** The New agent button makes an agent of this harness. */
+  new_agent_default: boolean;
+  /** False when this install cannot run the harness. */
+  available: boolean;
+  /** One sentence: why the install cannot run the harness. */
+  unavailable_reason: string | null;
+  /** The definition JSON schema of the kind. The fixture leaves it out. */
+  schema?: unknown;
+}
+
+export interface HarnessList {
+  /** The kind of the default harness. */
+  default_kind: AgentKind | null;
+  harnesses: HarnessDescriptor[];
+}
 /** live, or shadow for a code agent (task-66.7). */
 export type AgentMode = "live" | "shadow";
 

@@ -1,3 +1,4 @@
+import { hasCommand, useAgentHarness } from "../../harnesses/descriptors";
 import { useQuery } from "@tanstack/react-query";
 import {
   Suspense,
@@ -53,21 +54,23 @@ export function ChatViewPanel({
   onClose: () => void;
 }) {
   const agent = useQuery(agentQuery(agentId));
+  const { harness } = useAgentHarness(agentId);
   const body = (() => {
     switch (view) {
       case "goal":
-        // Only a code agent has a goal (TASK-145). Wait for the kind, so
-        // that a pipeline agent sends no goal request.
-        if (!agent.data) return null;
-        return agent.data.definition.kind === "code" ? (
+        // Only a harness with the command has a goal (TASK-145,
+        // TASK-208.3). Wait for the harness, so that another agent sends
+        // no goal request.
+        if (!agent.data || !harness) return null;
+        return hasCommand(harness, "goal") ? (
           <GoalTab agentId={agentId} />
         ) : (
           <p className="meta">Only a code agent has a goal.</p>
         );
       case "plan":
-        // Only a code agent has a plan (TASK-166).
-        if (!agent.data) return null;
-        return agent.data.definition.kind === "code" ? (
+        // Only a harness with the command has a plan (TASK-166).
+        if (!agent.data || !harness) return null;
+        return hasCommand(harness, "plan") ? (
           <PlanTab agentId={agentId} />
         ) : (
           <p className="meta">Only a code agent has a plan.</p>

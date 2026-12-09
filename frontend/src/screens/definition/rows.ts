@@ -3,9 +3,10 @@
  * entry of `DEFINITION_FIELDS`: a definition path with a label and a help
  * text. A row covers each field below its path.
  */
+import { showsField } from "../../harnesses/descriptors";
+import type { HarnessDescriptor } from "../../api/types";
 import type { AgentDefinition, DefaultJob, ModelRef } from "../../api/types";
 import { getPath } from "../../definition";
-import { onlyForCode, retiredForCode } from "../../definitionKinds";
 import {
   DEFINITION_FIELDS,
   DEFINITION_OPTIONS,
@@ -86,14 +87,18 @@ export function sectionOf(path: string): string | undefined {
 }
 
 /** The row paths of a section, for an agent of the definition `d`. */
-export function rowsOf(section: Section, d: AgentDefinition): string[] {
-  const code = d.kind === "code";
+/** The row paths of a section, for an agent of the harness `harness`: the
+ * descriptor hides the fields that the harness does not read and the
+ * harness fields of other harnesses (TASK-208.3). */
+export function rowsOf(
+  section: Section,
+  harness: HarnessDescriptor | undefined,
+): string[] {
   return Object.keys(DEFINITION_FIELDS).filter(
     (path) =>
       !OWN_CONTROL.has(path) &&
       sectionOf(path) === section.id &&
-      !(code && retiredForCode(path)) &&
-      !(!code && onlyForCode(path)),
+      showsField(harness, path),
   );
 }
 

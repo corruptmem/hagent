@@ -1,3 +1,4 @@
+import { useAgentHarness } from "../../harnesses/descriptors";
 import {
   useInfiniteQuery,
   useMutation,
@@ -93,6 +94,8 @@ export function Transcript({
   onCommand: (command: SlashCommand) => void;
 }) {
   const client = useQueryClient();
+  // The harness of the agent picks the slash commands (TASK-208.3).
+  const { harness } = useAgentHarness(agentId);
   const panelRef = useRef<HTMLElement>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
   const boxRef = useRef<HTMLTextAreaElement>(null);
@@ -206,7 +209,7 @@ export function Transcript({
     }),
     [agentId, agentName, defaultModel, onCommand, commitHours, numbers],
   );
-  const compactCommand = exactCommand("/compact", "code");
+  const compactCommand = exactCommand("/compact");
   const stop = useMutation({
     mutationFn: () => api.stopTurn(agentId),
     onSettled: () => {
@@ -366,7 +369,7 @@ export function Transcript({
         boxRef={boxRef}
         text={text}
         setText={setText}
-        kind="code"
+        harness={harness}
         disabled={disabled}
         placeholder={
           replyTo
@@ -620,7 +623,7 @@ function TurnView({
         ? ["Steps unreadable", NOTES.transcriptUnreadable]
         : null;
   const chats = turn.sources.filter((s) => s.kind === "chat");
-  const triggersView = exactCommand("/triggers", "code");
+  const triggersView = exactCommand("/triggers");
   const start = {
     agentId,
     onTriggers: triggersView
