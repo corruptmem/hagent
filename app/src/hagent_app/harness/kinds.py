@@ -148,6 +148,10 @@ MACHINE = HarnessDescriptor(
     ),
     new_agent_order=0,
     prerequisite=_machine_prerequisite,
+    # The harness settings of machine agents (TASK-208.4): the budgets and
+    # the models that the channel model API allows. The machine limits stay
+    # in the ``machine`` options section (TASK-210.3).
+    settings=("allowed_models",),
 )
 
 # The kind of a definition with no ``kind`` field.

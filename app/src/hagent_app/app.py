@@ -381,10 +381,11 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
     router.agent_events = http.events
     # The machine harness (TASK-210.3). It binds its runtime to the router
     # only when its availability check passed at start.
+    machine_settings = settings.harness("machine")
     machine = MachineComponent(
         router.harnesses,
-        default_budget=lambda: settings.providers_config().agent_daily_budget_usd,
-        allowed_models=settings.allowed_models,
+        default_budget=machine_settings.agent_daily_budget_usd,
+        allowed_models=machine_settings.allowed_models,
     )
     rules.forks = router
     sub_agents.peers.use_router(router)
