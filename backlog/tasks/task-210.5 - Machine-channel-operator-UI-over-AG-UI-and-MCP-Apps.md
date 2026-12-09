@@ -1,11 +1,11 @@
 ---
 id: TASK-210.5
 title: 'Machine channel: operator UI over AG-UI and MCP Apps'
-status: In Progress
+status: Done
 assignee:
   - '@claude'
 created_date: '2026-12-08 18:06'
-updated_date: '2026-12-09 12:03'
+updated_date: '2026-12-09 13:12'
 labels:
   - machine
   - frontend
