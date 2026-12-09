@@ -7117,6 +7117,9 @@ event loop. Terms:
             "throttled_usec": 2500000},
     "stat": {"anon": 734003200, "file": 314572800}
   },
+  "heap": {"available": true, "heap_bytes": 180000000,
+           "in_use_bytes": 65000000, "free_bytes": 110000000,
+           "mapped_bytes": 6000000, "trims": 42},
   "allocations": {"enabled": false, "frames": null, "since": null,
                   "traced_bytes": null, "traced_peak_bytes": null,
                   "overhead_bytes": null}
@@ -7163,6 +7166,17 @@ event loop. Terms:
   stall and compare it with an earlier report. When `throttled_usec`, or
   the `total_usec` of `memory_pressure`, grew by about the stall length,
   the process did not run. Else a call held the GIL.
+- `heap` gives the figures of the C library heap of the app process
+  (glibc `mallinfo2`). glibc serves each allocation of Python and of the C
+  extensions that is larger than 512 bytes. `heap_bytes` is the size of
+  the heaps, `in_use_bytes` the memory in live blocks, `free_bytes` the
+  free memory that glibc keeps in its free lists, and `mapped_bytes` the
+  large blocks that glibc maps on their own. `trims` counts the heap trims
+  since the start: after each code turn, the app gives the free pages
+  back to the system (`malloc_trim`, TASK-192). A free page that a trim
+  gave back still counts in `free_bytes`, but not in the RSS. When the RSS
+  grows and `in_use_bytes` stays flat, the growth is free memory, not live
+  objects. Without glibc, `heap` is `{"available": false, "trims": 0}`.
 - `allocations` is the state of tracemalloc. While it runs, it also has
   `largest` and `growth`:
 

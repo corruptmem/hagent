@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-07 02:33'
-updated_date: '2026-12-09 08:51'
+updated_date: '2026-12-09 10:32'
 labels:
   - performance
   - app
@@ -38,6 +38,8 @@ The app process grows about 200 to 350 MB per hour (324 MB at 19:15, 1.2 GB RSS 
 4. Regression test: many brain commits under the live condition keep the traced tree.py bytes near zero.
 5. Check the other growth entries (step_persistence store, HA client JSON, traceback/linecache) and the glibc arena growth.
 6. Changelog fragment, report.
+
+Round 3 (2026-12-09): 7. Soak test: 3 code agents with fake models run turns and brain commits against a fake HA with a steady state-event stream; measure RSS and tracemalloc diffs by traceback. 8. Check SQLite page cache and query results, unbounded caches, per-turn agents or clients, tasks that never end, subscriber lists, log handlers. 9. Fix the growing source; a test that fails on main shows bounded growth over N iterations. 10. Report with soak numbers before and after.
 <!-- SECTION:PLAN:END -->
 
 ## Implementation Notes
@@ -69,4 +71,12 @@ Live 2026-12-09 08:16 UTC (0.5.65, up since 2026-12-07 19:13, about 37 h): hagen
 08:18 UTC restart done (via the MCP restart; outcome reported unknown, but logs show a clean start): memory_usage 334 MB after start; host swap 1,020 MB. Until the fix is deployed, the lead watches memory and restarts before swap pressure.
 
 2026-12-09 08:30-08:49: root cause of the I/O saturation and the UI timeouts: hagent.db was 12 GB, 9.2 GB of it pipeline turns of two deleted agents. Removed by hand and VACUUMed to 2.3 GB; after the start, HA host I/O pressure under 1%, /api/agents answers at once. Follow-up TASK-219 makes the cleanup automatic.
+
+Round 3 (2026-12-09), soak tests local (no live access):
+- Cause: no reference leak. A code turn parses and writes the whole conversation history (snapshot load in history() and again in _commit_brain via _newest_complete; snapshot save). The transient peak grows with the history (3 concurrent turns: 211 MB traced peak, 65 MB in use between turns). glibc keeps the freed memory (free-held); one live block above a free area stops the heap shrinking. RSS grows to the largest peak and stays.
+- Evidence: soak with 3 code agents (fake model, real repos and brain commits, fake HA with a state stream). Live mmap threshold, 150 rounds (450 turns): anon RSS 241 -> 469 MB, glibc in use 62 -> 65 MB, free-held 5 -> 194 MB; one malloc_trim(0) at the end: 281 MB. Without the mmap threshold: worse (free-held 155 MB after 30 rounds, against 36 MB with it). MALLOC_ARENA_MAX=2 changed nothing (456 MB). Heap growth by phase (sequential turns): snapshot saves 23 MB, snapshot loads 16 MB, of 47 MB.
+- Ruled out: worker invocations (12,000 invocations: +5 MB anon, flat); AgentDefinition parse in threads (20,000: flat); per-turn Pydantic AI agents with 30 tools (2,000: flat); SQLite (one connection, cache 2 MiB, mmap_size 0: the 12 GB file counted in the cgroup file cache, not in the app RSS). Bounded: step store key index (_KEY_INDEX_RUNS), PartCache, rules context cache, state cache, json_schema lru_cache(512).
+- Fix: common/heap.py HeapTrim: malloc_trim(0) in a thread after each code turn, one at a time (ConversationParts.release_memory). _commit_brain uses _newest_complete_id (snapshot states only): one history parse per turn, not two. Diagnostics memory report gets a heap section (mallinfo2 in use, free-held, trims).
+- After: same soak, 150 rounds: 240 -> 294 MB (rounds 30-149: +19 MB, before +160 MB).
+- Tests that fail on main: test_each_turn_parses_the_history_once, test_each_turn_releases_the_free_memory.
 <!-- SECTION:NOTES:END -->

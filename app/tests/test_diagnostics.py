@@ -512,7 +512,27 @@ async def test_the_routes_give_the_documented_shape(tmp_path: Path) -> None:
         assert status["tracemalloc"]["enabled"] is False
 
         memory = await (await client.get("/api/diagnostics/memory")).json()
-        assert set(memory) == {"now", "processes", "totals", "cgroup", "allocations"}
+        assert set(memory) == {
+            "now",
+            "processes",
+            "totals",
+            "cgroup",
+            "heap",
+            "allocations",
+        }
+        heap = memory["heap"]
+        assert isinstance(heap["trims"], int)
+        if heap["available"]:
+            # glibc (TASK-192): the heap figures of the app process.
+            assert set(heap) == {
+                "available",
+                "heap_bytes",
+                "in_use_bytes",
+                "free_bytes",
+                "mapped_bytes",
+                "trims",
+            }
+            assert heap["in_use_bytes"] > 0
         assert memory["allocations"]["enabled"] is False
         process = memory["processes"][0]
         assert set(process) == {

@@ -10,11 +10,20 @@ A full brain commit reads each brain file of the tree. The tests prove:
 - The bounds of ``brain.files`` still count each file that the read accepts.
 - The shortcut takes only regular files of ``main`` (mode 100644), works
   for the batch commits of old runs, and works in a SHA-256 repository.
+
+Round 3 (TASK-192): the memory that a turn frees goes back to the system.
+
+- Each turn parses the history snapshot once, also after many turns: the
+  brain commit reads only the snapshot states (``_newest_complete_id``).
+  Each parse costs memory in the size of the history.
+- The runner trims the heap after each turn, also after a failed turn.
+- ``HeapTrim`` runs at most one trim at a time.
 """
 
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import gc
 import os
 import shutil
@@ -25,9 +34,12 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from hagent_app.code.history import LockedFileStepStore
+from hagent_app.common.heap import HeapTrim, trim_heap
 from hagent_app.repos import brain
 from hagent_app.repos.git import BRANCH_REF, Git, GitError
 from hagent_app.repos.tree import blob_id
+from test_code_conversation import _chat
 from test_code_files import Rig
 
 # The fixture of the file tool tests, by another name: pytest finds it.
@@ -349,3 +361,107 @@ async def test_a_failed_commit_keeps_no_read_bytes(
     assert _read_bytes() < SIZE
     gc.collect()
     assert _read_bytes() < SIZE
+
+
+# ------------------------------------------------------------ round 3
+
+
+TURNS = 6
+
+
+async def test_each_turn_parses_the_history_once(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A turn loads the messages of the newest snapshot only for its
+    history. The brain commit after the turn reads only the snapshot
+    states. Before TASK-192 round 3, each turn parsed the snapshot twice."""
+    agent = await rig.agent()
+    await rig.turn(agent)
+    loads: list[str] = []
+    real = LockedFileStepStore.latest_snapshot
+
+    async def spy(self: LockedFileStepStore, *args: Any, **kwargs: Any) -> Any:
+        loads.append(kwargs.get("run_id", ""))
+        return await real(self, *args, **kwargs)
+
+    monkeypatch.setattr(LockedFileStepStore, "latest_snapshot", spy)
+    for index in range(TURNS):
+        loads.clear()
+        await rig.turn(
+            agent, ("write_file", {"path": "notes.md", "content": f"{index}"})
+        )
+        assert len(loads) == 1, (index, loads)
+
+
+async def test_the_brain_commit_still_keeps_the_newest_complete_run(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The prune of the brain commit keeps the run that the next turn
+    continues from, with the run ID from the snapshot states."""
+    agent = await rig.agent()
+    for _ in range(3):
+        await rig.turn(agent)
+    seen: list[frozenset[str]] = []
+    real = brain.prune_plan
+
+    def spy(*args: Any, **kwargs: Any) -> Any:
+        seen.append(kwargs["protect"])
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(brain, "prune_plan", spy)
+    await rig.turn(agent)
+    found = await rig.runner._newest_complete(agent.id)
+    assert found is not None
+    assert seen == [frozenset({found[0].run_id})]
+
+
+async def test_each_turn_releases_the_free_memory(rig: Rig) -> None:
+    """The runner trims the heap after each turn, also after a turn that
+    failed."""
+    calls: list[int] = []
+
+    async def release() -> None:
+        calls.append(1)
+
+    rig.runner.parts = dataclasses.replace(rig.runner.parts, release_memory=release)
+    agent = await rig.agent()
+    await rig.turn(agent)
+    assert len(calls) == 1
+
+    def fail(_messages: Any, _info: Any) -> Any:
+        msg = "the model failed"
+        raise RuntimeError(msg)
+
+    rig.script.reply = fail
+    rig.turns += 1
+    outcome = await rig.runner(agent, _chat("work"), rig.turns)
+    assert not outcome.ok
+    assert len(calls) == 2
+
+
+async def test_one_trim_runs_at_a_time() -> None:
+    gate = asyncio.Event()
+    started = asyncio.Event()
+    loop = asyncio.get_running_loop()
+    runs: list[int] = []
+
+    def trim() -> bool:
+        runs.append(1)
+        loop.call_soon_threadsafe(started.set)
+        asyncio.run_coroutine_threadsafe(gate.wait(), loop).result()
+        return True
+
+    heap = HeapTrim(trim)
+    first = asyncio.create_task(heap())
+    await started.wait()
+    await heap()  # a trim runs: this call does nothing
+    gate.set()
+    await first
+    await heap()
+    assert runs == [1, 1]
+    assert heap.count == 2
+
+
+def test_the_trim_runs_on_this_host() -> None:
+    """The real trim runs (glibc), or does nothing (another C library)."""
+    assert trim_heap() in {True, False}
