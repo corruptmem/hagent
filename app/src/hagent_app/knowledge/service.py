@@ -31,6 +31,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 from hagent_app.agents import AgentReader
+from hagent_app.agents.store import mark_store_deleted
 from hagent_app.http.events import ChangeEvents
 from hagent_app.knowledge.index import (
     IndexEntry,
@@ -150,6 +151,8 @@ _STORE_SQL = (
     "COUNT(CASE WHEN i.kind = 'file' THEN 1 END) AS files, "
     "COUNT(CASE WHEN i.kind = 'document' THEN 1 END) AS documents "
     "FROM knowledge_stores s LEFT JOIN knowledge_items i ON i.store_id = s.id "
+    # A marked store (TASK-221, knowledge/prune.py) is gone for each reader.
+    "WHERE s.deleted_at IS NULL "
 )
 
 
@@ -187,7 +190,7 @@ def check_not_builtin(store: StoreInfo) -> None:
 def get_store(conn: sqlite3.Connection, store_id: str) -> StoreInfo:
     """One store. Raise ``not_found``."""
     row = conn.execute(
-        _STORE_SQL + "WHERE s.id = ? GROUP BY s.id", (store_id,)
+        _STORE_SQL + "AND s.id = ? GROUP BY s.id", (store_id,)
     ).fetchone()
     if row is None:
         raise _not_found("the store")  # noqa: TRY003
@@ -205,7 +208,7 @@ def list_stores(
     else:
         rows = conn.execute(
             _STORE_SQL  # noqa: S608 - fixed SQL
-            + "WHERE s.id IN (SELECT value FROM json_each(?)) "
+            + "AND s.id IN (SELECT value FROM json_each(?)) "
             "GROUP BY s.id ORDER BY s.name COLLATE NOCASE",
             (json.dumps(list(store_ids)),),
         ).fetchall()
@@ -538,6 +541,7 @@ def _read(  # noqa: PLR0912, PLR0913
     with_outline: bool = False,
     heading: bool = False,
 ) -> dict[str, Any]:
+    get_store(conn, store_id)
     row = _item(conn, store_id, path)
     if row is None:
         raise _not_found("the item")  # noqa: TRY003
@@ -863,11 +867,9 @@ class KnowledgeService:
                 {"agent_ids": [a["agent_id"] for a in attached]},
             )
 
-        def delete(conn: sqlite3.Connection) -> None:
-            with transaction(conn):
-                conn.execute("DELETE FROM knowledge_stores WHERE id = ?", (store_id,))
-
-        await self._db.run(delete)
+        # The mark hides the store at once. The background prune removes its
+        # rows in batches (TASK-221, knowledge/prune.py).
+        await self._db.run(lambda c: _mark_store(c, store_id))
         self._changed("deleted", store_id, {})
 
     # ---------------------------------------------- KnowledgeStore protocol
@@ -1007,7 +1009,9 @@ class KnowledgeService:
         The query embedding counts towards ``agent_id`` (``None``: the
         installation, for a search from the management API).
         """
-        scope = Scope(("knowledge",), store_ids=tuple(store_ids))
+        # A marked store keeps its passages until the prune removes them.
+        live = await self._db.run(lambda c: _live_store_ids(c, store_ids))
+        scope = Scope(("knowledge",), store_ids=tuple(live))
         return await self.index.search(scope, query, limit, charge_agent_id=agent_id)
 
     async def write(  # noqa: PLR0913
@@ -1132,6 +1136,7 @@ class KnowledgeService:
         """One recorded version of a file, with its text."""
 
         def row(conn: sqlite3.Connection) -> dict[str, Any]:
+            get_store(conn, store_id)
             found = conn.execute(
                 "SELECT * FROM knowledge_item_versions "
                 "WHERE store_id = ? AND path = ? AND version = ?",
@@ -1158,6 +1163,7 @@ class KnowledgeService:
         """The user restores an earlier version of a file as a new version."""
 
         def restore(conn: sqlite3.Connection) -> dict[str, Any]:
+            get_store(conn, store_id)
             found = conn.execute(
                 "SELECT path, content, kind, deleted FROM knowledge_item_versions "
                 "WHERE store_id = ? AND path = ? AND version = ?",
@@ -1255,7 +1261,7 @@ class KnowledgeService:
             found = conn.execute(
                 "SELECT store_id, path FROM knowledge_items WHERE store_id IN "
                 "(SELECT value FROM json_each(?)) ORDER BY path COLLATE NOCASE",
-                (json.dumps(list(store_ids)),),
+                (json.dumps(_live_store_ids(conn, store_ids)),),
             ).fetchall()
             result: dict[str, list[str]] = {s: [] for s in store_ids}
             for r in found:
@@ -1273,7 +1279,7 @@ class KnowledgeService:
             found = conn.execute(
                 "SELECT store_id, path, version FROM knowledge_items WHERE store_id "
                 "IN (SELECT value FROM json_each(?))",
-                (json.dumps(list(store_ids)),),
+                (json.dumps(_live_store_ids(conn, store_ids)),),
             ).fetchall()
             result: dict[str, dict[str, str]] = {s: {} for s in store_ids}
             for r in found:
@@ -1298,7 +1304,11 @@ class KnowledgeService:
                 "FROM knowledge_items WHERE kind = 'file' "
                 "AND path = ? COLLATE NOCASE AND store_id IN "
                 "(SELECT value FROM json_each(?))",
-                (max(max_chars, 0), MAIN_FILE, json.dumps(list(store_ids))),
+                (
+                    max(max_chars, 0),
+                    MAIN_FILE,
+                    json.dumps(_live_store_ids(conn, store_ids)),
+                ),
             ).fetchall()
             return {
                 r["store_id"]: MainFile(
@@ -1311,6 +1321,23 @@ class KnowledgeService:
             }
 
         return await self._db.run(rows)
+
+
+def _live_store_ids(conn: sqlite3.Connection, store_ids: Sequence[str]) -> list[str]:
+    """The IDs of ``store_ids`` that are not marked as deleted."""
+    return [
+        str(r[0])
+        for r in conn.execute(
+            "SELECT id FROM knowledge_stores WHERE id IN"
+            " (SELECT value FROM json_each(?)) AND deleted_at IS NULL",
+            (json.dumps(list(store_ids)),),
+        )
+    ]
+
+
+def _mark_store(conn: sqlite3.Connection, store_id: str) -> None:
+    with transaction(conn):
+        mark_store_deleted(conn, store_id, _now())
 
 
 def _free_name(conn: sqlite3.Connection, name: str, store_id: str) -> str:

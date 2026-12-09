@@ -2369,6 +2369,18 @@ An agent remembers through two kinds of data:
   and deletes raw records after a retention period, 30 days by default.
   Retention does not apply to knowledge stores.
 
+**Delete of a knowledge store (TASK-221).** The delete of a store (by the
+store API, or with its agent) marks the store row with `deleted_at`. From
+then on, no reader of the app sees the store, and its name is free. A
+background prune (`knowledge/prune.py`) removes the search passages, the
+document sections, the items and the item versions of the store in short
+batches. Last, it deletes the store row. Each batch is one short write
+transaction, with a pause after it, as in the retention of pipeline rows.
+Other database work thus waits for at most one batch. The partial index
+`search_passages_store_id` lets the last delete find the passages of the
+store without a read of the whole table. The mark is the only state of the
+prune, so a restart continues the prune.
+
 **Retention of pipeline rows (TASK-219).** A pipeline turn holds its model
 messages and its tool results: about 1 MB for a turn with many tool calls.
 A background task deletes these rows in short batches (`docs/api.md`,
@@ -3522,6 +3534,8 @@ Core):
   (see above), so the pin names the same host as the URL. A clone has at
   most 50 MiB on disk and 90 seconds. The import lists at most 500 files
   and reads at most 20 MiB of file data into memory.
+- The import makes the temporary clone folder and removes it in a worker
+  thread, not on the event loop (TASK-220).
 
 **Tools.** The `skill` tool group (section 8) has `skill.list`,
 `skill.load` and `skill.write`. It is off by default. The scope is the

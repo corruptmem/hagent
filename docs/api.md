@@ -2514,7 +2514,9 @@ then sends the request again.
 
 - `keep`: the store stays as a normal shared store. Its `private` flag is
   cleared and it has no owner.
-- `delete`: the app deletes the store. If other live agents attach it, the
+- `delete`: the app deletes the store, as `DELETE
+  api/knowledge/stores/{store_id}` does: the store is gone at once, and a
+  background prune removes its rows. If other live agents attach it, the
   app returns `private_store_in_use` and deletes nothing.
 
 The delete also deletes the sub-agents below the agent, at every depth.
@@ -4949,6 +4951,12 @@ Errors: 409 `name_conflict` (names do not depend on case), 422
   live agent attaches the store, or while the store is the private store
   of a live agent. `details.agent_ids` lists the agents. Detach the store
   first, or delete the agent with its private store.
+
+  The delete marks the store (TASK-221). From the response on, no route
+  and no tool finds the store, and its name is free for a new store. A
+  background prune then removes the items, the history and the index
+  entries in short batches, and last the store row. The prune starts about
+  2 seconds after the delete. After a restart it continues.
 
 To attach a store to an agent, edit the agent definition (`knowledge`).
 

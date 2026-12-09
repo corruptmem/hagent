@@ -733,6 +733,15 @@ the change that the app finds with no model, for example `reach` (a wider
 reach of the core). The flags do not decide. The operator reads them in
 the Code tab of the agent.
 
+The record of the accepted bytes is the file `hagent-accepted.json` in the
+git folder of the repository. It maps each guarded path to a blob ID. The
+guard reads and writes this file in a worker thread, never on the event
+loop (TASK-220). Each write takes the lock of its record file, because all
+writes use the same temporary file. A cancel of a write waits until the
+thread ends (`common/threads.py`, `run_to_end`). The callers hold the
+repository lock around the read and the write. So a cancel never releases
+that lock while a write still runs.
+
 The tests `app/tests/test_code_guard.py` show the enforcement: a change
 of the operator section, of `env/uv.lock` or of `env/pyproject.toml`
 outside the dependencies goes back, also when a command makes it.
@@ -2172,6 +2181,35 @@ holds the runner. The app binds it to the wake service at start.
   call goes through the tool executor. The runner reads the current
   definition before each call: a switch to shadow takes effect at the next
   call. No call waits for a person (TASK-159).
+- A narrower definition applies at the next tool call (TASK-203). The
+  runner reads the current agent before each call. `calls.call_agent`
+  compares the reach of the current definition with the reach of the
+  definition at the start of the turn (`guard.wider_reach`). Reach is the
+  tool groups, the HA level and scope, the knowledge attachments and the
+  other lists and limits that the guard checks.
+  - The current definition is not wider: the call runs under the current
+    definition. So a narrower scope or a turned-off tool group takes
+    effect at the next tool call of a running turn. A tool that filters by
+    the scope (for example `ha.find_entities`) filters by the current
+    scope.
+  - The current definition is wider only: the call runs under the start
+    definition. A wider definition takes effect at the next turn. This
+    also holds when the agent widens its own `[core]` during the turn.
+  - The current definition is wider in one part and narrower in another:
+    the call fails with `definition_changed` (fail closed). The next turn
+    gets the new definition.
+  - The agent is deleted or turned off, or the app cannot read it: the
+    call fails with `agent_off` (fail closed).
+
+  The rule applies to each call of the turn: a call of the model, of a
+  sub-agent of the turn and of a command of the turn (`CodeCalls`). The
+  call of a worker invocation follows the same rule, with the invocation
+  in place of the turn. The audit log records the first refusal of each
+  code in a turn or an invocation. The audit row of a call names the
+  definition version that the call ran under. The tool list of the model
+  stays as it was at the start of the turn. Disable, delete and
+  `code_agents` off also stop the turn (TASK-80). Before TASK-203, a
+  narrower definition applied only at the next turn.
 - A turn that ends ok, or that made a tool call, ends with the reload
   point `turn_end`. A turn that failed before any tool call (a provider
   outage or a used-up budget) makes no reload point, so it is no fix
@@ -2582,6 +2620,38 @@ holds the runner. The app binds it to the wake service at start.
   The compaction summaries are in the snapshots. The store has no media
   store, so each snapshot is one JSON file that the agent can read and
   grep.
+- **Loop time** (TASK-220). The app runs on a GIL build of Python. The
+  GIL (global interpreter lock) lets one thread run Python at a time. One
+  call of compiled code holds the GIL until it returns, so a worker thread
+  does not help with one large call. The harness store dumps the messages
+  of a snapshot on the event loop before each save. It also validates
+  them on the loop after each read. For a history of 8 MB, each of these
+  steps held the loop for 60 ms to 250 ms on a development PC. The app
+  store (`LockedFileStepStore`) does the dump and the validation in a
+  worker thread, one message at a time (`code/message_pieces.py`). The
+  loop gets the GIL between two messages. The files and the messages stay
+  the same. A cancel of a save waits until the thread ends (`run_to_end`).
+  So the file of a cancelled step is on disk before the next save starts,
+  and the saves keep their order.
+
+  The **loop lag** is the longest time in which the event loop runs no
+  callback. A probe measures it as the most that a 1 ms sleep on the loop
+  overshoots. These steps stay on the loop or in one large call:
+  - the two deep copies of the messages in the step persistence
+    capability of the harness, at each save;
+  - the JSON text of the whole snapshot file (`json.dumps`) and the parse
+    of the whole file at each read, in the worker thread.
+
+  `ConversationSearch` ranks the messages of all kept runs with BM25
+  (a ranking of text matches) in one call. Over 20 runs of an 8 MB history
+  this call held the loop for 300 ms to 500 ms. The app runs each search
+  in a worker thread on its own event loop (`ThreadedConversationSearch`),
+  as the transcript reader does. The answer stays the same. The hash of
+  each message also runs in that thread. The worst loop lag of that search
+  went down to 136 ms.
+
+  TASK-200 (a delta log for each step) removes the full snapshot at each
+  step, and with it most of this cost.
 - A turn reads and writes its history only in the tree. A restart
   continues from the newest complete snapshot in the tree. The app no
   longer reads or writes a step store table, except for the migration.
@@ -3702,8 +3772,10 @@ commit. The agent keeps its mode. `ToolContext.shadow` comes from the definition
 the snapshot, so each tool context of a shadow agent is a shadow context,
 also one that a caller makes without the flag. The mode fails closed: a
 call is a shadow call if the definition at the start of the invocation or
-the current definition says `shadow`, so a switch to shadow takes effect at
-the next call, and a switch to live at the next invocation. The outputs of
+a current definition says `shadow`, so a switch to shadow takes effect at
+the next call, and a switch to live at the next invocation. For the
+other parts of the definition, a narrower definition applies at the next
+call and a wider one at the next invocation (TASK-203). The outputs of
 a result are the agent's own entities, so the app sets them in both modes
 (TASK-150).
 

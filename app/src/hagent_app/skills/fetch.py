@@ -43,6 +43,8 @@ from urllib.parse import urljoin, urlsplit
 import aiohttp
 from aiohttp.abc import AbstractResolver, ResolveResult
 
+from hagent_app.common.threads import run_to_end
+
 MAX_DOWNLOAD_BYTES = 5 * 1024 * 1024
 MAX_REPO_BYTES = 50 * 1024 * 1024
 # The most blob bytes that one Git import reads into memory. The same
@@ -455,7 +457,8 @@ class GitFetcher:
         checked = check_url(url, schemes=schemes, allow_private=self._allow_private)
         ref = check_ref(ref)
         path = check_repo_path(path)
-        if not self.available():
+        # ``which`` reads the folders of PATH: a thread, not the loop.
+        if not await asyncio.to_thread(self.available):
             msg = "the git command is not installed"
             raise FetchError(msg, "git_missing")
         pinned: list[str] | None = None
@@ -467,39 +470,61 @@ class GitFetcher:
                     checked.host, checked.port, allow_private=self._allow_private
                 )
                 pinned = pin_order(found)
+        # The clone folder is made and removed in a thread, not on the loop
+        # (TASK-220): the removal deletes each file of the clone.
+        # A cancel waits until the thread ends (``run_to_end``), so the holder
+        # is never lost and the folder is always removed.
+        holder = await run_to_end(self._clone_folder)
+        try:
+            return await self._fetch_into(holder.name, checked, ref, path, pinned)
+        finally:
+            await run_to_end(holder.cleanup)
+
+    def _clone_folder(self) -> tempfile.TemporaryDirectory[str]:
+        """A new temporary folder for one clone, in ``work_dir``."""
         if self.work_dir is not None:
             self.work_dir.mkdir(parents=True, exist_ok=True)
-        with tempfile.TemporaryDirectory(prefix="skill-git-", dir=self.work_dir) as tmp:
-            repo = Path(tmp) / "repo"
-            env = self.environment(tmp)
-            await self._run([self._git, "init", "--quiet", str(repo)], env, repo=None)
+        return tempfile.TemporaryDirectory(prefix="skill-git-", dir=self.work_dir)
+
+    async def _fetch_into(
+        self,
+        tmp: str,
+        checked: CheckedUrl,
+        ref: str,
+        path: str,
+        pinned: list[str] | None,
+    ) -> GitTree:
+        """Clone into ``tmp`` and read the files below ``path``."""
+        repo = Path(tmp) / "repo"
+        env = self.environment(tmp)
+        await self._run([self._git, "init", "--quiet", str(repo)], env, repo=None)
+        await self._run(
+            self.fetch_command(checked, ref, pinned), env, repo=repo, watch=True
+        )
+        # The walk reads each file of the clone: a thread, not the loop.
+        if await asyncio.to_thread(_folder_size, repo) > self._max_repo_bytes:
+            msg = f"the repository data is larger than {self._max_repo_bytes} bytes"
+            raise FetchError(msg, "too_large")
+        commit = (
             await self._run(
-                self.fetch_command(checked, ref, pinned), env, repo=repo, watch=True
+                [self._git, "rev-parse", "--verify", "FETCH_HEAD^{commit}"],
+                env,
+                repo=repo,
             )
-            # The walk reads each file of the clone: a thread, not the loop.
-            if await asyncio.to_thread(_folder_size, repo) > self._max_repo_bytes:
-                msg = f"the repository data is larger than {self._max_repo_bytes} bytes"
-                raise FetchError(msg, "too_large")
-            commit = (
-                await self._run(
-                    [self._git, "rev-parse", "--verify", "FETCH_HEAD^{commit}"],
-                    env,
-                    repo=repo,
-                )
-            ).strip()
-            entries, skipped = await self._entries(env, repo, path)
-            files: dict[str, bytes] = {}
-            total = 0
-            for entry in entries:
-                total += entry.size
-                if total > self._max_read_bytes:
-                    raise _too_much_read(self._max_read_bytes)
-                content = await self._blob(env, repo, entry.blob)
-                total += len(content) - entry.size
-                if total > self._max_read_bytes:
-                    raise _too_much_read(self._max_read_bytes)
-                files[entry.path] = content
-            return GitTree(commit, files, tuple(skipped))
+        ).strip()
+        entries, skipped = await self._entries(env, repo, path)
+        files: dict[str, bytes] = {}
+        total = 0
+        for entry in entries:
+            total += entry.size
+            if total > self._max_read_bytes:
+                raise _too_much_read(self._max_read_bytes)
+            content = await self._blob(env, repo, entry.blob)
+            total += len(content) - entry.size
+            if total > self._max_read_bytes:
+                raise _too_much_read(self._max_read_bytes)
+            files[entry.path] = content
+        return GitTree(commit, files, tuple(skipped))
 
     async def _entries(
         self, env: dict[str, str], repo: Path, path: str

@@ -50,19 +50,6 @@ RECORDED: dict[Edge, str] = {
         "hagent_app.machine.check",
     ): "the availability check of the machine descriptor; the machine "
     "package belongs to TASK-210.4",
-    (
-        "pipeline",
-        "hagent_app.outputs.component",
-        "hagent_app.code.declarations",
-    ): "the output overview reads the required outputs of the last valid "
-    "declarations of a code agent",
-    (
-        "machine",
-        "hagent_app.outputs.component",
-        "hagent_app.code.declarations",
-    ): "the same output overview edge: the channel /outputs path uses the "
-    "outputs component (TASK-210.4); moving the declarations read out of "
-    "the code package is TASK-220",
 }
 
 

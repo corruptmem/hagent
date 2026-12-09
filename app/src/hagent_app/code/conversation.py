@@ -171,7 +171,6 @@ from pydantic_ai_harness.compaction import (
     estimate_context_tokens,
 )
 from pydantic_ai_harness.conversation_search import (
-    ConversationSearch,
     SnapshotHistorySource,
     SnapshotStore,
 )
@@ -197,6 +196,7 @@ from pydantic_ai_harness.work_log import WorkLog
 from hagent_app.agents.definition import SUB_AGENT_JOB
 from hagent_app.agents.service import AgentReader
 from hagent_app.code import spill_store, turn_rows
+from hagent_app.code.calls import REFUSAL_TEXT, call_agent
 from hagent_app.code.capabilities import (
     FILE_READING_GUIDANCE,
     GOAL_RETRIES,
@@ -255,6 +255,7 @@ from hagent_app.code.history import (
     REFUSAL_PREFIX,
     SNAPSHOT_MISSING,
     LockedFileStepStore,
+    ThreadedConversationSearch,
     conversation_id,
     conversation_start,
     is_refusal,
@@ -1181,43 +1182,50 @@ def model_tool_name(name: str) -> str:
     return name.replace(".", "__")
 
 
-async def _shadow_now(check: Callable[[], Awaitable[bool]]) -> bool:
-    try:
-        return await check()
-    except Exception:
-        # Fail closed: a mode that the app cannot read is shadow.
-        _LOG.warning("cannot read the mode of a code agent; the call is a shadow call")
-        return True
-
-
 @dataclass(slots=True)
 class ConversationTools:
     """The hagent tool calls of one turn.
 
     ``allowed`` is the tool set of the turn. A call of another tool fails
-    with ``unknown_tool`` and an audit row. ``shadow_now`` tells if the
-    current definition says ``shadow``. After the first such answer, each
-    later call of the turn is a shadow call too.
+    with ``unknown_tool`` and an audit row. The tool set stays for the
+    whole turn: the model got its tool list at the start.
+
+    ``current_now`` reads the current agent before each call (TASK-203).
+    ``calls.call_agent`` picks the definition of the call: a narrower
+    definition applies at the next tool call of a running turn, a wider
+    one at the next turn. A mixed change fails the call with
+    ``definition_changed``, and a deleted, turned-off or unreadable agent
+    with ``agent_off`` (fail closed). The audit log records the first
+    refusal of each code in the turn. When the start definition or a
+    current definition says ``shadow``, each later call of the turn is a
+    shadow call.
     """
 
     executor: ToolExecutor
     agent: Agent
     invocation_id: str
     allowed: frozenset[str]
-    shadow_now: Callable[[], Awaitable[bool]] | None = None
+    current_now: Callable[[], Awaitable[Agent | None]] | None = None
     shadow: bool = False
     calls: int = 0
     # The step store of the turn: each write call is marked in its tool
     # effect ledger (review B4).
     store: StepStore | None = None
+    # The refusal codes of ``call_agent`` that have their audit row in this
+    # turn.
+    audited: set[str] = field(default_factory=set)
 
-    def context(self, tool_call_id: str | None = None) -> ToolContext:
-        """The tool context of each call: never from the model arguments."""
+    def context(
+        self, tool_call_id: str | None = None, agent: Agent | None = None
+    ) -> ToolContext:
+        """The tool context of a call under the definition of ``agent``
+        (default: the start definition): never from the model arguments.
+        The mode of the start definition still applies (fail closed)."""
         return ToolContext(
-            self.agent,
+            self.agent if agent is None else agent,
             invocation_id=self.invocation_id,
             source=SOURCE,
-            force_shadow=self.shadow,
+            force_shadow=self.shadow or self.agent.definition.mode == "shadow",
             tool_call_id=tool_call_id,
         )
 
@@ -1250,12 +1258,42 @@ class ConversationTools:
         tool_call_id: str | None = None,
     ) -> ToolResult:
         """Run one call through ``executor``, as a tool call of the turn:
-        it counts, and the current mode applies. The file and shell tools
-        use an executor of their own (``code/repo_tools.py``)."""
+        it counts, and ``calls.call_agent`` picks its definition
+        (TASK-203). The file
+        and shell tools use an executor of their own
+        (``code/repo_tools.py``)."""
         self.calls += 1
-        if not self.shadow and self.shadow_now is not None:
-            self.shadow = await _shadow_now(self.shadow_now)
-        return await executor.execute(self.context(tool_call_id), name, arguments)
+        agent = self.agent
+        if self.current_now is not None:
+            found = await call_agent(self.agent, self.current_now)
+            if isinstance(found, str):
+                return await self._refuse(
+                    executor, name, arguments, found, tool_call_id
+                )
+            agent = found
+            self.shadow = self.shadow or found.definition.mode == "shadow"
+        return await executor.execute(
+            self.context(tool_call_id, agent), name, arguments
+        )
+
+    async def _refuse(
+        self,
+        executor: ToolExecutor,
+        name: str,
+        arguments: Mapping[str, Any],
+        code: str,
+        tool_call_id: str | None,
+    ) -> ToolResult:
+        """Refuse a call with a refusal ``code`` of ``call_agent``. Only the
+        first refusal of each code in the turn writes an audit row, as in
+        ``CodeCalls``."""
+        text = REFUSAL_TEXT[code]
+        if code in self.audited:
+            return ToolResult(False, error_code=code, error=text)
+        self.audited.add(code)
+        return await executor.refuse(
+            self.context(tool_call_id), name, arguments, code, text
+        )
 
     async def mark(
         self,
@@ -2327,7 +2365,7 @@ class ConversationRunner:
             agent,
             rid,
             allowed_tools(executor, agent, await self._hidden(agent.id)),
-            shadow_now=self._shadow_check(agent.id),
+            current_now=self._current_reader(agent.id),
             store=store,
         )
         model_agent = self._agent(
@@ -2435,7 +2473,7 @@ class ConversationRunner:
             agent,
             rid,
             allowed_tools(executor, agent, hidden),
-            shadow_now=self._shadow_check(agent.id),
+            current_now=self._current_reader(agent.id),
             store=store,
         )
         model_agent = self._agent(
@@ -3091,7 +3129,9 @@ class ConversationRunner:
                 run_id=rid,
                 metadata=metadata,
             ),
-            ConversationSearch(SnapshotHistorySource(store), scope="conversation"),
+            ThreadedConversationSearch(
+                SnapshotHistorySource(store), scope="conversation"
+            ),
             CappedRepoContext(
                 filenames=(AGENTS_FILE,),
                 walk_up=None,
@@ -3725,7 +3765,7 @@ class ConversationRunner:
             runtime=self.parts.runtime,
             oneoff=self.parts.oneoff(),
             quota=quota,
-            shadow_now=self._shadow_check(agent.id),
+            current_now=self._current_reader(agent.id),
             time_zone=self._time_zone,
         )
 
@@ -3937,19 +3977,16 @@ class ConversationRunner:
         found = await self.parts.db.run(lambda c: get_last_valid(c, agent_id))
         return () if found is None else found.llm_hidden
 
-    def _shadow_check(self, agent_id: str) -> Callable[[], Awaitable[bool]]:
+    def _current_reader(self, agent_id: str) -> Callable[[], Awaitable[Agent | None]]:
+        """The reader of the current agent for each tool call of a turn
+        (TASK-203). ``calls.call_agent`` refuses a deleted or turned-off
+        agent (review B3)."""
         reader = AgentReader(self.parts.db)
 
-        async def check() -> bool:
-            current = await reader.get(agent_id)
-            # A deleted or turned-off agent: fail closed (review B3).
-            return (
-                current is None
-                or not current.enabled
-                or current.definition.mode == "shadow"
-            )
+        async def current() -> Agent | None:
+            return await reader.get(agent_id)
 
-        return check
+        return current
 
     async def _reload(self, agent_id: str) -> bool:
         runtime = self.parts.runtime()
