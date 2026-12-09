@@ -48,6 +48,8 @@ PIPELINE = HarnessDescriptor(
         "sandbox_min_free_disk_mb",
         "rule_backtest_cases",
         "rule_backtest_seconds",
+        # TASK-219: the retention of the turns.
+        "pipeline_retention",
     ),
 )
 

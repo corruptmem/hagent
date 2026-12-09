@@ -754,6 +754,18 @@ export const SETTINGS_FIELDS: Record<string, FieldText> = {
     label: "Shadow writes (days)",
     help: "How long the app keeps the would-be writes of an agent in shadow mode, 2 to 3,660 days. Empty: 30.",
   },
+  "pipeline_retention.turn_days": {
+    label: "Turns (days)",
+    help: "How long the app keeps the turns of a pipeline agent, with their model messages, tool calls and compactions, 1 to 3,660 days. The history entries, the runs and their cost stay. Backtests read the tool calls of a turn: a backtest case of a pruned turn reads its context live. The cap of turns per agent often deletes turns first. Empty: 30.",
+  },
+  "pipeline_retention.turns_per_agent": {
+    label: "Turns per agent",
+    help: "The most turns of one pipeline agent, 10 to 10,000,000. The oldest turns go first. Turns of the last day always stay. One turn can hold about 1 MB. A low cap makes older backtest cases read their context live. Empty: 500.",
+  },
+  database_warning_mb: {
+    label: "Database warning (MiB)",
+    help: "HA shows a repair issue when the database uses more than this size. The used size is the file less its free space: it falls when the app deletes rows, but the file keeps its size. The app reads the size every 15 minutes. 0 turns the warning off. Empty: 4,096.",
+  },
   "pin_notify.users": {
     label: "",
     name: "Pin notices to users",
@@ -935,7 +947,17 @@ export const SETTINGS_SECTIONS = {
   retention: {
     title: "Retention",
     intro:
-      "The app deletes old audit rows, call traces and turn records of code agents once a day. A row goes when it is older than the days or past the count of its agent. Only you can change these values, so that an agent cannot shorten its own audit trail.",
+      "The app deletes old audit rows, call traces and turn records of code agents every hour. A row goes when it is older than the days or past the count of its agent. Only you can change these values, so that an agent cannot shorten its own audit trail.",
+  },
+  pipelineRetention: {
+    title: "Retention",
+    intro:
+      "The app deletes old turns of pipeline agents every hour, in small batches. A turn goes when it is older than the days or past the count of its agent. The app also deletes the turns, history and records of a deleted agent soon after the delete. Only you can change these values.",
+  },
+  database: {
+    title: "Database",
+    intro:
+      "The app keeps its data in one SQLite database file. A large file makes each query slower and each HA backup larger. HA shows a repair issue above the warning size.",
   },
   sandbox: {
     title: "Code sandbox",
@@ -967,6 +989,8 @@ export const DIAGNOSTICS_TEXT = {
     "RSS is the memory of a process in RAM. PSS divides each shared page between its processes, so PSS values add up. A + marks a sum with unknown PSS.",
   growth:
     "The Python lines whose memory grew most since the previous report. A leak grows in each report.",
+  database:
+    "The used size is the database file less its free pages. When the app deletes rows, the free pages grow and the used size falls, but the file keeps its size. SQLite uses the free pages again for new rows. The WAL file holds the recent writes until a checkpoint.",
 } as const;
 
 // ---------------------------------------------------------- store settings

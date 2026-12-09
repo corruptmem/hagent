@@ -120,6 +120,10 @@
     "low_credit": {
       "title": "The OpenRouter credit balance of hagent is low",
       "description": "The OpenRouter account of hagent has {balance} USD of credit. The warning threshold is {threshold} USD. When the credit is spent, OpenRouter refuses the model calls of each agent. Add credit to the OpenRouter account. The issue clears when hagent reads a balance at or above the threshold. hagent reads the balance every 15 minutes. You can change the threshold in the hagent settings (low_credit_threshold_usd). The value 0 turns the warning off."
+    },
+    "database_size": {
+      "title": "The hagent database is large",
+      "description": "The hagent database uses {used} MiB. The warning threshold is {threshold} MiB. The database file has {file} MiB. A large database makes each query slower, puts load on the disk of the HA host, and makes each HA backup larger. hagent deletes the turns of deleted agents, and the turns of each pipeline agent past the age and count of the pipeline_retention setting. Check the database size in the hagent diagnostics (GET api/diagnostics). You can shorten the retention in the hagent settings. The issue clears when the used size is at or below the threshold. hagent reads the size every 15 minutes. The file does not get smaller when hagent deletes rows: hagent uses the free space again for new rows. You can change the threshold in the hagent settings (database_warning_mb). The value 0 turns the warning off."
     }
   }
 }

@@ -593,7 +593,9 @@ The tab of a harness holds the settings that its descriptor names:
 - The default limits of the code sandbox, and the result of its start-up
   probe (section 19.1).
 - The default library skills of a new agent.
-- The retention settings (TASK-66.16) go on this tab too.
+- The retention settings (TASK-66.16 for code agents, TASK-219 for
+  pipeline agents) go on this tab too. The database size warning
+  (TASK-219) is a general setting.
 
 ### 7.3 Built-in reference store
 
@@ -2349,6 +2351,29 @@ An agent remembers through two kinds of data:
   turn with the `memory.read_turn` tool. A daily task summarises old history
   and deletes raw records after a retention period, 30 days by default.
   Retention does not apply to knowledge stores.
+
+**Retention of pipeline rows (TASK-219).** A pipeline turn holds its model
+messages and its tool results: about 1 MB for a turn with many tool calls.
+A background task deletes these rows in short batches (`docs/api.md`,
+"Retention of pipeline rows"):
+
+- A turn of a live agent goes, with its tool calls and compactions, when
+  it is older than `turn_days` (default 30) or past the newest
+  `turns_per_agent` turns of the agent (default 500). At 300 turns a day,
+  the cap deletes turns after less than 2 days, long before the age rule.
+  A backtest case of a pruned turn then reads its context live. The
+  harness setting `pipeline_retention` holds both values. The rule keeps a
+  running turn, the newest turn, and (by the cap) each turn of the last
+  day. The history entries and epochs stay: they are the memory of the
+  agent. `memory.read_turn` answers `turn_pruned` for a pruned turn.
+- The delete of an agent starts the prune of all its pipeline rows: turns,
+  history, invocation records, backtests, trials, output writes and the
+  history passages of the search index. The runs and the provider calls
+  stay for the Report and the budgets, and the audit log stays.
+
+The app reports the database size in the diagnostics. Above the setting
+`database_warning_mb` (default 4,096 MiB of used pages), HA shows a repair
+issue through the link (`docs/link.md`, "Database size").
 
 ### 13.1 Context compaction
 
@@ -4199,6 +4224,7 @@ keys to HA and never writes them to logs.
 | A chat model call fails. | The runtime retries the request with backoff. It never repeats the whole turn. An agent run retries with the Pydantic AI capability `RetryOnModelErrors`. A model that a Pydantic AI capability gives to an agent of its own retries in `RetryingModel`. The wait doubles after each attempt. In an agent run, the wait has jitter. When the provider sends `retry_after`, an agent run waits that long. It does not retry when that wait is longer than `retry_max_delay`. `RetryingModel` adds no jitter to this wait. It reads `retry_after` only for an in-flight 402 (next row). In an agent run, one `chat_request_timeout_seconds` deadline covers all attempts and waits. If the request still fails, the router returns the fallback. |
 | OpenRouter refuses a chat model call with HTTP 402 for the cost of the other open requests (`in_flight_budget_exhausted`, TASK-186). | A second `RetryOnModelErrors` retries only this error. It waits for the `Retry-After` of the error plus a random part of up to half of it, else for a backoff from 5 s with jitter. The random part spreads the retries of agents that got the error at the same moment. It has its own limits: `retry_in_flight_attempts` (default 8) and `retry_in_flight_max_delay` (default 120 s). In an agent run, the `chat_request_timeout_seconds` deadline limits the total wait. `RetryingModel` follows the same rule, with the same jitter, but it has no deadline: the attempt limit and the longest wait limit it. The two capabilities count the attempts of one step together. For example, after 3 in-flight 402s, a 503 is not retried, because the transient retry allows 3 attempts in all. The attempts do not multiply. Every other HTTP 402 fails at once. The turn error and the log name the reason of the 402. |
 | The OpenRouter credit balance is low (TASK-186). | The app reads the balance every 15 minutes, and soon after an OpenRouter HTTP 402. OpenAI and Anthropic have no balance endpoint, so they give no warning (TASK-195). Below the setting `low_credit_threshold_usd` (default 5 USD), HA shows the repair issue `low_credit` through the link. A balance at or above the threshold clears it. |
+| The database is large (TASK-219). | The app reads the size of the database every 15 minutes. Above the setting `database_warning_mb` (default 4,096 MiB of used pages), HA shows the repair issue `database_size` through the link. A prune of old turns, or a higher threshold, clears it. The file keeps its size after a prune; SQLite uses the free pages again. |
 | A chat model stream stops. | No chunk for `chat_read_timeout_seconds`: the call fails with a timeout and the runtime retries it. A request that runs longer than `chat_request_timeout_seconds` fails with `ModelRequestTimeout`, with no retry. After the first chunk, a stopped stream with no usage costs an estimate from the input and the streamed output, at most the reservation (section 16). |
 | The embedding provider fails. | Search falls back to keyword search. The runtime embeds the queued texts later. |
 | A rule fails. | The runtime records the error against the rule, and starts an agent turn. |

@@ -1,7 +1,7 @@
 # hagent integration link
 
 This document is the contract between the hagent app and the hagent
-integration. It describes the link protocol, version 1, revision 12.
+integration. It describes the link protocol, version 1, revision 13.
 Design sections 6, 9.2, 9.3, 11 and 15 set the behaviour that the link
 carries.
 
@@ -70,9 +70,11 @@ secret in one of two ways:
 After the upgrade, the app sends one `hello` message:
 
 ```json
-{"type": "hello", "protocol": 1, "revision": 12, "installation_id": "<ID>",
+{"type": "hello", "protocol": 1, "revision": 13, "installation_id": "<ID>",
  "agents": [<agent snapshot>, ...], "approval_delivery": ["<problem>", ...],
- "credit": {"low": false, "balance_usd": 42.5, "threshold_usd": 5.0}}
+ "credit": {"low": false, "balance_usd": 42.5, "threshold_usd": 5.0},
+ "database": {"large": false, "used_mb": 1800.0, "file_mb": 2400.0,
+              "threshold_mb": 4096}}
 ```
 
 - `protocol` is the protocol version. The integration closes the link if
@@ -92,6 +94,8 @@ After the upgrade, the app sends one `hello` message:
   list.
 - `credit` (revision 12) is the state of the OpenRouter credit balance
   (see "Credit balance").
+- `database` (revision 13) is the size of the app database (see "Database
+  size").
 
 The `hello` list is complete. The integration removes the device of each
 agent that is not in the list. This step also removes an agent that the
@@ -487,6 +491,28 @@ time `low` changes. The first good read after a start always sends a
 `credit` message. A failed read keeps the last good balance, so one
 failure does not change `low`.
 
+## Database size
+
+Revision 13 (TASK-219). The app keeps its data in one SQLite database file.
+The **used size** is the size of the file less its free pages. When the app
+deletes rows, the pages become free: the used size falls, but the file
+keeps its size until a `VACUUM`. SQLite uses the free pages again for new
+rows. The app reads the size every 15 minutes, and the first time 30
+seconds after its start.
+
+The `database` object has these fields:
+
+| Field | Meaning |
+|---|---|
+| `large` | True while the used size is above the threshold (the setting `database_warning_mb`). False when the used size is at or below the threshold, and when the threshold is 0. `null` before the first read after an app start. |
+| `used_mb` | The used size in MiB, or `null` before the first read. |
+| `file_mb` | The size of the database file in MiB, or `null` when it is unknown. |
+| `threshold_mb` | The threshold in MiB, or `null` before the first read. |
+
+The app sends the object in the `hello` and in a `database` message each
+time `large` changes. The first read after a start always sends a
+`database` message.
+
 ## Messages from the app
 
 | Type | When | Fields |
@@ -496,6 +522,7 @@ failure does not change `low`.
 | `agent_removed` | The user deleted the agent. | `agent_id`. |
 | `approval_delivery` | Revision 7. The approval delivery problems changed. | `problems`: the list of problems (see "Approval delivery"). |
 | `credit` | Revision 12. The low state of the credit balance changed. | `credit`: the credit object (see "Credit balance"). |
+| `database` | Revision 13. The large state of the database size changed. | `database`: the database object (see "Database size"). |
 | `result` | Each invocation ends, also one that no command waits for. | `delivered`, `result`. |
 | `response` | The answer to one command. | See "Responses". |
 
@@ -718,6 +745,13 @@ Error codes of the link:
   example after a top-up) and the removal of the config entry remove it.
   `low` null and a `hello` without the field change no issue, so that an
   app restart does not remove the issue before the first read.
+- Database size (revision 13, TASK-219). A `database` object with `large`
+  true (in the `hello` or a `database` message) raises one HA repair issue
+  for the installation (`database_size`, severity warning). The issue
+  names the used size, the file size and the threshold. A `database`
+  object with `large` false (for example after a prune) and the removal of
+  the config entry remove it. `large` null and a `hello` without the field
+  change no issue.
 
 ## HA features
 
@@ -823,3 +857,4 @@ knows. A new protocol number therefore stops every older integration.
 | 10 | Run durations: the snapshot fields `last_invocation` and `last_turn`, and at most one read of the durations for each agent in each 10 seconds (TASK-153). |
 | 11 | Open pins of code agents: the snapshot field `pins` (TASK-158). |
 | 12 | Credit balance: the `hello` field and the message `credit`, and the repair issue `low_credit` (TASK-186). |
+| 13 | Database size: the `hello` field and the message `database`, and the repair issue `database_size` (TASK-219). |

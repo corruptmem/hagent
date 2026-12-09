@@ -1,5 +1,10 @@
-"""The diagnostics component: the stall watch and the memory report
-(TASK-180, ``docs/api.md`` "Diagnostics").
+"""The diagnostics component: the stall watch, the memory report
+(TASK-180, ``docs/api.md`` "Diagnostics") and the database size (TASK-219).
+
+The component reads the database size every ``DATABASE_CHECK_SECONDS``.
+When the used size goes above the setting ``database_warning_mb`` or back
+below it, it calls ``on_database_change``: the link then sends the
+``database`` message, and HA raises or clears a repair issue.
 
 Plug it in first in ``default_components()``, so that the stall watch also
 sees the start of the other components::
@@ -15,6 +20,7 @@ sandbox has no network.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 import os
 from collections.abc import Callable
@@ -30,6 +36,7 @@ from hagent_app.diagnostics.allocations import (
     MIN_FRAMES,
     AllocationTrace,
 )
+from hagent_app.diagnostics.database import database_size, database_state
 from hagent_app.diagnostics.loop_watch import (
     MAX_STALL_SECONDS,
     MIN_STALL_SECONDS,
@@ -51,6 +58,10 @@ _LOG = logging.getLogger(__name__)
 _BASE = "/api/diagnostics"
 DEFAULT_TOP = 20
 _PATCH_KEYS = frozenset({"stall_seconds", "tracemalloc", "tracemalloc_frames"})
+# The time between two reads of the database size, and the time from the
+# start to the first read: the settings start after this component.
+DATABASE_CHECK_SECONDS = 900.0
+DATABASE_FIRST_SECONDS = 30.0
 
 
 class DiagnosticsComponent:
@@ -58,15 +69,27 @@ class DiagnosticsComponent:
 
     name = "diagnostics"
 
-    def __init__(
+    def __init__(  # noqa: PLR0913 - keyword options, most for the tests
         self,
         *,
         runtime: Callable[[], CodeRuntime | None] | None = None,
         watch: LoopWatch | None = None,
         proc_root: Path = PROC_ROOT,
         cgroup_root: Path = CGROUP_ROOT,
+        database_warning_mb: Callable[[], int] | None = None,
+        database_check_seconds: float = DATABASE_CHECK_SECONDS,
+        database_first_seconds: float = DATABASE_FIRST_SECONDS,
     ) -> None:
         self._runtime = runtime
+        # TASK-219: the threshold of the repair issue, and the call that
+        # sends a change of its state (``LinkComponent.database_changed``).
+        self._warning_mb = database_warning_mb
+        self._check_seconds = database_check_seconds
+        self._first_seconds = database_first_seconds
+        self.on_database_change: Callable[[], None] | None = None
+        self._size: dict[str, Any] | None = None
+        self._large: bool | None = None
+        self._db_task: asyncio.Task[None] | None = None
         self.watch = watch or LoopWatch()
         self.trace = AllocationTrace()
         self._proc = proc_root
@@ -85,9 +108,15 @@ class DiagnosticsComponent:
         """Start the stall watch."""
         self._ctx = ctx
         self.watch.start()
+        self._db_task = asyncio.create_task(self._database_loop(), name="db-size")
 
     async def stop(self) -> None:
-        """Stop the stall watch and the allocation trace."""
+        """Stop the stall watch, the allocation trace and the size reads."""
+        task, self._db_task = self._db_task, None
+        if task is not None:
+            task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await task
         self.watch.stop()
         self.trace.disable()
         self._ctx = None
@@ -100,7 +129,62 @@ class DiagnosticsComponent:
             "now": datetime.now(UTC).isoformat(),
             "loop": self.watch.snapshot(),
             "tracemalloc": self.trace.status(),
+            "database": self._database(),
         }
+
+    # ------------------------------------------------------------ database
+
+    def _threshold_mb(self) -> int:
+        if self._warning_mb is None:
+            return 0
+        try:
+            return int(self._warning_mb())
+        except Exception:
+            _LOG.exception("cannot read the setting database_warning_mb")
+            return 0
+
+    def database_state(self) -> dict[str, Any]:
+        """The ``database`` object of the link (revision 13), from the last
+        read. ``large`` is ``None`` before the first read."""
+        return database_state(self._size, self._threshold_mb())
+
+    def _database(self) -> dict[str, Any] | None:
+        if self._size is None:
+            return None
+        state = self.database_state()
+        return {
+            **self._size,
+            "large": state["large"],
+            "warning_mb": state["threshold_mb"],
+        }
+
+    async def read_database(self) -> dict[str, Any] | None:
+        """Read the database size now. Call ``on_database_change`` when the
+        large state changed, and after the first read."""
+        if self._ctx is None:
+            return None
+        self._size = await self._ctx.db.run(database_size)
+        large = self.database_state()["large"]
+        if large != self._large:
+            self._large = large
+            if large:
+                _LOG.warning(
+                    "the database uses %s MiB, above the warning of %s MiB",
+                    self.database_state()["used_mb"],
+                    self._threshold_mb(),
+                )
+            if self.on_database_change is not None:
+                self.on_database_change()
+        return self._database()
+
+    async def _database_loop(self) -> None:
+        await asyncio.sleep(self._first_seconds)
+        while True:
+            try:
+                await self.read_database()
+            except Exception:
+                _LOG.exception("cannot read the database size")
+            await asyncio.sleep(self._check_seconds)
 
     async def _owners(self) -> Owners:
         chains: dict[int, str] = {}
@@ -140,6 +224,10 @@ class DiagnosticsComponent:
     # ------------------------------------------------------------ routes
 
     async def _get(self, _request: web.Request) -> web.Response:
+        try:
+            await self.read_database()
+        except Exception:
+            _LOG.exception("cannot read the database size")
         return json_response(self.status())
 
     async def _memory(self, request: web.Request) -> web.Response:

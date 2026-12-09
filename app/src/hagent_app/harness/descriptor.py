@@ -183,6 +183,8 @@ HARNESS_SETTINGS = frozenset(
         "library_skills_default",
         # TASK-66.16: the retention of the audit and trace rows.
         "code_retention",
+        # TASK-219: the retention of the turns of pipeline agents.
+        "pipeline_retention",
     }
 )
 

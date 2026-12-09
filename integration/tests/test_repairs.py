@@ -1,8 +1,9 @@
 """Tests of the repair issue of a blocked code agent (link revision 3,
 TASK-66.8.1), of the repair issues of spent budgets (link revision 5,
 TASK-131), and of the repair issue of the approval delivery (link revision
-7, TASK-138), and of the repair issue of a low credit balance (link
-revision 12, TASK-186).
+7, TASK-138), of the repair issue of a low credit balance (link
+revision 12, TASK-186), and of the repair issue of a large database (link
+revision 13, TASK-219).
 
 A fake app sends agent snapshots with the field ``blocked``. The tests check
 that a non-empty list raises one HA repair issue, that an empty list, an
@@ -20,6 +21,7 @@ from custom_components.hagent.const import (
     ISSUE_AGENT_BUDGET,
     ISSUE_APPROVAL_DELIVERY,
     ISSUE_BLOCKED,
+    ISSUE_DATABASE_SIZE,
     ISSUE_INSTALLATION_BUDGET,
     ISSUE_LOW_CREDIT,
 )
@@ -369,6 +371,75 @@ async def test_a_hello_sets_the_low_credit_issue(
     await wait_for(hass, lambda: not issues(hass))
     # The removal of the entry removes a raised issue.
     await fake_app.push({"type": "credit", "credit": LOW})
+    await wait_for(hass, lambda: len(issues(hass)) == 1)
+    assert await hass.config_entries.async_remove(entry.entry_id)
+    await hass.async_block_till_done()
+    assert not issues(hass)
+
+
+LARGE = {"large": True, "used_mb": 5120.4, "file_mb": 12000.0, "threshold_mb": 4096}
+
+
+async def test_a_large_database_raises_one_issue(
+    hass: HomeAssistant, fake_app: FakeApp
+) -> None:
+    """TASK-219: the message ``database`` with ``large`` raises one issue for
+    the installation; a state that is not large (after a prune) removes
+    it."""
+    fake_app.revision = 13
+    entry = await setup_entry(hass, fake_app)
+    await wait_for(hass, lambda: bool(fake_app.sockets))
+    assert not issues(hass)
+    await fake_app.push({"type": "database", "database": LARGE})
+    await wait_for(hass, lambda: len(issues(hass)) == 1)
+    [issue] = issues(hass)
+    assert issue.issue_id == f"{ISSUE_DATABASE_SIZE}_{entry.entry_id}"
+    assert issue.translation_key == ISSUE_DATABASE_SIZE
+    assert issue.severity == ir.IssueSeverity.WARNING
+    assert issue.is_fixable is False
+    assert issue.translation_placeholders == {
+        "used": "5120",
+        "file": "12000",
+        "threshold": "4096",
+    }
+    await fake_app.push(
+        {
+            "type": "database",
+            "database": {**LARGE, "large": False, "used_mb": 2000.0},
+        }
+    )
+    await wait_for(hass, lambda: not issues(hass))
+
+
+async def test_a_hello_sets_the_database_issue(
+    hass: HomeAssistant, fake_app: FakeApp
+) -> None:
+    fake_app.revision = 13
+    fake_app.hello_extra = {"database": LARGE}
+    entry = await setup_entry(hass, fake_app)
+    await wait_for(hass, lambda: len(issues(hass)) == 1)
+    # A hello without the field (an older app) keeps the issue.
+    fake_app.hello_extra = {"database": None}
+    connects = fake_app.connects
+    await fake_app.drop()
+    await wait_for(hass, lambda: fake_app.connects > connects)
+    await hass.async_block_till_done()
+    assert len(issues(hass)) == 1
+    # A hello before the first read of the app (large null) keeps the issue.
+    fake_app.hello_extra = {"database": {**LARGE, "large": None}}
+    connects = fake_app.connects
+    await fake_app.drop()
+    await wait_for(hass, lambda: fake_app.connects > connects)
+    await hass.async_block_till_done()
+    assert len(issues(hass)) == 1
+    # A hello with a size that is not large removes it.
+    fake_app.hello_extra = {"database": {"large": False}}
+    connects = fake_app.connects
+    await fake_app.drop()
+    await wait_for(hass, lambda: fake_app.connects > connects)
+    await wait_for(hass, lambda: not issues(hass))
+    # The removal of the entry removes a raised issue.
+    await fake_app.push({"type": "database", "database": LARGE})
     await wait_for(hass, lambda: len(issues(hass)) == 1)
     assert await hass.config_entries.async_remove(entry.entry_id)
     await hass.async_block_till_done()

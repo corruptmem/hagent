@@ -685,10 +685,12 @@ describe("settings tabs", () => {
       screen.queryByText("Models and skills", { selector: "legend" }),
     ).not.toBeNull();
     expect(screen.queryByLabelText("Refusal fallback model")).toBeNull();
-    // No pipeline agent reads job models, and only code agents have the
-    // retention of audit and trace rows.
+    // No pipeline agent reads job models. The pipeline tab has the
+    // retention of its turns (TASK-219), not of audit and trace rows.
     expect(screen.queryByText("Job models", { selector: "legend" })).toBeNull();
-    expect(screen.queryByText("Retention", { selector: "legend" })).toBeNull();
+    expect(screen.getByText("Retention", { selector: "legend" })).toBeVisible();
+    expect(screen.getByLabelText("Turns per agent")).toBeVisible();
+    expect(screen.queryByLabelText("Turn records (days)")).toBeNull();
   });
 
   it("saves the code retention with null for each empty field", async () => {
@@ -715,6 +717,47 @@ describe("settings tabs", () => {
             shadow_write_days: null,
           },
         },
+      });
+    });
+  });
+
+  it("saves the pipeline retention with null for an empty field", async () => {
+    const api = settingsApi((call) =>
+      call.method === "PATCH" ? ok(makeSettings()) : undefined,
+    );
+    await openSettings("pipeline");
+    const cap = await screen.findByLabelText("Turns per agent");
+    await userEvent.type(cap, "1000");
+    await userEvent.click(
+      screen.getByRole("button", { name: "Save retention" }),
+    );
+    await waitFor(() => {
+      expect(api.calls).toContainEqual({
+        method: "PATCH",
+        path: "/api/settings",
+        body: {
+          "pipeline.pipeline_retention": {
+            turn_days: null,
+            turns_per_agent: 1000,
+          },
+        },
+      });
+    });
+  });
+
+  it("saves the database warning of the general tab", async () => {
+    const api = settingsApi((call) =>
+      call.method === "PATCH" ? ok(makeSettings()) : undefined,
+    );
+    await openSettings();
+    const warning = await screen.findByLabelText("Database warning (MiB)");
+    await userEvent.type(warning, "0");
+    await userEvent.click(screen.getByRole("button", { name: "Save warning" }));
+    await waitFor(() => {
+      expect(api.calls).toContainEqual({
+        method: "PATCH",
+        path: "/api/settings",
+        body: { database_warning_mb: 0 },
       });
     });
   });

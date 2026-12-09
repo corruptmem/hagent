@@ -80,6 +80,11 @@ sends. It keeps HA in step with the app:
   (severity warning). ``low`` false removes it, for example after a
   top-up. ``low`` null (no read yet) and a ``hello`` without the field
   change no issue.
+- Database size (link revision 13, TASK-219): the ``hello`` field and the
+  message ``database`` hold the used size of the app database. ``large``
+  true raises one repair issue for the installation (severity warning).
+  ``large`` false removes it. ``large`` null (no read yet) and a ``hello``
+  without the field change no issue.
 - State writes (TASK-179): a dispatcher signal is an HA event inside one
   process that the runtime sends to its entities. The signal
   ``signal_agents`` tells the platforms to add the entities of new agents,
@@ -110,6 +115,7 @@ from homeassistant.util import slugify
 from .const import (
     COMMAND_TIMEOUT,
     CREDIT,
+    DATABASE,
     DEVICE_MODEL,
     DOMAIN,
     EVENT_RESULT,
@@ -117,6 +123,7 @@ from .const import (
     ISSUE_AGENT_BUDGET,
     ISSUE_APPROVAL_DELIVERY,
     ISSUE_BLOCKED,
+    ISSUE_DATABASE_SIZE,
     ISSUE_INSTALLATION_BUDGET,
     ISSUE_LOW_CREDIT,
     MANUFACTURER,
@@ -269,6 +276,11 @@ def credit_issue_id(entry_id: str) -> str:
     return f"{ISSUE_LOW_CREDIT}_{entry_id}"
 
 
+def database_issue_id(entry_id: str) -> str:
+    """The ID of the repair issue of a large database (TASK-219)."""
+    return f"{ISSUE_DATABASE_SIZE}_{entry_id}"
+
+
 def issue_prefixes(entry_id: str) -> tuple[str, ...]:
     """The ID prefixes of all repair issues of a config entry."""
     return (
@@ -277,6 +289,7 @@ def issue_prefixes(entry_id: str) -> tuple[str, ...]:
         installation_issue_id(entry_id),
         delivery_issue_id(entry_id),
         credit_issue_id(entry_id),
+        database_issue_id(entry_id),
     )
 
 
@@ -309,6 +322,13 @@ def spent_budget(agent: Mapping[str, Any], scope: str) -> dict[str, Any] | None:
 def _usd(value: Any) -> str:
     try:
         return f"{float(value):.2f}"
+    except TypeError, ValueError:
+        return "?"
+
+
+def _mib(value: Any) -> str:
+    try:
+        return f"{float(value):.0f}"
     except TypeError, ValueError:
         return "?"
 
@@ -458,6 +478,9 @@ class HagentRuntime:
         credit = hello.get(CREDIT)
         if isinstance(credit, Mapping):
             self._sync_credit_issue(credit)
+        database = hello.get(DATABASE)
+        if isinstance(database, Mapping):
+            self._sync_database_issue(database)
         async_dispatcher_send(self.hass, signal_agents(self.entry.entry_id))
         for agent_id in agents:
             self._signal_agent(agent_id)
@@ -467,7 +490,7 @@ class HagentRuntime:
     @callback
     def on_message(self, msg: Mapping[str, Any]) -> None:
         """Handle an ``agent``, ``agent_removed``, ``result``,
-        ``approval_delivery`` or ``credit`` message."""
+        ``approval_delivery``, ``credit`` or ``database`` message."""
         kind = msg.get("type")
         if kind == "agent":
             agent = dict(msg["agent"])
@@ -502,6 +525,8 @@ class HagentRuntime:
             self._sync_delivery_issue(msg["problems"])
         elif kind == CREDIT and isinstance(msg.get(CREDIT), Mapping):
             self._sync_credit_issue(msg[CREDIT])
+        elif kind == DATABASE and isinstance(msg.get(DATABASE), Mapping):
+            self._sync_database_issue(msg[DATABASE])
 
     def _keep_outputs(self, old: Agent | None, new: dict[str, Any]) -> None:
         """Keep the last output list if an app of revision 2 left it out,
@@ -690,6 +715,33 @@ class HagentRuntime:
             translation_placeholders={
                 "balance": _usd(credit.get("balance_usd")),
                 "threshold": _usd(credit.get("threshold_usd")),
+            },
+        )
+
+    def _sync_database_issue(self, database: Mapping[str, Any]) -> None:
+        """Raise the repair issue of a large database while the app reports
+        ``large`` true, and remove it on ``large`` false (TASK-219). Another
+        value (``null``: the app has not read the size yet) changes no
+        issue."""
+        ident = database_issue_id(self.entry.entry_id)
+        large = database.get("large")
+        if large is False:
+            ir.async_delete_issue(self.hass, DOMAIN, ident)
+            return
+        if large is not True:
+            return
+        ir.async_create_issue(
+            self.hass,
+            DOMAIN,
+            ident,
+            is_fixable=False,
+            is_persistent=False,
+            severity=ir.IssueSeverity.WARNING,
+            translation_key=ISSUE_DATABASE_SIZE,
+            translation_placeholders={
+                "used": _mib(database.get("used_mb")),
+                "file": _mib(database.get("file_mb")),
+                "threshold": _mib(database.get("threshold_mb")),
             },
         )
 

@@ -903,14 +903,14 @@ async def test_assist_is_refused_for_an_agent_without_assist(env: Env) -> None:
 ROOM_SPEC = {"key": "room", "name": "Room", "platform": "sensor"}
 
 
-async def test_hello_keeps_protocol_1_and_adds_revision_12(env: Env) -> None:
+async def test_hello_keeps_protocol_1_and_adds_revision_13(env: Env) -> None:
     """An integration of revision 1 checks ``protocol == 1`` only, and
     ignores the new fields: it still connects."""
     agent = await env.agent(name="Heating")
     await env.outputs.create(agent.id, "output", ROOM_SPEC)
     ws = await env.connect()
     hello = await receive_type(ws, "hello")
-    assert (hello["protocol"], hello["revision"]) == (1, 12)
+    assert (hello["protocol"], hello["revision"]) == (1, 13)
     [snapshot] = hello["agents"]
     [output] = snapshot["outputs"]
     assert (output["key"], output["platform"], output["value"]) == (
@@ -1181,6 +1181,27 @@ async def test_the_hello_and_a_message_send_the_credit_balance(env: Env) -> None
         "balance_usd": 2.5,
         "threshold_usd": 5.0,
     }
+    await ws.close()
+
+
+async def test_the_hello_and_a_message_send_the_database_size(env: Env) -> None:
+    """TASK-219 (revision 13): each ``hello`` holds the database size, and a
+    change of its large state sends the message ``database``. The
+    integration raises one repair issue while ``large`` is true."""
+    ws = await env.connect()
+    hello = await receive_type(ws, "hello")
+    # No reader: no read yet, so the integration changes no issue.
+    assert hello["database"]["large"] is None
+    await ws.close()
+    state = {"large": True, "used_mb": 5000.0, "file_mb": 12000.0, "threshold_mb": 4096}
+    env.link.database = lambda: state
+    ws = await env.connect()
+    hello = await receive_type(ws, "hello")
+    assert hello["database"] == state
+    state = {**state, "large": False, "used_mb": 2000.0}
+    env.link.database_changed()
+    message = await receive_type(ws, "database")
+    assert message["database"] == state
     await ws.close()
 
 
