@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-08 18:07'
-updated_date: '2026-12-09 14:46'
+updated_date: '2026-12-09 14:53'
 labels:
   - machine
   - backup
@@ -62,4 +62,6 @@ Evidence:
 Decisions (spec section 11.1, as built): daily version is an app task, not snapshots.schedule (cap rule of 5.8); no Incus expiry (it would remove the /mnt/broken source); reason in the snapshot name; definition-change save in converge only for a higher definition version; restore re-applies limits, root size and ports and removes a restored /mnt/broken device; device removal by GET and PUT with If-Match; restore retries 'In use' up to 5 times (seen twice on the VM, cause unknown); export gzip level 6.
 
 Open: the export needs the read-only pool snapshot mount in the app container (drop-in updated in deploy/machine); the VM install unit was not changed, so the export route answers 503 export_unavailable there until the operator adds the mount.
+
+Review fix (commit after 478ed2c6): a revert whose restore or /mnt/broken mount fails starts the machine again when the agent is on, then the error goes to the operator (test with the fake). Correction: Incus refused the restore with 'In use' in three runs in a row on the VM (not two), then not again.
 <!-- SECTION:NOTES:END -->
