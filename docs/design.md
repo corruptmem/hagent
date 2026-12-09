@@ -213,7 +213,8 @@ name. It asks the harness of the agent. Only the components of one harness
 ask whether an agent is of their own kind (`CODE.owns`).
 
 **Descriptor.** A harness descriptor is the static data of a harness: the
-kind name, a title and a set of features. A feature names one thing that
+kind name, a title, a set of features, the harness fields that the kind
+takes, and the data of the UI (TASK-208.3). A feature names one thing that
 the surface may do for an agent of the harness. Examples: `repository`
 (the agent has a git repository), `worker` (the agent code runs on a
 worker), `conversation` (a chat message goes into one persistent
@@ -223,11 +224,35 @@ conversation, and a held chat message survives a restart), `pins`,
 the descriptors by kind. The module `harness/kinds.py` registers the two
 built-in descriptors.
 
+A **harness field** is a definition field that only some harnesses take:
+`operator_instructions`, `library_skills`, `models.jobs` and
+`models.summary` (`HARNESS_FIELDS`). The descriptor names the harness
+fields of its kind (`definition_fields`). `mode = "shadow"` and
+`concurrency.mode = "parallel"` are values, not fields, so they stay
+features (`shadow_mode`, `parallel`).
+
 The registry has no app imports. So the agent definition reads it: the
-field `kind` accepts the kind of each registered harness, and the
-definition checks ask features. Example: `mode = "shadow"` needs the
-feature `shadow_mode`. The error texts and the JSON schema of the
-definition are the same as before the change.
+field `kind` accepts the kind of each registered harness. A definition
+cannot set a harness field that its kind does not take, and the mode
+checks ask features. The error texts name the field or the feature, not a
+kind (TASK-208.3). The JSON schema of `GET api/agents/schema` is the same
+as before the change.
+
+**UI data.** The descriptor also holds the data of the UI: the common
+fields that the harness does not read (`hidden_fields`), the screens below
+the Code tab (`tabs`), the chat commands of the harness (`commands`) and
+the default of the New agent button (`new_agent_default`).
+`GET api/harnesses` serves the descriptors with a definition schema for
+each kind. The frontend builds the agent screens, the New agent button
+and the definition view from them. Each harness has its own folder in
+`frontend/src/harnesses/`, with its own creation screen. A frontend test
+fails on a kind check outside these folders.
+
+**Availability.** A descriptor can name a prerequisite check. The app
+runs each check once at start, with its configuration. A harness with a
+failed check is **unavailable**: the route reports it with a reason, the
+UI shows it disabled, and the router refuses each invocation of its agents
+with `harness_unavailable`.
 
 **Runtime protocol.** The router is the part of the surface that runs
 invocations. It holds one runtime registry (`router.harnesses`). It binds

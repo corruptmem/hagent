@@ -68,8 +68,10 @@ To test the build with the app, run `npm run build`. The app serves
   stale (`codeKeys`): a turn commits to the repository.
 - `src/lazyScreens.ts` loads each screen that is not on the first view as
   its own chunk: the Code view, the pipeline screens, the report, the
-  trace, the rules, Settings, a knowledge store, a skill and the new-agent
-  form. The router imports these screens only from that file. The chat
+  trace, the rules, Settings, a knowledge store and a skill. The router
+  imports these screens only from that file. The creation screen of each
+  harness is its own chunk too (`src/harnesses/registry.ts`), and
+  `preloadScreens` loads it. The chat
   and the agents list stay in the main bundle. While a chunk loads, the
   screen place shows `PagePending`: no text and no motion. When the
   browser is idle after the first view, `preloadScreens` loads every
@@ -81,9 +83,35 @@ To test the build with the app, run `npm run build`. The app serves
   (`hagent.agent-kinds` in `localStorage`, `src/api/prefetch.ts`). The
   kind of an agent never changes, but the stored kind can outlive the
   agent. So a 404 of the agent removes the stored kind, and a cached
-  agents list without the agent wins over the stored kind. A screen that picks its view by the
-  kind (the chat, the Code tab, the workspace) uses `useAgentKind`, so it
-  shows its view before the agent request ends.
+  agents list without the agent wins over the stored kind. The browser
+  also keeps the last harness descriptors (`hagent.harnesses`,
+  `src/api/harnessStore.ts`). The descriptors query starts with them and
+  loads them again. A screen that picks its view by the harness (the chat,
+  the Code tab, the workspace) uses `useAgentHarness`, so it shows its
+  view before the agent request ends.
+- **Harnesses** (TASK-208.3, design section 6.3). `GET api/harnesses`
+  gives the descriptor of each harness. A shared component asks the
+  descriptor (`src/harnesses/descriptors.ts`): a feature (`hasFeature`), a
+  screen below the Code tab (`hasTab`), a chat command (`hasCommand`) or a
+  definition field (`takesField`, `showsField`). It never compares the
+  kind of an agent with a kind name. Only the components in the folder of
+  one harness (`src/harnesses/<kind>/`) know their kind.
+  `src/kindChecks.test.ts` fails on a kind check outside these folders.
+- Each harness registers its UI parts in its folder (`index.ts`,
+  `registerHarnessUi`). Today a part is the creation screen
+  (`/agents/new/<kind>`). `/agents/new` opens the screen of the main part
+  of the New agent button. A new harness adds its folder and one import
+  in `src/harnesses/index.ts`; no shared component changes.
+- The New agent button is a split button (`NewAgentButton`). The main part
+  makes an agent of the default harness (`new_agent_default`), or of the
+  first available harness when the default one is unavailable. The menu
+  lists the other harnesses. An unavailable harness shows disabled, with
+  its reason.
+- An agent of an unavailable harness shows the chip "Unavailable" in the
+  agents list, and a note with the reason above each of its screens.
+- `src/test/fixtures/harnesses.json` is the body of `GET api/harnesses`
+  without the schemas. A Python test keeps it equal to the app, and the
+  fake API serves it.
 - The agent changes its own definition. The Definition tab
   (`src/screens/definition/`) is a read-only view. The operator changes
   only the on/off state and the operator instructions of a code agent.
@@ -91,7 +119,8 @@ To test the build with the app, run `npm run build`. The app serves
   only that field changed. Do not add an edit control for another
   definition field.
 - Each row of the definition view has a `data-path` attribute: the path of
-  its `DEFINITION_FIELDS` entry. A test checks that a row shows each field
+  its `DEFINITION_FIELDS` entry. The view shows the operator instructions
+  and the library skills controls when the kind takes the field. A test checks that a row shows each field
   of `src/test/fixtures/defaults.json`. A Python test keeps that fixture
   equal to `GET api/agents/defaults`, except `budget.daily_usd`, which the
   app takes from the settings.
@@ -205,7 +234,9 @@ To test the build with the app, run `npm run build`. The app serves
   the chat polls it is in the cache in the full form, so the open steps
   keep their texts at the end of the turn.
 - The chat route starts the request of the newest turns together with the
-  agent request when the kind of the agent is known (`prefetchChat`).
+  agent request when the kind of the agent is known (`prefetchChat`) and
+  its harness has the feature `conversation`. The stored descriptors give
+  the feature at once; with none, the request waits for the descriptors.
   With no known kind it waits for the agent: a pipeline agent never reads
   the conversation. While the first page loads, the chat shows the
   outline of two turns (`TurnsSkeleton`), not the word "Loading". The
@@ -585,12 +616,13 @@ Classes for the other patterns:
 | Path                                                                     | Screen                       | Content                                                                                                                                                                                                                              |
 | ------------------------------------------------------------------------ | ---------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `agents`                                                                 | `AgentsList`                 | The agents and the open pins. Create, copy, turn on or off, delete.                                                                                                                                                                  |
+| `agents/new`, `agents/new/<kind>`                                        | `NewAgentScreen`             | The creation screen of a harness. `agents/new` opens the one of the default harness.                                                                                                                                                 |
 | `agents/<id>`                                                            | (redirect)                   | Opens the chat of the agent.                                                                                                                                                                                                         |
 | `agents/<id>/chat`                                                       | `Chat`                       | The chat with the agent (see "Chat screen" and "Slash commands"). `?view=<name>` opens a slash-command view.                                                                                                                         |
 | `agents/<id>/code`                                                       | `CodeView`, `Pipeline`       | The repository of a code agent (see "Code view"). The pipeline of a pipeline agent.                                                                                                                                                  |
 | `agents/<id>/report`                                                     | `Report`                     | The totals of the last 24 hours, the cost of each day (7 or 30 days) and the runs. `?trace=<id>` opens a trace in a side panel.                                                                                                      |
 | `agents/<id>/invocations/<id>`                                           | `Trace`                      | One invocation: inputs, the rule spec or the agent turns with their model messages, each tool call with its scope decision, each compaction, the result and the cost.                                                                |
-| `agents/<id>/pipeline`, `versions`, `rules`, `rules/<rule>`, `workspace` | pipeline screens             | The screens of a pipeline agent. A code agent opens its definition view.                                                                                                                                                             |
+| `agents/<id>/pipeline`, `versions`, `rules`, `rules/<rule>`, `workspace` | pipeline screens             | The screens of a pipeline agent (`tabs`). Another agent opens its definition view.                                                                                                                                                   |
 | `knowledge`, `knowledge/<id>`                                            | `KnowledgeList`, `StoreView` | The stores and one store in the shared file explorer (see "File explorer"). The `/knowledge` view of the chat shows the list too.                                                                                                    |
 | `skills`, `skills/<id>`                                                  | `SkillsList`, `SkillView`    | The skills. The `/skills` view of the chat shows the list too.                                                                                                                                                                       |
 | `settings`                                                               | `Settings`                   | The theme of this browser, API keys, the embedding model, budgets, pin notices, price overrides, decision models, the prompt cache lifetimes and the code sandbox. Modified marks, reset actions and the settings history with Undo. |
@@ -649,13 +681,16 @@ An agent has three tabs in the top bar: Chat, Code and Report
 "Slash commands").
 
 - The Code tab of a pipeline agent shows its pipeline.
-- A code agent has no Pipeline, Rules or Versions screen (`PipelineOnly`,
-  TASK-66.13.2). For a code agent, these routes open the definition and
-  send no request of the screen.
-- The definition view of a code agent hides each field of
-  `RETIRED_FOR_CODE` (`src/definitionKinds.ts`): the code runtime does
-  not read them. A field that the code runtime starts to read must leave
-  the list. A pipeline agent shows every field.
+- The Code tab shows the first screen of the harness (`tabs`): the
+  repository, or the pipeline. Each other screen below the Code tab
+  (Pipeline, Rules, Versions, Workspace) shows only when the descriptor
+  names it (`HarnessTab`, TASK-66.13.2, TASK-208.3). For another agent,
+  these routes open the definition and send no request of the screen.
+- The definition view hides the `hidden_fields` of the descriptor (the
+  common fields that the harness does not read) and its `other_fields`
+  (the harness fields of other harnesses). A field that the code runtime
+  starts to read must leave the `hidden_fields` of the code harness
+  (`app/src/hagent_app/harness/kinds.py`).
 
 ### Slash commands
 
@@ -698,8 +733,10 @@ command never goes to the agent.
 - An **action** command runs at once: `/shadow`, `/enable` and, for a
   pipeline agent, `/review`. `/live`, `/disable` and `/compact` ask
   first. One status line shows the result.
-- `/goal`, `/shadow` and `/live` are for code agents only. `/review` is
-  for pipeline agents only.
+- A command with `harness: true` (`views.ts`) shows only for an agent of
+  a harness that names it in `commands`: today `/goal`, `/plan`,
+  `/shadow` and `/live` for code agents, and `/review` for pipeline
+  agents.
 
 ### Model picker
 
