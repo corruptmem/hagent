@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-08 18:06'
-updated_date: '2026-12-09 09:20'
+updated_date: '2026-12-09 10:36'
 labels:
   - machine
   - frontend
@@ -28,9 +28,9 @@ The machine agent writes chat messages, status and progress as AG-UI events, and
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 The operator chats with a machine agent and sees its status and progress live
-- [ ] #2 An MCP Apps view renders in a sandboxed frame and cannot read the hagent UI (test)
-- [ ] #3 The surface records the chat for Inspect, as for the other harnesses
+- [x] #1 The operator chats with a machine agent and sees its status and progress live
+- [x] #2 An MCP Apps view renders in a sandboxed frame and cannot read the hagent UI (test)
+- [x] #3 The surface records the chat for Inspect, as for the other harnesses
 <!-- AC:END -->
 
 ## Implementation Plan
@@ -55,4 +55,14 @@ Spike TASK-210.1 (docs/research/2026-12-09-machine-runtime-spike.md): no runtime
 Spec TASK-210.2 (docs/design-machine.md, sections 5.7, 7, 9, 12): AG-UI 1.0 inbound: the app POSTs RunAgentInput to the agent's 'agui' port (forwardedProps.hagent carries source, invocation_id, result_schema); /ui/events for runs the agent starts; pins on /ui/pins; interrupts shown as pins and answered with resume. MCP Apps 2026-01-26 (not A2UI): views only on the sandbox origin (second listener) with CSP sandbox and no allow-same-origin; double-frame proxy; view tools/call forwarded to the 'mcp' port. Management API: refuse foreign Origin, require Origin or X-Hagent-UI on writes. Check how Pydantic AI 2.80 puts MCP Apps results into ACTIVITY_SNAPSHOT.
 
 Moved from TASK-210.3: the result path value 'machine' (needs the invocations.path CHECK table rebuild migration), Feature.CONVERSATION and the conversation refactor, the Settings action 'check again' for the availability check.
+
+Builder result (TASK-210.5, branch machine-ui, commits e04f51cd 7745b5f3 bb0c07e2 74e99a01 and the docs commit):
+- Chat over AG-UI: the agent declares agui and mcp ports via channel /ports (bind=host proxy devices under the allowlist). RunAgentInput with forwardedProps.hagent; result from CUSTOM hagent.result or the last assistant text, result_schema check; RUN_ERROR; machine_busy. Every event recorded (machine_runs, machine_run_events; surface package agui_runs). /ui/events and /ui/thread for agent-started runs.
+- Path machine without a table rewrite: invocations.machine_path flag (ADD COLUMN) with the stand-in agent_turn; router/store maps it in one place.
+- Frontend: the harness registry has a runView part; the chat thread provides it through a context, so no entry checks the kind. The machine folder renders text, tool groups, reasoning, errors, interrupts and MCP Apps views.
+- MCP Apps: sandbox origin per agent (machine.origin_port_first..last, 18000-18999, machine_origins), proxy page only with an HMAC token for the agent and UI origin, CSP default-src 'none' + frame-ancestors, inner frame sandbox=allow-scripts only. View requests UI -> /api/agents/<id>/machine/mcp -> mcp port, tool_audit row each. Origin check on the API while the machine harness runs; the UI sends X-Hagent-UI.
+- Deviations (docs/design-machine.md 9.1): sandbox port given at the first view, not at create; view HTML read from the mcp port each time, not stored; declared view CSP not applied; Origin check off while the harness does not run (HA app installs).
+- Disk-full fix: the port device makes backup.yaml larger; on a full volume Incus can give 'saving config file for the container failed' with no cause. disk_full matches it now.
+Evidence: tests/test_machine_chat.py, test_machine_views.py, test_migration_machine_chat.py, test_machine_shell.py; cross-cutting set 518 passed (one json_response finding fixed, then green); frontend check 673 passed; Chrome check of a hostile view (all reads and fetches blocked); VM: test_machine_incus 16/16 three runs in a row, install UI 200 and link connections 1 before and after, no test machines left. Screenshots in the scratchpad shots-210.5.
+Left: TASK-210.10 (pins over /ui/pins, interrupts as pins with resume, stored view HTML, declared view CSP, busy retry with backoff, conversation refactor behind the harness interface, Settings 'check again').
 <!-- SECTION:NOTES:END -->

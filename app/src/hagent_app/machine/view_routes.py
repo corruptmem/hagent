@@ -21,7 +21,7 @@ from urllib.parse import quote
 from aiohttp import web
 
 from hagent_app.harness.kinds import MACHINE
-from hagent_app.http.errors import ApiError
+from hagent_app.http.errors import ApiError, json_response, read_json
 from hagent_app.machine.endpoint import EndpointBusyError, EndpointError
 from hagent_app.machine.origins import PROXY_PATH, OriginError, valid_ui_origin
 from hagent_app.tools.audit import MACHINE_ORIGIN, AuditCall
@@ -80,7 +80,7 @@ class ViewRoutes:
             raise ApiError(503, "origin_unavailable", str(err)) from err
         token = origins.tokens.make(agent.id, ui_origin)
         origin = f"{request.scheme}://{_hostname(request.host)}:{port}"
-        return web.json_response(
+        return json_response(
             {
                 "agent_id": agent.id,
                 "origin": origin,
@@ -92,10 +92,7 @@ class ViewRoutes:
         agent, _, endpoints = await self._agent(request)
         if request.content_length is not None and request.content_length > MAX_BODY:
             raise ApiError(413, "too_large", "the request is too large")
-        try:
-            body = await request.json()
-        except ValueError as err:
-            raise ApiError(400, "bad_request", "the body is not JSON") from err
+        body = await read_json(request)
         method, params = _request(body)
         audit = self._audit()
         if audit is None:
@@ -119,7 +116,7 @@ class ViewRoutes:
             await audit.finish(row, "error", error=str(err))
             raise ApiError(502, "agent_error", str(err)) from err
         await audit.finish(row, "ok")
-        return web.json_response({"result": result})
+        return json_response({"result": result})
 
 
 def _request(body: Any) -> tuple[str, Mapping[str, Any]]:

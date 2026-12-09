@@ -869,6 +869,55 @@ could call the management API as the operator.
   stores it with the chat record. TASK-210.5 checks the exact event
   content against Pydantic AI 2.80.
 
+### 9.1 As built in TASK-210.5
+
+TASK-210.5 built the views and the Origin check. These points differ
+from the rules above, or add to them:
+
+- **The event of a view.** Pydantic AI 2.80 sends one
+  `ACTIVITY_SNAPSHOT` event for each MCP Apps tool result. Its
+  `activityType` is `mcp-apps`. Its `content` holds `resourceUri`,
+  `toolInput`, `result` (the MCP `CallToolResult`), `serverId` and
+  `serverHash`. The event does not hold the HTML of the view.
+- **The HTML of a view.** The UI reads the HTML from the `mcp` port
+  (`resources/read`) each time it shows the view. The app does not store
+  it with the chat record yet. So a view of an old run shows only while
+  the agent serves the resource.
+- **The view policy.** Each view gets the strict default policy
+  (`default-src 'none'`, inline scripts and styles, images and fonts
+  from `data:`). The app does not apply the CSP that a view declares
+  (`connectDomains` and the other domain lists) yet.
+- **The sandbox port.** The app gives the port at the first view request
+  of the agent, not at the create of the agent, and keeps it
+  (`machine_origins`). The listener serves only the proxy page,
+  `/view-proxy`. The `ui` and `api` ports come with TASK-210.6.
+- **The proxy page token.** The proxy page needs a token from
+  `GET /api/agents/<id>/machine/view`. The token names the agent and the
+  UI origin, and holds an HMAC with a key of the process and an expiry
+  of one hour. The page has `frame-ancestors` of the UI origin, and
+  sends messages only to the UI origin. So a foreign page cannot frame
+  the proxy page and run HTML on the origin of an agent.
+- **The double frame.** The outer frame is the proxy page with
+  `allow-scripts allow-same-origin` on the sandbox origin. The inner
+  frame holds the view with `sandbox="allow-scripts"` only: the view has
+  an opaque origin. The inner frame is a `srcdoc` frame, so it inherits
+  the policy of the proxy page. The proxy also puts the policy into the
+  view as a `meta` element.
+- **The host side.** The UI answers `ui/initialize`, sends the tool
+  input and result, and forwards `tools/call` and `resources/read`. It
+  refuses each other request of a view (`ui/open-link`, `ui/message` and
+  the others) with the JSON-RPC error `-32601`.
+- **The Origin check** runs only while the machine harness runs. Only
+  then can a sandbox origin exist. On an HA app install, Ingress and the
+  HA login protect the API, and the check does not run.
+- **Publish the range.** The sandbox origins are on the host of the UI.
+  A container install must publish the port range on the same address as
+  the UI port (`deploy/machine/hagent.container.d-machine.conf`).
+- **Browser check.** In Chrome, a hostile view could not read the
+  document, the location or the storage of its parents, could not read
+  its own storage or cookies, and could not fetch the API of the UI or
+  the sandbox origin.
+
 ## 10. Egress
 
 - The machine has no network interface except `lo`, so no route out and
