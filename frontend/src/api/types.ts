@@ -649,9 +649,22 @@ export interface AgentSummary {
   mode?: AgentMode;
 }
 
+/**
+ * The runtime settings of a code agent from `[runtime]` of its agent.toml
+ * (TASK-82.2, docs/api.md "Agent object"). `values` holds the fields that
+ * the agent set; `effective` the value of each field that the app uses.
+ * null in `effective` is the installation default.
+ */
+export interface AgentRuntime {
+  values: Record<string, unknown>;
+  effective: Record<string, unknown>;
+}
+
 export interface Agent extends AgentSummary {
   definition: AgentDefinition;
   prompts: Prompts;
+  /** Null (or missing) for an agent with no agent.toml. */
+  runtime?: AgentRuntime | null;
 }
 
 export type VersionChange = "create" | "edit" | "copy" | "restore";

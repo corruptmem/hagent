@@ -140,6 +140,18 @@ class AgentRuntime:
                 continue
         return cls(values)
 
+    def to_json(self, definition: AgentDefinition) -> dict[str, Any]:
+        """The JSON form of the management API: ``values`` holds the fields
+        that the agent set, ``effective`` the value of each field that the
+        app uses (the value of the agent, else the definition value, else
+        the default of the app). ``null`` in ``effective`` is the
+        installation default."""
+        effective = self.apply(definition)
+        return {
+            "values": self.to_data(),
+            "effective": {p: value_of(effective, p) for p in FIELDS},
+        }
+
     def without(self, *paths: str) -> AgentRuntime:
         """A copy with no value for each field of ``paths``."""
         return AgentRuntime({p: v for p, v in self.values.items() if p not in paths})
@@ -173,3 +185,15 @@ class AgentRuntime:
         if "on_failure" in values:
             update["on_failure"] = OnFailure.model_validate(values["on_failure"])
         return definition.model_copy(update=update)
+
+
+def value_of(definition: AgentDefinition, path: str) -> Any:
+    """The JSON value of the runtime field ``path`` in ``definition``."""
+    if path == "models.chat":
+        return definition.models.chat.model_dump(mode="json", exclude_none=True)
+    if path == "models.cache_lifetime":
+        return definition.models.cache_lifetime
+    if path == "on_failure":
+        return definition.on_failure.model_dump(mode="json")
+    section, key = path.split(".", 1)
+    return getattr(definition, section).model_dump(mode="json")[key]

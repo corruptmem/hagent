@@ -2393,6 +2393,16 @@ The API returns an agent as this object:
   "prompts": {
     "review_prompt": {"text": "<effective text>", "level": "default"},
     "summary_instructions": {"text": "<effective text>", "level": "agent"}
+  },
+  "runtime": {
+    "values": {"concurrency.queue_size": 4},
+    "effective": {
+      "models.chat": {"provider": "openai", "model": "gpt-5-mini"},
+      "models.cache_lifetime": null,
+      "concurrency.mode": "queued",
+      "concurrency.queue_size": 4,
+      "...": "..."
+    }
   }
 }
 ```
@@ -2419,8 +2429,17 @@ The API returns an agent as this object:
   parent.
 - `prompts` holds the effective text of each prompt and the level that
   supplied it (see "Prompts").
+- `runtime` (TASK-82.2) holds the runtime settings of a code agent: the
+  `[runtime]` table of its last valid `agent.toml` (design-code-first
+  section 6). `values` holds each field that the agent set. `effective`
+  holds each field that the app uses: the value of the agent, else the
+  definition value (`models.chat`), else the default of the app. `null`
+  in `effective` is the installation default (the cache lifetime of the
+  settings, the tool-result threshold of the code turns). `runtime` is
+  `null` for an agent with no declarations (pipeline and machine).
 
-A list returns the same object without `definition` and `prompts`.
+A list returns the same object without `definition`, `prompts` and
+`runtime`.
 
 ### Prompts
 

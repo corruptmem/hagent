@@ -117,6 +117,41 @@ describe("definition view", () => {
     }
   });
 
+  it("shows the runtime settings that the agent sets in agent.toml", async () => {
+    // TASK-82.2: the app sends the value of each runtime field that it uses.
+    withAgent({
+      ...codeAgent(),
+      runtime: {
+        values: { "concurrency.queue_size": 4 },
+        effective: {
+          "models.chat": { provider: "openai", model: "gpt-5-mini" },
+          "models.cache_lifetime": null,
+          "concurrency.queue_size": 4,
+          on_failure: { mode: "fixed", value: "safe" },
+        },
+      },
+    });
+    const { container } = renderApp(`/agents/${AGENT_ID}/chat?view=definition`);
+    await screen.findByText(/Runtime \(set by the agent/);
+    const row = (path: string) =>
+      container.querySelector(`[data-runtime-path="${path}"]`);
+    expect(row("concurrency.queue_size")).toHaveTextContent("4");
+    expect(row("models.chat")).toHaveTextContent("Chat model");
+    expect(row("models.cache_lifetime")).toHaveTextContent(
+      "Installation default",
+    );
+    expect(row("on_failure.mode")).toHaveTextContent("fixed");
+    expect(row("on_failure.value")).toHaveTextContent("safe");
+    expect(row("on_failure")).toBeNull();
+  });
+
+  it("has no runtime settings for an agent without agent.toml", async () => {
+    withAgent(makeAgent());
+    renderApp(`/agents/${AGENT_ID}/chat?view=definition`);
+    await shown();
+    expect(screen.queryByText(/Runtime \(set by the agent/)).toBeNull();
+  });
+
   it("shows the model of each job of a code agent, else the chat model", async () => {
     const agent = codeAgent();
     agent.definition.models = {

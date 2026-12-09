@@ -11,6 +11,7 @@ import { harnessView } from "../settings/scopes";
 import type {
   Agent,
   AgentDefinition,
+  AgentRuntime,
   HarnessDescriptor,
 } from "../../api/types";
 import { ErrorMessage } from "../../components/ErrorMessage";
@@ -18,7 +19,13 @@ import { Intro } from "../../components/helpText";
 import { Readable, ShowRaw } from "../../components/ShowRaw";
 import { Loading } from "../../components/ui";
 import { getPath, issuePath } from "../../definition";
-import { DEFINITION_FIELDS, NOTES } from "../../help";
+import {
+  DEFINITION_FIELDS,
+  INSTALLATION_DEFAULT,
+  NOTES,
+  RUNTIME_FIELDS,
+  RUNTIME_TITLE,
+} from "../../help";
 import { ago, useAgentNames, when } from "../inspect/format";
 import { LibrarySkills } from "./LibrarySkills";
 import { type JobDefaults, SECTIONS, rowsOf, rowText } from "./rows";
@@ -76,8 +83,64 @@ export function DefinitionView({ agentId }: { agentId: string }) {
       <ShowRaw label="Definition" value={a.definition}>
         <Sections definition={a.definition} harness={harness} />
       </ShowRaw>
+      {a.runtime ? <RuntimeSettings runtime={a.runtime} /> : null}
     </section>
   );
+}
+
+/**
+ * The runtime settings that a code agent sets in `[runtime]` of its
+ * agent.toml (TASK-82.2): read-only, the value that the app uses.
+ */
+function RuntimeSettings({ runtime }: { runtime: AgentRuntime }) {
+  return (
+    <ShowRaw label="Runtime settings" value={runtime}>
+      <details className="definition-section" data-section="runtime">
+        <summary>{RUNTIME_TITLE}</summary>
+        <dl className="definition-rows">
+          {runtimeRows(runtime.effective).map(([path, value]) => {
+            const entry = RUNTIME_FIELDS[path] ?? DEFINITION_FIELDS[path];
+            return (
+              <div key={path} data-runtime-path={path}>
+                <dt title={entry?.help}>
+                  {entry?.label || entry?.name || path}
+                </dt>
+                <dd>
+                  {value === null && INSTALLATION_PATHS.has(path) ? (
+                    <span className="muted">{INSTALLATION_DEFAULT}</span>
+                  ) : (
+                    <Readable value={value} />
+                  )}
+                </dd>
+              </div>
+            );
+          })}
+        </dl>
+      </details>
+    </ShowRaw>
+  );
+}
+
+/** The runtime fields whose null value is the installation default. */
+const INSTALLATION_PATHS = new Set([
+  "models.cache_lifetime",
+  "tool_results.threshold_chars",
+]);
+
+/**
+ * The rows of the runtime settings: `on_failure` is one runtime field, but
+ * the view shows its mode and its value as two rows, like the definition.
+ */
+function runtimeRows(effective: Record<string, unknown>): [string, unknown][] {
+  return Object.entries(effective).flatMap(([path, value]) => {
+    if (path !== "on_failure" || typeof value !== "object" || !value)
+      return [[path, value] as [string, unknown]];
+    const { mode, value: fixed } = value as { mode?: unknown; value?: unknown };
+    return [
+      ["on_failure.mode", mode ?? null],
+      ["on_failure.value", fixed ?? null],
+    ] as [string, unknown][];
+  });
 }
 
 /** The on/off switch of the agent. */

@@ -19,6 +19,7 @@ from typing import Any
 import pytest
 from hagent_app.agents import Agent
 from hagent_app.agents import runtime as ceilings
+from hagent_app.agents.api import _summary_json, agent_json
 from hagent_app.agents.definition import AgentDefinition
 from hagent_app.agents.runtime import FIELDS, AgentRuntime
 from hagent_app.code.agent_toml import Declarations, Message, parse
@@ -181,6 +182,29 @@ async def test_the_runtime_applies_and_the_agent_reads_it(s: Sync) -> None:  # n
     assert applied[-1]["detail"]["items"] == [
         {"op": "removed", "kind": "setting", "name": "runtime.concurrency.queue_size"}
     ]
+
+
+async def test_the_agent_api_shows_the_runtime(s: Sync) -> None:  # noqa: F811
+    """The agent object holds the runtime values of the agent and the value
+    of each field that the app uses. A list leaves them out."""
+    agent = await s.agent()
+    data = agent_json(await s.env.agents.get(agent.id))
+    # An agent with no applied agent.toml has an empty runtime.
+    assert data["runtime"]["values"] == {}
+    assert set(data["runtime"]["effective"]) == set(FIELDS)
+    await s.apply(agent, RUNTIME)
+    current = await s.env.agents.get(agent.id)
+    data = agent_json(current)
+    assert data["runtime"]["values"]["concurrency.queue_size"] == 3
+    effective = data["runtime"]["effective"]
+    assert effective["concurrency.queue_size"] == 3
+    assert effective["concurrency.coalesce_max_changes"] == 100
+    assert effective["models.chat"]["model"] == "claude-sonnet-5-5"
+    assert effective["on_failure"] == {"mode": "fixed", "value": 21.5}
+    json.dumps(data)
+    assert "runtime" not in _summary_json(current)
+    pipeline = await s.env.agent(kind="pipeline")
+    assert agent_json(await s.env.agents.get(pipeline.id))["runtime"] is None
 
 
 async def test_a_bad_field_keeps_its_last_valid_value(s: Sync) -> None:  # noqa: F811

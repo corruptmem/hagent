@@ -80,6 +80,11 @@ def agent_json(agent: Agent, settings: PromptSettings | None = None) -> dict[str
         "pipeline_version": agent.pipeline_version,
         "parent_agent_id": agent.parent_agent_id,
         "prompts": effective_prompts(agent.definition, settings),
+        # TASK-82.2: the runtime settings of agent.toml, for an agent with
+        # declarations, else null.
+        "runtime": (
+            None if agent.runtime is None else agent.runtime.to_json(agent.definition)
+        ),
     }
 
 
@@ -87,6 +92,7 @@ def _summary_json(agent: Agent) -> dict[str, Any]:
     data = agent_json(agent)
     del data["definition"]
     del data["prompts"]
+    del data["runtime"]
     # The kind and mode let the agents list show them without a fetch of
     # each definition (TASK-73).
     data["kind"] = agent.definition.kind

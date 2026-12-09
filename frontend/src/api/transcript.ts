@@ -94,9 +94,9 @@ export interface TurnPost {
 
 /** One change of an apply of agent.toml as fields (TASK-162). */
 export interface UpdateItem {
-  /** `added`, `changed`, `removed`, `turned on` or `turned off`. */
+  /** `added`, `set`, `changed`, `removed`, `turned on` or `turned off`. */
   op: string;
-  /** `trigger`, `output`, `device` or `input`. */
+  /** `trigger`, `output`, `device`, `input` or `setting` (TASK-82.2). */
   kind: string;
   name: string;
   detail?: string;
