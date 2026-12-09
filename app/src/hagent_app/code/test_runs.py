@@ -98,7 +98,6 @@ from hagent_app.code.runtree import MAX_FILES, allow_group_search, allow_search
 from hagent_app.code.worker import worker_tasks
 from hagent_app.repos.accepted import AcceptedView, read_accepted
 from hagent_app.repos.brain import BRAIN_DIR, BrainError, is_brain_path
-from hagent_app.repos.render import PROTECTED_PATHS
 from hagent_app.repos.tree import Refusal
 from hagent_app.sandbox.launcher import (
     ENV_MOUNT,
@@ -272,13 +271,12 @@ def copy_tree_for_test(  # noqa: PLR0913 - one argument for each part of the cop
     TASK-109). A refused file stays out (design-code-first 5.4).
     """
     result = TreeCopy()
-    protected = set(PROTECTED_PATHS)
     for raw in sorted(set(names)):
         path = _path_of(raw)
         if path is None:
             result.refused.append((raw.decode("utf-8", "replace")[:200], "path"))
             continue
-        if path in protected or path.split("/", 1)[0] == "env":
+        if path.split("/", 1)[0] == "env":
             continue
         if is_brain_path(path):
             # The history stays out of the copy (TASK-66.18): it would use

@@ -50,7 +50,6 @@ from pathlib import Path
 
 from hagent_app.backup.gate import GIT_WRITES
 from hagent_app.repos.brain import BRAIN_DIR
-from hagent_app.repos.render import PROTECTED_PATHS
 
 _LOG = logging.getLogger(__name__)
 
@@ -228,24 +227,9 @@ APP = Identity("app", "app@hagent.invalid")
 # The pathspec of the whole tree without the brain folder (``repos/brain.py``):
 # the app writes and commits it, so it is never a dirty file of the agent.
 # The exclude ignores case, as ``brain.is_brain_path`` and the agent commit
-# (``agent_git.is_protected``) do. So a path such as ``.HAGENT/x`` that the
+# (``brain.is_brain_path``) do. So a path such as ``.HAGENT/x`` that the
 # agent commit skips is not a dirty file either.
 NOT_BRAIN = ("--", ":(top)", f":(top,exclude,icase){BRAIN_DIR}")
-# The first parts of the protected paths, as the sync writes them.
-_PROTECTED_TOPS = frozenset(p.split("/", 1)[0] for p in PROTECTED_PATHS)
-_PROTECTED_LOWER = frozenset(top.lower() for top in _PROTECTED_TOPS)
-
-
-def _other_case_protected(path: str) -> bool:
-    """True for a path whose first part is a protected top in another case
-    (for example ``CORE.TOML`` or ``Env/x``). The agent commit skips it, as
-    ``agent_git.is_protected`` ignores case, and the sync does not restore
-    it. So it is never a dirty file of the agent. The exact protected paths
-    stay dirty files: the sync repairs them."""
-    top = path.split("/", 1)[0]
-    return top.lower() in _PROTECTED_LOWER and top not in _PROTECTED_TOPS
-
-
 # The author of each commit of a protected file (design-code-first 7.2).
 OPERATOR = Identity("operator", "operator@hagent.invalid")
 
@@ -717,7 +701,7 @@ class Git:
         *,
         removed: Sequence[str] = (),
         reset_index: bool = False,
-        executable: Collection[str] = (),
+        executable: Collection[str] | None = None,
     ) -> str | None:
         """Commit ``files`` (path to bytes) on top of ``main``.
 
@@ -736,7 +720,9 @@ class Git:
 
         ``removed`` names paths that the commit removes. Each path of
         ``files`` in ``executable`` gets the mode 100755, each other path
-        100644 (TASK-205). With
+        100644 (TASK-205). With no ``executable`` (the commits of the app
+        and of the operator), each path keeps its mode of ``main``, and a
+        new path gets 100644 (TASK-216). With
         ``reset_index``, step 5 makes the whole index of the repository name
         the tree of the new commit (``git.commit`` of the agent: the app
         never stages a change, so the index has no other content to keep).
@@ -777,15 +763,36 @@ class Git:
             )
         return new
 
+    async def _main_executable(self, paths: Collection[str]) -> set[str]:
+        """The paths of ``paths`` that have the mode 100755 in ``main``."""
+        if not paths:
+            return set()
+        # Only the top parts of ``paths``: a brain commit names many files
+        # of one folder, and the rest of the tree needs no scan.
+        tops = sorted({path.split("/", 1)[0] for path in paths})
+        specs = [f":(top,literal){top}" for top in tops]
+        out = await self.run(
+            "ls-tree", "-r", "-z", "--full-tree", BRANCH_REF, "--", *specs
+        )
+        found: set[str] = set()
+        for record in out.split(b"\0"):
+            meta, _, name = record.partition(b"\t")
+            if meta.startswith(b"100755 "):
+                path = name.decode("utf-8", "surrogateescape")
+                if path in paths:
+                    found.add(path)
+        return found
+
     async def _tree_with(
         self,
         files: Mapping[str, bytes],
         removed: Sequence[str] = (),
-        executable: Collection[str] = (),
+        executable: Collection[str] | None = (),
     ) -> tuple[str, list[str]]:
         """The tree of ``main`` with ``files`` (path to bytes) and without
         ``removed``, and the ``--cacheinfo`` arguments of the files. A path
         in ``executable`` gets the mode 100755, each other file 100644.
+        With ``executable`` ``None``, each path keeps its mode of ``main``.
 
         ``hash-object --no-filters`` stores each blob from stdin, and a
         temporary index in the git directory builds the tree. Git reads no
@@ -797,6 +804,8 @@ class Git:
             )
             for path, data in files.items()
         }
+        if executable is None:
+            executable = await self._main_executable(files.keys())
         cacheinfo = [
             arg
             for path, sha in blobs.items()
@@ -949,8 +958,7 @@ class Git:
         """The changes that no commit holds: the two status letters and the
         path of each changed file (``git status --porcelain``). The brain
         paths do not count: only the app writes and commits them
-        (``NOT_BRAIN``). A protected top in another case does not count
-        either (``_other_case_protected``)."""
+        (``NOT_BRAIN``)."""
         out = await self.run(
             "status", "--porcelain=v1", "-z", "--untracked-files=all", *NOT_BRAIN
         )
@@ -963,8 +971,7 @@ class Git:
             if len(item) < 4:  # noqa: PLR2004 - two letters, a space, a path
                 continue
             status = item[:2]
-            if not _other_case_protected(item[3:]):
-                found.append((status, item[3:]))
+            found.append((status, item[3:]))
             if status[0] in {"R", "C"}:
                 # A rename or a copy: the next item is the old path.
                 index += 1

@@ -63,7 +63,6 @@ from pydantic_ai.exceptions import ModelRetry
 from hagent_app.code.repo_workspace import (
     BRAIN_REFUSAL,
     MAX_PATH_PARTS,
-    protected_part,
     room_error,
 )
 from hagent_app.code.test_runs import TestRunError
@@ -282,11 +281,9 @@ class _TreeTool(_HarnessTool):
     ) -> None:
         if parts and refuses_agent_write_parts(parts):
             raise ScopeDeniedError("protected_file", BRAIN_REFUSAL.format(path=path))
-        if not parts or protected_part(parts):
+        if not parts:
             raise ScopeDeniedError(
-                "protected_file",
-                f"{path} is a protected file of the operator. Only the "
-                "operator changes it.",
+                "protected_file", "the root of the working tree cannot change"
             )
         if (
             self.needs_hash

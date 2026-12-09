@@ -52,6 +52,8 @@ type RefusalReason = Literal[
 ]
 # The mode of each file that the app writes. A read refuses another mode.
 FILE_MODE = 0o600
+# The mode of a file that the owner can run (git mode 100755).
+EXEC_MODE = 0o700
 
 
 @dataclass(frozen=True, slots=True)
@@ -264,8 +266,17 @@ def make_folder(tree: Path, path: str, owner: int | None) -> None:
             os.close(fd)
 
 
-def write_file(tree: Path, path: str, data: bytes, owner: int | None) -> None:
-    """Write ``data`` to ``path`` in ``tree``, atomically (mode 0600).
+def write_file(
+    tree: Path,
+    path: str,
+    data: bytes,
+    owner: int | None,
+    *,
+    executable: bool = False,
+) -> None:
+    """Write ``data`` to ``path`` in ``tree``, atomically (mode 0600, or
+    0700 with ``executable``: the owner can run it, so a later commit keeps
+    the git mode 100755, TASK-216).
 
     It makes the folders above the file. It removes an entry that is in the
     way. Raise ``TreeError`` when the write fails.
@@ -280,7 +291,9 @@ def write_file(tree: Path, path: str, data: bytes, owner: int | None) -> None:
     try:
         for name in parts[:-1]:
             fds.append(_open_folder(fds[-1], name, owner))
-        _replace(fds[-1], parts[-1], data, owner)
+        _replace(
+            fds[-1], parts[-1], data, owner, EXEC_MODE if executable else FILE_MODE
+        )
     except OSError as err:
         msg = f"cannot write {path}: {err.strerror}"
         raise TreeError(msg) from err
@@ -289,14 +302,14 @@ def write_file(tree: Path, path: str, data: bytes, owner: int | None) -> None:
             os.close(fd)
 
 
-def _replace(dir_fd: int, name: str, data: bytes, owner: int | None) -> None:
+def _replace(dir_fd: int, name: str, data: bytes, owner: int | None, mode: int) -> None:
     temp = _TEMP_PREFIX + secrets.token_hex(8)
-    fd = os.open(temp, _NEW_FLAGS, FILE_MODE, dir_fd=dir_fd)
+    fd = os.open(temp, _NEW_FLAGS, mode, dir_fd=dir_fd)
     try:
         try:
             _chown(fd, owner)
             # The umask can remove bits from the mode of os.open.
-            os.fchmod(fd, FILE_MODE)
+            os.fchmod(fd, mode)
             view = memoryview(data)
             while view:
                 view = view[os.write(fd, view) :]
