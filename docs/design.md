@@ -2358,8 +2358,10 @@ A background task deletes these rows in short batches (`docs/api.md`,
 "Retention of pipeline rows"):
 
 - A turn of a live agent goes, with its tool calls and compactions, when
-  it is older than `turn_days` (default 30, the backtest window) or past
-  the newest `turns_per_agent` turns of the agent (default 2,000). The
+  it is older than `turn_days` (default 30) or past the newest
+  `turns_per_agent` turns of the agent (default 500). At 300 turns a day,
+  the cap deletes turns after less than 2 days, long before the age rule.
+  A backtest case of a pruned turn then reads its context live. The
   harness setting `pipeline_retention` holds both values. The rule keeps a
   running turn, the newest turn, and (by the cap) each turn of the last
   day. The history entries and epochs stay: they are the memory of the

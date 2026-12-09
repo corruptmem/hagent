@@ -1,4 +1,4 @@
-"""Messages of the integration link, version 1, revision 11. See ``docs/link.md``.
+"""Messages of the integration link, version 1, revision 13. See ``docs/link.md``.
 
 Each message is one JSON object in one WebSocket text frame. ``type`` names
 the message. A command from the integration has an integer ``id``. The app

@@ -727,7 +727,7 @@ describe("settings tabs", () => {
     );
     await openSettings("pipeline");
     const cap = await screen.findByLabelText("Turns per agent");
-    await userEvent.type(cap, "500");
+    await userEvent.type(cap, "1000");
     await userEvent.click(
       screen.getByRole("button", { name: "Save retention" }),
     );
@@ -738,7 +738,7 @@ describe("settings tabs", () => {
         body: {
           "pipeline.pipeline_retention": {
             turn_days: null,
-            turns_per_agent: 500,
+            turns_per_agent: 1000,
           },
         },
       });

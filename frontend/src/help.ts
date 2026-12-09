@@ -756,11 +756,11 @@ export const SETTINGS_FIELDS: Record<string, FieldText> = {
   },
   "pipeline_retention.turn_days": {
     label: "Turns (days)",
-    help: "How long the app keeps the turns of a pipeline agent, with their model messages, tool calls and compactions, 1 to 3,660 days. The history entries, the runs and their cost stay. Backtests read the tool calls of a turn: a shorter time than the backtest window makes old cases read their context live. Empty: 30.",
+    help: "How long the app keeps the turns of a pipeline agent, with their model messages, tool calls and compactions, 1 to 3,660 days. The history entries, the runs and their cost stay. Backtests read the tool calls of a turn: a backtest case of a pruned turn reads its context live. The cap of turns per agent often deletes turns first. Empty: 30.",
   },
   "pipeline_retention.turns_per_agent": {
     label: "Turns per agent",
-    help: "The most turns of one pipeline agent, 10 to 10,000,000. The oldest turns go first. Turns of the last day always stay. One turn can hold about 1 MB. Empty: 2,000.",
+    help: "The most turns of one pipeline agent, 10 to 10,000,000. The oldest turns go first. Turns of the last day always stay. One turn can hold about 1 MB. A low cap makes older backtest cases read their context live. Empty: 500.",
   },
   database_warning_mb: {
     label: "Database warning (MiB)",

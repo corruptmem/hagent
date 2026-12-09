@@ -107,7 +107,7 @@ DEFAULT_CODE_RETENTION: dict[str, int] = {
 # turns of an agent that runs often.
 DEFAULT_PIPELINE_RETENTION: dict[str, int] = {
     "turn_days": 30,
-    "turns_per_agent": 2000,
+    "turns_per_agent": 500,
 }
 # The used size of the database (MiB) above which HA shows a repair issue
 # (TASK-219, setting ``database_warning_mb``). 0 turns the warning off.

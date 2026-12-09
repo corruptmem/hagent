@@ -807,7 +807,7 @@ const SETTING_DEFAULTS: SettingValues = {
     trace_days: 30,
     shadow_write_days: 30,
   },
-  pipeline_retention: { turn_days: 30, turns_per_agent: 2000 },
+  pipeline_retention: { turn_days: 30, turns_per_agent: 500 },
   database_warning_mb: 4096,
 };
 

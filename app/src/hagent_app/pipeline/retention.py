@@ -218,6 +218,17 @@ def cap_time(conn: sqlite3.Connection, agent_id: str, keep: int, floor: str) -> 
     return min(str(row[0]), floor)
 
 
+# The bound ``started_at <= ?`` (the later of the two times) gives SQLite a
+# range on the index ``turns_agent_started``. With only the ``OR`` it reads
+# every turn of the agent, also in the hourly prune that finds no turn.
+TURN_BATCH_SQL = (
+    "SELECT id FROM turns WHERE agent_id = ? AND started_at <= ?"
+    " AND (started_at < ? OR started_at <= ?)"
+    " AND status != 'running' AND id != ?"
+    " ORDER BY started_at LIMIT ?"
+)
+
+
 def prune_turn_batch(  # noqa: PLR0913 - one value for each bound
     conn: sqlite3.Connection,
     agent_id: str,
@@ -239,11 +250,8 @@ def prune_turn_batch(  # noqa: PLR0913 - one value for each bound
         ids = [
             str(r[0])
             for r in conn.execute(
-                "SELECT id FROM turns WHERE agent_id = ?"
-                " AND (started_at < ? OR started_at <= ?)"
-                " AND status != 'running' AND id != ?"
-                " ORDER BY started_at LIMIT ?",
-                (agent_id, before, through, keep, limit),
+                TURN_BATCH_SQL,
+                (agent_id, max(before, through), before, through, keep, limit),
             )
         ]
         if not ids:

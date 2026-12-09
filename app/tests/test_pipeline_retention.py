@@ -444,6 +444,27 @@ async def test_the_cap_keeps_the_newest_turns_and_the_last_day(db: Database) -> 
     assert min(left) > at(1)
 
 
+async def test_the_turn_query_reads_only_a_range_of_the_agent(db: Database) -> None:
+    """The hourly prune of a live agent with no turn to delete must not read
+    every turn of the agent: the query has a range on ``started_at``."""
+    agent = await make_agent(db, "A")
+    await db.run(
+        lambda c: [add_turn(c, agent, at(0.01 * i), calls=0) for i in range(20)]
+    )
+    params = (agent, at(1), at(30), at(1), "", 100)
+    plan = await db.run(
+        lambda c: " ".join(
+            str(r[3])
+            for r in c.execute("EXPLAIN QUERY PLAN " + retention.TURN_BATCH_SQL, params)
+        )
+    )
+    assert "turns_agent_started (agent_id=? AND started_at<?)" in plan
+    found = await db.run(
+        lambda c: c.execute(retention.TURN_BATCH_SQL, params).fetchall()
+    )
+    assert found == []
+
+
 async def test_a_pruned_turn_answers_turn_pruned(db: Database) -> None:
     agent = await make_agent(db, "A")
     other = await make_agent(db, "B")

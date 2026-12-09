@@ -61,6 +61,7 @@ from hagent_app.tools.stores import (
     HistoryStore,
     KnowledgeStore,
     StateKind,
+    StoreError,
 )
 from hagent_app.workspace.files import check_path
 from hagent_app.workspace.output import (
@@ -500,8 +501,9 @@ class MemoryReadTurn(Tool):
         record = await _history(env).read_turn(ctx.agent.id, turn_id, full=full)
         if record is None:
             # The owner check passed by the history entry: the retention
-            # deleted the turn (TASK-219).
-            raise ScopeDeniedError(
+            # deleted the turn (TASK-219). Not a denial: the executor returns
+            # the code to the model and records an error in the audit.
+            raise StoreError(
                 "turn_pruned",
                 "the retention deleted this turn; its history entry holds its summary",
             )
