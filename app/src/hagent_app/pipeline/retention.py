@@ -24,7 +24,7 @@ Terms:
   (the search index of its history; the delete triggers clear the
   full-text index);
 - ``invocation_records`` (no index on ``agent_id``: the prune reads the
-  table in rowid windows, once for each agent);
+  table in rowid windows, one pass for all deleted agents of a prune);
 - ``rule_backtest_cases``, then ``rule_backtests``;
 - ``rule_trials``;
 - ``output_writes`` (before TASK-219 the delete of the agent removed them
@@ -110,9 +110,11 @@ MAX_TURN_BATCH = 64
 ROW_BATCH = 500
 MIN_ROW_BATCH = 20
 MAX_ROW_BATCH = 2000
-# The rows of invocation_records that one window reads, for each row that a
-# batch can delete.
-WINDOW_FACTOR = 10
+# The rows of invocation_records that one window reads: the first window,
+# and the bounds of the adaptive size. A record can hold some KB.
+WINDOW_ROWS = 1000
+MIN_WINDOW_ROWS = 100
+MAX_WINDOW_ROWS = 4000
 # The time from the start of the app to the first prune, and between two.
 # A deleted agent wakes the task after ``DELETE_DELAY_SECONDS``.
 FIRST_DELAY_SECONDS = 300.0
@@ -345,26 +347,29 @@ def prune_passage_batch(
 
 
 def prune_record_window(
-    conn: sqlite3.Connection, agent_id: str, *, limit: int
+    conn: sqlite3.Connection, agent_ids: list[str], *, limit: int
 ) -> dict[str, int]:
-    """Read the next window of ``invocation_records`` (``limit`` times
-    ``WINDOW_FACTOR`` rows) and delete the records of a deleted agent in it.
-    The window starts at ``records_next`` of the prune state. Return the
-    count, and ``more``: 1 while rows follow the window."""
-    window = limit * WINDOW_FACTOR
+    """Read the next ``limit`` rows of ``invocation_records`` and delete the
+    records of the deleted agents ``agent_ids`` in them. The window starts at
+    the lowest ``records_next`` of these agents, and moves the mark of each.
+    Return the count, and ``more``: 1 while rows follow the window."""
     with transaction(conn):
+        doomed_agents = _ids(agent_ids)
         row = conn.execute(
-            "SELECT records_next FROM pipeline_prune WHERE agent_id = ?", (agent_id,)
+            "SELECT MIN(records_next) FROM pipeline_prune WHERE agent_id IN"
+            " (SELECT value FROM json_each(?))",
+            (doomed_agents,),
         ).fetchone()
-        start = 0 if row is None else int(row[0])
+        start = 0 if row is None or row[0] is None else int(row[0])
         rows = conn.execute(
             "SELECT rowid, agent_id FROM invocation_records WHERE rowid >= ?"
             " ORDER BY rowid LIMIT ?",
-            (start, window),
+            (start, limit),
         ).fetchall()
         if not rows:
             return {"invocation_records": 0, "more": 0}
-        doomed = [int(r[0]) for r in rows if r[1] == agent_id]
+        wanted = set(agent_ids)
+        doomed = [int(r[0]) for r in rows if r[1] in wanted]
         count = 0
         if doomed:
             count = conn.execute(
@@ -373,10 +378,11 @@ def prune_record_window(
                 (_ids(doomed),),
             ).rowcount
         conn.execute(
-            "UPDATE pipeline_prune SET records_next = ? WHERE agent_id = ?",
-            (int(rows[-1][0]) + 1, agent_id),
+            "UPDATE pipeline_prune SET records_next = MAX(records_next, ?)"
+            " WHERE agent_id IN (SELECT value FROM json_each(?))",
+            (int(rows[-1][0]) + 1, doomed_agents),
         )
-    return {"invocation_records": count, "more": int(len(rows) == window)}
+    return {"invocation_records": count, "more": int(len(rows) == limit)}
 
 
 def prune_rule_batch(
@@ -451,6 +457,9 @@ class _Run:
         self.report = PruneReport()
         self.turn_pace = Pace(TURN_BATCH, MIN_TURN_BATCH, MAX_TURN_BATCH)
         self.row_pace = Pace(ROW_BATCH, MIN_ROW_BATCH, MAX_ROW_BATCH)
+        # The window counts the rows that it reads, not the rows that it
+        # deletes: its own pace.
+        self.window_pace = Pace(WINDOW_ROWS, MIN_WINDOW_ROWS, MAX_WINDOW_ROWS)
 
     async def batch(
         self, fn: Callable[..., dict[str, int]], pace: Pace
@@ -478,8 +487,18 @@ class _Run:
                 return total
             total += found
 
+    async def records(self, agent_ids: list[str]) -> None:
+        """Delete the invocation records of the deleted agents: one pass
+        over the table for all of them."""
+        if not agent_ids:
+            return
+        window = partial(prune_record_window, agent_ids=agent_ids)
+        while (await self.batch(window, self.window_pace)).get("more"):
+            pass
+
     async def deleted_agent(self, agent_id: str, now: datetime) -> None:
-        """Delete every pipeline row of a deleted agent."""
+        """Delete every pipeline row of a deleted agent but its invocation
+        records (``records``, which runs first)."""
         found = await self.until_empty(
             partial(
                 prune_turn_batch, agent_id=agent_id, before=_ALL, through="", keep=""
@@ -495,9 +514,6 @@ class _Run:
         found += await self.until_empty(
             partial(prune_rule_batch, agent_id=agent_id), self.row_pace
         )
-        window = partial(prune_record_window, agent_id=agent_id)
-        while (await self.batch(window, self.row_pace)).get("more"):
-            pass
         # A running turn stays until it ends: the next prune takes it.
         left = await self.db.run(
             lambda c: c.execute(
@@ -547,7 +563,9 @@ async def prune(
     the counts and the batch times."""
     run = _Run(db, pause)
     started = time.perf_counter()
-    for agent_id in await db.run(deleted_agents):
+    doomed = await db.run(deleted_agents)
+    await run.records(doomed)
+    for agent_id in doomed:
         await run.deleted_agent(agent_id, now)
     for agent_id in await db.run(_live_agents):
         await run.live_agent(agent_id, policy, now)

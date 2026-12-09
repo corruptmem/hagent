@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-09 08:51'
-updated_date: '2026-12-09 09:37'
+updated_date: '2026-12-09 09:42'
 labels:
   - app
   - storage
@@ -47,4 +47,6 @@ Live agents: pipeline.pipeline_retention {turn_days 30, turns_per_agent 2000}; k
 Diagnostics: GET api/diagnostics has database {file, wal, used, free bytes, large, warning_mb}; read every 15 min (first after 30 s). General setting database_warning_mb (default 4096 MiB of used pages; 0 off). Link revision 13: hello field and message database; integration repair issue database_size (warning).
 Operator-only: pipeline_retention, database_warning_mb. Frontend: retention form generalised for both harnesses, Database warning section on General tab, database line in Diagnostics.
 Tests: app/tests/test_pipeline_retention.py (19), cross-cutting app set 1116 passed + fixes, integration 125 + 21 passed, frontend npm run check 668 passed, ruff and mypy clean.
+
+Review fix: invocation_records windows have their own pace (100-4000 rows read, start 1000), one shared pass for all deleted agents of a prune. Checked chat/queries.py: epoch anchors fall back to the epoch time and runs show no tool calls when a turn is gone. New test: cost report and chat epochs equal before and after a prune.
 <!-- SECTION:NOTES:END -->

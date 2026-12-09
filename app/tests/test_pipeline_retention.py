@@ -26,12 +26,14 @@ import pytest
 from aiohttp.test_utils import TestClient, TestServer
 from hagent_app.agents import store
 from hagent_app.app import AppContext
+from hagent_app.chat.queries import epochs_between
 from hagent_app.config import Config
 from hagent_app.diagnostics import DiagnosticsComponent
 from hagent_app.diagnostics.database import database_size, database_state
 from hagent_app.diagnostics.loop_watch import LoopWatch
 from hagent_app.http import HttpServer
 from hagent_app.http.events import ChangeEvents
+from hagent_app.inspection.queries import cost
 from hagent_app.pipeline import retention
 from hagent_app.pipeline.retention import (
     Pace,
@@ -319,17 +321,17 @@ async def test_the_records_go_in_windows(
     db: Database, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """invocation_records has no index on agent_id: the prune reads it in
-    rowid windows and keeps its place in ``records_next``."""
-    monkeypatch.setattr(retention, "ROW_BATCH", 2)
-    monkeypatch.setattr(retention, "MIN_ROW_BATCH", 2)
-    monkeypatch.setattr(retention, "MAX_ROW_BATCH", 2)
-    monkeypatch.setattr(retention, "WINDOW_FACTOR", 2)
+    rowid windows of their own size, one pass for all deleted agents, and
+    keeps its place in ``records_next``."""
+    for name in ("WINDOW_ROWS", "MIN_WINDOW_ROWS", "MAX_WINDOW_ROWS"):
+        monkeypatch.setattr(retention, name, 6)
     gone = await make_agent(db, "Gone")
+    other = await make_agent(db, "Other")
     live = await make_agent(db, "Live")
 
     def fill(conn: sqlite3.Connection) -> None:
         for i in range(10):
-            for agent_id in (gone, live):
+            for agent_id in (gone, other, live):
                 conn.execute(
                     "INSERT INTO invocation_records (invocation_id, agent_id,"
                     " source_key, created_at, inputs, states)"
@@ -339,10 +341,20 @@ async def test_the_records_go_in_windows(
 
     await db.run(fill)
     await delete_agent(db, gone)
+    await delete_agent(db, other)
+    windows: list[int] = []
+    real = retention.prune_record_window
+
+    def spy(conn: sqlite3.Connection, **kwargs: Any) -> dict[str, int]:
+        windows.append(kwargs["limit"])
+        return real(conn, **kwargs)
+
+    monkeypatch.setattr(retention, "prune_record_window", spy)
     report = await prune(db, POLICY, NOW, pause=0)
-    assert report.deleted["invocation_records"] == 10
-    # 20 rows in windows of 4 rows: 5 windows, and one empty read.
-    assert report.batches >= 6
+    assert report.deleted["invocation_records"] == 20
+    # 30 rows in windows of 6 rows: one pass of 5 full windows and one empty
+    # read for both agents.
+    assert windows == [6] * 6
     left = await db.run(
         lambda c: count(
             c, "SELECT COUNT(*) FROM invocation_records WHERE agent_id = ?", live
@@ -354,7 +366,7 @@ async def test_the_records_go_in_windows(
             "SELECT records_next FROM pipeline_prune WHERE agent_id = ?", (gone,)
         ).fetchone()[0]
     )
-    assert state == 21
+    assert state == 31
 
 
 async def test_the_migration_adds_the_agents_deleted_before_it(tmp_path: Path) -> None:
@@ -445,6 +457,35 @@ async def test_a_pruned_turn_answers_turn_pruned(db: Database) -> None:
     assert await history.read_turn(agent, old) is None
     assert await history.read_turn(other, old) is None
     assert await history.turn_owner(uuid.uuid4().hex) is None
+
+
+async def test_the_report_and_the_chat_epochs_stay_correct(db: Database) -> None:
+    """The age rule keeps the cost report (the provider calls and the runs
+    stay) and the epoch markers of the chat (their time falls back to the
+    epoch row)."""
+    agent = await make_agent(db, "A")
+
+    def fill(conn: sqlite3.Connection) -> None:
+        for days in (40, 35, 1):
+            turn_id = add_turn(conn, agent, at(days))
+            conn.execute(
+                "INSERT INTO provider_calls (started_at, finished_at, budget_day,"
+                " agent_id, provider, call_type, model, status, cost_pusd,"
+                " cost_source, invocation_id) VALUES (?, ?, ?, ?, 'p', 'chat',"
+                " 'm', 'ok', 1000000, 'price_table', ?)",
+                (at(days), at(days), at(days)[:10], agent, f"inv-{turn_id}"),
+            )
+
+    await db.run(fill)
+    since = (NOW - timedelta(days=366)).date().isoformat()
+    before_cost = await db.run(lambda c: cost(c, since, agent))
+    before_epochs = await db.run(lambda c: epochs_between(c, agent, None, None))
+    report = await prune(db, POLICY, NOW, pause=0)
+    assert report.deleted["turns"] == 2
+    assert await db.run(lambda c: cost(c, since, agent)) == before_cost
+    after_epochs = await db.run(lambda c: epochs_between(c, agent, None, None))
+    assert [e["epoch"] for e in after_epochs] == [e["epoch"] for e in before_epochs]
+    assert after_epochs[0]["anchor"] == at(40)
 
 
 # ------------------------------------------------------- batch and pace

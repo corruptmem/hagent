@@ -8,7 +8,7 @@
 --
 -- records_next is the next rowid of invocation_records that the prune
 -- reads. The table has no index on agent_id, so the prune reads it in
--- rowid windows, once for each agent.
+-- rowid windows: one pass for all deleted agents of a prune.
 --
 -- done_at is the time at which the prune found no row of the agent. A row
 -- with done_at is skipped.
