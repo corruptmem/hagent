@@ -371,6 +371,43 @@ prices and the measured cost, speed and errors of each model for each
 job. Compare models only for the same job. Use the lightest tier that can
 do the task."
 
+## Measured TTFT and decode rate (2026-12-09, TASK-225)
+
+Source: the live meter, the 14 days before 2026-12-09, streamed calls
+only. Of 158 980 calls, 56 220 have `stream_stats`. TTFT is
+`stream_stats.first_event_s`. The decode rate is the output tokens over
+`last_event_s` − `first_event_s`, only for calls with at least 50 output
+tokens. A group with fewer than 20 calls is left out. The table names no
+agent.
+
+| Provider:model | Purpose | Calls | TTFT p50 (s) | TTFT p90 (s) | Decode p50 (tokens/s) |
+|---|---|---|---|---|---|
+| openai:gpt-6-luna | turn | 31 878 | 4.27 | 6.72 | 231 |
+| openai:gpt-6-luna | tool_summary | 7 661 | 0.53 | 1.78 | 187 |
+| openrouter:anthropic/claude-opus-5.5 | code_turn | 4 821 | 3.15 | 5.22 | 180 |
+| openai:gpt-6.1-terra | code_turn | 4 720 | 6.56 | 12.71 | 123 |
+| openai:gpt-6.2-sol | code_turn | 3 785 | 2.90 | 5.34 | 113 |
+| openai:gpt-6-luna | code_judge | 748 | 1.21 | 3.23 | 203 |
+| openai:gpt-6-luna | code_smart_search | 640 | 0.48 | 0.98 | — |
+| openai:gpt-6.1-terra | handler | 623 | 3.77 | 9.04 | 131 |
+| openai:gpt-6.1-terra | code_sub_agent | 470 | 3.82 | 9.00 | 135 |
+| openai:gpt-6-luna | guard_judge | 390 | 1.43 | 2.47 | (see below) |
+| openai:gpt-6.1-terra | code_judge | 181 | 3.75 | 7.15 | 171 |
+| openai:gpt-6.2-sol | code_judge | 115 | 1.78 | 2.97 | 250 |
+| openai:gpt-6-luna | review | 72 | 4.19 | 6.08 | 239 |
+| openai:gpt-6-luna | code_sub_agent | 37 | 1.53 | 3.41 | 192 |
+
+Notes:
+
+- `code_smart_search` calls have fewer than 50 output tokens, so they
+  have no decode rate.
+- The `guard_judge` rate (about 10 000 tokens/s) is not a decode rate: its
+  output arrives in one event, so `last_event_s` − `first_event_s` is near
+  zero. A decode rate needs at least two output events; the usage block
+  must skip calls with one event.
+- TTFT of a turn includes the read of a large cached prompt, so the TTFT
+  of `turn` and `code_turn` is longer than that of the short jobs.
+
 ## Follow-up tasks
 
 The task asks for a list, so this spike does not create them.

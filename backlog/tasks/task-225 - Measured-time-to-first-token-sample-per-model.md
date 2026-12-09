@@ -1,9 +1,10 @@
 ---
 id: TASK-225
 title: Measured time-to-first-token sample per model
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-09 14:08'
+updated_date: '2026-12-09 16:28'
 labels:
   - providers
   - observing
@@ -21,5 +22,11 @@ From the TASK-172 finding (docs/research/2026-12-09-model-performance-data.md, f
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 The finding holds a measured TTFT and decode-rate table from live data, with no agent names
+- [x] #1 The finding holds a measured TTFT and decode-rate table from live data, with no agent names
 <!-- AC:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Measured on the live meter (14 days, 56,220 streamed calls of 158,980): TTFT p50/p90 and decode rate per model and purpose, recorded in docs/research/2026-12-09-model-performance-data.md. Finding: a call whose output arrives in one event has no decode rate (guard_judge).
+<!-- SECTION:FINAL_SUMMARY:END -->

@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-09 14:08'
-updated_date: '2026-12-09 16:14'
+updated_date: '2026-12-09 16:28'
 labels:
   - providers
   - code-agents
@@ -46,4 +46,6 @@ Usage block, index, cache, route and tool arguments, menu note and instruction l
 TASK-223 wired the tier into the menu note (app.py menu_facts).
 
 Fix round (batch 8 review). S1: read_usage reads in short database steps. Each Database.run is one index seek (next model, next purpose) or one keyset page of at most PAGE_ROWS = 500 rows. stream_stats times come from json_extract in SQL, guarded by json_valid and json_type. test_the_read_is_short_steps counts SQLite VM instructions per step: the longest step stays one page when the table grows 8 times in the window, with rows of no purpose and with rows before the window. S2: the chat picker asks usage=none. N1: first and last are null below 20 calls. N2: a refusal does not count for the cost of a call. N3: docs say that a call with no usage report counts as other. N4: the menu cost uses fixed notation (usd_text). N7: follow-up TASK-226 (sort argument).
+
+From TASK-225: a decode rate needs at least two output events; skip calls whose output arrives in one event (guard_judge shows about 10,000 tokens/s otherwise).
 <!-- SECTION:NOTES:END -->
