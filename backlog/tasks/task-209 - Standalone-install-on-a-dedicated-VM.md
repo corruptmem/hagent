@@ -1,9 +1,10 @@
 ---
 id: TASK-209
 title: Standalone install on a dedicated VM
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-08 18:06'
+updated_date: '2026-12-09 01:48'
 labels:
   - deployment
   - integration

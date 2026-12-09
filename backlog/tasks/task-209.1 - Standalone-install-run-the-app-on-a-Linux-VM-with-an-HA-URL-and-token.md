@@ -1,11 +1,11 @@
 ---
 id: TASK-209.1
 title: 'Standalone install: run the app on a Linux VM with an HA URL and token'
-status: In Progress
+status: Done
 assignee:
   - '@claude'
 created_date: '2026-12-08 18:06'
-updated_date: '2026-12-08 21:14'
+updated_date: '2026-12-09 01:47'
 labels:
   - deployment
 dependencies: []
@@ -25,9 +25,9 @@ Run the app container image under a service manager on a Debian VM, with HAGENT_
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 The app on the VM connects to HA, reconnects after an HA restart, and the integration links to it by hand
-- [ ] #2 The token never appears in logs, the API or a sandbox; a test covers the log redaction
-- [ ] #3 An install guide for the standalone install exists (docs), with update and restart steps
+- [x] #1 The app on the VM connects to HA, reconnects after an HA restart, and the integration links to it by hand
+- [x] #2 The token never appears in logs, the API or a sandbox; a test covers the log redaction
+- [x] #3 An install guide for the standalone install exists (docs), with update and restart steps
 <!-- AC:END -->
 
 ## Implementation Plan
@@ -49,4 +49,12 @@ VM (Debian 13): image built from the branch; app connects to HA; restart keeps i
 Open: AC #1 manual link (operator step) and the HA restart case (tested a WebSocket drop instead).
 
 Review (r209): approve. Lead fixed S1-S3, N1, N4-N6. Merged into main; full check passed. Open for AC #1: the manual integration link and a live HA restart (both need the operator's OK).
+
+2026-12-09 live: HA restart at 01:45 UTC; the VM install reconnected 23 s after HA answered again (outage 61 s), state cache reloaded. The operator approved the manual link; a second hagent config entry (source user) links to the VM install by IP address (HA does not resolve the VM .lan name), state loaded, link connections 1, revision 12.
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+The app runs as a standalone install from the same image under Podman (Quadlet unit) on a Debian VM with HAGENT_HA_URL and a long-lived token (deploy/standalone/, guide in deploy/standalone/README.md). Supervisor dependencies are handled or reported; the token is redacted from logs and removed from the process environment (tests/test_token_safety.py). Live: connects to HA, reconnects after an HA restart and a network drop, sandbox checks pass, the integration links by hand.
+<!-- SECTION:FINAL_SUMMARY:END -->
