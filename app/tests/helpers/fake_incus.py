@@ -7,6 +7,7 @@ no request.
 
 from __future__ import annotations
 
+import asyncio
 import copy
 import tempfile
 import uuid
@@ -52,6 +53,13 @@ class FakeIncus:
     full_disk_starts: int = 0
     # An error of a stop that still stops the machine (a full btrfs disk).
     stop_error: str | None = None
+    # Seconds that each create takes before the instance exists (an image
+    # unpack).
+    create_delay: float = 0.0
+    # The instance list fails with a server error.
+    list_error: bool = False
+    # Each operation stays "Running": the wait reaches its time limit.
+    pending_operations: bool = False
     _operations: dict[str, dict[str, Any]] = field(default_factory=dict)
 
     def writes(self) -> list[tuple[str, str, Any]]:
@@ -74,9 +82,10 @@ def _error(status: int, message: str) -> web.Response:
 def _app(fake: FakeIncus) -> web.Application:  # noqa: PLR0915 - one fake API
     def op(ok: bool, err: str = "", code: int = 200) -> web.Response:
         op_id = uuid.uuid4().hex
+        status = "Success" if ok else "Failure"
         fake._operations[op_id] = {
             "id": op_id,
-            "status": "Success" if ok else "Failure",
+            "status": "Running" if fake.pending_operations else status,
             "status_code": code if ok else 400,
             "err": err,
             "metadata": None,
@@ -126,6 +135,8 @@ def _app(fake: FakeIncus) -> web.Application:  # noqa: PLR0915 - one fake API
         return _sync({"name": request.match_info["name"], "target": "fp"})
 
     async def list_instances(_: web.Request) -> web.Response:
+        if fake.list_error:
+            return _error(500, "Failed to fetch instances")
         return _sync(
             [
                 {"name": n, "project": "default", **copy.deepcopy(i)}
@@ -138,6 +149,8 @@ def _app(fake: FakeIncus) -> web.Application:  # noqa: PLR0915 - one fake API
         name = body["name"]
         if name in fake.instances:
             return _error(409, "Instance already exists")
+        if fake.create_delay:
+            await asyncio.sleep(fake.create_delay)
         fake.instances[name] = {
             "config": dict(body["config"]),
             "devices": copy.deepcopy(body["devices"]),

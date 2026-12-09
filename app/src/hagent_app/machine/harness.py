@@ -6,7 +6,8 @@ invocation of a machine agent with ``harness_unavailable``.
 
 The outer shell provisions a machine when the operator creates the agent,
 starts it while the agent is on, stops it when the agent is turned off,
-and removes it with the agent (``changed``). Delivery of chat, wakes and
+and removes it with the agent (``changed``). Each change converges the
+machine to the agent as it is at that time. Delivery of chat, wakes and
 invocations goes over AG-UI on the ``agui`` port of the agent
 (TASK-210.5). Until then, an invocation starts the machine and ends with
 the fallback result.
@@ -43,8 +44,8 @@ class MachineRuntime(Protocol):
         """Stop the machine. Keep the machine and its channel."""
         ...
 
-    async def remove(self, agent_id: str) -> None:
-        """Close the channel and remove the machine."""
+    async def converge(self, agent_id: str) -> None:
+        """Make the machine match the agent as it is now."""
         ...
 
 
@@ -82,13 +83,11 @@ class MachineHarness(BaseHarness):
         )
 
     async def changed(self, change: AgentChange) -> None:
+        # The runtime reads the agent again under the lock of the agent, so
+        # the end state follows the last change, not the order of the tasks.
         agent = change.agent
-        if change.action == "deleted":
-            await self._runtime.remove(change.agent_id)
+        if change.action != "deleted" and (
+            agent is None or not MACHINE.owns(agent.definition)
+        ):
             return
-        if agent is None or not MACHINE.owns(agent.definition):
-            return
-        if agent.enabled:
-            await self._runtime.ensure(agent.id)
-        else:
-            await self._runtime.halt(agent.id)
+        await self._runtime.converge(change.agent_id)

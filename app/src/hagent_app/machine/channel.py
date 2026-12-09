@@ -12,6 +12,7 @@ belong to later tasks. They answer 501 in the hagent error shape.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import os
 import uuid
@@ -89,6 +90,9 @@ def channel_error(
     )
     if code in NO_RETRY or response.status >= 500:  # noqa: PLR2004
         # The SDKs retry each status of 500 or above unless told not to.
+        # This also covers faults that can pass, such as ha_unavailable
+        # (503). That is intended: the SDK retries in a tight loop, and the
+        # agent code decides when to try again (design-machine section 5).
         response.headers["x-should-retry"] = "false"
     if retry_after is not None:
         response.headers["retry-after"] = str(int(retry_after))
@@ -112,6 +116,9 @@ class ChannelServer:
     def __init__(self, facts: Facts) -> None:
         self._facts = facts
         self._sites: dict[str, _Site] = {}
+        # Two opens for one agent must not both pass the check: the second
+        # would unlink the socket of the first and leak its runner.
+        self._open_lock = asyncio.Lock()
 
     def is_open(self, agent_id: str) -> bool:
         return agent_id in self._sites
@@ -121,8 +128,11 @@ class ChannelServer:
         only the socket file, never the directory (the bind mount of the
         machine keeps the directory inode). ``owner`` is the host user ID
         that maps to root in the machine, or ``None``."""
-        if agent_id in self._sites:
-            return
+        async with self._open_lock:
+            if agent_id not in self._sites:
+                await self._open(agent_id, path, owner)
+
+    async def _open(self, agent_id: str, path: Path, owner: int | None) -> None:
         app = web.Application(
             client_max_size=MAX_BODY_BYTES,
             middlewares=[self._middleware],
@@ -137,7 +147,8 @@ class ChannelServer:
         site = web.UnixSite(runner, str(path))
         await site.start()
         # Mode 0666: root in the machine connects also when the owner does
-        # not map. The directory (0755, host root) stops other writes.
+        # not map. The parent ``channels/`` (0700, host root) keeps each
+        # host user except root away from the socket.
         os.chmod(path, 0o666)  # noqa: PTH101, S103 - section 3.1
         if owner is not None:
             try:
@@ -187,9 +198,7 @@ class ChannelServer:
                 )
             except Exception:
                 _LOG.exception("channel request %s failed", record)
-                response = channel_error(
-                    "upstream_error", "the channel failed", status=500
-                )
+                response = channel_error("upstream_error", "the channel failed")
             finally:
                 count.value -= 1
         if not response.prepared:

@@ -100,6 +100,9 @@ CONFIG_KEYS: Mapping[str, Check] = {
     "security.idmap.base": _idmap_base,
     "raw.lxc": lambda v, p, _c: v == p.raw_lxc(),
     "boot.autostart": lambda v, _p, _c: v == "false",
+    # No /dev/incus in the machine: it shows the devices (host paths) and
+    # the user keys, and the machine has no need for it.
+    "security.guestapi": lambda v, _p, _c: v == "false",
     MANAGED_KEY: lambda v, _p, _c: v == "true",
     AGENT_KEY: lambda v, _p, _c: _AGENT_ID.match(v) is not None,
 }
@@ -194,7 +197,13 @@ def check_create(
     if body.get("profiles") != []:
         msg = "a machine takes no profile"
         raise ForbiddenConfigError(msg)
-    check_config(body.get("config", {}), paths, settings)
+    config = body.get("config", {})
+    check_config(config, paths, settings)
+    # Defence in depth: a create sets each key, so no machine starts without
+    # its limits, its isolated idmap or the hagent keys.
+    if not isinstance(config, Mapping) or set(config) != set(CONFIG_KEYS):
+        msg = "a machine needs exactly the config keys of the outer shell"
+        raise ForbiddenConfigError(msg)
     devices = body.get("devices", {})
     check_devices(devices, paths)
     if set(devices) != set(DEVICES):

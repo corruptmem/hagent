@@ -20,6 +20,8 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+import aiohttp
+
 from hagent_app import __version__
 from hagent_app.agents import AgentReader
 from hagent_app.harness.descriptor import DESCRIPTORS
@@ -29,7 +31,7 @@ from hagent_app.machine.check import machine_config
 from hagent_app.machine.client_dir import write_client_dir
 from hagent_app.machine.config import MachineConfig
 from hagent_app.machine.harness import MachineHarness
-from hagent_app.machine.incus import IncusClient
+from hagent_app.machine.incus import IncusClient, IncusError
 from hagent_app.machine.lifecycle import Machines
 
 if TYPE_CHECKING:
@@ -67,7 +69,11 @@ class MachineComponent:
         self.channel: ChannelServer | None = None
         self._reader: AgentReader | None = None
         self._config: MachineConfig | None = None
-        self._task: asyncio.Task[None] | None = None
+        self._tasks: list[asyncio.Task[None]] = []
+        # One lock for each agent: each step of one agent runs from end to
+        # end before the next. The locks stay: a lock that goes away while
+        # a task waits on it lets a second task run beside the first.
+        self._agent_locks: dict[str, asyncio.Lock] = {}
 
     async def start(self, ctx: AppContext) -> None:
         reason = DESCRIPTORS.unavailable_reason(MACHINE.kind)
@@ -77,26 +83,38 @@ class MachineComponent:
         config = machine_config(ctx.config)
         self._config = config
         self._reader = AgentReader(ctx.db)
-        await asyncio.to_thread(write_client_dir, config.opt_dir)
         self._incus = IncusClient(config)
         self.machines = Machines(config, self._incus)
         self.channel = ChannelServer(self._facts)
-        for name, agent_id in (await self.machines.managed()).items():
-            try:
-                await self._open_channel(agent_id)
-            except Exception:
-                _LOG.exception("cannot open the channel of machine %s", name)
+        try:
+            await asyncio.to_thread(write_client_dir, config.opt_dir)
+            managed = await self.machines.managed()
+        except (OSError, aiohttp.ClientError, IncusError, TimeoutError) as err:
+            # An Incus fault after the check must not stop the app: the
+            # other harnesses go on. The machine harness stays unbound.
+            _LOG.exception("the machine harness did not start")
+            DESCRIPTORS.mark_unavailable(
+                MACHINE.kind,
+                f"incus_unreachable: The Incus API failed at app start ({err}).",
+            )
+            await self._incus.close()
+            self._incus = self.machines = self.channel = None
+            return
         self._harnesses.bind(MachineHarness(self))
-        self._task = asyncio.create_task(self._qgroup_watch(), name="machine-qgroup")
+        self._tasks = [
+            asyncio.create_task(self._reconcile(managed), name="machine-reconcile"),
+            asyncio.create_task(self._qgroup_watch(), name="machine-qgroup"),
+        ]
         _LOG.info("the machine harness is bound (pool %s)", config.pool)
 
     async def stop(self) -> None:
         self._harnesses.unbind(MACHINE.kind)
-        if self._task is not None:
-            self._task.cancel()
+        for task in self._tasks:
+            task.cancel()
+        for task in self._tasks:
             with contextlib.suppress(asyncio.CancelledError):
-                await self._task
-            self._task = None
+                await task
+        self._tasks = []
         if self.channel is not None:
             await self.channel.close_all()
         if self._incus is not None:
@@ -105,6 +123,38 @@ class MachineComponent:
     # ------------------------------------------------- MachineRuntime
 
     async def ensure(self, agent_id: str) -> None:
+        """Make the machine run: an invocation needs it. The agent is on,
+        else the router does not invoke it."""
+        async with self._agent_lock(agent_id):
+            await self._run_machine(agent_id)
+
+    async def halt(self, agent_id: str) -> None:
+        async with self._agent_lock(agent_id):
+            await self._machines().stop(agent_id)
+
+    async def converge(self, agent_id: str) -> None:
+        """Make the machine of ``agent_id`` match the agent as it is now:
+        no agent, no machine; agent off, machine stopped; agent on, machine
+        running. The step reads the agent under the lock of the agent, so a
+        later change always wins (review S2, S3)."""
+        async with self._agent_lock(agent_id):
+            agent = None if self._reader is None else await self._reader.get(agent_id)
+            if agent is None:
+                await self._remove(agent_id)
+            elif not MACHINE.owns(agent.definition):
+                return
+            elif agent.enabled:
+                await self._run_machine(agent_id)
+            elif await self._machines().get(agent_id) is not None:
+                await self._open_channel(agent_id)
+                await self._machines().stop(agent_id)
+
+    # ---------------------------------------------------------- helpers
+
+    def _agent_lock(self, agent_id: str) -> asyncio.Lock:
+        return self._agent_locks.setdefault(agent_id, asyncio.Lock())
+
+    async def _run_machine(self, agent_id: str) -> None:
         machines = self._machines()
         await machines.provision(agent_id)
         await self._open_channel(agent_id)
@@ -115,15 +165,27 @@ class MachineComponent:
                 agent_id,
             )
 
-    async def halt(self, agent_id: str) -> None:
-        await self._machines().stop(agent_id)
-
-    async def remove(self, agent_id: str) -> None:
+    async def _remove(self, agent_id: str) -> None:
         if self.channel is not None:
             await self.channel.close(agent_id)
         await self._machines().remove(agent_id)
 
-    # ---------------------------------------------------------- helpers
+    async def _reconcile(self, managed: dict[str, str]) -> None:
+        """At start, converge each machine agent and each machine of the
+        install. A machine agent made or changed while the harness was
+        unbound gets its machine now; a machine without an agent goes
+        (review S2). It runs as a task: an image unpack must not hold the
+        app start."""
+        if self._reader is None:
+            return
+        agents = [
+            a.id for a in await self._reader.list_agents() if MACHINE.owns(a.definition)
+        ]
+        for agent_id in dict.fromkeys([*agents, *managed.values()]):
+            try:
+                await self.converge(agent_id)
+            except Exception:
+                _LOG.exception("cannot converge the machine of agent %s", agent_id)
 
     def _machines(self) -> Machines:
         if self.machines is None:
@@ -191,7 +253,16 @@ class MachineComponent:
             await asyncio.sleep(QGROUP_CHECK_SECONDS)
 
 
-def qgroup_problem(path: Path, now: float) -> str | None:  # noqa: PLR0911 - one return per problem
+# The message of each state of the qgroup check except "consistent".
+QGROUP_PROBLEMS = {
+    "rescan_failed": "the qgroups are inconsistent and the rescan failed",
+    "rescanned": "the qgroups were inconsistent; the host timer ran a rescan",
+    "quota_off": "quotas are not enabled on the machine pool; no disk limit holds",
+    "check_failed": "the host qgroup check failed; check the pool path of the timer",
+}
+
+
+def qgroup_problem(path: Path, now: float) -> str | None:
     """The problem in the qgroup status file, or ``None``."""
     try:
         data = json.loads(path.read_text())
@@ -204,8 +275,9 @@ def qgroup_problem(path: Path, now: float) -> str | None:  # noqa: PLR0911 - one
     checked = data.get("checked_at")
     if not isinstance(checked, (int, float)) or now - checked > QGROUP_STALE_SECONDS:
         return "the qgroup check result is stale; check the host timer"
-    if data.get("state") == "rescan_failed":
-        return "the qgroups are inconsistent and the rescan failed"
-    if data.get("state") == "rescanned":
-        return "the qgroups were inconsistent; the host timer ran a rescan"
-    return None
+    state = data.get("state")
+    if state == "consistent":
+        return None
+    return QGROUP_PROBLEMS.get(
+        str(state), f"the qgroup check reports the unknown state {state!r}"
+    )

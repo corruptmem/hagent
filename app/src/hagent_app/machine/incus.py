@@ -105,6 +105,13 @@ class IncusClient:
                 str(data.get("error") or "unknown Incus error"),
             )
         meta = data.get("metadata") or {}
+        if meta.get("status") in {"Running", "Pending", "Cancelling"}:
+            # The wait ended at its time limit. Incus goes on with the work.
+            raise IncusError(
+                int(HTTPStatus.GATEWAY_TIMEOUT),
+                f"the Incus operation did not finish in {timeout} s; "
+                "Incus goes on with it",
+            )
         if meta.get("status") != "Success":
             raise IncusError(
                 int(meta.get("status_code") or 500),
@@ -139,20 +146,32 @@ class IncusClient:
         check_create(body, paths, self._config)
         await self._request("POST", "/1.0/instances", body)
 
+    def _target(self, name: str, paths: MachinePaths, what: str) -> None:
+        """Each write goes to the machine of ``paths`` only. The app holds
+        the admin socket, so a wrong name could reach any instance."""
+        if name != paths.machine or not name.startswith(self._config.name_prefix):
+            msg = f"the {what} target is not the machine"
+            raise ValueError(msg)
+
     async def patch(
         self, name: str, body: Mapping[str, Any], paths: MachinePaths
     ) -> None:
         """Change config keys or devices. The allowlist checks the body
         first."""
-        if name != paths.machine:
-            msg = "the patch target is not the machine"
-            raise ValueError(msg)
+        self._target(name, paths, "patch")
         check_patch(body, paths, self._config)
         await self._request("PATCH", f"/1.0/instances/{quote(name)}", body)
 
     async def set_state(
-        self, name: str, action: str, *, force: bool = False, wait_seconds: int = 30
+        self,
+        name: str,
+        action: str,
+        paths: MachinePaths,
+        *,
+        force: bool = False,
+        wait_seconds: int = 30,
     ) -> None:
+        self._target(name, paths, "state")
         if action not in {"start", "stop", "restart"}:
             msg = f"not a state action: {action!r}"
             raise ValueError(msg)
@@ -162,7 +181,8 @@ class IncusClient:
             {"action": action, "force": force, "timeout": wait_seconds},
         )
 
-    async def delete(self, name: str) -> None:
+    async def delete(self, name: str, paths: MachinePaths) -> None:
+        self._target(name, paths, "delete")
         await self._request("DELETE", f"/1.0/instances/{quote(name)}")
 
 

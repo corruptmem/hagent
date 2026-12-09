@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import json
 import logging
 import os
 import re
@@ -86,6 +87,80 @@ def _already(err: IncusError, state: str) -> bool:
     return f"already {state}" in err.message.lower()
 
 
+@dataclass(frozen=True, slots=True)
+class IdmapRange:
+    """The host user IDs of one isolated instance."""
+
+    instance: str
+    project: str
+    base: int
+    size: int
+    managed: bool
+
+
+def _overlap(base: int, size: int, other: IdmapRange) -> bool:
+    return other.base < base + size and other.base + other.size > base
+
+
+def _range_size(config: Mapping[str, Any], base: int) -> int:
+    """The size of the range at ``base``: ``security.idmap.size``, else the
+    ``volatile.idmap.next`` entry at ``base``, else the Incus default."""
+    value = config.get("security.idmap.size")
+    if isinstance(value, str) and value.isdigit():
+        return int(value)
+    with contextlib.suppress(ValueError, TypeError):
+        entries = json.loads(str(config.get("volatile.idmap.next") or "[]"))
+        sizes = [
+            int(e["Maprange"])
+            for e in entries
+            if isinstance(e, dict) and int(e.get("Hostid", -1)) == base
+        ]
+        if sizes:
+            return max(sizes)
+    return IDMAP_SIZE
+
+
+def used_idmap_ranges(instances: list[dict[str, Any]]) -> list[IdmapRange]:
+    """The host ranges of the isolated instances of the server.
+
+    An instance without ``security.idmap.isolated`` uses the shared map of
+    Incus. That map spans the whole range of Incus, so it overlaps every
+    range by design. Only isolated ranges must not overlap each other."""
+    found: list[IdmapRange] = []
+    for item in instances:
+        config: Mapping[str, Any] = item.get("config") or {}
+        if config.get("security.idmap.isolated") != "true":
+            continue
+        bases = {
+            int(v)
+            for k in ("security.idmap.base", "volatile.idmap.base")
+            if isinstance(v := config.get(k), str) and v.isdigit()
+        }
+        found.extend(
+            IdmapRange(
+                instance=str(item.get("name", "")),
+                project=str(item.get("project", "")),
+                base=base,
+                size=_range_size(config, base),
+                managed=config.get(MANAGED_KEY) == "true",
+            )
+            for base in bases
+        )
+    return found
+
+
+def foreign_overlaps(
+    config: MachineConfig, instances: list[dict[str, Any]]
+) -> list[IdmapRange]:
+    """The isolated ranges outside hagent that reach into the hagent range."""
+    size = config.idmap_slots * IDMAP_SIZE
+    return [
+        r
+        for r in used_idmap_ranges(instances)
+        if not r.managed and _overlap(config.idmap_base_first, size, r)
+    ]
+
+
 class Machines:
     """The lifecycle of the machines of one install."""
 
@@ -95,6 +170,10 @@ class Machines:
         # One lock for each machine: lifecycle steps of one machine run one
         # after the other.
         self._locks: dict[str, asyncio.Lock] = {}
+        # One lock for the install around the choice of an idmap base and
+        # the create: two provisions must not take the same base. Take the
+        # machine lock first, then this one.
+        self._create_lock = asyncio.Lock()
         # The machines with the disk reserve in use, by agent ID.
         self.reserve_used: set[str] = set()
 
@@ -123,6 +202,13 @@ class Machines:
         if config.get(MANAGED_KEY) != "true" or config.get(AGENT_KEY) != agent_id:
             msg = f"the instance {paths.machine} is not the machine of {agent_id}"
             raise MachineError(msg)
+        # The root size tells whether the reserve is in use, also after an
+        # app restart.
+        root = (data.get("devices") or {}).get(ROOT_DEVICE) or {}
+        if root.get("size") == self._root(paths, reserve=True)["size"]:
+            self.reserve_used.add(agent_id)
+        else:
+            self.reserve_used.discard(agent_id)
         return Machine(
             paths.machine, agent_id, int(config["security.idmap.base"]), paths
         )
@@ -166,17 +252,18 @@ class Machines:
             existing = await self.get(agent_id)
             if existing is not None:
                 return existing
-            base = await self._free_idmap_base()
             self._channel_dir(paths)
-            body = {
-                "name": paths.machine,
-                "type": "container",
-                "source": {"type": "image", "alias": paths.image},
-                "profiles": [],
-                "config": self._instance_config(agent_id, base, paths),
-                "devices": self._devices(paths, reserve=False),
-            }
-            await self._incus.create(body, paths)
+            async with self._create_lock:
+                base = await self._free_idmap_base()
+                body = {
+                    "name": paths.machine,
+                    "type": "container",
+                    "source": {"type": "image", "alias": paths.image},
+                    "profiles": [],
+                    "config": self._instance_config(agent_id, base, paths),
+                    "devices": self._devices(paths, reserve=False),
+                }
+                await self._incus.create(body, paths)
             _LOG.info("machine %s provisioned for agent %s", paths.machine, agent_id)
             return Machine(paths.machine, agent_id, base, paths)
 
@@ -186,7 +273,7 @@ class Machines:
         paths = self.paths(agent_id)
         async with self._lock(paths.machine):
             try:
-                await self._incus.set_state(paths.machine, "start")
+                await self._incus.set_state(paths.machine, "start", paths)
             except IncusError as err:
                 if _already(err, "running"):
                     return StartResult()
@@ -199,7 +286,7 @@ class Machines:
                 )
                 await self._grow(paths)
                 self.reserve_used.add(agent_id)
-                await self._incus.set_state(paths.machine, "start")
+                await self._incus.set_state(paths.machine, "start", paths)
                 return StartResult(grew=True)
             return StartResult()
 
@@ -213,7 +300,9 @@ class Machines:
         async with self._lock(paths.machine):
             for hard in (force, True):
                 try:
-                    await self._incus.set_state(paths.machine, "stop", force=hard)
+                    await self._incus.set_state(
+                        paths.machine, "stop", paths, force=hard
+                    )
                 except IncusError as err:
                     if err.not_found or await self._stopped(paths.machine):
                         if not _already(err, "stopped"):
@@ -233,15 +322,16 @@ class Machines:
         """Remove the machine and its host endpoint directory. False when
         no machine existed."""
         paths = self.paths(agent_id)
-        if await self.get(agent_id) is None:
+        async with self._lock(paths.machine):
+            found = await self.get(agent_id)
+        if found is None:
             self._remove_channel_dir(paths)
             return False
         await self.stop(agent_id, force=True)
         async with self._lock(paths.machine):
-            await self._incus.delete(paths.machine)
+            await self._incus.delete(paths.machine, paths)
         self._remove_channel_dir(paths)
         self.reserve_used.discard(agent_id)
-        self._locks.pop(paths.machine, None)
         _LOG.info("machine %s removed", paths.machine)
         return True
 
@@ -266,6 +356,7 @@ class Machines:
             "security.idmap.base": str(base),
             "raw.lxc": paths.raw_lxc(),
             "boot.autostart": "false",
+            "security.guestapi": "false",
             MANAGED_KEY: "true",
             AGENT_KEY: agent_id,
         }
@@ -304,19 +395,13 @@ class Machines:
         )
 
     async def _free_idmap_base(self) -> int:
-        """The lowest free pinned idmap base. Each instance of the server
-        counts, also in other projects."""
-        used: set[int] = set()
-        for item in await self._incus.instances():
-            config: Mapping[str, Any] = item.get("config") or {}
-            for key in ("security.idmap.base", "volatile.idmap.base"):
-                value = config.get(key)
-                if isinstance(value, str) and value.isdigit():
-                    used.add(int(value))
+        """The lowest free pinned idmap base. Each isolated instance of the
+        server counts, also in other projects (``used_idmap_ranges``)."""
+        used = used_idmap_ranges(await self._incus.instances())
         first = self._config.idmap_base_first
         for slot in range(self._config.idmap_slots):
             base = first + slot * IDMAP_SIZE
-            if not any(base <= u < base + IDMAP_SIZE for u in used):
+            if not any(_overlap(base, IDMAP_SIZE, r) for r in used):
                 return base
         msg = "no free idmap range for a new machine"
         raise MachineError(msg)
@@ -324,7 +409,14 @@ class Machines:
     def _channel_dir(self, paths: MachinePaths) -> None:
         """Make the host endpoint directory. Never replace it: the bind
         mount keeps the inode of the directory."""
-        self._config.channels_dir.mkdir(mode=0o755, parents=True, exist_ok=True)
+        channels = self._config.channels_dir
+        channels.mkdir(mode=0o700, parents=True, exist_ok=True)
+        # Only host root may pass: a host user who reaches a socket counts as
+        # the agent of that machine (review S4). The machine reaches its
+        # socket through the bind mount of its own directory, and the proxy
+        # device runs as host root. mkdir does not change an existing
+        # directory and applies the umask, so set the mode.
+        os.chmod(channels, 0o700)  # noqa: PTH101
         os.makedirs(paths.channel_dir, mode=0o755, exist_ok=True)  # noqa: PTH103
 
     def _remove_channel_dir(self, paths: MachinePaths) -> None:

@@ -16,7 +16,11 @@ It covers:
 - root in the machine cannot raise its memory, CPU, process or disk limit
   (AC #6);
 - the channel round trip over the socket and over TCP, the socket owner
-  after a restart, and the full-disk reserve.
+  after a restart, and the full-disk reserve;
+- a host user other than root cannot reach the channel socket, and the
+  machine has no ``/dev/incus`` (review S4, nit);
+- Incus takes a second instance with a pinned base that is in use, so
+  the outer shell must never hand one out (review S1).
 """
 
 from __future__ import annotations
@@ -24,6 +28,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import subprocess
 import tempfile
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
@@ -33,11 +38,17 @@ from typing import Any
 import aiohttp
 import pytest
 import pytest_asyncio
+from hagent_app.machine.allowlist import paths_for
 from hagent_app.machine.channel import ChannelServer
 from hagent_app.machine.client_dir import write_client_dir
 from hagent_app.machine.config import MachineConfig
 from hagent_app.machine.incus import IncusClient
-from hagent_app.machine.lifecycle import Machine, Machines
+from hagent_app.machine.lifecycle import (
+    Machine,
+    Machines,
+    foreign_overlaps,
+    used_idmap_ranges,
+)
 
 SOCKET = os.environ.get("HAGENT_INCUS_SOCKET", "/var/lib/incus/unix.socket")
 pytestmark = [
@@ -125,7 +136,7 @@ async def live() -> AsyncIterator[Live]:
             image=os.environ.get("HAGENT_INCUS_IMAGE", "debian13"),
             root_dir=root,
             name_prefix="h210t-",
-            idmap_base_first=20_000_000,
+            idmap_base_first=510_000_000,
             memory_mib=MEMORY_MIB,
             cpu_percent=CPU_PERCENT,
             processes=PROCESSES,
@@ -304,3 +315,67 @@ async def test_the_idmap_and_the_socket_owner_survive_a_restart(live: Live) -> N
     assert out.strip() == "root"
     code, out, _ = await sh(live, "curl -s -f http://127.0.0.1:3180/self")
     assert code == 0
+
+
+async def test_a_host_user_cannot_reach_the_channel(live: Live) -> None:
+    assert live.config.channels_dir.stat().st_mode & 0o777 == 0o700
+    sock = live.machine.paths.channel_socket
+    probe = (
+        f"import socket, sys\ns = socket.socket(socket.AF_UNIX)\ns.connect({sock!r})\n"
+    )
+    # nobody (65534) stands in for any local user of the sandbox host.
+    found = await asyncio.to_thread(
+        subprocess.run,
+        [
+            "/usr/bin/setpriv",
+            "--reuid=65534",
+            "--regid=65534",
+            "--clear-groups",
+            "/usr/bin/python3",
+            "-c",
+            probe,
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert found.returncode != 0
+    assert "PermissionError" in found.stderr
+    # The machine still reaches it (the round trip test covers TCP too).
+    code, _, _ = await sh(
+        live, "curl -s -f --unix-socket /run/hagent/hagent.sock http://hagent/self"
+    )
+    assert code == 0
+
+
+async def test_the_machine_has_no_guest_api(live: Live) -> None:
+    code, _, _ = await sh(live, "test -e /dev/incus")
+    assert code != 0
+
+
+async def test_incus_takes_a_pinned_base_that_is_in_use(live: Live) -> None:
+    # Incus does not check a pinned base against other instances, so the
+    # install lock and the overlap test of the outer shell must (review S1).
+    paths = paths_for(live.config, "h210t-dup")
+    body = {
+        "name": paths.machine,
+        "type": "container",
+        "source": {"type": "image", "alias": paths.image},
+        "profiles": [],
+        "config": live.machines._instance_config("dup", live.machine.idmap_base, paths),
+        "devices": live.machines._devices(paths, reserve=False),
+    }
+    try:
+        await live.incus.create(body, paths)
+        data = await live.incus.instance(paths.machine)
+        assert data["config"]["security.idmap.base"] == str(live.machine.idmap_base)
+    finally:
+        await live.incus.delete(paths.machine, paths)
+
+
+async def test_no_foreign_range_in_the_hagent_range(live: Live) -> None:
+    instances = await live.incus.instances()
+    assert foreign_overlaps(live.config, instances) == []
+    # The machine counts as an isolated range of its own size.
+    mine = [r for r in used_idmap_ranges(instances) if r.instance == live.machine.name]
+    assert {(r.base, r.size) for r in mine} == {(live.machine.idmap_base, 65536)}

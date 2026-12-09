@@ -9,5 +9,7 @@
   reserve for a full machine, and a read-only `/opt/hagent`. Each machine
   has its own channel socket; the channel knows the agent from the
   socket and serves `GET /self`. Each Incus write passes an allowlist of
-  config keys and devices. `deploy/machine/README.md` gives the install,
-  with an hourly host check of the btrfs quota groups.
+  config keys and devices. At start the app brings each machine in line
+  with its agent (start, stop or remove). Only host root can reach the
+  channel sockets. `deploy/machine/README.md` gives the install, with an
+  hourly host check of the btrfs quota groups.

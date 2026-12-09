@@ -89,13 +89,34 @@ Sources:
 - The app owns the socket. The socket has mode 0666. The owner is the
   host UID that maps to root in the machine: the pinned
   `security.idmap.base` of the machine (decision D1). Root in the machine
-  sees `root` as the owner. The host directory has mode 0755 and the
-  host owner root, so root in the machine cannot delete or replace the
-  socket (TASK-210.3, tested).
+  sees `root` as the owner. The host directory of the machine has mode
+  0755 and the host owner root, so root in the machine cannot delete or
+  replace the socket (TASK-210.3, tested).
+- The parent directory `channels/` has mode 0700 and the host owner
+  root. A host user other than root cannot reach a socket. Without this,
+  each local user of the sandbox host could connect to a socket, and the
+  channel would treat that user as the agent. The machine reaches its
+  socket through the bind mount of its own directory. The proxy device
+  runs as host root. TASK-210.3 tested both paths.
 - The outer shell pins `security.idmap.base` for each machine, so the
   socket owner stays correct after a restart (spike, section 2). It takes
-  the lowest free range of 65536 from the setting `idmap_base_first`. A
-  base that any instance of the server uses is not free.
+  the lowest free range of 65536 from the setting `idmap_base_first`
+  (default 500,000,000).
+  - A range is not free when the range of an isolated instance of the
+    server overlaps it, in any project. The size of that range comes
+    from `security.idmap.size`, else from `volatile.idmap.next`, else
+    it is 65536.
+  - An instance without an isolated idmap uses the shared map of Incus.
+    That map spans the whole `root` range by design, so it does not
+    count.
+  - Incus gives unpinned isolated containers ranges from the start of
+    the `root` range of `/etc/subuid`, in steps of 65536. The default
+    base is far above those ranges, and inside the `root` range
+    `1000000:1000000000` of the sandbox host.
+  - Incus does not check a pinned base against the ranges of other
+    instances. So one lock of the install covers the choice of the base
+    and the create, and the availability check refuses an isolated
+    instance outside hagent in the hagent range (section 14).
 - The app replaces only the socket file at a start. It never deletes and
   makes the host directory again, because the mount in the machine keeps
   the inode of the directory.
@@ -120,7 +141,11 @@ devices: the root disk on the machine pool, `/opt/hagent` and the TCP
 channel proxy. So a network interface in a profile cannot reach a
 machine. The allowlist of the outer shell
 (`app/src/hagent_app/machine/allowlist.py`) refuses each other config
-key, device name and device value before a request goes to Incus.
+key, device name and device value before a request goes to Incus. A
+create must set each key of the allowlist, so that no machine starts
+without its limits, its isolated idmap or the hagent keys. The machine
+has `security.guestapi=false`: it has no `/dev/incus`, which shows the
+devices (host paths) and the `user.*` keys.
 
 ### 3.3 Environment
 
@@ -252,7 +277,9 @@ of a path is done, the path answers HTTP 501 with the code
 `not_supported`, a message that names the task, and
 `x-should-retry: false` (TASK-210.3). The channel sends
 `x-should-retry: false` with each status of 500 or above, because the
-SDKs retry such a status.
+SDKs retry such a status. This also covers faults that can pass, such as
+`ha_unavailable` (503). That is intended: the SDKs retry at once in a
+short loop, and the agent code decides when to try again.
 
 ### 5.1 Model APIs: `/llm/openai/v1/...` and `/llm/anthropic/v1/...`
 
@@ -894,8 +921,27 @@ Implementation (TASK-210.3):
   app can write to it. The app writes `/opt/hagent` itself at each start.
 - `pool_on_root_disk` is a log warning for a pool with a file source.
 - `egress_down` comes with the egress proxy (TASK-210.6).
+- The check reads the instances of the server. An isolated instance
+  outside hagent with a range in the hagent idmap range fails the check
+  with `incus_access`. When the setting `subuid_file` names a read-only
+  copy of the host `/etc/subuid`, the hagent range must lie inside its
+  `root` range, else `incus_access`. The app container cannot read the
+  host file otherwise.
+- An Incus fault after the check (for example in the instance list at
+  start) makes the harness unavailable with `incus_unreachable`. The
+  other harnesses and the app go on.
+- After the check passes, the app converges each machine in a
+  background task: each machine agent and each machine of the install.
+  A machine without an agent goes. A machine of an agent that is off
+  stops. A machine of an agent that is on starts (machines have
+  `boot.autostart=false`), and an agent made while the harness was
+  unavailable gets its machine.
+- Each change of one agent runs under one lock of that agent. The step
+  reads the agent again under the lock, so the end state follows the
+  last change. A delete during a slow create leaves no machine.
 - The Settings action "check again" is not built yet. The check runs at
-  each app start.
+  each app start. It runs on the event loop at start. The action must
+  run it in a thread.
 
 ## 15. Changes to the ADR
 
@@ -983,8 +1029,11 @@ Decided on 2026-12-09:
   qgroup. The Incus API has no qgroup state, and the app container has
   no btrfs tools. So a timer on the host runs the check each hour
   (`deploy/machine/hagent-qgroup-check.sh`) and writes the result into
-  the machine directory. The app reads it each hour and logs a stale
-  result, a rescan and a failed rescan.
+  the machine directory. The app reads it each hour and logs each state
+  except `consistent`: a stale result, `rescanned`, `rescan_failed`,
+  `quota_off` (quotas are not enabled, so no disk limit holds) and
+  `check_failed` (`btrfs qgroup show` failed, for example for a wrong
+  pool path).
 - (b) LVM-thin on a second virtual disk. Hard size limit for each
   machine. `/mnt/broken` needs a host-side activation and mount outside
   the Incus API. Version disk use comes from the thin volume data. The

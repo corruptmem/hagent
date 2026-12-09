@@ -9,6 +9,8 @@
 from __future__ import annotations
 
 import asyncio
+import json
+import subprocess
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
 from pathlib import Path
@@ -56,6 +58,13 @@ class Env:
     machine: MachineComponent
     fake: FakeIncus | None
     root: Path
+    ctx: AppContext
+
+    async def restart_machine(self) -> None:
+        """Stop the outer shell and start a new one (an app restart)."""
+        await self.machine.stop()
+        self.machine = MachineComponent(self.router.harnesses)
+        await self.machine.start(self.ctx)
 
 
 async def _env(tmp_path: Path, *, available: bool) -> AsyncIterator[Env]:
@@ -80,10 +89,11 @@ async def _env(tmp_path: Path, *, available: bool) -> AsyncIterator[Env]:
         await machine.start(ctx)
         await router.start(ctx)
         try:
-            yield Env(h, router, machine, fake, root)
+            env = Env(h, router, machine, fake, root, ctx)
+            yield env
         finally:
             await router.stop()
-            await machine.stop()
+            await env.machine.stop()
             await asyncio.to_thread(DESCRIPTORS.check, SUPERVISOR)
 
 
@@ -137,9 +147,97 @@ async def test_the_lifecycle_follows_the_agent(env: Env) -> None:
     await wait_until(lambda: _status(env, agent.id) == "Running")
 
     await env.h.agents.delete(agent.id, "delete")
-    await wait_until(lambda: _status(env, agent.id) is None)
+    # The directory goes after the Incus delete operation ends, so wait for
+    # it, not for the instance (review B2).
+    await wait_until(lambda: not sock.parent.exists())
+    assert _status(env, agent.id) is None
     assert not sock.exists()
-    assert not sock.parent.exists()
+
+
+def _channel_dir(env: Env, agent_id: str) -> Path:
+    return env.root / "channels" / f"hagent-{agent_id}"
+
+
+async def test_a_delete_during_a_slow_create_leaves_no_machine(env: Env) -> None:
+    assert env.fake is not None
+    env.fake.create_delay = 0.3
+    agent = await env.h.agent(kind="machine")
+    # The delete lands while the image unpacks (review S3).
+    await asyncio.sleep(0.05)
+    await env.h.agents.delete(agent.id, "delete")
+    await wait_until(lambda: not env.router._follow_ups)
+    assert _status(env, agent.id) is None
+    assert not _channel_dir(env, agent.id).exists()
+    assert not env.machine.channel or not env.machine.channel.is_open(agent.id)
+
+
+async def test_off_during_a_slow_create_leaves_the_machine_stopped(env: Env) -> None:
+    assert env.fake is not None
+    env.fake.create_delay = 0.3
+    agent = await env.h.agent(kind="machine")
+    await asyncio.sleep(0.05)
+    await env.h.agents.set_enabled(agent.id, False)
+    await wait_until(lambda: not env.router._follow_ups)
+    assert _status(env, agent.id) == "Stopped"
+
+
+async def test_the_start_converges_each_machine(env: Env) -> None:
+    fake = env.fake
+    assert fake is not None
+    kept = await env.h.agent(kind="machine")
+    turned_off = await env.h.agent(kind="machine")
+    await wait_until(lambda: _status(env, kept.id) == "Running")
+    await wait_until(lambda: _status(env, turned_off.id) == "Running")
+    await env.machine.stop()
+    assert "machine" not in env.router.harnesses.kinds()
+    # While the app is down: the host restarts (each machine stops), an
+    # agent is made, an agent is turned off, and an agent goes away.
+    for name in list(fake.instances):
+        fake.instances[name]["status"] = "Stopped"
+    made = await env.h.agent(kind="machine")
+    await env.h.agents.set_enabled(turned_off.id, False)
+    gone = await env.h.agent(kind="machine")
+    await env.h.agents.delete(gone.id, "delete")
+    orphan = "0123456789abcdef0123456789abcdef"
+    config = env.machine.machines.config if env.machine.machines else None
+    assert config is not None
+    fake.instances[machine_name(config, orphan)] = {
+        "config": {
+            "user.hagent.managed": "true",
+            "user.hagent.agent_id": orphan,
+            "security.idmap.isolated": "true",
+            "security.idmap.base": str(config.idmap_base_first + 9 * 65536),
+        },
+        "devices": {},
+        "profiles": [],
+        "status": "Running",
+    }
+    _channel_dir(env, orphan).mkdir(parents=True)
+
+    await env.restart_machine()
+    await wait_until(lambda: _status(env, kept.id) == "Running")
+    await wait_until(lambda: _status(env, made.id) == "Running")
+    await wait_until(lambda: _status(env, orphan) is None)
+    await wait_until(lambda: not _channel_dir(env, orphan).exists())
+    assert _status(env, turned_off.id) == "Stopped"
+    assert _status(env, gone.id) is None
+    # The channel of each machine is open again.
+    assert env.machine.channel is not None
+    for agent in (kept, made, turned_off):
+        assert env.machine.channel.is_open(agent.id)
+
+
+async def test_an_incus_fault_at_start_keeps_the_app_up(env: Env) -> None:
+    assert env.fake is not None
+    env.fake.list_error = True
+    await env.restart_machine()
+    assert "machine" not in env.router.harnesses.kinds()
+    reason = DESCRIPTORS.unavailable_reason("machine") or ""
+    assert reason.startswith("incus_unreachable")
+    agent = await env.h.agent(kind="machine")
+    result = await env.router.invoke(InvocationRequest(agent.id, "schedule"))
+    assert result.error_code == HARNESS_UNAVAILABLE
+    assert result.error == reason
 
 
 async def test_an_agent_of_another_kind_gets_no_machine(env: Env) -> None:
@@ -193,5 +291,49 @@ def test_the_qgroup_status_file(tmp_path: Path) -> None:
     assert "rescan" in (qgroup_problem(path, 1100.0) or "")
     path.write_text('{"checked_at": 1000, "state": "rescan_failed"}')
     assert "failed" in (qgroup_problem(path, 1100.0) or "")
+    for state, word in (
+        ("quota_off", "not enabled"),
+        ("check_failed", "failed"),
+        ("odd", "unknown"),
+    ):
+        path.write_text(f'{{"checked_at": 1000, "state": "{state}"}}')
+        assert word in (qgroup_problem(path, 1100.0) or "")
     path.write_text("[]")
     assert qgroup_problem(path, 1100.0) is not None
+
+
+SCRIPT = Path(__file__).parents[2] / "deploy" / "machine" / "hagent-qgroup-check.sh"
+
+
+@pytest.mark.parametrize(
+    ("show", "state"),
+    [
+        ("exit 0", "consistent"),
+        ("echo 'WARNING: qgroup data inconsistent' >&2; exit 0", "rescanned"),
+        (
+            "echo 'ERROR: cannot find the qgroup: quotas not enabled' >&2; exit 1",
+            "quota_off",
+        ),
+        ("echo 'ERROR: cannot access: No such file or directory' >&2; exit 1", ""),
+    ],
+)
+def test_the_qgroup_script_writes_each_state(
+    tmp_path: Path, show: str, state: str
+) -> None:
+    # A fake btrfs: "qgroup show" runs ``show``; "quota rescan" works.
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    fake = bin_dir / "btrfs"
+    fake.write_text(f'#!/bin/sh\nif [ "$1" = qgroup ]; then {show}; fi\nexit 0\n')
+    fake.chmod(0o755)
+    status = tmp_path / "status.json"
+    env = {
+        "PATH": f"{bin_dir}:/usr/bin:/bin",
+        "POOL_PATH": str(tmp_path / "pool"),
+        "STATUS": str(status),
+    }
+    subprocess.run(["/bin/sh", str(SCRIPT)], env=env, check=True, capture_output=True)  # noqa: S603
+    data = json.loads(status.read_text())
+    assert data["state"] == (state or "check_failed")
+    problem = qgroup_problem(status, data["checked_at"])
+    assert (problem is None) == (state == "consistent")

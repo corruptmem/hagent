@@ -39,7 +39,14 @@ class MachineConfig:
       endpoint of each machine).
     - ``name_prefix``: the prefix of each machine name.
     - ``idmap_base_first``: the host user ID of the first pinned idmap
-      base. Each machine gets a range of 65536 from there.
+      base. Each machine gets a range of 65536 from there. The default is
+      far above the ranges that Incus gives to isolated containers without
+      a pinned base (from the start of the ``root`` range of
+      ``/etc/subuid``, in steps of 65536).
+    - ``subuid_file``: a read-only copy of the ``/etc/subuid`` of the
+      sandbox host in the app container, or empty. When it is set, the
+      availability check makes sure that the hagent range lies inside the
+      ``root`` range of the file.
     - ``idmap_slots``: the number of ranges.
     - ``memory_mib``, ``cpu_percent``, ``processes``, ``disk_gib``: the
       default limits of a machine (design-machine section 6).
@@ -55,8 +62,9 @@ class MachineConfig:
     image_size_mib: int = 512
     root_dir: str = "/var/lib/hagent-machines"
     name_prefix: str = "hagent-"
-    idmap_base_first: int = 10_000_000
+    idmap_base_first: int = 500_000_000
     idmap_slots: int = 1000
+    subuid_file: str = ""
     memory_mib: int = 1024
     cpu_percent: int = 100
     processes: int = 2000
@@ -65,6 +73,9 @@ class MachineConfig:
     timeout_seconds: float = 120.0
 
     def __post_init__(self) -> None:
+        if self.idmap_end > 2**32 - 1:
+            msg = "machine.idmap_base_first + idmap_slots * 65536 is above 2^32 - 1"
+            raise ValueError(msg)
         if not SAFE_PATH.match(self.root_dir):
             msg = f"machine.root_dir is not a safe absolute path: {self.root_dir!r}"
             raise ValueError(msg)
@@ -84,6 +95,11 @@ class MachineConfig:
             if getattr(self, name) <= 0:
                 msg = f"machine.{name} must be positive"
                 raise ValueError(msg)
+
+    @property
+    def idmap_end(self) -> int:
+        """The first host user ID after the hagent idmap range."""
+        return self.idmap_base_first + self.idmap_slots * IDMAP_SIZE
 
     @property
     def opt_dir(self) -> Path:

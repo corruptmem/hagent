@@ -8,6 +8,7 @@ real Incus server when ``HAGENT_INCUS_TEST=1``.
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, replace
@@ -55,6 +56,19 @@ async def shell() -> AsyncIterator[Shell]:
 
 
 # ----------------------------------------------------------------- allowlist
+
+
+def _isolated(base: int, size: int | None = None) -> dict[str, Any]:
+    config = {"security.idmap.isolated": "true", "volatile.idmap.base": str(base)}
+    if size is not None:
+        entry = {"Hostid": base, "Nsid": 0, "Maprange": size}
+        config["volatile.idmap.next"] = json.dumps(
+            [
+                {"Isuid": True, "Isgid": False, **entry},
+                {"Isuid": False, "Isgid": True, **entry},
+            ]
+        )
+    return {"config": config, "devices": {}, "profiles": [], "status": "Running"}
 
 
 def _create_body(shell: Shell, agent_id: str = "a1") -> dict[str, Any]:
@@ -131,6 +145,10 @@ def test_the_body_of_the_outer_shell_passes(shell: Shell) -> None:
         ),
         (lambda b: b["devices"][ROOT_DEVICE].update({"pool": "other"}), "root"),
         (lambda b: b["devices"].pop(CHANNEL_DEVICE), "exactly"),
+        (lambda b: b["config"].pop("limits.memory"), "config keys"),
+        (lambda b: b["config"].pop("security.idmap.isolated"), "config keys"),
+        (lambda b: b["config"].pop("user.hagent.managed"), "config keys"),
+        (lambda b: b["config"].update({"security.guestapi": "true"}), "guestapi"),
     ],
 )
 async def test_a_refused_create_sends_no_request(
@@ -156,6 +174,30 @@ async def test_a_refused_patch_sends_no_request(shell: Shell) -> None:
     with pytest.raises(ValueError, match="not the machine"):
         await shell.incus.patch("other", {}, paths)
     assert shell.fake.requests == []
+
+
+async def test_a_state_change_or_delete_of_another_instance_sends_no_request(
+    shell: Shell,
+) -> None:
+    paths = shell.machines.paths("a1")
+    for name in ("other", "web", paths.machine + "x"):
+        with pytest.raises(ValueError, match="not the machine"):
+            await shell.incus.set_state(name, "stop", paths)
+        with pytest.raises(ValueError, match="not the machine"):
+            await shell.incus.delete(name, paths)
+    # Paths outside the prefix fail too, also when the name matches them.
+    foreign = paths_for(shell.config, "web")
+    with pytest.raises(ValueError, match="not the machine"):
+        await shell.incus.delete("web", foreign)
+    assert shell.fake.requests == []
+
+
+async def test_an_operation_past_its_time_limit_is_a_timeout(shell: Shell) -> None:
+    await shell.machines.provision("a1")
+    shell.fake.pending_operations = True
+    with pytest.raises(IncusError, match="did not finish") as err:
+        await shell.machines.start("a1")
+    assert err.value.status == 504
 
 
 def test_a_channel_path_with_unsafe_characters_is_refused() -> None:
@@ -205,19 +247,62 @@ async def test_provision_builds_a_machine_without_profile_or_nic(shell: Shell) -
 
 
 async def test_each_machine_gets_its_own_pinned_idmap_range(shell: Shell) -> None:
-    # An instance outside hagent holds the first range.
+    # An isolated instance outside hagent holds the end of slot 0 and the
+    # start of slot 1.
     first = shell.config.idmap_base_first
-    shell.fake.instances["other"] = {
-        "config": {"volatile.idmap.base": str(first + 5)},
+    shell.fake.instances["other"] = _isolated(first + 5)
+    one = await shell.machines.provision("a1")
+    two = await shell.machines.provision("a2")
+    assert one.idmap_base == first + 2 * IDMAP_SIZE
+    assert two.idmap_base == first + 3 * IDMAP_SIZE
+    assert await shell.machines.managed() == {one.name: "a1", two.name: "a2"}
+
+
+async def test_a_range_that_starts_below_a_slot_blocks_it(shell: Shell) -> None:
+    # Incus gives unpinned isolated ranges on its own grid, which does not
+    # line up with the hagent slots. A range that starts below slot 0 and
+    # runs into it blocks slot 0 (review S1).
+    first = shell.config.idmap_base_first
+    shell.fake.instances["other"] = _isolated(first - 1000, IDMAP_SIZE)
+    # A range with a bigger size from security.idmap.size reaches slot 1.
+    shell.fake.instances["big"] = _isolated(first + IDMAP_SIZE - 10)
+    shell.fake.instances["big"]["config"]["security.idmap.size"] = "100"
+    # A shared (not isolated) map spans the whole Incus range by design.
+    shell.fake.instances["shared"] = {
+        "config": {
+            "volatile.idmap.base": "0",
+            "volatile.idmap.next": json.dumps(
+                [{"Isuid": True, "Hostid": 1000000, "Nsid": 0, "Maprange": 10**9}]
+            ),
+        },
         "devices": {},
         "profiles": [],
         "status": "Running",
     }
-    one = await shell.machines.provision("a1")
-    two = await shell.machines.provision("a2")
-    assert one.idmap_base == first + IDMAP_SIZE
-    assert two.idmap_base == first + 2 * IDMAP_SIZE
-    assert await shell.machines.managed() == {one.name: "a1", two.name: "a2"}
+    machine = await shell.machines.provision("a1")
+    assert machine.idmap_base == first + 2 * IDMAP_SIZE
+
+
+async def test_two_provisions_at_once_get_two_ranges(shell: Shell) -> None:
+    # Each create takes time: without the install lock, both provisions
+    # read the instance list before either create and take the same base.
+    shell.fake.create_delay = 0.05
+    one, two = await asyncio.gather(
+        shell.machines.provision("a1"), shell.machines.provision("a2")
+    )
+    assert {one.idmap_base, two.idmap_base} == {
+        shell.config.idmap_base_first,
+        shell.config.idmap_base_first + IDMAP_SIZE,
+    }
+
+
+def test_the_hagent_range_is_far_above_the_incus_ranges() -> None:
+    config = MachineConfig()
+    assert config.idmap_base_first == 500_000_000
+    # It fits in the root range of a host with root:1000000:1000000000.
+    assert config.idmap_end <= 1_000_000 + 1_000_000_000
+    with pytest.raises(ValueError, match="2\\^32"):
+        MachineConfig(idmap_base_first=2**32 - IDMAP_SIZE, idmap_slots=2)
 
 
 async def test_no_free_idmap_range_fails(shell: Shell) -> None:
@@ -234,6 +319,8 @@ async def test_start_stop_and_remove(shell: Shell) -> None:
     assert await machines.state("a1") == "stopped"
     assert (await machines.start("a1")).grew is False
     assert await machines.state("a1") == "running"
+    # Only host root may reach the channel sockets (review S4).
+    assert shell.config.channels_dir.stat().st_mode & 0o777 == 0o700
     # A second start and a second stop are no errors.
     await machines.start("a1")
     await machines.stop("a1")
@@ -263,6 +350,11 @@ async def test_a_full_disk_gets_the_reserve_once(shell: Shell) -> None:
     shell.fake.full_disk_starts = 1
     await machines.start("a1")
     assert shell.fake.instances[machine.name]["devices"]["root"]["size"] == size
+    # After an app restart, the root size tells that the reserve is in use.
+    again = Machines(shell.config, shell.incus)
+    assert "a1" not in again.reserve_used
+    await again.get("a1")
+    assert "a1" in again.reserve_used
 
 
 async def test_a_stop_with_an_error_that_stopped_is_no_error(shell: Shell) -> None:
@@ -358,6 +450,42 @@ async def test_the_check_reports_each_reason(shell: Shell) -> None:
     fake.auth = "trusted"
     fake.extensions.remove("proxy_unix")
     assert await reason() == "incus_unreachable"
+    fake.extensions.append("proxy_unix")
+    fake.list_error = True
+    assert await reason() == "incus_access"
+
+
+async def test_the_check_refuses_a_foreign_range_in_the_hagent_range(
+    shell: Shell,
+) -> None:
+    fake = shell.fake
+    base = {"incus_socket": fake.socket, "root_dir": shell.config.root_dir}
+    first = shell.config.idmap_base_first
+    # A machine of hagent in the range is fine.
+    await shell.machines.provision("a1")
+    assert await asyncio.to_thread(check, _app_config(**base)) is None
+    # An isolated instance outside hagent that reaches into it is not.
+    fake.instances["web"] = _isolated(first + 3 * IDMAP_SIZE + 7)
+    found = await asyncio.to_thread(check, _app_config(**base))
+    assert found is not None
+    assert found.startswith("incus_access")
+    assert "default/web" in found
+
+
+async def test_the_check_reads_the_host_subuid_file(
+    shell: Shell, tmp_path: Path
+) -> None:
+    base = {"incus_socket": shell.fake.socket, "root_dir": shell.config.root_dir}
+    subuid = tmp_path / "subuid"
+    subuid.write_text("operator:100000:65536\nroot:1000000:1000000000\n")
+    config = _app_config(**base, subuid_file=str(subuid))
+    assert await asyncio.to_thread(check, config) is None
+    subuid.write_text("root:1000000:65536\n")
+    found = await asyncio.to_thread(check, config)
+    assert (found or "").startswith("incus_access")
+    assert "not inside" in (found or "")
+    missing = _app_config(**base, subuid_file=str(tmp_path / "none"))
+    assert "Cannot read" in (await asyncio.to_thread(check, missing) or "")
 
 
 async def test_a_pool_file_on_the_root_disk_is_a_warning_only(

@@ -6,6 +6,7 @@ design-machine section 4. The paths of later tasks answer 501.
 
 from __future__ import annotations
 
+import asyncio
 import os
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
@@ -133,5 +134,46 @@ async def test_close_removes_only_the_socket(env: Env) -> None:
     assert not env.server.is_open("a1")
     # Open again: the directory stays, a new socket file appears.
     await env.server.open("a1", sock, os.getuid())
+    status, _, _ = await _call(sock, "GET", "/self")
+    assert status == 200
+
+
+async def test_an_internal_failure_is_an_upstream_error() -> None:
+    async def facts(agent_id: str) -> dict[str, Any] | None:
+        msg = "boom"
+        raise RuntimeError(msg)
+
+    async with short_dir() as folder:
+        server = ChannelServer(facts)
+        sock = folder / "hagent.sock"
+        await server.open("a1", sock, None)
+        try:
+            status, body, headers = await _call(sock, "GET", "/self")
+        finally:
+            await server.close_all()
+    assert status == 502
+    assert body["error"]["code"] == "upstream_error"
+    assert headers["x-should-retry"] == "false"
+
+
+async def test_two_opens_at_once_give_one_site(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Without the lock, both opens pass the check, and the second unlinks
+    # the socket of the first and leaks its runner.
+    opened: list[str] = []
+    real = env.server._open
+
+    async def counted(agent_id: str, path: Path, owner: int | None) -> None:
+        opened.append(agent_id)
+        await real(agent_id, path, owner)
+
+    monkeypatch.setattr(env.server, "_open", counted)
+    (env.folder / "a3").mkdir()
+    sock = env.socket("a3")
+    await asyncio.gather(
+        env.server.open("a3", sock, None), env.server.open("a3", sock, None)
+    )
+    assert opened == ["a3"]
     status, _, _ = await _call(sock, "GET", "/self")
     assert status == 200

@@ -77,6 +77,10 @@ The btrfs quota counts the shared data of the image. Set
 sudo install -d -m 0755 -o root -g root /var/lib/hagent-machines
 ```
 
+The app makes `channels/` in it with mode 0700. Only host root may reach
+the channel sockets: a host user who reaches a socket counts as the
+agent of that machine.
+
 The directory must have the same path on the host and in the app
 container, because Incus reads each path as a host path.
 
@@ -101,7 +105,9 @@ The btrfs quota does not hold while the qgroups of the pool are
 inconsistent (runtime spike, section 5). A timer on the host checks the
 state each hour and runs a rescan when necessary. The app reads the
 result from `/var/lib/hagent-machines/qgroup-status.json` and logs a
-warning for a problem.
+warning for a problem. The script writes `quota_off` when quotas are not
+enabled on the pool and `check_failed` when `btrfs qgroup show` fails for
+another reason (for example a wrong `POOL_PATH`).
 
 ```sh
 sudo install -m 0755 hagent-qgroup-check.sh /usr/local/sbin/hagent-qgroup-check
@@ -125,8 +131,9 @@ guardrail.
 | `image_size_mib` | 512 | The unpacked image size. The root disk gets it on top of the disk limit. |
 | `root_dir` | `/var/lib/hagent-machines` | The machine directory. |
 | `name_prefix` | `hagent-` | The prefix of each machine name. |
-| `idmap_base_first` | 10000000 | The first host user ID of the pinned idmap ranges. It must be in the `root` range of `/etc/subuid`. |
+| `idmap_base_first` | 500000000 | The first host user ID of the pinned idmap ranges. It must be in the `root` range of `/etc/subuid`, far above the ranges that Incus gives itself. |
 | `idmap_slots` | 1000 | The number of idmap ranges (65536 IDs each). |
+| `subuid_file` | empty | A read-only copy of the host `/etc/subuid` in the app container. When it is set, the check makes sure that the idmap range lies inside its `root` range. |
 | `memory_mib` | 1024 | Memory limit of a machine. |
 | `cpu_percent` | 100 | CPU limit: percent of one CPU. |
 | `processes` | 2000 | Process limit. |

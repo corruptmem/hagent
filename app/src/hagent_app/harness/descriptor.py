@@ -185,6 +185,12 @@ class DescriptorRegistry:
             if reason is not None:
                 self._unavailable[descriptor.kind] = reason
 
+    def mark_unavailable(self, kind: str, reason: str) -> None:
+        """Record that the harness of ``kind`` cannot run, after the check:
+        a component that fails to start its harness reports it here, until
+        the next ``check``."""
+        self._unavailable[kind] = reason
+
     def unavailable_reason(self, kind: str) -> str | None:
         """Why this install cannot run the harness of ``kind``, or ``None``
         when it can. A harness is available until a check says no."""
