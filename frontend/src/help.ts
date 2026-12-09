@@ -1707,11 +1707,11 @@ export const BUDGET_TEXT = {
 /** The status of a chat message that a daily budget blocks (TASK-199). */
 export const BUDGET_WAIT_TEXT = {
   agent: "Waiting for more agent budget",
-  installation: "Waiting for more installation budget",
+  installation: "Waiting for more harness budget",
   needs: (amount: string) => `The next call needs ${amount}.`,
   spent: (spent: string, limit: string) => `Spent today: ${spent} of ${limit}.`,
   changeAgent: "Change the agent budget",
-  changeInstallation: "Change the installation budget",
+  changeInstallation: "Change the harness budget",
 } as const;
 
 /** Built-in items: the reference store (task-31.3). */

@@ -3079,11 +3079,15 @@ with `type` `epoch` marks the start of a history epoch.
 - `code_turn.budget` is set on a `pending` message while a spent daily
   budget blocks its turn (TASK-199). It names one budget:
   `{"scope", "agent_id", "budget_usd", "spent_usd", "needed_usd",
-  "resets_at"}`. `scope` is `agent` or `installation`. When both are
-  spent, the installation budget wins. An operator message skips the agent
-  budgets (TASK-142), so only the installation budget blocks it. An agent
-  budget can be the budget of an ancestor: `agent_id` names the agent that
-  owns it. The installation budget has no `agent_id`. `needed_usd` is the
+  "resets_at", "harness"}`. `scope` is `agent` or `installation`. The
+  `installation` scope is the harness budget: the daily budget of all
+  agents of the harness of the agent (TASK-208.4). When both are spent,
+  the harness budget wins. An operator message skips the agent budgets
+  (TASK-142), so only the harness budget blocks it. An agent budget can be
+  the budget of an ancestor: `agent_id` names the agent that owns it. The
+  harness budget has no `agent_id`. `harness` names the kind of the
+  harness, for example `code`. An agent budget has no `harness`.
+  `needed_usd` is the
   amount that the next call needs. It is absent when the app does not
   know it. `spent_usd` holds the recorded cost of the day only. It
   leaves out open reservations (the amounts that running calls hold), so
@@ -3092,7 +3096,8 @@ with `type` `epoch` marks the start of a history epoch.
   hold shows `needed_usd`. When the budget is free again, the field goes
   away. The UI
   then shows "Waiting for more agent budget" or "Waiting for more
-  installation budget", the amounts, and a link to the budget setting.
+  harness budget", the amounts, and a link to the budget setting. For
+  the harness budget, the link opens the Settings tab of the harness.
 - `invocation_id` opens the trace ("Read an invocation trace").
 - The timeline leaves out an invocation of another source that the router
   refused at once (for example `busy`). That invocation never reached the

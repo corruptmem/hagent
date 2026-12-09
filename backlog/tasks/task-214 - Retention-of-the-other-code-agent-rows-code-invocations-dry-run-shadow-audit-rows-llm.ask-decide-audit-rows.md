@@ -3,11 +3,11 @@ id: TASK-214
 title: >-
   Retention of the other code agent rows: code invocations, dry-run shadow audit
   rows, llm.ask/decide audit rows
-status: In Progress
+status: Done
 assignee:
   - '@claude'
 created_date: '2026-12-09 03:20'
-updated_date: '2026-12-09 06:40'
+updated_date: '2026-12-09 06:55'
 labels:
   - app
   - code-agents
