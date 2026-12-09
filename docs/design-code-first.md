@@ -148,6 +148,7 @@ The app keeps each agent repository under its data folder:
 |---|---|---|
 | `/data/agents/<agent ID>/tree/` | The working tree. | The outer UID of the agent (`docs/design.md` section 19.1). |
 | `/data/agents/<agent ID>/git/` | The git directory. | The app (root), mode 0700. The sandbox never sees it. |
+| `/data/agents/<agent ID>/brain/` | The brain repository (section 5.3, TASK-200): a bare repository with the branch `brain`, which holds the brain folder. | The app (root), mode 0700. The sandbox never sees it. |
 | `/data/agents/<agent ID>/run/` | The current run tree. | The app, read-only for the sandbox. |
 | `/data/envs/<agent ID>/` | The Python environment (section 8.2): one folder for each build, and the links `current` and `previous`. The backup leaves the folder out. The app builds the environment again after a restore (TASK-178). | The app, read-only for the sandbox. |
 | `/data/uv-cache/` | The uv cache of all environments (section 8.2). The backup leaves the folder out. The next build fills it again (TASK-178). | The app, mode 0700. The sandbox never sees it. |
@@ -271,8 +272,15 @@ file during the commit cannot change what the commit holds.
   shows it. The commit holds blobs only, so an
   embedded repository never becomes a gitlink. git does not list a FIFO,
   so the commit leaves it out. After the commit, the index of the
-  repository names the new commit. The brain files keep the content of
-  `main`: only the app commits them. The commits of the app and of the
+  repository names the new commit. The snapshot of the agent leaves out
+  the brain files. Since TASK-200 the commit adds the brain folder as the
+  app reads it (`RepoService.brain_for_main`): the brain files that
+  `main` lacks, and the removal of each brain path that the tree no
+  longer has. So each commit of the agent carries the brain of that
+  moment. When the read fails on a bound of the brain commit, the commit
+  holds the changes of the agent only, and the app records
+  `brain_commit_failed`. With no change of the agent, there is no
+  commit. The commits of the app and of the
   operator keep the mode of each file of `main`, and a new file gets
   100644.
 - Each commit is a reload point with the reason `commit`. The wake service
@@ -295,32 +303,45 @@ file during the commit cannot change what the commit holds.
   git opens these files without `O_NONBLOCK`, so a FIFO would stall each
   call until the time limit. The option guard also finds a refused short
   option in a bundle (`-pO<file>`).
-- **Brain commit** (TASK-66.18). At the end of each turn the app commits
-  the **brain folder** `.hagent/` with the author `app` and the message
-  `Conversation turn <turn ID>` (`RepoService.commit_brain`). The commit
-  uses the steps of an operator commit: the app reads each file of the
+- **Brain commit** (TASK-66.18, TASK-200). At the end of each turn the
+  app commits the **brain folder** `.hagent/` with the author `app` and
+  the message `Conversation turn <turn ID>` (`RepoService.commit_brain`).
+  The commit goes to the **brain branch** `brain` of the **brain
+  repository** `/data/agents/<agent ID>/brain/`, not to `main`
+  (`repos/brain_repo.py`; ADR 2026-12-09 "Keep the app brain commits off
+  the agent branch"). The brain repository is bare: there is no checkout
+  and no index. Only the app writes it, and the sandbox never sees it.
+  It reads the objects of the agent repository through an alternate
+  object store (`objects/info/alternates` names `../../git/objects`, a
+  relative path, so a restore to another folder keeps it). The agent
+  repository never removes an object (see **Repack**), so an object that
+  the brain repository borrows stays. The first commit of the brain
+  branch has no parent and starts from the brain folder of `main`: an
+  agent of an earlier version has its brain there, and the commit needs
+  no new blob for it. The earlier app commits on `main` stay. The
+  commit uses the steps of an operator commit: the app reads each file of the
   folder with the rules of section 5.4 and stores the bytes with
-  `hash-object --no-filters`. A file that `main` holds with the same bytes
+  `hash-object --no-filters`. A file that the brain branch holds with the same bytes
   (the same git object ID, mode 100644) needs no new blob. The read drops
   its bytes at once, so the commit keeps only the bytes of new and changed
   files (TASK-192). The file bound and the byte bound still count each
-  file that the read takes. Each brain path of `main` that the tree no
-  longer has (an old run, section 11.3) leaves the commit and the index.
+  file that the read takes. Each brain path of the brain branch that the
+  tree no longer has (an old run, section 11.3) leaves the commit.
   The read takes a file of at most 16 MiB, and a conversation snapshot
   file (`.hagent/history/<run>/snapshots/<file>`) or a step log
   (`.hagent/history/<run>/step-log.jsonl`, TASK-200) of at most 64 MiB
   (`brain.file_limit`, TASK-134). A file that the read refuses (for
-  example a larger file) keeps the bytes of `main`, and the app records the repository event
+  example a larger file) keeps the bytes of the branch, and the app records the repository event
   `brain_file_skipped` with the path and the reason. The prune then keeps
   that run in the tree, up to a bound, and records `brain_run_dropped`
   when it removes the run all the same (section 11.3, TASK-134). A brain folder that
   is not a folder of the app, or that holds more than 2,000 files or more
   than 256 MiB in all, makes no commit. The app then records the
   repository event `brain_commit_failed`.
-  The commit holds no other path. So the dirty files of the agent stay
-  dirty, and their index entries do not change. Each commit then holds
-  the brain at the end of the turn and the code that the agent committed
-  to `main` before it. The dirty code of the agent is not in the commit. The commit runs on the ok
+  The brain branch holds no other path. `main`, the index and the dirty
+  files of the agent do not change, and the remote push does not run.
+  `code_turns.history_commit` names the brain commit of the turn (the
+  Inspect view says "brain commit"). The commit runs on the ok
   path and on the error path of a turn, before the reload point. A failed
   commit is logged, and the next turn commits the folder. `git status`
   of the app (the dirty state, the commit reminders and the state part of
@@ -382,6 +403,23 @@ file during the commit cannot change what the commit holds.
     quiet hour logs a warning once a day. The app does not delete history
     to stay below the limit. The operator decides.
   - With the setting `code_agents` off, the check does nothing.
+  - **Brain repository** (TASK-200). The same pass first checks the brain
+    repository, with the same rules: after 100 new commits of the brain
+    branch since its last repack, and once a day at the quiet hour. Its
+    repack adds `-l`, so the pack holds no object of the agent
+    repository. The record is `hagent-repack.json` in the brain
+    repository. The git size is the sum of the git directory and the
+    brain repository.
+  - **Squash** (TASK-200). Above 2 GiB (`SQUASH_BYTES`) or 50,000
+    commits of the brain branch (`SQUASH_COMMITS`), the app replaces the
+    brain branch with one commit of its last tree (`Git.squash`), then
+    repacks without `--keep-unreachable` and runs `prune --expire=now`.
+    Each writer of the brain repository holds the repository lock, so no
+    new object without a ref exists during the prune. The app records the
+    repository event `brain_squashed` with the commit count and the sizes.
+    The bounds are runaway bounds, far above normal use. A run that only
+    the old commits held is then lost; a run that `main` holds stays.
+    `history_commit` of an older turn then names a commit that is gone.
 - **Written content** (TASK-66.2 review N2). Before the sync writes a
   protected file, it records the SHA-256 of the bytes in
   `hagent-written.json` in the git directory. A tree file with that content
@@ -2858,18 +2896,19 @@ holds the runner. The app binds it to the wake service at start.
   The run that the next turn continues from always stays, also behind
   many failed turns. The newest run also stays. The folder can then stay
   above the target, and the commit tries it all the same. The prune
-  removes only a run that `main` holds in full: `main` holds each file of
-  the run folder with the same size (`RepoService.brain_held`,
-  `brain.lacking`, TASK-134). So each run reaches git before it leaves the
-  tree. The commit skips a file above its limit (64 MiB for a snapshot,
+  removes only a run that `main` or the brain branch holds in full: that
+  branch holds each file of the run folder with the same size
+  (`RepoService.brain_held`, `brain.lacking`, TASK-134). The app compares
+  each branch on its own (TASK-200). So each run reaches git before it
+  leaves the tree. The commit skips a file above its limit (64 MiB for a snapshot,
   16 MiB for each other file, section 5.3), so a run with such a file
   never reaches git in full. The tree keeps the newest 3 of these old runs
   (`MAX_PARTIAL_RUNS`). The prune removes the older ones all the same,
   so that the folder size stays bounded. For each one it records the
   repository event `brain_run_dropped` with the paths that git lacks. When old runs of either rule are not in
-  `main` (for example after the migration of a large legacy history, or
+  `main` or the brain branch (for example after the migration of a large legacy history, or
   after full commits that failed on the byte bound), the app first commits
-  them in batches, oldest first (`brain.batches`). So a brain folder above
+  them to the brain branch in batches, oldest first (`brain.batches`). So a brain folder above
   the bound comes back below it at the next commit, with no operator
   action. A full commit that still fails on a bound records the repository
   event `brain_commit_failed`. Each batch stays within

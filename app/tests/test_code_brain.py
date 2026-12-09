@@ -45,7 +45,7 @@ from hagent_app.code.test_runs import copy_tree_for_test
 from hagent_app.code.work_log import WORK_LOG_FILE
 from hagent_app.code.worker import Worker
 from hagent_app.providers.errors import BudgetExceededError
-from hagent_app.repos import agent_git, brain
+from hagent_app.repos import agent_git, brain, brain_repo
 from hagent_app.repos.git import BRANCH_REF
 from hagent_app.repos.service import BRAIN_SKIPPED
 from hagent_app.sandbox import service as sandbox_service
@@ -62,6 +62,9 @@ from test_code_files import rig as files_rig  # noqa: F401
 from test_code_runtime import _worker_config
 
 HISTORY = ".hagent/history"
+# The brain branch of the brain repository (TASK-200): the app commits the
+# brain folder there, not to main.
+BRAIN = brain_repo.BRAIN_REF
 
 
 @pytest.fixture
@@ -74,8 +77,12 @@ async def _git(rig: Rig, agent_id: str, *args: str) -> str:
     return await rig.repos.git(agent_id).text(*args)
 
 
-async def _main_paths(rig: Rig, agent_id: str) -> list[str]:
-    out = await _git(rig, agent_id, "ls-tree", "-r", "--name-only", BRANCH_REF)
+async def _bgit(rig: Rig, agent_id: str, *args: str) -> str:
+    return await rig.repos.brain_git(agent_id).text(*args)
+
+
+async def _brain_paths(rig: Rig, agent_id: str) -> list[str]:
+    out = await _bgit(rig, agent_id, "ls-tree", "-r", "--name-only", BRAIN)
     return out.split()
 
 
@@ -146,28 +153,26 @@ async def test_the_chat_transcript_holds_each_message_and_its_reply(
     assert entry["reply"] == outcome.reply == "done"
     assert entry["invocation_id"] == "inv-1"
     assert entry["turn_id"] == 1
-    assert brain.CHAT_FILE in await _main_paths(rig, agent.id)
+    assert brain.CHAT_FILE in await _brain_paths(rig, agent.id)
 
 
 # ------------------------------------------------------------ AC2
 
 
 async def test_the_app_commits_the_brain_paths_only(rig: Rig) -> None:
-    """AC2: one commit of the author ``app`` with the brain paths. The dirty
-    files of the agent stay dirty, and their index entries do not change."""
+    """AC2 (TASK-200): one commit of the author ``app`` with the brain
+    paths, on the brain branch. ``main`` does not move. The dirty files of
+    the agent stay dirty, and their index entries do not change."""
     agent = await rig.agent()
     rig.write(agent, "src/agent/__init__.py", "X = 1\n")
     rig.write(agent, "notes.txt", "untracked\n")
     index_before = await _git(rig, agent.id, "ls-files", "-s", "src")
     head_before = await _git(rig, agent.id, "rev-parse", BRANCH_REF)
     await rig.turn(agent)
-    author = await _git(rig, agent.id, "log", "-1", "--format=%an", BRANCH_REF)
+    assert await _git(rig, agent.id, "rev-parse", BRANCH_REF) == head_before
+    author = await _bgit(rig, agent.id, "log", "-1", "--format=%an", BRAIN)
     assert author.strip() == "app"
-    parent = await _git(rig, agent.id, "rev-parse", f"{BRANCH_REF}~1")
-    assert parent.strip() == head_before.strip()
-    changed = await _git(
-        rig, agent.id, "diff", "--name-only", head_before.strip(), BRANCH_REF
-    )
+    changed = await _bgit(rig, agent.id, "show", "--name-only", "--format=", BRAIN)
     assert changed.split()
     assert all(p.startswith(".hagent/") for p in changed.split())
     assert f"{HISTORY}/{run_id(agent.id, 1)}/run.json" in changed.split()
@@ -189,7 +194,7 @@ async def test_runs_past_the_bound_leave_the_tree_and_main(
     rig: Rig, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The tree keeps the newest runs only. The commit removes the old run
-    from main and from the index; git keeps it in the older commit."""
+    from the brain branch; git keeps it in the older commit."""
     _one_protected_run(monkeypatch)
     monkeypatch.setattr(brain, "MAX_TREE_RUNS", 1)
     agent = await rig.agent()
@@ -197,13 +202,11 @@ async def test_runs_past_the_bound_leave_the_tree_and_main(
     await rig.turn(agent)
     history = rig.tree(agent) / HISTORY
     assert [p.name for p in history.iterdir()] == [run_id(agent.id, 2)]
-    paths = await _main_paths(rig, agent.id)
+    paths = await _brain_paths(rig, agent.id)
     assert not any(run_id(agent.id, 1) in p for p in paths)
     assert any(run_id(agent.id, 2) in p for p in paths)
-    staged = await _git(rig, agent.id, "ls-files", HISTORY)
-    assert run_id(agent.id, 1) not in staged
     assert await rig.repos.git(agent.id).changes() == []
-    old = await _git(rig, agent.id, "ls-tree", "-r", "--name-only", "main~1")
+    old = await _bgit(rig, agent.id, "ls-tree", "-r", "--name-only", f"{BRAIN}~1")
     assert run_id(agent.id, 1) in old
 
 
@@ -451,7 +454,7 @@ async def test_a_legacy_conversation_migrates_into_the_tree_once(
     assert calls == [1]
     root = rig.tree(agent) / HISTORY
     assert [p.name for p in root.iterdir()] == [run_id(agent.id, 1)]
-    paths = await _main_paths(rig, agent.id)
+    paths = await _brain_paths(rig, agent.id)
     assert f"{HISTORY}/{run_id(agent.id, 1)}/run.json" in paths
     history = await rig.runner.history(agent.id)
     assert history.cursor == 7
@@ -634,19 +637,19 @@ def test_prune_runs_keeps_a_protected_run(tmp_path: Path) -> None:
     assert sorted(p.name for p in tmp_path.iterdir()) == ["run-0", "run-3"]
 
 
-async def test_a_brain_file_that_the_app_cannot_read_stays_in_main(
+async def test_a_brain_file_that_the_app_cannot_read_stays_in_the_branch(
     rig: Rig, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Only a path that the tree no longer has leaves main. A refused read
-    (here: above the size limit) keeps the committed bytes."""
+    """Only a path that the tree no longer has leaves the brain branch. A
+    refused read (here: above the size limit) keeps the committed bytes."""
     agent = await rig.agent()
     await rig.turn(agent)
     chat = f"{brain.CHAT_FILE}"
-    committed = await _git(rig, agent.id, "show", f"{BRANCH_REF}:{chat}")
+    committed = await _bgit(rig, agent.id, "show", f"{BRAIN}:{chat}")
     monkeypatch.setattr(brain, "MAX_FILE_BYTES", 10)
     (rig.tree(agent) / chat).write_text("x" * 100)
     await rig.repos.commit_brain(agent.id, "test")
-    assert await _git(rig, agent.id, "show", f"{BRANCH_REF}:{chat}") == committed
+    assert await _bgit(rig, agent.id, "show", f"{BRAIN}:{chat}") == committed
 
 
 async def test_a_bad_brain_folder_commits_nothing(rig: Rig) -> None:
@@ -654,14 +657,14 @@ async def test_a_bad_brain_folder_commits_nothing(rig: Rig) -> None:
     makes no commit: no file leaves main that the app did not read."""
     agent = await rig.agent()
     await rig.turn(agent)
-    head = await _git(rig, agent.id, "rev-parse", BRANCH_REF)
+    head = await _bgit(rig, agent.id, "rev-parse", BRAIN)
     tree = rig.tree(agent)
     folder = tree / ".hagent"
     folder.rename(tree / "elsewhere")
     folder.write_text("not a folder")
     with pytest.raises(brain.BrainError):
         await rig.repos.commit_brain(agent.id, "test")
-    assert await _git(rig, agent.id, "rev-parse", BRANCH_REF) == head
+    assert await _bgit(rig, agent.id, "rev-parse", BRAIN) == head
 
 
 def test_as_root_a_brain_folder_must_belong_to_root(
@@ -746,29 +749,26 @@ async def test_a_large_legacy_history_reaches_git_in_batches(
     legacy = legacy_store(tmp_path / "legacy.db")
     await _fill_many(legacy, agent.id, runs)
     rig.runner.parts.migrate = _migrating(rig, legacy)
-    head = (await _git(rig, agent.id, "rev-parse", BRANCH_REF)).strip()
     await rig.runner.prepare(agent.id)
     root = rig.tree(agent) / HISTORY
     assert len(list(root.iterdir())) == brain.MAX_TREE_RUNS
-    history = await _git(
-        rig, agent.id, "log", "--name-only", "--format=", BRANCH_REF, "--", HISTORY
+    history = await _bgit(
+        rig, agent.id, "log", "--name-only", "--format=", BRAIN, "--", HISTORY
     )
     for turn in range(1, runs + 1):
         assert f"{HISTORY}/{run_id(agent.id, turn)}/run.json" in history.split()
-    commits = (
-        await _git(rig, agent.id, "rev-list", "--reverse", f"{head}..{BRANCH_REF}")
-    ).split()
+    commits = (await _bgit(rig, agent.id, "rev-list", "--reverse", BRAIN)).split()
     assert len(commits) >= 3
-    first = await _git(rig, agent.id, "show", "--name-only", "--format=", commits[0])
+    first = await _bgit(rig, agent.id, "show", "--name-only", "--format=", commits[0])
     assert f"{HISTORY}/{run_id(agent.id, 1)}/run.json" in first.split()
     # The bound is on the files that a commit reads: the added and the
     # changed ones. The last commit also removes the pruned runs.
     for sha in commits:
-        names = await _git(
+        names = await _bgit(
             rig, agent.id, "show", "--name-only", "--diff-filter=AM", "--format=", sha
         )
         assert len(names.split()) <= brain.MAX_FILES
-    paths = await _main_paths(rig, agent.id)
+    paths = await _brain_paths(rig, agent.id)
     assert f"{HISTORY}/{run_id(agent.id, runs)}/run.json" in paths
     assert not any(run_id(agent.id, 1) + "/" in p for p in paths)
     outcome = await rig.runner(agent, _chat("NEW_MESSAGE"), runs + 1)
@@ -804,8 +804,8 @@ async def test_the_prune_keeps_a_run_that_main_lacks(
         run_id(agent.id, 4),
         run_id(agent.id, 5),
     ]
-    history = await _git(
-        rig, agent.id, "log", "--name-only", "--format=", BRANCH_REF, "--", HISTORY
+    history = await _bgit(
+        rig, agent.id, "log", "--name-only", "--format=", BRAIN, "--", HISTORY
     )
     for turn in range(1, 6):
         assert f"{HISTORY}/{run_id(agent.id, turn)}/run.json" in history.split()
@@ -836,7 +836,7 @@ async def test_a_failed_migration_commit_does_not_hold_the_turns(
     outcome = await rig.runner(agent, _chat("NEW_MESSAGE"), 2)
     assert outcome.ok, outcome.error
     assert "OLD_MESSAGE" in _texts(rig)
-    paths = await _main_paths(rig, agent.id)
+    paths = await _brain_paths(rig, agent.id)
     assert f"{HISTORY}/{run_id(agent.id, 1)}/run.json" in paths
 
 
@@ -1050,12 +1050,12 @@ async def test_a_brain_above_the_byte_bound_recovers_at_its_next_turn(
     names = sorted(p.name for p in history.iterdir())
     assert run_id(agent.id, 5) in names
     assert len(names) < 5
-    # main holds the tree, and git keeps each run.
-    paths = await _main_paths(rig, agent.id)
+    # The brain branch holds the tree, and git keeps each run.
+    paths = await _brain_paths(rig, agent.id)
     assert f"{HISTORY}/{run_id(agent.id, 5)}/run.json" in paths
     assert not any(run_id(agent.id, 1) + "/" in p for p in paths)
-    log = await _git(
-        rig, agent.id, "log", "--name-only", "--format=", BRANCH_REF, "--", HISTORY
+    log = await _bgit(
+        rig, agent.id, "log", "--name-only", "--format=", BRAIN, "--", HISTORY
     )
     for turn in range(1, 6):
         assert f"{HISTORY}/{run_id(agent.id, turn)}/run.json" in log.split()
@@ -1080,7 +1080,7 @@ async def test_a_budget_refused_turn_adds_no_run_to_the_history(rig: Rig) -> Non
         assert outcome.held
     history = rig.tree(agent) / HISTORY
     assert [p.name for p in history.iterdir()] == [run_id(agent.id, 1)]
-    paths = await _main_paths(rig, agent.id)
+    paths = await _brain_paths(rig, agent.id)
     assert not any(run_id(agent.id, 2) in p for p in paths)
     rig.script.reply = lambda _m, _i: _text("done")
     outcome = await rig.runner(agent, _chat("NEXT_TURN"), 4)
@@ -1149,11 +1149,12 @@ async def test_the_prune_keeps_a_run_whose_snapshot_git_skipped(
     assert [e["path"] for e in lost] == [f"{HISTORY}/{run_id(agent.id, 1)}"]
     assert skipped[1][0] in str(lost[0]["detail"])
     assert not await _repo_events(rig, agent.id, brain.BRAIN_FAILED)
-    paths = await _main_paths(rig, agent.id)
+    paths = await _brain_paths(rig, agent.id)
     assert f"{HISTORY}/{run_id(agent.id, 4)}/run.json" in paths
     assert not any(run_id(agent.id, 1) + "/" in p for p in paths)
-    # main holds the old bytes of each skipped snapshot, not the new ones.
-    held = await rig.repos.brain_held(agent.id)
+    # The brain branch holds the old bytes of each skipped snapshot, not
+    # the new ones.
+    held = await rig.repos.brain_held(agent.id, branch="brain")
     local = brain.run_files(rig.tree(agent), [run_id(agent.id, 2)])
     gap = brain.lacking(local[run_id(agent.id, 2)], held[run_id(agent.id, 2)])
     assert gap == skipped[2]
@@ -1166,8 +1167,8 @@ async def test_the_prune_keeps_a_run_whose_snapshot_git_skipped(
     assert [p.name for p in history.iterdir()] == [run_id(agent.id, 5)]
     events = await rig.repos.events(agent.id)
     assert len([e for e in events if e["kind"] == brain.BRAIN_RUN_DROPPED]) == 1
-    log = await _git(
-        rig, agent.id, "log", "--name-only", "--format=", BRANCH_REF, "--", HISTORY
+    log = await _bgit(
+        rig, agent.id, "log", "--name-only", "--format=", BRAIN, "--", HISTORY
     )
     for turn in (2, 3, 4):
         assert skipped[turn][0] in log.split()
@@ -1197,12 +1198,12 @@ async def test_a_snapshot_above_the_file_limit_reaches_git(
     assert [p.name for p in history.iterdir()] == [run_id(agent.id, 3)]
     assert not await _repo_events(rig, agent.id, brain.BRAIN_RUN_DROPPED)
     assert not await _repo_events(rig, agent.id, BRAIN_SKIPPED)
-    log = await _git(
-        rig, agent.id, "log", "--name-only", "--format=", BRANCH_REF, "--", HISTORY
+    log = await _bgit(
+        rig, agent.id, "log", "--name-only", "--format=", BRAIN, "--", HISTORY
     )
     for turn in (1, 2, 3):
         assert padded[turn][0] in log.split()
-    held = await rig.repos.brain_held(agent.id)
+    held = await rig.repos.brain_held(agent.id, branch="brain")
     assert held[run_id(agent.id, 3)][padded[3][0]] == 300_000
 
     # A batch of old runs reads the large snapshot too.

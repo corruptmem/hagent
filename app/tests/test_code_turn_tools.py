@@ -984,13 +984,15 @@ async def test_a_turn_commits_through_the_model_tool(tmp_path: Path) -> None:
         } <= names
         assert not {"python__run", "code__test_invoke"} & names
         log = await repos.git(agent.id).text(
-            "log", "-2", "--format=%an %s", "refs/heads/main"
+            "log", "-1", "--format=%an %s", "refs/heads/main"
         )
-        # The app commits the brain folder after the turn (TASK-66.18).
-        assert log.splitlines() == [
-            "app Conversation turn 1",
-            f"{agent.id} From the turn",
-        ]
+        # The app commits the brain folder to the brain branch after the
+        # turn, not to main (TASK-200).
+        assert log.splitlines() == [f"{agent.id} From the turn"]
+        brain_log = await repos.brain_git(agent.id).text(
+            "log", "-1", "--format=%an %s", "refs/heads/brain"
+        )
+        assert brain_log.strip() == "app Conversation turn 1"
         assert (agent.id, "commit", False) in runtime.calls
         assert "hagent-testing" in PREAMBLE
         assert "python__run" not in PREAMBLE

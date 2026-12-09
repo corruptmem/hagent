@@ -190,6 +190,7 @@ INTERNAL_COMMANDS = frozenset(
         "commit-tree",
         "update-ref",
         "repack",
+        "prune",
         "push",
         "ls-remote",
     }
@@ -209,6 +210,16 @@ def _protocol_config(protocols: Sequence[str]) -> tuple[str, ...]:
         "protocol.allow=never",
         *(f"protocol.{name}.allow=always" for name in protocols),
     )
+
+
+def _work_tree(git: Git, args: Sequence[str]) -> tuple[str, ...]:
+    """The ``--work-tree`` option of ``git <args>``: the tree, or for a bare
+    repository the empty home folder (none for ``init``)."""
+    if not git.bare:
+        return (f"--work-tree={git.tree}",)
+    if args and args[0] == "init":
+        return ()
+    return (f"--work-tree={git.home}",)
 
 
 def hardened_options(tree: Path) -> tuple[str, ...]:
@@ -397,10 +408,13 @@ class Git:
     """Runs hardened git commands on one agent repository.
 
     ``git_dir`` is the git directory (app-owned, never in the sandbox).
-    ``tree`` is the working tree. ``home`` is an empty app folder.
+    ``tree`` is the working tree. ``home`` is an empty app folder. ``ref``
+    is the one branch of the repository (``main``). With ``bare``, the
+    repository has no working tree: the command line names none (the brain
+    repository, ``repos/brain_repo.py``, TASK-200).
     """
 
-    def __init__(
+    def __init__(  # noqa: PLR0913 - keyword-only options
         self,
         git_dir: Path,
         tree: Path,
@@ -408,15 +422,32 @@ class Git:
         *,
         timeout: float = GIT_SECONDS,
         git: str = "git",
+        ref: str = BRANCH_REF,
+        bare: bool = False,
     ) -> None:
         self.git_dir = git_dir
         self.tree = tree
         self.home = home
+        self.ref = ref
+        self.bare = bare
         self._timeout = timeout
         self._git = git
         # Called with the new SHA after each commit that moves ``main``
         # (TASK-66.11: the push of the remote). It must not block.
         self.on_commit: Callable[[str], None] | None = None
+
+    def sibling(self, git_dir: Path, *, ref: str, bare: bool) -> Git:
+        """A runner of another git directory with the same tree, home, time
+        limit and git command, and no ``on_commit`` callback."""
+        return Git(
+            git_dir,
+            self.tree,
+            self.home,
+            timeout=self._timeout,
+            git=self._git,
+            ref=ref,
+            bare=bare,
+        )
 
     def available(self) -> bool:
         """True if the git command exists."""
@@ -461,13 +492,21 @@ class Git:
             "--no-pager",
             "--no-replace-objects",
             f"--git-dir={self.git_dir}",
-            f"--work-tree={self.tree}",
+            # A bare repository has no working tree, but git runs
+            # ``read-tree`` and ``update-index`` on a temporary index only
+            # with one: it gets the empty home folder, never the agent tree.
+            # ``init --bare`` refuses the option.
+            *_work_tree(self, args),
             # Read attributes from the empty tree, not from the working tree
             # or the index. A .gitattributes file in the tree then cannot
             # change the bytes that git stores (S1 of the task-66.2 review).
             f"--attr-source={EMPTY_TREE}",
         ]
-        for option in (*hardened_options(self.tree), *config):
+        # A bare repository keeps no reflog: the work tree option of
+        # ``_work_tree`` would turn the reflog on, and a reflog keeps the
+        # objects that the squash of the brain repository removes.
+        bare = ("core.logAllRefUpdates=false",) if self.bare else ()
+        for option in (*hardened_options(self.tree), *bare, *config):
             command += ["-c", option]
         return [*command, *args]
 
@@ -647,12 +686,16 @@ class Git:
 
     async def init(self) -> None:
         """Make the git directory with the one branch ``main``, and no hooks."""
-        await self.run("init", "--quiet", "--template=", f"--initial-branch={BRANCH}")
+        branch = self.ref.removeprefix("refs/heads/")
+        bare = ("--bare",) if self.bare else ()
+        await self.run(
+            "init", "--quiet", *bare, "--template=", f"--initial-branch={branch}"
+        )
 
     async def head(self) -> str | None:
         """The commit SHA of ``main``, or ``None`` before the first commit."""
         code, out, _ = await self._exec(
-            ("rev-parse", "--verify", "--quiet", BRANCH_REF + "^{commit}"), None
+            ("rev-parse", "--verify", "--quiet", self.ref + "^{commit}"), None
         )
         if code != 0:
             return None
@@ -673,10 +716,10 @@ class Git:
         except OSError as err:
             msg = f"cannot read HEAD: {err.strerror}"
             raise GitError(msg) from err
-        if head != f"ref: {BRANCH_REF}":
-            msg = f"HEAD is {head!r}, not {BRANCH_REF!r}"
+        if head != f"ref: {self.ref}":
+            msg = f"HEAD is {head!r}, not {self.ref!r}"
             raise BranchRefusedError(msg)
-        others = [b for b in await self.branches() if b != BRANCH_REF]
+        others = [b for b in await self.branches() if b != self.ref]
         if others:
             msg = f"the repository has other branches: {', '.join(others)}"
             raise BranchRefusedError(msg)
@@ -687,7 +730,7 @@ class Git:
         ``cat-file`` reads the stored blob. It runs no filter.
         """
         code, out, _ = await self._exec(
-            ("cat-file", "blob", f"{BRANCH_REF}:{path}"), None
+            ("cat-file", "blob", f"{self.ref}:{path}"), None
         )
         return out if code == 0 else None
 
@@ -750,6 +793,7 @@ class Git:
         removed: Sequence[str] = (),
         reset_index: bool = False,
         executable: Collection[str] | None = None,
+        seed: tuple[str, str] | None = None,
     ) -> str | None:
         """Commit ``files`` (path to bytes) on top of ``main``.
 
@@ -779,23 +823,43 @@ class Git:
         these bytes. A failure of step 5 does not fail the commit, because
         ``main`` already holds it. The method logs the failure, and
         ``repair_index`` corrects the index at the next sync.
+
+        A bare repository (the brain repository) has no index: step 5 does
+        not run. With ``seed`` (a path prefix and a tree object), a branch
+        with no commit gets a first commit with no parent. Its tree starts
+        from the seed tree under the prefix, and the empty tree when the
+        seed tree is empty. Without ``seed``, a branch with no commit
+        raises ``GitError``.
         """
         await self.require_main()
         old = await self.head()
-        if old is None:
-            msg = "main has no commit"
+        if old is None and seed is None:
+            msg = f"{self.ref} has no commit"
             raise GitError(msg)
-        tree, cacheinfo = await self._tree_with(files, removed, executable)
-        if tree == (await self.text("rev-parse", BRANCH_REF + "^{tree}")).strip():
-            return None
-        new = await self._internal(
-            "commit-tree", tree, "-p", old, "-m", message, author=author
+        tree, cacheinfo = await self._tree_with(
+            files, removed, executable, seed=None if old else seed
         )
-        await self._internal("update-ref", "-m", message, BRANCH_REF, new, old)
+        if old is None:
+            if tree == EMPTY_TREE:
+                return None
+            parents: tuple[str, ...] = ()
+            expected = "0" * len(tree)
+        else:
+            current = (await self.text("rev-parse", self.ref + "^{tree}")).strip()
+            if tree == current:
+                return None
+            parents = ("-p", old)
+            expected = old
+        new = await self._internal(
+            "commit-tree", tree, *parents, "-m", message, author=author
+        )
+        await self._internal("update-ref", "-m", message, self.ref, new, expected)
         self._committed(new)
+        if self.bare:
+            return new
         try:
             if reset_index:
-                await self._internal("read-tree", BRANCH_REF)
+                await self._internal("read-tree", self.ref)
             else:
                 if cacheinfo:
                     await self._internal("update-index", "--add", *cacheinfo)
@@ -821,7 +885,7 @@ class Git:
         tops = sorted({path.split("/", 1)[0] for path in paths})
         specs = [f":(top,literal){top}" for top in tops]
         out = await self.run(
-            "ls-tree", "-r", "-z", "--full-tree", BRANCH_REF, "--", *specs
+            "ls-tree", "-r", "-z", "--full-tree", self.ref, "--", *specs
         )
         found: set[str] = set()
         for record in out.split(b"\0"):
@@ -837,6 +901,8 @@ class Git:
         files: Mapping[str, bytes],
         removed: Sequence[str] = (),
         executable: Collection[str] | None = (),
+        *,
+        seed: tuple[str, str] | None = None,
     ) -> tuple[str, list[str]]:
         """The tree of ``main`` with ``files`` (path to bytes) and without
         ``removed``, and the ``--cacheinfo`` arguments of the files. A path
@@ -845,7 +911,9 @@ class Git:
 
         ``hash-object --no-filters`` stores each blob from stdin, and a
         temporary index in the git directory builds the tree. Git reads no
-        file of the working tree.
+        file of the working tree. With ``seed`` (a prefix and a tree
+        object), the index starts from that tree under the prefix, not from
+        the tree of the branch.
         """
         blobs = {
             path: await self._internal(
@@ -866,7 +934,12 @@ class Git:
         removals = [arg for path in removed for arg in ("--force-remove", path)]
         index = self.git_dir / f"index.hagent-{secrets.token_hex(8)}"
         try:
-            await self._internal("read-tree", BRANCH_REF, index=index)
+            if seed is None:
+                await self._internal("read-tree", self.ref, index=index)
+            elif seed[1] != EMPTY_TREE:
+                await self._internal(
+                    "read-tree", f"--prefix={seed[0]}", seed[1], index=index
+                )
             if cacheinfo:
                 await self._internal("update-index", "--add", *cacheinfo, index=index)
             if removals:
@@ -876,7 +949,13 @@ class Git:
             index.unlink(missing_ok=True)
         return tree, cacheinfo
 
-    async def repack(self, seconds: float = REPACK_SECONDS) -> None:
+    async def repack(
+        self,
+        seconds: float = REPACK_SECONDS,
+        *,
+        local: bool = False,
+        drop_unreachable: bool = False,
+    ) -> None:
         """Pack each object of the git directory into one pack
         (``REPACK_ARGS``), with the hardened options and the time limit
         ``seconds`` and the configuration ``REPACK_CONFIG``. Raise
@@ -887,17 +966,45 @@ class Git:
         files of a repack that the time limit stopped. Git renames a new
         pack into place only when it is complete, and it deletes the old
         packs after that. So a stopped repack loses no object.
+
+        With ``local`` (``-l``), the pack holds no object of an alternate
+        object store: the brain repository does not copy the objects of the
+        agent repository. With ``drop_unreachable`` (the squash of the brain
+        repository only), the repack drops each object that no ref names,
+        and ``prune --expire=now`` then removes such loose objects. The
+        caller must hold the lock of each writer of the repository.
         """
         await asyncio.to_thread(self._remove_repack_temp)
+        args: tuple[str, ...] = REPACK_ARGS
+        if drop_unreachable:
+            args = tuple(a for a in args if a != "--keep-unreachable")
+        if local:
+            args = (*args, "-l")
         code, out, err = await self._exec(
-            REPACK_ARGS,
+            args,
             None,
             internal=True,
             seconds=seconds,
             group=True,
             config=REPACK_CONFIG,
         )
-        self._checked(REPACK_ARGS, code, out, err)
+        self._checked(args, code, out, err)
+        if drop_unreachable:
+            await self._internal("prune", "--expire=now")
+
+    async def squash(self, author: Identity, message: str) -> str | None:
+        """Replace the branch with one commit with no parent and the tree of
+        its last commit. Return the new commit, or ``None`` for a branch
+        with no commit. ``update-ref`` moves the branch only if it still
+        names the old commit. The old commits stay as objects until a
+        repack with ``drop_unreachable``."""
+        old = await self.head()
+        if old is None:
+            return None
+        tree = (await self.text("rev-parse", self.ref + "^{tree}")).strip()
+        new = await self._internal("commit-tree", tree, "-m", message, author=author)
+        await self._internal("update-ref", "-m", message, self.ref, new, old)
+        return new
 
     def _remove_repack_temp(self) -> None:
         pack = self.git_dir / "objects" / "pack"
@@ -1012,6 +1119,10 @@ class Git:
             index.unlink(missing_ok=True)
         ids = [f"{p}={await self._object(f'{tree}:{p}') or '-'}" for p in paths]
         return " ".join(ids)
+
+    async def object_id(self, name: str) -> str | None:
+        """The object ID of ``name`` (for example ``<tree>:src``), or ``None``."""
+        return await self._object(name)
 
     async def _object(self, name: str) -> str | None:
         """The object ID of ``name`` (for example ``<tree>:src``), or ``None``."""

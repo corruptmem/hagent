@@ -180,6 +180,8 @@ class Before:
     settings: dict[str, Any]
     installation_id: str
     secret: str
+    brain: str
+    borrowed: str
 
 
 async def _fill(old: Running, data: Path) -> Before:
@@ -210,6 +212,15 @@ async def _fill(old: Running, data: Path) -> Before:
     )
     shas = await _shas(old.service.git(code["id"]))
     assert len(shas) >= 2
+    # A brain commit (TASK-200): the brain repository is in the export.
+    await old.service.ensure_brain(code["id"])
+    (tree / ".hagent" / "chat.jsonl").write_text('{"text": "hello"}\n')
+    brain_sha = await old.service.commit_brain(code["id"], "Conversation turn 1")
+    assert brain_sha is not None
+    # A blob of main that the brain repository reads through its alternates.
+    borrowed = (
+        await old.service.git(code["id"]).text("rev-parse", f"{BRANCH_REF}:AGENTS.md")
+    ).strip()
     _, settings = await old.call("GET", "/api/settings")
     assert settings["keys"]["openai"]["source"] == "settings"
     return Before(
@@ -220,6 +231,8 @@ async def _fill(old: Running, data: Path) -> Before:
         settings,
         old.ctx.installation_id,
         secret,
+        brain_sha,
+        borrowed,
     )
 
 
@@ -230,6 +243,7 @@ def _check_file(archive: Path, data: Path, fake_ha: FakeHA) -> None:
     names = {m.name for m in members}
     assert members[0].name == ex.MANIFEST
     assert "data/hagent.db" in names
+    assert any(n.endswith("/brain/HEAD") and "/agents/" in n for n in names)
     assert f"data/{SECRET_FILE}" in names
     for name in names:
         assert not re.search(r"-(wal|shm|journal)$", name), name
@@ -264,6 +278,15 @@ async def _check_back(back: Running, before: Before) -> None:
         check=False,
     )
     assert fsck.returncode == 0, fsck.stderr
+    # The brain repository came back, and its relative alternates path
+    # still names the objects of the agent repository (TASK-200).
+    brain_git = back.service.brain_git(before.code["id"])
+    assert await back.service.brain_head(before.code["id"]) == before.brain
+    assert await brain_git.read_blob(before.borrowed)
+    chat = await brain_git.text(
+        "cat-file", "blob", f"{before.brain}:.hagent/chat.jsonl"
+    )
+    assert chat == '{"text": "hello"}\n'
     tree = back.service.paths(before.code["id"]).tree
     assert (tree / "state" / "notes.md").read_text() == "Boiler serviced.\n"
     assert not (tree / "state" / "escape").is_symlink()

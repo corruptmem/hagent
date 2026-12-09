@@ -1,0 +1,356 @@
+"""Tests of the brain repository (TASK-200 part 2, ``repos/brain_repo.py``).
+
+The tests prove these points:
+
+- AC3: the app makes no commit on ``main`` at the end of a turn. It commits
+  the brain folder to the branch ``brain`` of the brain repository.
+  ``code_turns.history_commit`` names that commit.
+- AC3: each commit of the agent carries the brain folder of that moment.
+- AC6 (second half): the commit count of ``main`` for N turns.
+- The prune removes a run that only the brain branch holds.
+- The first brain commit of an upgraded agent starts from the brain of
+  ``main`` and borrows its objects through the alternate object store.
+- The maintenance pass repacks the brain repository without the objects of
+  the agent repository, and squashes it above its bound.
+"""
+
+from __future__ import annotations
+
+import stat
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+import pytest
+from hagent_app.code import conversation as conversation_module
+from hagent_app.code import turn_rows
+from hagent_app.code.conversation import run_id
+from hagent_app.repos import agent_git, brain, brain_repo
+from hagent_app.repos import service as service_module
+from hagent_app.repos.git import APP, BRANCH_REF
+from test_code_files import Rig
+
+# The fixture of the file tool tests, by another name: pytest finds it.
+from test_code_files import rig as files_rig  # noqa: F401
+
+HISTORY = brain.HISTORY_DIR
+
+
+@pytest.fixture
+def rig(files_rig: Rig) -> Rig:  # noqa: F811 - the fixture argument
+    """The rig of the file tool tests: the runner with the file tools."""
+    return files_rig
+
+
+async def _main(rig: Rig, agent_id: str, *args: str) -> str:
+    return await rig.repos.git(agent_id).text(*args)
+
+
+async def _brain(rig: Rig, agent_id: str, *args: str) -> str:
+    return await rig.repos.brain_git(agent_id).text(*args)
+
+
+async def _count(rig: Rig, agent_id: str, *, branch: str) -> int:
+    if branch == "main":
+        out = await _main(rig, agent_id, "rev-list", "--count", BRANCH_REF)
+    else:
+        out = await _brain(rig, agent_id, "rev-list", "--count", brain_repo.BRAIN_REF)
+    return int(out.strip())
+
+
+async def _events(rig: Rig, agent_id: str, kind: str) -> list[dict[str, Any]]:
+    return [e for e in await rig.repos.events(agent_id) if e["kind"] == kind]
+
+
+def _loose(git_dir: Path, sha: str) -> Path:
+    return git_dir / "objects" / sha[:2] / sha[2:]
+
+
+# ------------------------------------------------------------ AC3
+
+
+async def test_a_turn_commits_the_brain_to_the_brain_branch_only(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """AC3: ``main`` does not move. The brain branch gets one commit of the
+    author ``app`` with the run of the turn, and ``history_commit`` names
+    it. The dirty files of the agent stay dirty."""
+    stored: list[tuple[int, str | None]] = []
+    monkeypatch.setattr(
+        turn_rows,
+        "set_history_commit",
+        lambda _c, turn_id, commit: stored.append((turn_id, commit)),
+    )
+    agent = await rig.agent()
+    rig.write(agent, "src/agent/__init__.py", "X = 1\n")
+    head = await _main(rig, agent.id, "rev-parse", BRANCH_REF)
+    await rig.turn(agent)
+    assert await _main(rig, agent.id, "rev-parse", BRANCH_REF) == head
+    ref = brain_repo.BRAIN_REF
+    author = await _brain(rig, agent.id, "log", "-1", "--format=%an", ref)
+    assert author.strip() == "app"
+    paths = (await _brain(rig, agent.id, "ls-tree", "-r", "--name-only", ref)).split()
+    assert f"{HISTORY}/{run_id(agent.id, 1)}/run.json" in paths
+    assert all(p.startswith(".hagent/") for p in paths)
+    assert stored == [(1, await rig.repos.brain_head(agent.id))]
+    changes = {p for _s, p in await rig.repos.git(agent.id).changes()}
+    assert "src/agent/__init__.py" in changes
+
+
+async def test_the_brain_repository_is_bare_private_and_borrows_main(
+    rig: Rig,
+) -> None:
+    """The brain repository is bare, mode 0700, beside the git directory,
+    and names the objects of the agent repository with a relative path."""
+    agent = await rig.agent()
+    await rig.turn(agent)
+    paths = rig.repos.paths(agent.id)
+    assert paths.brain_dir == paths.git_dir.parent / "brain"
+    assert stat.S_IMODE(paths.brain_dir.stat().st_mode) == 0o700
+    assert not (paths.brain_dir / "index").exists()
+    alternates = brain_repo.alternates_path(paths.brain_dir).read_text()
+    assert alternates == "../../git/objects\n"
+    assert not Path(alternates.strip()).is_absolute()
+    main_blob = await _main(rig, agent.id, "rev-parse", f"{BRANCH_REF}:AGENTS.md")
+    data = await rig.repos.brain_git(agent.id).read_blob(main_blob.strip())
+    assert data
+
+
+async def test_turns_add_no_commit_to_main(rig: Rig) -> None:
+    """AC6 (second half): the commit count of ``main`` stays the same for
+    five turns; the brain branch gets one commit per turn."""
+    agent = await rig.agent()
+    before = await _count(rig, agent.id, branch="main")
+    for _ in range(5):
+        await rig.turn(agent)
+    assert await _count(rig, agent.id, branch="main") == before
+    assert await _count(rig, agent.id, branch="brain") == 5
+
+
+async def test_an_agent_commit_carries_the_brain_folder(rig: Rig) -> None:
+    """AC3: a commit of the agent holds its change and the brain folder of
+    the tree; the author is the agent."""
+    agent = await rig.agent()
+    await rig.turn(agent)
+    rig.write(agent, "src/agent/__init__.py", "X = 2\n")
+    result = await agent_git.commit(rig.repos, agent, "Change X")
+    assert result.sha is not None
+    assert result.files == 1
+    names = await _main(rig, agent.id, "show", "--name-only", "--format=", BRANCH_REF)
+    assert "src/agent/__init__.py" in names.split()
+    assert f"{HISTORY}/{run_id(agent.id, 1)}/run.json" in names.split()
+    author = await _main(rig, agent.id, "log", "-1", "--format=%an", BRANCH_REF)
+    assert author.strip() == agent.id
+    assert await rig.repos.git(agent.id).changes() == []
+
+
+async def test_an_agent_commit_with_only_brain_changes_makes_no_commit(
+    rig: Rig,
+) -> None:
+    """A commit with no change of the agent makes no commit, also when the
+    brain folder changed."""
+    agent = await rig.agent()
+    await rig.turn(agent)
+    head = await _main(rig, agent.id, "rev-parse", BRANCH_REF)
+    result = await agent_git.commit(rig.repos, agent, "Nothing")
+    assert result.sha is None
+    assert await _main(rig, agent.id, "rev-parse", BRANCH_REF) == head
+
+
+async def test_an_agent_commit_leaves_out_a_brain_above_the_bound(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """When the app cannot read the brain folder (a bound), the commit holds
+    the change of the agent only, and the app records
+    ``brain_commit_failed``."""
+    agent = await rig.agent()
+    await rig.turn(agent)
+    monkeypatch.setattr(brain, "MAX_FILES", 1)
+    rig.write(agent, "src/agent/__init__.py", "X = 3\n")
+    result = await agent_git.commit(rig.repos, agent, "Change X")
+    assert result.sha is not None
+    names = await _main(rig, agent.id, "show", "--name-only", "--format=", BRANCH_REF)
+    assert names.split() == ["src/agent/__init__.py"]
+    failed = await _events(rig, agent.id, brain.BRAIN_FAILED)
+    assert failed
+    assert failed[-1]["detail"]["commit"] == "Change X"
+
+
+# ------------------------------------------------------------ prune
+
+
+async def test_the_prune_removes_a_run_that_only_the_brain_branch_holds(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A run that ``main`` never held leaves the tree when the brain branch
+    holds it; git keeps it in an older brain commit."""
+    monkeypatch.setattr(conversation_module, "PROTECTED_COMPLETE_RUNS", 1)
+    monkeypatch.setattr(brain, "MAX_TREE_RUNS", 1)
+    agent = await rig.agent()
+    await rig.turn(agent)
+    await rig.turn(agent)
+    history = rig.tree(agent) / HISTORY
+    assert [p.name for p in history.iterdir()] == [run_id(agent.id, 2)]
+    assert run_id(agent.id, 1) not in await rig.repos.brain_held(agent.id)
+    ref = brain_repo.BRAIN_REF
+    now = await _brain(rig, agent.id, "ls-tree", "-r", "--name-only", ref)
+    assert run_id(agent.id, 1) not in now
+    old = await _brain(rig, agent.id, "ls-tree", "-r", "--name-only", f"{ref}~1")
+    assert run_id(agent.id, 1) in old
+
+
+async def test_a_run_that_neither_branch_holds_stays(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A run that the brain commit lacks (the commit failed) stays in the
+    tree. The next commit takes it, and then the prune removes it."""
+    monkeypatch.setattr(conversation_module, "PROTECTED_COMPLETE_RUNS", 1)
+    monkeypatch.setattr(brain, "MAX_TREE_RUNS", 1)
+    agent = await rig.agent()
+    real = rig.repos.commit_brain
+
+    async def broken(*_args: Any, **_kwargs: Any) -> str | None:
+        raise brain.BrainError("refused")
+
+    monkeypatch.setattr(rig.repos, "commit_brain", broken)
+    await rig.turn(agent)
+    await rig.turn(agent)
+    history = rig.tree(agent) / HISTORY
+    assert {p.name for p in history.iterdir()} == {
+        run_id(agent.id, 1),
+        run_id(agent.id, 2),
+    }
+    monkeypatch.setattr(rig.repos, "commit_brain", real)
+    await rig.turn(agent)
+    assert [p.name for p in history.iterdir()] == [run_id(agent.id, 3)]
+    log = await _brain(
+        rig, agent.id, "log", "--name-only", "--format=", brain_repo.BRAIN_REF
+    )
+    assert f"{HISTORY}/{run_id(agent.id, 1)}/run.json" in log.split()
+
+
+# ------------------------------------------------------------ upgrade
+
+
+async def test_the_first_brain_commit_starts_from_the_brain_of_main(
+    rig: Rig,
+) -> None:
+    """Upgrade: an agent of an earlier version has its brain on ``main``.
+    The first brain commit holds it and stores no copy of its blobs; the
+    app brain commits on ``main`` stay."""
+    agent = await rig.agent()
+    tree = rig.tree(agent)
+    await rig.repos.ensure_brain(agent.id)
+    (tree / brain.CHAT_FILE).write_text('{"old": 1}\n')
+    git = rig.repos.git(agent.id)
+    async with rig.repos.lock(agent.id):
+        old = await git.commit_files(
+            APP, "Conversation turn 0", {brain.CHAT_FILE: b'{"old": 1}\n'}
+        )
+    assert old is not None
+    chat = (await _main(rig, agent.id, "rev-parse", f"{old}:{brain.CHAT_FILE}")).strip()
+    sha = await rig.repos.commit_brain(agent.id, "Move the brain")
+    assert sha is not None
+    held = await _brain(rig, agent.id, "rev-parse", f"{sha}:{brain.CHAT_FILE}")
+    assert held.strip() == chat
+    brain_dir = rig.repos.paths(agent.id).brain_dir
+    assert not _loose(brain_dir, chat).exists()
+    assert await _main(rig, agent.id, "rev-parse", BRANCH_REF) == old + "\n"
+    parents = await _brain(rig, agent.id, "rev-list", "--parents", "-1", sha)
+    assert parents.split() == [sha]
+
+
+async def test_a_second_commit_with_no_change_returns_none(rig: Rig) -> None:
+    agent = await rig.agent()
+    await rig.turn(agent)
+    assert await rig.repos.commit_brain(agent.id, "again") is None
+
+
+# ------------------------------------------------------------ maintenance
+
+
+async def test_the_brain_repack_leaves_out_the_objects_of_main(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The repack of the brain repository runs after the commit bound and
+    packs no object of the agent repository (``-l``)."""
+    monkeypatch.setattr(service_module, "REPACK_COMMITS", 2)
+    agent = await rig.agent()
+    await rig.turn(agent)
+    now = datetime.now(UTC).replace(hour=12)
+    assert await rig.repos.maintain_brain(agent.id, now, quiet=False) is None
+    await rig.turn(agent)
+    record = await rig.repos.maintain_brain(agent.id, now, quiet=False)
+    assert record is not None
+    assert record.error is None
+    brain_dir = rig.repos.paths(agent.id).brain_dir
+    packs = list((brain_dir / "objects" / "pack").glob("*.idx"))
+    assert len(packs) == 1
+    main_blob = (
+        await _main(rig, agent.id, "rev-parse", f"{BRANCH_REF}:AGENTS.md")
+    ).strip()
+    pack_ids = _pack_ids(packs[0])
+    assert main_blob not in pack_ids
+    head = await rig.repos.brain_head(agent.id)
+    assert head is not None
+    assert head in pack_ids
+    assert (brain_dir / brain_repo.REPACK_FILE).is_file()
+    # The record counts: no new commit, no repack.
+    assert await rig.repos.maintain_brain(agent.id, now, quiet=False) is None
+
+
+def _pack_ids(idx: Path) -> set[str]:
+    """The object IDs of the pack index ``idx`` (``verify-pack`` is not an
+    allowed command; read the version 2 index format)."""
+    data = idx.read_bytes()
+    assert data[:4] == b"\xfftOc"
+    count = int.from_bytes(data[8 + 255 * 4 : 8 + 256 * 4], "big")
+    start = 8 + 256 * 4
+    return {data[start + 20 * i : start + 20 * (i + 1)].hex() for i in range(count)}
+
+
+async def test_the_squash_keeps_the_tree_and_drops_old_runs(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Above the commit bound, the maintenance pass replaces the brain
+    branch with one commit of its last tree, removes the objects of the old
+    commits, records ``brain_squashed``, and leaves ``main`` alone."""
+    monkeypatch.setattr(conversation_module, "PROTECTED_COMPLETE_RUNS", 1)
+    monkeypatch.setattr(brain, "MAX_TREE_RUNS", 1)
+    monkeypatch.setattr(brain_repo, "SQUASH_COMMITS", 2)
+    agent = await rig.agent()
+    main_before = await _main(rig, agent.id, "rev-parse", BRANCH_REF)
+    for _ in range(3):
+        await rig.turn(agent)
+    ref = brain_repo.BRAIN_REF
+    old_run = f"{HISTORY}/{run_id(agent.id, 1)}/run.json"
+    log = await _brain(rig, agent.id, "log", "--name-only", "--format=", ref)
+    assert old_run in log.split()
+    old_blob = (await _brain(rig, agent.id, "rev-parse", f"{ref}~2:{old_run}")).strip()
+    tree_before = await _brain(rig, agent.id, "rev-parse", f"{ref}^{{tree}}")
+    now = datetime.now(UTC).replace(hour=12)
+    record = await rig.repos.maintain_brain(agent.id, now, quiet=False)
+    assert record is not None
+    assert await _count(rig, agent.id, branch="brain") == 1
+    assert await _brain(rig, agent.id, "rev-parse", f"{ref}^{{tree}}") == tree_before
+    assert await rig.repos.brain_git(agent.id).read_blob(old_blob) is None
+    assert await _main(rig, agent.id, "rev-parse", BRANCH_REF) == main_before
+    squashed = await _events(rig, agent.id, brain_repo.BRAIN_SQUASHED)
+    assert len(squashed) == 1
+    assert squashed[0]["detail"]["commits"] == 3
+    assert squashed[0]["detail"]["limit_commits"] == 2
+    # A turn after the squash commits on top of the new root.
+    await rig.turn(agent)
+    assert await _count(rig, agent.id, branch="brain") == 2
+
+
+async def test_the_git_size_counts_the_brain_repository(rig: Rig) -> None:
+    agent = await rig.agent()
+    before = await rig.repos.git_size(agent.id)
+    await rig.turn(agent)
+    paths = rig.repos.paths(agent.id)
+    brain_bytes = service_module.git_size(paths.brain_dir)
+    assert brain_bytes > 0
+    after = await rig.repos.git_size(agent.id)
+    assert after == service_module.git_size(paths.git_dir) + brain_bytes
+    assert after > before

@@ -295,11 +295,19 @@ class ReposComponent:
     async def _maintain_one(
         self, service: RepoService, agent_id: str, now: datetime, *, quiet: bool
     ) -> bool:
-        if not await service.repack_due(agent_id, now, quiet=quiet):
-            return False
         if service.lock(agent_id).locked():
             _LOG.info(
                 "code agent %s: the repository is busy; the repack waits", agent_id
             )
+            return False
+        # The brain repository first (TASK-200): it gets the commits of
+        # each turn. A failure is logged: the repack of main still runs.
+        try:
+            await service.maintain_brain(agent_id, now, quiet=quiet)
+        except Exception:
+            _LOG.exception(
+                "code agent %s: the repack of the brain repository failed", agent_id
+            )
+        if not await service.repack_due(agent_id, now, quiet=quiet):
             return False
         return await service.repack(agent_id) is not None

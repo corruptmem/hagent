@@ -387,7 +387,7 @@ function TurnView({
           The tool calls show previews. The full calls are in{" "}
           <code>{turn.history.path}</code>
           {turn.history.commit
-            ? ` at commit ${turn.history.commit.slice(0, 12)}`
+            ? ` at brain commit ${turn.history.commit.slice(0, 12)}`
             : ""}
           .
         </p>

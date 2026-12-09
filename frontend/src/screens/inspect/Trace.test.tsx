@@ -1018,7 +1018,7 @@ describe("conversation turns of code agents (TASK-71)", () => {
     renderApp(`/agents/${AGENT_ID}/invocations/${TURN_ID}`);
     const calls = await screen.findByRole("table", { name: "Tool calls" });
     expect(screen.getByLabelText("Full tool calls")).toHaveTextContent(
-      `.hagent/history/${TURN_ID} at commit 0123456789ab`,
+      `.hagent/history/${TURN_ID} at brain commit 0123456789ab`,
     );
     const [row] = within(calls).getAllByRole("row").slice(1);
     expect(row).toHaveTextContent("ha__call_service");

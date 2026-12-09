@@ -35,3 +35,4 @@ An Architecture Decision Record (ADR) captures an important architecture decisio
 - [Host several agent harnesses behind one surface](2026-12-08-host-several-agent-harnesses-behind-one-surface.md) (2026-12-08)
 - [Run hagent on a dedicated VM next to HA](2026-12-08-run-hagent-on-a-dedicated-vm-next-to-ha.md) (2026-12-08)
 - [Add a sandbox harness with a minimal outer shell](2026-12-08-add-a-sandbox-harness-with-a-minimal-outer-shell.md) (2026-12-08)
+- [Keep the app brain commits off the agent branch](2026-12-09-keep-app-brain-commits-off-the-agent-branch.md) (2026-12-09)
