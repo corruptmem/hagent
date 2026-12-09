@@ -9,8 +9,9 @@
 
 [tool.uv.workspace]
 members = ["app", "client"]
-# integration/ is its own uv project with its own lock (HA Core pins).
-exclude = ["integration"]
+# integration/ (HA Core pins) and machine-agent/ (the Python of the machine
+# image) are uv projects with their own locks.
+exclude = ["integration", "machine-agent"]
 
 [dependency-groups]
 dev = [

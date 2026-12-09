@@ -1,0 +1,16 @@
+[Unit]
+Description=hagent default agent (AG-UI chat)
+Documentation=file:///etc/hagent-agent/instructions.md
+
+[Service]
+Type=simple
+EnvironmentFile=-/opt/hagent/env
+EnvironmentFile=-/etc/default/hagent-agent
+ExecStart=/usr/local/lib/hagent-agent/venv/bin/python -m hagent_agent.server
+Restart=always
+RestartSec=2
+StateDirectory=hagent-agent
+StateDirectoryMode=0700
+
+[Install]
+WantedBy=multi-user.target

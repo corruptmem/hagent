@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-08 18:06'
-updated_date: '2026-12-09 09:15'
+updated_date: '2026-12-09 17:19'
 labels:
   - machine
   - providers
@@ -27,7 +27,7 @@ Serve OpenAI- and Anthropic-compatible model APIs on the channel through the sur
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 A stock OpenAI and Anthropic SDK and Pydantic AI work in the machine with only a base URL change; each call is metered and the budget stops calls
+- [x] #1 A stock OpenAI and Anthropic SDK and Pydantic AI work in the machine with only a base URL change; each call is metered and the budget stops calls
 - [x] #2 Tests prove an out-of-scope HA call or a call past the budget never reaches HA or the provider
 - [x] #3 HA event streaming works with the scope filter applied to each event
 <!-- AC:END -->
@@ -60,4 +60,6 @@ AC #2 and #3 checked: test_machine_models (budget 402 and unknown model never re
 Fix round (ad20978d, after a merge of main with TASK-195): B1 audit migration is now one flag column tool_audit.machine (no rebuild, no UPDATE; origin CHECK unchanged; API still shows origin machine). B2 relay counts streamed output bytes for estimated_output_tokens; an Anthropic stream with only message_start usage is an estimate. S1 provider 5xx pass with own retry headers; S2 OpenRouter models/route refused; S3 logbook context_* of out-of-scope causes dropped; S4 disconnect test; S5 overflow ends subscriptions with an error result and one warning; S6 HA failure in subscribe is an error result; N1-N6 done. Anthropic path re-tested with the real TASK-195 provider and the stock anthropic SDK (fake network), so AC #1 has its evidence. Tests: 1302 passed, 16 skipped; VM Incus module 15/15 (one flaky full-disk stderr check passed on rerun).
 
 2026-12-09 lead: merged into main (all but AC #1). AC #1 (stock OpenAI and Anthropic SDKs and Pydantic AI inside a machine with only a base URL change) is checked with the default image of TASK-210.8.
+
+AC #1 proved with the default image of TASK-210.8 (VM, test_stock_sdks_and_pydantic_ai_work_with_only_a_base_url): stock openai 3.66.0, stock anthropic 2.18.0 and Pydantic AI 2.80.0 (OpenAI chat and Anthropic models) call the fake providers from inside a real machine with no URL or key argument (only /opt/hagent/env via the service drop-in). Each call has a provider_calls row with status ok and the machine agent; a call past the budget gets 402 with x-should-retry false and never reaches the provider.
 <!-- SECTION:NOTES:END -->

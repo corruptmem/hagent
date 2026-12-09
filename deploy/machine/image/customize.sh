@@ -1,0 +1,65 @@
+#!/bin/sh
+# The mmdebstrap customize hook: $1 is the root of the image.
+set -eu
+root=$1
+lib=/usr/local/lib/hagent-agent
+venv=$lib/venv
+
+# apt for a machine whose egress allowlist allows deb.debian.org.
+rm -f "$root/etc/apt/sources.list.d/"*.sources
+cat > "$root/etc/apt/sources.list" <<SOURCES
+deb http://deb.debian.org/debian $SUITE main
+deb http://deb.debian.org/debian $SUITE-updates main
+deb http://deb.debian.org/debian-security $SUITE-security main
+SOURCES
+
+# The files of this folder: units, the environment drop-in, profile.d.
+cd /build/rootfs
+find . -type f | sort | while read -r file; do
+    install -D -m 0644 -o root -g root "$file" "$root/$file"
+done
+cd /
+
+# /opt/hagent is a disk device of the outer shell (read-only).
+mkdir -p "$root/opt/hagent"
+ln -sf /opt/hagent/hagent "$root/usr/bin/hagent"
+
+# The default agent: its source, its venv and its starter instructions.
+mkdir -p "$root$lib/src" "$root/etc/hagent-agent"
+tar -xf /out/stage/agent.tar -C "$root$lib/src" --no-same-owner
+install -m 0644 "$root$lib/src/hagent_agent/instructions.md" \
+    "$root/etc/hagent-agent/instructions.md"
+chroot "$root" python3 -m venv "$venv"
+install -m 0644 /out/stage/requirements.txt "$root/tmp/requirements.txt"
+chroot "$root" "$venv/bin/pip" install --quiet --no-cache-dir \
+    --disable-pip-version-check --require-hashes --only-binary=:all: \
+    --no-deps -r /tmp/requirements.txt
+rm -f "$root/tmp/requirements.txt"
+for site in "$root$venv"/lib/python3.*/site-packages; do
+    echo "$lib/src" > "$site/hagent-agent.pth"
+done
+chroot "$root" "$venv/bin/python" -m compileall -q "$lib/src"
+
+# uv, for the projects of the agent.
+tar -xzf "/out/stage/uv-$UV_VERSION.tar.gz" -C /tmp
+install -m 0755 /tmp/uv-x86_64-unknown-linux-gnu/uv \
+    /tmp/uv-x86_64-unknown-linux-gnu/uvx "$root/usr/local/bin/"
+
+chroot "$root" systemctl enable hagent-agent.service
+# A container cannot load kernel modules: without the mask, each machine
+# starts "degraded".
+chroot "$root" systemctl mask systemd-modules-load.service
+
+# mmdebstrap copies the hostname of the builder. The image template sets
+# the name of the machine at its create.
+echo machine > "$root/etc/hostname"
+
+# Each machine gets its own machine ID at its first start.
+: > "$root/etc/machine-id"
+printf 'IMAGE_ALIAS=%s\nIMAGE_VERSION=%s\nSNAPSHOT=%s\n' \
+    "$IMAGE_ALIAS" "$IMAGE_VERSION" "$SNAPSHOT" > "$root/etc/hagent-image"
+
+# The package lists of the build, for the record.
+chroot "$root" dpkg-query -W -f '${Package} ${Version}\n' > /out/packages.txt
+chroot "$root" "$venv/bin/pip" freeze --all --disable-pip-version-check \
+    > /out/python-packages.txt

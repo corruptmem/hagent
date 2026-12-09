@@ -48,7 +48,7 @@ class FakeIncus:
         }
     )
     projects: set[str] = field(default_factory=lambda: {"default"})
-    aliases: set[str] = field(default_factory=lambda: {"debian13"})
+    aliases: set[str] = field(default_factory=lambda: {"hagent-default"})
     extensions: list[str] = field(default_factory=lambda: list(EXTENSIONS))
     auth: str = "trusted"
     # The number of starts that fail with a full disk.
