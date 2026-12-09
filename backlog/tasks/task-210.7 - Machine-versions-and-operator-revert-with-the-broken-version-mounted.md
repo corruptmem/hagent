@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-08 18:07'
-updated_date: '2026-12-09 14:53'
+updated_date: '2026-12-09 16:06'
 labels:
   - machine
   - backup
@@ -64,4 +64,6 @@ Decisions (spec section 11.1, as built): daily version is an app task, not snaps
 Open: the export needs the read-only pool snapshot mount in the app container (drop-in updated in deploy/machine); the VM install unit was not changed, so the export route answers 503 export_unavailable there until the operator adds the mount.
 
 Review fix (commit after 478ed2c6): a revert whose restore or /mnt/broken mount fails starts the machine again when the agent is on, then the error goes to the operator (test with the fake). Correction: Incus refused the restore with 'In use' in three runs in a row on the VM (not two), then not again.
+
+Fix round after review (2328ea9e, on a merge of main 7eab8bc5): B1 the cap never removes the newest scheduled or agent version and removes nothing when the other versions fill it; a save that does not fit fails with too_large and removes nothing. S1 a failure after the restore goes back to the broken version; a /mnt/broken failure does not stop the revert (broken_mounted false). S2 retention keeps the version at /mnt/broken. N1 pool_dir follows pool, N2 no in-memory definition version, N4 no second wake after a headers timeout (EndpointTakenError), N5 stop inside the failure path, N6 Incus revert test cleans up in finally, N8 dialogs reset old errors; N3, N7, N9 recorded in 11.1. Tests: 10 new or changed unit tests failed before the fix; 364 passed, 17 skipped on the touched and cross-cutting set; frontend 682 passed. VM: Incus module 4 runs, 1 run with 4 exec-404 failures in the late tests (same symptom as builder finding 2, versions were removed), then 3 runs of 17 passed. VM install unchanged.
 <!-- SECTION:NOTES:END -->
