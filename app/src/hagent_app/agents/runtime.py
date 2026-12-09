@@ -8,8 +8,8 @@ of its ``agent.toml``. The app checks each field apart at each reload point
 (``code/agent_toml.py``, ``code/declarations.py``) and keeps the last valid
 value of each field in the last valid version (table ``code_declarations``).
 
-The operator keeps the cost bounds: the daily budget, the installation list
-of allowed models and the fixed ceilings of ``code/fixed.py``.
+The operator keeps the cost bounds: the daily budget and the installation
+list of allowed models. The app adds fixed ceilings (below).
 
 Terms:
 
@@ -46,6 +46,14 @@ from hagent_app.providers.cache import CacheLifetime
 
 # The table of agent.toml that holds the runtime settings.
 RUNTIME_KEY = "runtime"
+
+# The fixed ceilings of the runtime settings that a code agent
+# sets in the ``[runtime]`` table of its ``agent.toml``. They only catch a
+# runaway value: the daily budget of the operator is the real guardrail.
+# The fields of the definition bound each value too.
+MIN_INTERVAL_FLOOR_SECONDS = 10
+MAX_SCHEDULES_CEILING = 500
+TOOL_RESULT_CHARS_CEILING = 200_000
 
 # The sections of ``[runtime]`` that hold one field for each key, and the
 # model that checks each field of the section.

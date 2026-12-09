@@ -638,7 +638,7 @@ the file invalid:
 
 At a reload point, the app checks each field against the same rules as an
 operator save of a definition, and against fixed ceilings of the app
-(`code/fixed.py`):
+(`agents/runtime.py`):
 
 - The chat model passes the installation list of allowed models and the
   known models of the app (TASK-157). The cache lifetime passes the
@@ -647,7 +647,6 @@ operator save of a definition, and against fixed ceilings of the app
   code harness has none.
 - `scheduling.min_interval_seconds` is at least 10.
   `scheduling.max_schedules` is at most 500.
-  `scheduling.debounce_seconds` is at least 1.
 - `tool_results.threshold_chars` is at most 200,000.
 
 The ceilings only catch a runaway value. The daily budget stays with the
@@ -686,16 +685,17 @@ short form. Sections 7.1 and 7.2 describe the earlier design.
 
 | Setting | Owner | Where |
 |---|---|---|
-| Models: conversation model, job models (TASK-143, before: summary model). LLM and decision calls from Python take any model that the app knows and that the installation setting `allowed_models` allows (TASK-157) | Operator | `core.toml` |
+| Models: job models (TASK-143, before: summary model). TASK-82.2 moved the conversation model to the agent. LLM and decision calls from Python take any model that the app knows and that the installation setting `allowed_models` allows (TASK-157) | Operator | `core.toml` |
 | Budgets: daily cost, cost of one turn, cost of the LLM calls of one invocation | Operator | `core.toml` |
 | Limits: invocation wall time, CPU time and memory of the worker (TASK-82.1: the other worker limits, such as tool calls per invocation, are fixed internal limits) | Operator | `core.toml` |
 | Scopes: HA scope, tool groups, knowledge store attachments, peers | Operator | `core.toml` |
 | Outputs allowlist: the maximum number of outputs, and optional allowed key patterns and platforms | Operator | `core.toml` |
 | Approval rules (removed by TASK-159) | Operator | `core.toml` |
-| Concurrency mode, queue size, coalescing | Operator | `core.toml` |
-| On-failure result | Operator | `core.toml` |
+| Concurrency mode, queue size, coalescing (TASK-82.2) | Agent | `[runtime]` of `agent.toml` |
+| On-failure result (TASK-82.2) | Agent | `[runtime]` of `agent.toml` |
 | Mode: `live` or `shadow` | Operator | the app database only (TASK-147): not in the agent repository |
-| Scheduling limits: minimum interval, maximum schedules and subscriptions | Operator | `core.toml` |
+| Scheduling limits: minimum interval, maximum triggers, debounce, inside fixed ceilings of the app (TASK-82.2) | Agent | `[runtime]` of `agent.toml` |
+| Chat model, cache lifetime and tool-result threshold (TASK-82.2). The chat model of the definition is the first chat model of a new agent | Agent | `[runtime]` of `agent.toml` |
 | Remote URL and push on or off | Operator | `core.toml` (the secret stays in the secret store) |
 | Python environment | Operator | `env/pyproject.toml`, `env/uv.lock` |
 | Entry function name | Agent | `agent.toml` |

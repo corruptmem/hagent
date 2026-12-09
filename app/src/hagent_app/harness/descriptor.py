@@ -147,6 +147,16 @@ class HarnessDescriptor:
         return item.kind == self.kind
 
 
+# The definition fields that a code agent sets in agent.toml (TASK-82.2).
+# A kind that does not take one gets its default, and no dump holds it.
+RUNTIME_FIELDS = (
+    "models.cache_lifetime",
+    "concurrency",
+    "on_failure",
+    "scheduling",
+    "tool_results",
+)
+
 # The harness fields: the definition fields that only some harnesses take.
 # ``HarnessDescriptor.definition_fields`` names the ones of a harness.
 HARNESS_FIELDS = frozenset(
@@ -158,6 +168,9 @@ HARNESS_FIELDS = frozenset(
         # TASK-82.1: the turn limits of the budget.
         "budget.max_tool_calls",
         "budget.max_tokens",
+        # TASK-82.2: the runtime settings. A code agent sets them in the
+        # [runtime] table of its agent.toml, not in the definition.
+        *RUNTIME_FIELDS,
     }
 )
 

@@ -11,7 +11,12 @@ from __future__ import annotations
 
 from typing import Any
 
-from hagent_app.harness.descriptor import DESCRIPTORS, Feature, HarnessDescriptor
+from hagent_app.harness.descriptor import (
+    DESCRIPTORS,
+    RUNTIME_FIELDS,
+    Feature,
+    HarnessDescriptor,
+)
 
 # The pipeline harness (ADR 2026-11-22): a handler pipeline with rules,
 # templates and model turns that the app runs.
@@ -27,7 +32,12 @@ PIPELINE = HarnessDescriptor(
         }
     ),
     definition_fields=frozenset(
-        {"models.summary", "budget.max_tool_calls", "budget.max_tokens"}
+        {
+            "models.summary",
+            "budget.max_tool_calls",
+            "budget.max_tokens",
+            *RUNTIME_FIELDS,
+        }
     ),
     tabs=("pipeline", "rules", "versions", "workspace"),
     commands=("review",),
@@ -138,7 +148,9 @@ MACHINE = HarnessDescriptor(
     kind="machine",
     title="Machine",
     features=frozenset(),
-    definition_fields=frozenset({"operator_instructions"}),
+    # The machine keeps the runtime settings in its definition: it has no
+    # agent.toml (TASK-82.2).
+    definition_fields=frozenset({"operator_instructions", *RUNTIME_FIELDS}),
     # The common fields that the outer shell does not read: the machine
     # runs its own loop, tools and memory.
     hidden_fields=(

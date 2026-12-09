@@ -496,7 +496,8 @@ def _old_core_toml(defn: AgentDefinition) -> bytes:
     for name in ("instructions", "operator_instructions"):
         data.pop(name, None)
     for section, field in (("result", "schema"), ("on_failure", "value")):
-        value = data[section].get(field)
+        # TASK-82.2: a code definition holds no on_failure.
+        value = data.get(section, {}).get(field)
         if value is not None:
             data[section][field] = json.dumps(value, sort_keys=True, ensure_ascii=False)
     header = (

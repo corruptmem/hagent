@@ -65,9 +65,10 @@ from dataclasses import dataclass, replace
 from datetime import UTC, datetime, tzinfo
 from typing import TYPE_CHECKING, Any, Protocol
 
+from hagent_app.agents import runtime as ceilings
 from hagent_app.agents.runtime import FIELDS as RUNTIME_FIELDS
 from hagent_app.agents.runtime import RUNTIME_KEY, AgentRuntime
-from hagent_app.code import fixed, records
+from hagent_app.code import records
 from hagent_app.code.agent_toml import (
     DEFAULT_ENTRY,
     FILE_NAME,
@@ -1002,7 +1003,7 @@ def _runtime_limits(
     definition: AgentDefinition, values: dict[str, Any]
 ) -> list[Message]:
     """A message for each runtime field that breaks a fixed ceiling of the
-    app (``code/fixed.py``) or needs a feature that the harness does not
+    app (``agents/runtime.py``) or needs a feature that the harness does not
     have. Each such field leaves ``values``."""
     found: list[Message] = []
 
@@ -1018,28 +1019,22 @@ def _runtime_limits(
             "one invocation at a time",
         )
     interval = values.get("scheduling.min_interval_seconds")
-    if interval is not None and interval < fixed.MIN_INTERVAL_FLOOR_SECONDS:
+    if interval is not None and interval < ceilings.MIN_INTERVAL_FLOOR_SECONDS:
         refuse(
             "scheduling.min_interval_seconds",
-            f"the app permits at least {fixed.MIN_INTERVAL_FLOOR_SECONDS} seconds",
+            f"the app permits at least {ceilings.MIN_INTERVAL_FLOOR_SECONDS} seconds",
         )
     count = values.get("scheduling.max_schedules")
-    if count is not None and count > fixed.MAX_SCHEDULES_CEILING:
+    if count is not None and count > ceilings.MAX_SCHEDULES_CEILING:
         refuse(
             "scheduling.max_schedules",
-            f"the app permits at most {fixed.MAX_SCHEDULES_CEILING} triggers",
-        )
-    debounce = values.get("scheduling.debounce_seconds")
-    if debounce is not None and debounce < fixed.DEBOUNCE_FLOOR_SECONDS:
-        refuse(
-            "scheduling.debounce_seconds",
-            f"the app permits at least {fixed.DEBOUNCE_FLOOR_SECONDS} seconds",
+            f"the app permits at most {ceilings.MAX_SCHEDULES_CEILING} triggers",
         )
     chars = values.get("tool_results.threshold_chars")
-    if chars is not None and chars > fixed.TOOL_RESULT_CHARS_CEILING:
+    if chars is not None and chars > ceilings.TOOL_RESULT_CHARS_CEILING:
         refuse(
             "tool_results.threshold_chars",
-            f"the app permits at most {fixed.TOOL_RESULT_CHARS_CEILING} characters",
+            f"the app permits at most {ceilings.TOOL_RESULT_CHARS_CEILING} characters",
         )
     return found
 

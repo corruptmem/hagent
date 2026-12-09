@@ -87,6 +87,7 @@ from hagent_app.repos.render import (
     with_core,
     with_operator,
 )
+from hagent_app.repos.runtime_rewrite import add_runtime
 from hagent_app.repos.tree import Refusal, prepare_root, read_file, write_file
 from hagent_app.repos.trigger_rewrite import rewrite as rewrite_triggers
 
@@ -760,9 +761,11 @@ class RepoService:
         layout = layout_files(definition, _env_of(approved))
 
         def render_core(data: bytes) -> bytes:
-            # The old trigger names go too (TASK-160): an accepted app
-            # write, in the same commit as the core.
-            return with_core(rewrite_triggers(data), definition)
+            # The old trigger names go too (TASK-160), and the runtime
+            # settings move from the old core into [runtime] once
+            # (TASK-82.2): accepted app writes, in the same commit as the
+            # core.
+            return with_core(add_runtime(rewrite_triggers(data)), definition)
 
         def render_operator(data: bytes) -> bytes:
             return with_operator(data, operator)

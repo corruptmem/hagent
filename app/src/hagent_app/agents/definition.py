@@ -36,7 +36,7 @@ from pydantic.json_schema import SkipJsonSchema
 from pydantic_core import PydanticCustomError
 
 from hagent_app.agents.prompts import MAX_PROMPT_CHARS
-from hagent_app.harness.descriptor import DESCRIPTORS, Feature
+from hagent_app.harness.descriptor import DESCRIPTORS, RUNTIME_FIELDS, Feature
 from hagent_app.harness.kinds import DEFAULT_KIND
 from hagent_app.providers.cache import CacheLifetime
 from hagent_app.providers.reasoning import ReasoningEffort
@@ -1151,6 +1151,45 @@ class AgentDefinition(_Model):
         if update:
             object.__setattr__(self, "budget", budget.model_copy(update=update))
         return self
+
+    @model_validator(mode="after")
+    def _runtime_fields(self) -> Self:
+        """A kind that does not take the runtime settings gets their
+        defaults (TASK-82.2). A code agent sets them in the ``[runtime]``
+        table of its ``agent.toml``. The next save of an old definition
+        leaves them out (``_leave_out_runtime``)."""
+        for path in RUNTIME_FIELDS:
+            if DESCRIPTORS.takes(self, path):
+                continue
+            if path == "models.cache_lifetime":
+                if self.models.cache_lifetime is not None:
+                    models = self.models.model_copy(update={"cache_lifetime": None})
+                    object.__setattr__(self, "models", models)
+                continue
+            default = (
+                type(self).model_fields[path].get_default(call_default_factory=True)
+            )
+            if getattr(self, path) != default:
+                object.__setattr__(self, path, default)
+        return self
+
+    @model_serializer(mode="wrap")
+    def _leave_out_runtime(self, handler: SerializerFunctionWrapHandler) -> Any:
+        """Leave out each runtime setting that the kind does not take
+        (TASK-82.2)."""
+        data = handler(self)
+        if not isinstance(data, dict):
+            return data
+        for path in RUNTIME_FIELDS:
+            if DESCRIPTORS.takes(self, path):
+                continue
+            if path == "models.cache_lifetime":
+                models = data.get("models")
+                if isinstance(models, dict):
+                    models.pop("cache_lifetime", None)
+                continue
+            data.pop(path, None)
+        return data
 
     @model_validator(mode="after")
     def _check_library(self) -> Self:

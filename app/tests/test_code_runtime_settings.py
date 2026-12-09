@@ -18,9 +18,9 @@ from typing import Any
 
 import pytest
 from hagent_app.agents import Agent
+from hagent_app.agents import runtime as ceilings
 from hagent_app.agents.definition import AgentDefinition
 from hagent_app.agents.runtime import FIELDS, AgentRuntime
-from hagent_app.code import fixed
 from hagent_app.code.agent_toml import Declarations, Message, parse
 from hagent_app.code.declarations import (
     APPLIED,
@@ -227,7 +227,6 @@ async def test_a_bad_field_with_no_last_value_takes_the_definition_value(
         ('mode = "single"', ("concurrency.mode", 'mode = "parallel"')),
         ("min_interval_seconds = 30", ("scheduling.min_interval_seconds", None)),
         ("max_schedules = 5", ("scheduling.max_schedules", None)),
-        ("debounce_seconds = 2", ("scheduling.debounce_seconds", None)),
         ("threshold_chars = 12000", ("tool_results.threshold_chars", None)),
     ],
 )
@@ -241,14 +240,13 @@ async def test_the_fixed_ceilings_and_the_features_of_the_harness_hold(
     name, new = field
     past = {
         "scheduling.min_interval_seconds": (
-            f"min_interval_seconds = {fixed.MIN_INTERVAL_FLOOR_SECONDS - 1}"
+            f"min_interval_seconds = {ceilings.MIN_INTERVAL_FLOOR_SECONDS - 1}"
         ),
         "scheduling.max_schedules": (
-            f"max_schedules = {fixed.MAX_SCHEDULES_CEILING + 1}"
+            f"max_schedules = {ceilings.MAX_SCHEDULES_CEILING + 1}"
         ),
-        "scheduling.debounce_seconds": "debounce_seconds = 0.5",
         "tool_results.threshold_chars": (
-            f"threshold_chars = {fixed.TOOL_RESULT_CHARS_CEILING + 1}"
+            f"threshold_chars = {ceilings.TOOL_RESULT_CHARS_CEILING + 1}"
         ),
     }
     agent = await s.agent()

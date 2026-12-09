@@ -61,6 +61,7 @@ from pydantic_ai._utils import _now_utc_clock
 from pydantic_ai.models._prompt_cache import LOOKBACK_SAFE_BLOCKS
 
 from helpers.fake_providers import FakeProviders, _json_reply, fixture, provider_options
+from helpers.runtime import seed_runtime
 from helpers.tools import Harness, harness
 
 OPUS = "anthropic/claude-opus-5.5"
@@ -235,7 +236,14 @@ class WireRig:
                 "cache_lifetime": "1h",
             },
         )
+        changes["models"] = dict(changes["models"])
+        lifetime = changes["models"].pop("cache_lifetime", None)
         agent = await self.h.agent(kind="code", **changes)
+        if lifetime is not None:
+            # TASK-82.2: a code agent sets its cache lifetime in [runtime].
+            agent = await seed_runtime(
+                self.h.db, agent, {"models.cache_lifetime": lifetime}
+            )
         await self.repos.sync(agent.id)
         tree = self.repos.paths(agent.id).tree
         (tree / "AGENTS.md").write_text("# Agent\n\nKeep the code small.\n")

@@ -226,6 +226,17 @@ runaway worker reaches them. Each capability of design-code-first section
 code agent definition also leaves out `budget.max_tool_calls` and
 `budget.max_tokens`.
 
+TASK-82.2 moved the **runtime settings** of a code agent to the
+`[runtime]` table of its `agent.toml` (design-code-first section 6):
+`models.cache_lifetime`, `concurrency.*`, `on_failure.*`, `scheduling.*`
+and `tool_results.*`. A code agent definition does not hold them. A
+definition that holds them still loads: the fields take their defaults,
+and the next save leaves them out. `models.chat` stays: it is the chat
+model of a new code agent until its `agent.toml` sets
+`runtime.models.chat`. The first repository sync of an older agent moves
+the values of its `[core]` table into `[runtime]` once. Pipeline and
+machine agents keep these fields in the definition.
+
 Formats:
 
 - A **model** is `{"provider": "openai" | "openrouter" | "anthropic", "model": "<name>",
@@ -630,8 +641,9 @@ environment of the agent, and runs each invocation in a warm worker (see
 - With the flag off, an invocation of a code agent, also a test
   invocation, ends with the status `error` and the router code
   `code_runtime_missing`. A code agent never runs as a pipeline agent.
-- A code agent cannot use the concurrency mode `parallel`:
-  `definition_invalid`.
+- A code agent cannot use the concurrency mode `parallel`. Since TASK-82.2
+  the definition holds no concurrency: the reload check of `[runtime]`
+  refuses the mode.
 - The app makes the repository when it makes the agent. The **working
   tree** is `<data folder>/agents/<agent ID>/tree/`. The **git
   directory**, which holds the history, is
