@@ -1,11 +1,11 @@
 ---
 id: TASK-82.2
 title: Agent-owned runtime settings in agent.toml
-status: In Progress
+status: Done
 assignee:
   - '@claude'
 created_date: '2026-12-01 00:24'
-updated_date: '2026-12-09 16:44'
+updated_date: '2026-12-09 16:58'
 labels:
   - code-first
   - settings
