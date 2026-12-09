@@ -12,13 +12,15 @@
 
 UPDATE agent_versions
 SET definition = json_remove(definition, '$.models.jobs.compaction')
-WHERE json_type(definition, '$.models.jobs.compaction') IS NOT NULL;
+WHERE json_valid(definition)
+    AND json_type(definition, '$.models.jobs.compaction') IS NOT NULL;
 
 UPDATE agents
 SET builtin_definition = json_remove(
     builtin_definition, '$.models.jobs.compaction'
 )
 WHERE builtin_definition IS NOT NULL
+    AND json_valid(builtin_definition)
     AND json_type(builtin_definition, '$.models.jobs.compaction') IS NOT NULL;
 
 UPDATE app_settings

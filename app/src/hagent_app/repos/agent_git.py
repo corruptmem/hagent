@@ -348,7 +348,8 @@ async def commit(
                 "the commit holds files that the app does not read (a symlink, "
                 "a hard link, a file that is not regular, a file above "
                 f"{MAX_FILE_BYTES // (1024 * 1024)} MiB or an embedded "
-                f"repository): {shown}. Remove them, or add them to .gitignore."
+                f"repository): {shown}. Remove them, or add them to .gitignore. For a "
+                "symlink of main: restore its old target or remove it."
             )
             raise AgentGitError(msg, "refused_files")
         try:
