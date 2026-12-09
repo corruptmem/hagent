@@ -32,6 +32,12 @@ Rules:
   text cuts it after the redaction, so a cut never keeps the start of a
   secret.
 - The redaction replaces a form in a dict key too.
+- An object that is not a text, a dict, a list or a number (a Pydantic
+  model, a dataclass, a set) is converted to JSON data
+  (``to_jsonable_python``, an object with no JSON form becomes its text).
+  When that data holds a form, the redacted data replaces the object, so
+  the object loses its type. Media (``BinaryContent``, a file URL) stay
+  as they are (TASK-215).
 - ``SecretRedactor.value`` first looks for the JSON escape of each form in
   the JSON text of the value: a value with no form (the usual case) is
   returned with no walk.
@@ -42,6 +48,9 @@ from __future__ import annotations
 import json
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from typing import Any
+
+from pydantic_ai.messages import BinaryContent, FileUrl
+from pydantic_core import PydanticSerializationError, to_jsonable_python
 
 REDACTED = "[redacted]"
 # The shortest secret value that the redaction replaces (as the chat routes).
@@ -81,7 +90,17 @@ def redact(value: Any, forms: Sequence[str]) -> Any:
         }
     if isinstance(value, list | tuple):
         return [redact(v, forms) for v in value]
-    return value
+    if value is None or isinstance(value, bool | int | float | BinaryContent | FileUrl):
+        return value
+    # The model gets media (an image, a file URL) as media, not as text, so
+    # they stay as they are (as in the content of a ``ToolReturn``). Each
+    # other object (a Pydantic model, a dataclass, a set, bytes) is
+    # converted to JSON data as the serializer of the model request
+    # converts it. The redacted data replaces the object only when the data
+    # holds a form, so an object with no secret keeps its type.
+    data = _jsonable(value)
+    redacted = redact(data, forms)
+    return value if redacted == data else redacted
 
 
 def has_form(text: str, forms: Sequence[str]) -> bool:
@@ -133,7 +152,8 @@ class SecretRedactor:
     def value(self, value: Any) -> Any:
         """``value`` with each form replaced in each text and each dict key.
         A value whose JSON text holds no probe is returned as it is. A value
-        that is not JSON is walked."""
+        that ``json`` cannot write (it holds a Pydantic model, a dataclass,
+        a set or media) is walked (``redact``)."""
         forms, probes = self._now()
         if not forms:
             return value
@@ -144,3 +164,12 @@ class SecretRedactor:
         if not has_form(text, probes):
             return value
         return redact(value, forms)
+
+
+def _jsonable(value: Any) -> Any:
+    """``value`` as JSON data, as the serializer of the model request
+    converts it. An object with no JSON form becomes its text."""
+    try:
+        return to_jsonable_python(value, serialize_unknown=True)
+    except ValueError, TypeError, PydanticSerializationError:
+        return str(value)

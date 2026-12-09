@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-09 04:04'
-updated_date: '2026-12-09 11:22'
+updated_date: '2026-12-09 12:37'
 labels:
   - security
   - code-agents
@@ -44,4 +44,8 @@ Tests: new app/tests/test_code_result_redaction.py (7 tests, incl. a control run
 Not in scope: the pipeline harness tool results (pipeline/turns/tool_results.py) get no such redaction; the task names code agents only.
 
 Review gap fixed (batch 6): a ModelRetry or ToolFailed message of a tool also went to the model unredacted (probe showed the leak). HagentOutputLimits.wrap_tool_execute now redacts the content of ToolRetryError and ToolFailedError and raises new errors with no cause. Test: test_a_secret_in_a_tool_error_never_reaches_the_model[retry|failed]. Related suites: 294 passed.
+
+Review fixes (branch batch6-fix): should-fix 215-0: SecretRedactor.value converts a value that json cannot write (Pydantic model, dataclass, set, or a container that holds one) with to_jsonable_python, and an object with no JSON form becomes its text; the redacted data replaces it only when it holds a form. Nit 215-1: HagentOutputLimits.wrap_tool_execute also redacts a SkipToolExecution result (guard refusal) and a raw ModelRetry or ToolFailed from another hook. Nit 215-2: the fragment names the retry and failure messages, guard refusals and non-JSON results. Nit 215-3: design-code-first states the rule that an agent must not write back a value that holds [redacted]; a test pins that a nested run_code call gets the full redacted result. Tests in test_code_result_redaction.py; each new test fails without the fix.
+
+215-0 detail: the conversion runs per leaf in redact(); media (BinaryContent, FileUrl) stay as they are, also next to a text with a secret.
 <!-- SECTION:NOTES:END -->

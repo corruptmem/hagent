@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-01 22:03'
-updated_date: '2026-12-09 10:54'
+updated_date: '2026-12-09 12:29'
 labels: []
 dependencies: []
 priority: low
@@ -59,4 +59,6 @@ Implemented (batch 6):
 - Kept: output_file_retired guard and its tests; the owner check in _shadow_store_action (it now always refuses for a code agent).
 - New: WorkspacesComponent.start removes the folder of each live agent without the analysis workspace; test test_the_start_removes_the_old_workspace_of_a_code_agent.
 - Tests: test_code_no_private_store, test_migration_code_private_stores (new), test_code_shadow, test_knowledge_stores, test_code_turn_tools, test_tool_executor, test_code_cli, test_workspace, test_migrations, test_import_cycles: 633 passed, 1 skipped (needs root), then 396 passed on the fixed files. ruff and mypy clean.
+
+Review fixes (branch batch6-fix): nit 98-1: the migration 20261209104247 removes the attachment of a matched store from the versions of each agent that attaches it, not only of the owner, and keeps an attachment with no store_id. The migration was not in a release, so the file changed in place. Nit 98-2: the start-up step removes the old workspace folder only for an agent whose harness has a repository and no analysis workspace; a machine agent or an agent of an unknown kind keeps its folder. Tests: test_migration_code_private_stores.py, test_code_no_private_store.py; both fail without the fix.
 <!-- SECTION:NOTES:END -->

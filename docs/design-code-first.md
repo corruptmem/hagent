@@ -2298,9 +2298,27 @@ holds the runner. The app binds it to the wake service at start.
     characters or the preview of a spill. The rule applies to the turn, to
     the helper agent of the sub-agents and to the tool calls of the code
     of `run_code`, and to the message of a retry (`ModelRetry`) or a
-    failure (`ToolFailed`) of a tool. A `ToolReturn` keeps its type: its
-    value and its text content lose the values, and its metadata (which no
-    model gets) stays.
+    failure (`ToolFailed`) of a tool, also when a hook of another
+    capability raises it. A result that a hook gives with
+    `SkipToolExecution` (a refusal of the guard) loses the values too: no
+    `after_tool_execute` sees such a result, so `wrap_tool_execute`
+    redacts it. A `ToolReturn` keeps its type: its value and its text
+    content lose the values, and its metadata (which no model gets) stays.
+    A result that is not JSON data (a Pydantic model, a dataclass, a set)
+    becomes JSON data first, as the serializer of the model request makes
+    it (`to_jsonable_python`). When that data holds a value, the redacted
+    data replaces the object. An object with no JSON form becomes its
+    text. An object with no value keeps its type. Media (an image, a file
+    URL) stay as they are, also next to a text with a value.
+  - Rule (TASK-215): an agent must not write back a value that holds
+    `[redacted]`. The redaction also applies to the tool calls of the code
+    of `run_code`, so the code gets `[redacted]` in place of a secret
+    value. A read-modify-write of a whole value (read a configuration,
+    change one field, write all of it back) then replaces the secret with
+    the text `[redacted]`. The write does not fail. The code must change
+    only the field that it means to change, or it must not write a value
+    that holds `[redacted]`. The same rule applies to the model when it
+    copies a result into a write.
     The replacement is the fixed text `[redacted]`. So the tool result in
     the history has the same text in each later request, and the redacted
     snapshot that the next turn loads holds the same text: the prompt
@@ -3935,12 +3953,15 @@ is invisible to it.
 - TASK-98 removed the start-up step. The migration
   `20261209104247_code_private_stores` deletes each store that is still
   private and owned by a code agent. It removes the attachment of the
-  store from each version of the owner first, so that a later save or
-  restore does not fail with `store_not_found`. After the start-up step it
-  finds no row.
+  store from each version of each agent first (the owner, and each other
+  agent that attached the store), so that a later save or restore does
+  not fail with `store_not_found`. After the start-up step it finds no
+  row.
 - At each start, the workspaces component removes the old analysis
-  workspace folder of each live agent with no analysis workspace (a code
-  agent).
+  workspace folder of each live code agent: an agent whose harness has a
+  repository and no analysis workspace. An agent of another kind keeps
+  its folder. An agent of an unknown kind (a harness that did not
+  register) keeps its folder too.
 - A data tool with `output_file` (`knowledge.read`, `knowledge.list`,
   `ha.get_history`, `ha.get_statistics`) refuses the argument for a code
   agent with `output_file_retired` (`workspace/output.py`). The check is
