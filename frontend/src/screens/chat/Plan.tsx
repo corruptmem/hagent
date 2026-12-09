@@ -1,3 +1,8 @@
+import {
+  hasCommand,
+  useHarness,
+  useHarnesses,
+} from "../../harnesses/descriptors";
 import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 import { Navigate } from "@tanstack/react-router";
@@ -31,8 +36,11 @@ const STEP_TONE: Record<string, Tone> = {
  */
 export function PlanTab({ agentId }: { agentId: string }) {
   const agent = useQuery(agentQuery(agentId));
-  if (agent.isPending) return <Loading />;
-  if (agent.data?.definition.kind !== "code") {
+  const harness = useHarness(agent.data?.definition.kind);
+  const harnesses = useHarnesses();
+  if (agent.isPending || (agent.data && !harness && harnesses.isPending))
+    return <Loading />;
+  if (!hasCommand(harness, "plan")) {
     return <Navigate to="/agents/$agentId" params={{ agentId }} replace />;
   }
   return (

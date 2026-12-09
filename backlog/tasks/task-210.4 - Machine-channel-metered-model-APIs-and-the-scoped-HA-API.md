@@ -4,6 +4,7 @@ title: 'Machine channel: metered model APIs and the scoped HA API'
 status: To Do
 assignee: []
 created_date: '2026-12-08 18:06'
+updated_date: '2026-12-09 03:07'
 labels:
   - machine
   - providers
@@ -29,3 +30,11 @@ Serve OpenAI- and Anthropic-compatible model APIs on the channel through the sur
 - [ ] #2 Tests prove an out-of-scope HA call or a call past the budget never reaches HA or the provider
 - [ ] #3 HA event streaming works with the scope filter applied to each event
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Spike TASK-210.1 (docs/research/2026-12-09-machine-runtime-spike.md): no runtime change. The channel socket carries SSE without buffering (tested in containers, Incus VMs over vsock and Cloud Hypervisor).
+
+Spec TASK-210.2 (docs/design-machine.md, sections 5.1 and 5.2): model subset = POST /llm/openai/v1/chat/completions, /llm/openai/v1/responses, /llm/anthropic/v1/messages (ignore query string), GET /llm/openai/v1/models; accept a dummy key in Bearer or x-api-key; keep Anthropic 'event:' lines; normalise numeric OpenRouter error codes; no operator-turn exemption. HA path is /ha/api/... and /ha/api/websocket (not /ha/websocket). HA subset and the excluded commands (templates, subscribe_trigger, fire_event, state writes) are in section 5.2; get_config hides the home location and URLs. Check the HA REST error body shape against HA Core (unverified). Acceptance test with Pydantic AI 2.80, openai 3.66, anthropic 2.18, homeassistant-api, hass-client and AppDaemon.
+<!-- SECTION:NOTES:END -->

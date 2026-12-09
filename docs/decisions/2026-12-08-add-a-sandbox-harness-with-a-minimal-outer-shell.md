@@ -149,6 +149,17 @@ Accepted costs:
 
 ## More Information
 
+- 2026-12-09: the operator accepted the protocol spec
+  `docs/design-machine.md` (TASK-210.2). It changes this record in these
+  points: the channel also has a TCP address in the machine; the HA
+  WebSocket path is `/ha/api/websocket`; chat, wakes and triggers reach
+  the agent over AG-UI on its `agui` port, and peers over A2A 1.0
+  HTTP+JSON; the port modes `agui` and `mcp` are reserved; the program is
+  in `/opt/hagent` with a `/usr/bin/hagent` link; the runtime is an
+  unprivileged Incus system container (spike TASK-210.1). Operator
+  decisions: the app uses the Incus admin socket with an allowlist;
+  containers only for now.
+
 - ADR 2026-12-08 "Host several agent harnesses behind one surface".
 - ADR 2026-12-08 "Run hagent on a dedicated VM next to HA".
 - ADR 2026-11-24 "Let peer agents send asynchronous messages" (A2A

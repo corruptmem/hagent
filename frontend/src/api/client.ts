@@ -15,6 +15,7 @@ import type {
   MemoryReport,
   Agent,
   AgentDefaults,
+  HarnessList,
   ChatTimelinePage,
   CodeTurnState,
   CompactResult,
@@ -254,6 +255,7 @@ export const api = {
     ),
   getAgent: (id: string) => request<Agent>("GET", agentPath(id)),
   defaults: () => request<AgentDefaults>("GET", "api/agents/defaults"),
+  harnesses: () => request<HarnessList>("GET", "api/harnesses"),
   cacheLifetimes: () =>
     request<CacheLifetimeTable>("GET", "api/agents/cache-lifetimes"),
   modelCatalogue: (provider: Provider) =>

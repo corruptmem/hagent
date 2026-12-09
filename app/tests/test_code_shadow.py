@@ -869,7 +869,7 @@ async def test_a_shadow_output_needs_a_valid_value(h: Harness) -> None:
 
 
 def test_a_pipeline_agent_cannot_be_in_shadow_mode() -> None:
-    with pytest.raises(ValidationError, match="only for agents of the kind 'code'"):
+    with pytest.raises(ValidationError, match="needs a harness with shadow mode"):
         AgentDefinition.from_json(json.dumps(definition(mode="shadow")))
     data = AgentDefinition.from_json(json.dumps(definition()))
     assert data.mode == "live"

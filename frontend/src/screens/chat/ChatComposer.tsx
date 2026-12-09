@@ -1,3 +1,4 @@
+import type { HarnessDescriptor } from "../../api/types";
 import {
   useId,
   useLayoutEffect,
@@ -39,7 +40,7 @@ export function ChatComposer({
   boxRef,
   text,
   setText,
-  kind,
+  harness,
   disabled,
   agentLoading = false,
   pending,
@@ -54,8 +55,8 @@ export function ChatComposer({
   boxRef: RefObject<HTMLTextAreaElement | null>;
   text: string;
   setText: (text: string) => void;
-  /** The agent kind: it picks the commands. */
-  kind: string | undefined;
+  /** The harness of the agent: it picks the commands (TASK-208.3). */
+  harness: HarnessDescriptor | undefined;
   disabled: boolean;
   /** True while the agent state loads: Send waits, with no busy mark. */
   agentLoading?: boolean;
@@ -77,7 +78,7 @@ export function ChatComposer({
   // A "/word" that names no command of this agent.
   const [unknown, setUnknown] = useState<string | null>(null);
   const slash = /^\/\S*$/.test(text);
-  const found = slash ? matchCommands(text, kind) : [];
+  const found = slash ? matchCommands(text, harness) : [];
   const open = found.length > 0;
   const at = Math.min(active, Math.max(found.length - 1, 0));
   const blocked =
@@ -97,7 +98,7 @@ export function ChatComposer({
     onCommand(command);
   };
   const submit = (e: SyntheticEvent) => {
-    const exact = exactCommand(text, kind);
+    const exact = exactCommand(text, harness);
     if (exact) {
       e.preventDefault();
       run(exact);

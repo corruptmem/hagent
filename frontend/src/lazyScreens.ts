@@ -1,5 +1,6 @@
 import { lazy } from "react";
 import { reloadOnChunkError } from "./chunkReload";
+import { preloadHarnessScreens } from "./harnesses/registry";
 
 // The screens that are not on the first view, and the heavy views of the
 // chat slash commands (TASK-185). Each is its own
@@ -12,7 +13,6 @@ import { reloadOnChunkError } from "./chunkReload";
 // preload does not reload: a failed preload is ignored.
 
 const loaders = {
-  NewAgent: () => import("./screens/definition/NewAgent"),
   Workspace: () => import("./screens/Workspace"),
   CodeView: () => import("./screens/CodeView"),
   Versions: () => import("./screens/Versions"),
@@ -37,9 +37,6 @@ function load<T>(loader: () => Promise<T>): Promise<T> {
   return reloadOnChunkError(loader)();
 }
 
-export const NewAgent = lazy(() =>
-  load(loaders.NewAgent).then((m) => ({ default: m.NewAgent })),
-);
 export const Workspace = lazy(() =>
   load(loaders.Workspace).then((m) => ({ default: m.Workspace })),
 );
@@ -96,4 +93,6 @@ export function preloadScreens(): void {
   for (const load of Object.values(loaders)) {
     load().catch(() => undefined);
   }
+  // The creation screen of each harness (TASK-208.3).
+  preloadHarnessScreens();
 }
