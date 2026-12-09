@@ -1,11 +1,11 @@
 ---
 id: TASK-191
 title: 'Settings UI: runs_per_turn range matches the model'
-status: In Progress
+status: Done
 assignee:
   - '@claude'
 created_date: '2026-12-07 02:25'
-updated_date: '2026-12-09 05:08'
+updated_date: '2026-12-09 06:34'
 labels:
   - frontend
   - bug

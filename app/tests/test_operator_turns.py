@@ -287,10 +287,13 @@ async def test_an_unflagged_chat_message_waits_for_a_spent_budget(env: Env) -> N
     assert state is not None
     assert state["state"] == "pending"
     assert "budget" in state["reason"]
+    # The chat status asks for the flag (TASK-199).
+    assert env.waker.chat_operator("inv-1") is False
     pending = await env.pending(agent)
     assert [m["invocation_id"] for m in pending.chat] == ["inv-1", "inv-old"]
     # A flagged message starts an operator turn with only itself.
     await env.waker.send_chat(agent.id, "inv-2", "flagged", operator=True)
+    assert env.waker.chat_operator("inv-2") is True
     await env.waker.idle()
     [(_, wake, _)] = starter.turns
     assert [m["invocation_id"] for m in wake.chat] == ["inv-2"]

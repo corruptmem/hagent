@@ -44,12 +44,17 @@ Cost of a stream that fails (``request_stream``):
 - The stream has usage (for example in an OpenAI ``response.failed``
   event): the meter records that usage.
 - The stream fails before the first chunk of the provider (Pydantic AI
-  opens the stream when that chunk arrives): no cost, as for an
-  unstreamed request that fails.
-- The provider reports an error before any output, with no usage: no
-  cost, as for an unstreamed request that fails with an HTTP error.
+  opens the stream when that chunk arrives): as for an unstreamed request
+  that fails. The meter records an estimate for a cancel, a timeout or a
+  transport error after the send (``errors.billed_unknown``, TASK-175).
+  An HTTP error or a connection that never sent the request costs
+  nothing.
+- The provider reports an error before any output, with no usage, outside
+  an open stream: no cost, as for an unstreamed request that fails with
+  an HTTP error.
 - Any other end without usage (a read timeout, a cancel, the request
-  limit, an error after output, a stream with no usage event): the
+  limit, an error event inside the open stream, an error after output, a
+  stream with no usage event): the
   provider can bill the tokens that it got and made, so the meter records
   an estimate (``MeteredCall.usage_unknown``, TASK-169): the input of the
   reservation and the streamed output estimate (``StreamWatch``).
@@ -942,9 +947,13 @@ def _record_failed_stream(
     elif (
         isinstance(err, ModelAPIError)
         and not isinstance(err, ModelConnectionError | ModelRequestTimeout)
+        and not getattr(err, "in_stream", False)
         and not response.parts
     ):
         # The provider refused the request before any output: no cost.
         return
     else:
+        # An error event inside the open stream (``in_stream``) counts
+        # too: the provider read the input, and it can have reasoned with
+        # no visible output (TASK-175).
         call.usage_unknown()

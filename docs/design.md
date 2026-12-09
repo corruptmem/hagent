@@ -3720,24 +3720,44 @@ unstreamed one. A failed stream is recorded as follows:
 
 - The stream has usage (for example in an OpenAI `response.failed` event):
   the meter records it.
-- The stream fails before the first chunk of the provider, or the provider
-  reports an error before any output: no cost, as for an unstreamed request
-  that fails.
-- A read timeout, a cancel, the request limit or an error after the first
-  chunk, with no usage, or a stream that ends with no usage event: the
-  provider can bill the tokens that it got and made. The meter records an
-  estimate (TASK-169): the input tokens of the reservation at the uncached
-  input rate, plus the streamed output estimate, at most the reservation.
-  The estimate is not the bill. Hidden reasoning tokens send no text, so
-  the output part can be low. With no price, the reservation counts.
+- The stream fails before the first chunk of the provider with an HTTP
+  error, or a connection that never sent the request: no cost, as for an
+  unstreamed request that fails.
+- A read timeout, a cancel, the request limit, an error event inside the
+  open stream or an error after the first chunk, with no usage, or a
+  stream that ends with no usage event: the provider can bill the tokens
+  that it got and made. The meter records an estimate (TASK-169): the
+  input tokens of the reservation at the uncached input rate, plus the
+  streamed output estimate, at most the reservation. The estimate is not
+  the bill. Hidden reasoning tokens send no text, so the output part can
+  be low. With no price, the reservation counts.
+- A cancel, a timeout or a transport error after the request left the app,
+  before the first chunk (TASK-175): the meter records the same estimate.
+  The output part is 0, because no chunk arrived.
 
 A request that the provider refuses before it processes it costs nothing
 (TASK-169). A refusal is a spent quota or spend limit, a rate limit, a
 rejected request (for example HTTP 400, 401, 403 or 404) or another HTTP
 4xx status. HTTP 408 (request timeout) is not a refusal. An error event
 inside an open stream is not a refusal either: the provider read the
-input and can have reasoned. With no output, such a call records `none`
-with cost 0.
+input and can have reasoned. With no output, such a call records an
+estimate (TASK-175).
+
+An unstreamed request (a chat request with streaming off, a decision, an
+embedding, a native compaction) that a cancel, a timeout or a transport
+error after the send ends with no usage records the same estimate
+(TASK-175): the input of the reservation at the uncached input rate, with
+no output part.
+The provider can have read the input, and the app cannot tell if it did.
+A transport error in the phase `pool` or `connect` sent nothing, so it
+costs nothing (`none`).
+A 2xx response that does not parse records the same estimate: the
+provider billed the call, but the app has no usage (review of TASK-175).
+The estimate can count a call that the provider never read. Two examples
+are a cancel while the request waits for a pool connection, and a read
+error on a keep-alive connection that the server closed. The app cannot
+tell these cases apart. The estimate errs high, never low, so the budget
+stays safe.
 
 Decision and embedding requests do not stream. They keep the 60 s read
 timeout of the shared HTTP client. A native compaction request

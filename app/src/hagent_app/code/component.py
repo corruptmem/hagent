@@ -79,7 +79,7 @@ from hagent_app.harness.kinds import CODE
 from hagent_app.outputs.store import new_context_id
 from hagent_app.providers.cache import CacheTable
 from hagent_app.providers.chat import current_shapes
-from hagent_app.providers.meter import current_operator
+from hagent_app.providers.meter import BudgetWait, current_operator
 from hagent_app.sandbox.service import SandboxUids, effective_limits
 from hagent_app.settings.model import (
     DEFAULT_COMMIT_REMINDER_HOURS,
@@ -244,6 +244,10 @@ class CodeComponent:
         # show (API keys, the HA token, the link secret). The app binds it
         # after the start of the settings and the link.
         self.secrets: Callable[[], list[str]] = list
+        # The spent budget that blocks a waiting chat message of an agent,
+        # in its JSON form, or ``None`` (TASK-199). The arguments are the
+        # agent ID and the operator flag of the message. The app binds it.
+        self.budget_wait: BudgetWait | None = None
 
     def routes(self) -> list[web.RouteDef]:
         """The management routes of code agents (``code/api.py``) and the
@@ -261,6 +265,7 @@ class CodeComponent:
             # The app binds ``secrets`` after this call.
             lambda: self.secrets(),  # noqa: PLW0108
         )
+        transcript.budget_wait = lambda: self.budget_wait
         return [*CodeApi(db, lambda: self._waker).routes(), *transcript.routes()]
 
     @property
@@ -348,6 +353,11 @@ class CodeComponent:
         """The state of a chat message that waits for a turn, or ``None``."""
         waker = self._waker
         return None if waker is None else waker.chat_state(invocation_id)
+
+    def chat_operator(self, invocation_id: str) -> bool:
+        """True when the waiting chat message carries the operator flag."""
+        waker = self._waker
+        return waker is not None and waker.chat_operator(invocation_id)
 
     async def test(
         self,

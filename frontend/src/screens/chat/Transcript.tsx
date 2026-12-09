@@ -54,6 +54,8 @@ import { toolName } from "../../toolNames";
 import { InvocationLink } from "../inspect/common";
 import { chatTime, when } from "../inspect/format";
 import { StatusPopover } from "./StatusPopover";
+import { BudgetWaitNote } from "./BudgetWait";
+import { budgetWaitLabel } from "./entryInfo";
 import { newestReading } from "./contextInfo";
 import { ChatComposer } from "./ChatComposer";
 import { ModelPicker } from "./ModelPicker";
@@ -498,18 +500,33 @@ function hasChat(turn: TranscriptTurn, id: string | null): boolean {
   return turn.sources.some((s) => s.kind === "chat" && s.invocation_id === id);
 }
 
-/** A message of the pending wake: it waits for a turn. */
+/**
+ * A message of the pending wake: it waits for a turn. While a spent daily
+ * budget blocks the turn, it names that budget (TASK-199).
+ */
 function PendingBubble({ message }: { message: PendingChat }) {
+  const budget = message.budget;
+  const status = budget
+    ? budgetWaitLabel(budget).toLowerCase()
+    : "waiting for a turn";
   return (
     <div className="chat-message op-message">
       <div className="op-bubble">
         <span className="visually-hidden">You: </span>
         <span className="chat-user-text">{message.text}</span>
       </div>
-      <p className="meta op-meta" title={NOTES.transcriptWaiting}>
+      <p
+        className="meta op-meta"
+        title={budget ? undefined : NOTES.transcriptWaiting}
+      >
         <span className="spinner" aria-hidden="true" />
-        You{message.at ? ` · ${chatTime(message.at)}` : ""} · waiting for a turn
+        You{message.at ? ` · ${chatTime(message.at)}` : ""} · {status}
       </p>
+      {budget ? (
+        <p className="meta op-meta">
+          <BudgetWaitNote budget={budget} />
+        </p>
+      ) : null}
     </div>
   );
 }

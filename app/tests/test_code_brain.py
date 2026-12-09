@@ -925,7 +925,6 @@ async def test_an_environment_file_is_a_dirty_file_in_each_case(
     git = rig.repos.git(agent.id)
     for path in ("Env/x.txt", "env/pyproject.toml"):
         rig.write(agent, path, "x\n")
-        assert not agent_git.is_protected(path)
     assert {p for _s, p in await git.changes()} == {"Env/x.txt", "env/pyproject.toml"}
     assert await git.dirty()
 

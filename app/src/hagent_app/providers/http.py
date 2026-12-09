@@ -22,6 +22,15 @@ from hagent_app.providers.errors import (
 
 DEFAULT_TIMEOUT = httpx2.Timeout(60.0, connect=10.0)
 MAX_ERROR_TEXT = 500
+# The transport errors after the request left the app (TASK-175): the
+# provider can have read it, so the meter records an estimate.
+_SENT_ERRORS = (
+    httpx2.ReadError,
+    httpx2.ReadTimeout,
+    httpx2.WriteError,
+    httpx2.WriteTimeout,
+    httpx2.RemoteProtocolError,
+)
 
 
 class ProviderHTTP:
@@ -52,7 +61,7 @@ class ProviderHTTP:
         except httpx2.HTTPError as err:
             text = redact(f"{type(err).__name__}: {err}", self._keys)
             msg = f"{provider} request failed: {text}"
-            raise ProviderHTTPError(msg) from None
+            raise ProviderHTTPError(msg, sent=isinstance(err, _SENT_ERRORS)) from None
         if response.status_code >= 400:  # noqa: PLR2004
             text = redact(response.text[:MAX_ERROR_TEXT], self._keys)
             msg = f"{provider} returned HTTP {response.status_code}: {text}"

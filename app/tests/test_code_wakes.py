@@ -32,6 +32,7 @@ from hagent_app.code.contract import (
 )
 from hagent_app.code.records import CodeRecord
 from hagent_app.code.waker import (
+    CHURN_FINGERPRINT,
     MAX_GOAL_FOLLOW_UPS,
     MAX_REQUEUES,
     MAX_RESUMES,
@@ -42,6 +43,7 @@ from hagent_app.code.waker import (
     Waker,
     _follow_goal,
     _resume,
+    churn_streak,
     failure_of,
     provider_wait,
 )
@@ -745,6 +747,130 @@ async def test_a_quiet_day_between_issues_turns_resets_the_count(env: Env) -> No
     await env.fail(agent, fp)
     assert env.waker.blocked(agent.id) == ()
     assert await env.db.run(lambda c: wake_store.fingerprints(c, agent.id)) == []
+
+
+# --------------------------------------------- fingerprint churn (TASK-202)
+
+
+async def _churn_turns(env: Env, agent: Agent, sets: list[list[str]]) -> list[bool]:
+    """Run one issues turn for each set of failure fingerprints, each
+    two hours apart. Return, for each turn, whether the churn repair issue
+    is raised after its start."""
+    raised: list[bool] = []
+    for names in sets:
+        for name in names:
+            await env.fail(agent, name)
+        [(_, wake, _)] = await env.turn()
+        assert set(wake.failures) == set(names)
+        raised.append(CHURN_FINGERPRINT in env.waker.blocked(agent.id))
+        env.clock.advance(hours=2)
+    return raised
+
+
+def _churn_name(n: int) -> str:
+    return f"exception:ValueError:agent/a.py:handle_{n}"
+
+
+async def test_a_fingerprint_that_changes_on_each_reload_raises_the_repair_issue(
+    env: Env,
+) -> None:
+    """TASK-202: each reload gives the failure a new fingerprint, so no
+    fingerprint reaches its own repair count. After three issues turns with
+    a reload and no fall in the failure count, the next issues turn raises
+    the repair issue of the agent. The agent keeps going."""
+    agent = await env.agent()
+    env.starter.reload = env.waker
+    raised = await _churn_turns(env, agent, [[_churn_name(n)] for n in range(4)])
+    assert raised == [False, False, False, True]
+    assert env.waker.blocked(agent.id) == (CHURN_FINGERPRINT,)
+    # No fingerprint of the agent has its own repair issue.
+    rows = await env.db.run(lambda c: wake_store.fingerprints(c, agent.id))
+    assert [r.fingerprint for r in rows if r.blocked_at] == [CHURN_FINGERPRINT]
+    # A later issues turn keeps the one issue.
+    assert await _churn_turns(env, agent, [[_churn_name(4)]]) == [True]
+    blocks = [e.action for e in env.events if e.topic == "code_wakes"]
+    assert blocks.count("blocked") == 1
+    # The link shows it in the field ``blocked``.
+    fresh = await env.db.run(lambda c: store.get_agent(c, agent.id))
+    assert fresh is not None
+    snapshot = agent_snapshot(
+        fresh,
+        status="error",
+        running=0,
+        cost_today_usd=None,
+        last_result=None,
+        blocked=env.waker.blocked(agent.id),
+    )
+    assert snapshot["blocked"] == [CHURN_FINGERPRINT]
+    # The operator clears it.
+    assert await env.waker.unblock(agent.id, CHURN_FINGERPRINT)
+    assert env.waker.blocked(agent.id) == ()
+
+
+async def test_the_churn_raises_the_repair_issue_again_after_an_operator_clear(
+    env: Env,
+) -> None:
+    """TASK-202 (review B1): an operator clear does not turn off the churn
+    check. The streak counts again from the turn after the raise, so the
+    4th churn turn after the clear raises the issue again, once."""
+    agent = await env.agent()
+    env.starter.reload = env.waker
+    raised = await _churn_turns(env, agent, [[_churn_name(n)] for n in range(4)])
+    assert raised == [False, False, False, True]
+    assert await env.waker.unblock(agent.id, CHURN_FINGERPRINT)
+    again = await _churn_turns(env, agent, [[_churn_name(n)] for n in range(10, 16)])
+    assert again == [False, False, False, True, True, True]
+    blocks = [e.action for e in env.events if e.topic == "code_wakes"]
+    assert blocks.count("blocked") == 2
+    assert blocks.count("unblocked") == 1
+
+
+async def test_a_fall_in_the_failure_count_or_no_reload_raises_no_churn_issue(
+    env: Env,
+) -> None:
+    """TASK-202: a turn that reduces the count of failure fingerprints ends
+    the run. A turn with no reload does not count."""
+    agent = await env.agent()
+    env.starter.reload = env.waker
+    names = [_churn_name(n) for n in range(10)]
+    sets = [names[0:2], names[2:3], names[3:5], names[5:6], names[6:8], names[8:9]]
+    assert not any(await _churn_turns(env, agent, sets))
+    env.starter.reload = None
+    plain = [[f"limit:wall:{n}"] for n in range(5)]
+    assert not any(await _churn_turns(env, agent, plain))
+    assert env.waker.blocked(agent.id) == ()
+
+
+async def test_a_quiet_day_clears_the_churn_repair_issue(env: Env) -> None:
+    """TASK-202: with no issues turn for 24 hours, the churn repair issue
+    clears, at the attempt check or at the next issues turn."""
+    agent = await env.agent()
+    env.starter.reload = env.waker
+    await _churn_turns(env, agent, [[_churn_name(n)] for n in range(4)])
+    assert env.waker.blocked(agent.id) == (CHURN_FINGERPRINT,)
+    env.clock.advance(hours=23)
+    await env.waker.check_attempts()
+    assert env.waker.blocked(agent.id) == ()
+    # The next issues turn after a quiet day starts a new count.
+    env.clock.advance(hours=2)
+    assert await _churn_turns(env, agent, [[_churn_name(10)]]) == [False]
+
+
+def test_the_churn_streak_counts_reloaded_turns_with_no_fall() -> None:
+    a, b, c, d = (frozenset({x}) for x in "abcd")
+    # Newest first: each older turn reloaded, the count stays, the
+    # fingerprint is new.
+    assert churn_streak([(d, False), (c, True), (b, True), (a, True)]) == 3
+    # An older turn with no reload ends the run.
+    assert churn_streak([(d, False), (c, True), (b, False), (a, True)]) == 1
+    # A fall in the count ends the run.
+    assert churn_streak([(d, False), (b | c, True)]) == 0
+    # Only old fingerprints: the repair count of each fingerprint applies.
+    assert churn_streak([(a, False), (a, True)]) == 0
+    assert churn_streak([(a, False), (a | b, True)]) == 0
+    # A rise with a new fingerprint counts.
+    assert churn_streak([(a | c, False), (a, True)]) == 1
+    assert churn_streak([(a, False)]) == 0
 
 
 async def test_a_restart_keeps_the_counts_and_the_blocks(tmp_path: Path) -> None:

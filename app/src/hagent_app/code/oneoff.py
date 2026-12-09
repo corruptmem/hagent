@@ -47,7 +47,6 @@ from hagent_app.code.runtree import RunTree, copy_tree
 from hagent_app.code.test_runs import copy_tree_for_test, uid_key_of_test_runs
 from hagent_app.code.worker import Worker, WorkerConfig, WorkerStartError
 from hagent_app.repos.accepted import AcceptedUnavailableError
-from hagent_app.repos.render import PROTECTED_PATHS
 from hagent_app.sandbox.launcher import SANDBOX_PYTHON
 from hagent_app.sandbox.notes import wait_note
 from hagent_app.sandbox.service import (
@@ -200,7 +199,6 @@ class OneOffRunner:
                 tree=folders.repo,
                 run_tree=folders.run,
                 build=build,
-                protected=PROTECTED_PATHS,
                 wall_seconds=float(limits.wall_seconds),
                 cpu_seconds=float(limits.cpu_seconds),
                 memory_mb=limits.run_memory_mb,

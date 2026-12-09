@@ -1547,6 +1547,16 @@ it. The fix attempt row keeps the **code identity**: one git object ID for
 each of `src`, `agent.toml` and `env`, with the changes that no commit
 holds.
 
+Agent code that changes its failure fingerprint after each reload never
+reaches the count `failed_attempts` of one fingerprint. So after 3 issues
+turns in a row that reloaded the code, while the next issues turn had at
+least as many failure fingerprints and at least one new fingerprint, the
+app raises the repair issue for the agent (TASK-202). The reserved fingerprint
+`churn:issues_turns` is then blocked, with `failed_attempts` 3. It clears
+after 24 hours with no issues turn, or when the operator clears it with
+that fingerprint. After a clear, the count starts again after the turn
+that raised the issue, so 4 more issues turns of that kind raise it again.
+
 A turn that fails, or that an app stop interrupts, puts its request
 decisions and chat messages back into the pending wake. The next timer
 check (each 30 s) retries them. After 20 failed retries in a row, the app
@@ -1662,7 +1672,10 @@ The page:
   3, in the order of the turn IDs. A new conversation does not start the
   count again. The chat shows `number`. It is `null` for a turn that an
   older release stored: the chat then shows the turn ID.
-- `pending_chat` lists the chat messages that wait for a turn.
+- `pending_chat` lists the chat messages that wait for a turn. While a
+  spent daily budget blocks the turn of a message, the message has
+  `budget` (TASK-199), as `code_turn.budget` of the chat timeline
+  describes it. With no spent budget, the field is absent.
 - `posts` lists the chat messages of the agent with no turn (TASK-158),
   oldest first. Handler code posts them with `self.pin`, and the migration
   of TASK-158 makes them from the open operator questions. A page holds
@@ -3063,6 +3076,23 @@ with `type` `epoch` marks the start of a history epoch.
   operator turn while the daily budget of the agent is spent (TASK-142):
   the message runs because a person sent it, and its cost still counts.
   The UI shows that text.
+- `code_turn.budget` is set on a `pending` message while a spent daily
+  budget blocks its turn (TASK-199). It names one budget:
+  `{"scope", "agent_id", "budget_usd", "spent_usd", "needed_usd",
+  "resets_at"}`. `scope` is `agent` or `installation`. When both are
+  spent, the installation budget wins. An operator message skips the agent
+  budgets (TASK-142), so only the installation budget blocks it. An agent
+  budget can be the budget of an ancestor: `agent_id` names the agent that
+  owns it. The installation budget has no `agent_id`. `needed_usd` is the
+  amount that the next call needs. It is absent when the app does not
+  know it. `spent_usd` holds the recorded cost of the day only. It
+  leaves out open reservations (the amounts that running calls hold), so
+  the text can read "Spent today: $3.10 of $5.00" while the message
+  waits. This is a decision: reservations last only for one call, and a
+  hold shows `needed_usd`. When the budget is free again, the field goes
+  away. The UI
+  then shows "Waiting for more agent budget" or "Waiting for more
+  installation budget", the amounts, and a link to the budget setting.
 - `invocation_id` opens the trace ("Read an invocation trace").
 - The timeline leaves out an invocation of another source that the router
   refused at once (for example `busy`). That invocation never reached the
@@ -5602,12 +5632,15 @@ native compaction request (`/responses/compact`) does not stream: the
 request limit is its read timeout and its deadline. An old stored value of
 the removed option still loads, so that an upgrade does not fail.
 
-A failed stream costs an estimate when it fails after the first chunk of
-the provider and has no usage (a read timeout, a cancel, the request
-limit): the input of the reservation at the uncached input rate, plus the
-streamed output estimate, at most the reservation (`cost_source`
-`estimated`, TASK-169). A stream that fails earlier, or with a provider
-error before any output, costs nothing. A request that the provider
+A failed call with no usage costs an estimate when the provider can have
+read it: a read timeout, a cancel or the request limit, before or after
+the first chunk, a transport error after the send, or an error event
+inside an open stream (TASK-169, TASK-175). The estimate is the input of
+the reservation at the uncached input rate, plus the streamed output
+estimate, at most the reservation (`cost_source` `estimated`). The same
+rule applies to an unstreamed request, with no output part. An HTTP error
+before the stream opens, or a connection that never sent the request,
+costs nothing. A request that the provider
 refuses (an HTTP 4xx status except 408, a spent quota or a rate limit)
 costs nothing (`cost_source` `refused`). An error event inside an open
 stream is not a refusal. A failed stream with usage costs
@@ -6365,6 +6398,11 @@ bucket. A **bucket** is one hour or one local day of the range.
   invocations".
 - The range is at most 31 days for `hour` and at most 366 days for `day`.
 - `since` and `until` are in the years 1970 to 9000.
+- The retention of code agents (setting `code.code_retention`, TASK-214)
+  deletes old invocation rows. The cap (`turns_per_agent`) can delete rows
+  that are older than 8 days. So the counts of a range older than 8 days
+  can become smaller. The cap keeps each invocation that a provider call
+  names, so `cost_usd` and the token fields do not change.
 
 Error: 400 `invalid_query` for a time without a time zone or outside
 the years 1970 to 9000, a `since` that is not before `until`, or a range
@@ -6626,10 +6664,11 @@ conversation turn of a code agent has the differences in the list below.
   - `price_table`: the meter computed the cost from the price table.
   - `reserved`: no price was known, so the reserved amount
     (`reserved_usd`) counts.
-  - `estimated` (TASK-169): the call ran, but the provider reported no
-    usage, for example a stream that a cancel, a timeout or a cut
-    connection ended after its first chunk, or a stream with no usage
-    event. The cost is an estimate, not the bill: the input tokens of the
+  - `estimated` (TASK-169, TASK-175): the call ran, but the provider
+    reported no usage, for example a stream that a cancel, a timeout or a
+    cut connection ended, a request that a cancel or a timeout ended, an
+    error event inside an open stream, a 2xx response that does not
+    parse, or a stream with no usage event. The cost is an estimate, not the bill: the input tokens of the
     reservation at the uncached input rate, plus the streamed output
     estimate (`stream.estimate`), at most `reserved_usd`. The token fields
     stay 0: they hold reported usage only.
@@ -6638,9 +6677,10 @@ conversation turn of a code agent has the differences in the list below.
     limit, a rate limit, a rejected request (for example HTTP 400, 401,
     403 or 404) or another HTTP 4xx status, but not HTTP 408. An error
     event inside an open stream is not a refusal: the provider read the
-    input. With no output, such a call records `none`.
+    input. Such a call records `estimated` (TASK-175).
   - `none`: no usage is known and the reservation did not count, for
-    example a call that failed before the provider answered.
+    example a call that failed with an HTTP error, or a connection that
+    never sent the request.
 
   The meter writes `cost_usd` and `cost_source` once, when the call ends.
   Calls from before TASK-169 keep their values: a failed call of that time

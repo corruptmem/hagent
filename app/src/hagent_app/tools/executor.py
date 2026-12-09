@@ -26,6 +26,8 @@ agent has ``ToolContext.origin`` ``code``. It takes the same steps. In
 step 5, each call gets an audit row, also a read. The row of a permitted
 read (no HA change, no write, no audited tool) gets ``code_read``: the
 retention rule deletes only such rows (TASK-66.16, ``code/retention.py``).
+A call of ``llm.ask`` or ``llm.decide`` from code counts as a read too
+(TASK-214): it changes no HA state, and ``provider_calls`` keeps its cost.
 The executor of ``for_code`` knows only the tools of ``CODE_TOOL_NAMES``.
 
 The app has no approvals (TASK-159): the scope of the definition decides
@@ -163,6 +165,9 @@ CODE_TOOL_NAMES: frozenset[str] = frozenset(
         "self.list_pins",
     }
 )
+# The model tools of the client library. Their audit rows from code count as
+# reads for the retention rule (TASK-214). ``code/calls.py`` has the same set.
+CODE_MODEL_TOOLS: frozenset[str] = frozenset({"llm.ask", "llm.decide"})
 # The origin of a call from code (``ToolContext.origin``). ``code/calls.py``
 # keeps the same value: it cannot import this module (an import cycle).
 CODE_ORIGIN = "code"
@@ -395,10 +400,17 @@ class ToolExecutor:
             ctx.origin,
             # TASK-66.16: only a permitted read from code can go by the
             # retention rule. An HA change, a write and an audited tool stay.
+            # A model call counts as a read (TASK-214): it changes no HA
+            # state, and provider_calls keeps its cost.
             code_read=from_code
-            and not call_changes_ha(tool, prepared)
-            and not call_writes(tool, prepared)
-            and not tool.audited,
+            and (
+                tool.name in CODE_MODEL_TOOLS
+                or (
+                    not call_changes_ha(tool, prepared)
+                    and not call_writes(tool, prepared)
+                    and not tool.audited
+                )
+            ),
         )
 
         # A dry run stops here for a call that writes.

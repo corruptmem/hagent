@@ -36,9 +36,6 @@ PYPROJECT = "env/pyproject.toml"
 LOCK = "env/uv.lock"
 # The environment files that the app writes from the approved files.
 ENV_PATHS = (PYPROJECT, LOCK)
-# The read-only files of the working tree. None since TASK-109: the judge of
-# the guarded paths (``code/guard.py``) checks each change of the agent.
-PROTECTED_PATHS: tuple[str, ...] = ()
 # The files of the old layout (before TASK-109). The sync removes them.
 OLD_CORE = "core.toml"
 OLD_OPERATOR = "OPERATOR.md"

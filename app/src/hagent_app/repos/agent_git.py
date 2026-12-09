@@ -27,8 +27,8 @@ regular file with one link, on the same file system, at most
 bytes only (``Git.commit_files`` and ``Git.tree_with``: ``hash-object
 --no-filters`` and a temporary index). A refused file is not in the
 snapshot: ``git.commit`` refuses the commit and names the file, and
-``git.diff`` names it. The protected files keep the content of ``main``:
-only the operator commits them.
+``git.diff`` names it. The brain files keep the content of ``main``: only
+the app commits them.
 
 The caller holds the repository lock for each function, except ``commit``
 and ``restore``: they take it themselves.
@@ -46,9 +46,8 @@ from typing import TYPE_CHECKING, Any
 
 from hagent_app.agents.store import record_code_commit
 from hagent_app.repos.accepted import AcceptedView
-from hagent_app.repos.brain import BRAIN_TOPS, refuses_agent_write
+from hagent_app.repos.brain import is_brain_path, refuses_agent_write
 from hagent_app.repos.git import BRANCH_REF, Git, GitError, Identity
-from hagent_app.repos.render import PROTECTED_PATHS
 from hagent_app.repos.tree import (
     Refusal,
     blob_id,
@@ -70,12 +69,6 @@ MAX_OUTPUT_CHARS = 6_000
 MAX_LOG = 50
 MAX_MESSAGE_CHARS = 4_000
 MAX_PATHS = 100
-# The top parts of the protected paths, in lower case.
-# The brain folder counts too (TASK-66.18): only the app commits it, so the
-# commit of the agent keeps the content of main, and a restore refuses it.
-PROTECTED_TOPS = (
-    frozenset(p.split("/", 1)[0].lower() for p in PROTECTED_PATHS) | BRAIN_TOPS
-)
 _GITLINK = "160000"
 _SYMLINK = "120000"
 _EXECUTABLE = "100755"
@@ -106,11 +99,6 @@ def tree_parts(path: str) -> list[str] | None:
     if any(p == ".." or p.startswith("-") or "\0" in p for p in parts):
         return None
     return parts
-
-
-def is_protected(path: str) -> bool:
-    """True for a path whose first part is a protected file or folder."""
-    return path.split("/", 1)[0].lower() in PROTECTED_TOPS
 
 
 def check_paths(paths: Sequence[str]) -> list[str]:
@@ -245,7 +233,9 @@ async def snapshot(  # noqa: PLR0912 - one branch for each kind of entry
         else:
             names.add(name)
     for path in sorted(names):
-        if is_protected(path):
+        # Only the app commits the brain folder (TASK-66.18): the commit of
+        # the agent keeps the content of main.
+        if is_brain_path(path):
             continue
         read = await asyncio.to_thread(read_code_file, tree, path, MAX_FILE_BYTES)
         entry = entries.get(path)
@@ -579,7 +569,7 @@ async def restore(  # noqa: PLR0913 - one argument for each part of the restore
 ) -> dict[str, Any]:
     """Write the files of ``paths`` at the commit ``ref`` into the working
     tree, as the outer UID ``owner``. A folder restores each file below it.
-    A protected path is refused. A symlink or an embedded repository of the
+    A brain path is refused. A symlink or an embedded repository of the
     commit is skipped. An existing file below ``state/`` needs its current
     hash in ``expected_hashes`` (``content_hash``). Raise ``AgentGitError``."""
     if not paths or any(not p for p in paths):
@@ -589,12 +579,6 @@ async def restore(  # noqa: PLR0913 - one argument for each part of the restore
         if refuses_agent_write(path):
             msg = (
                 f"{path} is a file of the conversation history; only the app writes it"
-            )
-            raise AgentGitError(msg, "protected_file")
-        if is_protected(path):
-            msg = (
-                f"{path} is a protected file of the operator; the app keeps "
-                "its approved content"
             )
             raise AgentGitError(msg, "protected_file")
     git = repos.git(agent.id)
@@ -621,7 +605,7 @@ async def restore(  # noqa: PLR0913 - one argument for each part of the restore
         # Each state check passes before the first write.
         await _check_states(git, tree, entries, expected_hashes or {})
         for name, mode, blob in entries:
-            if is_protected(name):
+            if is_brain_path(name):
                 continue
             if mode in {_SYMLINK, _GITLINK}:
                 skipped.append(
@@ -638,7 +622,11 @@ async def restore(  # noqa: PLR0913 - one argument for each part of the restore
                 error = await room(name.split("/"), len(data))
                 if error is not None:
                     raise AgentGitError(error[1], error[0])
-            await asyncio.to_thread(write_file, tree, name, data, owner)
+            # The file keeps the executable bit of the commit (TASK-216), so
+            # a later commit keeps the mode 100755.
+            await asyncio.to_thread(
+                write_file, tree, name, data, owner, executable=mode == _EXECUTABLE
+            )
             written.append(shown(name))
     return {
         "commit": sha,
