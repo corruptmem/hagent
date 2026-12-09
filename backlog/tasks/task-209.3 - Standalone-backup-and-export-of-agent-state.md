@@ -1,11 +1,11 @@
 ---
 id: TASK-209.3
 title: Standalone backup and export of agent state
-status: In Progress
+status: Done
 assignee:
   - '@claude'
 created_date: '2026-12-08 18:06'
-updated_date: '2026-12-09 02:31'
+updated_date: '2026-12-09 02:39'
 labels:
   - deployment
   - backup
@@ -48,3 +48,9 @@ Commit 539e6830 on branch standalone-backup. hagent_app.backup.export: export (C
 
 Review fix round (commit 78cf7126): S1 restore refuses .restore members, moves hagent.db last and removes moved entries on failure; S2 move guide stops the app before the export (podman run export of the stopped folder); S3 export fails if a backup marker appears during the copy and leaves resume to backup_post; N1 PermissionError/TimeoutError become ExportError, resume after a timeout; N2 warning when no control socket answers; N3 identity dropped in staging; N4 warning for a hard link outside data/; N5 keep/ and pins named in the left-out rows. 4 new tests. test_backup_export, test_backup, test_changelog: 59 passed.
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+python -m hagent_app.backup export/restore: a consistent hot or cold export (tar.gz, mode 600, manifest first) of the data folder with the databases copied by the SQLite online backup, provider keys removed, HA token never included; restore only into an empty folder, through a staging folder with tar filtering and a rollback on failure; identity kept by default (--new-identity for a separate install). The pause has an owner check against an HA backup. Docs: design.md and deploy/standalone/README.md section 10 (Proxmox VM backup first, the export for a move). Review and fix round done; full check passed.
+<!-- SECTION:FINAL_SUMMARY:END -->
