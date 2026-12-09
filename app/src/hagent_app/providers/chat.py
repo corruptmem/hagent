@@ -2,11 +2,12 @@
 
 Pydantic AI supplies the chat models: ``OpenAIResponsesModel`` for OpenAI
 (``HagentResponsesModel`` here adds the ``input_transformations`` of each
-response to its provider details) and ``OpenRouterModel`` for OpenRouter
+response to its provider details), ``OpenRouterModel`` for OpenRouter
 (``OpenRouterChatModel`` in
 ``breakpoints.py`` moves the conversation cache breakpoint in a turn with
-collapsed tool results). ``build_chat_model`` creates one with
-the key from the ``KeySource``.
+collapsed tool results) and ``AnthropicModel`` for the direct Anthropic
+API (``AnthropicChatModel`` in ``anthropic_model.py``, TASK-195).
+``build_chat_model`` creates one with the key from the ``KeySource``.
 
 ``MeteredModel`` wraps a chat model. Before each model request (also a
 streamed request), it reserves the expected cost against the budgets. After
@@ -61,10 +62,13 @@ Cost of a stream that fails (``request_stream``):
   nothing, with the cost source ``refused``.
 
 The reservation assumes a cold prompt cache and the full output limit:
-``max_tokens`` from the model settings, or ``chat_max_output_tokens``. A
-cold cache gives no cache read discount. With a prompt cache, the meter
-prices the input as cache writes when a cache write costs more than
-uncached input (``Meter.estimate``).
+``max_tokens`` from the model settings, or ``chat_max_output_tokens``. An
+``anthropic`` chat model sends ``max_tokens`` (``anthropic_max_output_tokens``,
+and ``compaction_max_output_tokens`` for a compaction), so the reservation
+and the request use the same limit (TASK-195). A cold cache gives no
+cache read discount. With a prompt cache, the meter prices the input as
+cache writes when a cache write costs more than uncached input
+(``Meter.estimate``).
 
 The prompt is what the provider gets (TASK-163): the messages without the
 instructions that each earlier request of the history keeps, the
@@ -195,6 +199,7 @@ from pydantic_ai.tools import RunContext
 from pydantic_ai.usage import RequestUsage
 from pydantic_core import to_json
 
+from hagent_app.providers.anthropic_model import build_anthropic_model
 from hagent_app.providers.breakpoints import OpenRouterChatModel
 from hagent_app.providers.cache import CacheUse
 from hagent_app.providers.config import KeySource, Provider, ProvidersConfig
@@ -336,13 +341,27 @@ def build_chat_model(  # noqa: PLR0913
     ``read_timeout`` is the read timeout of the SDK client, with a connect
     timeout of ``CONNECT_TIMEOUT``. ``None`` keeps the timeout of
     ``http_client``. ``compaction_timeout`` is the read timeout of a native
-    compaction request (OpenAI only).
+    compaction request (OpenAI and Anthropic).
     """
     key = keys.key(provider)
     if not key:
         msg = f"no API key for {provider}"
         raise MissingKeyError(msg)
     base_url = config.base_url(provider)
+    if provider == "anthropic":
+        return build_anthropic_model(
+            model,
+            api_key=key.reveal(),
+            base_url=base_url,
+            http_client=http_client,
+            settings=settings,
+            timeout=None
+            if read_timeout is None
+            else httpx2.Timeout(read_timeout, connect=CONNECT_TIMEOUT),
+            compaction_timeout=None
+            if compaction_timeout is None
+            else httpx2.Timeout(compaction_timeout, connect=CONNECT_TIMEOUT),
+        )
     timeout: dict[str, Any] = (
         {}
         if read_timeout is None
@@ -503,6 +522,7 @@ class MeteredModel(WrapperModel):
         provider: Provider,
         agent_id: str | None,
         max_output_tokens: int,
+        compaction_max_output_tokens: int | None = None,
         cache: CacheUse | None = None,
         reasoning_effort: str | None = None,
         reasoning_effort_sent: bool = False,
@@ -524,6 +544,9 @@ class MeteredModel(WrapperModel):
         self._vendor: Provider = provider
         self._agent_id = agent_id
         self._max_output_tokens = max_output_tokens
+        # The ``max_tokens`` of an on-demand compaction request, or None
+        # for the ``max_tokens`` of the model (TASK-195).
+        self._compaction_max_output_tokens = compaction_max_output_tokens
         self.cache = cache
 
     @property
@@ -755,13 +778,24 @@ class MeteredModel(WrapperModel):
         The compaction endpoint does not stream. The ``request_timeout``
         deadline limits the call, as Pydantic AI does for a request
         (``NativeCompaction`` calls this method directly). The read
-        timeout is the ``compaction_timeout`` of ``HagentResponsesModel``."""
+        timeout is the ``compaction_timeout`` of ``HagentResponsesModel``
+        or ``AnthropicChatModel``.
+
+        With ``compaction_max_output_tokens`` (Anthropic, TASK-195), the
+        request sends that ``max_tokens`` in place of the one of the chat
+        model, and the meter reserves it."""
+        settings = request_context.model_settings
+        if self._compaction_max_output_tokens is not None:
+            settings = merge_model_settings(
+                settings, {"max_tokens": self._compaction_max_output_tokens}
+            )
         request_context = replace(
             request_context,
             messages=self.wrapped.prepare_messages(
                 list(request_context.messages),
                 request_context.model_request_parameters,
             ),
+            model_settings=settings,
         )
         messages = request_context.messages
         settings = request_context.model_settings

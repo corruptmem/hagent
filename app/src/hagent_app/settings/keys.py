@@ -5,7 +5,8 @@ the key on each call, so a key that the user saves takes effect on the next
 provider call. The order is:
 
 1. The key in the settings store (the management UI).
-2. ``HAGENT_OPENAI_API_KEY`` or ``HAGENT_OPENROUTER_API_KEY``.
+2. The environment variable of the provider (``KEY_ENV``, for example
+   ``HAGENT_ANTHROPIC_API_KEY``).
 3. The key in the ``providers`` option section.
 
 The API shows a key only as a **hint**: the last four characters, and only
@@ -19,7 +20,14 @@ import re
 from collections.abc import Mapping
 from typing import Literal
 
-from hagent_app.providers.config import KEY_ENV, Provider, ProvidersConfig, Secret
+from hagent_app.providers.config import (
+    KEY_ENV,
+    PROVIDERS,
+    Provider,
+    ProvidersConfig,
+    Secret,
+    configured_keys,
+)
 from hagent_app.settings.service import SettingsService
 
 KeySourceName = Literal["settings", "environment", "options"]
@@ -71,10 +79,7 @@ class SettingsKeySource:
         self._settings = settings
         env = os.environ if env is None else env
         self._fallback: dict[str, tuple[KeySourceName, Secret]] = {}
-        for provider, configured in (
-            ("openai", config.openai_api_key),
-            ("openrouter", config.openrouter_api_key),
-        ):
+        for provider, configured in configured_keys(config):
             if env.get(KEY_ENV[provider]):
                 self._fallback[provider] = (
                     "environment",
@@ -101,7 +106,7 @@ class SettingsKeySource:
         fallback key, also one that a stored key shadows. Redaction of
         read results replaces each of them (task-31.2 review L3)."""
         values = []
-        for provider in ("openai", "openrouter"):
+        for provider in PROVIDERS:
             stored = self._settings.key(provider)
             if stored:
                 values.append(stored.reveal())

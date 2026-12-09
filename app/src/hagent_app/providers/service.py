@@ -40,6 +40,7 @@ from hagent_app.providers.allowed_models import (
     ModelUnknownError,
     model_allowed,
 )
+from hagent_app.providers.anthropic_model import output_limit
 from hagent_app.providers.cache import NO_CACHE, CacheTable, no_cache_settings
 from hagent_app.providers.catalogue import ModelCatalogue
 from hagent_app.providers.chat import MeteredModel, build_chat_model
@@ -244,6 +245,9 @@ class ProvidersComponent:
         watcher.start()
 
     def _payment_required(self, provider: str) -> None:
+        """Read the OpenRouter balance soon after a payment failure there.
+        A provider with no balance endpoint (``openai``, ``anthropic``)
+        changes nothing: its failure shows only in the call record."""
         if provider == "openrouter" and self.credits is not None:
             self.credits.kick()
 
@@ -267,11 +271,13 @@ class ProvidersComponent:
 
     def _credits_on_settings(self, names: frozenset[str]) -> None:
         """Check the low credit state again with the new threshold. A change
-        of an API key reads the balance soon, not after 15 minutes."""
+        of the OpenRouter key reads the balance soon, not after 15 minutes.
+        The key of another provider does not: only OpenRouter has a balance
+        endpoint (TASK-195)."""
         if self.credits is None:
             return
         self.credits.recheck()
-        if any(name.startswith(_KEY_SETTING_PREFIX) for name in names):
+        if f"{_KEY_SETTING_PREFIX}openrouter" in names:
             self.credits.kick()
 
     def _set_cache(self, config: ProvidersConfig) -> None:
@@ -550,7 +556,7 @@ class ProvidersComponent:
                 model,
                 cache_lifetime,
             )
-        settings = {
+        settings: dict[str, Any] = {
             **cache_settings,
             **reasoning_settings(reasoning_effort),
             # Pydantic AI enforces ``request_timeout`` around the whole
@@ -561,6 +567,19 @@ class ProvidersComponent:
                 provider, model, enabled=self._config.openrouter_anthropic_first_party
             ),
         }
+        # TASK-195: an Anthropic request sends ``max_tokens``, and the meter
+        # reserves the same value. Without it, Pydantic AI sends the model
+        # maximum (128,000 for Claude 5.5), far above the reservation.
+        max_output_tokens = self._config.chat_max_output_tokens
+        compaction_max_output_tokens: int | None = None
+        if provider == "anthropic":
+            max_output_tokens = output_limit(
+                model, self._config.anthropic_max_output_tokens, reasoning_effort
+            )
+            settings["max_tokens"] = max_output_tokens
+            compaction_max_output_tokens = output_limit(
+                model, self._config.compaction_max_output_tokens, reasoning_effort
+            )
         inner = build_chat_model(
             provider,
             model,
@@ -578,7 +597,8 @@ class ProvidersComponent:
             self.meter,
             provider=provider,
             agent_id=agent_id,
-            max_output_tokens=self._config.chat_max_output_tokens,
+            max_output_tokens=max_output_tokens,
+            compaction_max_output_tokens=compaction_max_output_tokens,
             cache=use,
             cache_form=entry.form if entry is not None else None,
             reasoning_effort=reasoning_effort,

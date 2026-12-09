@@ -59,10 +59,10 @@ def list_models(
     (input, output, cache read, cache write, or null), 'price_known' (false: a call
     usually fails with provider_error PriceUnknownError), reasoning support and efforts,
     the first-seen time, and 'allowed' (false: the installation setting allowed_models
-    refuses calls to it). Optional filters: provider (openai or openrouter), text
-    (matches the ID or the name), reasoning (true: only models that take a reasoning
-    effort), and limit (1 to 200, default 50). 'total' counts the matches before the
-    limit; 'sources' gives the refresh time of each source. Read only: no model call, no
-    cost.
+    refuses calls to it). Optional filters: provider (openai, openrouter or anthropic),
+    text (matches the ID or the name), reasoning (true: only models that take a
+    reasoning effort), and limit (1 to 200, default 50). 'total' counts the matches
+    before the limit; 'sources' gives the refresh time of each source. Read only: no
+    model call, no cost.
     """
     return call("llm.list_models", _models.LlmListModels, locals())

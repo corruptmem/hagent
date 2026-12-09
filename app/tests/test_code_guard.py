@@ -1034,6 +1034,34 @@ async def test_the_commit_holds_the_accepted_bytes_of_a_guarded_path(
     assert b"UNCHECKED" in (tree / AGENTS_MD).read_bytes()
 
 
+async def test_the_guard_checks_bytes_not_the_executable_bit(env: Env) -> None:
+    """TASK-216 (design-code-first 7.3): a change of the executable bit only
+    of a guarded file needs no check. The commit takes the mode of the tree
+    with the accepted bytes. A byte change with it keeps the accepted bytes."""
+    agent = await env.agent()
+    tree = env.service.paths(agent.id).tree
+    env.service.accepted = env.checker().view
+    git = env.service.git(agent.id)
+    accepted = (tree / AGENTS_MD).read_bytes()
+
+    async def mode() -> str:
+        return (await git.text("ls-tree", "main", "--", AGENTS_MD)).split(" ", 1)[0]
+
+    assert await mode() == "100644"
+    (tree / AGENTS_MD).chmod(0o700)
+    result = await agent_git.commit(env.service, agent, "mode only")
+    assert result.sha is not None
+    assert await mode() == "100755"
+    assert await git.blob(AGENTS_MD) == accepted
+
+    (tree / AGENTS_MD).write_bytes(accepted + b"\nUNCHECKED\n")
+    (tree / AGENTS_MD).chmod(0o600)
+    result = await agent_git.commit(env.service, agent, "mode and bytes")
+    assert result.sha is not None
+    assert await mode() == "100644"
+    assert await git.blob(AGENTS_MD) == accepted
+
+
 async def test_a_commit_of_only_unchecked_guarded_bytes_is_empty(env: Env) -> None:
     agent = await env.agent()
     tree = env.service.paths(agent.id).tree

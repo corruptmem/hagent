@@ -88,7 +88,6 @@ from hagent_app.providers.chat import current_shapes
 from hagent_app.providers.meter import current_operator
 from hagent_app.repos.brain import BRAIN_DIR, BrainError
 from hagent_app.repos.git import GitError
-from hagent_app.repos.render import PROTECTED_PATHS
 from hagent_app.repos.service import RepoService, SyncReport
 from hagent_app.sandbox.launcher import BWRAP_PROCESSES, MIB, SANDBOX_PYTHON, Runtime
 from hagent_app.sandbox.service import UID_BASE, effective_limits
@@ -847,7 +846,6 @@ class CodeRuntime:
             tree=repos.paths(agent.id).tree,
             run_tree=run_tree,
             build=build,
-            protected=PROTECTED_PATHS,
             app_folders=(BRAIN_DIR,),
             wall_seconds=float(limits.wall_seconds),
             cpu_seconds=float(limits.cpu_seconds),

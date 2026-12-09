@@ -184,7 +184,6 @@ class WorkerConfig:
     tree: Path
     run_tree: RunTree
     build: Path
-    protected: tuple[str, ...]
     wall_seconds: float
     cpu_seconds: float
     memory_mb: int
@@ -488,20 +487,7 @@ class Worker:
             file_bytes=min(FILE_LIMIT, max(cfg.quota_bytes, 0)),
             output_bytes=cfg.output_bytes,
         )
-        protected = cfg.run_tree.protected
-        # A protected file at the top of /repo gets a file bind: /repo is a
-        # mount point, so the worker cannot rename it away. A protected file
-        # in a folder (env/) does not: the worker could rename the folder
-        # and make a new one. So the folder gets a read-only folder bind
-        # (review-66.4 S2). The tree keeps only protected files there.
-        folders = sorted({p.split("/", 1)[0] for p in cfg.protected if "/" in p})
-        binds = [
-            (protected / path, f"{REPO_MOUNT}/{path}")
-            for path in cfg.protected
-            if "/" not in path
-        ]
-        binds += [(protected / name, f"{REPO_MOUNT}/{name}") for name in folders]
-        binds += [(cfg.tree / name, f"{REPO_MOUNT}/{name}") for name in cfg.app_folders]
+        binds = [(cfg.tree / name, f"{REPO_MOUNT}/{name}") for name in cfg.app_folders]
         return launch_argv(
             self.runtime,
             limits,

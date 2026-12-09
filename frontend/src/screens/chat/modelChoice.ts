@@ -1,9 +1,10 @@
 import { useState } from "react";
 import type { MessageModel } from "../../api/client";
-import type {
-  CatalogueModel,
-  ModelRef,
-  ReasoningEffort,
+import {
+  PROVIDERS,
+  type CatalogueModel,
+  type ModelRef,
+  type ReasoningEffort,
 } from "../../api/types";
 
 // The model choice of the chat composer (TASK-161), kept in this browser
@@ -20,7 +21,8 @@ export function readModelChoice(agentId: string): MessageModel | null {
     if (!raw) return null;
     const value = JSON.parse(raw) as Partial<MessageModel>;
     if (
-      (value.provider === "openai" || value.provider === "openrouter") &&
+      value.provider !== undefined &&
+      PROVIDERS.includes(value.provider) &&
       typeof value.model === "string" &&
       value.model
     ) {

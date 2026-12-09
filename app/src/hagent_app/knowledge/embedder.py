@@ -41,7 +41,7 @@ from typing import Any
 
 from hagent_app.knowledge import vectors
 from hagent_app.knowledge.index import SearchIndex, content_hash
-from hagent_app.providers.config import PROVIDERS, Provider
+from hagent_app.providers.config import CHAT_ONLY_PROVIDERS, PROVIDERS, Provider
 from hagent_app.providers.embeddings import EmbeddingClient
 from hagent_app.providers.errors import BudgetExceededError
 from hagent_app.storage import Database, transaction
@@ -74,9 +74,10 @@ class EmbeddingModel:
 
 
 def parse_provider(value: str) -> Provider:
-    """A provider name, or ``ValueError``."""
+    """A provider name, or ``ValueError``. A chat-only provider
+    (``anthropic``) has no embeddings."""
     for provider in PROVIDERS:
-        if provider == value:
+        if provider == value and provider not in CHAT_ONLY_PROVIDERS:
             return provider
     msg = f"unknown provider {value!r}"
     raise ValueError(msg)

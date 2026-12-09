@@ -14,6 +14,9 @@ configuration:
       openrouter_api_key:
         name: OpenRouter API key
         description: Optional. The Settings page is the preferred place.
+      anthropic_api_key:
+        name: Anthropic API key
+        description: Optional. The Settings page is the preferred place.
       agent_daily_budget_usd:
         name: Default agent daily budget (USD)
         description: The daily cost limit of an agent with no own budget.

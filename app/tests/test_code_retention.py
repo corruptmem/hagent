@@ -50,7 +50,7 @@ from helpers.tools import Harness, harness
 from test_code_calls import CONTROL_LIGHT, TURN_ON, _calls
 from test_code_shadow import _calls as shadow_calls
 from test_code_shadow import _forecast_handler
-from test_tool_executor import READ_LOUNGE_LIGHT, _add_services, _ro_call
+from test_tool_executor import READ_LOUNGE_LIGHT, STRONG, _add_services, _ro_call
 
 NOW = datetime(2026, 12, 9, 12, 0, tzinfo=UTC)
 POLICY = Policy.from_values({})
@@ -654,6 +654,397 @@ async def test_a_read_path_service_call_is_a_read_until_shadow_records_it(
     else:
         assert left == [(audit_id, "dry_run", 0)]
         assert links == [audit_id]
+
+
+# ------------------------------------------------------------ TASK-214
+
+
+def add_invocation(
+    conn: sqlite3.Connection,
+    agent_id: str,
+    created_at: str,
+    *,
+    source: str = "event",
+    status: str = "ok",
+) -> str:
+    """An invocation row that is not a turn row."""
+    row_id = f"{source}-{agent_id}-{created_at}"
+    conn.execute(
+        "INSERT INTO invocations (id, agent_id, queue_key, source, source_key,"
+        " dry_run, request, created_at, status, path) VALUES (?, ?, 'q', ?, 'k',"
+        " 0, '{}', ?, ?, 'code')",
+        (row_id, agent_id, source, created_at, status),
+    )
+    return row_id
+
+
+def add_code_invocation(conn: sqlite3.Connection, agent_id: str, at_: str) -> str:
+    row_id = f"code-inv-{agent_id}-{at_}"
+    conn.execute(
+        "INSERT INTO code_invocations (invocation_id, agent_id, kind, mode,"
+        " started_at, ended_at, wall_ms, status, stdout) VALUES (?, ?, 'event',"
+        " 'live', ?, ?, 1.0, 'ok', 'out')",
+        (row_id, agent_id, at_, at_),
+    )
+    return row_id
+
+
+def add_post(
+    conn: sqlite3.Connection, agent_id: str, at_: str, turn_id: int | None = None
+) -> str:
+    post_id = f"post-{agent_id[:8]}-{at_}"
+    conn.execute(
+        "INSERT INTO code_chat_posts (id, agent_id, turn_id, invocation_id,"
+        " origin, text, created_at) VALUES (?, ?, ?, NULL, ?, 'text', ?)",
+        (post_id, agent_id, turn_id, "turn" if turn_id else "code", at_),
+    )
+    return post_id
+
+
+def add_provider_call(conn: sqlite3.Connection, agent_id: str, invocation: str) -> None:
+    conn.execute(
+        "INSERT INTO provider_calls (started_at, finished_at, budget_day,"
+        " agent_id, provider, call_type, model, status, cost_pusd,"
+        " cost_source, invocation_id) VALUES (?, ?, ?, ?, 'p', 'chat',"
+        " 'm', 'ok', 1000000, 'price_table', ?)",
+        (
+            NOW.isoformat(),
+            NOW.isoformat(),
+            NOW.date().isoformat(),
+            agent_id,
+            invocation,
+        ),
+    )
+
+
+def _keys(conn: sqlite3.Connection, table: str, key: str) -> set[str]:
+    return {str(r[0]) for r in conn.execute(f"SELECT {key} FROM {table}")}  # noqa: S608
+
+
+async def test_the_other_rows_of_a_code_agent_follow_the_turn_rule(
+    db: Database,
+) -> None:
+    """TASK-214: code_invocations, the invocation rows that are not turn rows
+    and the posts with no turn go by turn_days and turns_per_agent. The cap
+    keeps the rows of the last CAP_FLOOR_DAYS, each invocation that a
+    provider call names, a pinned post and a queued invocation. The cost
+    report and the provider calls (the budgets) do not change."""
+    agent = await make_agent(db, "A")
+
+    def fill(conn: sqlite3.Connection) -> dict[str, Any]:
+        add_turn(conn, agent, at(1))
+        ages = {"old": 500.0, "mid": 300.0, "recent": 20.0, "new": 1.0}
+        rows: dict[str, Any] = {
+            "code": {
+                k: add_code_invocation(conn, agent, at(d)) for k, d in ages.items()
+            },
+            "inv": {k: add_invocation(conn, agent, at(d)) for k, d in ages.items()},
+            "post": {k: add_post(conn, agent, at(d)) for k, d in ages.items()},
+        }
+        rows["queued"] = add_invocation(conn, agent, at(600), status="queued")
+        rows["paid"] = add_invocation(conn, agent, at(20.5), source="test")
+        add_provider_call(conn, agent, rows["paid"])
+        rows["pinned"] = add_post(conn, agent, at(700))
+        conn.execute(
+            "INSERT INTO code_pins (id, agent_id, message_id, title, pinned_at)"
+            " VALUES ('p1', ?, ?, 't', ?)",
+            (agent, rows["pinned"], at(700)),
+        )
+        return rows
+
+    rows = await db.run(fill)
+    since = (NOW - timedelta(days=366)).date().isoformat()
+    cost_before = await db.run(lambda c: cost(c, since, agent))
+
+    def state(conn: sqlite3.Connection) -> dict[str, set[str]]:
+        return {
+            "code": _keys(conn, "code_invocations", "invocation_id"),
+            "inv": {
+                str(r[0])
+                for r in conn.execute(
+                    "SELECT id FROM invocations WHERE source NOT LIKE 'wake:%'"
+                )
+            },
+            "post": _keys(conn, "code_chat_posts", "id"),
+        }
+
+    report = await prune(db, POLICY, NOW, pause=0)
+    assert report.deleted == {
+        "code_invocations": 1,
+        "invocations": 1,
+        "code_chat_posts": 1,
+    }
+    found = await db.run(state)
+    for kind in ("code", "inv", "post"):
+        assert rows[kind]["old"] not in found[kind], kind
+        assert rows[kind]["mid"] in found[kind], kind
+
+    # A cap of 1: the rows past the newest one go, but not inside the floor.
+    await prune(db, replace(POLICY, turns_per_agent=1), NOW, pause=0)
+    found = await db.run(state)
+    r = rows
+    assert found["code"] == {r["code"]["new"]}
+    assert found["inv"] == {r["inv"]["new"], r["queued"], r["paid"]}
+    assert found["post"] == {r["post"]["new"], r["pinned"]}
+    assert await db.run(lambda c: cost(c, since, agent)) == cost_before
+    paid = await db.run(
+        lambda c: count(
+            c, "SELECT COUNT(*) FROM provider_calls WHERE agent_id = ?", agent
+        )
+    )
+    assert paid == 1
+
+    # The floor: a cap of 1 keeps each row of the last 8 days.
+    def recent(conn: sqlite3.Connection) -> list[str]:
+        return [add_code_invocation(conn, agent, at(d)) for d in (7.0, 6.0)]
+
+    kept = await db.run(recent)
+    await prune(db, replace(POLICY, turns_per_agent=1), NOW, pause=0)
+    found = await db.run(state)
+    assert found["code"] == {r["code"]["new"], *kept}
+
+
+async def test_a_turn_takes_its_posts_and_its_chat_messages(db: Database) -> None:
+    """TASK-214: the posts of a deleted turn and the chat message that it
+    answered go with it; a pinned post stays. The cap does not take a chat
+    message that a kept turn answered."""
+    agent = await make_agent(db, "A")
+
+    def fill(conn: sqlite3.Connection) -> dict[str, Any]:
+        old = add_turn(conn, agent, at(500))
+        new = add_turn(conn, agent, at(30))
+        last = add_turn(conn, agent, at(1))
+        chats = {}
+        for turn_id, days in ((old, 500), (new, 30)):
+            chat = add_invocation(conn, agent, at(days + 0.01), source="chat")
+            conn.execute(
+                "INSERT INTO code_turn_chats (chat_invocation_id, turn_id)"
+                " VALUES (?, ?)",
+                (chat, turn_id),
+            )
+            chats[turn_id] = chat
+        posts = {
+            "old": add_post(conn, agent, at(500), old),
+            "pinned": add_post(conn, agent, at(499.5), old),
+            "new": add_post(conn, agent, at(30), new),
+        }
+        conn.execute(
+            "INSERT INTO code_pins (id, agent_id, message_id, title, pinned_at)"
+            " VALUES ('p1', ?, ?, 't', ?)",
+            (agent, posts["pinned"], at(499)),
+        )
+        return {"old": old, "new": new, "last": last, "chats": chats, "posts": posts}
+
+    rows = await db.run(fill)
+    await prune(db, replace(POLICY, turns_per_agent=100), NOW, pause=0)
+
+    def state(conn: sqlite3.Connection) -> tuple[set[str], set[str]]:
+        chats = {
+            str(r[0])
+            for r in conn.execute("SELECT id FROM invocations WHERE source = 'chat'")
+        }
+        return chats, _keys(conn, "code_chat_posts", "id")
+
+    chats, posts = await db.run(state)
+    assert chats == {rows["chats"][rows["new"]]}
+    assert posts == {rows["posts"]["pinned"], rows["posts"]["new"]}
+    # A cap of 2 keeps both turns. Two newer events fill the cap of the
+    # other rows, but the chat message that a kept turn answered stays.
+    await db.run(lambda c: [add_invocation(c, agent, at(d)) for d in (20.0, 10.0)])
+    await prune(db, replace(POLICY, turns_per_agent=2), NOW, pause=0)
+    chats, _ = await db.run(state)
+    assert await db.run(lambda c: _keys(c, "code_turns", "id")) == {
+        str(rows["new"]),
+        str(rows["last"]),
+    }
+    assert chats == {rows["chats"][rows["new"]]}
+
+
+async def test_the_dry_run_audit_row_goes_with_its_last_shadow_row(
+    db: Database,
+) -> None:
+    """TASK-214: a would-be write past shadow_write_days takes its dry_run
+    audit row, when no other shadow row of the call names it. An HA change
+    stays."""
+    agent = await make_agent(db, "A")
+
+    def audit(conn: sqlite3.Connection, invocation: str, days: float) -> int:
+        cur = conn.execute(
+            "INSERT INTO tool_audit (created_at, agent_id, agent_version,"
+            " invocation_id, tool, level, request, decision, status, origin,"
+            " code_read) VALUES (?, ?, 1, ?, 'ha.call_service', 'control', '{}',"
+            " 'allowed', 'dry_run', 'code', 0)",
+            (at(days), agent, invocation),
+        )
+        return int(cur.lastrowid or 0)
+
+    def shadow(
+        conn: sqlite3.Connection, invocation: str, days: float, aid: int
+    ) -> None:
+        conn.execute(
+            "INSERT INTO code_shadow_writes (agent_id, invocation_id, created_at,"
+            " kind, tool, arguments, audit_id) VALUES (?, ?, ?, 'ha_write',"
+            " 'ha.call_service', '{}', ?)",
+            (agent, invocation, at(days), aid),
+        )
+
+    def fill(conn: sqlite3.Connection) -> dict[str, int]:
+        gone = audit(conn, "i1", 60)
+        shadow(conn, "i1", 60, gone)
+        shadow(conn, "i1", 60, gone)
+        split = audit(conn, "i2", 40)
+        shadow(conn, "i2", 40, split)
+        shadow(conn, "i2", 1, split)
+        change = add_audit(conn, agent, at(60), tool="ha.call_service", code_read=0)
+        top = audit(conn, "i3", 0.5)
+        shadow(conn, "i3", 0.5, top)
+        return {"gone": gone, "split": split, "change": change, "top": top}
+
+    rows = await db.run(fill)
+    report = await prune(db, POLICY, NOW, pause=0)
+    assert report.deleted == {"code_shadow_writes": 3, "tool_audit": 1}
+    left = await db.run(
+        lambda c: {int(r[0]) for r in c.execute("SELECT id FROM tool_audit")}
+    )
+    assert left == {rows["split"], rows["change"], rows["top"]}
+
+
+async def test_a_deleted_agent_keeps_its_paid_invocations_for_turn_days(
+    db: Database,
+) -> None:
+    """Review S3: the first prune after a delete takes the code invocations,
+    the posts and the unpaid invocation rows of the agent. An invocation that
+    a provider call names stays. A later prune still finds the agent, and
+    the paid invocation goes after turn_days."""
+    gone = await make_agent(db, "Gone")
+    live = await make_agent(db, "Live")
+
+    def fill(conn: sqlite3.Connection) -> dict[str, str]:
+        rows = {
+            "paid": add_invocation(conn, gone, at(10)),
+            "free": add_invocation(conn, gone, at(10.5)),
+            "code": add_code_invocation(conn, gone, at(10)),
+            "post": add_post(conn, gone, at(10)),
+        }
+        add_provider_call(conn, gone, rows["paid"])
+        # The top rows of each table belong to the live agent.
+        add_invocation(conn, live, at(0.5))
+        add_code_invocation(conn, live, at(0.5))
+        add_post(conn, live, at(0.5))
+        return rows
+
+    rows = await db.run(fill)
+    await db.run(lambda c: store.delete_agent(c, gone, "keep"))
+
+    def state(conn: sqlite3.Connection) -> tuple[int, int, set[str]]:
+        return (
+            count(
+                conn, "SELECT COUNT(*) FROM code_invocations WHERE agent_id = ?", gone
+            ),
+            count(
+                conn, "SELECT COUNT(*) FROM code_chat_posts WHERE agent_id = ?", gone
+            ),
+            {
+                str(r[0])
+                for r in conn.execute(
+                    "SELECT id FROM invocations WHERE agent_id = ?", (gone,)
+                )
+            },
+        )
+
+    await prune(db, POLICY, NOW, pause=0)
+    assert await db.run(state) == (0, 0, {rows["paid"]})
+    # Only the mark row and the paid invocation find the agent now.
+    assert gone in await db.run(retention.other_agents)
+    await prune(db, POLICY, NOW + timedelta(days=POLICY.turn_days - 20), pause=0)
+    assert await db.run(state) == (0, 0, {rows["paid"]})
+
+    later = NOW + timedelta(days=POLICY.turn_days)
+    await prune(db, POLICY, later, pause=0)
+    assert await db.run(state) == (0, 0, set())
+    assert gone not in await db.run(retention.other_agents)
+    # The provider call stays for the budgets and the cost totals.
+    paid = await db.run(
+        lambda c: count(
+            c, "SELECT COUNT(*) FROM provider_calls WHERE agent_id = ?", gone
+        )
+    )
+    assert paid == 1
+
+
+async def test_a_chat_message_of_a_kept_and_a_deleted_turn_stays(
+    db: Database,
+) -> None:
+    """Review N6: a chat message that a deleted turn and a kept turn both
+    answered stays with the kept turn. The cap of the other rows does not
+    take it either."""
+    agent = await make_agent(db, "A")
+
+    def fill(conn: sqlite3.Connection) -> dict[str, Any]:
+        old = add_turn(conn, agent, at(500))
+        new = add_turn(conn, agent, at(30))
+        add_turn(conn, agent, at(1))
+        chat = add_invocation(conn, agent, at(500.01), source="chat")
+        for turn_id in (old, new):
+            conn.execute(
+                "INSERT INTO code_turn_chats (chat_invocation_id, turn_id)"
+                " VALUES (?, ?)",
+                (chat, turn_id),
+            )
+        # Newer rows fill the cap of the other rows, and the top rowid of
+        # invocations is not the chat message.
+        for days in (20.0, 10.0):
+            add_invocation(conn, agent, at(days))
+        return {"old": old, "new": new, "chat": chat}
+
+    rows = await db.run(fill)
+    await prune(db, replace(POLICY, turns_per_agent=2), NOW, pause=0)
+
+    def state(conn: sqlite3.Connection) -> tuple[set[str], set[str], list[int]]:
+        return (
+            _keys(conn, "code_turns", "id"),
+            {
+                str(r[0])
+                for r in conn.execute(
+                    "SELECT id FROM invocations WHERE source = 'chat'"
+                )
+            },
+            [
+                int(r[0])
+                for r in conn.execute(
+                    "SELECT turn_id FROM code_turn_chats WHERE chat_invocation_id = ?",
+                    (rows["chat"],),
+                )
+            ],
+        )
+
+    turns, chats, links = await db.run(state)
+    assert str(rows["old"]) not in turns
+    assert str(rows["new"]) in turns
+    assert chats == {rows["chat"]}
+    assert links == [rows["new"]]
+
+
+async def test_the_executor_flags_a_model_call_from_code_as_a_read(
+    h: Harness,
+) -> None:
+    """TASK-214: llm.ask from code changes no HA state; its audit row is a
+    read for the retention rule."""
+    agent = await h.agent(kind="code", tools__peer=True)
+    calls = _calls(h, agent)
+    result = await calls.run("llm.ask", {"model": STRONG, "question": "Cold?"})
+    assert result.ok, result.error
+    flags = await h.db.run(
+        lambda c: [
+            (r[0], r[1])
+            for r in c.execute(
+                "SELECT tool, code_read FROM tool_audit WHERE agent_id = ?",
+                (agent.id,),
+            )
+        ]
+    )
+    assert flags == [("llm.ask", 1)]
+    assert {"llm.ask", "llm.decide"} <= set(retention.LEGACY_READ_TOOLS)
 
 
 # ------------------------------------------------------------ inspect

@@ -271,14 +271,17 @@ file during the commit cannot change what the commit holds.
   shows it. The commit holds blobs only, so an
   embedded repository never becomes a gitlink. git does not list a FIFO,
   so the commit leaves it out. After the commit, the index of the
-  repository names the new commit. The protected files keep the content of
-  `main`: only the operator commits them.
+  repository names the new commit. The brain files keep the content of
+  `main`: only the app commits them. The commits of the app and of the
+  operator keep the mode of each file of `main`, and a new file gets
+  100644.
 - Each commit is a reload point with the reason `commit`. The wake service
   counts it as a reload of the turn (`TURN_RELOADS`), as `code_reload` and
   `turn_end`.
 - `git.restore` reads each file of the commit with `ls-tree` and
   `cat-file`, and writes it with `repos/tree.write_file` as the outer UID.
-  It refuses a protected path, skips a symlink and an embedded repository
+  A file of mode 100755 gets the mode 0700, each other file 0600, so a
+  later commit keeps the mode of the commit. It refuses a brain path, skips a symlink and an embedded repository
   of the commit, and checks the tree quota. A restore that changes an
   existing file below `state/` needs the current hash of the file in
   `expected_hashes` (section 9.6). The hash is the hash of the file tools:
@@ -321,11 +324,7 @@ file during the commit cannot change what the commit holds.
   commit is logged, and the next turn commits the folder. `git status`
   of the app (the dirty state, the commit reminders and the state part of
   the prompt) leaves out the brain folder. That check ignores case, as the
-  agent commit does. So `.HAGENT/x` is not a dirty file either. The check
-  also leaves out a protected top in another case (for example
-  `CORE.TOML` or `Env/x`): the agent commit skips it, and the sync does
-  not restore it. The exact protected paths (`core.toml`, `OPERATOR.md`
-  and `env/`) stay dirty files, because the sync repairs them.
+  agent commit does. So `.HAGENT/x` is not a dirty file either.
 - **Repack** (TASK-66.20). The hardened options set `gc.auto=0` and
   `maintenance.auto=false`, so git never packs the objects by itself.
   Each brain commit adds a loose object for each new file, tree and
@@ -724,8 +723,10 @@ reload. The rules (`code/guard_service.py`, `GuardChecker.deterministic`):
 - A private skill does not take the name of a library skill or an app
   skill.
 
-A rejected change goes back to the accepted bytes, and the result tells
-the agent why. An accepted `[core]` is a new definition version, and
+The guard checks bytes only. A change of the executable bit alone (git
+mode 100755 or 100644) needs no check, and the commit takes the mode of
+the tree. A rejected change goes back to the accepted bytes, and the
+result tells the agent why. An accepted `[core]` is a new definition version, and
 accepted dependencies go through the environment steps of section 8.3.
 The app records each change with its verdict and its **flags**: facts of
 the change that the app finds with no model, for example `reach` (a wider
@@ -1412,17 +1413,20 @@ tool call of an agent turn, through the current tool executor:
   code: a call that changes no HA state, writes nothing and is not of an
   audited tool (column `tool_audit.code_read`). A service call on the
   read path of `ha.call_service` (for example a forecast with a response)
-  changes no HA state and writes nothing, so it is a read. In shadow mode,
-  a recorded would-be write is not a read: its audit row stays while its
-  `code_shadow_writes` row points at it. A background prune
+  changes no HA state and writes nothing, so it is a read. A call of
+  `llm.ask` or `llm.decide` is a read too (TASK-214): it changes no HA
+  state, and `provider_calls` keeps its cost. In shadow mode, a recorded
+  would-be write is not a read: its audit row (status `dry_run`) stays
+  while a `code_shadow_writes` row of its call points at it, and goes
+  with the last of them. A background prune
   (`code/retention.py`) deletes these rows when they are older than
   `audit_read_days` (default 14) or past the newest
   `audit_reads_per_agent` rows of the agent (default 100,000). Both are
   fields of the operator setting `code_retention`. The rows of HA changes,
   of audited tools and of denied calls stay. Rows from before the flag go
   by tool name. The same prune deletes old turns, the tool call index of a
-  turn, old would-be writes and the rows of a deleted agent (section
-  11.3, "Retention").
+  turn, old would-be writes, old code invocations and the rows of a
+  deleted agent (section 11.3, "Retention").
 - **Mode.** In shadow and test mode, a write tool runs its `authorize`
   step and records the call. It never runs a write that leaves the
   agent's own data (section 16).
@@ -2701,8 +2705,8 @@ holds the runner. The app binds it to the wake service at start.
   runs again.
 - **Compaction before the cache expires (TASK-99).** The provider
   prompt cache of a conversation expires one cache lifetime after its
-  last request (OpenAI GPT-5.6: 30 minutes by default; Anthropic through
-  OpenRouter: 5 minutes). An agent that wakes less often pays a cache write
+  last request (OpenAI GPT-5.6: 30 minutes by default; Anthropic, through
+  OpenRouter or directly: 5 minutes). An agent that wakes less often pays a cache write
   for its whole history at the first request of each turn. A **cache
   expiry compaction** compacts the conversation shortly before the cache
   expires. The compaction request is the request of the conversation, so
@@ -2725,7 +2729,8 @@ holds the runner. The app binds it to the wake service at start.
     cold cache reset off, or with no known cache lifetime, the next turn
     does not reset. At the effective limit of the turns, it compacts on a
     cold cache, and the option nothing prices that compaction. Only the
-    provider compaction (`NativeCompaction`, OpenAI Responses) reads that
+    provider compaction (`NativeCompaction`: OpenAI Responses, and Claude
+    models on the direct Anthropic provider, TASK-195) reads that
     cache.
     The reset (`ResetCompaction`) makes no model call and reads no cache,
     so its timing saves nothing, and the app never runs it before the
@@ -2841,7 +2846,8 @@ limits:
 | tool call index of a turn | the turn started more than `trace_days` ago, or the turn goes | 30 days |
 | turn, invocation row and chat links | older than `turn_days`, or past the newest `turns_per_agent` turns of the agent | 400 days, 20,000 turns |
 | permitted reads from code (`tool_audit`, section 10.2) | older than `audit_read_days`, or past the newest `audit_reads_per_agent` rows | 14 days, 100,000 rows |
-| would-be writes of shadow mode (`code_shadow_writes`) | older than `shadow_write_days` | 30 days |
+| would-be writes of shadow mode (`code_shadow_writes`), with the `dry_run` audit row of the call | older than `shadow_write_days` | 30 days |
+| code invocations (`code_invocations`, with stdout and stderr), the other invocation rows of a code agent (events, tests, chat messages that no turn answered) and the posts with no turn (`code_chat_posts`) | older than `turn_days`, or past the newest `turns_per_agent` rows of each kind, but never in the last 8 days | 400 days, 20,000 rows |
 | blocked rows of `code_fingerprints` | past the newest 200 of the agent | fixed |
 | each row above, `code_wakes` and `code_fingerprints` | the agent is deleted | at once for the two small tables |
 
@@ -2852,6 +2858,9 @@ The prune keeps:
   numbers the next turn from it;
 - each turn that a pin names, open or closed, because the pin reads the
   reply of the turn;
+- each post that a pin names, and each queued or running invocation;
+- for the cap, each invocation row that a provider call names, because
+  the cost report reads its path;
 - the row with the highest ID of each table, because SQLite gives the next
   row that ID plus 1, and a turn ID must not come back.
 
@@ -2873,8 +2882,22 @@ also change the pacing of turns. The wake service reads the turns of the
 last day to space issues turns and turns of warnings alone. When an agent
 starts more turns in one day than `turns_per_agent`, the cap deletes some
 of them, and a warning can start a turn before 1 day. The budgets read the provider calls, which
-stay. `logs.read` of an agent reads the audit rows of an invocation: it
-shows the reads of the last 14 days. The prune does not shrink the
+stay.
+
+The other rows of a code agent (TASK-214) follow the same two fields.
+The cap of these rows never deletes a row of the last 8 days
+(`CAP_FLOOR_DAYS`): `logs.errors` counts the failures of the last 7 days,
+the turn state counts the invocations of the last 24 hours, and the peer
+rate limit looks back 1 hour. The cap keeps each invocation row that a
+provider call names, so the cost report does not change. The cap can
+make the counts of the invocation summary smaller for a range older than
+8 days. The cost and the tokens of the summary do not change. The posts
+of a deleted turn and the chat messages that it answered go with it. The
+invocation rows of a deleted agent go at once, except the rows that a
+provider call names: these go after `turn_days`. The agent keeps its row
+in `code_retention` until then, so each prune finds it. `logs.read` of an
+agent reads the audit rows of an invocation: it shows the reads of the
+last 14 days. The prune does not shrink the
 database file: SQLite uses the free pages again.
 
 ### 11.4 Tools
@@ -3965,7 +3988,7 @@ turn from the flags. A pipeline agent ignores the table.
 | harness `SmartSearch` | yes | `capabilities.smart_search` | Code search by description in the tree. It needs a workspace with commands and `rg`, so it is offered only with `run_command`. Its file listing is one sandbox run of `rg`, two with a glob. Each run counts toward `sandbox.runs_per_turn`. The run gets the raw output: no `hagent_data` frame and no app note, because the harness reads the exit status of `rg` from the last line of the error output. Only `run_command` frames the output of a command. The run has an output limit of 1 MiB on each stream (`RAW_OUTPUT_KB`), not `sandbox.output_kb`. A file listing of a tree at the default entry limit (10,000) is about 0.7 MiB or less, because paths in real trees have 30 to 70 bytes on average. The model never sees this output. A run that cannot start (for example `sandbox_run_limit`, `workspace_quota` or `unavailable`) fails the call with the code, not the turn. A run that stops at a sandbox limit fails the call with the name of the limit. At the output limit, the message tells the model to set `directory` to a smaller folder (TASK-206). The job model `smart_search` judges up to 128 snippets for each search: one model call each (purpose `code_smart_search`). It covers the code search of TASK-66.10, not the search of the invocation records and of the turns. |
 | Pydantic AI `ToolSearch` | yes | `capabilities.tool_search` | Each request sends only the eager set (`EAGER_TOOLS` in `code/capabilities.py`, TASK-124) in full. The eager set holds the most used tools of 326 live turns and the tools that the turn contract needs (the goal tools, `load_capability`, the tool search). The tool search defers each other tool, also the direct core tools (`ha.*`, `knowledge.*`, `llm.*`, `output.set`), until the model searches for it. Native search where the provider has it, a local keyword search elsewhere. A found tool is the same function, so it goes through the tool executor. |
 | Pydantic AI `UseThreadExecutor` | yes | `capabilities.use_thread_executor` | Synchronous tool functions run in a pool of 4 threads of the app. The context of the turn (meter purpose, invocation) goes with each call. |
-| Pydantic AI `NativeCompaction` | yes | `capabilities.native_compaction` | On a model that compacts on demand (the OpenAI Responses API), the provider compacts the history when the context is above the effective limit of the turn (Pydantic AI `CompactionThreshold` with the limit in tokens, section 11.3, TASK-121 and TASK-167). The context is the reported usage of the last response, and an estimate of the messages after it. It then replaces `ResetCompaction`. Each compaction call goes through the meter (purpose `code_compaction`). Other models (OpenRouter) reset. |
+| Pydantic AI `NativeCompaction` | yes | `capabilities.native_compaction` | On a model that compacts on demand (the OpenAI Responses API, and Claude models on the direct Anthropic provider, TASK-195), the provider compacts the history when the context is above the effective limit of the turn (Pydantic AI `CompactionThreshold` with the limit in tokens, section 11.3, TASK-121 and TASK-167). The context is the reported usage of the last response, and an estimate of the messages after it. It then replaces `ResetCompaction`. Each compaction call goes through the meter (purpose `code_compaction`). Other models (OpenRouter, also its Claude models) reset. |
 | Cold cache reset (TASK-194) | yes | `capabilities.cold_cache_reset` | Before each model request of a turn that would miss the prompt cache (the cache window passed, or the turn runs on another model), the turn reset clears the history (section 11.3, "Reset before a cold request"). No model call. The notice gives the cause. |
 | Cache expiry compaction (TASK-99) | yes | `capabilities.cache_expiry_compaction` | Between turns, when no turn is due before the prompt cache expires, Pydantic AI `Agent.compact_history` (reason `cache_expiry`) compacts the conversation with the provider compaction, shortly before the expiry (section 11.3). Only when the cost model says that it costs less. The call goes through the meter (purpose `code_compaction`). |
 | harness `WorkLog` | always | none | TASK-167. Records each tool call of a turn with its full result when the tool returns, and each reply, in `.hagent/history/<run>/work-log.jsonl` (`code/work_log.py`). The tools `search_work_log` and `read_work_log` are in the eager set, because the notice of a reset asks for them. They read the log of the agent: all runs that the tree keeps. They read only that log and never reach HA or a knowledge store. The chat reads the original tool results from it. The store cuts one entry to 256 Ki characters. |

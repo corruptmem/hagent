@@ -1,4 +1,5 @@
-"""The retention of the audit and trace rows of code agents (TASK-66.16).
+"""The retention of the audit and trace rows of code agents (TASK-66.16,
+TASK-214).
 
 A code agent writes rows with no natural end: one audit row for each call
 from its code, also a read (design-code-first 10.2), one turn row for each
@@ -25,12 +26,27 @@ The rules, with the fields of the ``code_retention`` setting:
   call on the read path counts as a read. A would-be write that shadow mode
   records does not (``ToolExecutor._record_shadow``).
 - ``tool_audit``, legacy reads: older than ``audit_read_days``.
+- A call of ``llm.ask`` or ``llm.decide`` from code is a read
+  (TASK-214): it changes no HA state, and ``provider_calls`` keeps its
+  cost.
 - ``code_turn_tool_calls``: the turn started more than ``trace_days``
   ago, or the turn goes.
 - ``code_turns``, with ``code_turn_chats`` and the turn row of
   ``invocations``: older than ``turn_days``, or past the newest
   ``turns_per_agent`` turns of the agent.
-- ``code_shadow_writes``: older than ``shadow_write_days``.
+- ``code_shadow_writes``: older than ``shadow_write_days``. The
+  ``dry_run`` audit row of a would-be write goes with the last shadow row
+  of its call that names it (TASK-214).
+- ``code_invocations``, the **other invocation rows** of a code agent (each
+  row of ``invocations`` that is not a turn row and is not queued or
+  running: events, tests, chats) and the **free posts** of
+  ``code_chat_posts`` (posts with no turn): the turn rule, by row kind.
+  The cap never deletes a row newer than ``CAP_FLOOR_DAYS``: the readers of
+  the app look back at most 7 days (the fingerprint counts of
+  ``logs.errors``). The cap never deletes an invocation row that a provider
+  call names, so the cost report keeps its paths. A pinned post stays. The
+  posts of a turn and the chat messages that it answered
+  (``code_turn_chats``) go with the turn (TASK-214).
 - ``code_fingerprints``: the blocked rows of an agent past the newest
   ``MAX_BLOCKED_FINGERPRINTS``.
 - each table above, and ``code_wakes``: every row of an agent that is not
@@ -42,8 +58,15 @@ The rule never deletes:
   denied call: these rows have ``code_read = 0``;
 - a running turn, the newest turn of a live agent (the per-agent turn
   number counts on from it), or a turn that a pin names;
+- a post that a pin names, and a queued or running invocation;
 - the row with the highest ID of a table: SQLite gives the next row
-  ``MAX(id) + 1``, so the ID of a deleted top row would come back.
+  ``MAX(id) + 1``, so the ID of a deleted top row would come back. For the
+  other row kinds, the rule keeps the row with the highest rowid: the chat
+  pages read the rowid of ``invocations``.
+
+A code agent that is not live keeps its row in ``code_retention`` while it
+has invocation rows. So the prune finds the agent until the invocations
+that a provider call names go after ``turn_days``.
 
 **No block.** The database has one worker thread (``storage/database.py``).
 Each batch is one short write transaction of at most ``BATCH_ROWS`` rows,
@@ -59,7 +82,7 @@ import json
 import logging
 import sqlite3
 import time
-from collections.abc import Callable, Mapping
+from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field, fields
 from datetime import UTC, datetime, timedelta
 from functools import partial
@@ -104,6 +127,8 @@ LEGACY_READ_TOOLS = (
     "knowledge.list",
     "knowledge.read",
     "knowledge.search",
+    "llm.ask",
+    "llm.decide",
     "llm.list_models",
     "logs.errors",
     "logs.invocations",
@@ -113,6 +138,48 @@ LEGACY_READ_TOOLS = (
 )
 # A time after each real row time: the cutoff of an agent that is not live.
 _ALL = "9999"
+# The cap of the other rows of code agents (code_invocations, the other
+# invocation rows, the free posts) never deletes a row newer than this. The
+# readers of the app look back at most 7 days.
+CAP_FLOOR_DAYS = 8
+
+
+@dataclass(frozen=True, slots=True)
+class _Kind:
+    """One table of the other rows of code agents: its name, its key, its
+    time column and the filter of the rows that the rule can delete. The
+    ``cap`` filter adds the rows that only the cap must keep."""
+
+    table: str
+    key: str
+    time: str
+    where: str
+    cap: str = ""
+
+
+_KINDS = (
+    _Kind("code_invocations", "invocation_id", "started_at", "1"),
+    _Kind(
+        "invocations",
+        "id",
+        "created_at",
+        "source NOT LIKE 'wake:%' AND status NOT IN ('queued', 'running')"
+        # A chat message that a turn answered goes with the turn.
+        " AND NOT EXISTS (SELECT 1 FROM code_turn_chats c"
+        " WHERE c.chat_invocation_id = invocations.id)",
+        # The cost report reads the path of the invocation of each provider
+        # call: the cap keeps each invocation that a provider call names.
+        " AND NOT EXISTS (SELECT 1 FROM provider_calls p"
+        " WHERE p.invocation_id = invocations.id)",
+    ),
+    _Kind(
+        "code_chat_posts",
+        "id",
+        "created_at",
+        "turn_id IS NULL AND id NOT IN"
+        " (SELECT message_id FROM code_pins WHERE agent_id = :agent)",
+    ),
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -461,8 +528,9 @@ def _pinned_turns(conn: sqlite3.Connection, agent_id: str) -> set[int]:
 
 def prune_turn_batch(conn: sqlite3.Connection, agent_id: str, target: int) -> int:
     """Delete the next turns of an agent up to the turn ``target``, at most
-    ``TURN_BATCH``, with their chat links, their tool call index and their
-    invocation rows. A pinned turn stays. Return the count of deleted
+    ``TURN_BATCH``, with their chat links, their tool call index, their
+    posts, their invocation rows and the chat messages that they
+    answered. A pinned turn stays. Return the count of deleted
     turns, or -1 when the batch only moved the mark."""
     with transaction(conn):
         mark, calls = marks(conn, agent_id)
@@ -486,15 +554,42 @@ def prune_turn_batch(conn: sqlite3.Connection, agent_id: str, target: int) -> in
             invocation_ids = json.dumps(
                 [turn_rows.invocation_id(agent_id, i) for i in doomed]
             )
+            chats = json.dumps(
+                [
+                    r[0]
+                    for r in conn.execute(
+                        "SELECT DISTINCT chat_invocation_id FROM code_turn_chats"
+                        " WHERE turn_id IN (SELECT value FROM json_each(?))",
+                        (turn_ids,),
+                    )
+                ]
+            )
             conn.execute(
                 "DELETE FROM code_turn_chats WHERE turn_id IN"
                 " (SELECT value FROM json_each(?))",
                 (turn_ids,),
             )
+            # The chat messages of the turns go with them, when no kept
+            # turn names them (TASK-214).
+            conn.execute(
+                "DELETE FROM invocations WHERE id IN (SELECT value FROM json_each(?))"
+                " AND agent_id = ? AND status NOT IN ('queued', 'running')"
+                " AND NOT EXISTS (SELECT 1 FROM code_turn_chats c"
+                " WHERE c.chat_invocation_id = invocations.id)",
+                (chats, agent_id),
+            )
             conn.execute(
                 "DELETE FROM code_turn_tool_calls WHERE invocation_id IN"
                 " (SELECT value FROM json_each(?))",
                 (invocation_ids,),
+            )
+            # The posts of the turn go with it, but a pinned post stays
+            # (TASK-214).
+            conn.execute(
+                "DELETE FROM code_chat_posts WHERE agent_id = ? AND turn_id IN"
+                " (SELECT value FROM json_each(?)) AND id NOT IN"
+                " (SELECT message_id FROM code_pins WHERE agent_id = ?)",
+                (agent_id, turn_ids, agent_id),
             )
             conn.execute(
                 "DELETE FROM invocations WHERE id IN (SELECT value FROM json_each(?))"
@@ -513,13 +608,15 @@ def prune_turn_batch(conn: sqlite3.Connection, agent_id: str, target: int) -> in
 # ------------------------------------------------------------ the rest
 
 
-def shadow_agents(conn: sqlite3.Connection) -> list[str]:
-    """The agents with would-be writes."""
+def _agents_of(conn: sqlite3.Connection, table: str) -> list[str]:
+    """The agents with rows in ``table``. Each step is one seek in an index
+    that starts with ``agent_id``."""
     found: list[str] = []
     last = ""
     while True:
         row = conn.execute(
-            "SELECT MIN(agent_id) FROM code_shadow_writes WHERE agent_id > ?", (last,)
+            f"SELECT MIN(agent_id) FROM {table} WHERE agent_id > ?",  # noqa: S608 - fixed names
+            (last,),
         ).fetchone()
         if row is None or row[0] is None:
             return found
@@ -527,19 +624,133 @@ def shadow_agents(conn: sqlite3.Connection) -> list[str]:
         found.append(last)
 
 
-def prune_shadow_batch(conn: sqlite3.Connection, agent_id: str, before: str) -> int:
+def shadow_agents(conn: sqlite3.Connection) -> list[str]:
+    """The agents with would-be writes."""
+    return _agents_of(conn, "code_shadow_writes")
+
+
+def prune_shadow_batch(
+    conn: sqlite3.Connection, agent_id: str, before: str
+) -> tuple[int, int]:
     """Delete one batch of the would-be writes of an agent older than
-    ``before``. Return the count."""
+    ``before``, and the ``dry_run`` audit row of each call whose last shadow
+    row went (TASK-214). Return the counts of shadow rows and audit rows."""
     with transaction(conn):
-        ids = [
+        rows = conn.execute(
+            "SELECT id, audit_id FROM code_shadow_writes WHERE agent_id = ?"
+            " AND created_at < ? ORDER BY created_at LIMIT ?",
+            (agent_id, before, BATCH_ROWS),
+        ).fetchall()
+        top = _max_id(conn, "code_shadow_writes")
+        audit_ids = sorted(
+            {int(r[1]) for r in rows if r[1] is not None and int(r[0]) != top}
+        )
+        count = _delete_ids(conn, "code_shadow_writes", [int(r[0]) for r in rows])
+        if not audit_ids:
+            return count, 0
+        # One call can have several shadow rows: the audit row goes with the
+        # last of them. The shadow rows of one call share its invocation ID.
+        doomed = [
             int(r[0])
             for r in conn.execute(
-                "SELECT id FROM code_shadow_writes WHERE agent_id = ?"
-                " AND created_at < ? ORDER BY created_at LIMIT ?",
-                (agent_id, before, BATCH_ROWS),
+                "SELECT a.id FROM tool_audit a WHERE a.id IN"
+                " (SELECT value FROM json_each(?)) AND a.status = 'dry_run'"
+                " AND a.agent_id = ? AND NOT EXISTS (SELECT 1 FROM"
+                " code_shadow_writes s WHERE s.invocation_id = a.invocation_id"
+                " AND s.audit_id = a.id)",
+                (json.dumps(audit_ids), agent_id),
             )
         ]
-        return _delete_ids(conn, "code_shadow_writes", ids)
+        return count, _delete_ids(conn, "tool_audit", doomed)
+
+
+# ------------------------------------------------------------ other rows
+
+
+def other_agents(conn: sqlite3.Connection) -> list[str]:
+    """The code agents with rows of the other kinds: each agent with turns,
+    code invocations or posts, and each agent that is not live, has a row in
+    ``code_retention`` and still has invocation rows. A pipeline agent has
+    none of them, so its invocation rows never go by this rule.
+
+    The first prune after a delete takes the turns, the code invocations and
+    the posts of the agent, but the invocations that a provider call names
+    stay until ``turn_days`` (review S3). ``hold_agent`` writes a row in
+    ``code_retention`` for the agent before that prune, so the later prunes
+    still find the agent."""
+    found = set(turn_agents(conn))
+    found.update(_agents_of(conn, "code_invocations"))
+    found.update(_agents_of(conn, "code_chat_posts"))
+    found.update(
+        r[0]
+        for r in conn.execute(
+            "SELECT r.agent_id FROM code_retention r WHERE NOT EXISTS"
+            " (SELECT 1 FROM agents a WHERE a.id = r.agent_id"
+            " AND a.deleted_at IS NULL) AND EXISTS (SELECT 1 FROM invocations i"
+            " WHERE i.agent_id = r.agent_id)"
+        )
+    )
+    return sorted(found)
+
+
+def hold_agent(conn: sqlite3.Connection, agent_id: str) -> None:
+    """Keep a code agent that is not live in ``other_agents`` while it has
+    invocation rows: a row in ``code_retention`` with no new marks."""
+    with transaction(conn):
+        _set_marks(conn, agent_id)
+
+
+def other_cutoff(  # noqa: PLR0913 - one value for each cutoff
+    conn: sqlite3.Connection,
+    kind: _Kind,
+    agent_id: str,
+    *,
+    before: str,
+    keep: int,
+    floor: str,
+) -> str:
+    """The cap cutoff of the rows of ``kind`` of an agent: a row at that time
+    or older goes, unless the ``cap`` filter of the kind keeps it. It is the
+    time of the newest row past the newest ``keep`` rows, but never after
+    ``floor``. An empty text when the cap deletes no row."""
+    row = conn.execute(
+        f"SELECT {kind.time} FROM {kind.table} WHERE agent_id = :agent"  # noqa: S608 - fixed names
+        f" AND {kind.where} ORDER BY {kind.time} DESC LIMIT 1 OFFSET :keep",
+        {"agent": agent_id, "keep": keep},
+    ).fetchone()
+    if row is None:
+        return ""
+    cut = min(str(row[0]), floor)
+    return cut if cut > before else ""
+
+
+def prune_other_batch(
+    conn: sqlite3.Connection, kind: _Kind, agent_id: str, age: str, cap: str
+) -> int:
+    """Delete one batch of the rows of ``kind`` of an agent: each row older
+    than ``age``, and each row at ``cap`` or older that the ``cap`` filter
+    lets go. Return the count."""
+    with transaction(conn):
+        keys = [
+            r[0]
+            for r in conn.execute(
+                f"SELECT {kind.key} FROM {kind.table} WHERE agent_id = :agent"  # noqa: S608 - fixed names
+                f" AND {kind.where} AND ({kind.time} < :age"
+                f" OR ({kind.time} <= :cap{kind.cap}))"
+                # The top rowid stays: SQLite gives the next row MAX(rowid)
+                # + 1, and the chat pages read the rowid (review N7).
+                f" AND rowid < (SELECT MAX(rowid) FROM {kind.table})"
+                f" ORDER BY {kind.time} LIMIT :rows",
+                {"agent": agent_id, "age": age, "cap": cap, "rows": BATCH_ROWS},
+            )
+        ]
+        if not keys:
+            return 0
+        return conn.execute(
+            f"DELETE FROM {kind.table} WHERE {kind.key} IN"  # noqa: S608 - fixed names
+            " (SELECT value FROM json_each(?))",
+            (json.dumps(keys),),
+        ).rowcount
 
 
 def prune_small_tables(conn: sqlite3.Connection, live: set[str]) -> dict[str, int]:
@@ -580,6 +791,47 @@ def prune_small_tables(conn: sqlite3.Connection, live: set[str]) -> dict[str, in
 
 def _cutoff(now: datetime, days: int) -> str:
     return (now - timedelta(days=days)).isoformat()
+
+
+async def _prune_other(  # noqa: PLR0913 - the parts of the run
+    db: Database,
+    policy: Policy,
+    now: datetime,
+    *,
+    live: set[str],
+    batch: Callable[[Callable[[sqlite3.Connection], int]], Awaitable[int]],
+    report: PruneReport,
+) -> None:
+    """The code invocations, the other invocation rows and the free posts
+    (TASK-214): the turn rule for each kind (``_KINDS``)."""
+    turns_before = _cutoff(now, policy.turn_days)
+    floor = _cutoff(now, CAP_FLOOR_DAYS)
+    for agent_id in await db.run(other_agents):
+        if agent_id not in live:
+            await db.run(partial(hold_agent, agent_id=agent_id))
+        for rule in _KINDS:
+            if agent_id in live:
+                age = turns_before
+                cap = await db.run(
+                    partial(
+                        other_cutoff,
+                        kind=rule,
+                        agent_id=agent_id,
+                        before=turns_before,
+                        keep=policy.turns_per_agent,
+                        floor=floor,
+                    )
+                )
+            else:
+                # Each row of an agent that is not live goes, but the cost
+                # report keeps the invocations of its provider calls up to
+                # turn_days.
+                age, cap = turns_before, _ALL
+            step = partial(
+                prune_other_batch, kind=rule, agent_id=agent_id, age=age, cap=cap
+            )
+            while count := await batch(step):
+                report.add(rule.table, count)
 
 
 async def prune(
@@ -656,8 +908,14 @@ async def prune(
     for agent_id in await db.run(shadow_agents):
         before = shadow_before if agent_id in live else _ALL
         shadow = partial(prune_shadow_batch, agent_id=agent_id, before=before)
-        while count := await batch(shadow):
+        while True:
+            count, audits = await batch(shadow)
             report.add("code_shadow_writes", count)
+            report.add("tool_audit", audits)
+            if not count:
+                break
+
+    await _prune_other(db, policy, now, live=live, batch=batch, report=report)
 
     small = await batch(partial(prune_small_tables, live=live))
     for kind, count in small.items():

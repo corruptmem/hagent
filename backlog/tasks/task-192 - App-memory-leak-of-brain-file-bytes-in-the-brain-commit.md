@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-07 02:33'
-updated_date: '2026-12-08 17:28'
+updated_date: '2026-12-09 08:20'
 labels:
   - performance
   - app
@@ -63,4 +63,8 @@ Live check after 0.5.60 (2026-12-07): app RSS 242 MB at 03:11, 382 MB at 04:12, 
 2026-12-08 backlog review: back to To Do: the shipped fixes did not stop the growth (see the note above), so the task needs more work, not only observation.
 
 2026-12-08 backlog review: correction: In Progress, label observing. The next step waits for more live memory data (RSS, swap and tracemalloc growth over time) before more work.
+
+Live 2026-12-09 08:16 UTC (0.5.65, up since 2026-12-07 19:13, about 37 h): hagent container memory_usage 1.19 GB (Supervisor stats; was RSS 623 MB + 229 MB swap on 2026-12-08). HA host: 67 MB free, swap 1,406 of 1,888 MB used; the operator saw hagent semi-frozen; GET api/diagnostics/memory timed out after 30 s. The lead restarted the app for relief at about 08:18 UTC.
+
+08:18 UTC restart done (via the MCP restart; outcome reported unknown, but logs show a clean start): memory_usage 334 MB after start; host swap 1,020 MB. Until the fix is deployed, the lead watches memory and restarts before swap pressure.
 <!-- SECTION:NOTES:END -->

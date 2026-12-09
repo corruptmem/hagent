@@ -230,7 +230,7 @@ every default value.
 
 Formats:
 
-- A **model** is `{"provider": "openai" | "openrouter", "model": "<name>",
+- A **model** is `{"provider": "openai" | "openrouter" | "anthropic", "model": "<name>",
   "reasoning_effort": "minimal" | "low" | "medium" | "high" | null}`.
   `reasoning_effort` is optional, and `null` is the default. A **reasoning
   effort** tells a reasoning model how much to think before it answers.
@@ -240,10 +240,14 @@ Formats:
   meter records `medium` (`docs/design-code-first.md` section 19.1). The
   app sends the
   effort in the form of each provider (design section 16): `reasoning.effort`
-  to OpenAI, and `reasoning: {"effort": ..., "enabled": true}` to
-  OpenRouter. It sends no effort to an OpenAI model without reasoning. An
+  to OpenAI, `reasoning: {"effort": ..., "enabled": true}` to
+  OpenRouter, and the thinking settings of the Messages API to Anthropic.
+  It sends no effort to an OpenAI model without reasoning. An
   allowed model and the decision model of the pipeline take no
-  `reasoning_effort`: the app rejects it there. A definition from before
+  `reasoning_effort`: the app rejects it there. The provider `anthropic`
+  is the direct Anthropic Messages API (TASK-195). It serves chat models
+  only: a decision model, the refusal fallback model and the embedding
+  model take only `openai` or `openrouter`. A definition from before
   this field loads with `null`, and a save of it adds no version.
 - A **cache lifetime** is `in_memory`, `5m`, `30m`, `1h`, `12h` or `24h`.
 - An **entity ID** is `<domain>.<object ID>`, in lower-case letters, digits
@@ -3075,11 +3079,15 @@ with `type` `epoch` marks the start of a history epoch.
 - `code_turn.budget` is set on a `pending` message while a spent daily
   budget blocks its turn (TASK-199). It names one budget:
   `{"scope", "agent_id", "budget_usd", "spent_usd", "needed_usd",
-  "resets_at"}`. `scope` is `agent` or `installation`. When both are
-  spent, the installation budget wins. An operator message skips the agent
-  budgets (TASK-142), so only the installation budget blocks it. An agent
-  budget can be the budget of an ancestor: `agent_id` names the agent that
-  owns it. The installation budget has no `agent_id`. `needed_usd` is the
+  "resets_at", "harness"}`. `scope` is `agent` or `installation`. The
+  `installation` scope is the harness budget: the daily budget of all
+  agents of the harness of the agent (TASK-208.4). When both are spent,
+  the harness budget wins. An operator message skips the agent budgets
+  (TASK-142), so only the harness budget blocks it. An agent budget can be
+  the budget of an ancestor: `agent_id` names the agent that owns it. The
+  harness budget has no `agent_id`. `harness` names the kind of the
+  harness, for example `code`. An agent budget has no `harness`.
+  `needed_usd` is the
   amount that the next call needs. It is absent when the app does not
   know it. `spent_usd` holds the recorded cost of the day only. It
   leaves out open reservations (the amounts that running calls hold), so
@@ -3088,7 +3096,8 @@ with `type` `epoch` marks the start of a history epoch.
   hold shows `needed_usd`. When the budget is free again, the field goes
   away. The UI
   then shows "Waiting for more agent budget" or "Waiting for more
-  installation budget", the amounts, and a link to the budget setting.
+  harness budget", the amounts, and a link to the budget setting. For
+  the harness budget, the link opens the Settings tab of the harness.
 - `invocation_id` opens the trace ("Read an invocation trace").
 - The timeline leaves out an invocation of another source that the router
   refused at once (for example `busy`). That invocation never reached the
@@ -3455,7 +3464,7 @@ invocation.
 | `self.change_pipeline` | `changes` (1 to 20), `reason` | `{"version", "changed", "results"}`. Each change is `{"op": "add", "spec", "position"?}`, `{"op": "edit", "handler_id", "spec"}`, `{"op": "set_state", "handler_id", "state"}` (`active`, `shadow` or `off`), `{"op": "remove", "handler_id"}` or `{"op": "reorder", "handler_ids"}`. A spec passes the checks of `self.create`. All changes apply as one version with the author `agent`, or none applies. Errors before the store: `not_owner`, `tool_off`, `unknown_tool`, `skill_not_found`, `model_unknown` (the model of a model or decision handler that the app does not know; also for `self.create` and `self.update`) and the rule spec errors. The app also checks the model of a handler at each run (`model_unknown`, `model_not_allowed`). Errors of the store: `invalid_order`, `invalid_state`, `too_many_shadow_rules`. |
 | `self.ask_model` | `model` (`provider`, `model`, optional `reasoning_effort`), `question` (1 to 20,000 characters), `instructions` (optional, at most 4000), `max_output_tokens` (1 to 16,000, default 1000) | `{"model", "answer", "usage"}`. The model gets no tools and no history. Errors before any model call: `model_unknown` (the app does not know the model; `self.list_models` lists the known models) and `model_not_allowed` (the setting `allowed_models` does not allow it). The call counts towards the agent budget (purpose `ask`) and towards `guardrails.max_model_calls` of the invocation: error `guardrail` (`model_call_limit: ...`). A model with no known price fails with `provider_error` (`PriceUnknownError`), unless the setting `unknown_price_reserve_usd` is set. |
 | `self.decide` | `model` (optional decision model), `values` (a JSON object, at most 20,000 characters), `questions` (1 to 50, as in a decision action) | `{"model", "answers"}`. Each answer has the form of `answers` in a decision rule. Without `model`, the pipeline decision model applies. Errors before any call: `no_decision_model`, `model_unknown`, `model_not_allowed`, and `guardrail` as for `self.ask_model`. |
-| `self.list_models` | `provider` (optional: `openai` or `openrouter`), `text` (optional, at most 200 characters: matches the model ID or the name), `reasoning` (optional: `true` keeps the models that take a reasoning effort), `limit` (1 to 200, default 50) | As "List the catalogue" (section "Models"): `{"sources", "refresh_enabled", "total", "models"}`. Each model has `provider`, `model`, `name`, `context_window`, `prices` (USD per million tokens: `input`, `output`, `cache_read`, `cache_write`, or `null`), `price_known` (`false`: a call fails with `provider_error` (`PriceUnknownError`), unless the setting `unknown_price_reserve_usd` is set), `reasoning`, `reasoning_efforts`, `first_seen`, `sources` and `allowed`. The list shows the models that `allowed_models` does not allow, with `"allowed": false`. TASK-157. Read only: no model call, no cost. Code agents call it as `hagent.llm.list_models`. |
+| `self.list_models` | `provider` (optional: `openai`, `openrouter` or `anthropic`), `text` (optional, at most 200 characters: matches the model ID or the name), `reasoning` (optional: `true` keeps the models that take a reasoning effort), `limit` (1 to 200, default 50) | As "List the catalogue" (section "Models"): `{"sources", "refresh_enabled", "total", "models"}`. Each model has `provider`, `model`, `name`, `context_window`, `prices` (USD per million tokens: `input`, `output`, `cache_read`, `cache_write`, or `null`), `price_known` (`false`: a call fails with `provider_error` (`PriceUnknownError`), unless the setting `unknown_price_reserve_usd` is set), `reasoning`, `reasoning_efforts`, `first_seen`, `sources` and `allowed`. The list shows the models that `allowed_models` does not allow, with `"allowed": false`. TASK-157. Read only: no model call, no cost. Code agents call it as `hagent.llm.list_models`. |
 
 ### Sub-agent tools
 
@@ -5198,7 +5207,7 @@ Query parameters, each optional:
 
 | Parameter | Effect |
 |---|---|
-| `provider` | `openai` or `openrouter`: only the models of this provider. |
+| `provider` | `openai`, `openrouter` or `anthropic`: only the models of this provider. The `anthropic` models are the Claude models of genai-prices (TASK-195). |
 | `q` | Only the models whose ID or name contains this text, case ignored. At most 200 characters. |
 | `reasoning` | `true`: only the models that take a reasoning setting. `false`: only the others. |
 | `limit` | At most this many models, 1 to 5000. `total` counts the matches before the limit. |
@@ -5299,7 +5308,9 @@ The app never writes a key to the log.
     "openai": {"set": true, "hint": "…abcd", "source": "settings",
                "default_source": "environment"},
     "openrouter": {"set": false, "hint": null, "source": null,
-                   "default_source": null}
+                   "default_source": null},
+    "anthropic": {"set": false, "hint": null, "source": null,
+                  "default_source": null}
   },
   "settings": {
     "low_credit_threshold_usd": null,
@@ -5353,8 +5364,8 @@ order of `GET api/harnesses`. `scopes[].settings` lists the stored names
 of the scope in display order. The UI shows one tab for each scope.
 
 `keys.<provider>.source` says where the key in use comes from:
-`settings` (the UI), `environment` (`HAGENT_OPENAI_API_KEY` or
-`HAGENT_OPENROUTER_API_KEY`), `options` (the `providers` option section),
+`settings` (the UI), `environment` (`HAGENT_OPENAI_API_KEY`,
+`HAGENT_OPENROUTER_API_KEY` or `HAGENT_ANTHROPIC_API_KEY`), `options` (the `providers` option section),
 or `null` (no key). A key in the settings wins over the other sources.
 `keys.<provider>.default_source` is the source that the app uses when the
 settings hold no key: `environment`, `options` or `null`. A key with
@@ -5364,6 +5375,7 @@ settings hold no key: `environment`, `options` or `null`. A key with
 
 The general settings are `low_credit_threshold_usd`, `price_overrides`,
 `genai_prices_auto_update`, `openrouter_anthropic_first_party`,
+`anthropic_max_output_tokens`, `compaction_max_output_tokens`,
 `cache_lifetime_overrides`, `no_agent_daily_budget_usd` and `pin_notify`.
 Each other setting is a harness setting. A harness has a harness setting
 only when its descriptor lists it. For example, only the pipeline harness
@@ -5400,6 +5412,8 @@ The settings (the plain names):
 | `price_overrides` | Prices in USD per million tokens, keyed by `"<price provider>:<model>"`, for example `"openai:gpt-6"`. Each value has `input`, and can have `output`, `cache_read`, `cache_write` and `cache_write_lifetimes`. `cache_write_lifetimes` maps a cache lifetime to its cache-write rate, for example `{"12h": 5.0}`. An override wins over the other price sources. |
 | `genai_prices_auto_update` | `true` lets genai-prices fetch its newest price data from GitHub once an hour. The model catalogue then lists a new OpenAI model without an app release. The default is `true`. |
 | `openrouter_anthropic_first_party` | `true` sends each OpenRouter call of an `anthropic/*` model to the first-party Anthropic API only (OpenRouter provider routing: order `["anthropic"]`, `allow_fallbacks` `false`). OpenRouter then uses no other upstream provider, such as Amazon Bedrock or Google Vertex. When the Anthropic API is not available, the call fails. `false` lets OpenRouter select the upstream. A change applies from the next turn of each agent, without a restart. A turn in progress keeps the old routing. Other models and the OpenAI provider get no routing. The default is `true`. |
+| `anthropic_max_output_tokens` | The output token limit (`max_tokens`) of each request of a chat model of the provider `anthropic` (TASK-195): 1,024 to 128,000. The meter reserves the same number of output tokens for the request. Thinking tokens count against the limit, so a low value can cut a reply after a long thought (`stop_reason` `max_tokens`). A value above the maximum output of the model is cut to that maximum, in the request and in the reservation. A model with no known maximum (Claude 3, Claude 4.0 and 4.1) gets the Pydantic AI default instead (4,096 without thinking). A model with extended thinking (no adaptive thinking) gets at least its thinking budget plus 4,096, because the API refuses a limit that is not above the budget. A change applies to each chat model that the app builds after it, normally from the next turn. Other providers do not get the setting. The default is `32000`. |
+| `compaction_max_output_tokens` | The output token limit (`max_tokens`) of each on-demand compaction request of a chat model of the provider `anthropic` (TASK-195): 1,024 to 128,000. It replaces `anthropic_max_output_tokens` for that request, and the meter reserves it. The summary and the thinking of the model must fit in it: a summary that the limit cuts fails the compaction. The default is `16000`. |
 | `decision_models` | Harness setting. Extra decision models, as `{"provider": ..., "model": ...}` objects. They extend `built_in_decision_models` for the agents of the harness: a decision call of a pipeline agent (a decision action) or of a code agent (`llm.decide`) can use the built-in models and the extra models of its own harness only. A model of another harness fails with `model_unknown`. |
 | `review_prompt` | Text, 1 to 20,000 characters, not blank. The wake-up note: the request text of each conversation trigger without instructions and of each review invocation. It replaces the built-in text for all agents. The instructions of a conversation trigger replace it for one trigger (see "Prompts"). |
 | `summary_instructions` | Harness setting. Text, 1 to 20,000 characters, not blank. It replaces the built-in summary instructions for all agents of the harness. For a code agent it applies to a manual compaction (`/compact`). A definition with `summary.instructions` replaces it for one agent (see "Prompts"). |
@@ -5416,7 +5430,7 @@ The settings (the plain names):
 | `commit_reminder_hours` | Harness setting of the code harness. The hours after which a code agent with uncommitted changes gets a reminder to commit, 1 to 168. `turns.commit_reminder_hours` of a definition replaces it for one agent. The default is 6. |
 | `repo_git_warning_mb` | The git size warning of an agent repository in MiB, 1 to 1,000,000. Above it, `GET api/agents/{id}/code/storage` gives `warning: true`, and the maintenance pass at 03:00 local time logs a warning once a day (see "Repository of a code agent"). The default is 8192. |
 | `refusal_fallback_model` | The refusal fallback model of code agents: `{"provider", "model"}` (`openai` or `openrouter`), or `"off"`. A conversation request that the chat model refuses goes to it after the automatic recovery (see "Refusal recovery"). `models.refusal_fallback` of a definition replaces it for one agent. The default is `{"provider": "openrouter", "model": "anthropic/claude-opus-5.5"}`. It costs more per token than the usual models; the budgets still apply. A change to a model that the app does not know fails with 422 `model_unknown` (TASK-157). When a turn cannot build the fallback model (the app does not know it, or `allowed_models` does not allow it), the turn runs with no fallback, and the app logs one warning. |
-| `job_models` | The default model of each job of a code agent (TASK-168). A **job** is a part of a code turn that makes model calls of its own (see `models.jobs` in "Agent definition"). The value is an object. Each key is a job: `chat_compaction`, `advisor`, `trajectory_judge`, `smart_search`, `file_understanding` or `goal_verify`, or `sub_agent`. `sub_agent` is the model of a sub-agent of `delegate_task` and of a helper of `run_workflow` when the agent names no model; a definition has no such job. Each value is `{"provider", "model", "reasoning_effort"}` (`openai` or `openrouter`; `reasoning_effort` is optional) or `"chat"`. `"chat"` uses the chat model of the agent (`models.chat`). A job that the object does not name keeps its built-in default. A change replaces the whole stored object, so send each job that must differ from its built-in default. `null` removes the object. The built-in defaults: `{"provider": "openai", "model": "gpt-6-luna", "reasoning_effort": "low"}` for `chat_compaction`, `trajectory_judge`, `smart_search`, `file_understanding` and `sub_agent`; `{"provider": "openrouter", "model": "anthropic/claude-opus-5.5", "reasoning_effort": "high"}` for `advisor`; and `"chat"` for `goal_verify`. The goal verifier judges if the work of the agent is correct, so it keeps the chat model. The advisor is the stronger model that the agent asks before a risky change, so its default is above the chat model. A job model in `models.jobs` of a definition replaces the setting for that agent. A change to a model that the app does not know fails with 422 `model_unknown` at `["code.job_models", "<job>"]`. When the app does not know the default model, `allowed_models` does not allow it, or its provider has no API key, the job uses the chat model, and the app logs one warning for each job and model. No job model counts in the context limit of the turns (TASK-167). A save drops the key `compaction` (TASK-174): the job does not exist now. |
+| `job_models` | The default model of each job of a code agent (TASK-168). A **job** is a part of a code turn that makes model calls of its own (see `models.jobs` in "Agent definition"). The value is an object. Each key is a job: `chat_compaction`, `advisor`, `trajectory_judge`, `smart_search`, `file_understanding` or `goal_verify`, or `sub_agent`. `sub_agent` is the model of a sub-agent of `delegate_task` and of a helper of `run_workflow` when the agent names no model; a definition has no such job. Each value is `{"provider", "model", "reasoning_effort"}` (`openai`, `openrouter` or `anthropic`; `reasoning_effort` is optional) or `"chat"`. `"chat"` uses the chat model of the agent (`models.chat`). A job that the object does not name keeps its built-in default. A change replaces the whole stored object, so send each job that must differ from its built-in default. `null` removes the object. The built-in defaults: `{"provider": "openai", "model": "gpt-6-luna", "reasoning_effort": "low"}` for `chat_compaction`, `trajectory_judge`, `smart_search`, `file_understanding` and `sub_agent`; `{"provider": "openrouter", "model": "anthropic/claude-opus-5.5", "reasoning_effort": "high"}` for `advisor`; and `"chat"` for `goal_verify`. The goal verifier judges if the work of the agent is correct, so it keeps the chat model. The advisor is the stronger model that the agent asks before a risky change, so its default is above the chat model. A job model in `models.jobs` of a definition replaces the setting for that agent. A change to a model that the app does not know fails with 422 `model_unknown` at `["code.job_models", "<job>"]`. When the app does not know the default model, `allowed_models` does not allow it, or its provider has no API key, the job uses the chat model, and the app logs one warning for each job and model. No job model counts in the context limit of the turns (TASK-167). A save drops the key `compaction` (TASK-174): the job does not exist now. |
 | `allowed_models` | The models that agents may use (TASK-109): a list of 1 to 200 patterns `"<provider>/<model>"`, for example `"openai/*"` or `"openrouter/anthropic/claude-*"`. `*` matches any text, also `/`; `?` matches one character; the match is case sensitive. The list has no price limits: the installation daily budget limits cost. A save of a definition whose chat, summary, job or refusal fallback model is not in the list fails with the error type `model_not_allowed` (for a job model at `["models", "jobs", "<job>"]`). A model call that the app charges to an agent with a model out of the list fails before it reaches the provider. `null` allows each model (the default `["*"]`). When the list does not allow the model of the setting `refusal_fallback_model`, that setting counts as `"off"`, so a narrowed list does not stop each turn. The default allows the free variants of OpenRouter (model IDs that end in `:free`). Their providers can log the prompts or train on them, so the operator can narrow the list to keep home data from them. |
 | `pin_notify` | Who gets a notice of a new pin (TASK-158, see "Pin notice settings"). Only the operator changes it. The default is `{"users": [], "services": []}`: no notice. |
 | `code_retention` | Harness setting of the code harness. The retention of the audit and trace rows of code agents (TASK-66.16, see "Retention of code agent rows"). An object with 6 fields; each field can be `null` for its default. `audit_read_days` (1 to 3,660, default 14) and `audit_reads_per_agent` (1,000 to 100,000,000, default 100,000): the permitted reads from code in the audit log. `turn_days` (2 to 3,660, default 400) and `turns_per_agent` (100 to 10,000,000, default 20,000): the conversation turns. The cap can delete turns inside the 366 days of the cost report, and a cap below the turns of one day changes the pacing of turns (see "Retention of code agent rows"). `trace_days` (1 to 3,660, default 30): the tool call index of a turn. `shadow_write_days` (2 to 3,660, default 30): the would-be writes of shadow mode. Only the operator changes it, so that an agent cannot shorten its own audit trail. A change applies at the next prune. |
@@ -5574,7 +5588,7 @@ that phone cannot act on it.
 ### API keys
 
 - `PUT api/settings/keys/{provider}` with `{"key": "<API key>"}` stores
-  the key of `openai` or `openrouter`. A key has 8 to 512 printable ASCII
+  the key of `openai`, `openrouter` or `anthropic`. A key has 8 to 512 printable ASCII
   characters with no spaces. The response is the settings object.
 - `DELETE api/settings/keys/{provider}` deletes the stored key. The app
   then uses the environment or the option key, if there is one. The
@@ -6389,6 +6403,11 @@ bucket. A **bucket** is one hour or one local day of the range.
   invocations".
 - The range is at most 31 days for `hour` and at most 366 days for `day`.
 - `since` and `until` are in the years 1970 to 9000.
+- The retention of code agents (setting `code.code_retention`, TASK-214)
+  deletes old invocation rows. The cap (`turns_per_agent`) can delete rows
+  that are older than 8 days. So the counts of a range older than 8 days
+  can become smaller. The cap keeps each invocation that a provider call
+  names, so `cost_usd` and the token fields do not change.
 
 Error: 400 `invalid_query` for a time without a time zone or outside
 the years 1970 to 9000, a `since` that is not before `until`, or a range
@@ -6910,8 +6929,10 @@ this one request.
 - `credit` (TASK-186) is the credit balance of the OpenRouter account:
   `total_usd` (`total_credits` of OpenRouter) minus `used_usd`
   (`total_usage`). It is `null` when no OpenRouter key is set. The app
-  reads the balance every 15 minutes, and soon after a model call fails
-  with HTTP 402. The balance fields and `checked_at` are `null` before the
+  reads the balance every 15 minutes, and soon after an OpenRouter model
+  call fails with HTTP 402, or the OpenRouter key changes. OpenAI and
+  Anthropic have no balance endpoint: their keys and their failed calls
+  start no read and give no warning (TASK-195). The balance fields and `checked_at` are `null` before the
   first good read. A failed read keeps the last good read and sets `error`
   to the error class and the HTTP status. `low` is true while the balance
   is below `threshold_usd` (the setting `low_credit_threshold_usd`). HA

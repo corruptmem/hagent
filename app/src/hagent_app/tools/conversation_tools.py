@@ -69,6 +69,7 @@ from hagent_app.harness.descriptor import Feature, has
 from hagent_app.inputs.component import current_values
 from hagent_app.repos import agent_git
 from hagent_app.repos.agent_git import AgentGitError
+from hagent_app.repos.brain import refuses_agent_write
 from hagent_app.repos.git import GitError
 from hagent_app.tools.base import (
     Args,
@@ -519,11 +520,11 @@ class GitRestore(_TurnTool):
                 raise ScopeDeniedError(
                     "invalid_path", "name a file or a folder, not the whole tree"
                 )
-            if agent_git.is_protected(path):
+            if refuses_agent_write(path):
                 raise ScopeDeniedError(
                     "protected_file",
-                    f"{path} is a protected file of the operator. Only the "
-                    "operator changes it.",
+                    f"{path} is a file of the conversation history; only the "
+                    "app writes it.",
                 )
         names = list(args.expected_hashes)
         hashes = dict(zip(_paths(names), args.expected_hashes.values(), strict=True))
