@@ -1580,8 +1580,8 @@ the filter allows:
   invocation ID. One command makes at most `worker.tool_calls` calls and
   `worker.model_calls` model calls. The calls run one at a time.
 - **Mode.** Without `live`, a call is a dry run: reads and LLM calls run,
-  and the executor records each write and does not carry it out, also a
-  write to the agent's own private store (`ToolContext.record_own`). With
+  and the executor records each write and does not carry it out
+  (`ToolContext.record_own`). With
   `live`, the write is real, under the normal checks. The mode of the agent
   caps `live`: a shadow agent stays in shadow mode, and the current mode is
   read before each call (fail closed). The reply of a write with `live` in
@@ -3102,9 +3102,7 @@ and each later request sends it again.
   of a module of the run tree. A command with the client library replaces
   it (section 10.4), with the same mode rules. By default it changed no data. The calls are shadow calls with
   `record_own` (`ToolContext.record_own`): reads and LLM calls run, and
-  the executor records each write and does not carry it out. This includes
-  a write to a private store of the agent from an earlier version, which a
-  shadow agent makes for real (section 16). State files are in the copy of
+  the executor records each write and does not carry it out. State files are in the copy of
   the tree, which goes away after the run. With `live`, the writes are
   real, under the normal checks. A shadow agent stays in shadow mode: the context of the turn says
   `shadow`, and the current mode is read before each call.
@@ -3811,10 +3809,8 @@ The rules of shadow mode:
     marker (TASK-146). The operator sees the would-be writes in
     `GET api/agents/{id}/shadow/writes`.
 - **Knowledge writes and state files** run for real, in the agent's own
-  repository only. A code agent has no private store (section 18). A
-  private store from an earlier version, until the start-up migration of
-  section 18 removes it, is the one store that a shadow write reaches. The
-  agent needs them to keep its model. Shared stores with write access are read-only in shadow mode
+  repository only. A code agent has no private store (section 18). The
+  agent needs them to keep its model. Each store with write access is read-only in shadow mode
   (`read_only`, the error of a store with read access only).
 - **Peer messages** are recorded with their text and not sent.
 - **Other write tools** are recorded and do not run. Each tool says what a
@@ -3914,19 +3910,20 @@ is invisible to it.
   code agent gets none, and it does not attach the private store of the
   source. The store checks (`_check_stores`) run on each edit, also for
   an agent with no private store.
-- An earlier version made a private store for each code agent. At start,
-  with the setting `code_agents` on, `retire_code_private_stores` looks
-  at each live code agent with a private store. An empty store that no
-  other live agent attaches goes, with its attachment. A store with data
-  stays: it becomes a shared store with no owner, and the agent attaches
-  it with `read` access, the name `<agent>_notes` (or the next free name)
-  and a description with no "private". So no data goes. Each changed
-  definition gets a new version. The app logs each store. The migration
-  is a clean-up, not a safety check: if it fails, its transaction rolls
-  back, the app logs the error and starts, and the next start tries
-  again.
-- After the migration deletes a store, a restore of an earlier version
-  that attaches the store fails with `store_not_found`. No data goes.
+- An earlier version made a private store for each code agent. From
+  TASK-66.17 to TASK-98 a start-up step removed these stores. It deleted
+  an empty store. It kept a store with data as a shared store with no
+  owner, the name `<agent>_notes` and `read` access. These shared stores
+  stay.
+- TASK-98 removed the start-up step. The migration
+  `20261209104247_code_private_stores` deletes each store that is still
+  private and owned by a code agent. It removes the attachment of the
+  store from each version of the owner first, so that a later save or
+  restore does not fail with `store_not_found`. After the start-up step it
+  finds no row.
+- At each start, the workspaces component removes the old analysis
+  workspace folder of each live agent with no analysis workspace (a code
+  agent).
 - A data tool with `output_file` (`knowledge.read`, `knowledge.list`,
   `ha.get_history`, `ha.get_statistics`) refuses the argument for a code
   agent with `output_file_retired` (`workspace/output.py`). The check is

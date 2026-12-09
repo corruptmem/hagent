@@ -8,7 +8,6 @@ from typing import Any
 
 import pytest
 from helpers.knowledge import KnowledgeEnv, knowledge_env
-from helpers.legacy import with_legacy_private_store
 from helpers.pdf import make_pdf
 
 
@@ -540,18 +539,18 @@ async def test_change_events(k: KnowledgeEnv) -> None:
     assert ("knowledge", "file_changed") in actions
 
 
-async def test_a_shadow_code_agent_writes_only_its_own_private_store(
-    k: KnowledgeEnv,
-) -> None:
-    """Task-66.7: the real store gives the owner of a private store only.
-    In shadow mode a write to the agent's own private store runs, and a
-    write to a shared store with write access fails with shadow_read_only."""
+async def test_a_shadow_code_agent_writes_no_store(k: KnowledgeEnv) -> None:
+    """Task-66.7, TASK-98: the real store gives the owner of a private
+    store only. A code agent owns no store, so in shadow mode a write to a
+    store with write access fails with read_only, and the store does not
+    change. A read runs."""
     from hagent_app.code.calls import CodeCalls  # noqa: PLC0415 - one test
     from hagent_app.tools.base import ToolContext  # noqa: PLC0415 - one test
 
     shared = await _create_store(k, "shared")
     other = await k.agent("Other")
     assert other.private_store is not None
+    await k.service.put_file(other.private_store.id, "model.md", "x", None)
     agent = await k.agent(
         "Shadow",
         [
@@ -561,26 +560,19 @@ async def test_a_shadow_code_agent_writes_only_its_own_private_store(
         kind="code",
         mode="shadow",
     )
-    # TASK-66.17: only a code agent from an old version has a private store.
-    agent = await with_legacy_private_store(k.h.db, agent)
-    assert agent.private_store is not None
+    assert agent.private_store is None
     service = k.service
-    assert await service.private_owner(agent.private_store.id) == agent.id
     assert await service.private_owner(other.private_store.id) == other.id
     assert await service.private_owner(shared["id"]) is None
     calls = CodeCalls(k.executor.for_code(), agent, "inv-k", "event", shadow=True)
-    write = {"path": "model.md", "mode": "create", "content": "x"}
-    own = await calls.run(
-        "knowledge.write", {**write, "store_id": agent.private_store.id}
-    )
-    assert own.ok, own.error
+    write = {"path": "new.md", "mode": "create", "content": "y"}
     for store_id in (shared["id"], other.private_store.id):
         refused = await calls.run("knowledge.write", {**write, "store_id": store_id})
         assert refused.error_code == "read_only", store_id
         items = await service.list_items(store_id)
-        assert [i["path"] for i in items if i["path"] == "model.md"] == []
+        assert [i["path"] for i in items if i["path"] == "new.md"] == []
     ctx = ToolContext(agent, invocation_id="inv-k")
     read = await k.executor.execute(
-        ctx, "knowledge.read", {"store_id": agent.private_store.id, "path": "model.md"}
+        ctx, "knowledge.read", {"store_id": other.private_store.id, "path": "model.md"}
     )
     assert read.ok and read.data["content"] == "x"

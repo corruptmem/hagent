@@ -12,9 +12,8 @@ import re
 import sqlite3
 import uuid
 from collections.abc import Mapping
-from dataclasses import dataclass
 from datetime import UTC, datetime
-from typing import Any, Literal
+from typing import Any
 
 from pydantic import ValidationError
 
@@ -911,108 +910,6 @@ def diff_definitions(old: AgentDefinition, new: AgentDefinition) -> list[FieldCh
         for path in sorted(a.keys() | b.keys())
         if a.get(path) != b.get(path)
     ]
-
-
-# ------------------------------------------- private stores of code agents
-
-
-@dataclass(frozen=True, slots=True)
-class RetiredStore:
-    """What ``retire_code_private_stores`` did with one private store.
-
-    ``action`` is ``deleted`` (the store was empty) or ``kept`` (the store
-    holds data: it is now a shared store, attached with read access).
-    """
-
-    agent_id: str
-    store_id: str
-    store_name: str
-    action: Literal["deleted", "kept"]
-
-
-def _store_is_empty(conn: sqlite3.Connection, store_id: str) -> bool:
-    """True if the store has no item and no item history."""
-    for table in ("knowledge_items", "knowledge_item_versions"):
-        row = conn.execute(
-            f"SELECT 1 FROM {table} WHERE store_id = ? LIMIT 1",  # noqa: S608 - fixed names
-            (store_id,),
-        ).fetchone()
-        if row is not None:
-            return False
-    return True
-
-
-def _with_read_access(definition: AgentDefinition, store_id: str) -> AgentDefinition:
-    """The definition with read access to ``store_id``."""
-    data = definition.to_data()
-    data["knowledge"] = [
-        a.model_dump(mode="json")
-        | ({"access": "read"} if a.store_id == store_id else {})
-        for a in definition.knowledge
-    ]
-    return AgentDefinition.model_validate(data, strict=False, by_alias=True)
-
-
-def retire_code_private_stores(conn: sqlite3.Connection) -> list[RetiredStore]:
-    """Remove the private store of each live code agent (design-code-first 18).
-
-    Before TASK-66.17, the app made a private store for a code agent too.
-    ``knowledge/`` in the tree replaces it. For each live code agent with a
-    private store:
-
-    - The store is empty and no other live agent attaches it: delete the
-      store, and remove its attachment.
-    - Else: keep the data. The store becomes a shared store with no owner,
-      the name ``<agent>_notes`` and a new description. The agent attaches
-      it with read access.
-
-    Each change of a definition is a new version (``edit``). A second run
-    finds nothing to do. Return what changed.
-    """
-    done: list[RetiredStore] = []
-    with transaction(conn):
-        agents = list_agents(conn)
-        for agent in agents:
-            store = agent.private_store
-            if has(agent.definition, Feature.PRIVATE_STORE) or store is None:
-                continue
-            others = any(
-                a.id != agent.id
-                and any(k.store_id == store.id for k in a.definition.knowledge)
-                for a in agents
-            )
-            if _store_is_empty(conn, store.id) and not others:
-                definition = _without_store(agent.definition, store.id)
-                action: Literal["deleted", "kept"] = "deleted"
-            else:
-                definition = _with_read_access(agent.definition, store.id)
-                action = "kept"
-            if action == "deleted":
-                conn.execute("DELETE FROM knowledge_stores WHERE id = ?", (store.id,))
-            else:
-                # The store is shared now: it gets a name and a description
-                # with no "private" in them.
-                conn.execute(
-                    "UPDATE knowledge_stores SET private = 0, "
-                    "owner_agent_id = NULL, name = ?, description = ? "
-                    "WHERE id = ?",
-                    (
-                        _store_name(conn, agent.definition.name, "notes"),
-                        f"Notes of the code agent {agent.definition.name} "
-                        "from before TASK-66.17.",
-                        store.id,
-                    ),
-                )
-            if definition.to_json() != agent.definition.to_json():
-                version, now = agent.version + 1, _now()
-                _insert_version(conn, agent.id, version, definition, "edit", now)
-                conn.execute(
-                    "UPDATE agents SET current_version = ?, updated_at = ? "
-                    "WHERE id = ?",
-                    (version, now, agent.id),
-                )
-            done.append(RetiredStore(agent.id, store.id, store.name, action))
-    return done
 
 
 def agent_kinds(conn: sqlite3.Connection) -> dict[str, str]:
