@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-08 18:06'
-updated_date: '2026-12-09 07:59'
+updated_date: '2026-12-09 08:01'
 labels:
   - machine
   - providers
@@ -28,8 +28,8 @@ Serve OpenAI- and Anthropic-compatible model APIs on the channel through the sur
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
 - [ ] #1 A stock OpenAI and Anthropic SDK and Pydantic AI work in the machine with only a base URL change; each call is metered and the budget stops calls
-- [ ] #2 Tests prove an out-of-scope HA call or a call past the budget never reaches HA or the provider
-- [ ] #3 HA event streaming works with the scope filter applied to each event
+- [x] #2 Tests prove an out-of-scope HA call or a call past the budget never reaches HA or the provider
+- [x] #3 HA event streaming works with the scope filter applied to each event
 <!-- AC:END -->
 
 ## Implementation Plan
@@ -54,4 +54,6 @@ Moved from TASK-210.3 (left items): /self budget spend and HA entity count; mach
 Built (branch machine-apis): model relay providers/relay.py (OpenAI chat/responses/models, Anthropic messages via the provider interface; meter purpose machine, payer harness:machine, no operator exemption; stream usage; OpenRouter pins; error shapes, 402 + x-should-retry false; 401/403 upstream -> 502; header allowlist). HA gateway machine/ha_api.py + ha_routes.py (REST and WS subset of 5.2, read-scope filter, service calls through the executor with origin machine, per-event filter, audit per call, 600 calls/60 s). Migration 20261209072337_tool_audit_machine_origin allows origin machine. /self budget and ha facts, /self/scope.
 Evidence: test_machine_models, test_machine_ha, test_machine_harness and the cross-cutting tests pass locally; ruff and strict mypy pass. VM integration test_machine_incus 15/15 (model call and HA read from inside a real machine; no key in the machine); live install UI 200, connections 1 before and after; no test machines left.
 Left: section 13 machine status values and state records (status sensor, Report); /outputs (501); Hagent-Run grouping; stock Anthropic SDK check after TASK-195 merges; per-model output limit for the reservation; Anthropic cache-write rate in the estimate; REST changed_states always empty; subscribe_entities sends no c diffs. ACs stay unchecked until section 13 and the Anthropic SDK check are done.
+
+AC #2 and #3 checked: test_machine_models (budget 402 and unknown model never reach the provider), test_machine_ha (4 out-of-scope service calls never reach HA; per-event filter after a scope change). AC #1 stays open for the stock Anthropic SDK check after TASK-195. Deploy note: migration 20261209072337 reads tool_audit three times at start; the start time grows with the table size.
 <!-- SECTION:NOTES:END -->

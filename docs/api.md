@@ -6780,7 +6780,8 @@ has `shadow`: `true` for a would-be write of shadow mode (status
 
 - `status` is `pending`, `ok`, `error`, `denied` or `dry_run`.
 - `origin` is `code` for a call from the code of a code agent through the
-  client library, else `null`.
+  client library, `machine` for an HA call from a machine through its
+  channel, else `null`.
 - `previous` is the previous version of the item of an `admin` change.
   `previous_note` says why `previous` is empty, if it is.
 
