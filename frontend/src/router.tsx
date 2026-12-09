@@ -1,3 +1,4 @@
+import { Suspense } from "react";
 import type { QueryClient } from "@tanstack/react-query";
 import {
   Navigate,
@@ -18,6 +19,7 @@ import "./harnesses";
 import { NewAgentScreen, NewDefaultAgent } from "./harnesses/NewAgentScreen";
 import { prefetchChat } from "./api/prefetch";
 import { hasTab, useAgentHarness } from "./harnesses/descriptors";
+import { harnessScreen } from "./harnesses/registry";
 import { ErrorMessage } from "./components/ErrorMessage";
 import { Loading, PagePending } from "./components/ui";
 import { isInvocationId } from "./api/invocationId";
@@ -288,9 +290,20 @@ const agentCodeRoute = createRoute({
     const navigate = agentCodeRoute.useNavigate();
     const { harness, settled, error } = useAgentHarness(agentId);
     // The Code tab shows the repository when the harness has it, else the
-    // pipeline (TASK-208.3).
+    // first screen that the harness registers for one of its tabs
+    // (TASK-210.7), else the pipeline (TASK-208.3).
     if (!harness && !settled) return <Loading />;
     if (!harness && error) return <ErrorMessage error={error} />;
+    const own = harness?.tabs.find((tab) => harnessScreen(harness.kind, tab));
+    const Screen = own ? harnessScreen(harness?.kind, own) : undefined;
+    if (harness && own && Screen && !hasTab(harness, "repository"))
+      return (
+        <HarnessTab tab={own}>
+          <Suspense fallback={<Loading />}>
+            <Screen agentId={agentId} />
+          </Suspense>
+        </HarnessTab>
+      );
     if (harness && !hasTab(harness, "repository"))
       return (
         <HarnessTab tab="pipeline">
