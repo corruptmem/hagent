@@ -6976,3 +6976,53 @@ button.status-button[aria-expanded="true"] {
     transparent
   );
 }
+
+/* The New agent split button (TASK-208.3). */
+.split-button {
+  position: relative;
+  display: inline-flex;
+}
+
+.split-button .split-main {
+  border-top-right-radius: 0;
+  border-bottom-right-radius: 0;
+}
+
+.split-button .split-main:only-child {
+  border-radius: var(--hg-radius-m);
+}
+
+.split-button .split-toggle {
+  min-width: 36px;
+  padding: 0 8px;
+  border-left: 1px solid var(--hg-color-surface);
+  border-top-left-radius: 0;
+  border-bottom-left-radius: 0;
+}
+
+.split-button .split-menu {
+  right: 0;
+  left: auto;
+  /* A narrow phone keeps the menu inside the viewport. */
+  width: min(320px, calc(100vw - 24px));
+}
+
+/* At phone width the toggle is a touch target of 44 px (TASK-106). */
+@media (max-width: 720px) {
+  .split-button .split-toggle {
+    min-width: 44px;
+  }
+}
+
+.menu-item.disabled {
+  color: var(--hg-color-text-muted);
+  cursor: not-allowed;
+}
+
+.menu-item.disabled .menu-item-sub {
+  white-space: normal;
+}
+
+.agent-unavailable {
+  margin: 8px 16px 0;
+}

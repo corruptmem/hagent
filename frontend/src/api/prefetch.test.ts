@@ -1,6 +1,7 @@
 import { QueryClient } from "@tanstack/react-query";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { AGENT_ID, fakeApi, makeAgent } from "../test/fakeApi";
+import { AGENT_ID, HARNESSES, fakeApi, makeAgent } from "../test/fakeApi";
+import { storeHarnesses } from "./harnessStore";
 import { agentsQuery } from "./queries";
 import { KINDS_KEY, forgetKind, knownKind, prefetchChat } from "./prefetch";
 import { transcriptKeys } from "./transcript";
@@ -23,6 +24,8 @@ describe("chat prefetch (TASK-185)", () => {
       KINDS_KEY,
       JSON.stringify({ [AGENT_ID]: "code" }),
     );
+    // The descriptors of the last visit (TASK-208.3).
+    storeHarnesses(HARNESSES);
     const { calls } = fakeApi();
     const client = new QueryClient();
     client.setQueryData(transcriptKeys.head(AGENT_ID), CONVERSATION);
@@ -38,6 +41,8 @@ describe("chat prefetch (TASK-185)", () => {
       KINDS_KEY,
       JSON.stringify({ [AGENT_ID]: "code" }),
     );
+    // The descriptors of the last visit (TASK-208.3).
+    storeHarnesses(HARNESSES);
     const { calls } = fakeApi();
     prefetchChat(new QueryClient(), AGENT_ID);
     await new Promise((r) => setTimeout(r, 0));
@@ -54,7 +59,7 @@ describe("chat prefetch (TASK-185)", () => {
     const client = new QueryClient();
     expect(knownKind(client, "other")).toBe("code");
     client.setQueryData(agentsQuery().queryKey, [
-      { ...makeAgent(), kind: "code" } as never,
+      { ...makeAgent(), kind: "code" },
     ]);
     expect(knownKind(client, AGENT_ID)).toBe("code");
     expect(knownKind(client, "other")).toBeUndefined();

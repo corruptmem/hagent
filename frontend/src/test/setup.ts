@@ -3,6 +3,7 @@ import { cleanup, configure } from "@testing-library/react";
 import { afterEach, beforeEach, vi } from "vitest";
 import { LAYOUT, installLayout, layout } from "./layout";
 import { KINDS_KEY } from "../api/prefetch";
+import { HARNESSES_KEY } from "../api/harnessStore";
 
 installLayout();
 
@@ -47,4 +48,5 @@ afterEach(() => {
   });
   // The tests share agent IDs across kinds: forget the stored kinds.
   window.localStorage.removeItem(KINDS_KEY);
+  window.localStorage.removeItem(HARNESSES_KEY);
 });

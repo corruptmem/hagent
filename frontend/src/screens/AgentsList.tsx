@@ -20,6 +20,8 @@ import { usd, used } from "../components/budget";
 import { PinnedList } from "./PinnedList";
 import { ago, formatCount, formatUsd, when } from "./inspect/format";
 import type { AgentSummary, DeleteChoice } from "../api/types";
+import { NewAgentButton } from "../harnesses/NewAgentButton";
+import { useHarness } from "../harnesses/descriptors";
 import { ErrorMessage } from "../components/ErrorMessage";
 import {
   Dialog,
@@ -107,15 +109,16 @@ function SubAgentTree({
  * An older app sends no kind or mode: then the list shows only the state.
  */
 function AgentChips({ agent }: { agent: AgentSummary }) {
-  const kind =
-    agent.kind === "code"
-      ? "Code"
-      : agent.kind === "pipeline"
-        ? "Pipeline"
-        : null;
+  // The title of the harness of the agent (TASK-208.3).
+  const harness = useHarness(agent.kind);
   return (
     <span className="agent-chips">
-      {kind ? <StatusChip>{kind}</StatusChip> : null}
+      {harness ? <StatusChip>{harness.title}</StatusChip> : null}
+      {harness && !harness.available ? (
+        <StatusChip tone="warning" title={harness.unavailable_reason ?? ""}>
+          Unavailable
+        </StatusChip>
+      ) : null}
       {agent.mode === "shadow" ? (
         <StatusChip tone="warning" title={NOTES.shadowMode}>
           Shadow
@@ -387,9 +390,7 @@ export function AgentsList() {
   return (
     <section>
       <PageHeader title="Agents">
-        <Link to="/agents/new" className="button primary">
-          New agent
-        </Link>
+        <NewAgentButton />
       </PageHeader>
       <Intro id="agents" />
       <ErrorMessage error={agents.error ?? actionError} />

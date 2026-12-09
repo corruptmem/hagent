@@ -37,6 +37,7 @@ from hagent_app.diagnostics import DiagnosticsComponent
 from hagent_app.envs import EnvsComponent
 from hagent_app.ha import HAClient, StateCache, StatesConfig
 from hagent_app.ha_catalog import CatalogComponent
+from hagent_app.harness.descriptor import DESCRIPTORS
 from hagent_app.http import HttpServer
 from hagent_app.ingress import IngressGuard, UiComponent
 from hagent_app.repos import ReposComponent
@@ -620,6 +621,9 @@ class App:
         await ha.start()
         self.ctx = AppContext(self.config, db, ha, states, installation_id)
         _LOG.info("hagent installation %s started", installation_id)
+        # The prerequisite check of each harness (TASK-208.3). The router
+        # refuses an agent of an unavailable harness.
+        DESCRIPTORS.check(self.config)
         for component in self._components:
             if stop is not None and stop.is_set():
                 _LOG.info("the stop signal came during the start")

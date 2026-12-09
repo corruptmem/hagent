@@ -3,14 +3,26 @@ import type {
   Agent,
   AgentDefinition,
   CacheLifetimeTable,
+  HarnessDescriptor,
+  HarnessList,
   LibrarySkill,
   ModelCatalogue,
   Prompts,
   VersionSummary,
 } from "../api/types";
 import defaults from "./fixtures/defaults.json";
+import harnesses from "./fixtures/harnesses.json";
 
 export const DEFAULTS = defaults.definition as AgentDefinition;
+/** The body of GET api/harnesses without the schemas (TASK-208.3). A
+ * Python test keeps it equal to the app. */
+export const HARNESSES = harnesses as HarnessList;
+/** The descriptor of a harness of the fixture. */
+export function harnessOf(kind: string): HarnessDescriptor {
+  const found = HARNESSES.harnesses.find((h) => h.kind === kind);
+  if (!found) throw new Error(`no harness ${kind}`);
+  return found;
+}
 export const PROMPTS = defaults.prompts as Prompts;
 
 /** The skill library of GET api/agents/library-skills (TASK-115). */
@@ -241,6 +253,8 @@ export function fakeApi(handler: Handler = () => undefined, base = "") {
         };
       case "GET /api/agents/defaults":
         return { status: 200, body: defaults };
+      case "GET /api/harnesses":
+        return { status: 200, body: harnesses };
       case "GET /api/agents/cache-lifetimes":
         return { status: 200, body: CACHE_LIFETIMES };
       case "GET /api/agents/library-skills":

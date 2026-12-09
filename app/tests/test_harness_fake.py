@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import AsyncIterator
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 import pytest
@@ -163,4 +163,22 @@ async def test_an_unbound_harness_kind_refuses_the_invocation(env: Env) -> None:
     result = await env.router.invoke(InvocationRequest(agent.id, "schedule"))
     assert result.status == "error"
     assert result.error_code == HARNESS_UNAVAILABLE
+    assert env.fake.runs == []
+
+
+async def test_a_harness_with_a_failed_prerequisite_refuses(env: Env) -> None:
+    # TASK-208.3: the prerequisite check at start marks the harness
+    # unavailable. The runtime stays bound, but the router refuses with the
+    # reason of the check, so the agent never reaches the harness.
+    agent = await env.h.agent(kind="fake")
+    reason = "Needs a standalone install with a machine runtime"
+    DESCRIPTORS.unregister(FAKE.kind)
+    DESCRIPTORS.register(replace(FAKE, prerequisite=lambda _config: reason))
+    DESCRIPTORS.check(None)
+    assert DESCRIPTORS.unavailable_reason(FAKE.kind) == reason
+    assert DESCRIPTORS.unavailable_reason("code") is None
+    result = await env.router.invoke(InvocationRequest(agent.id, "schedule"))
+    assert result.status == "error"
+    assert result.error_code == HARNESS_UNAVAILABLE
+    assert result.error == reason
     assert env.fake.runs == []

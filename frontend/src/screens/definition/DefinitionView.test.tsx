@@ -3,15 +3,27 @@ import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
 import type { Agent, AgentDefinition, SettingsResponse } from "../../api/types";
 import { leafPaths } from "../../definition";
-import {
-  ONLY_FOR_CODE,
-  RETIRED_FOR_CODE,
-  onlyForCode,
-  retiredForCode,
-} from "../../definitionKinds";
 import { DEFINITION_FIELDS } from "../../help";
-import { AGENT_ID, DEFAULTS, fakeApi, makeAgent } from "../../test/fakeApi";
+import {
+  AGENT_ID,
+  DEFAULTS,
+  fakeApi,
+  harnessOf,
+  makeAgent,
+} from "../../test/fakeApi";
 import { renderApp } from "../../test/render";
+
+// The fields that a code agent does not show, and the fields that only a
+// code agent shows: from the harness descriptors (TASK-208.3).
+const RETIRED_FOR_CODE = [
+  ...harnessOf("code").hidden_fields,
+  ...harnessOf("code").other_fields,
+];
+const ONLY_FOR_CODE = harnessOf("pipeline").other_fields;
+const under = (list: readonly string[]) => (path: string) =>
+  list.some((p) => path === p || path.startsWith(`${p}.`));
+const retiredForCode = under(RETIRED_FOR_CODE);
+const onlyForCode = under(ONLY_FOR_CODE);
 
 // The read-only definition view (TASK-105). The operator changes only the
 // on/off state, the operator instructions and the library skills.
@@ -385,6 +397,42 @@ describe("new agent", () => {
       name: "Heating",
       kind: "code",
       operator_instructions: "Keep it warm.",
+    });
+  });
+
+  it("creates a pipeline agent with a name and instructions", async () => {
+    const created = makeAgent({ version: 1 });
+    const api = fakeApi((call) =>
+      call.method === "POST" && call.path === "/api/agents"
+        ? { status: 201, body: created }
+        : undefined,
+    );
+    const { router, container } = renderApp("/agents/new/pipeline");
+    const form = await waitFor(() => {
+      const el = container.querySelector<HTMLElement>("form.new-agent");
+      if (!el) throw new Error("no form");
+      return el;
+    });
+    const create = within(form).getByRole("button", { name: "Create agent" });
+    await userEvent.type(within(form).getByLabelText("Name"), "Lights");
+    const instructions = form.querySelector<HTMLTextAreaElement>(
+      'textarea[data-path="instructions"]',
+    );
+    if (!instructions) throw new Error("no instructions field");
+    await userEvent.type(instructions, "Dim at night.");
+    await userEvent.click(create);
+    await waitFor(() => {
+      expect(router.state.location.pathname).toBe(`/agents/${AGENT_ID}/chat`);
+    });
+    const post = api.calls.find((c) => c.method === "POST")?.body as {
+      definition: AgentDefinition;
+    };
+    expect(post.definition).toEqual({
+      ...DEFAULTS,
+      name: "Lights",
+      kind: "pipeline",
+      instructions: "Dim at night.",
+      operator_instructions: null,
     });
   });
 });

@@ -27,7 +27,7 @@ from hagent_app.agents.prompts import (
     summary_instructions_text,
 )
 from hagent_app.common.models import ModelFactory
-from hagent_app.harness.descriptor import Feature, has
+from hagent_app.harness.descriptor import takes
 from hagent_app.pipeline.turns.models import EpochReason, HistoryEntry
 from hagent_app.pipeline.turns.prompt import clip
 from hagent_app.providers.meter import current_purpose
@@ -60,7 +60,7 @@ def summary_model_ref(agent: Agent, default: ModelRef | None = None) -> ModelRef
     ``chat_compaction`` of a code agent (TASK-143). ``default`` is the
     installation default of that job (TASK-168)."""
     models = agent.definition.models
-    if has(agent.definition, Feature.JOB_MODELS):
+    if takes(agent.definition, "models.jobs"):
         return models.job("chat_compaction", default)
     return models.summary_model
 

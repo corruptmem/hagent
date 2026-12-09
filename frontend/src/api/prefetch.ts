@@ -5,9 +5,10 @@ import {
 } from "@tanstack/react-query";
 import { useEffect } from "react";
 import { ApiError } from "./client";
-import type { AgentKind } from "./types";
-import { agentQuery, agentsQuery } from "./queries";
+import type { AgentKind, HarnessList } from "./types";
+import { agentQuery, agentsQuery, harnessesQuery } from "./queries";
 import { transcriptHeadQuery } from "./transcript";
+import { storedHarnesses } from "./harnessStore";
 
 /** The `localStorage` key of the kinds of the agents that this browser
  * saw (TASK-185). */
@@ -99,26 +100,48 @@ function ignore(): void {
  * itself when it mounts.
  */
 export function prefetchChat(client: QueryClient, agentId: string): void {
-  const kind = knownKind(client, agentId);
-  if (kind === "code") {
+  const head = () => {
     client
       .query({ ...transcriptHeadQuery(agentId), staleTime: "static" })
       .catch(ignore);
+  };
+  const kind = knownKind(client, agentId);
+  if (kind !== undefined) {
+    readsConversation(client, kind, head);
     return;
   }
-  if (kind !== undefined) return;
   client
     .query({ ...agentQuery(agentId), staleTime: "static" })
     .then((agent) => {
       rememberKind(agentId, agent.definition.kind);
-      if (agent.definition.kind === "code")
-        client
-          .query({ ...transcriptHeadQuery(agentId), staleTime: "static" })
-          .catch(ignore);
+      readsConversation(client, agent.definition.kind, head);
     })
     .catch((error: unknown) => {
       if (isGone(error)) forgetKind(agentId);
     });
+}
+
+/**
+ * Call `then` when an agent of `kind` reads a conversation: its harness has
+ * the feature `conversation` (TASK-208.3). The descriptors come from the
+ * cache (or the stored copy), else from their request.
+ */
+function readsConversation(
+  client: QueryClient,
+  kind: AgentKind,
+  then: () => void,
+): void {
+  const decide = (list: HarnessList | undefined) => {
+    const harness = list?.harnesses.find((h) => h.kind === kind);
+    if (harness?.features.includes("conversation")) then();
+  };
+  const cached =
+    client.getQueryData(harnessesQuery().queryKey) ?? storedHarnesses();
+  if (cached) {
+    decide(cached);
+    return;
+  }
+  client.query(harnessesQuery()).then(decide).catch(ignore);
 }
 
 /**

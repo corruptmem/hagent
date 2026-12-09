@@ -60,6 +60,7 @@ from hagent_app.guardrails.runtime import (
     start_invocation,
     under,
 )
+from hagent_app.harness.descriptor import DESCRIPTORS
 from hagent_app.harness.interface import (
     Harness,
     HarnessRuntimes,
@@ -1800,12 +1801,16 @@ class RouterComponent:
         """The refusal of the harness of ``agent``. An install that binds no
         runtime for the kind refuses with ``harness_unavailable``."""
         harness = self.harnesses.find(agent)
+        kind = agent.definition.kind
         if harness is None:
-            kind = agent.definition.kind
             return (
                 HARNESS_UNAVAILABLE,
                 f"no harness runs agents of the kind {kind!r} on this install",
             )
+        # A harness whose prerequisite check failed at start (TASK-208.3).
+        reason = DESCRIPTORS.unavailable_reason(kind)
+        if reason is not None:
+            return HARNESS_UNAVAILABLE, reason
         return harness.refusal(agent, job.request, dry_run=job.dry_run)
 
     def _harness_of(self, job: _Job) -> Harness | None:

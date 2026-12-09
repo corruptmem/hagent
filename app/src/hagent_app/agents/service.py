@@ -27,7 +27,7 @@ from hagent_app.agents.models import (
     ResetKeep,
     StoreChoice,
 )
-from hagent_app.harness.descriptor import Feature, has
+from hagent_app.harness.descriptor import Feature, has, takes
 from hagent_app.http.events import ChangeEvents
 from hagent_app.skills_library import known_names
 from hagent_app.storage import Database
@@ -242,7 +242,7 @@ class AgentService:
         installation default set (TASK-115), without the names that the
         library does not have. An empty list stays empty."""
         if (
-            not has(definition, Feature.LIBRARY_SKILLS)
+            not takes(definition, "library_skills")
             or definition.library_skills is not None
         ):
             return definition

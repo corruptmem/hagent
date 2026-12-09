@@ -1,8 +1,11 @@
 """The descriptors of the built-in harnesses: ``pipeline`` and ``code``.
 
 The descriptors stay in this leaf module, so that the agent definition can
-read them with no import of the harness packages. TASK-208.2 moves the
-harness code into the harness packages.
+read them with no import of the harness packages (``pipeline/`` and
+``code/``), which hold the harness code.
+
+``new_agent_order`` puts code before pipeline. The machine harness
+(TASK-210) takes 0 when it exists.
 """
 
 from __future__ import annotations
@@ -22,6 +25,10 @@ PIPELINE = HarnessDescriptor(
             Feature.PARALLEL,
         }
     ),
+    definition_fields=frozenset({"models.summary"}),
+    tabs=("pipeline", "rules", "versions", "workspace"),
+    commands=("review",),
+    new_agent_order=2,
 )
 
 # The code harness (ADR 2026-11-28): a Python entry function in a git
@@ -39,12 +46,37 @@ CODE = HarnessDescriptor(
             Feature.CLIENT_LIBRARY,
             Feature.DECLARATIONS,
             Feature.PINS,
-            Feature.OPERATOR_INSTRUCTIONS,
             Feature.SHADOW_MODE,
-            Feature.LIBRARY_SKILLS,
-            Feature.JOB_MODELS,
         }
     ),
+    definition_fields=frozenset(
+        {"operator_instructions", "library_skills", "models.jobs"}
+    ),
+    # The common fields that the code runtime does not read
+    # (design-code-first section 18): pipeline parts, sub-agents, the
+    # private memory, the analysis workspace and retrieval into the prompt.
+    # ``sandbox.runs_per_turn`` stays: each test run of a code turn counts.
+    hidden_fields=(
+        "guardrails.max_pipeline_changes_per_day",
+        "guardrails.sub_agent_depth",
+        "guardrails.rollback",
+        "tools.memory",
+        "tools.manage",
+        "tools.skill",
+        "tools.workspace",
+        "tools.sandbox",
+        "workspace.eviction",
+        "tool_results",
+        "history",
+        "skills",
+        "retrieval",
+        "knowledge.inject_main",
+        "budget.max_tokens",
+        "summary",
+    ),
+    tabs=("repository",),
+    commands=("goal", "plan", "shadow", "live"),
+    new_agent_order=1,
 )
 
 # The kind of a definition with no ``kind`` field.

@@ -1,0 +1,70 @@
+{
+  "default_kind": "code",
+  "harnesses": [
+    {
+      "kind": "pipeline",
+      "title": "Pipeline",
+      "features": [
+        "analysis_workspace",
+        "parallel",
+        "private_store",
+        "sub_agent"
+      ],
+      "definition_fields": ["models.summary"],
+      "other_fields": [
+        "library_skills",
+        "models.jobs",
+        "operator_instructions"
+      ],
+      "hidden_fields": [],
+      "tabs": ["pipeline", "rules", "versions", "workspace"],
+      "commands": ["review"],
+      "new_agent_order": 2,
+      "available": true,
+      "unavailable_reason": null
+    },
+    {
+      "kind": "code",
+      "title": "Code",
+      "features": [
+        "client_library",
+        "conversation",
+        "declarations",
+        "opt_in",
+        "pins",
+        "repository",
+        "shadow_mode",
+        "worker"
+      ],
+      "definition_fields": [
+        "library_skills",
+        "models.jobs",
+        "operator_instructions"
+      ],
+      "other_fields": ["models.summary"],
+      "hidden_fields": [
+        "guardrails.max_pipeline_changes_per_day",
+        "guardrails.sub_agent_depth",
+        "guardrails.rollback",
+        "tools.memory",
+        "tools.manage",
+        "tools.skill",
+        "tools.workspace",
+        "tools.sandbox",
+        "workspace.eviction",
+        "tool_results",
+        "history",
+        "skills",
+        "retrieval",
+        "knowledge.inject_main",
+        "budget.max_tokens",
+        "summary"
+      ],
+      "tabs": ["repository"],
+      "commands": ["goal", "plan", "shadow", "live"],
+      "new_agent_order": 1,
+      "available": true,
+      "unavailable_reason": null
+    }
+  ]
+}

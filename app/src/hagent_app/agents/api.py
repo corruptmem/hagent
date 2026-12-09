@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import copy
 import json
 from collections.abc import Awaitable, Callable
 from typing import Any
@@ -21,6 +22,11 @@ from hagent_app.agents.models import (
 from hagent_app.agents.prompts import PromptSettings, effective_prompts
 from hagent_app.agents.service import AgentService
 from hagent_app.agents.store import parse_definition
+from hagent_app.harness.descriptor import (
+    DESCRIPTORS,
+    HARNESS_FIELDS,
+    HarnessDescriptor,
+)
 from hagent_app.http.errors import ApiError, json_response, read_json
 from hagent_app.skills_library import library_skills
 
@@ -162,6 +168,7 @@ class AgentsApi:
         h = self._wrap
         return [
             web.get("/api/agents/schema", h(self.schema)),
+            web.get("/api/harnesses", h(self.harnesses)),
             web.get("/api/agents/defaults", h(self.defaults)),
             web.get("/api/agents/cache-lifetimes", h(self.cache_lifetimes)),
             web.get("/api/agents/library-skills", h(self.library_skills)),
@@ -195,6 +202,15 @@ class AgentsApi:
         """GET /api/agents/schema: the JSON schema of a definition."""
         return json_response(
             AgentDefinition.model_json_schema(by_alias=True, mode="validation")
+        )
+
+    async def harnesses(self, _request: web.Request) -> web.Response:
+        """GET /api/harnesses: the descriptor of each harness (TASK-208.3)."""
+        return json_response(
+            {
+                "default_kind": DESCRIPTORS.default_kind(),
+                "harnesses": [descriptor_json(d) for d in DESCRIPTORS],
+            }
         )
 
     def new_agent_defaults(self) -> dict[str, Any]:
@@ -390,3 +406,58 @@ def store_choice(value: str | None) -> StoreChoice | None:
     if value == "delete":
         return "delete"
     return None
+
+
+def descriptor_json(descriptor: HarnessDescriptor) -> dict[str, Any]:
+    """The JSON form of a harness descriptor for the UI."""
+    reason = DESCRIPTORS.unavailable_reason(descriptor.kind)
+    return {
+        "kind": descriptor.kind,
+        "title": descriptor.title,
+        "features": sorted(descriptor.features),
+        "definition_fields": sorted(descriptor.definition_fields),
+        "other_fields": sorted(HARNESS_FIELDS - descriptor.definition_fields),
+        "hidden_fields": list(descriptor.hidden_fields),
+        "tabs": list(descriptor.tabs),
+        "commands": list(descriptor.commands),
+        "new_agent_order": descriptor.new_agent_order,
+        "available": reason is None,
+        "unavailable_reason": reason,
+        "schema": kind_schema(descriptor),
+    }
+
+
+def kind_schema(descriptor: HarnessDescriptor) -> dict[str, Any]:
+    """The JSON schema of a definition of the kind of ``descriptor``: the
+    schema of ``GET api/agents/schema`` with ``kind`` fixed to the kind and
+    with no harness field that the kind does not take. The app builds it at
+    each request, so a harness that registers later has its schema too."""
+    schema = copy.deepcopy(
+        AgentDefinition.model_json_schema(by_alias=True, mode="validation")
+    )
+    schema["properties"]["kind"] = {
+        "const": descriptor.kind,
+        "default": descriptor.kind,
+        "type": "string",
+    }
+    for path in HARNESS_FIELDS - descriptor.definition_fields:
+        _drop_property(schema, schema, path.split("."))
+    return schema
+
+
+def _drop_property(root: dict[str, Any], node: dict[str, Any], path: list[str]) -> None:
+    """Remove the property at ``path`` from the object schema ``node``.
+    Follow a local ``$ref`` into ``root["$defs"]``."""
+    ref = node.get("$ref")
+    if isinstance(ref, str) and ref.startswith("#/$defs/"):
+        node = root["$defs"][ref.removeprefix("#/$defs/")]
+    props = node.get("properties", {})
+    head, *rest = path
+    if head not in props:
+        return
+    if rest:
+        _drop_property(root, props[head], rest)
+        return
+    del props[head]
+    if head in node.get("required", []):
+        node["required"] = [r for r in node["required"] if r != head]
