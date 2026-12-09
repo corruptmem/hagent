@@ -30,13 +30,17 @@ backup (``hagent_app.backup.snapshot``, ``hagent_app.backup.control``):
    export file. The git directories do not change during the pause. The
    tree of a code agent can change during a turn: a file holds the bytes
    that the export read, as in a hot backup.
-5. It ends the pause.
+5. It ends the pause. When the marker of an HA backup appeared during the
+   export, the export fails and does not end the pause: ``backup_post``
+   of that backup ends it.
 
 The restore refuses a data folder that is not empty, and an export with a
 migration that this version of the app does not know. It extracts each
 member only if the ``data`` filter of ``tarfile`` accepts it: no absolute
 path, no path or link outside the data folder, no link to an absolute
-path, no device file. It leaves out a refused member and logs it. It keeps
+path, no device file, no member in its staging folder. It leaves out a
+refused member and logs it. A failed restore leaves the data folder empty.
+It keeps
 the numeric owner of each file (the sandbox UID of an agent tree) when it
 runs as root. It keeps the installation ID and the link secret, so the
 entry of the HA integration works with the new host. ``new_identity``
@@ -61,7 +65,7 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from io import BytesIO
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any
 
 from hagent_app.backup.control import PAUSE_MAX_SECONDS, send, socket_path
@@ -84,6 +88,8 @@ _LOG = logging.getLogger(__name__)
 FORMAT = 1
 MANIFEST = "manifest.json"
 DATA = "data"
+# The staging folder of a restore, in the data folder.
+STAGING = ".restore"
 EXPORT_DIR = "exports"
 # The prefix of the provider API keys in ``app_settings``
 # (``hagent_app.settings.service``).
@@ -158,9 +164,21 @@ async def export(
     data_dir = config.data_dir
     await asyncio.to_thread(_check_start, data_dir, output)
     path = control or socket_path()
-    answer = await send(path, "pause")
+    try:
+        answer = await send(path, "pause")
+    except TimeoutError as err:
+        # The app can still pause after the client stops to wait.
+        await _resume(path)
+        msg = "the app did not answer the pause in time; the export sent resume"
+        raise ExportError(msg) from err
+    except OSError as err:
+        msg = f"the export cannot use the control socket {path}: {err}; run it as root"
+        raise ExportError(msg) from err
     if answer is None:
-        _LOG.info("the app does not run; no pause")
+        _LOG.warning(
+            "no control socket at %s: no pause; stop the app or check the socket",
+            path,
+        )
     elif not answer.get("ok"):
         msg = f"the app cannot pause the git writes: {answer.get('error')}"
         raise ExportError(msg)
@@ -171,9 +189,23 @@ async def export(
         )
     finally:
         if answer is not None:
-            done = await send(path, "resume")
-            if done is not None and not done.get("ok"):
-                _LOG.error("the app cannot resume: %s", done.get("error"))
+            if read_marker(data_dir) is not None:
+                # An HA backup started during the export. Its ``backup_post``
+                # ends the pause.
+                _LOG.warning("an HA backup runs; the export does not resume")
+            else:
+                await _resume(path)
+
+
+async def _resume(path: Path) -> None:
+    """Send ``resume``. Log a failure."""
+    try:
+        done = await send(path, "resume")
+    except OSError as err:
+        _LOG.error("the export cannot send resume: %s", err)
+        return
+    if done is not None and not done.get("ok"):
+        _LOG.error("the app cannot resume: %s", done.get("error"))
 
 
 def _check_start(data_dir: Path, output: Path) -> None:
@@ -208,6 +240,11 @@ def _write_export(
         manifest = _manifest(main, [c.name for c in copies])
         try:
             files = _write_tar(output, manifest, copies, data_dir, databases)
+            if read_marker(data_dir) is not None:
+                # The pause of an HA backup replaced the pause of the export:
+                # the git writes can run after ``backup_post``.
+                msg = "an HA backup started during the export; try again after it"
+                raise ExportError(msg)
             if (
                 paused_at is not None
                 and time.monotonic() - paused_at
@@ -381,9 +418,10 @@ def restore(
         msg = f"{data_dir} is not empty; a restore needs an empty data folder"
         raise ExportError(msg)
     data_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
-    staging = data_dir / ".restore"
+    staging = data_dir / STAGING
     staging.mkdir(mode=0o700)
     skipped: list[str] = []
+    moved: list[Path] = []
     try:
         with tarfile.open(archive, mode="r:gz") as tar:
             manifest = _read_manifest(tar)
@@ -397,21 +435,35 @@ def restore(
                 staging, members=members, filter=keep, numeric_owner=True
             )
         _check_database(staging / DATABASE_FILE, manifest)
+        if new_identity:
+            _drop_identity(staging)
         files = sum(1 for m in members if not m.isdir()) - len(skipped)
-        for entry in staging.iterdir():
-            entry.replace(data_dir / entry.name)
+        # The database moves last: a data folder without it is incomplete.
+        for entry in sorted(staging.iterdir(), key=lambda e: e.name == DATABASE_FILE):
+            target = data_dir / entry.name
+            entry.replace(target)
+            moved.append(target)
         staging.rmdir()
     except (OSError, tarfile.TarError, sqlite3.Error, ValueError) as err:
-        shutil.rmtree(staging, ignore_errors=True)
+        _undo(staging, moved)
         msg = f"the restore failed: {err}"
         raise ExportError(msg) from err
     except ExportError:
-        shutil.rmtree(staging, ignore_errors=True)
+        _undo(staging, moved)
         raise
-    if new_identity:
-        _drop_identity(data_dir)
     data_dir.chmod(0o700)
     return RestoreResult(manifest, files, skipped)
+
+
+def _undo(staging: Path, moved: list[Path]) -> None:
+    """Remove the staging folder and the entries that moved out of it. The
+    data folder was empty before the restore."""
+    for path in moved:
+        if path.is_dir() and not path.is_symlink():
+            shutil.rmtree(path, ignore_errors=True)
+        else:
+            path.unlink(missing_ok=True)
+    shutil.rmtree(staging, ignore_errors=True)
 
 
 def _read_manifest(tar: tarfile.TarFile) -> dict[str, Any]:
@@ -449,9 +501,19 @@ def _member(
         _LOG.warning("the restore leaves out %s: not a file", member.name)
         skipped.append(member.name)
         return None
-    changes: dict[str, Any] = {"name": member.name.removeprefix(prefix)}
+    name = member.name.removeprefix(prefix)
+    if PurePosixPath(name).parts[:1] == (STAGING,):
+        _LOG.warning("the restore leaves out %s: the name of its staging folder", name)
+        skipped.append(member.name)
+        return None
+    changes: dict[str, Any] = {"name": name}
     if member.islnk():
         if not member.linkname.startswith(prefix):
+            _LOG.warning(
+                "the restore leaves out %s: a hard link outside %s",
+                member.name,
+                prefix,
+            )
             skipped.append(member.name)
             return None
         changes["linkname"] = member.linkname.removeprefix(prefix)

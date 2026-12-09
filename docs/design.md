@@ -2964,13 +2964,15 @@ The export runs while the app runs. It reuses the parts of the hot backup:
    directories do not change during the pause. A turn can change a tree
    file during the export, as in a hot backup.
 5. It ends the pause. The export fails if the pause came close to its
-   30-minute limit.
+   30-minute limit. It also fails if a backup marker appeared during the
+   export: the pause of that HA backup replaced the pause of the export.
+   Then the export does not end the pause, and `backup_post` ends it.
 
 The export holds every entry of the data folder except these (`LEFT_OUT`):
 
 | Entry | Reason |
 |---|---|
-| `workspaces/`, `tool-output/`, `envs/`, `uv-cache/`, `backup-token` | The same as `backup_exclude` of an HA backup (see above). |
+| `workspaces/`, `tool-output/`, `envs/`, `uv-cache/`, `backup-token` | The same as `backup_exclude` of an HA backup (see above). This includes the `keep/` folder and the pinned files of each workspace. |
 | `backup/` | The snapshots of a hot backup. The export makes its own copies. |
 | The live database files and their `-wal`, `-shm` and `-journal` files | The export holds the consistent copies instead. |
 | `options.json` | Host settings (allowed addresses, link host) and the provider API keys. The operator writes it on the new host. |
@@ -2989,7 +2991,10 @@ refuses a data folder that is not empty, and an export with a migration
 that the image does not know: an older image cannot open a migrated
 database. It extracts a member only if the `data` filter of `tarfile`
 accepts it. It leaves out a link to an absolute path or a path outside the
-folder, and logs it. When it runs as root, it keeps the numeric owner of
+folder, and logs it. It also leaves out a member in its staging folder
+(`.restore`). It moves `hagent.db` into the data folder last. If a step
+fails, it removes the entries that it moved, so the data folder stays
+empty. When it runs as root, it keeps the numeric owner of
 each file: the tree of a code agent belongs to the sandbox UID of the
 agent, and `sandbox_uids` comes back with the database.
 

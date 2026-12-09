@@ -479,3 +479,108 @@ async def test_a_restore_writes_nothing_outside_the_data_folder(
     assert not (target / "link").is_symlink()
     assert set(result.skipped) == {"data/../../evil.txt", "data/link"}
     assert (target / "hagent.db").exists()
+
+
+async def test_a_failed_restore_leaves_the_data_folder_empty(
+    fake_ha: FakeHA,
+    tmp_path: Path,
+    sock_dir: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    data = tmp_path / "data"
+    await _stopped_app(fake_ha, data)
+    load_or_create_secret(data)
+    out = tmp_path / "x.tar.gz"
+    await ex.export(_config(fake_ha, data), out, control=sock_dir / "none")
+    moves: list[str] = []
+    original = Path.replace
+
+    def replace(self: Path, target: Any) -> Path:
+        moves.append(self.name)
+        if self.name == "hagent.db":
+            raise OSError(28, "No space left on device")
+        return original(self, target)
+
+    monkeypatch.setattr(Path, "replace", replace)
+    target = tmp_path / "target"
+    with pytest.raises(ex.ExportError, match="No space left"):
+        ex.restore(out, target)
+    # The database moves last, and the entries that moved go again.
+    assert moves[-1] == "hagent.db"
+    assert SECRET_FILE in moves
+    assert list(target.iterdir()) == []
+
+
+async def test_a_restore_refuses_a_member_in_its_staging_folder(
+    fake_ha: FakeHA, tmp_path: Path, sock_dir: Path
+) -> None:
+    data = tmp_path / "data"
+    await _stopped_app(fake_ha, data)
+    out = tmp_path / "x.tar.gz"
+    await ex.export(_config(fake_ha, data), out, control=sock_dir / "none")
+    with tarfile.open(out, "r:gz") as tar:
+        members = [(m, tar.extractfile(m)) for m in tar.getmembers()]
+        hostile = tmp_path / "hostile.tar.gz"
+        with tarfile.open(hostile, "w:gz") as dst:
+            for member, handle in members:
+                dst.addfile(member, handle)
+            inner = tarfile.TarInfo(f"data/{ex.STAGING}/z")
+            inner.size = 1
+            dst.addfile(inner, io.BytesIO(b"z"))
+    target = tmp_path / "target"
+    result = ex.restore(hostile, target)
+    assert result.skipped == [f"data/{ex.STAGING}/z"]
+    assert not (target / ex.STAGING).exists()
+    assert (target / "hagent.db").exists()
+
+
+async def test_an_export_fails_when_a_backup_starts_during_it(
+    fake_ha: FakeHA,
+    tmp_path: Path,
+    sock_dir: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    data = tmp_path / "data"
+    sock = sock_dir / "control.sock"
+    config = _config(fake_ha, data)
+    original = ex._write_tar
+
+    def write_tar(*args: Any) -> int:
+        files = original(*args)
+        # ``backup_pre`` of an HA backup runs during the copy.
+        begin_backup(data, database_files(config))
+        return files
+
+    monkeypatch.setattr(ex, "_write_tar", write_tar)
+    out = tmp_path / "x.tar.gz"
+    async with _app(fake_ha, data, sock) as app:
+        with pytest.raises(ex.ExportError, match="HA backup started"):
+            await ex.export(config, out, control=sock)
+        # ``backup_post`` ends the pause, not the export.
+        assert app.commands == ["pause"]
+        assert GIT_WRITES.paused
+    assert not out.exists()
+
+
+async def test_an_export_sends_resume_after_a_pause_timeout(
+    fake_ha: FakeHA,
+    tmp_path: Path,
+    sock_dir: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    data = tmp_path / "data"
+    await _stopped_app(fake_ha, data)
+    sent: list[str] = []
+
+    async def send(path: Path, name: str) -> dict[str, Any] | None:
+        sent.append(name)
+        if name == "pause":
+            raise TimeoutError
+        return {"ok": True}
+
+    monkeypatch.setattr(ex, "send", send)
+    out = tmp_path / "x.tar.gz"
+    with pytest.raises(ex.ExportError, match="in time"):
+        await ex.export(_config(fake_ha, data), out, control=sock_dir / "c.sock")
+    assert sent == ["pause", "resume"]
+    assert not out.exists()

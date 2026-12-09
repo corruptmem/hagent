@@ -367,7 +367,7 @@ The export leaves out:
 | `options.json` | It holds the settings of the host (allowed addresses, link host) and the provider API keys. You write it on the new host. |
 | The HA token | It is in `/etc/hagent/hagent.env`, not in the data folder. |
 | `envs/`, `uv-cache/` | The Python environments of the code agents and the download cache. The app builds them again from the approved environment files. The first start takes longer. |
-| `workspaces/` | Derived data files of the agents. An agent saves a file that it must keep to a knowledge store. |
+| `workspaces/` | Derived data files of the agents. This includes the `keep/` folder and the pinned files of each workspace. An agent saves a file that it must keep to a knowledge store. |
 | `tool-output/` | Copies of tool results. They live for one turn. |
 | `backup/`, `backup-token`, `exports/`, `skill-imports/`, `sandbox-probe/`, `sandbox-rules/` | Work files. The app makes them again. |
 
@@ -378,7 +378,9 @@ move.
 ### Make an export
 
 The app can run during the export. The export pauses the git writes of
-the agents until it ends. Agent turns go on.
+the agents until it ends. Agent turns go on. Changes after the export
+are not in the file. For a move, stop the app first (see "Move to a new
+host").
 
 ```sh
 sudo podman exec hagent python -m hagent_app.backup export
@@ -398,17 +400,30 @@ Do not run the old and the new install at the same time. Both have the
 same installation ID and the same agents, so both would write the same HA
 entities.
 
-1. On the old host, make an export (see above). Then stop the app:
-   `sudo systemctl stop hagent`. Disable the unit, so that it does not
-   start at the next boot:
+1. On the old host, stop the app first: `sudo systemctl stop hagent`.
+   Then the agents do not write after the export, and the old install
+   does not act on HA. Disable the unit, so that it does not start at the
+   next boot:
    `sudo mv /etc/containers/systemd/hagent.container /etc/containers/systemd/hagent.container.off`
    and `sudo systemctl daemon-reload`.
-2. Copy the export file to the new host, for example with `scp`. Keep its
+2. Make the export of the stopped data folder. A stopped app needs no
+   pause:
+
+   ```sh
+   sudo podman run --rm --entrypoint /opt/venv/bin/python \
+     -v /var/lib/hagent:/data \
+     localhost/hagent:latest \
+     -m hagent_app.backup export
+   ```
+
+   The log line shows the file. On the host, it is in
+   `/var/lib/hagent/exports/`.
+3. Copy the export file to the new host, for example with `scp`. Keep its
    mode at 600.
-3. On the new host, do steps 1 to 3 of this guide (use the token of the
+4. On the new host, do steps 1 to 3 of this guide (use the token of the
    old install or make a new one). Then do step 4.1 only: make the empty
    data folder `/var/lib/hagent`.
-4. Restore the export into the empty data folder. The app must not run.
+5. Restore the export into the empty data folder. The app must not run.
    Replace `<export>` with the path of the file:
 
    ```sh
@@ -421,15 +436,16 @@ entities.
 
    The restore refuses a data folder that is not empty. It refuses an
    export from a newer version of the app: build the same or a newer
-   version on the new host.
-5. Do steps 4.2 to 4.5 and step 5 of this guide. Set the provider API
+   version on the new host. If the restore fails, delete the content of
+   `/var/lib/hagent` and restore again.
+6. Do steps 4.2 to 4.5 and step 5 of this guide. Set the provider API
    keys in `options.json` or in the UI again.
-6. Update the HA integration: in HA, open Settings > Devices & services >
+7. Update the HA integration: in HA, open Settings > Devices & services >
    Add integration, and select `hagent`. Set the address of the new host
    and the link secret (the same as before). HA finds the existing entry by
    the installation ID and updates its host. The entities and their
    history stay.
-7. Check the agents in the UI. Then delete the export file on both
+8. Check the agents in the UI. Then delete the export file on both
    hosts.
 
 To start the new install as a separate install (for example next to the
