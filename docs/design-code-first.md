@@ -812,6 +812,15 @@ the change that the app finds with no model, for example `reach` (a wider
 reach of the core). The flags do not decide. The operator reads them in
 the Code tab of the agent.
 
+The record of the accepted bytes is the file `hagent-accepted.json` in the
+git folder of the repository. It maps each guarded path to a blob ID. The
+guard reads and writes this file in a worker thread, never on the event
+loop (TASK-220). Each write takes the lock of its record file, because all
+writes use the same temporary file. A cancel of a write waits until the
+thread ends (`common/threads.py`, `run_to_end`). The callers hold the
+repository lock around the read and the write. So a cancel never releases
+that lock while a write still runs.
+
 The tests `app/tests/test_code_guard.py` show the enforcement: a change
 of the operator section, of `env/uv.lock` or of `env/pyproject.toml`
 outside the dependencies goes back, also when a command makes it.
@@ -2690,6 +2699,38 @@ holds the runner. The app binds it to the wake service at start.
   The compaction summaries are in the snapshots. The store has no media
   store, so each snapshot is one JSON file that the agent can read and
   grep.
+- **Loop time** (TASK-220). The app runs on a GIL build of Python. The
+  GIL (global interpreter lock) lets one thread run Python at a time. One
+  call of compiled code holds the GIL until it returns, so a worker thread
+  does not help with one large call. The harness store dumps the messages
+  of a snapshot on the event loop before each save. It also validates
+  them on the loop after each read. For a history of 8 MB, each of these
+  steps held the loop for 60 ms to 250 ms on a development PC. The app
+  store (`LockedFileStepStore`) does the dump and the validation in a
+  worker thread, one message at a time (`code/message_pieces.py`). The
+  loop gets the GIL between two messages. The files and the messages stay
+  the same. A cancel of a save waits until the thread ends (`run_to_end`).
+  So the file of a cancelled step is on disk before the next save starts,
+  and the saves keep their order.
+
+  The **loop lag** is the longest time in which the event loop runs no
+  callback. A probe measures it as the most that a 1 ms sleep on the loop
+  overshoots. These steps stay on the loop or in one large call:
+  - the two deep copies of the messages in the step persistence
+    capability of the harness, at each save;
+  - the JSON text of the whole snapshot file (`json.dumps`) and the parse
+    of the whole file at each read, in the worker thread.
+
+  `ConversationSearch` ranks the messages of all kept runs with BM25
+  (a ranking of text matches) in one call. Over 20 runs of an 8 MB history
+  this call held the loop for 300 ms to 500 ms. The app runs each search
+  in a worker thread on its own event loop (`ThreadedConversationSearch`),
+  as the transcript reader does. The answer stays the same. The hash of
+  each message also runs in that thread. The worst loop lag of that search
+  went down to 136 ms.
+
+  TASK-200 (a delta log for each step) removes the full snapshot at each
+  step, and with it most of this cost.
 - A turn reads and writes its history only in the tree. A restart
   continues from the newest complete snapshot in the tree. The app no
   longer reads or writes a step store table, except for the migration.

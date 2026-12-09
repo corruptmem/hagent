@@ -5,8 +5,9 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-09 09:58'
-updated_date: '2026-12-09 13:42'
-labels: []
+updated_date: '2026-12-09 14:36'
+labels:
+  - observing
 dependencies: []
 references:
   - TASK-219
@@ -46,4 +47,6 @@ The delete of a knowledge store runs in one unbounded transaction on the databas
 Built: migration 20261209131631_store_delete_prune (knowledge_stores.deleted_at; partial index search_passages_store_id ON search_passages (store_id) WHERE store_id IS NOT NULL). agents/store.py mark_store_deleted marks the store (deleted_at, name deleted-<id>, private 0, no owner); the store API delete and the agent delete use it. knowledge/prune.py StorePrune (owned by KnowledgeComponent) deletes passages, sections, items, versions, then the store row, in adaptive batches with the Pace of pipeline/retention.py and a pause of at least the batch time. It wakes on knowledge and agents deleted events and 30 s after start (resume). Readers skip a marked store: _STORE_SQL, search_stores, _check_stores.
 Verified: EXPLAIN QUERY PLAN of DELETE FROM knowledge_stores WHERE id = ? shows SEARCH search_passages USING COVERING INDEX search_passages_store_id (test). Lag test: 1500 items x 4 versions; probe query waits at most one batch, loop lag < 0.5 s. Restart test resumes. 429 cross-cutting + 528 related tests pass.
 AC #3 open: measured only on a synthetic database: 40.8 bytes per knowledge passage (20,000 knowledge + 400,000 history passages, 287 MB table: index 0.8 MB, build 96 ms warm). History passages have no store_id, so the partial index does not hold them. Live measure needed: SELECT COUNT(*) FROM search_passages WHERE store_id IS NOT NULL; and SELECT SUM(pgsize) FROM dbstat WHERE name = 'search_passages';
+
+2026-12-09: merged into main (full check 5599 passed). AC #3 (live data) is checked after the next release.
 <!-- SECTION:NOTES:END -->

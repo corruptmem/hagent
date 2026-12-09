@@ -50,7 +50,6 @@ from typing import TYPE_CHECKING, Any
 from aiohttp import web
 
 from hagent_app.agents.store import find_agent
-from hagent_app.harness.descriptor import Feature, has
 from hagent_app.http.errors import ApiError, json_response
 from hagent_app.outputs import history, store
 from hagent_app.outputs.overview import LinkState
@@ -70,6 +69,7 @@ from hagent_app.tools.stores import Guard, StateKind, StoreError
 
 if TYPE_CHECKING:
     from hagent_app.app import AppContext
+    from hagent_app.harness.interface import HarnessRuntimes
     from hagent_app.http.events import ChangeEvents
     from hagent_app.storage import Database
 
@@ -223,6 +223,10 @@ class OutputsComponent:
         # The HA entity ID of an output unique ID (the app sets it from the
         # HA entity registry), or ``None`` when HA has no such entity.
         self.entity_id: Callable[[str], str | None] | None = None
+        # The harness runtimes (the app sets them). The harness of an agent
+        # gives its required outputs (TASK-220). With none, no output is
+        # required.
+        self.harnesses: HarnessRuntimes | None = None
 
     def bind(self, database: Database | None) -> None:
         """Use ``database``, or none."""
@@ -715,23 +719,19 @@ class OutputsComponent:
         """The outputs of the agent with their state (TASK-111): whether
         each is required and its staleness duration (TASK-126), the latest
         live and shadow write and the freshness."""
-        # Imported here: the declarations import the tools, and the tools
-        # import this package (import cycle).
-        from hagent_app.code.declarations import get_last_valid  # noqa: PLC0415
-
         link = self.link_state(agent_id) if self.link_state is not None else None
         find_entity = self.entity_id
+        harnesses = self.harnesses
 
         def read(conn: sqlite3.Connection) -> list[dict[str, Any]]:
             agent = find_agent(conn, agent_id)
             if agent is None:
                 raise StoreError("agent_not_found", "the agent is gone")
             rows = store.list_for(conn, agent_id)
-            required: Mapping[str, int] = {}
-            if has(agent.definition, Feature.DECLARATIONS):
-                last = get_last_valid(conn, agent_id)
-                if last is not None:
-                    required = last.required_outputs
+            harness = None if harnesses is None else harnesses.find(agent)
+            required: Mapping[str, int] = (
+                {} if harness is None else harness.required_outputs(conn, agent)
+            )
             return output_overview(
                 conn,
                 agent_id,
