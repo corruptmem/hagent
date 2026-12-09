@@ -4,6 +4,7 @@ title: 'Machine channel: operator UI over AG-UI and MCP Apps'
 status: To Do
 assignee: []
 created_date: '2026-12-08 18:06'
+updated_date: '2026-12-09 02:52'
 labels:
   - machine
   - frontend
@@ -30,3 +31,9 @@ The machine agent writes chat messages, status and progress as AG-UI events, and
 - [ ] #2 An MCP Apps view renders in a sandboxed frame and cannot read the hagent UI (test)
 - [ ] #3 The surface records the chat for Inspect, as for the other harnesses
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Spike TASK-210.1 (docs/research/2026-12-09-machine-runtime-spike.md): no runtime change.
+<!-- SECTION:NOTES:END -->

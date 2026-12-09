@@ -4,6 +4,7 @@ title: Machine versions and operator revert with the broken version mounted
 status: To Do
 assignee: []
 created_date: '2026-12-08 18:07'
+updated_date: '2026-12-09 02:53'
 labels:
   - machine
   - backup
@@ -29,3 +30,9 @@ Save versions (root file system snapshots) at agent request, before definition c
 - [ ] #2 Retention and the disk cap remove old versions (test)
 - [ ] #3 Backup exclusions apply to the export (test)
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Spike TASK-210.1 (docs/research/2026-12-09-machine-runtime-spike.md): use Incus snapshots (btrfs: 0.15 s for 2 GiB, revert 2.3 s with restart, newer snapshots kept after a revert). Mount the broken snapshot read-only at /mnt/broken as a disk device with shift=true (without shift, files show as nobody and root cannot read 0600 files; a restricted project forbids shift on host paths). Consider snapshots.schedule and snapshots.expiry. Count version disk use from the exclusive size of each snapshot. incus export has no exclusions: build the export from a snapshot path.
+<!-- SECTION:NOTES:END -->
