@@ -1,11 +1,11 @@
 ---
 id: TASK-210.8
 title: Machine default image and default agent
-status: In Progress
+status: Done
 assignee:
   - '@claude'
 created_date: '2026-12-08 18:07'
-updated_date: '2026-12-09 23:17'
+updated_date: '2026-12-09 23:32'
 labels:
   - machine
 dependencies:
@@ -53,4 +53,12 @@ Built (branch machine-image): machine-agent/ (default agent: Pydantic AI 2.80 AG
 Evidence: machine-agent 10 tests, ruff, strict mypy. Two clean builds byte-identical, fingerprint 4e4919b5e97a9a7b74b7ccbf37ed1027c5fb5dab4a135eb8641c33efc0b01aba (Incus import shows the same). VM test_machine_incus on hagent-default: 19/20; the default agent answers AG-UI chats over the forwarded port, runs a shell command, keeps the thread history; the agent adds a systemd timer through its shell tool, the timer is enabled and runs again after a machine restart. The one failure is the full-disk test: the revert test leaves the btrfs qgroups inconsistent, so the quota does not hold; after a rescan it passes alone (also on debian13 before the rescan it failed). The VM has no qgroup check timer installed.
 
 Review (2026-12-09): merged into main (709265c7) with review fix d68d7685 (httpx2 in instructions.md; tar sets owner 0 and fixed modes). AC #3 evidence is stale: the fix changes the image fingerprint. To do: build twice on the VM (this checkout and a fresh clone with umask 022), compare the fingerprints, record the new value here, and re-import the image. Review leftovers L2/L3 are in a follow-up subtask of TASK-210.
+
+2026-12-09 rebuild after review fix d68d7685: two builds, one from the main checkout (umask 002, files 664) and one from a fresh clone with umask 022 (files 644), gave the same fingerprint 5b741b9154e88369c07809c529acdb2f8e629634d7d71e35485706b29ae96cdb. Imported on the VM as hagent-default (Incus shows the same fingerprint); the old image 4e4919b5 is deleted.
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Default machine image (pinned Debian snapshot, hashed Python packages, pinned uv) and default AG-UI agent with a shell tool. Verified: machine-agent tests, VM test of chat, shell and a systemd timer across a restart, and two byte-identical builds from checkouts with different umasks (fingerprint 5b741b91…). Follow-ups in TASK-210.11.
+<!-- SECTION:FINAL_SUMMARY:END -->

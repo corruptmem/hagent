@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-07 16:00'
-updated_date: '2026-12-09 23:22'
+updated_date: '2026-12-09 23:32'
 labels:
   - performance
   - app
@@ -22,11 +22,11 @@ Each step of a code turn rewrites the full conversation snapshot (.hagent/histor
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Each step appends only its new messages; a reset or compaction writes a new base; resume and the next turn rebuild the exact message list (byte-identical request prefix, thinking blocks and tool pairs intact)
-- [ ] #2 A crash mid-turn resumes from the live log on disk without git
+- [x] #1 Each step appends only its new messages; a reset or compaction writes a new base; resume and the next turn rebuild the exact message list (byte-identical request prefix, thinking blocks and tool pairs intact)
+- [x] #2 A crash mid-turn resumes from the live log on disk without git
 - [x] #3 The app makes no commit with author app; each agent commit carries the brain folder at that moment; .hagent stays read-only to the agent
-- [ ] #4 The prune finds the run to keep from run metadata, without parsing message histories (TASK-193 AC1)
-- [ ] #5 Transcript, inspect, cold reset, ResetCompaction steps file and the snapshot-based UI keep working; old snapshot-format runs still load (migration or reader)
+- [x] #4 The prune finds the run to keep from run metadata, without parsing message histories (TASK-193 AC1)
+- [x] #5 Transcript, inspect, cold reset, ResetCompaction steps file and the snapshot-based UI keep working; old snapshot-format runs still load (migration or reader)
 - [x] #6 Write volume per turn and commit count measured before and after on a recorded long turn
 - [x] #7 Design and ADR updated in ASD-STE100
 <!-- AC:END -->
@@ -85,4 +85,6 @@ Lead decision for part 2 (2026-12-09, from the part 1 review): the app commits .
 - Tests run after the merge: test_brain_repo, test_code_brain, test_brain_commit_memory, test_backup_export, test_code_turn_tools, test_step_log, test_changelog (213 passed, 1 skipped: needs root); test_code_push, test_code_repack, test_code_cache_compaction, test_code_commit_time, test_code_guard, test_code_files (265 passed, 2 skipped: needs root); vitest Trace.test.tsx (24 passed); ruff, mypy on the changed files.
 - Open for the lead: AC3 says the app makes no commit with author app. main still gets app commits for the layout and the protected-file sync (the ADR states this). The brain commits of the app are on the brain branch with author app. AC3 is checked under the lead decision of 2026-12-09.
 - Not built: the agent repository can keep a stale main.lock after a crash in the same way. That gap is older than this task.
+
+2026-12-09 part 2 review (t189): merge; fix 4cecd773 (the agent repository refuses object-dropping steps; test_the_agent_repository_never_drops_an_object). 120 touched tests passed. Merged into main (adf08cda). AC3 is met under the lead decision: the app's brain commits go to the brain branch; main still gets app commits only for the first layout and the protected-file sync. ACs 1, 2, 4 and 5 are part 1 work, verified by the part 1 review and test_step_log, and by the full check after the part 1 merge. Follow-ups: squash bounds, back-off, brain push and the kill race in TASK-228; stale main.lock in TASK-227.
 <!-- SECTION:NOTES:END -->
