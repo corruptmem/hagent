@@ -35,7 +35,7 @@ from hagent_app.agents import store as agent_store
 from hagent_app.agents.models import Agent
 from hagent_app.code import records, turn_rows, wake_store
 from hagent_app.code.agent_toml import Declarations
-from hagent_app.code.calls import AGENT_OFF, CodeCalls
+from hagent_app.code.calls import AGENT_OFF, DEFINITION_CHANGED, CodeCalls
 from hagent_app.code.capabilities import GOAL_RETRIES, PLANNING_GUIDANCE
 from hagent_app.code.conversation import (
     AGENTS_MAX_BYTES,
@@ -137,6 +137,18 @@ from test_tool_executor import (
 )
 
 CONTROL_KITCHEN = {"level": "control", "scope": {"areas": ["kitchen"]}}
+# A scope with the kitchen and ``light.hall``, and its narrower and its
+# wider forms (TASK-203).
+KITCHEN_AND_HALL = {
+    "level": "control",
+    "scope": {"areas": ["kitchen"], "entities": ["light.hall"]},
+}
+HALL_ONLY = {"level": "control", "scope": {"entities": ["light.hall"]}}
+TURN_ON_HALL = {
+    "domain": "light",
+    "service": "turn_on",
+    "target": {"entity_id": "light.hall"},
+}
 OPERATOR = "OPERATOR_RULE: never switch the heating off."
 AGENTS_MARK = "AGENTS_RULE: keep the code small."
 
@@ -931,9 +943,12 @@ async def test_a_turned_off_agent_calls_nothing(rig: Rig) -> None:
     h.reset()
     result = await tools.run("ha.call_service", dict(TURN_ON))
     assert result.error_code == AGENT_OFF
+    again = await tools.run("ha.call_service", dict(TURN_ON))
+    assert again.error_code == AGENT_OFF
     assert h.ha.commands_of("call_service") == []
     entries = await h.audit.entries(agent.id)
-    assert entries[0].decision == "denied"
+    # Only the first refusal writes an audit row, as in ``CodeCalls``.
+    assert [e.decision for e in entries] == ["denied"]
 
 
 async def test_a_narrower_scope_applies_at_the_next_call_of_a_turn(
@@ -942,19 +957,17 @@ async def test_a_narrower_scope_applies_at_the_next_call_of_a_turn(
     """TASK-203: the operator narrows the HA scope during a turn. The next
     call is out of scope and never reaches HA."""
     h = rig.h
-    agent = await rig.agent(tools__ha=CONTROL_KITCHEN)
+    agent = await rig.agent(tools__ha=KITCHEN_AND_HALL)
     tools = _tools(h, agent, current_now=rig.runner._current_reader(agent.id))
     h.reset()
     first = await tools.run("ha.call_service", dict(TURN_ON))
     assert first.ok, first.error
     assert len(h.ha.commands_of("call_service")) == 1
-    await _set_definition(
-        h, agent, tools__ha={"level": "control", "scope": {"entities": ["light.hall"]}}
-    )
+    await _set_definition(h, agent, tools__ha=HALL_ONLY)
     h.reset()
     second = await tools.run("ha.call_service", dict(TURN_ON))
     assert not second.ok
-    assert second.error_code not in {"ok", AGENT_OFF}
+    assert second.error_code == "out_of_scope"
     assert h.ha.commands_of("call_service") == []
     entries = await h.audit.entries(agent.id)
     assert entries[0].decision == "denied"
@@ -966,7 +979,7 @@ async def test_a_narrower_scope_filters_the_next_search_of_a_turn(
     """TASK-203: a tool that filters by the scope (``ha.find_entities``)
     uses the current scope at the next call."""
     h = rig.h
-    agent = await rig.agent(tools__ha=CONTROL_KITCHEN)
+    agent = await rig.agent(tools__ha=KITCHEN_AND_HALL)
     tools = _tools(h, agent, current_now=rig.runner._current_reader(agent.id))
     first = await tools.run("ha.find_entities", {"domain": "light"})
     assert first.ok, first.error
@@ -1002,24 +1015,85 @@ async def test_a_narrower_scope_applies_to_a_call_from_code_during_a_turn(
     """TASK-203: a command of the turn calls through ``CodeCalls``. The
     same rule applies there."""
     h = rig.h
-    agent = await rig.agent(tools__ha=CONTROL_KITCHEN)
-    calls = CodeCalls(
-        h.executor.for_code(),
+    agent = await rig.agent(tools__ha=KITCHEN_AND_HALL)
+    calls = _command_calls(rig, agent)
+    h.reset()
+    first = await calls.run("ha.call_service", dict(TURN_ON))
+    assert first.ok, first.error
+    await _set_definition(h, agent, tools__ha=HALL_ONLY)
+    h.reset()
+    second = await calls.run("ha.call_service", dict(TURN_ON))
+    assert second.error_code == "out_of_scope"
+    assert h.ha.commands_of("call_service") == []
+
+
+def _command_calls(rig: Rig, agent: Agent) -> CodeCalls:
+    """The calls of a command of a turn, with the current definition."""
+    return CodeCalls(
+        rig.h.executor.for_code(),
         agent,
         "code-turn-test",
         "code_turn",
         current_now=rig.runner._current_reader(agent.id),
     )
+
+
+async def test_a_wider_scope_applies_at_the_next_turn_not_mid_turn(
+    rig: Rig,
+) -> None:
+    """TASK-203 (lead decision): a wider HA scope does not apply during a
+    running turn. A call to the new entity is denied and never reaches HA.
+    A call in the start scope still runs. The same holds when the agent
+    widens its own core: the rule does not ask who made the change."""
+    h = rig.h
+    agent = await rig.agent(tools__ha=CONTROL_KITCHEN)
+    tools = _tools(h, agent, current_now=rig.runner._current_reader(agent.id))
+    await _set_definition(h, agent, tools__ha=KITCHEN_AND_HALL)
     h.reset()
-    first = await calls.run("ha.call_service", dict(TURN_ON))
-    assert first.ok, first.error
-    await _set_definition(
-        h, agent, tools__ha={"level": "control", "scope": {"entities": ["light.hall"]}}
-    )
-    h.reset()
-    second = await calls.run("ha.call_service", dict(TURN_ON))
-    assert not second.ok
+    wider = await tools.run("ha.call_service", dict(TURN_ON_HALL))
+    assert wider.error_code == "out_of_scope"
     assert h.ha.commands_of("call_service") == []
+    entries = await h.audit.entries(agent.id)
+    assert entries[0].decision == "denied"
+    assert entries[0].agent_version == agent.version
+    start = await tools.run("ha.call_service", dict(TURN_ON))
+    assert start.ok, start.error
+    assert len(h.ha.commands_of("call_service")) == 1
+
+
+async def test_a_tool_group_turned_on_mid_turn_stays_off_for_a_command(
+    rig: Rig,
+) -> None:
+    """TASK-203: a command of the turn has no tool list. A tool group that
+    goes on during the turn stays off until the next turn."""
+    h = rig.h
+    agent = await rig.agent(tools__ha={"level": "none"})
+    calls = _command_calls(rig, agent)
+    await _set_definition(h, agent, tools__ha=CONTROL_KITCHEN)
+    h.reset()
+    result = await calls.run("ha.call_service", dict(TURN_ON))
+    assert result.error_code == "tool_off"
+    assert h.ha.commands_of("call_service") == []
+
+
+async def test_a_mixed_change_mid_turn_fails_the_call(rig: Rig) -> None:
+    """TASK-203: a change that is wider in one part and narrower in another
+    fails the call with ``definition_changed`` (fail closed). Only the
+    first refusal of the turn writes an audit row."""
+    h = rig.h
+    agent = await rig.agent(tools__ha=CONTROL_KITCHEN)
+    tools = _tools(h, agent, current_now=rig.runner._current_reader(agent.id))
+    await _set_definition(h, agent, tools__ha=HALL_ONLY)
+    h.reset()
+    hall = await tools.run("ha.call_service", dict(TURN_ON_HALL))
+    assert hall.error_code == DEFINITION_CHANGED
+    kitchen = await tools.run("ha.call_service", dict(TURN_ON))
+    assert kitchen.error_code == DEFINITION_CHANGED
+    assert h.ha.commands_of("call_service") == []
+    entries = await h.audit.entries(agent.id)
+    assert [(e.decision, e.reason_code) for e in entries] == [
+        ("denied", DEFINITION_CHANGED)
+    ]
 
 
 async def test_a_shadow_agent_turn_records_the_write_of_the_model(rig: Rig) -> None:

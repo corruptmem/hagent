@@ -28,9 +28,9 @@ class Agent:
     ``version`` is the number of the current definition version. A consumer
     that runs an invocation keeps this snapshot for the whole invocation, so
     that a change takes effect only between invocations (design section 9.6).
-    Exception (TASK-203): each tool call of a code agent runs under the
-    current definition, so a change takes effect at the next tool call
-    (``code/calls.py``).
+    Exception (TASK-203): a narrower definition of a code agent takes
+    effect at the next tool call. A wider one takes effect at the next
+    invocation (``code/calls.py``, ``call_agent``).
 
     ``definition`` is the user-owned core. ``pipeline`` is the current
     version of the agent-owned pipeline, and ``pipeline_version`` its number

@@ -197,7 +197,7 @@ from pydantic_ai_harness.work_log import WorkLog
 from hagent_app.agents.definition import SUB_AGENT_JOB
 from hagent_app.agents.service import AgentReader
 from hagent_app.code import spill_store, turn_rows
-from hagent_app.code.calls import AGENT_OFF, AGENT_OFF_TEXT, read_current
+from hagent_app.code.calls import REFUSAL_TEXT, call_agent
 from hagent_app.code.capabilities import (
     FILE_READING_GUIDANCE,
     GOAL_RETRIES,
@@ -1191,13 +1191,14 @@ class ConversationTools:
     whole turn: the model got its tool list at the start.
 
     ``current_now`` reads the current agent before each call (TASK-203).
-    The call runs under the current definition: its tool groups, its HA
-    scope and its knowledge attachments. A narrower definition thus takes
-    effect at the next tool call of a running turn. A call fails with
-    ``agent_off`` when the agent is deleted or turned off, or when the app
-    cannot read it (fail closed). When the start definition or a current
-    definition says ``shadow``, each later call of the turn is a shadow
-    call.
+    ``calls.call_agent`` picks the definition of the call: a narrower
+    definition applies at the next tool call of a running turn, a wider
+    one at the next turn. A mixed change fails the call with
+    ``definition_changed``, and a deleted, turned-off or unreadable agent
+    with ``agent_off`` (fail closed). The audit log records the first
+    refusal of each code in the turn. When the start definition or a
+    current definition says ``shadow``, each later call of the turn is a
+    shadow call.
     """
 
     executor: ToolExecutor
@@ -1210,6 +1211,9 @@ class ConversationTools:
     # The step store of the turn: each write call is marked in its tool
     # effect ledger (review B4).
     store: StepStore | None = None
+    # The refusal codes of ``call_agent`` that have their audit row in this
+    # turn.
+    audited: set[str] = field(default_factory=set)
 
     def context(
         self, tool_call_id: str | None = None, agent: Agent | None = None
@@ -1254,25 +1258,41 @@ class ConversationTools:
         tool_call_id: str | None = None,
     ) -> ToolResult:
         """Run one call through ``executor``, as a tool call of the turn:
-        it counts, and the current definition applies (TASK-203). The file
+        it counts, and ``calls.call_agent`` picks its definition
+        (TASK-203). The file
         and shell tools use an executor of their own
         (``code/repo_tools.py``)."""
         self.calls += 1
         agent = self.agent
         if self.current_now is not None:
-            current = await read_current(self.current_now)
-            if current is None:
-                return await executor.refuse(
-                    self.context(tool_call_id),
-                    name,
-                    arguments,
-                    AGENT_OFF,
-                    AGENT_OFF_TEXT,
+            found = await call_agent(self.agent, self.current_now)
+            if isinstance(found, str):
+                return await self._refuse(
+                    executor, name, arguments, found, tool_call_id
                 )
-            agent = current
-            self.shadow = self.shadow or current.definition.mode == "shadow"
+            agent = found
+            self.shadow = self.shadow or found.definition.mode == "shadow"
         return await executor.execute(
             self.context(tool_call_id, agent), name, arguments
+        )
+
+    async def _refuse(
+        self,
+        executor: ToolExecutor,
+        name: str,
+        arguments: Mapping[str, Any],
+        code: str,
+        tool_call_id: str | None,
+    ) -> ToolResult:
+        """Refuse a call with a refusal ``code`` of ``call_agent``. Only the
+        first refusal of each code in the turn writes an audit row, as in
+        ``CodeCalls``."""
+        text = REFUSAL_TEXT[code]
+        if code in self.audited:
+            return ToolResult(False, error_code=code, error=text)
+        self.audited.add(code)
+        return await executor.refuse(
+            self.context(tool_call_id), name, arguments, code, text
         )
 
     async def mark(
@@ -3957,7 +3977,7 @@ class ConversationRunner:
 
     def _current_reader(self, agent_id: str) -> Callable[[], Awaitable[Agent | None]]:
         """The reader of the current agent for each tool call of a turn
-        (TASK-203). ``calls.read_current`` refuses a deleted or turned-off
+        (TASK-203). ``calls.call_agent`` refuses a deleted or turned-off
         agent (review B3)."""
         reader = AgentReader(self.parts.db)
 
