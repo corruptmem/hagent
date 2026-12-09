@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-07 16:00'
-updated_date: '2026-12-09 15:16'
+updated_date: '2026-12-09 15:58'
 labels:
   - performance
   - app
@@ -58,4 +58,6 @@ Part 2 (later branch): no app-authored brain commits (AC3), commit ownership in 
 - Measured (dev PC, 50-step turn after 100 steps, 302 messages, 7.4 MB; deepcopy on the loop as in the capability): written 310 MB -> 7.4 MB; store time 14.4 s -> 4.2-5.3 s; traced peak of the saves 33 -> 20 MB; worst save lag 111-168 -> 67-78 ms; worst read lag at turn start 42-52 -> 8-10 ms.
 - Rollback: 0.6.0 cannot read a run that has only a step log; the next turn on 0.6.0 continues from the newest run with a snapshot file.
 Left for part 2: no app-authored brain commits (AC3), commit count before and after (AC6 second half), ADR/design for commit ownership (AC7 second half). Checks before part 2: code_turns.history_commit (inspection) and the prune rule (drops only runs that main holds) depend on the per-turn app commit. Open operator question: without app commits, an agent that never commits keeps all runs in .hagent/ (the prune cannot drop them), so the folder grows with no bound.
+
+Lead decision for part 2 (2026-12-09, from the part 1 review): the app commits .hagent to its own brain ref in a separate bare repository that only the app writes (the agent repository as an alternate object store), with git plumbing at the end of each run and no checkout; the agent's main gets no app commits; the prune drops runs that main or the brain ref holds; code_turns.history_commit points at the brain ref commit; the brain ref can be squashed if it grows. Not chosen: pruning by age and size independent of git (breaks the brain-is-the-repository decision) and an app commit on main per run (the noise part 2 removes). Fix the rewrite gap (review S2) before part 2.
 <!-- SECTION:NOTES:END -->

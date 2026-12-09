@@ -1,11 +1,11 @@
 ---
 id: TASK-220
 title: Remaining blocking work on the event loop
-status: In Progress
+status: Done
 assignee:
   - '@claude'
 created_date: '2026-12-09 08:54'
-updated_date: '2026-12-09 14:30'
+updated_date: '2026-12-09 14:42'
 labels:
   - performance
   - app
