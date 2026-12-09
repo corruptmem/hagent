@@ -30,7 +30,7 @@ run = ["uv run ruff format .", "uv run ruff check --fix ."]
 
 [tasks.typecheck]
 description = "Static type checking"
-run = "{{config_root}}/scripts/heavy uv run mypy"
+run = "HAGENT_HEAVY_CLASS=typecheck {{config_root}}/scripts/heavy uv run mypy"
 
 # pytest-xdist runs the app tests in HAGENT_TEST_WORKERS processes (default
 # 4). Each worker gets its own folder under the base temp folder. Set
@@ -55,7 +55,7 @@ run = [
 [tasks.typecheck-integration]
 description = "Static type checking of the integration (HA Core 2026.11.1)"
 dir = "integration"
-run = "{{config_root}}/scripts/heavy env UV_PROJECT_ENVIRONMENT=.venv-ha2611 uv run --no-default-groups --group ha2611 mypy"
+run = "HAGENT_HEAVY_CLASS=typecheck {{config_root}}/scripts/heavy env UV_PROJECT_ENVIRONMENT=.venv-ha2611 uv run --no-default-groups --group ha2611 mypy"
 
 [tasks.frontend]
 description = "Front end: eslint, prettier, tsc and vitest"
