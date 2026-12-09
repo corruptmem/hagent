@@ -45,7 +45,7 @@ Sources:
 | A2UI | Agent-to-User Interface: a declarative JSON format for user interfaces. A client draws it with its own widgets. |
 | SSE | Server-sent events: a stream of text events in one HTTP response. |
 | Run | One AG-UI exchange: one request to the agent endpoint and its stream of events. |
-| Sandbox origin | A second HTTP listener of the app, on its own port. It serves only agent content (section 9). |
+| Sandbox origin | An HTTP listener of the app on a port of its own for each machine agent. It serves only the content of that agent (section 9). |
 
 ## 2. Overview
 
@@ -179,7 +179,7 @@ of its own error shape that best fits it.
 | `rate_limited` | A runaway limit refused the call. | 429 | `rate_limit_error`, `rate_limited` | `rate_limit_error` | 429 | `home_assistant_error` |
 | `too_large` | The request or a result is past a size limit. | 413 | `invalid_request_error`, `too_large` | `request_too_large` | 413 | `invalid_format` |
 | `outputs_too_large` | An output change makes the outputs list too large (design section 11). | 413 | n/a | n/a | n/a | n/a |
-| `peer_*` | A peer check refused an A2A call. The codes of design section 7.7. | 403 | n/a | n/a | n/a | n/a |
+| `peer_*` | A peer check refused an A2A call. The codes of design section 7.7. The A2A error format carries the code (section 5.5). | 403 | n/a | n/a | n/a | n/a |
 | `egress_denied` | The egress allowlist refused a host. | 403 | n/a | n/a | n/a | n/a |
 | `ha_unavailable` | The HA connection is down. | 503 | n/a | n/a | 503 | `home_assistant_error` |
 | `upstream_error` | The provider or HA failed. | 502 | `api_error` | `api_error` | 500 | `home_assistant_error` |
@@ -461,6 +461,16 @@ Rules:
   port, or as an AG-UI run with the source `peer` when it has no `a2a`
   port (section 7).
 - **Budget.** The receiver pays for its own work from its own budget.
+- **Agent card.** The channel rewrites each URL in the card
+  (`supportedInterfaces[].url`) to
+  `http://127.0.0.1:3180/a2a/<agent>`, so that a stock A2A client in the
+  sender calls the channel and not a loopback port of its own machine.
+  The app makes the card of a code or pipeline receiver: its name, its
+  description, one skill "message" and the HTTP+JSON interface.
+- **Errors.** `/a2a` errors use the error format of the A2A 1.0.1
+  HTTP+JSON binding, with the hagent code (for example
+  `peer_not_accepted`) in the error details. The research did not check
+  the exact shape. TASK-210.6 checks it against `a2a-sdk` 1.4.1.
 - **Data, not instructions.** The app marks the sender in the A2A
   message metadata (`hagent.sender`: agent ID and name). It does not
   change the text.
@@ -630,18 +640,18 @@ The agent declares each port through `/ports` (section 5.6).
 
 | Mode | Who calls it | Path in the app | Opt-in | Rules |
 |---|---|---|---|---|
-| `ui` | The operator, in a frame of the agent view | sandbox origin, `/m/<agent>/<name>/...` | none | Section 9 rules for agent content. The UI shows the port as a tab or a link. |
-| `api` | The operator, and agents with a peer link | sandbox origin, `/m/<agent>/<name>/...` for the operator; `/a2a`-style proxy on the channel for agents (TASK-165) | none | The caller agent passes the peer checks of section 5.5. |
+| `ui` | The operator, in a frame of the agent view | the sandbox origin of the agent, `/<name>/...` | none | Section 9 rules for agent content. The UI shows the port as a tab or a link. |
+| `api` | The operator | the sandbox origin of the agent, `/<name>/...` | none | Section 9. Other agents cannot call an `api` port in the first version. They use A2A. TASK-165 can add agent calls with the peer checks. |
 | `a2a` | Other agents | channel `/a2a/<agent>/...` of the caller | none | Section 5.5. |
 | `agui` | The app | none (internal) | none | Section 7.1. |
 | `mcp` | The app, for MCP Apps views | none (internal) | none | Section 9. |
-| `webhook` | Outside services | main HTTP port, `/hooks/<agent>/<name>/...` | the operator, for each port | Off until the operator turns it on. The app forwards only the methods and the path prefix that the declaration names. Body limit 1 MiB. 60 calls in 60 s. Each call is a record in Report. |
+| `webhook` | Outside services | main HTTP port, `/hooks/<agent>/<name>/...` | the operator, for each port | Off until the operator turns it on. The app forwards only the methods and the path prefix that the declaration names. Body limit 1 MiB. 60 calls in 60 s. Each call is a record in Report. Each response gets the section 9 webhook headers. |
 
 Rules:
 
-- The app forwards each port through its own HTTP listener, so the
+- The app forwards each port through its own HTTP listeners, so the
   address guard (`ingress.allowed_addresses`) applies to `ui`, `api` and
-  `webhook` calls.
+  `webhook` calls, also on the sandbox origins.
 - A `webhook` port is the only mode that a caller outside the local
   network can reach, and only when the operator opens the main HTTP port
   to that caller. A change of the declaration (path or methods) puts the
@@ -656,17 +666,26 @@ the operator. The UI has no login, and the address guard passes the
 browser of the operator. Without the rules below, a page of the agent
 could call the management API as the operator.
 
-- **Separate origin.** The app serves agent content only from the
-  sandbox origin: a second HTTP listener on its own port (default: the UI
-  port plus 1). The management UI and API never serve agent content.
-- **No shared origin between agents.** Each response from the sandbox
-  origin has `Content-Security-Policy: sandbox allow-scripts allow-forms
-  allow-popups` with no `allow-same-origin`. So each page runs with an
-  opaque origin, also when the operator opens it in a new tab.
+- **One origin for each agent.** The app serves the content of a
+  machine agent only from the sandbox origin of that agent: a listener
+  port of its own, from a range in the machine harness settings
+  (default 18000 to 18999). The app gives the port at the create of the
+  agent and keeps it. The management UI and API never serve agent
+  content. Pages of two agents never share an origin, so a page of one
+  agent cannot read the ports of another agent. A `ui` page can call its
+  own `api` and `ui` ports with normal same-origin requests.
+- **The sandbox origin serves:** the `ui` and `api` ports of its agent
+  and the MCP Apps sandbox proxy page for the views of its agent. The
+  proxy page runs with `allow-same-origin`, as MCP Apps requires.
 - **Origin check.** The management API refuses each request that has an
   `Origin` header that is not the origin of the UI. A request that
   changes data must have an `Origin` header or the header
   `X-Hagent-UI: 1`. So a page of the agent cannot drive the API.
+- **Webhook responses.** A `webhook` port is on the main HTTP port, so
+  that outside services reach one address. Each webhook response gets
+  `Content-Security-Policy: sandbox` (no tokens) and
+  `X-Content-Type-Options: nosniff`. A browser then runs no script of the
+  response, also when the operator opens the link.
 - **MCP Apps views** follow the MCP Apps rules for a web host: a
   double-frame sandbox proxy on the sandbox origin, and the CSP that the
   view declares, else the strict default (`default-src 'none'`). A view
@@ -742,10 +761,10 @@ sources.
 
 | Protocol | Pinned version | Date | Source |
 |---|---|---|---|
-| AG-UI | spec 1.0; Python `ag-ui-protocol` 1.0.0, npm `@ag-ui/core` 1.0.x | 2026-09-17 (1.0.0) | [docs.ag-ui.com](https://docs.ag-ui.com), [spec 1.0](https://github.com/ag-ui-protocol/ag-ui/tree/main/docs/spec/1.0), [PyPI](https://pypi.org/project/ag-ui-protocol/) |
+| AG-UI | spec 1.0; Python `ag-ui-protocol` 1.0.0, npm `@ag-ui/core` 1.0.5 | 2026-09-17 (1.0.0), 2026-11-17 (1.0.5) | [docs.ag-ui.com](https://docs.ag-ui.com), [spec 1.0](https://github.com/ag-ui-protocol/ag-ui/tree/main/docs/spec/1.0), [PyPI](https://pypi.org/project/ag-ui-protocol/) |
 | A2A | 1.0.1, header `A2A-Version: 1.0`, HTTP+JSON binding; Python `a2a-sdk` 1.4.1 | 2026-05-28 | [a2a-protocol.org](https://a2a-protocol.org), [spec v1.0.1](https://github.com/a2aproject/A2A/blob/v1.0.1/docs/specification.md), [PyPI](https://pypi.org/project/a2a-sdk/) |
 | MCP Apps | spec 2026-01-26 (stable); npm `@modelcontextprotocol/ext-apps` 2.0.4 | 2026-01-26 (spec), 2026-10-27 (SDK) | [spec](https://github.com/modelcontextprotocol/ext-apps/blob/main/specification/2026-01-26/apps.mdx), [releases](https://github.com/modelcontextprotocol/ext-apps/releases) |
-| MCP core | 2026-07-28 | 2026-07-28 | [modelcontextprotocol.io](https://modelcontextprotocol.io/specification) |
+| MCP core | 2026-07-28 | 2026-07-28 | [spec 2026-07-28](https://modelcontextprotocol.io/specification/2026-07-28) |
 | A2UI (not chosen) | 1.0 | marked current 2026-11-06 | [a2ui.org](https://a2ui.org/specification/v1.0-a2ui/) |
 | Pydantic AI (default agent) | 2.80.0 | 2026-12-09 | [PyPI](https://pypi.org/project/pydantic-ai/) |
 | HA Core (API subset check) | 2026.12.1 | 2026-12 | [REST API](https://contributors.home-assistant.io/core/internals/rest-api/), [WebSocket API](https://contributors.home-assistant.io/core/internals/websocket-api/) |
