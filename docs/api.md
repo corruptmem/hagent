@@ -1664,7 +1664,10 @@ The page:
   3, in the order of the turn IDs. A new conversation does not start the
   count again. The chat shows `number`. It is `null` for a turn that an
   older release stored: the chat then shows the turn ID.
-- `pending_chat` lists the chat messages that wait for a turn.
+- `pending_chat` lists the chat messages that wait for a turn. While a
+  spent daily budget blocks the turn of a message, the message has
+  `budget` (TASK-199), as `code_turn.budget` of the chat timeline
+  describes it. With no spent budget, the field is absent.
 - `posts` lists the chat messages of the agent with no turn (TASK-158),
   oldest first. Handler code posts them with `self.pin`, and the migration
   of TASK-158 makes them from the open operator questions. A page holds
@@ -3065,6 +3068,18 @@ with `type` `epoch` marks the start of a history epoch.
   operator turn while the daily budget of the agent is spent (TASK-142):
   the message runs because a person sent it, and its cost still counts.
   The UI shows that text.
+- `code_turn.budget` is set on a `pending` message while a spent daily
+  budget blocks its turn (TASK-199). It names one budget:
+  `{"scope", "agent_id", "budget_usd", "spent_usd", "needed_usd",
+  "resets_at"}`. `scope` is `agent` or `installation`. When both are
+  spent, the installation budget wins. An operator message skips the agent
+  budgets (TASK-142), so only the installation budget blocks it. An agent
+  budget can be the budget of an ancestor: `agent_id` names the agent that
+  owns it. The installation budget has no `agent_id`. `needed_usd` is the
+  amount that the next call needs. It is absent when the app does not
+  know it. When the budget is free again, the field goes away. The UI
+  then shows "Waiting for more agent budget" or "Waiting for more
+  installation budget", the amounts, and a link to the budget setting.
 - `invocation_id` opens the trace ("Read an invocation trace").
 - The timeline leaves out an invocation of another source that the router
   refused at once (for example `busy`). That invocation never reached the

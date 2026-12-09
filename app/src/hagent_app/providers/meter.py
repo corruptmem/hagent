@@ -73,7 +73,7 @@ from __future__ import annotations
 import json
 import logging
 import sqlite3
-from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
 from contextlib import asynccontextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, replace
@@ -237,6 +237,36 @@ class SpentBudget:
         if self.agent_id is not None:
             data["agent_id"] = self.agent_id
         return data
+
+    def wait_data(self) -> dict[str, Any]:
+        """The JSON form for a chat message that waits for this budget
+        (TASK-199): ``to_data`` and the amount that the next call needs,
+        when the meter knows it."""
+        data = self.to_data()
+        if self.needed_usd is not None:
+            data["needed_usd"] = float(self.needed_usd)
+        return data
+
+
+# The spent budget that blocks a waiting chat message (TASK-199): the agent
+# ID and the operator flag of the message give the JSON form of
+# ``SpentBudget.wait_data``, or ``None`` when no budget blocks it.
+type BudgetWait = Callable[[str, bool], Awaitable[dict[str, Any] | None]]
+
+
+def blocking_budget(
+    spent: Sequence[SpentBudget], *, operator: bool
+) -> SpentBudget | None:
+    """The spent budget that a waiting chat message shows (TASK-199). The
+    installation budget wins over an agent budget. An operator message
+    skips the agent budgets (TASK-142): only the installation budget
+    blocks it. ``None`` when no budget blocks the message."""
+    for budget in spent:
+        if budget.scope == "installation":
+            return budget
+    if operator:
+        return None
+    return spent[0] if spent else None
 
 
 @dataclass(slots=True)

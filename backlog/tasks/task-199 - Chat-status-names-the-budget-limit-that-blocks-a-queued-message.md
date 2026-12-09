@@ -1,9 +1,11 @@
 ---
 id: TASK-199
 title: Chat status names the budget limit that blocks a queued message
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - '@claude'
 created_date: '2026-12-07 15:44'
+updated_date: '2026-12-09 04:41'
 labels:
   - ui
 dependencies: []
@@ -25,3 +27,12 @@ A chat message to an agent that a daily budget hold blocks shows 'waiting for a 
 - [ ] #4 The status returns to the normal text when the hold clears
 - [ ] #5 Wording is plain human text, not internal terms such as 'hold' or 'held by budget'; frontend and API tests cover both cases
 <!-- AC:END -->
+
+## Implementation Plan
+
+<!-- SECTION:PLAN:BEGIN -->
+1. App: a budget_wait callback on the code component (bound in app.py from meter.spent_budgets): the budget that blocks a waiting chat message, installation first; an operator message only by the installation budget.
+2. Chat API (_code_states) and transcript pending_chat add a 'budget' object (scope, agent_id, needed_usd, spent_usd, budget_usd) to a pending message while a budget blocks it.
+3. Frontend: Entries status and the PendingBubble read 'Waiting for more agent budget' / 'Waiting for more installation budget', with needed, spent and limit, and a link to the agent definition or to Settings. Normal text when no budget.
+4. Tests: API tests for agent, installation (wins) and cleared; frontend tests for both cases. docs/api.md, changes/TASK-199.md.
+<!-- SECTION:PLAN:END -->

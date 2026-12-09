@@ -1763,6 +1763,23 @@ export interface CodeTurnState {
   state: "pending" | "running" | "queued" | "ended";
   reason: string | null;
   turn_id: number | null;
+  /** The spent daily budget that blocks a pending message (TASK-199). */
+  budget?: BudgetWait | null;
+}
+
+/**
+ * A spent daily budget that blocks a waiting chat message (TASK-199). An
+ * agent budget can be the budget of an ancestor (`agent_id`).
+ * `needed_usd` is the amount that the next call needs, when the app knows
+ * it.
+ */
+export interface BudgetWait {
+  scope: "agent" | "installation";
+  agent_id?: string;
+  budget_usd: number;
+  spent_usd: number;
+  needed_usd?: number;
+  resets_at: string;
 }
 
 /** The start of a history epoch in the chat timeline. */

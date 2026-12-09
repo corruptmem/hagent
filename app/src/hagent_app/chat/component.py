@@ -32,7 +32,7 @@ from hagent_app.harness.descriptor import Feature, has
 from hagent_app.http.errors import ApiError
 from hagent_app.pipeline.turns.component import TurnsUnavailableError
 from hagent_app.providers.errors import BudgetExceededError
-from hagent_app.providers.meter import OperatorTurn, current_operator
+from hagent_app.providers.meter import BudgetWait, OperatorTurn, current_operator
 from hagent_app.router.errors import RouterNotRunningError
 from hagent_app.router.models import AGENT_OFF, InvocationRequest
 
@@ -78,6 +78,11 @@ class ChatComponent:
         # The state of a chat message of a code agent that waits for its
         # conversation turn (TASK-68, ``CodeComponent.chat_state``).
         self.code_state: Callable[[str], dict[str, Any] | None] | None = None
+        # The operator flag of a waiting chat message of a code agent
+        # (``CodeComponent.chat_operator``) and the spent budget that blocks
+        # it (``budget_wait``, TASK-199). The app binds them.
+        self.code_operator: Callable[[str], bool] = lambda _ident: False
+        self.budget_wait: BudgetWait | None = None
         self.code_wait_seconds = CODE_WAIT_SECONDS
         # The checks of the model choice of a message (TASK-161).
         self.model_check = ModelChoiceCheck()
@@ -204,6 +209,15 @@ class ChatComponent:
     def pending(self, invocation_id: str) -> dict[str, Any] | None:
         """The turn state of a chat message of a code agent, or ``None``."""
         return None if self.code_state is None else self.code_state(invocation_id)
+
+    async def blocking_budget(
+        self, agent_id: str, invocation_id: str
+    ) -> dict[str, Any] | None:
+        """The spent budget that blocks a waiting chat message of a code
+        agent, or ``None`` (TASK-199)."""
+        if self.budget_wait is None:
+            return None
+        return await self.budget_wait(agent_id, self.code_operator(invocation_id))
 
     async def review(self, agent_id: str) -> str:
         """Submit a review invocation now. Return the invocation ID.

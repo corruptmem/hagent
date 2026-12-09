@@ -1662,6 +1662,16 @@ export const BUDGET_TEXT = {
   noDataLabel: (name: string) => `Budget today of ${name}: no data`,
 } as const;
 
+/** The status of a chat message that a daily budget blocks (TASK-199). */
+export const BUDGET_WAIT_TEXT = {
+  agent: "Waiting for more agent budget",
+  installation: "Waiting for more installation budget",
+  needs: (amount: string) => `The next call needs ${amount}.`,
+  spent: (spent: string, limit: string) => `Spent today: ${spent} of ${limit}.`,
+  changeAgent: "Change the agent budget",
+  changeInstallation: "Change the installation budget",
+} as const;
+
 /** Built-in items: the reference store (task-31.3). */
 export const BUILTIN = {
   mark: "Built-in",

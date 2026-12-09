@@ -76,7 +76,7 @@ class ChatApi:
         except queries.CursorError as err:
             raise ApiError(400, "invalid_query", str(err)) from err
         if has(agent.definition, Feature.CONVERSATION):
-            self._code_states(page["entries"])
+            await self._code_states(agent_id, page["entries"])
         return self._json(
             {"agent_id": agent_id, "agent_enabled": agent.enabled, **page}
         )
@@ -97,9 +97,11 @@ class ChatApi:
         )
         return self._json(sent, status=202)
 
-    def _code_states(self, entries: list[dict[str, Any]]) -> None:
+    async def _code_states(self, agent_id: str, entries: list[dict[str, Any]]) -> None:
         """Mark each running chat message of a code agent that waits for
-        its conversation turn as ``pending``, with the reason (TASK-68)."""
+        its conversation turn as ``pending``, with the reason (TASK-68).
+        While a spent daily budget blocks it, ``code_turn.budget`` names
+        that budget (TASK-199)."""
         for entry in entries:
             if entry.get("source") != queries.CHAT_SOURCE:
                 continue
@@ -111,6 +113,11 @@ class ChatApi:
             entry["code_turn"] = found
             if found.get("state") == "pending":
                 entry["status"] = "pending"
+                budget = await self._component.blocking_budget(
+                    agent_id, entry["invocation_id"]
+                )
+                if budget is not None:
+                    entry["code_turn"] = {**found, "budget": budget}
 
     async def review(self, request: web.Request) -> web.Response:
         """POST: a review invocation now (202)."""

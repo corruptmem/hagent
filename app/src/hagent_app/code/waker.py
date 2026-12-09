@@ -1426,6 +1426,12 @@ class Waker:
             return None
         return {"state": wait.state, "reason": wait.reason, "turn_id": wait.turn_id}
 
+    def chat_operator(self, invocation_id: str) -> bool:
+        """True when the waiting chat message carries the typed operator
+        flag (TASK-142). The budget status of the chat reads it (TASK-199)."""
+        wait = self._chats.get(invocation_id)
+        return wait is not None and wait.operator
+
     def forget_chat(self, invocation_id: str) -> None:
         """Drop the ticket of a chat message (its caller stopped waiting).
         The message stays in the wake."""
