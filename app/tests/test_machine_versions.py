@@ -305,14 +305,28 @@ async def test_retention_keeps_the_newest_and_drops_old_versions(
                     "devices": {},
                 }
             )
-            # The old broken version is at /mnt/broken: it goes too, and the
-            # device goes first.
-            await b.machines.mount_broken(AGENT, old_broken)
+            # An old broken version at /mnt/broken stays: retention never
+            # removes the source of /mnt/broken (review S2).
+            mounted = b.add_snap("before_revert", START - 32 * day)
+            await b.machines.mount_broken(AGENT, mounted)
             await b.versions.tick([AGENT])
             left = set(b.snaps())
-            assert left >= {*sched[:2], *agent[:2], new_def, new_broken, foreign}
+            assert left >= {
+                *sched[:2],
+                *agent[:2],
+                new_def,
+                new_broken,
+                mounted,
+                foreign,
+            }
             assert left.isdisjoint({*sched[2:], agent[2], old_def, old_broken})
-            assert BROKEN_DEVICE not in fake.instances[b.name]["devices"]
+            assert b.fake.instances[b.name]["devices"][BROKEN_DEVICE] == (
+                broken_device(b.machines.paths(AGENT), mounted)
+            )
+            # After the operator removes /mnt/broken, the next tick removes it.
+            assert await b.versions.unmount(AGENT)
+            await b.versions.tick([AGENT])
+            assert mounted not in b.snaps()
         finally:
             await b.versions.close()
             await b.machines._incus.close()
@@ -336,21 +350,22 @@ async def test_the_cap_drops_scheduled_versions_then_agent_versions(
             s_new = b.add_snap("schedule", START - 6 * hour, GIB)
             d = b.add_snap("definition_change", START - 5 * hour, GIB)
             # 5 GiB > 4 GiB: the oldest scheduled version goes (4 GiB, still
-            # at the cap), then the newer one (3 GiB). The agent versions
-            # stay. Then the save fits.
+            # at the cap). The newest scheduled version stays, so the oldest
+            # agent version goes next (3 GiB). Then the save fits.
             await b.versions.save(AGENT, "agent")
             left = set(b.snaps())
-            assert {a_old, a_new, d} <= left
-            assert left.isdisjoint({s_old, s_new})
+            assert {s_new, a_new, d} <= left
+            assert left.isdisjoint({s_old, a_old})
             # The definition-change versions alone fill the cap: retention
-            # cannot remove them, so the save fails with too_large.
+            # cannot make room, so the save fails with too_large and removes
+            # nothing (review B1).
             for i in range(4):
                 b.add_snap("definition_change", START - i * hour, GIB)
+            before = set(b.snaps())
             with pytest.raises(VersionError) as err:
                 await b.versions.save(AGENT, "agent")
             assert err.value.code == "too_large"
-            # The agent versions went first.
-            assert a_old not in b.snaps()
+            assert set(b.snaps()) == before
             # A broken version skips the cap: the revert must keep it.
             broken = await b.versions.save(AGENT, "before_revert")
             assert broken.id in b.snaps()
@@ -791,3 +806,186 @@ async def test_the_version_routes_refuse_an_agent_of_another_harness(
     assert not MACHINE.owns(agent.definition)
     response = await env.api.get(f"/api/agents/{agent.id}/machine/versions")
     assert response.status == 404
+
+
+# ------------------------------------------------------- review fixes
+
+
+async def test_the_cap_keeps_the_newest_good_versions_beside_a_big_broken_version(
+    box: Box,
+) -> None:
+    """Review B1: a broken version that fills the cap alone does not make
+    the hourly task remove the good versions."""
+    hour = timedelta(hours=1)
+    s = box.add_snap("schedule", START - 3 * hour, GIB)
+    a = box.add_snap("agent", START - 2 * hour, GIB)
+    broken = box.add_snap("before_revert", START - hour, 11 * GIB)
+    await box.versions.tick([AGENT])
+    left = box.snaps()
+    assert {s, a, broken} <= set(left)
+    # The scheduled save does not fit: the tick removes nothing.
+    assert len(left) == 3
+
+
+async def test_a_save_that_does_not_fit_keeps_the_only_good_version(
+    box: Box,
+) -> None:
+    """Review B1: a save that fails with too_large removes nothing."""
+    hour = timedelta(hours=1)
+    a = box.add_snap("agent", START - 2 * hour, GIB)
+    d = box.add_snap("definition_change", START - hour, 10 * GIB)
+    with pytest.raises(VersionError) as err:
+        await box.versions.save(AGENT, "agent")
+    assert err.value.code == "too_large"
+    assert "definition-change" in err.value.message
+    assert box.snaps() == [a, d]
+
+
+async def test_the_cap_never_removes_the_newest_scheduled_or_agent_version(
+    tmp_path: Path,
+) -> None:
+    db = await Database.open(tmp_path / "db.sqlite")
+    await db.run(_agent_row)
+    async with short_dir() as folder, fake_incus(folder) as fake:
+        root = folder / "m"
+        root.mkdir()
+        b = await _box(fake, root, db, version_cap_gib=2)
+        try:
+            hour = timedelta(hours=1)
+            s_old = b.add_snap("schedule", START - 5 * hour, GIB)
+            s_new = b.add_snap("schedule", START - 4 * hour, GIB)
+            a_old = b.add_snap("agent", START - 3 * hour, GIB)
+            a_new = b.add_snap("agent", START - 2 * hour, GIB)
+            # 4 GiB > 2 GiB: the old scheduled version goes, then the old
+            # agent version. The newest of each reason stays.
+            await b.versions.tick([AGENT])
+            left = set(b.snaps())
+            assert {s_new, a_new} <= left
+            assert left.isdisjoint({s_old, a_old})
+        finally:
+            await b.versions.close()
+            await b.machines._incus.close()
+            await db.close()
+
+
+async def test_a_mount_failure_after_the_restore_finishes_the_revert(
+    box: Box, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Review S1: /mnt/broken is an option. When Incus refuses it, the
+    revert still starts the machine, sends the wake run and says that
+    /mnt/broken is not there."""
+    target = await box.versions.save(AGENT, "agent", "good")
+    box.clock.now += timedelta(minutes=5)
+
+    async def refuse(*_: Any) -> None:
+        raise IncusError(500, "mount failed")
+
+    monkeypatch.setattr(box.machines, "mount_broken", refuse)
+    result = await box.versions.revert(AGENT, target.id, mount_broken=True)
+    instance = box.fake.instances[box.name]
+    assert instance["restored"] == target.id
+    assert instance["status"] == "Running"
+    assert result.started
+    assert not result.mounted
+    assert BROKEN_DEVICE not in instance["devices"]
+    await wait_until(lambda: len(box.wakes) == 1)
+    assert box.wakes[0][1]["broken_mounted"] is False
+    assert box.wakes[0][1]["broken_path"] is None
+
+
+async def test_a_failure_after_the_restore_goes_back_to_the_broken_version(
+    box: Box, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Review S1: when the outer shell cannot set its values after the
+    restore, it restores the broken version, starts the machine again and
+    then gives the error to the operator."""
+    target = await box.versions.save(AGENT, "agent", "good")
+    box.clock.now += timedelta(minutes=5)
+    incus = box.machines._incus
+    real = incus.remove_device
+    fail = {"on": True}
+
+    async def remove_device(*args: Any) -> bool:
+        if fail["on"]:
+            fail["on"] = False
+            raise IncusError(500, "the device update failed")
+        return await real(*args)
+
+    monkeypatch.setattr(incus, "remove_device", remove_device)
+    with pytest.raises(IncusError, match="device update"):
+        await box.versions.revert(AGENT, target.id, mount_broken=False)
+    instance = box.fake.instances[box.name]
+    broken = [n for n in box.snaps() if reason_of(n) == "before_revert"]
+    assert len(broken) == 1
+    assert instance["restored"] == broken[0]
+    assert instance["status"] == "Running"
+    await asyncio.sleep(0.05)
+    assert box.wakes == []
+
+
+async def test_a_stop_that_fails_starts_the_machine_again(
+    box: Box, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Review N5: the stop is part of the revert. A stop that fails after
+    the machine stopped does not leave an agent that is on with a stopped
+    machine."""
+    target = await box.versions.save(AGENT, "agent")
+    real = box.machines.stop
+
+    async def stop(agent_id: str, *, force: bool = False) -> None:
+        await real(agent_id, force=force)
+        raise IncusError(500, "the stop answer got lost")
+
+    monkeypatch.setattr(box.machines, "stop", stop)
+    with pytest.raises(IncusError, match="stop answer"):
+        await box.versions.revert(AGENT, target.id, mount_broken=False)
+    assert box.fake.instances[box.name]["status"] == "Running"
+
+
+def test_the_pool_dir_follows_the_pool() -> None:
+    """Review N1: the default pool path uses the pool name."""
+    assert MachineConfig(pool="other").pool_dir == "/var/lib/incus/storage-pools/other"
+    assert MachineConfig().pool_dir == "/var/lib/incus/storage-pools/machines"
+    assert MachineConfig(pool="other", pool_dir="/srv/p").pool_dir == "/srv/p"
+
+
+async def test_a_definition_change_after_a_restart_saves_a_version(
+    env: Env,
+) -> None:
+    """Review N2: the app keeps no definition version in memory, so a
+    change that arrives just after a restart saves a version too."""
+    agent = await env.machine_agent()
+    getattr(env.machine, "_seen_versions", {}).clear()  # as after a restart
+    data = json.loads(agent.definition.to_json())
+    data["operator_instructions"] = "Keep the logs short."
+    await env.h.agents.update(agent.id, AgentDefinition.from_json(json.dumps(data)))
+    await wait_until(lambda: len(_snaps(env, agent.id)) == 1)
+
+
+async def test_the_wake_run_is_not_sent_twice_after_a_headers_timeout(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Review N4: after a headers timeout the agent can have taken the run,
+    so the app sends no second wake run. A connect fault gets more tries."""
+    from hagent_app.machine import component as component_mod  # noqa: PLC0415
+    from hagent_app.machine.endpoint import (  # noqa: PLC0415
+        EndpointBusyError,
+        EndpointTakenError,
+    )
+
+    monkeypatch.setattr(component_mod, "WAKE_RETRY_SECONDS", (0.0, 0.0))
+    calls: list[str] = []
+    errors: list[Exception] = []
+
+    async def deliver(agent_id: str, **_: Any) -> Any:
+        calls.append(agent_id)
+        raise errors.pop(0)
+
+    monkeypatch.setattr(env.machine, "deliver", deliver)
+    errors.append(EndpointTakenError("no headers"))
+    await env.machine._wake_reverted("a1", {"event": "reverted"})
+    assert calls == ["a1"]
+    calls.clear()
+    errors.extend([EndpointBusyError("no port"), EndpointTakenError("no headers")])
+    await env.machine._wake_reverted("a1", {"event": "reverted"})
+    assert calls == ["a1", "a1"]

@@ -450,16 +450,21 @@ class Machines:
                     raise
 
     async def restore(self, agent_id: str, snapshot: str) -> None:
-        """Restore ``snapshot`` into the stopped machine. The restore brings
-        back the config and the devices of the snapshot, so the outer shell
-        sets its own values again: the limits and the root disk of the
-        settings, no ``/mnt/broken`` (its source can be gone), and no
-        reserve."""
+        """Restore ``snapshot`` into the stopped machine (the Incus restore
+        only). Then call ``reset_after_restore``."""
+        paths = self.paths(agent_id)
+        async with self._lock(paths.machine):
+            await self._restore(paths, snapshot)
+
+    async def reset_after_restore(self, agent_id: str) -> None:
+        """Set the values of the outer shell again after a restore. The
+        restore brings back the config and the devices of the snapshot: so
+        the limits and the root disk of the settings, no ``/mnt/broken``
+        (its source can be gone), and no reserve."""
         paths = self.paths(agent_id)
         async with self._lock(paths.machine):
             data = await self._incus.instance(paths.machine)
             base = int((data.get("config") or {})["security.idmap.base"])
-            await self._restore(paths, snapshot)
             await self._incus.patch(
                 paths.machine,
                 {

@@ -35,7 +35,11 @@ from hagent_app.machine.channel import ChannelServer, ChannelServices
 from hagent_app.machine.check import machine_config
 from hagent_app.machine.client_dir import write_client_dir
 from hagent_app.machine.config import MachineConfig
-from hagent_app.machine.endpoint import EndpointBusyError, Endpoints
+from hagent_app.machine.endpoint import (
+    EndpointBusyError,
+    Endpoints,
+    EndpointTakenError,
+)
 from hagent_app.machine.ha_api import HAFailure, HAGateway, HAServices
 from hagent_app.machine.harness import MachineHarness
 from hagent_app.machine.incus import IncusClient, IncusError
@@ -106,7 +110,6 @@ class MachineComponent:
         self.channel: ChannelServer | None = None
         # The definition version that each machine agent had at its last
         # converge: a higher one is a definition change (TASK-210.7).
-        self._seen_versions: dict[str, int] = {}
         self._reader: AgentReader | None = None
         self._config: MachineConfig | None = None
         self._tasks: list[asyncio.Task[None]] = []
@@ -303,9 +306,9 @@ class MachineComponent:
     async def _version_before_change(
         self, agent_id: str, version: int, updated: bool
     ) -> None:
-        seen = self._seen_versions.get(agent_id)
-        self._seen_versions[agent_id] = version
-        if not updated or seen is None or version <= seen or self.versions is None:
+        # ``definition_changed`` compares with the version records in the
+        # database, so a restart loses nothing (review N2).
+        if not updated or self.versions is None:
             return
         try:
             await self.versions.definition_changed(agent_id, version)
@@ -353,6 +356,14 @@ class MachineComponent:
                     invocation_id=None,
                     source="wake",
                 )
+            except EndpointTakenError as err:
+                # The agent can have taken the run: no second send.
+                _LOG.warning(
+                    "the reverted wake run of agent %s got no answer: %s",
+                    agent_id,
+                    err,
+                )
+                return
             except EndpointBusyError as err:
                 if wait is None:
                     _LOG.warning(
@@ -400,7 +411,6 @@ class MachineComponent:
             )
 
     async def _remove(self, agent_id: str) -> None:
-        self._seen_versions.pop(agent_id, None)
         if self.channel is not None:
             await self.channel.close(agent_id)
         # The store deleted the origin row with the agent: free its port

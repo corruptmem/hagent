@@ -146,7 +146,7 @@ guardrail.
 | `disk_gib` | 10 | Disk limit of the root file system. |
 | `disk_reserve_mib` | 64 | The reserve that the app adds to a full disk, so that the machine can start. |
 | `timeout_seconds` | 120 | The time limit of one Incus operation. |
-| `pool_dir` | `/var/lib/incus/storage-pools/machines` | The host path of the pool. `/mnt/broken` and the export use the snapshots below it. |
+| `pool_dir` | `/var/lib/incus/storage-pools/<pool>` | The host path of the pool. The default follows `pool`. `/mnt/broken` and the export use the snapshots below it. |
 | `version_cap_gib` | 10 | The version disk cap of a machine: the sum of the exclusive sizes of its versions. |
 | `versions_scheduled` | 14 | The daily versions that retention keeps. |
 | `versions_agent` | 20 | The agent versions that retention keeps. |

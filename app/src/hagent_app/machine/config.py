@@ -58,7 +58,8 @@ class MachineConfig:
     - ``origin_port_first``, ``origin_port_last``: the range of the
       listener ports of the sandbox origins, one port for each machine
       agent (TASK-210.5).
-    - ``pool_dir``: the host path of the pool. Incus keeps the snapshots
+    - ``pool_dir``: the host path of the pool. The default is
+      ``/var/lib/incus/storage-pools/<pool>``. Incus keeps the snapshots
       of a machine below ``containers-snapshots/``. The ``/mnt/broken``
       device takes its source from there, and the export reads it
       (TASK-210.7).
@@ -91,7 +92,7 @@ class MachineConfig:
     origin_host: str = "0.0.0.0"  # noqa: S104 - the address guard applies
     origin_port_first: int = 18000
     origin_port_last: int = 18999
-    pool_dir: str = "/var/lib/incus/storage-pools/machines"
+    pool_dir: str = ""
     version_cap_gib: int = 10
     versions_scheduled: int = 14
     versions_agent: int = 20
@@ -106,6 +107,11 @@ class MachineConfig:
         if not SAFE_PATH.match(self.root_dir):
             msg = f"machine.root_dir is not a safe absolute path: {self.root_dir!r}"
             raise ValueError(msg)
+        if not self.pool_dir:
+            # The default follows the pool name (review N1).
+            object.__setattr__(
+                self, "pool_dir", f"/var/lib/incus/storage-pools/{self.pool}"
+            )
         if not SAFE_PATH.match(self.pool_dir):
             msg = f"machine.pool_dir is not a safe absolute path: {self.pool_dir!r}"
             raise ValueError(msg)

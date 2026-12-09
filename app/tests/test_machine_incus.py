@@ -39,6 +39,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import contextlib
 import io
 import json
 import os
@@ -480,11 +481,24 @@ async def test_an_agui_round_trip(live: Live) -> None:
     assert any(r["run_id"] == state.run_id for r in recorded)
 
 
-async def test_a_revert_shows_the_broken_version_at_mnt_broken(  # noqa: PLR0915 - one scenario
+async def test_a_revert_shows_the_broken_version_at_mnt_broken(
     live: Live,
 ) -> None:
     """TASK-210.7, AC #1: the operator reverts the machine, and the agent
-    reads its old files at /mnt/broken."""
+    reads its old files at /mnt/broken. The later tests expect a machine
+    without versions, so the test removes /mnt/broken and each version
+    also after a failure (review N6)."""
+    try:
+        await _revert_scenario(live)
+    finally:
+        with contextlib.suppress(Exception):
+            await live.versions.unmount(AGENT)
+        for snap in await live.machines.snapshots(AGENT):
+            with contextlib.suppress(Exception):
+                await live.versions.delete(AGENT, str(snap["name"]))
+
+
+async def _revert_scenario(live: Live) -> None:  # noqa: PLR0915 - one scenario
     url = "http://127.0.0.1:3180"
     code, _, err = await sh(
         live,
@@ -573,8 +587,6 @@ async def test_a_revert_shows_the_broken_version_at_mnt_broken(  # noqa: PLR0915
     await live.versions.delete(AGENT, result.broken)
     names_left = {s["name"] for s in await live.machines.snapshots(AGENT)}
     assert names_left == {good["id"]}
-    # The later tests expect a machine without versions.
-    await live.versions.delete(AGENT, good["id"])
 
 
 async def test_opt_hagent_is_read_only(live: Live) -> None:

@@ -47,7 +47,18 @@ function versions(mounted: string | null): MachineVersions {
   };
 }
 
-function machineApp(mounted: string | null = null) {
+function machineApp(
+  mounted: string | null = null,
+  revertAnswer: { status: number; body: unknown } = {
+    status: 200,
+    body: {
+      version: "agent-20261209t120000z-aaaaaa",
+      broken_version: "broken-20261209t130000z-cccccc",
+      broken_mounted: true,
+      started: true,
+    },
+  },
+) {
   const agent = makeAgent();
   return fakeApi((call) => {
     const path = call.path.split("?")[0] ?? "";
@@ -61,16 +72,7 @@ function machineApp(mounted: string | null = null) {
       };
     if (call.method === "GET" && path === `${BASE}/versions`)
       return { status: 200, body: versions(mounted) };
-    if (call.method === "POST" && path.endsWith("/revert"))
-      return {
-        status: 200,
-        body: {
-          version: "agent-20261209t120000z-aaaaaa",
-          broken_version: "broken-20261209t130000z-cccccc",
-          broken_mounted: true,
-          started: true,
-        },
-      };
+    if (call.method === "POST" && path.endsWith("/revert")) return revertAnswer;
     if (call.method === "DELETE") return { status: 200, body: null };
     return undefined;
   });
@@ -167,5 +169,58 @@ describe("the machine screen (TASK-210.7)", () => {
           c.path === `${BASE}/versions/broken-20261209t120500z-bbbbbb`,
       ),
     ).toBe(true);
+  });
+
+  it("says when /mnt/broken did not come up after a revert", async () => {
+    machineApp(null, {
+      status: 200,
+      body: {
+        version: "agent-20261209t120000z-aaaaaa",
+        broken_version: "broken-20261209t130000z-cccccc",
+        broken_mounted: false,
+        started: true,
+      },
+    });
+    renderApp(`/agents/${AGENT_ID}/code`);
+    const table = await screen.findByRole("table", {
+      name: "Machine versions",
+    });
+    await userEvent.click(
+      at(within(table).getAllByRole("button", { name: "Revert" }), 1),
+    );
+    const dialog = screen.getByRole("dialog", { name: "Revert the machine" });
+    await userEvent.click(
+      within(dialog).getByRole("button", { name: "Revert" }),
+    );
+    expect(await screen.findByText(/^Reverted to/)).toHaveTextContent(
+      /could not show it at \/mnt\/broken/,
+    );
+  });
+
+  it("shows no old error when the revert dialog opens again", async () => {
+    machineApp(null, {
+      status: 502,
+      body: { error: { code: "incus_error", message: "restore failed" } },
+    });
+    renderApp(`/agents/${AGENT_ID}/code`);
+    const table = await screen.findByRole("table", {
+      name: "Machine versions",
+    });
+    const open = () =>
+      userEvent.click(
+        at(within(table).getAllByRole("button", { name: "Revert" }), 1),
+      );
+    await open();
+    let dialog = screen.getByRole("dialog", { name: "Revert the machine" });
+    await userEvent.click(
+      within(dialog).getByRole("button", { name: "Revert" }),
+    );
+    expect(await within(dialog).findByText(/restore failed/)).toBeVisible();
+    await userEvent.click(
+      within(dialog).getByRole("button", { name: "Cancel" }),
+    );
+    await open();
+    dialog = screen.getByRole("dialog", { name: "Revert the machine" });
+    expect(within(dialog).queryByText(/restore failed/)).toBeNull();
   });
 });

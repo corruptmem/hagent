@@ -14,9 +14,10 @@ definition-change version and the time of each agent save.
 - Retention: the newest scheduled and agent versions stay; a
   definition-change version and a broken version stay for a number of
   days. Past the disk cap, the oldest scheduled version goes first, then
-  the oldest agent version. The outer shell removes each version itself;
-  Incus never expires one, so Incus never removes the source of
-  ``/mnt/broken``.
+  the oldest agent version; the newest of each stays, and the cap removes
+  nothing when the other versions fill it alone. The outer shell removes
+  each version itself; Incus never expires one, and retention never
+  removes the version at ``/mnt/broken``.
 - Disk use: the sum of the exclusive sizes (Incus ``size`` on btrfs).
   A new snapshot has almost no exclusive data: it grows when the machine
   changes its files. So the cap check runs before each save and in the
@@ -162,16 +163,35 @@ class _Snap:
     bytes: int
 
 
+@dataclass(frozen=True, slots=True)
+class Retention:
+    """The result of the retention rules: the versions to remove, in order,
+    and the disk use after their removal."""
+
+    victims: list[str]
+    used: int
+    # The disk use that the cap cannot remove: definition-change and broken
+    # versions, the mounted version and the newest scheduled and agent
+    # versions.
+    kept: int
+
+
 def retention_victims(
     snaps: list[_Snap],
     *,
     now: datetime,
     config: MachineConfig,
     adding: Reason | None = None,
-) -> list[str]:
-    """The versions that retention removes, in order. ``adding`` is the
-    reason of a version that a save adds next: retention keeps room for
-    it."""
+    mounted: str | None = None,
+) -> Retention:
+    """Apply the retention rules. ``adding`` is the reason of a version
+    that a save adds next: retention keeps room for it. ``mounted`` is the
+    version at ``/mnt/broken``: retention never removes it.
+
+    The cap removes the oldest scheduled versions first, then the oldest
+    agent versions. It never removes the newest scheduled version or the
+    newest agent version. When the versions that the cap cannot remove
+    fill the cap alone, the cap removes nothing (review B1)."""
     ordered = sorted(snaps, key=lambda s: (s.time, s.name))
     days = timedelta(days=config.version_days)
     victims: list[str] = []
@@ -179,28 +199,48 @@ def retention_victims(
         "schedule": config.versions_scheduled,
         "agent": config.versions_agent,
     }
+    newest: set[str] = set()
     for reason, count in keep.items():
         if reason == adding:
             count -= 1  # noqa: PLW2901 - room for the new version
         of_reason = [s for s in ordered if s.reason == reason]
-        victims.extend(s.name for s in of_reason[: max(0, len(of_reason) - count)])
+        victims.extend(
+            s.name
+            for s in of_reason[: max(0, len(of_reason) - count)]
+            if s.name != mounted
+        )
+        if of_reason:
+            newest.add(of_reason[-1].name)
     victims.extend(
         s.name
         for s in ordered
-        if s.reason in {"definition_change", "before_revert"} and now - s.time > days
+        if s.reason in {"definition_change", "before_revert"}
+        and now - s.time > days
+        and s.name != mounted
     )
-    used = sum(s.bytes for s in ordered if s.name not in victims)
+    left = [s for s in ordered if s.name not in victims]
+    used = sum(s.bytes for s in left)
+    candidates = [
+        s
+        for reason in ("schedule", "agent")
+        for s in left
+        if s.reason == reason and s.name not in newest and s.name != mounted
+    ]
+    kept = used - sum(s.bytes for s in candidates)
     cap = config.version_cap_bytes
-    for reason in ("schedule", "agent"):
-        for snap in ordered:
-            # A save needs room below the cap; the upkeep only brings the
-            # use down to the cap.
-            if used < cap or (adding is None and used == cap):
+
+    def fits(use: int) -> bool:
+        # A save needs room below the cap; the upkeep only brings the use
+        # down to the cap.
+        return use < cap or (adding is None and use == cap)
+
+    if fits(kept):
+        for snap in candidates:
+            if fits(used):
                 break
-            if snap.reason == reason and snap.name not in victims:
-                victims.append(snap.name)
-                used -= snap.bytes
-    return victims
+            victims.append(snap.name)
+            used -= snap.bytes
+    return Retention(victims, used, kept)
 
 
 # --------------------------------------------------------------- store
@@ -427,13 +467,20 @@ class MachineVersions:
                 )
                 raise VersionError("rate_limited", msg)
         if reason != "before_revert":
-            used = await self._prune(agent_id, now, adding=reason)
-            if used >= self._config.version_cap_bytes:
+            # Check the fit first: a save that fails removes nothing.
+            plan = await self._retention(agent_id, now, adding=reason)
+            if plan.used >= self._config.version_cap_bytes:
+                gib = 1024**3
                 msg = (
-                    "the versions use the whole disk cap of "
-                    f"{self._config.version_cap_gib} GiB after retention"
+                    f"the versions use {plan.used / gib:.1f} GiB of the disk cap"
+                    f" of {self._config.version_cap_gib} GiB after retention;"
+                    f" {plan.kept / gib:.1f} GiB of it are definition-change"
+                    " versions, broken versions and the newest scheduled and"
+                    " agent versions, which the cap does not remove. The"
+                    " operator can delete versions."
                 )
                 raise VersionError("too_large", msg)
+            await self._apply(agent_id, plan, now)
         name = snapshot_name(reason, now)
         await self._machines.snapshot(agent_id, name)
         await self._db.run(
@@ -467,22 +514,43 @@ class MachineVersions:
             broken = await self.save_locked(
                 agent_id, "before_revert", f"before the revert to {version}"
             )
-            await self._machines.stop(agent_id)
             try:
+                await self._machines.stop(agent_id)
                 await self._machines.restore(agent_id, version)
-                if mount_broken:
-                    await self._machines.mount_broken(agent_id, broken.id)
             except Exception:
-                # The revert failed: the agent that is on gets its machine
-                # back as it was, then the error goes to the operator.
+                # Incus did not restore: the agent that is on gets its
+                # machine back as it was, then the error goes to the
+                # operator.
                 await self._start_again(agent_id)
                 raise
+            try:
+                await self._machines.reset_after_restore(agent_id)
+            except Exception:
+                # The machine holds the version, but not the values of the
+                # outer shell: go back to the broken version, so the error
+                # to the operator is true (review S1).
+                await self._back_to(agent_id, broken.id)
+                await self._start_again(agent_id)
+                raise
+            mounted = False
+            if mount_broken:
+                try:
+                    await self._machines.mount_broken(agent_id, broken.id)
+                    mounted = True
+                except Exception:
+                    # /mnt/broken is an option: the revert goes on without
+                    # it, and the result says so.
+                    _LOG.exception(
+                        "machine of agent %s: /mnt/broken of %s failed",
+                        agent_id,
+                        broken.id,
+                    )
             started = await self._agent_on(agent_id)
             if started:
                 await self._machines.start(agent_id)
                 if self._reforward is not None:
                     await self._reforward(agent_id)
-            result = RevertResult(version, broken.id, mount_broken, started)
+            result = RevertResult(version, broken.id, mounted, started)
         _LOG.warning(
             "machine of agent %s reverted to %s; broken version %s",
             agent_id,
@@ -492,6 +560,19 @@ class MachineVersions:
         if started and self._wake is not None:
             self._spawn(self._send_wake(agent_id, result.event()))
         return result
+
+    async def _back_to(self, agent_id: str, broken: str) -> None:
+        """Restore the broken version after a revert that failed after its
+        restore. The broken version holds the state before the revert."""
+        try:
+            await self._machines.restore(agent_id, broken)
+            await self._machines.reset_after_restore(agent_id)
+        except Exception:
+            _LOG.exception(
+                "the machine of agent %s did not go back to %s after a failed revert",
+                agent_id,
+                broken,
+            )
 
     async def _start_again(self, agent_id: str) -> None:
         try:
@@ -541,7 +622,17 @@ class MachineVersions:
             if await self._machines.get(agent_id) is None:
                 return
             now = self._clock()
-            await self._prune(agent_id, now)
+            plan = await self._retention(agent_id, now)
+            await self._apply(agent_id, plan, now)
+            if plan.used > self._config.version_cap_bytes:
+                _LOG.warning(
+                    "the versions of agent %s use %d bytes, above the cap of"
+                    " %d bytes: the cap does not remove the versions that hold"
+                    " this space",
+                    agent_id,
+                    plan.used,
+                    self._config.version_cap_bytes,
+                )
             if await self._machines.state(agent_id) != "running":
                 return
             scheduled = [
@@ -559,15 +650,19 @@ class MachineVersions:
 
     # ---------------------------------------------------------- helpers
 
-    async def _prune(
+    async def _retention(
         self, agent_id: str, now: datetime, *, adding: Reason | None = None
-    ) -> int:
-        """Apply retention and the cap. Return the disk use after it."""
+    ) -> Retention:
+        """The retention plan of the machine. It removes nothing."""
         snaps = await self._snaps(agent_id)
-        victims = retention_victims(snaps, now=now, config=self._config, adding=adding)
-        if victims:
-            await self._remove(agent_id, victims, now)
-        return sum(s.bytes for s in snaps if s.name not in victims)
+        mounted = await self._machines.mounted(agent_id)
+        return retention_victims(
+            snaps, now=now, config=self._config, adding=adding, mounted=mounted
+        )
+
+    async def _apply(self, agent_id: str, plan: Retention, now: datetime) -> None:
+        if plan.victims:
+            await self._remove(agent_id, plan.victims, now)
 
     async def _remove(self, agent_id: str, names: list[str], now: datetime) -> None:
         for name in names:

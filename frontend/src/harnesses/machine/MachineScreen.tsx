@@ -70,19 +70,21 @@ export default function MachineScreen({ agentId }: HarnessScreenProps) {
   const [reverting, setReverting] = useState<MachineVersion | null>(null);
   const [deleting, setDeleting] = useState<MachineVersion | null>(null);
   const [mount, setMount] = useState(true);
-  const [done, setDone] = useState<RevertResult | null>(null);
+  const [done, setDone] = useState<(RevertResult & { asked: boolean }) | null>(
+    null,
+  );
   const refresh = () => client.invalidateQueries({ queryKey: key });
 
   const revert = useMutation({
-    mutationFn: (v: MachineVersion) =>
+    mutationFn: ({ v, asked }: { v: MachineVersion; asked: boolean }) =>
       request<RevertResult>(
         "POST",
         `${base(agentId)}/versions/${encodeURIComponent(v.id)}/revert`,
-        { mount_broken: mount },
+        { mount_broken: asked },
       ),
-    onSuccess: (result) => {
+    onSuccess: (result, { asked }) => {
       setReverting(null);
-      setDone(result);
+      setDone({ ...result, asked });
       void refresh();
     },
   });
@@ -138,6 +140,9 @@ export default function MachineScreen({ agentId }: HarnessScreenProps) {
             Reverted to <code>{done.version}</code>. The state before the revert
             is version <code>{done.broken_version}</code>
             {done.broken_mounted ? ", read-only at /mnt/broken" : ""}.
+            {done.asked && !done.broken_mounted
+              ? " The app could not show it at /mnt/broken."
+              : ""}
             {done.started ? "" : " The agent is off: the machine stays off."}
           </p>
         ) : null}
@@ -177,6 +182,7 @@ export default function MachineScreen({ agentId }: HarnessScreenProps) {
                       <button
                         type="button"
                         onClick={() => {
+                          revert.reset();
                           setMount(true);
                           setReverting(v);
                         }}
@@ -194,6 +200,7 @@ export default function MachineScreen({ agentId }: HarnessScreenProps) {
                       <button
                         type="button"
                         onClick={() => {
+                          remove.reset();
                           setDeleting(v);
                         }}
                       >
@@ -229,7 +236,7 @@ export default function MachineScreen({ agentId }: HarnessScreenProps) {
                 className="primary"
                 disabled={revert.isPending}
                 onClick={() => {
-                  revert.mutate(reverting);
+                  revert.mutate({ v: reverting, asked: mount });
                 }}
               >
                 Revert
@@ -239,8 +246,8 @@ export default function MachineScreen({ agentId }: HarnessScreenProps) {
         >
           <p>
             The machine goes back to the version of {formatDate(reverting.time)}
-            . The app saves the current state as a version first, and restarts
-            the machine.
+            . The app saves the current state as a version first. When the agent
+            is on, the machine then starts again.
           </p>
           <label>
             <input

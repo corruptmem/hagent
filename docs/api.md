@@ -3418,6 +3418,11 @@ Newest first. `reason` is `agent`, `schedule`, `definition_change` or
 `before_revert`. `bytes` is the exclusive size: the data that only this
 version holds. `broken` is true for the broken version of a revert.
 `mounted` and `broken_mounted` name the version at `/mnt/broken`.
+`disk_used_bytes` can stay above `disk_cap_bytes`: the cap never removes
+a definition-change version, a broken version, the version at
+`/mnt/broken`, or the newest scheduled and agent versions. A save then
+fails with `too_large` and removes no version, until the operator
+deletes versions.
 
 `POST api/agents/{id}/machine/versions/{version}/revert`
 
@@ -3437,6 +3442,12 @@ event `reverted`. The answer:
  "broken_version": "broken-20261209t130000z-d4e5f6",
  "broken_mounted": true, "started": true}
 ```
+
+`broken_mounted` is false when Incus refused the `/mnt/broken` device.
+That failure does not stop the revert: the machine starts, and the wake
+run goes out. When the app cannot set its limits and devices again after
+the restore, it restores the broken version, starts the machine again and
+gives 502 `incus_error`.
 
 404 `not_found`: no version with this ID.
 

@@ -13,3 +13,7 @@
   paths that the agent declares through `PUT /backup` (at most 100
   absolute glob patterns). The app container needs a read-only mount of
   the snapshot directory of the pool (`deploy/machine/README.md`).
+- The version disk cap never removes the newest scheduled or agent
+  version. When other versions fill the cap, a save fails with
+  `too_large` and removes nothing. Retention keeps the version at
+  `/mnt/broken`.
