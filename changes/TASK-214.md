@@ -2,7 +2,7 @@
   invocation records (with their stdout and stderr), the other invocation
   rows of code agents (events, tests and chat messages) and the posts with
   no turn. They follow `turn_days` and `turns_per_agent` of the setting
-  `code_retention`. The cap keeps the rows of the last 8 days, each
+  `code.code_retention`. The cap keeps the rows of the last 8 days, each
   invocation with provider calls and each pinned post, so the cost report
   and the budgets do not change. The posts of a deleted turn and the chat
   messages that it answered go with it.

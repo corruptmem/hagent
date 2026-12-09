@@ -6356,6 +6356,11 @@ bucket. A **bucket** is one hour or one local day of the range.
   invocations".
 - The range is at most 31 days for `hour` and at most 366 days for `day`.
 - `since` and `until` are in the years 1970 to 9000.
+- The retention of code agents (setting `code.code_retention`, TASK-214)
+  deletes old invocation rows. The cap (`turns_per_agent`) can delete rows
+  that are older than 8 days. So the counts of a range older than 8 days
+  can become smaller. The cap keeps each invocation that a provider call
+  names, so `cost_usd` and the token fields do not change.
 
 Error: 400 `invalid_query` for a time without a time zone or outside
 the years 1970 to 9000, a `since` that is not before `until`, or a range

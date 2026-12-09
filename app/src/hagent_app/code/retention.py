@@ -60,7 +60,13 @@ The rule never deletes:
   number counts on from it), or a turn that a pin names;
 - a post that a pin names, and a queued or running invocation;
 - the row with the highest ID of a table: SQLite gives the next row
-  ``MAX(id) + 1``, so the ID of a deleted top row would come back.
+  ``MAX(id) + 1``, so the ID of a deleted top row would come back. For the
+  other row kinds, the rule keeps the row with the highest rowid: the chat
+  pages read the rowid of ``invocations``.
+
+A code agent that is not live keeps its row in ``code_retention`` while it
+has invocation rows. So the prune finds the agent until the invocations
+that a provider call names go after ``turn_days``.
 
 **No block.** The database has one worker thread (``storage/database.py``).
 Each batch is one short write transaction of at most ``BATCH_ROWS`` rows,
@@ -663,12 +669,35 @@ def prune_shadow_batch(
 
 def other_agents(conn: sqlite3.Connection) -> list[str]:
     """The code agents with rows of the other kinds: each agent with turns,
-    code invocations or posts. A pipeline agent has none of them, so its
-    invocation rows never go by this rule."""
+    code invocations or posts, and each agent that is not live, has a row in
+    ``code_retention`` and still has invocation rows. A pipeline agent has
+    none of them, so its invocation rows never go by this rule.
+
+    The first prune after a delete takes the turns, the code invocations and
+    the posts of the agent, but the invocations that a provider call names
+    stay until ``turn_days`` (review S3). ``hold_agent`` writes a row in
+    ``code_retention`` for the agent before that prune, so the later prunes
+    still find the agent."""
     found = set(turn_agents(conn))
     found.update(_agents_of(conn, "code_invocations"))
     found.update(_agents_of(conn, "code_chat_posts"))
+    found.update(
+        r[0]
+        for r in conn.execute(
+            "SELECT r.agent_id FROM code_retention r WHERE NOT EXISTS"
+            " (SELECT 1 FROM agents a WHERE a.id = r.agent_id"
+            " AND a.deleted_at IS NULL) AND EXISTS (SELECT 1 FROM invocations i"
+            " WHERE i.agent_id = r.agent_id)"
+        )
+    )
     return sorted(found)
+
+
+def hold_agent(conn: sqlite3.Connection, agent_id: str) -> None:
+    """Keep a code agent that is not live in ``other_agents`` while it has
+    invocation rows: a row in ``code_retention`` with no new marks."""
+    with transaction(conn):
+        _set_marks(conn, agent_id)
 
 
 def other_cutoff(  # noqa: PLR0913 - one value for each cutoff
@@ -708,6 +737,9 @@ def prune_other_batch(
                 f"SELECT {kind.key} FROM {kind.table} WHERE agent_id = :agent"  # noqa: S608 - fixed names
                 f" AND {kind.where} AND ({kind.time} < :age"
                 f" OR ({kind.time} <= :cap{kind.cap}))"
+                # The top rowid stays: SQLite gives the next row MAX(rowid)
+                # + 1, and the chat pages read the rowid (review N7).
+                f" AND rowid < (SELECT MAX(rowid) FROM {kind.table})"
                 f" ORDER BY {kind.time} LIMIT :rows",
                 {"agent": agent_id, "age": age, "cap": cap, "rows": BATCH_ROWS},
             )
@@ -775,6 +807,8 @@ async def _prune_other(  # noqa: PLR0913 - the parts of the run
     turns_before = _cutoff(now, policy.turn_days)
     floor = _cutoff(now, CAP_FLOOR_DAYS)
     for agent_id in await db.run(other_agents):
+        if agent_id not in live:
+            await db.run(partial(hold_agent, agent_id=agent_id))
         for rule in _KINDS:
             if agent_id in live:
                 age = turns_before

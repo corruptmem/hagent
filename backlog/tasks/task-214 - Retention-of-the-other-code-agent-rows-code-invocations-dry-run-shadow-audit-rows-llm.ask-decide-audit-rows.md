@@ -7,7 +7,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-09 03:20'
-updated_date: '2026-12-09 06:22'
+updated_date: '2026-12-09 06:40'
 labels:
   - app
   - code-agents
@@ -47,6 +47,8 @@ From the 66.16 fix round (N5): include code_chat_posts in the rule.
 Implemented in code/retention.py (_KINDS, other_cutoff, prune_other_batch, _prune_other; prune_turn_batch takes the posts and answered chat messages of a turn; prune_shadow_batch takes the dry_run audit row with the last shadow row of its call) and tools/executor.py (CODE_MODEL_TOOLS: llm.ask/llm.decide from code get code_read=1; LEGACY_READ_TOOLS has both, TASK-66.16 is unreleased). Decisions: the cap never deletes a row of the last 8 days (CAP_FLOOR_DAYS; logs.errors reads 7 days); the cap keeps each invocation that a provider call names (cost report by_path unchanged); a chat invocation that a turn answered goes only with that turn; a deleted agent loses its other rows at once except invocations with provider calls (after turn_days). No settings/ change. No new index: invocations_agent, code_invocations_agent, code_chat_posts_agent, provider_calls_invocation and the code_turn_chats key serve the queries.
 Not covered: dry_run audit rows of test-mode dry runs (no shadow row) stay; router last_result reads the newest ok row of a source key, so a source key quiet for more than turn_days loses its fallback result.
 Tests (slot bb3): test_code_retention, test_tool_executor, test_code_calls, test_code_shadow, test_http_server, test_frontend_fixture, test_migrations, test_migration_*, test_import_cycles, test_code_snapshot_loss, test_code_chat: 664 passed, 2 skipped. ruff and mypy strict clean.
+
+Fix round (review rb3): S3: a deleted code agent keeps its row in code_retention (hold_agent) while it has invocation rows, so other_agents finds it and its provider-named invocations go after turn_days. New test test_a_deleted_agent_keeps_its_paid_invocations_for_turn_days. N6: new test test_a_chat_message_of_a_kept_and_a_deleted_turn_stays. N7: prune_other_batch keeps the top rowid of each table. N8: design 11.3 and api.md say that the cap can make the summary counts of ranges older than 8 days smaller. N5: fragment names code.code_retention. Open: a code agent deleted before this change with only provider-named invocation rows has no code_retention row, so its rows stay.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary

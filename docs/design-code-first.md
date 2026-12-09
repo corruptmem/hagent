@@ -324,11 +324,7 @@ file during the commit cannot change what the commit holds.
   commit is logged, and the next turn commits the folder. `git status`
   of the app (the dirty state, the commit reminders and the state part of
   the prompt) leaves out the brain folder. That check ignores case, as the
-  agent commit does. So `.HAGENT/x` is not a dirty file either. The check
-  also leaves out a protected top in another case (for example
-  `CORE.TOML` or `Env/x`): the agent commit skips it, and the sync does
-  not restore it. The exact protected paths (`core.toml`, `OPERATOR.md`
-  and `env/`) stay dirty files, because the sync repairs them.
+  agent commit does. So `.HAGENT/x` is not a dirty file either.
 - **Repack** (TASK-66.20). The hardened options set `gc.auto=0` and
   `maintenance.auto=false`, so git never packs the objects by itself.
   Each brain commit adds a loose object for each new file, tree and
@@ -2892,11 +2888,15 @@ The cap of these rows never deletes a row of the last 8 days
 (`CAP_FLOOR_DAYS`): `logs.errors` counts the failures of the last 7 days,
 the turn state counts the invocations of the last 24 hours, and the peer
 rate limit looks back 1 hour. The cap keeps each invocation row that a
-provider call names, so the cost report does not change. The posts of a
-deleted turn and the chat messages that it answered go with it. The
+provider call names, so the cost report does not change. The cap can
+make the counts of the invocation summary smaller for a range older than
+8 days. The cost and the tokens of the summary do not change. The posts
+of a deleted turn and the chat messages that it answered go with it. The
 invocation rows of a deleted agent go at once, except the rows that a
-provider call names: these go after `turn_days`. `logs.read` of an agent reads the audit rows of an invocation: it
-shows the reads of the last 14 days. The prune does not shrink the
+provider call names: these go after `turn_days`. The agent keeps its row
+in `code_retention` until then, so each prune finds it. `logs.read` of an
+agent reads the audit rows of an invocation: it shows the reads of the
+last 14 days. The prune does not shrink the
 database file: SQLite uses the free pages again.
 
 ### 11.4 Tools

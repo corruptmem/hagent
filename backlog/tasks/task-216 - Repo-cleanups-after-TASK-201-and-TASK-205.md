@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-09 04:39'
-updated_date: '2026-12-09 06:12'
+updated_date: '2026-12-09 06:40'
 labels:
   - code-agents
   - chore
@@ -47,6 +47,8 @@ Design 7.3: the guard checks bytes only; design git.commit/git.restore bullets u
 Finding, not fixed: guard_service writes the accepted bytes back with write_file at 0600, so a rejected change of an executable guarded file (for example a skill script) loses the executable bit in the tree. Finding, not fixed: RunTree.protected (run/protected/ shelf of the approved env files) is no longer read by the worker; a later cleanup can remove it.
 
 Tests (pytest slot bb3): test_code_turn_tools, test_code_guard, test_code_repos, test_code_runtime, test_code_files, test_code_brain, test_code_component, test_code_chat, test_import_cycles, test_code_snapshot_loss, test_http_server, test_frontend_fixture: 445 passed, 6 skipped (after two fixes: ls-tree goes through Git.run, the fake write_file of test_any_other_error_of_a_turn_tool_is_framed takes the new keyword). New tests: test_git_restore_keeps_the_executable_bit, test_the_guard_checks_bytes_not_the_executable_bit, test_app_and_operator_commits_keep_the_mode_of_main. ruff and mypy strict clean.
+
+Fix round (review rb3): S2: removed the design sentences about the case rule of protected tops (design 7.x). S1 moves to TASK-218.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary
