@@ -486,6 +486,17 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
     )
     providers.on_credit_change = link.credit_changed
 
+    async def installation_budgets() -> list[dict[str, Any]]:
+        # TASK-208.6: the spent budgets of the harnesses and of the calls of
+        # no agent go to HA as repair issues.
+        return [b.to_data() for b in await providers.meter.installation_spent()]
+
+    link.installation_budgets = installation_budgets
+    # TASK-66.21: the git size warning of a code agent goes to HA as a
+    # repair issue.
+    link.repo_size = repos.size_warning
+    repos.on_size_change = link.repo_size_changed
+
     def output_entity(unique_id: str) -> str | None:
         # The HA entity of a managed output, from the last registry snapshot
         # (best effort: the Outputs tab only shows it).

@@ -170,6 +170,11 @@ async def env(tmp_path: Path) -> AsyncIterator[Env]:
             inputs=inputs,
             budgets=budgets,
         )
+
+        async def no_installation_budgets() -> list[dict[str, Any]]:
+            return []
+
+        link.installation_budgets = no_installation_budgets
         http.add_routes(link.routes())
         components: list[Component] = [guard, outputs, inputs, router, link, http]
         for component in components:
@@ -902,14 +907,14 @@ async def test_assist_is_refused_for_an_agent_without_assist(env: Env) -> None:
 ROOM_SPEC = {"key": "room", "name": "Room", "platform": "sensor"}
 
 
-async def test_hello_keeps_protocol_1_and_adds_revision_12(env: Env) -> None:
+async def test_hello_keeps_protocol_1_and_adds_revision_13(env: Env) -> None:
     """An integration of revision 1 checks ``protocol == 1`` only, and
     ignores the new fields: it still connects."""
     agent = await env.agent(name="Heating")
     await env.outputs.create(agent.id, "output", ROOM_SPEC)
     ws = await env.connect()
     hello = await receive_type(ws, "hello")
-    assert (hello["protocol"], hello["revision"]) == (1, 12)
+    assert (hello["protocol"], hello["revision"]) == (1, 13)
     [snapshot] = hello["agents"]
     [output] = snapshot["outputs"]
     assert (output["key"], output["platform"], output["value"]) == (
@@ -1180,6 +1185,92 @@ async def test_the_hello_and_a_message_send_the_credit_balance(env: Env) -> None
         "balance_usd": 2.5,
         "threshold_usd": 5.0,
     }
+    await ws.close()
+
+
+async def test_the_hello_and_a_message_send_the_installation_budgets(
+    env: Env,
+) -> None:
+    """TASK-208.6 (revision 13): each ``hello`` lists the spent budgets of
+    the harnesses and of the calls of no agent. A change of the list sends
+    the message ``installation_budgets`` after a run, a settings change or
+    a tick. The same list sends no message again. A read failure leaves
+    the field out of the ``hello`` and sends no message."""
+    spent: list[dict[str, Any]] = []
+    fail = [False]
+
+    async def source() -> list[dict[str, Any]]:
+        if fail[0]:
+            raise RuntimeError
+        return [dict(b) for b in spent]
+
+    env.link.installation_budgets = source
+    agent = await env.agent(name="Heating")
+    ws = await env.connect()
+    hello = await receive_type(ws, "hello")
+    assert hello["installation_budgets"] == []
+    code = {
+        "scope": "installation",
+        "harness": "code",
+        "budget_usd": 5.0,
+        "spent_usd": 5.02,
+        "resets_at": "2026-12-10T00:00:00+00:00",
+    }
+    no_agent = {
+        "scope": "no_agent",
+        "budget_usd": 1.0,
+        "spent_usd": 1.0,
+        "resets_at": "2026-12-10T00:00:00+00:00",
+    }
+    spent.append(code)
+    env.events.publish("settings", "updated", "settings")
+    message = await receive_type(ws, "installation_budgets")
+    assert message["installation_budgets"] == [code]
+    # A run end checks the list again.
+    spent.append(no_agent)
+    await command(ws, 1, "invoke", agent_id=agent.id, text="ok")
+    message = await receive_type(ws, "installation_budgets")
+    assert message["installation_budgets"] == [code, no_agent]
+    # The same list sends no message: the next message is the empty list.
+    env.events.publish("settings", "updated", "settings")
+    await receive_type(ws, "agent")
+    spent.clear()
+    env.events.publish("settings", "updated", "settings")
+    message = await receive_type(ws, "installation_budgets")
+    assert message["installation_budgets"] == []
+    await ws.close()
+    fail[0] = True
+    ws = await env.connect()
+    hello = await receive_type(ws, "hello")
+    assert "installation_budgets" not in hello
+    await ws.close()
+
+
+async def test_the_snapshot_has_the_git_size_warning(env: Env) -> None:
+    """TASK-66.21 (revision 13): the snapshot of a code agent has
+    ``repo_size``, an object above the warning limit and null at or below
+    it. ``repo_size_changed`` sends the snapshot. Before the first measure
+    and for a pipeline agent, the field is not there."""
+    agent = await env.agent(name="Coder", kind="code")
+    pipeline = await env.agent(name="Heating")
+    sizes: dict[str, Any] = {agent.id: None}
+    env.link.repo_size = lambda agent_id: sizes.get(agent_id, "unknown")
+    ws = await env.connect()
+    by_id = {a["id"]: a for a in (await receive_type(ws, "hello"))["agents"]}
+    assert by_id[agent.id]["repo_size"] is None
+    assert "repo_size" not in by_id[pipeline.id]
+    sizes[agent.id] = {"git_mb": 9000, "warning_mb": 8192}
+    env.link.repo_size_changed(agent.id)
+    snap = await receive_type(ws, "agent")
+    while snap["agent"]["id"] != agent.id:
+        snap = await receive_type(ws, "agent")
+    assert snap["agent"]["repo_size"] == {"git_mb": 9000, "warning_mb": 8192}
+    del sizes[agent.id]
+    env.link.repo_size_changed(agent.id)
+    snap = await receive_type(ws, "agent")
+    while snap["agent"]["id"] != agent.id:
+        snap = await receive_type(ws, "agent")
+    assert "repo_size" not in snap["agent"]
     await ws.close()
 
 

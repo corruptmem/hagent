@@ -113,6 +113,14 @@
       "title": "hagent has spent the daily budget of the installation",
       "description": "The agents spent {spent} USD of the daily budget of the installation of {budget} USD. No agent makes model calls until the budget is free again. This is a notification only. The budget resets at {resets}, or when you raise the installation budget in the hagent settings. The issue then clears."
     },
+    "harness_budget_spent": {
+      "title": "hagent has spent the daily budget of the {harness} harness",
+      "description": "The agents of the {harness} harness spent {spent} USD of the daily budget of this harness of {budget} USD. The agents of this harness make no model calls until the budget is free again. The agents of the other harnesses continue. This is a notification only. The budget resets at {resets}, or when you raise the daily budget of the {harness} harness in the hagent settings. The issue then clears."
+    },
+    "no_agent_budget_spent": {
+      "title": "hagent has spent the daily budget of the calls of no agent",
+      "description": "The model calls of no agent spent {spent} USD of their daily budget of {budget} USD. An example of such a call is the index of a knowledge store that a person changes. These calls stop until the budget is free again. The agents continue: their calls use the budgets of their harnesses. This is a notification only. The budget resets at {resets}, or when you raise no_agent_daily_budget_usd in the hagent settings. The issue then clears."
+    },
     "approval_delivery": {
       "title": "hagent approval notifications do not reach an approver",
       "description": "hagent could not send an approval notification or a notice to each approver. Problems ({count}):\n\n{problems}\n\nA notify service that matches two or more mobile_app devices means two phone registrations with the same device name, for example an old phone that is still in HA. HA then sends to one of them only, and hagent cannot see which one, so it sends nothing. Remove the Mobile App entry of the old phone in Settings > Devices & services, or give one phone a new device name in the Companion app. A new name on the device page of HA does not change the notify service. You can also name the notify services of an approver in the approval settings of the hagent app. The issue clears when the next check or send reaches each approver. hagent checks again every 5 minutes while the problem stays."
@@ -120,6 +128,10 @@
     "low_credit": {
       "title": "The OpenRouter credit balance of hagent is low",
       "description": "The OpenRouter account of hagent has {balance} USD of credit. The warning threshold is {threshold} USD. When the credit is spent, OpenRouter refuses the model calls of each agent. Add credit to the OpenRouter account. The issue clears when hagent reads a balance at or above the threshold. hagent reads the balance every 15 minutes. You can change the threshold in the hagent settings (low_credit_threshold_usd). The value 0 turns the warning off."
+    },
+    "repo_too_large": {
+      "title": "The repository of hagent agent {agent} is large",
+      "description": "The git directory of the code agent {agent} holds {size} MiB. The warning limit is {limit} MiB. A large repository makes backups larger and git commands slower. Remove large files from the history of the agent, or raise the limit in the hagent settings (repo_git_warning_mb). This is a notification only. The issue clears when the size falls to the limit or below. hagent measures the size every hour."
     }
   }
 }

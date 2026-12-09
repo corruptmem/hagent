@@ -13,7 +13,7 @@ import json
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Literal
 
 from hagent_app.agents import Agent
 from hagent_app.common.attachments import Attachment
@@ -36,9 +36,18 @@ from hagent_app.router.models import InvocationRequest, InvocationResult
 # the approvals: the app sends an empty approval delivery list in each
 # ``hello``, so that an integration clears its delivery repair issue; the
 # revision stays); TASK-186: revision 12 adds the credit balance ``credit``
-# in the ``hello`` and the message ``credit``.
+# in the ``hello`` and the message ``credit``; TASK-208.6 and TASK-66.21:
+# revision 13 adds the spent installation budgets ``installation_budgets``
+# in the ``hello`` and the message of the same name, and the git size
+# warning ``repo_size`` of a code agent.
 PROTOCOL_VERSION = 1
-PROTOCOL_REVISION = 12
+PROTOCOL_REVISION = 13
+# The ``hello`` field and the message type of the spent budgets of the
+# harnesses and of the calls of no agent (revision 13, TASK-208.6).
+INSTALLATION_BUDGETS = "installation_budgets"
+# The snapshot field of the git size warning of a code agent (revision 13,
+# TASK-66.21).
+REPO_SIZE = "repo_size"
 # The ``hello`` field and the message type of the credit balance of the
 # OpenRouter account (revision 12, TASK-186).
 CREDIT = "credit"
@@ -267,6 +276,7 @@ def agent_snapshot(  # noqa: PLR0913
     devices: list[dict[str, Any]] | None = None,
     durations: Mapping[str, Mapping[str, Any] | None] | None = None,
     pins: Mapping[str, Any] | None = None,
+    repo_size: Mapping[str, Any] | Literal["unknown"] | None = "unknown",
 ) -> dict[str, Any]:
     """The ``agent`` object of the ``hello`` and ``agent`` messages.
 
@@ -303,6 +313,13 @@ def agent_snapshot(  # noqa: PLR0913
     ``pins`` holds the open pins of a code agent (revision 11, TASK-158):
     ``open`` (the count) and ``titles``. ``None`` leaves the field out: the
     agent is not a code agent, or the app could not read the pins.
+
+    ``repo_size`` is the git size warning of a code agent (revision 13,
+    TASK-66.21): ``git_mb`` and ``warning_mb`` while the git directory of
+    the agent is above ``repo_git_warning_mb``, else ``None``. The
+    integration shows one repair issue while it is an object. ``"unknown"``
+    leaves the field out: the agent has no repository, or the app has not
+    measured it yet.
     """
     definition = agent.definition
     snapshot = {
@@ -332,6 +349,8 @@ def agent_snapshot(  # noqa: PLR0913
         snapshot[key] = None if value is None else dict(value)
     if pins is not None and has(definition, Feature.PINS):
         snapshot[PINS] = dict(pins)
+    if repo_size != "unknown":
+        snapshot[REPO_SIZE] = None if repo_size is None else dict(repo_size)
     return snapshot
 
 
