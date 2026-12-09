@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-09 02:40'
-updated_date: '2026-12-09 06:59'
+updated_date: '2026-12-09 08:25'
 labels:
   - harness
   - app
@@ -43,3 +43,9 @@ From the TASK-208.2 review (S1-S3). The surface still holds or imports pipeline 
 8. Commit the transitive import test; record remaining code-harness chains in a commented allowlist.
 9. Update design.md 6.3; run the cross-cutting tests and the full suite; write the report.
 <!-- SECTION:PLAN:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Commits 86588f65 (binding, record_turn, stage types, forks), e55f3d6b (rollback), 31ccff3a (tools split, common moves), 94a3f437 (reach test, design 6.3). The router imports no pipeline or code module. app.py binds PipelineHarness and CodeHarness. pipeline/forks.py, pipeline/stage.py, pipeline/tools.py, pipeline/rollback.py, pipeline/guardrails.py. The model tools (llm.*) stay in tools/model_tools.py. Shared helpers moved to common/ (triggers, author, decisions, errors). tests/test_harness_reach.py records 3 edges: harness.kinds -> machine.check (twice, TASK-210.4 owns machine) and outputs.component -> code.declarations. Full app suite: 5327 passed, 25 skipped. Not yet reviewed; ACs unchecked.
+<!-- SECTION:NOTES:END -->
