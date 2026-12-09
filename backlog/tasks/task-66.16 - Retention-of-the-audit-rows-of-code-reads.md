@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-11-28 17:32'
-updated_date: '2026-12-09 02:47'
+updated_date: '2026-12-09 03:19'
 labels: []
 dependencies: []
 documentation:
@@ -54,4 +54,6 @@ From the TASK-66.8.1 review (S3, N4): add the tables code_turns, code_fingerprin
 From the TASK-71 review (S4): add the tables code_turn_tool_calls and code_turn_chats of migration 1480 to the retention, and the turn rows of code agents in invocations (source 'wake:'). code_turn_tool_calls has no prune. It is a trace index: each row holds a preview of at most 2,000 characters of the arguments and of the result, and one turn holds at most 2,000 rows (turns.max_tool_calls default 400). So one turn holds at most about 8 MB, and about 1.6 MB at the default limit. The full calls stay in the tree (.hagent/history/ at code_turns.history_commit), so a prune of the index loses only the trace view of old turns. code_turn_chats has one small row for each chat message. Delete the code_turn_chats rows of a turn with its code_turns row (foreign key turn_id).
 
 2026-12-08 backlog review: TASK-204 is merged into this task: include code_turns and code_turn_tool_calls (AC of TASK-204: removal by age or a cap per agent, and the inspect API and UI handle a removed turn).
+
+Built on branch code-retention (commit 113de6ff): migration 20261209024912 (tool_audit.code_read, partial index, code_retention marks, legacy pass state), executor flag, code/retention.py (background prune, batches of 1,000 rows, 50 ms pause), operator setting code_retention, deletes of code_wakes and code_fingerprints with the agent, inspect 410 invocation_pruned and calls_pruned, Trace view state. Tests: test_code_retention.py 13 passed; related suites pass after mise run setup; npm run check passes. Benchmark: 1,000,000 rows in 71.6 s, longest batch 115 ms, longest write wait 110 ms. Not merged; report with open questions to the lead.
 <!-- SECTION:NOTES:END -->
