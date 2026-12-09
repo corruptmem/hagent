@@ -1,6 +1,7 @@
 # hagent design: the machine harness
 
-Status: draft for operator review (TASK-210.2). Date: 2026-12-09.
+Status: accepted on 2026-12-09 (TASK-210.2). TASK-210.3 settled details of
+sections 3, 5, 6, 14 and decision D3. Date: 2026-12-09.
 
 This document specifies the interface and the rules of the machine
 harness. It does not plan the implementation. The backlog tasks
@@ -86,16 +87,24 @@ Sources:
   path or body field names the agent. A field that claims an agent ID is
   ignored for identity.
 - The app owns the socket. The socket has mode 0666. The owner is the
-  host UID that maps to root in the machine, when the runtime allows it
-  (section 14, decision D1).
+  host UID that maps to root in the machine: the pinned
+  `security.idmap.base` of the machine (decision D1). Root in the machine
+  sees `root` as the owner. The host directory has mode 0755 and the
+  host owner root, so root in the machine cannot delete or replace the
+  socket (TASK-210.3, tested).
 - The outer shell pins `security.idmap.base` for each machine, so the
-  socket owner stays correct after a restart (spike, section 2).
+  socket owner stays correct after a restart (spike, section 2). It takes
+  the lowest free range of 65536 from the setting `idmap_base_first`. A
+  base that any instance of the server uses is not free.
+- The app replaces only the socket file at a start. It never deletes and
+  makes the host directory again, because the mount in the machine keeps
+  the inode of the directory.
 
 ### 3.2 Paths in the machine
 
 | In the machine | What | Mechanism |
 |---|---|---|
-| `/run/hagent/hagent.sock` | The channel socket. | Disk device of the host directory. Decision D1 gives the path method. |
+| `/run/hagent/hagent.sock` | The channel socket. | Two `raw.lxc` mount entries (decision D1): a tmpfs on `/run`, then a read-only bind of the host directory at `/run/hagent`. systemd keeps a `/run` that is already a mount point. |
 | `http://127.0.0.1:3180` | The channel over TCP, for stock libraries that need a TCP URL. | Proxy device, `bind=instance`, listen `tcp:127.0.0.1:3180`, connect to the host endpoint of this machine. |
 | `http://127.0.0.1:3128` | The egress proxy. | Proxy device, `bind=instance`, listen `tcp:127.0.0.1:3128`, connect to the egress socket of this machine (section 10). |
 | `/opt/hagent/` | `hagent` program, `env` file, client files. Read-only. | Directory disk device. The app updates files with an atomic rename. |
@@ -103,9 +112,15 @@ Sources:
 | `/mnt/broken/` | A broken version, read-only, only after a revert with this option. | Disk device (section 11). |
 
 Both channel forms reach the same host endpoint, so both carry the
-identity of the machine. The spike tested the socket form. It did not
-test a TCP listen proxy device that connects to a host UNIX socket
-(TASK-210.3 tests it).
+identity of the machine. TASK-210.3 tested both forms on Incus 6.0.4
+with the stock `debian/13` image (`app/tests/test_machine_incus.py`).
+
+A machine has no Incus profile. The outer shell gives it exactly three
+devices: the root disk on the machine pool, `/opt/hagent` and the TCP
+channel proxy. So a network interface in a profile cannot reach a
+machine. The allowlist of the outer shell
+(`app/src/hagent_app/machine/allowlist.py`) refuses each other config
+key, device name and device value before a request goes to Incus.
 
 ### 3.3 Environment
 
@@ -232,7 +247,12 @@ which check applies. "Budget" says whether the call pays.
 | `/ui/...` | hagent and AG-UI | the agent's own chat | no |
 | `/versions/...`, `/backup` | hagent | the agent's own machine | no (disk cap) |
 
-The channel answers any other path with `not_supported`.
+The channel answers any other path with `not_supported`. Until the task
+of a path is done, the path answers HTTP 501 with the code
+`not_supported`, a message that names the task, and
+`x-should-retry: false` (TASK-210.3). The channel sends
+`x-should-retry: false` with each status of 500 or above, because the
+SDKs retry such a status.
 
 ### 5.1 Model APIs: `/llm/openai/v1/...` and `/llm/anthropic/v1/...`
 
@@ -541,8 +561,20 @@ Rules:
 
 The budget is the guardrail. The limits below only stop a runaway, so
 each limit is far above normal use. The machine harness settings hold
-the values (per-harness settings, ADR note of 2026-12-09). The outer
-shell applies each limit outside the machine.
+the values (per-harness settings, ADR note of 2026-12-09). Until the
+per-harness settings exist, the `machine` section of `options.json`
+holds the machine limits (`deploy/machine/README.md`). The outer shell
+applies each limit outside the machine.
+
+The btrfs quota counts the shared data of the image. So the root disk
+size is the disk limit plus the setting `image_size_mib` (the Incus API
+does not report the unpacked image size). A full machine cannot start,
+because Incus writes `backup.yaml` into its volume. The outer shell then
+sets the root disk size to the limit, the image and the reserve
+(`disk_reserve_mib`, 64 MiB), and starts the machine again. It sets the
+size, so a second full start does not grow the disk again. `GET /self`
+shows `limits.disk_full`. A stop of a full machine stops it, but Incus
+reports an error. The outer shell reads the state after a stop error.
 
 | Limit | Default | Where | When it is hit |
 |---|---|---|---|
@@ -551,7 +583,7 @@ shell applies each limit outside the machine.
 | Processes | 2000 | `limits.processes` | A fork fails. |
 | Root disk | 10 GiB | root disk size | A write fails with "no space". |
 | Version disk | 10 GiB of exclusive snapshot data | outer shell | Retention removes old versions. |
-| Open channel connections | 256 | channel server | A new connection is refused. |
+| Open channel requests | 256 | channel server | `rate_limited` |
 | Channel request body | 32 MiB | channel server | `too_large` |
 | Model calls running at the same time | 16 | channel server | `rate_limited` |
 | HA calls | 600 in 60 s | channel server | `rate_limited` |
@@ -851,6 +883,20 @@ A machine agent of an unavailable harness keeps its definition and its
 machine. Its status is `unavailable` with the reason. The app does not
 delete a machine because of a failed check.
 
+Implementation (TASK-210.3):
+
+- The check is synchronous and runs before the components start. It
+  reads the install type first, then makes GET requests on the Incus
+  socket with a time limit of 3 s each.
+- The reason is the code, a colon and one sentence, for example
+  `pool_missing: The storage pool 'machines' does not exist.`
+- `client_missing` checks that the machine directory exists and that the
+  app can write to it. The app writes `/opt/hagent` itself at each start.
+- `pool_on_root_disk` is a log warning for a pool with a file source.
+- `egress_down` comes with the egress proxy (TASK-210.6).
+- The Settings action "check again" is not built yet. The check runs at
+  each app start.
+
 ## 15. Changes to the ADR
 
 This spec changes these points of ADR 2026-12-08 "Add a sandbox harness
@@ -934,7 +980,11 @@ Decided on 2026-12-09:
   state of the pool on a schedule and runs a rescan when it is
   inconsistent, because the quota does not hold while it is
   inconsistent. Version disk use comes from the exclusive size of the
-  qgroup.
+  qgroup. The Incus API has no qgroup state, and the app container has
+  no btrfs tools. So a timer on the host runs the check each hour
+  (`deploy/machine/hagent-qgroup-check.sh`) and writes the result into
+  the machine directory. The app reads it each hour and logs a stale
+  result, a rescan and a failed rescan.
 - (b) LVM-thin on a second virtual disk. Hard size limit for each
   machine. `/mnt/broken` needs a host-side activation and mount outside
   the Incus API. Version disk use comes from the thin volume data. The

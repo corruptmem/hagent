@@ -81,6 +81,11 @@ def machine_name(config: MachineConfig, agent_id: str) -> str:
     return name
 
 
+def _already(err: IncusError, state: str) -> bool:
+    """True for the Incus error "The instance is already <state>"."""
+    return f"already {state}" in err.message.lower()
+
+
 class Machines:
     """The lifecycle of the machines of one install."""
 
@@ -183,7 +188,7 @@ class Machines:
             try:
                 await self._incus.set_state(paths.machine, "start")
             except IncusError as err:
-                if "already running" in err.message.lower():
+                if _already(err, "running"):
                     return StartResult()
                 if not err.disk_full:
                     raise
@@ -199,18 +204,30 @@ class Machines:
             return StartResult()
 
     async def stop(self, agent_id: str, *, force: bool = False) -> None:
-        """Stop the machine. A missing or stopped machine is no error."""
+        """Stop the machine. A missing or stopped machine is no error.
+
+        Incus can report an error for a stop that worked: the stop of a
+        machine with a full btrfs disk fails to clear the ownership of its
+        volume. So an error counts only when the machine still runs."""
         paths = self.paths(agent_id)
         async with self._lock(paths.machine):
-            try:
-                await self._incus.set_state(paths.machine, "stop", force=force)
-            except IncusError as err:
-                if err.not_found or "already stopped" in err.message.lower():
+            for hard in (force, True):
+                try:
+                    await self._incus.set_state(paths.machine, "stop", force=hard)
+                except IncusError as err:
+                    if err.not_found or await self._stopped(paths.machine):
+                        if not _already(err, "stopped"):
+                            _LOG.warning(
+                                "machine %s stopped with an error: %s",
+                                paths.machine,
+                                err,
+                            )
+                        return
+                    if hard:
+                        raise
+                    _LOG.warning("machine %s did not stop: %s", paths.machine, err)
+                else:
                     return
-                if force:
-                    raise
-                _LOG.warning("machine %s did not stop: %s", paths.machine, err)
-                await self._incus.set_state(paths.machine, "stop", force=True)
 
     async def remove(self, agent_id: str) -> bool:
         """Remove the machine and its host endpoint directory. False when
@@ -229,6 +246,13 @@ class Machines:
         return True
 
     # ---------------------------------------------------------- helpers
+
+    async def _stopped(self, name: str) -> bool:
+        try:
+            data = await self._incus.state(name)
+        except IncusError as err:
+            return err.not_found
+        return str(data.get("status", "")).lower() == "stopped"
 
     def _instance_config(
         self, agent_id: str, base: int, paths: MachinePaths

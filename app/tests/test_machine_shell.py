@@ -265,6 +265,20 @@ async def test_a_full_disk_gets_the_reserve_once(shell: Shell) -> None:
     assert shell.fake.instances[machine.name]["devices"]["root"]["size"] == size
 
 
+async def test_a_stop_with_an_error_that_stopped_is_no_error(shell: Shell) -> None:
+    machines = shell.machines
+    await machines.provision("a1")
+    await machines.start("a1")
+    shell.fake.stop_error = (
+        "Failed clearing ownership: chown /var/lib/incus/containers/x: "
+        "disk quota exceeded"
+    )
+    await machines.stop("a1")
+    assert await machines.state("a1") == "stopped"
+    stops = [w for w in shell.fake.writes() if w[2] and w[2].get("action") == "stop"]
+    assert len(stops) == 1
+
+
 async def test_another_start_error_passes(shell: Shell) -> None:
     with pytest.raises(IncusError) as err:
         await shell.machines.start("a1")

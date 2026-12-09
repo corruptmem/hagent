@@ -50,6 +50,8 @@ class FakeIncus:
     auth: str = "trusted"
     # The number of starts that fail with a full disk.
     full_disk_starts: int = 0
+    # An error of a stop that still stops the machine (a full btrfs disk).
+    stop_error: str | None = None
     _operations: dict[str, dict[str, Any]] = field(default_factory=dict)
 
     def writes(self) -> list[tuple[str, str, Any]]:
@@ -197,6 +199,8 @@ def _app(fake: FakeIncus) -> web.Application:  # noqa: PLR0915 - one fake API
             if found["status"] == "Stopped":
                 return op(ok=False, err="The instance is already stopped")
             found["status"] = "Stopped"
+            if fake.stop_error is not None:
+                return op(ok=False, err=fake.stop_error)
         return op(ok=True)
 
     async def wait(request: web.Request) -> web.Response:
