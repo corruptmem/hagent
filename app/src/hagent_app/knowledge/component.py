@@ -32,6 +32,7 @@ from hagent_app.knowledge.embedder import Embedder, EmbeddingModel, parse_provid
 from hagent_app.knowledge.entities import EntityCatalog
 from hagent_app.knowledge.history import HistoryIndex
 from hagent_app.knowledge.index import SearchIndex
+from hagent_app.knowledge.prune import StorePrune
 from hagent_app.knowledge.service import KnowledgeService
 from hagent_app.providers.embeddings import EmbeddingClient
 from hagent_app.storage import Database, transaction
@@ -75,6 +76,8 @@ class KnowledgeComponent:
         self.tools_store = _ToolsStore(self)
         self.entity_search = _EntitySearch(self)
         self.history_index = _TurnIndex(self)
+        # The background prune of deleted stores (TASK-221).
+        self.store_prune = StorePrune(events)
 
     def service(self) -> KnowledgeService:
         """The running service. Raise ``ApiError`` 503 before start."""
@@ -136,9 +139,11 @@ class KnowledgeComponent:
             last = registry.last()
             if last is not None:
                 await self._on_reload(last)
+        self.store_prune.start(ctx.db)
 
     async def stop(self) -> None:
-        """Stop the embedder."""
+        """Stop the store prune and the embedder."""
+        await self.store_prune.stop()
         if self.embedder is not None:
             await self.embedder.stop()
         self._service = None

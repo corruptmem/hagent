@@ -33,8 +33,10 @@ from hagent_app.code.declarations import (
     DeclarationSync,
     Plan,
 )
+from hagent_app.code.harness import CodeHarness
 from hagent_app.code.library import render
 from hagent_app.code.runtree import RunTree
+from hagent_app.harness.interface import HarnessRuntimes
 from hagent_app.http.events import ChangeEvent, ChangeEvents
 from hagent_app.inputs import InputsComponent
 from hagent_app.outputs import OutputsComponent
@@ -1251,6 +1253,14 @@ async def test_a_required_output_goes_through_the_real_sync(b: Both) -> None:
     )
     last = await b.s.sync.last_valid(agent.id)
     assert last is not None and last.required_outputs == {"flow": 300}
+    # TASK-220: the output overview reads the required outputs through the
+    # harness of the agent. With no harness bound, no output is required.
+    [item] = await b.s.outputs.overview(agent.id)
+    assert item["required"] is False
+    b.s.outputs.harnesses = HarnessRuntimes()
+    b.s.outputs.harnesses.bind(CodeHarness(lambda: None))
+    [item] = await b.s.outputs.overview(agent.id)
+    assert (item["required"], item["stale_after_seconds"]) == (True, 300)
     outcome = await b.rig.invoke(agent, "a")
     assert outcome.ok and outcome.record.failure is None
     b.rig.write(agent, "agent.toml", REQUIRED.format(required="false"))

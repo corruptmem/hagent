@@ -171,7 +171,6 @@ from pydantic_ai_harness.compaction import (
     estimate_context_tokens,
 )
 from pydantic_ai_harness.conversation_search import (
-    ConversationSearch,
     SnapshotHistorySource,
     SnapshotStore,
 )
@@ -256,6 +255,7 @@ from hagent_app.code.history import (
     REFUSAL_PREFIX,
     SNAPSHOT_MISSING,
     LockedFileStepStore,
+    ThreadedConversationSearch,
     conversation_id,
     conversation_start,
     is_refusal,
@@ -3148,7 +3148,9 @@ class ConversationRunner:
                 run_id=rid,
                 metadata=metadata,
             ),
-            ConversationSearch(SnapshotHistorySource(store), scope="conversation"),
+            ThreadedConversationSearch(
+                SnapshotHistorySource(store), scope="conversation"
+            ),
             CappedRepoContext(
                 filenames=(AGENTS_FILE,),
                 walk_up=None,

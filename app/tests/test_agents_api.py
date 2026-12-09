@@ -60,7 +60,9 @@ class Api:
 
     async def stores(self) -> list[dict[str, Any]]:
         def read(conn: Any) -> list[dict[str, Any]]:
-            rows = conn.execute("SELECT * FROM knowledge_stores ORDER BY name")
+            rows = conn.execute(
+                "SELECT * FROM knowledge_stores WHERE deleted_at IS NULL ORDER BY name"
+            )
             return [dict(r) for r in rows]
 
         return await self.ctx.db.run(read)

@@ -433,6 +433,9 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
     pipeline_harness = PipelineHarness(router, turns, rules=backtest)
     router.harnesses.bind(pipeline_harness)
     router.harnesses.bind(CodeHarness(lambda: router.code))
+    # The output overview reads the required outputs through the harness of
+    # each agent (TASK-220).
+    outputs.harnesses = router.harnesses
     router.code = code
     sub_agents.service.router = router
     # The forks of the self.fork tool and of fork handlers (task-58).

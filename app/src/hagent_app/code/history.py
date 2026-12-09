@@ -35,6 +35,17 @@ error. The same race exists for ``tool_effects.jsonl``, which the store
 reads back for each finished call. The harness has no option for it.
 ``LockedFileStepStore`` holds one lock of the run for each check, write
 and read of these logs, and for each snapshot save.
+
+**Loop time** (TASK-220): the harness store dumps the messages of a
+snapshot on the event loop before each save, and validates them on the
+loop after each read. With a history of some MB, each of these calls held
+the loop for 100 ms or more. ``LockedFileStepStore`` does the dump and the
+validation in a worker thread, one message at a time
+(``code/message_pieces.py``), so that the loop gets the GIL between two
+messages. The files and the messages stay the same.
+``ConversationSearch`` ranks all kept runs with BM25 in one call of some
+100 ms; ``ThreadedConversationSearch`` runs each search in a worker
+thread on its own event loop, as the transcript reader does.
 The tree keeps the newest ``MAX_TREE_RUNS`` runs, and fewer when the brain
 folder is above ``TARGET_TOTAL_BYTES`` (``brain.prune_plan``). git keeps
 the older ones.
@@ -54,6 +65,7 @@ Terms:
 from __future__ import annotations
 
 import asyncio
+import inspect
 import json
 import logging
 import re
@@ -66,6 +78,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from pydantic_ai.capabilities import durable_operation
 from pydantic_ai.exceptions import ContentFilterError, ModelAPIError
 from pydantic_ai.messages import (
     ModelMessage,
@@ -74,17 +87,23 @@ from pydantic_ai.messages import (
     ToolCallPart,
     ToolReturnPart,
 )
+from pydantic_ai.tools import RunContext
+from pydantic_ai_harness._history import STORED_HISTORY_CONTEXT
+from pydantic_ai_harness.conversation_search import ConversationSearch
 from pydantic_ai_harness.step_persistence import (
     ContinuableSnapshot,
     FileStepStore,
     RunRecord,
+    SnapshotState,
     SqliteStepStore,
     StepEvent,
     StepStore,
     ToolEffectRecord,
 )
 
+from hagent_app.code.message_pieces import dump_messages, load_messages, load_object
 from hagent_app.code.redaction import SecretRedactor
+from hagent_app.common.threads import run_to_end
 from hagent_app.providers.errors import ProviderError
 
 if TYPE_CHECKING:
@@ -190,6 +209,75 @@ class LockedFileStepStore(FileStepStore):
         with self._lock(run_id):
             return super()._sync_list_unresolved_tool_effects(run_id)
 
+    # The snapshot dump and validation in pieces (module docstring, "loop
+    # time"). A store with a media store keeps the harness path: the media
+    # functions of the harness are async. Each thread call is
+    # ``run_to_end``: a cancel waits until the thread ends. So a cancelled
+    # save has written its file before the caller sees the cancel, and the
+    # saves keep their order.
+
+    async def save_snapshot(self, snapshot: ContinuableSnapshot) -> None:
+        """Save ``snapshot``. The caller gives its own copy of the messages
+        (the step persistence capability gives a deep copy), so the worker
+        thread reads messages that nothing changes."""
+        if self._media_store is not None:
+            await super().save_snapshot(snapshot)
+            return
+        await run_to_end(self._dump_and_save, snapshot)
+
+    def _dump_and_save(self, snapshot: ContinuableSnapshot) -> None:
+        self._sync_save_snapshot(snapshot, dump_messages(snapshot.messages))
+
+    async def latest_snapshot(
+        self, *, run_id: str, include_interrupted: bool = False
+    ) -> ContinuableSnapshot | None:
+        """The newest snapshot of ``run_id``, as the harness reads it."""
+        if self._media_store is not None:
+            return await super().latest_snapshot(
+                run_id=run_id, include_interrupted=include_interrupted
+            )
+        return await run_to_end(self._read_latest, run_id, include_interrupted)
+
+    def _read_latest(
+        self, run_id: str, include_interrupted: bool
+    ) -> ContinuableSnapshot | None:
+        loaded = self._sync_load_latest_snapshot(run_id, include_interrupted)
+        if loaded is None:
+            return None
+        data, messages = loaded
+        return _snapshot_of(run_id, data, messages)
+
+    async def list_snapshots(
+        self, *, run_id: str, include_interrupted: bool = False
+    ) -> list[ContinuableSnapshot]:
+        """The kept snapshots of ``run_id`` in write order, as the harness
+        reads them (``ConversationSearch``). A snapshot that the store
+        cannot parse is skipped and logged."""
+        if self._media_store is not None:
+            return await super().list_snapshots(
+                run_id=run_id, include_interrupted=include_interrupted
+            )
+        return await run_to_end(self._read_list, run_id, include_interrupted)
+
+    def _read_list(
+        self, run_id: str, include_interrupted: bool
+    ) -> list[ContinuableSnapshot]:
+        found: list[ContinuableSnapshot] = []
+        for text in self._sync_read_snapshot_texts(run_id):
+            try:
+                data = load_object(text)
+                if (
+                    _state_of(data.get("state")) == "interrupted"
+                    and not include_interrupted
+                ):
+                    continue
+                found.append(_snapshot_of(run_id, data, data["messages"]))
+            except Exception:
+                _LOG.warning(
+                    "Skipping unparsable snapshot for run %s", run_id, exc_info=True
+                )
+        return found
+
     async def complete_snapshot_saved(self, run_id: str) -> bool:
         """True when the run ``run_id`` holds a complete snapshot file
         (TASK-207). The check reads the file names and the ``state`` of
@@ -210,6 +298,66 @@ class LockedFileStepStore(FileStepStore):
             except OSError, ValueError:
                 continue
         return False
+
+
+class ThreadedConversationSearch(ConversationSearch[None]):
+    """``ConversationSearch`` that runs each search in a worker thread on its
+    own event loop (module docstring, "loop time"). The search reads the
+    store and the run context only, so the answer stays the same. The
+    override keeps the durable operation name of the harness."""
+
+    @durable_operation("search")
+    async def _search(
+        self, ctx: RunContext[None], query: str, run_id: str | None
+    ) -> str:
+        # The undecorated method of the harness: the decorator above already
+        # dispatched this call, so the worker thread must not dispatch again.
+        search = inspect.unwrap(ConversationSearch._search)
+        return await asyncio.to_thread(
+            lambda: asyncio.run(search(self, ctx, query, run_id))
+        )
+
+
+def _state_of(value: object) -> SnapshotState:
+    """The ``state`` of snapshot data, as the harness reads it: no value is
+    ``complete``."""
+    if value is None or value == "complete":
+        return "complete"
+    if value == "interrupted":
+        return "interrupted"
+    msg = f"unknown snapshot state: {value!r}"
+    raise ValueError(msg)
+
+
+def _optional_text(value: object) -> str | None:
+    if value is None or isinstance(value, str):
+        return value
+    msg = f"expected str|None, got {type(value).__name__}"
+    raise ValueError(msg)
+
+
+def _snapshot_of(
+    run_id: str, data: dict[str, object], messages: object
+) -> ContinuableSnapshot:
+    """The snapshot of the file data ``data`` with the message data
+    ``messages``, as the harness file store builds it."""
+    validated = load_messages(messages, STORED_HISTORY_CONTEXT)
+    timestamp = data["timestamp"]
+    step = data["step_index"]
+    if not (isinstance(timestamp, str) and isinstance(step, int)):
+        msg = "snapshot has wrong types"
+        raise ValueError(msg)  # noqa: TRY004 - the error of the harness
+    return ContinuableSnapshot(
+        run_id=run_id,
+        step_index=step,
+        messages=validated,
+        conversation_id=_optional_text(data.get("conversation_id")),
+        parent_run_id=_optional_text(data.get("parent_run_id")),
+        agent_name=_optional_text(data.get("agent_name")),
+        timestamp=datetime.fromisoformat(timestamp),
+        state=_state_of(data.get("state")),
+        idempotency_key=_optional_text(data.get("idempotency_key")),
+    )
 
 
 # The start of a snapshot file that holds its ``state``: the harness writes

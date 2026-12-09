@@ -9,6 +9,10 @@ from pathlib import Path
 from helpers.fake_ha import FakeHA
 from helpers.wait import wait_until
 
+# A new app process imports the whole app. Under a loaded test host (nice
+# 19, parallel workers) the import alone can take more than 10 s (TASK-217).
+PROCESS_SECONDS = 90
+
 
 async def test_process_connects_reconnects_and_stops_on_sigterm(
     fake_ha: FakeHA, tmp_path: Path
@@ -31,7 +35,9 @@ async def test_process_connects_reconnects_and_stops_on_sigterm(
         stderr=asyncio.subprocess.STDOUT,
     )
     try:
-        await wait_until(lambda: fake_ha.connections_accepted == 1, limit=10)
+        await wait_until(
+            lambda: fake_ha.connections_accepted == 1, limit=PROCESS_SECONDS
+        )
         await wait_until(lambda: bool(fake_ha.commands_of("get_states")), limit=5)
         await fake_ha.restart()
         fake_ha.up()
@@ -41,7 +47,7 @@ async def test_process_connects_reconnects_and_stops_on_sigterm(
             limit=5,
         )
         proc.send_signal(signal.SIGTERM)
-        out, _ = await asyncio.wait_for(proc.communicate(), 10)
+        out, _ = await asyncio.wait_for(proc.communicate(), PROCESS_SECONDS)
     finally:
         if proc.returncode is None:
             proc.kill()
@@ -62,6 +68,6 @@ async def test_process_exits_with_config_error(tmp_path: Path) -> None:
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.STDOUT,
     )
-    out, _ = await asyncio.wait_for(proc.communicate(), 10)
+    out, _ = await asyncio.wait_for(proc.communicate(), PROCESS_SECONDS)
     assert proc.returncode == 2
     assert b"configuration error" in out
