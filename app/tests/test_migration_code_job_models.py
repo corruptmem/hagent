@@ -64,7 +64,7 @@ def test_code_agents_lose_the_summary_model(tmp_path: Path) -> None:
     # The changed definition is valid, and each job runs on the chat model.
     got = store.get_agent(conn, code).definition
     assert got.models.summary is None
-    assert got.models.job("compaction") == got.models.chat
+    assert got.models.job("chat_compaction") == got.models.chat
     assert got.models.job("goal_verify") == got.models.chat
 
 

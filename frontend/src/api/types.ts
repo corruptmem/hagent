@@ -12,7 +12,6 @@ export interface ModelRef {
 
 /** A job of a code agent with a model of its own (TASK-143). */
 export type ModelJob =
-  | "compaction"
   | "chat_compaction"
   | "advisor"
   | "trajectory_judge"

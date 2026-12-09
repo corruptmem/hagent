@@ -49,13 +49,32 @@ def test_an_unset_job_runs_on_the_chat_model() -> None:
 
 
 def test_a_set_job_runs_on_its_own_model() -> None:
-    d = _code(jobs={"advisor": SMALL, "compaction": NANO})
+    d = _code(jobs={"advisor": SMALL, "chat_compaction": NANO})
     assert d.models.job("advisor").model == "vendor/small"
     assert d.models.job("advisor").reasoning_effort == "low"
-    assert d.models.job("compaction").model == "gpt-5-nano"
+    assert d.models.job("chat_compaction").model == "gpt-5-nano"
     # Another job keeps the chat model.
     assert d.models.job("goal_verify") == d.models.chat
-    assert [name for name, _ in d.models.jobs.items()] == ["compaction", "advisor"]
+    assert [name for name, _ in d.models.jobs.items()] == [
+        "chat_compaction",
+        "advisor",
+    ]
+
+
+def test_an_old_definition_with_the_compaction_job_loads() -> None:
+    """TASK-174: the job ``compaction`` is gone. An old definition version,
+    an old client and an old agent.toml that name it still load, with no
+    such job."""
+    assert "compaction" not in JOB_NAMES
+    assert "compaction" not in ModelJobs.model_fields
+    d = _code(jobs={"compaction": NANO, "advisor": SMALL})
+    assert [name for name, _ in d.models.jobs.items()] == ["advisor"]
+    assert "compaction" not in d.to_data()["models"]["jobs"]
+    # The core of an old agent.toml.
+    core = tomllib.loads(toml_document(core_data(d)))
+    core["models"]["jobs"]["compaction"] = NANO
+    back = AgentDefinition.model_validate_json(json.dumps(definition_data(d, core)))
+    assert back == d
 
 
 def test_each_side_purpose_has_its_job() -> None:

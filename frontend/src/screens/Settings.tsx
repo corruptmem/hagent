@@ -1729,7 +1729,6 @@ function CodeAgents({ data }: { data: SettingsResponse }) {
 /** The jobs of a code agent (TASK-143), in the order of the API, and the
  * sub-agent default (TASK-168). */
 const JOBS: readonly DefaultJob[] = [
-  "compaction",
   "chat_compaction",
   "advisor",
   "trajectory_judge",

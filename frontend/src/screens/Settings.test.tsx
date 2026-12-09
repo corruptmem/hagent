@@ -291,7 +291,6 @@ describe("settings", () => {
     };
     const settings = makeSettings();
     settings.defaults.job_models = {
-      compaction: luna,
       chat_compaction: luna,
       advisor: "chat",
       trajectory_judge: luna,
@@ -341,7 +340,7 @@ describe("settings", () => {
       reasoning_effort: "low" as const,
     };
     const settings = makeSettings();
-    settings.defaults.job_models = { compaction: luna };
+    settings.defaults.job_models = { chat_compaction: luna };
     fakeApi((call) => {
       if (call.method === "GET" && call.path === "/api/settings")
         return ok(settings);
@@ -355,15 +354,15 @@ describe("settings", () => {
     ).closest("fieldset");
     if (!section) throw new Error("no job models section");
     const scope = within(section);
-    expect(scope.getByLabelText("Turn compaction model")).toHaveValue(
+    expect(scope.getByLabelText("Chat compaction model")).toHaveValue(
       "gpt-6-luna",
     );
     await userEvent.selectOptions(
-      scope.getByLabelText("Turn compaction model provider"),
+      scope.getByLabelText("Chat compaction model provider"),
       "openrouter",
     );
-    expect(scope.getByLabelText("Turn compaction model")).toHaveValue("");
-    expect(scope.getByLabelText("Turn compaction model effort")).toHaveValue(
+    expect(scope.getByLabelText("Chat compaction model")).toHaveValue("");
+    expect(scope.getByLabelText("Chat compaction model effort")).toHaveValue(
       "",
     );
     // An empty model blocks the save.

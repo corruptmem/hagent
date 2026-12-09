@@ -2683,9 +2683,9 @@ holds the runner. The app binds it to the wake service at start.
     cold cache, and the option nothing prices that compaction. Only the
     provider compaction (`NativeCompaction`, OpenAI Responses) reads that
     cache.
-    The summary path sends a new prompt to the model of the job
-    `compaction`, so its
-    timing saves nothing, and the app never runs it before the expiry. The
+    The reset (`ResetCompaction`) makes no model call and reads no cache,
+    so its timing saves nothing, and the app never runs it before the
+    expiry. The
     app does not change the lifetime. The event gives its cost, so that the
     operator can set `models.cache_lifetime`.
   - **Timing.** The cache expires one cache window after the request of
@@ -3973,7 +3973,6 @@ A code agent has no summary model: the definition check refuses
 
 | Job key | Job | Meter purpose |
 |---|---|---|
-| `compaction` | None since TASK-167: the turn compaction is a reset with no model call, or the provider compaction with the chat model. The key stays, so that saved definitions load. | none |
 | `chat_compaction` | The epoch summary of `POST /api/agents/{id}/chat/compact` | `summary` |
 | `advisor` | harness `Advisor` | `code_advisor` |
 | `trajectory_judge` | harness `TrajectoryJudge` | `code_judge` |
@@ -3991,12 +3990,19 @@ Rules:
   runs. A job model of a capability that is off never stops a turn.
 - **Context limit.** No job model gets the history (TASK-167), so no job
   model window counts in the effective limit (section 11.3).
+- **Removed job (TASK-174).** The job `compaction` did nothing since
+  TASK-167. TASK-174 removed it from `models.jobs` and from the setting
+  `job_models`. The migration `20261209031621_remove_compaction_job`
+  removes the key from each stored definition version, each built-in copy
+  and the stored setting. The definition model and the settings model
+  drop the key on load, so an old client and an old `agent.toml` still
+  load.
 - **Guard.** TASK-159 removed the guard judge and its setting
   `guard_judge_model`. Fixed rules check the guarded paths, with no model.
 - **Installation default (TASK-168).** A cost analysis of 29 November to
   6 December showed that each job ran on the chat model. The setting
   `job_models` gives the default of each job: gpt-6-luna with reasoning
-  effort low for `compaction`, `chat_compaction`, `trajectory_judge`,
+  effort low for `chat_compaction`, `trajectory_judge`,
   `smart_search`, `file_understanding` and `sub_agent` (a delegation that
   names no model). `advisor` defaults to Claude Opus 5.5 through
   OpenRouter with reasoning effort high: it is the stronger model that the
