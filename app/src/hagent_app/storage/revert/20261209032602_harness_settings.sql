@@ -8,7 +8,7 @@
 -- puts back each old row from harness_settings_backup, and deletes the
 -- scoped rows and the general row no_agent_daily_budget_usd: the older
 -- release ignores them. A change of a harness setting after the migration
--- is lost. It drops the column agents.kind and its index, and it removes
+-- is lost. It drops the column agents.kind, its index and its trigger, and it removes
 -- the row of the migration in schema_migrations, so a later upgrade runs
 -- the migration again and reads the kind of each agent again.
 
@@ -17,6 +17,8 @@ SELECT key, value, updated_at FROM harness_settings_backup;
 
 DELETE FROM app_settings
 WHERE key LIKE '%.%' OR key = 'no_agent_daily_budget_usd';
+
+DROP TRIGGER IF EXISTS agents_kind_on_create;
 
 DROP INDEX IF EXISTS agents_kind;
 

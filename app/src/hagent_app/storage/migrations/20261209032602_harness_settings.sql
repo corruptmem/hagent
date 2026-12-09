@@ -23,6 +23,8 @@
 -- agents.kind holds the kind of each agent, also of a deleted one, so that
 -- the meter sums the spend of each harness. The kind of an agent is fixed
 -- when the agent is made. A definition with no kind is a pipeline agent.
+-- The trigger agents_kind_on_create sets it from version 1 of the
+-- definition, so the code that makes an agent does not name the column.
 
 CREATE TABLE IF NOT EXISTS harness_settings_backup (
     key TEXT PRIMARY KEY,
@@ -113,3 +115,12 @@ SET kind = COALESCE(
 );
 
 CREATE INDEX agents_kind ON agents (kind);
+
+CREATE TRIGGER agents_kind_on_create
+AFTER INSERT ON agent_versions
+WHEN NEW.version = 1
+BEGIN
+    UPDATE agents
+    SET kind = COALESCE(json_extract(NEW.definition, '$.kind'), 'pipeline')
+    WHERE id = NEW.agent_id;
+END;

@@ -313,6 +313,21 @@ def test_the_migration_copies_each_value_into_each_harness(tmp_path: Path) -> No
     conn.close()
 
 
+def test_a_new_agent_gets_the_kind_of_its_first_version(tmp_path: Path) -> None:
+    # The trigger of the migration sets agents.kind, so the insert of an
+    # agent does not name the column (older schemas in tests keep working).
+    conn = connect(tmp_path / "db.sqlite")
+    migrate(conn, default_source())
+    code = store.create_agent(
+        conn, store.parse_definition(json.dumps(definition(kind="code")))
+    )
+    pipe = store.create_agent(
+        conn, store.parse_definition(json.dumps(definition(name="Pipe")))
+    )
+    conn.commit()
+    assert store.agent_kinds(conn) == {code.id: "code", pipe.id: "pipeline"}
+
+
 def test_the_revert_file_puts_the_old_rows_back(tmp_path: Path) -> None:
     conn, _code, _pipeline, _reminder = _old_database(tmp_path / "db.sqlite")
     conn.executescript((default_source() / MIGRATION).read_text())
