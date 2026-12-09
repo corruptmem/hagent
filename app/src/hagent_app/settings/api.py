@@ -39,6 +39,7 @@ from hagent_app.settings.model import (
     DEFAULT_WORKSPACE_MAX_ENTRIES,
     DEFAULT_WORKSPACE_QUOTA_MB,
     GENERAL_SETTINGS,
+    MODEL_LABEL_SUGGESTIONS,
     USER_ID,
     Actor,
     HistoryEntry,
@@ -121,6 +122,11 @@ def settings_view(component: SettingsComponent) -> dict[str, Any]:
         "built_in_decision_models": [
             dataclasses.asdict(m) for m in DEFAULT_DECISION_MODELS
         ],
+        # TASK-223: suggested labels, from the job model defaults. Not
+        # stored values.
+        "model_label_suggestions": {
+            key: dict(label) for key, label in MODEL_LABEL_SUGGESTIONS.items()
+        },
     }
 
 
@@ -187,6 +193,7 @@ def setting_defaults(base: ProvidersConfig) -> dict[str, Any]:
         "pin_notify": {"users": [], "services": []},
         "database_warning_mb": DEFAULT_DATABASE_WARNING_MB,
         "sandbox_memory_guard": dict(DEFAULT_SANDBOX_MEMORY_GUARD),
+        "model_labels": {},
     }
     harness = _harness_defaults(base)
     for descriptor in DESCRIPTORS:

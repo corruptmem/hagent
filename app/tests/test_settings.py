@@ -13,6 +13,7 @@ import logging
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
 from decimal import Decimal
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -24,6 +25,7 @@ from hagent_app.app import AppContext
 from hagent_app.config import Config
 from hagent_app.ha import HAClient, StateCache
 from hagent_app.http import ChangeEvent, ChangeEvents, HttpServer
+from hagent_app.pipeline.models import ModelAccess
 from hagent_app.providers import (
     BudgetExceededError,
     CallSpec,
@@ -33,6 +35,7 @@ from hagent_app.providers import (
     ProviderHTTPError,
     ProvidersComponent,
 )
+from hagent_app.providers.api import catalogue_listing
 from hagent_app.providers.decisions import DEFAULT_DECISION_MODELS
 from hagent_app.providers.prices import TokenUsage
 from hagent_app.settings import SettingsComponent
@@ -484,6 +487,14 @@ async def test_anthropic_output_limits(env: Env) -> None:
         {"approvals": {"approvers": []}},
         {"guard_judge_model": "openai:gpt-5-mini"},
         {"unknown": 1},
+        # TASK-223: a bad model key, tier or note, or an empty label.
+        {"model_labels": {"gpt-6-luna": {"tier": "light"}}},
+        {"model_labels": {"other:m": {"tier": "light"}}},
+        {"model_labels": {"openai:m": {"tier": "huge"}}},
+        {"model_labels": {"openai:m": {}}},
+        {"model_labels": {"openai:m": {"note": " "}}},
+        {"model_labels": {"openai:m": {"note": "x" * 201}}},
+        {"model_labels": {"openai:m": {"tier": "light", "other": 1}}},
     ],
 )
 async def test_invalid_settings_are_refused(env: Env, body: dict[str, Any]) -> None:
@@ -553,3 +564,52 @@ async def test_meter_enforces_the_definition_budget(tmp_path: Path) -> None:
         assert await meter.agent_budget_usd(agent.id) == Decimal("0.3")
     finally:
         await _stop(env, db)
+
+
+async def test_model_labels_reach_the_model_list(env: Env) -> None:
+    """TASK-223 AC #1: the setting stores a tier and a note for each model,
+    and the model list (catalogue route and list_models tools) returns
+    them. The job model defaults are suggestions, not stored values."""
+    _, body = await env.request("GET", "/api/settings")
+    assert body["settings"]["model_labels"] is None
+    assert body["defaults"]["model_labels"] == {}
+    suggestions = body["model_label_suggestions"]
+    assert suggestions["openai:gpt-6-luna"]["tier"] == "light"
+    assert suggestions["openrouter:anthropic/claude-opus-5.5"]["tier"] == "heavy"
+    access = ModelAccess(catalogue=partial(catalogue_listing, env.providers))
+
+    async def luna() -> dict[str, Any]:
+        listing = await access.list_models(
+            provider="openai", text="gpt-6-luna", reasoning=None, limit=50
+        )
+        found: dict[str, Any] = next(
+            m for m in listing["models"] if m["model"] == "gpt-6-luna"
+        )
+        return found
+
+    # A suggestion is no label.
+    assert (await luna())["tier"] is None
+    assert (await luna())["note"] is None
+    labels = {
+        "openai:gpt-6-luna": {"tier": "light", "note": "fast and cheap"},
+        "openrouter:openai/gpt-6-luna": {"note": "the twin"},
+    }
+    status, body = await env.request("PATCH", "/api/settings", {"model_labels": labels})
+    assert status == 200, body
+    stored = body["settings"]["model_labels"]
+    assert stored["openai:gpt-6-luna"] == labels["openai:gpt-6-luna"]
+    assert stored["openrouter:openai/gpt-6-luna"] == {"tier": None, "note": "the twin"}
+    assert env.settings.model_labels() == labels
+    got = await luna()
+    assert (got["tier"], got["note"]) == ("light", "fast and cheap")
+    # A twin does not share the label.
+    assert env.providers.model_label("openrouter", "openai/gpt-6-luna") == {
+        "tier": None,
+        "note": "the twin",
+    }
+    assert env.providers.model_label("openai", "gpt-6.2-sol") == {
+        "tier": None,
+        "note": None,
+    }
+    await env.request("PATCH", "/api/settings", {"model_labels": None})
+    assert (await luna())["tier"] is None

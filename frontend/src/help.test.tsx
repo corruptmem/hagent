@@ -105,6 +105,7 @@ function settings(): SettingsResponse {
     // Rows in each list, so that each row control renders.
     settings: {
       price_overrides: { "openai:test-model": { input: 1, output: 2 } },
+      model_labels: { "openai:test-model": { tier: "light", note: "fast" } },
       decision_models: [{ provider: "openrouter", model: "vendor/model" }],
     },
     defaults: {
@@ -113,6 +114,7 @@ function settings(): SettingsResponse {
       agent_daily_budget_usd: 0.5,
       low_credit_threshold_usd: 5,
       price_overrides: {},
+      model_labels: {},
       genai_prices_auto_update: false,
       openrouter_anthropic_first_party: true,
       anthropic_max_output_tokens: 32000,

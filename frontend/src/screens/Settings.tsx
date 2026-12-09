@@ -32,6 +32,8 @@ import {
   type EmbeddingModel,
   type HaUser,
   type DefaultJob,
+  type ModelLabel,
+  type ModelTier,
   type PinNotifySettings,
   type ModelRef,
   type PriceOverride,
@@ -188,6 +190,10 @@ function GeneralTab({
               data.settings.price_overrides,
               data.settings.genai_prices_auto_update,
             ])}
+            data={data}
+          />
+          <ModelLabels
+            key={JSON.stringify(data.settings.model_labels ?? null)}
             data={data}
           />
           <PromptCache
@@ -367,6 +373,10 @@ function formatSetting(path: string, value: unknown): string | undefined {
     return Object.keys(value).length
       ? count(Object.keys(value).length, "override", "overrides")
       : "no overrides";
+  if (path === "model_labels" && value && typeof value === "object")
+    return Object.keys(value).length
+      ? count(Object.keys(value).length, "label", "labels")
+      : "no labels";
   if (path === "default_cache_lifetime" && value === null)
     return "the provider default";
   if (path === "cache_lifetime_overrides" && value && typeof value === "object")
@@ -1838,6 +1848,178 @@ function Prices({ data }: { data: ScopedSettings }) {
           patch.mutate({ genai_prices_auto_update: checked });
         }}
       />
+      <SettingsError error={patch.error} />
+    </FormSection>
+  );
+}
+
+// ------------------------------------------------------------ model labels
+
+const TIERS: readonly ModelTier[] = ["light", "standard", "heavy"];
+const MAX_NOTE = 200;
+
+/** One row of the model label table (TASK-223). */
+interface LabelRow {
+  key: string;
+  tier: ModelTier | "";
+  note: string;
+}
+
+function labelRow(key: string, label: ModelLabel): LabelRow {
+  return { key, tier: label.tier ?? "", note: label.note ?? "" };
+}
+
+/** The stored value of the rows: null when no row has a key. */
+function labelsValue(rows: LabelRow[]): Record<string, ModelLabel> | null {
+  const out: Record<string, ModelLabel> = {};
+  for (const row of rows) {
+    const key = row.key.trim();
+    if (!key) continue;
+    out[key] = { tier: row.tier || null, note: row.note.trim() || null };
+  }
+  return Object.keys(out).length ? out : null;
+}
+
+/** The operator tier and note of each model (TASK-223). The suggestions
+ * (the job model defaults) are not stored: a button adds one as a row. */
+function ModelLabels({ data }: { data: ScopedSettings }) {
+  const patch = usePatch();
+  const [rows, setRows] = useState<LabelRow[]>(
+    Object.entries(data.settings.model_labels ?? {}).map(([key, label]) =>
+      labelRow(key, label),
+    ),
+  );
+  if (!has(data, "model_labels")) return null;
+  const update = (index: number, change: Partial<LabelRow>) => {
+    setRows(rows.map((r, i) => (i === index ? { ...r, ...change } : r)));
+  };
+  const suggested = Object.entries(data.model_label_suggestions).filter(
+    ([key]) => !rows.some((r) => r.key.trim() === key),
+  );
+  // A label needs a tier or a note.
+  const incomplete = rows.some(
+    (r) => r.key.trim() && !r.tier && !r.note.trim(),
+  );
+  const describedBy = helpId("model_labels");
+  return (
+    <FormSection
+      legend={SECTION.modelLabels.title}
+      help={SECTION.modelLabels.intro}
+      paths={["model_labels"]}
+    >
+      <Field path="model_labels" {...fieldProps(text("model_labels"))}>
+        <TableWrap>
+          <table className="data" data-path="model_labels">
+            <thead>
+              <tr>
+                <th>Model</th>
+                <th>Tier</th>
+                <th>Note</th>
+                <th />
+              </tr>
+            </thead>
+            <tbody>
+              {rows.length === 0 ? (
+                <tr>
+                  <td colSpan={4} className="muted">
+                    No labels.
+                  </td>
+                </tr>
+              ) : null}
+              {rows.map((row, index) => (
+                <tr key={index}>
+                  <td>
+                    <input
+                      aria-label={`Model key ${String(index + 1)}`}
+                      aria-describedby={describedBy}
+                      placeholder="openai:gpt-6-luna"
+                      value={row.key}
+                      onChange={(e) => {
+                        update(index, { key: e.target.value });
+                      }}
+                    />
+                  </td>
+                  <td>
+                    <select
+                      aria-label={`Tier ${String(index + 1)}`}
+                      aria-describedby={describedBy}
+                      value={row.tier}
+                      onChange={(e) => {
+                        update(index, {
+                          tier: e.target.value as LabelRow["tier"],
+                        });
+                      }}
+                    >
+                      <option value="">No tier</option>
+                      {TIERS.map((tier) => (
+                        <option key={tier} value={tier}>
+                          {tier}
+                        </option>
+                      ))}
+                    </select>
+                  </td>
+                  <td>
+                    <input
+                      aria-label={`Note ${String(index + 1)}`}
+                      aria-describedby={describedBy}
+                      maxLength={MAX_NOTE}
+                      value={row.note}
+                      onChange={(e) => {
+                        update(index, { note: e.target.value });
+                      }}
+                    />
+                  </td>
+                  <td>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setRows(rows.filter((_, i) => i !== index));
+                      }}
+                    >
+                      Remove
+                    </button>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </TableWrap>
+      </Field>
+      {suggested.length ? (
+        <div className="actions" role="group" aria-label="Suggested labels">
+          {suggested.map(([key, label]) => (
+            <button
+              key={key}
+              type="button"
+              onClick={() => {
+                setRows([...rows, labelRow(key, label)]);
+              }}
+            >
+              Add suggestion: {key}
+              {label.tier ? ` (${label.tier})` : ""}
+            </button>
+          ))}
+        </div>
+      ) : null}
+      <button
+        type="button"
+        onClick={() => {
+          setRows([...rows, { key: "", tier: "", note: "" }]);
+        }}
+      >
+        Add label
+      </button>{" "}
+      <button
+        type="button"
+        className="primary"
+        disabled={patch.isPending || incomplete}
+        aria-busy={patch.isPending}
+        onClick={() => {
+          patch.mutate({ model_labels: labelsValue(rows) });
+        }}
+      >
+        Save labels
+      </button>
       <SettingsError error={patch.error} />
     </FormSection>
   );

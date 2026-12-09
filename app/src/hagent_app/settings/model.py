@@ -159,6 +159,28 @@ DEFAULT_JOB_MODELS: dict[str, dict[str, str] | str] = {
     "goal_verify": JOB_CHAT,
     "sub_agent": dict(_LIGHT_JOB_MODEL),
 }
+# TASK-223: the operator label of a model (setting ``model_labels``). The
+# key is ``<provider>:<model>``; a twin (the same model through another
+# provider) does not share the label. The **tier** is the weight class of
+# the model in the judgement of the operator: light, standard or heavy.
+MODEL_LABEL_KEY = re.compile(r"(openai|openrouter|anthropic):\S{1,200}")
+MODEL_TIERS = ("light", "standard", "heavy")
+MAX_MODEL_LABELS = 500
+MAX_MODEL_NOTE_CHARS = 200
+# The suggested labels of the settings UI: the job model defaults of
+# TASK-168 state the same judgement (a light model for the light jobs, a
+# heavy model for the advisor). They are suggestions, never stored values:
+# the operator adds them.
+MODEL_LABEL_SUGGESTIONS: dict[str, dict[str, str]] = {
+    f"{_LIGHT_JOB_MODEL['provider']}:{_LIGHT_JOB_MODEL['model']}": {
+        "tier": "light",
+        "note": "the default model of the light jobs and of a sub-agent",
+    },
+    f"{_ADVISOR_MODEL['provider']}:{_ADVISOR_MODEL['model']}": {
+        "tier": "heavy",
+        "note": "the default advisor model",
+    },
+}
 # TASK-82.1: the default git size warning is far above normal use.
 DEFAULT_REPO_GIT_WARNING_MB = 8192
 # The default time (hours) of a dirty working tree of a code agent before
@@ -187,6 +209,8 @@ GENERAL_SETTINGS = (
     "database_warning_mb",
     # TASK-189: the memory of the host is one for all harnesses.
     "sandbox_memory_guard",
+    # TASK-223: the operator tier and note of each model.
+    "model_labels",
 )
 # The settings that an agent cannot change, also with the manage group
 # (TASK-109): the backstops of the operator. A harness setting is named
@@ -210,6 +234,9 @@ OPERATOR_ONLY_SETTINGS = frozenset(
         "database_warning_mb",
         # TASK-189: an agent must not turn off the host memory guard.
         "sandbox_memory_guard",
+        # TASK-223: the tier is the judgement of the operator. An agent
+        # must not rate the models that it chooses from.
+        "model_labels",
     }
 )
 # The settings before TASK-208.4, and the scoped names that took their
@@ -412,6 +439,26 @@ class PinNotifySettings(_Strict):
         return self
 
 
+class ModelLabel(_Strict):
+    """The operator label of one model (TASK-223): a tier, a note, or
+    both."""
+
+    tier: Literal["light", "standard", "heavy"] | None = None
+    note: (
+        Annotated[str, Field(min_length=1, max_length=MAX_MODEL_NOTE_CHARS)] | None
+    ) = None
+
+    @model_validator(mode="after")
+    def _check(self) -> ModelLabel:
+        if self.tier is None and self.note is None:
+            msg = "give a tier, a note, or both"
+            raise ValueError(msg)
+        if self.note is not None and not self.note.strip():
+            msg = "the note is blank; leave it out instead"
+            raise ValueError(msg)
+        return self
+
+
 class SandboxMemoryGuard(_Strict):
     """The host memory guard of the sandbox (TASK-189,
     ``sandbox/host_guard.py``). Each field can be null: the built-in
@@ -483,6 +530,11 @@ class GeneralPatch(_Strict):
     database_warning_mb: Annotated[int, Field(ge=0, le=10_000_000)] | None = None
     # TASK-189: the host memory guard of the sandbox.
     sandbox_memory_guard: SandboxMemoryGuard | None = None
+    # TASK-223: the operator tier and note of each model, by
+    # ``<provider>:<model>``.
+    model_labels: (
+        Annotated[dict[str, ModelLabel], Field(max_length=MAX_MODEL_LABELS)] | None
+    ) = None
 
     @model_validator(mode="after")
     def _check(self) -> GeneralPatch:
@@ -492,6 +544,14 @@ class GeneralPatch(_Strict):
             except ValueError as err:
                 msg = f"cache_lifetime_overrides: {err}"
                 raise ValueError(msg) from None
+        for key in self.model_labels or {}:
+            if not MODEL_LABEL_KEY.fullmatch(key):
+                msg = (
+                    f"model_labels: {key!r} must be '<provider>:<model>' with "
+                    "the provider openai, openrouter or anthropic, for example "
+                    "'openai:gpt-6-luna'"
+                )
+                raise ValueError(msg)
         for key in self.price_overrides or {}:
             if not PRICE_KEY.fullmatch(key):
                 msg = (

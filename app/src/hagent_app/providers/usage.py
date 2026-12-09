@@ -69,10 +69,10 @@ ESTIMATED_SOURCES = frozenset({"estimated", "reserved"})
 # The instruction line where an agent chooses a model (TASK-172 finding):
 # the llm.ask description and the delegate_task guidance.
 MODEL_CHOICE_LINE = (
-    "To choose a model, call llm.list_models: it gives the prices and the "
-    "measured cost, speed and errors of each model for each job. Compare "
-    "models only for the same job. Use the lightest model that can do the "
-    "task."
+    "To choose a model, call llm.list_models: it gives the operator tier, "
+    "prices and the measured cost, speed and errors of each model for each "
+    "job. Compare models only for the same job. Use the lightest tier that "
+    "can do the task."
 )
 _TIMEOUT = re.compile(r"timeout|timed out", re.IGNORECASE)
 

@@ -652,6 +652,12 @@ export const SETTINGS_FIELDS: Record<string, FieldText> = {
     help: "Optional. A list of notify services, separated by commas. Each gets the same notification as the users. The title in it is text of the agent model.",
     example: "notify.mobile_app_<device>",
   },
+  model_labels: {
+    label: "",
+    name: "Model labels",
+    help: "Your judgement of each model, for the agents that choose a model. The key is <provider>:<model>. The tier is the weight class: light, standard or heavy. The note is free text, at most 200 characters. The model list of the agents and the model menu of delegate_task show both. A model through another provider has its own label. Only you can change the labels.",
+    example: "openai:gpt-6-luna, light, fast and cheap",
+  },
   price_overrides: {
     label: "",
     name: "Price overrides",
@@ -789,6 +795,11 @@ export const SETTINGS_SECTIONS = {
     title: "Job models",
     intro:
       "A code agent sends some model calls outside its conversation, for example for the turn compaction or the trajectory judge. Here you choose the default model of each such job.",
+  },
+  modelLabels: {
+    title: "Model labels",
+    intro:
+      "Agents choose models for helper tasks and questions. A tier and a note tell them which model suits which work. The suggestions come from the job model defaults: add them, or write your own.",
   },
   prices: {
     title: "Prices",

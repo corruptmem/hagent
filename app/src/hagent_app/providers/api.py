@@ -46,6 +46,8 @@ async def catalogue_listing(  # noqa: PLR0913 - keyword-only filters
       price, or a dynamic one), a call fails with ``provider_error``
       (``PriceUnknownError``), unless
       the setting ``unknown_price_reserve_usd`` is set;
+    - ``tier`` and ``note`` (TASK-223): the operator label of the model
+      (setting ``model_labels``), each ``None`` when not set;
     - ``usage`` (TASK-222, not with ``usage="none"``): the measured use of
       the model in the window, for each purpose (``providers/usage.py``),
       or ``None`` when the window has no call of it. ``purpose`` keeps one
@@ -63,6 +65,8 @@ async def catalogue_listing(  # noqa: PLR0913 - keyword-only filters
             # TASK-208.4: the harnesses whose allowed models list it.
             "allowed": bool(kinds := providers.allowed_kinds(e.provider, e.model)),
             "allowed_kinds": kinds,
+            # TASK-223: the operator tier and note (setting model_labels).
+            **providers.model_label(e.provider, e.model),
         }
         if usage != "none":
             data["usage"] = (

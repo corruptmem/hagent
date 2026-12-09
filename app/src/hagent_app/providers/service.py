@@ -331,6 +331,14 @@ class ProvidersComponent:
             raise NotStartedError(self.name)
         return self._meter
 
+    def model_label(self, provider: str, model: str) -> dict[str, str | None]:
+        """The operator tier and note of a model (setting ``model_labels``,
+        TASK-223), each ``None`` when not set. It reads the settings at each
+        call, so a change applies at once. A twin does not share a label."""
+        labels = {} if self._settings is None else self._settings.model_labels()
+        label = labels.get(f"{provider}:{model}", {})
+        return {"tier": label.get("tier"), "note": label.get("note")}
+
     async def model_usage(self, window: UsageWindow) -> UsageSnapshot | None:
         """The measured use of each model in ``window`` (TASK-222), or
         ``None`` for ``none`` or before start."""

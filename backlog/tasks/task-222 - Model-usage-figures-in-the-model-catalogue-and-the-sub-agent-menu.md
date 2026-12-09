@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-09 14:08'
-updated_date: '2026-12-09 14:30'
+updated_date: '2026-12-09 14:54'
 labels:
   - providers
   - code-agents
@@ -42,4 +42,6 @@ From the TASK-172 finding (docs/research/2026-12-09-model-performance-data.md, f
 
 <!-- SECTION:NOTES:BEGIN -->
 Usage block, index, cache, route and tool arguments, menu note and instruction line built. The menu figures are a daily snapshot (ModelUsage.daily): the menu is part of the turn instructions, so figures that changed each turn would end the prompt cache. The tier in the menu note lands with TASK-223. No sort argument: neither task names it, and a default sort by price would change the current order.
+
+TASK-223 wired the tier into the menu note (app.py menu_facts).
 <!-- SECTION:NOTES:END -->

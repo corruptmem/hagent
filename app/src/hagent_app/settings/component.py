@@ -14,8 +14,8 @@ Other areas use these things:
 - ``harness(kind)``: the harness settings of one harness
   (``HarnessSettings``, TASK-208.4). A harness reads only its own. The
   surface reads them for an agent with ``for_agent(agent_id)``.
-- the general settings: ``low_credit_threshold_usd``, ``pin_targets`` and
-  ``no_agent_daily_budget_usd``.
+- the general settings: ``low_credit_threshold_usd``, ``pin_targets``,
+  ``no_agent_daily_budget_usd`` and ``model_labels``.
 
 ``subscribe(fn)`` calls ``fn`` after each change.
 """
@@ -189,6 +189,24 @@ class SettingsComponent:
                 if name in values and isinstance(value, int):
                     values[name] = value
         return values
+
+    def model_labels(self) -> dict[str, dict[str, str]]:
+        """The ``model_labels`` setting (TASK-223): the operator tier and
+        note of each model, by ``<provider>:<model>``. Empty when it is not
+        set (also before start). Each label holds only the fields that the
+        operator set."""
+        stored = self.stored("model_labels")
+        if not isinstance(stored, dict):
+            return {}
+        out: dict[str, dict[str, str]] = {}
+        for key, label in stored.items():
+            if isinstance(label, dict):
+                out[str(key)] = {
+                    k: v
+                    for k, v in label.items()
+                    if k in {"tier", "note"} and isinstance(v, str)
+                }
+        return out
 
     def no_agent_daily_budget_usd(self) -> float:
         """The daily budget of the model calls of no agent (TASK-208.4):

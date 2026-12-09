@@ -26,9 +26,9 @@ def ask(
     """Ask a chat model one question and get its text answer. The model can be any model
     that the app knows and that the installation setting allowed_models allows. It gets
     no tools and no history: put what it needs in 'question'. The call counts towards
-    your budget. To choose a model, call llm.list_models: it gives the prices and the
-    measured cost, speed and errors of each model for each job. Compare models only for
-    the same job. Use the lightest model that can do the task.
+    your budget. To choose a model, call llm.list_models: it gives the operator tier,
+    prices and the measured cost, speed and errors of each model for each job. Compare
+    models only for the same job. Use the lightest tier that can do the task.
     """
     return call("llm.ask", _models.LlmAsk, locals())
 
@@ -62,13 +62,14 @@ def list_models(  # noqa: PLR0913 - the arguments of the tool
     job model: provider, model ID, context window, prices in USD per million tokens
     (input, output, cache read, cache write, or null), 'price_known' (false: a call
     usually fails with provider_error PriceUnknownError), reasoning support and efforts,
-    the first-seen time, and 'allowed' (false: the installation setting allowed_models
-    refuses calls to it). Optional filters: provider (openai, openrouter or anthropic),
-    text (matches the ID or the name), reasoning (true: only models that take a
-    reasoning effort), and limit (1 to 200, default 50). 'total' counts the matches
-    before the limit; 'sources' gives the refresh time of each source. 'usage' gives the
-    measured use of the model by all agents of this installation in the last 7 days
-    (argument usage: 7d, 30d, or none for no figures), for each purpose (job, for
+    the first-seen time, 'allowed' (false: the installation setting allowed_models
+    refuses calls to it), and 'tier' (light, standard or heavy) and 'note': the
+    judgement of the operator, or null. Optional filters: provider (openai, openrouter
+    or anthropic), text (matches the ID or the name), reasoning (true: only models that
+    take a reasoning effort), and limit (1 to 200, default 50). 'total' counts the
+    matches before the limit; 'sources' gives the refresh time of each source. 'usage'
+    gives the measured use of the model by all agents of this installation in the last 7
+    days (argument usage: 7d, 30d, or none for no figures), for each purpose (job, for
     example code_sub_agent; at most 5 purposes, or only the one of the argument
     purpose): calls, error_rate and errors by class (refusal, timeout, other), time to
     first token p50 and p90 in seconds, decode rate p50 in output tokens per second, USD

@@ -68,6 +68,7 @@ export function scopeView(
     scope,
     names: names as SettingName[],
     built_in_decision_models: data.built_in_decision_models,
+    model_label_suggestions: data.model_label_suggestions ?? {},
   };
 }
 

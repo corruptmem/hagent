@@ -302,4 +302,9 @@ def test_menu_note_has_the_sub_agent_cost() -> None:
     )
     assert menu["openai/gpt-6.1-terra"].description == caps.MENU_NOTE_CHAT
     assert caps.menu_fact(None, None, 7) is None
+    # TASK-223: the operator tier comes first; a tier alone is a fact.
+    assert caps.menu_fact("light", figures[LUNA], 7) == (
+        "light — ~USD 0.0003 per sub-agent call, 7 d, 1,882 calls"
+    )
+    assert caps.menu_fact("heavy", None, 7) == "heavy"
     assert MODEL_CHOICE_LINE in caps.SUB_AGENT_GUIDANCE

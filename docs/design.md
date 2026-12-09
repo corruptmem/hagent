@@ -579,6 +579,10 @@ The General tab holds:
   budget of calls of no agent (section 17).
 - The HA users and notify services that get a notice of a new pin
   (TASK-158).
+- The operator label of each model (setting `model_labels`, TASK-223): a
+  tier (light, standard or heavy) and a note. The model list of an agent
+  and the model menu of `delegate_task` show it. The job model defaults
+  (TASK-168) appear as suggestions, not as stored values.
 - The theme of this browser: Light, Dark or System. The browser keeps it.
 - The diagnostics and the settings history.
 
@@ -3937,7 +3941,10 @@ limits. The providers component checks each chat and decision request
 that the app charges to an agent, before the request. It refuses an
 unknown model with `model_unknown` and a model out of `allowed_models`
 with `model_not_allowed`. The tool `self.list_models` (`hagent.llm.list_models`
-for code) lists the known models, with the `allowed` flag. A price that the
+for code) lists the known models, with the `allowed` flag. It also gives
+the operator tier and note of each model (setting `model_labels`,
+TASK-223) and the measured use of each model for each purpose over 7 or
+30 days (TASK-222). The measured use is an aggregate over all agents. A price that the
 app does not know never counts as zero: the meter refuses the call
 (`price_unknown`), unless the setting `unknown_price_reserve_usd` is set.
 Then it reserves that amount. For an OpenRouter ID, a genai-prices price of the
