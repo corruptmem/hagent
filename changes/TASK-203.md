@@ -1,0 +1,1 @@
+- A narrower HA scope, a turned-off tool group or a removed knowledge attachment now takes effect at the next tool call of a running code turn, and at the next call of a worker invocation. Before, it took effect only at the next turn. A call of a turned-off or deleted agent now fails with `agent_off`; before, it ran as a shadow call (TASK-203).

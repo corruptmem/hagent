@@ -27,9 +27,15 @@ handles the calls of one invocation:
   LLM calls and writes to the agent's own private stores run for real. A
   test invocation (TASK-66.8) sets ``dry_run``. The mode fails closed: a
   call is a shadow call if the definition at the start of the invocation
-  or the current definition says ``shadow`` (``shadow_now``). A switch to
+  or the current definition says ``shadow`` (``current_now``). A switch to
   shadow thus takes effect at the next call, and a switch to live at the
   next invocation.
+- **Current definition** (TASK-203). Each call reads the current agent
+  (``current_now``) and runs under its definition: the tool groups, the HA
+  scope and the knowledge attachments. A narrower definition thus takes
+  effect at the next call, not only at the next invocation. A call fails
+  with ``agent_off`` when the agent is deleted or turned off, or when the
+  app cannot read it (fail closed).
 
 The handler runs in the task of the invocation (``Worker.invoke``), so the
 guard and ``current_invocation`` of the router apply to each call.
@@ -62,6 +68,23 @@ MODEL_TOOLS = frozenset({"llm.ask", "llm.decide"})
 TOOL_CALL_LIMIT = "tool_call_limit"
 MODEL_CALL_LIMIT = "model_call_limit"
 UNAVAILABLE = "unavailable"
+# The refusal of a call whose agent is deleted or turned off, or whose
+# current definition the app cannot read (TASK-203, fail closed).
+AGENT_OFF = "agent_off"
+AGENT_OFF_TEXT = "the agent is turned off, or the app cannot read its definition"
+
+
+async def read_current(read: Callable[[], Awaitable[Agent | None]]) -> Agent | None:
+    """The current agent from ``read``, or ``None`` when the agent is
+    deleted or turned off, or when the read fails (fail closed)."""
+    try:
+        current = await read()
+    except Exception:
+        _LOG.exception("cannot read the current definition of the agent")
+        return None
+    if current is None or not current.enabled:
+        return None
+    return current
 
 
 @dataclass(slots=True)
@@ -70,10 +93,9 @@ class CodeCalls:
 
     ``executor`` is the executor of ``ToolExecutor.for_code``, or ``None``
     when the tools component does not run: each call then fails with
-    ``unavailable``. ``shadow_now`` tells if the current definition of the
-    agent says ``shadow``, or if the app cannot tell (fail closed). After
-    the first such answer, each later call of the invocation is a shadow
-    call too.
+    ``unavailable``. ``current_now`` reads the current agent (TASK-203):
+    each call runs under its definition. When it says ``shadow``, each
+    later call of the invocation is a shadow call too.
     """
 
     executor: ToolExecutor | None
@@ -82,7 +104,7 @@ class CodeCalls:
     source: str | None
     dry_run: bool = False
     shadow: bool = False
-    shadow_now: Callable[[], Awaitable[bool]] | None = None
+    current_now: Callable[[], Awaitable[Agent | None]] | None = None
     # Record the writes to the agent's own private stores too
     # (``ToolContext.record_own``). It applies to shadow calls only.
     record_own: bool = False
@@ -96,16 +118,24 @@ class CodeCalls:
 
     @property
     def context(self) -> ToolContext:
-        """The tool context of each call: never from the frame."""
+        """The tool context of a call under the definition at the start of
+        the invocation: never from the frame."""
+        return self._context(self.agent)
+
+    def _context(self, agent: Agent) -> ToolContext:
+        """The tool context of a call under the definition of ``agent``.
+        The mode of the start definition still applies (fail closed)."""
         from hagent_app.tools.base import ToolContext  # noqa: PLC0415 - cycle
 
         return ToolContext(
-            self.agent,
+            agent,
             invocation_id=self.invocation_id,
             dry_run=self.dry_run,
             source=self.source,
             origin=CODE_ORIGIN,
-            force_shadow=self.shadow or self.record_own,
+            force_shadow=self.shadow
+            or self.record_own
+            or self.agent.definition.mode == "shadow",
             record_own=self.record_own,
             live=self.live,
         )
@@ -124,9 +154,16 @@ class CodeCalls:
             return ToolResult(
                 False, error_code=UNAVAILABLE, error="the tools do not run yet"
             )
-        if not self.shadow and self.shadow_now is not None:
-            self.shadow = await self._shadow_now(self.shadow_now)
-        ctx = self.context
+        agent = self.agent
+        if self.current_now is not None:
+            current = await read_current(self.current_now)
+            if current is None:
+                return await self._refuse(
+                    executor, tool, args, AGENT_OFF, AGENT_OFF_TEXT
+                )
+            agent = current
+            self.shadow = self.shadow or current.definition.mode == "shadow"
+        ctx = self._context(agent)
         worker = worker_limits_of(self.agent.id)
         if self.tool_calls >= worker.tool_calls:
             message = (
@@ -147,16 +184,6 @@ class CodeCalls:
                 )
             self.model_calls += 1
         return await executor.execute(ctx, tool, args)
-
-    @staticmethod
-    async def _shadow_now(check: Callable[[], Awaitable[bool]]) -> bool:
-        try:
-            return await check()
-        except Exception:
-            # Fail closed: a call whose mode the app cannot tell is a shadow
-            # call.
-            _LOG.exception("cannot read the current mode of the agent")
-            return True
 
     async def _refuse(
         self,

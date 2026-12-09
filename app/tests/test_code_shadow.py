@@ -26,8 +26,9 @@ from typing import Any
 import pytest
 from hagent_app.agents.definition import AgentDefinition
 from hagent_app.agents.models import Agent
+from hagent_app.agents.service import AgentReader
 from hagent_app.code.api import CodeApi
-from hagent_app.code.calls import CodeCalls
+from hagent_app.code.calls import AGENT_OFF, CodeCalls
 from hagent_app.code.contract import invocation_data
 from hagent_app.outputs.spec import OutputSpec
 from hagent_app.pipeline.tools import ALL_TOOLS
@@ -348,45 +349,52 @@ async def test_a_context_without_the_flag_records_for_a_shadow_agent(
 async def test_a_switch_to_shadow_takes_effect_at_the_next_call(h: Harness) -> None:
     """N2: the start definition says live, the current one says shadow."""
     agent = await h.agent(kind="code", tools__ha=CONTROL_KITCHEN)
-    current = {"shadow": False}
+    reader = AgentReader(h.db)
 
-    async def shadow_now() -> bool:
-        return current["shadow"]
+    async def current_now() -> Agent | None:
+        return await reader.get(agent.id)
 
     calls = CodeCalls(
-        h.executor.for_code(), agent, INVOCATION, "event", shadow_now=shadow_now
+        h.executor.for_code(), agent, INVOCATION, "event", current_now=current_now
     )
     h.reset()
     first = await calls.run("ha.call_service", dict(TURN_ON))
     assert first.ok, first.error
     assert "shadow" not in first.data
     assert len(h.ha.commands_of("call_service")) == 1
-    current["shadow"] = True
+    await _set_definition(h, agent, mode="shadow")
     h.reset()
     second = await calls.run("ha.call_service", dict(TURN_ON))
     assert second.recorded is not None
     # The switch holds for the rest of the invocation.
-    current["shadow"] = False
+    await _set_definition(h, agent, mode="live")
     third = await calls.run("ha.call_service", dict(TURN_ON))
     assert third.recorded is not None
     assert h.ha.commands_of("call_service") == []
     assert len(await _rows(h, agent)) == 2
 
 
-async def test_a_mode_that_the_app_cannot_read_is_shadow(h: Harness) -> None:
+async def test_a_definition_that_the_app_cannot_read_fails_the_call(
+    h: Harness,
+) -> None:
+    """Fail closed (TASK-203): with no current definition the call fails
+    with ``agent_off``. Only the first refusal gets an audit row."""
     agent = await h.agent(kind="code", tools__ha=CONTROL_KITCHEN)
 
-    async def broken() -> bool:
+    async def broken() -> Agent | None:
         msg = "database locked"
         raise OSError(msg)
 
     calls = CodeCalls(
-        h.executor.for_code(), agent, INVOCATION, "event", shadow_now=broken
+        h.executor.for_code(), agent, INVOCATION, "event", current_now=broken
     )
     h.reset()
     result = await calls.run("ha.call_service", dict(TURN_ON))
-    assert result.recorded is not None
+    assert result.error_code == AGENT_OFF
+    again = await calls.run("ha.call_service", dict(TURN_ON))
+    assert again.error_code == AGENT_OFF
     assert h.ha.commands_of("call_service") == []
+    assert len(await h.audit.entries(agent.id)) == 1
 
 
 def _forecast_handler(h: Harness) -> list[dict[str, Any]]:

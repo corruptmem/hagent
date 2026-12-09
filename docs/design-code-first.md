@@ -2172,6 +2172,21 @@ holds the runner. The app binds it to the wake service at start.
   call goes through the tool executor. The runner reads the current
   definition before each call: a switch to shadow takes effect at the next
   call. No call waits for a person (TASK-159).
+- The current definition applies at each tool call (TASK-203). The runner
+  reads the current agent before each call. The call runs under the
+  current definition: its tool groups, its HA scope and its knowledge
+  attachments. So a narrower scope or a turned-off tool group takes effect
+  at the next tool call of a running turn, also for a sub-agent of the
+  turn and for a command of the turn (`CodeCalls`). A tool that filters
+  by the scope (for example `ha.find_entities`) filters by the current
+  scope. The tool list of the model stays as it was at the start of the
+  turn: a tool group that the operator turns on appears at the next turn.
+  A wider scope applies at the next call: the operator gave it. A call
+  fails with `agent_off` when the agent is deleted or turned off, or when
+  the app cannot read the agent (fail closed). Disable, delete and
+  `code_agents` off also stop the turn (TASK-80). The call of a worker
+  invocation follows the same rule. Before TASK-203, a narrower
+  definition applied only at the next turn.
 - A turn that ends ok, or that made a tool call, ends with the reload
   point `turn_end`. A turn that failed before any tool call (a provider
   outage or a used-up budget) makes no reload point, so it is no fix
@@ -3702,8 +3717,9 @@ commit. The agent keeps its mode. `ToolContext.shadow` comes from the definition
 the snapshot, so each tool context of a shadow agent is a shadow context,
 also one that a caller makes without the flag. The mode fails closed: a
 call is a shadow call if the definition at the start of the invocation or
-the current definition says `shadow`, so a switch to shadow takes effect at
-the next call, and a switch to live at the next invocation. The outputs of
+a current definition says `shadow`, so a switch to shadow takes effect at
+the next call, and a switch to live at the next invocation. The other
+parts of the current definition apply at the next call (TASK-203). The outputs of
 a result are the agent's own entities, so the app sets them in both modes
 (TASK-150).
 

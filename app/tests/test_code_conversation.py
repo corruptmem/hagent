@@ -35,7 +35,7 @@ from hagent_app.agents import store as agent_store
 from hagent_app.agents.models import Agent
 from hagent_app.code import records, turn_rows, wake_store
 from hagent_app.code.agent_toml import Declarations
-from hagent_app.code.calls import CodeCalls
+from hagent_app.code.calls import AGENT_OFF, CodeCalls
 from hagent_app.code.capabilities import GOAL_RETRIES, PLANNING_GUIDANCE
 from hagent_app.code.conversation import (
     AGENTS_MAX_BYTES,
@@ -908,7 +908,7 @@ async def test_a_switch_to_shadow_during_a_turn_takes_effect_at_the_next_call(
     h = rig.h
     agent = await rig.agent(tools__ha=CONTROL_KITCHEN)
     runner = rig.runner
-    tools = _tools(h, agent, shadow_now=runner._shadow_check(agent.id))
+    tools = _tools(h, agent, current_now=runner._current_reader(agent.id))
     h.reset()
     first = await tools.run("ha.call_service", dict(TURN_ON))
     assert first.ok, first.error
@@ -920,16 +920,105 @@ async def test_a_switch_to_shadow_during_a_turn_takes_effect_at_the_next_call(
     assert h.ha.commands_of("call_service") == []
 
 
-async def test_a_turned_off_agent_calls_in_shadow_mode(rig: Rig) -> None:
-    """Review B3: the mode check of a running turn fails closed for an
-    agent that the operator turned off."""
+async def test_a_turned_off_agent_calls_nothing(rig: Rig) -> None:
+    """Review B3, TASK-203: the check of a running turn fails closed for an
+    agent that the operator turned off: each call fails with
+    ``agent_off``."""
     h = rig.h
     agent = await rig.agent(tools__ha=CONTROL_KITCHEN)
-    tools = _tools(h, agent, shadow_now=rig.runner._shadow_check(agent.id))
+    tools = _tools(h, agent, current_now=rig.runner._current_reader(agent.id))
     await h.db.run(lambda c: agent_store.set_enabled(c, agent.id, False))
     h.reset()
     result = await tools.run("ha.call_service", dict(TURN_ON))
-    assert result.recorded is not None
+    assert result.error_code == AGENT_OFF
+    assert h.ha.commands_of("call_service") == []
+    entries = await h.audit.entries(agent.id)
+    assert entries[0].decision == "denied"
+
+
+async def test_a_narrower_scope_applies_at_the_next_call_of_a_turn(
+    rig: Rig,
+) -> None:
+    """TASK-203: the operator narrows the HA scope during a turn. The next
+    call is out of scope and never reaches HA."""
+    h = rig.h
+    agent = await rig.agent(tools__ha=CONTROL_KITCHEN)
+    tools = _tools(h, agent, current_now=rig.runner._current_reader(agent.id))
+    h.reset()
+    first = await tools.run("ha.call_service", dict(TURN_ON))
+    assert first.ok, first.error
+    assert len(h.ha.commands_of("call_service")) == 1
+    await _set_definition(
+        h, agent, tools__ha={"level": "control", "scope": {"entities": ["light.hall"]}}
+    )
+    h.reset()
+    second = await tools.run("ha.call_service", dict(TURN_ON))
+    assert not second.ok
+    assert second.error_code not in {"ok", AGENT_OFF}
+    assert h.ha.commands_of("call_service") == []
+    entries = await h.audit.entries(agent.id)
+    assert entries[0].decision == "denied"
+
+
+async def test_a_narrower_scope_filters_the_next_search_of_a_turn(
+    rig: Rig,
+) -> None:
+    """TASK-203: a tool that filters by the scope (``ha.find_entities``)
+    uses the current scope at the next call."""
+    h = rig.h
+    agent = await rig.agent(tools__ha=CONTROL_KITCHEN)
+    tools = _tools(h, agent, current_now=rig.runner._current_reader(agent.id))
+    first = await tools.run("ha.find_entities", {"domain": "light"})
+    assert first.ok, first.error
+    assert "light.kitchen" in str(first.data)
+    await _set_definition(
+        h, agent, tools__ha={"level": "read", "scope": {"entities": ["light.hall"]}}
+    )
+    second = await tools.run("ha.find_entities", {"domain": "light"})
+    assert second.ok, second.error
+    assert "light.kitchen" not in str(second.data)
+    assert "light.hall" in str(second.data)
+
+
+async def test_a_turned_off_tool_group_applies_at_the_next_call_of_a_turn(
+    rig: Rig,
+) -> None:
+    """TASK-203: the operator turns the HA tools off during a turn. The
+    tool stays in the tool list of the turn, but the next call fails with
+    ``tool_off`` and never reaches HA."""
+    h = rig.h
+    agent = await rig.agent(tools__ha=CONTROL_KITCHEN)
+    tools = _tools(h, agent, current_now=rig.runner._current_reader(agent.id))
+    await _set_definition(h, agent, tools__ha={"level": "none"})
+    h.reset()
+    result = await tools.run("ha.call_service", dict(TURN_ON))
+    assert result.error_code == "tool_off"
+    assert h.ha.commands_of("call_service") == []
+
+
+async def test_a_narrower_scope_applies_to_a_call_from_code_during_a_turn(
+    rig: Rig,
+) -> None:
+    """TASK-203: a command of the turn calls through ``CodeCalls``. The
+    same rule applies there."""
+    h = rig.h
+    agent = await rig.agent(tools__ha=CONTROL_KITCHEN)
+    calls = CodeCalls(
+        h.executor.for_code(),
+        agent,
+        "code-turn-test",
+        "code_turn",
+        current_now=rig.runner._current_reader(agent.id),
+    )
+    h.reset()
+    first = await calls.run("ha.call_service", dict(TURN_ON))
+    assert first.ok, first.error
+    await _set_definition(
+        h, agent, tools__ha={"level": "control", "scope": {"entities": ["light.hall"]}}
+    )
+    h.reset()
+    second = await calls.run("ha.call_service", dict(TURN_ON))
+    assert not second.ok
     assert h.ha.commands_of("call_service") == []
 
 

@@ -122,8 +122,8 @@ class TurnServices:
     ``git.restore`` writes. ``quota`` holds the quota and the most entries
     of the tree, or ``None`` for no room check. ``executor`` is the tool
     executor of the app: the calls of a one-off run go through its copy of
-    ``for_code``. ``shadow_now`` tells if the current definition says
-    ``shadow``.
+    ``for_code``. ``current_now`` reads the current agent for each call
+    (TASK-203, ``code/calls.py``).
     """
 
     agent_id: str
@@ -135,7 +135,7 @@ class TurnServices:
     runtime: Callable[[], CodeRuntime | None] = lambda: None
     oneoff: OneOffRunner | None = None
     quota: tuple[int, int] | None = None
-    shadow_now: Callable[[], Awaitable[bool]] | None = None
+    current_now: Callable[[], Awaitable[Agent | None]] | None = None
     time_zone: Callable[[], tzinfo] = lambda: UTC
     # The reload outcomes of the turn, for the runner and the tests.
     reloads: list[tuple[str, str]] = field(default_factory=list)
@@ -864,7 +864,7 @@ def _calls(  # noqa: PLR0913 - one argument for each part of the call mode
         "code_turn",
         dry_run=dry_run,
         shadow=shadow,
-        shadow_now=services.shadow_now,
+        current_now=services.current_now,
         record_own=record_own,
     )
     return CallCapture(calls)
