@@ -1,11 +1,11 @@
 ---
 id: TASK-199
 title: Chat status names the budget limit that blocks a queued message
-status: In Progress
+status: Done
 assignee:
   - '@claude'
 created_date: '2026-12-07 15:44'
-updated_date: '2026-12-09 06:53'
+updated_date: '2026-12-09 07:12'
 labels:
   - ui
 dependencies: []
