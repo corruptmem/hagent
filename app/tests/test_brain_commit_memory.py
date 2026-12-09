@@ -209,8 +209,10 @@ async def test_a_path_that_main_holds_with_another_mode_is_read_again(
     rig: Rig, mode: str
 ) -> None:
     """A path that main holds as an executable file or as a symlink, with
-    the blob of the bytes in the tree, is not in ``same``. The commit gets
-    the bytes of the tree and writes the path with mode 100644."""
+    the blob of the bytes in the tree, is not in ``same``: the commit reads
+    it again. A symlink of main becomes a file with mode 100644. An
+    executable file keeps the mode of main (TASK-216), so the bytes match
+    and the commit has nothing to change."""
     agent_id, history = await _history(rig)
     await rig.repos.commit_brain(agent_id, "first")
     path = history / "run-002" / brain.SNAPSHOTS_DIR / "s2.json"
@@ -218,9 +220,14 @@ async def test_a_path_that_main_holds_with_another_mode_is_read_again(
     _put_in_main(rig, agent_id, name, mode, path.read_bytes())
     entry = await rig.repos.git(agent_id).run("ls-tree", BRANCH_REF, "--", name)
     assert entry.startswith(mode.encode())
-    assert await rig.repos.commit_brain(agent_id, "mode") is not None
+    committed = await rig.repos.commit_brain(agent_id, "mode")
     entry = await rig.repos.git(agent_id).run("ls-tree", BRANCH_REF, "--", name)
-    assert entry.startswith(b"100644 blob ")
+    if mode == "100755":
+        assert committed is None
+        assert entry.startswith(b"100755 blob ")
+    else:
+        assert committed is not None
+        assert entry.startswith(b"100644 blob ")
     assert await _show(rig, agent_id, name) == path.read_bytes()
 
 
