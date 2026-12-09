@@ -12,9 +12,10 @@
 -- private = 1 and owned by a code agent, also a deleted one. The foreign
 -- keys delete the items, the versions and the search passages of the
 -- store. First it removes the attachment of the store from each version of
--- the owner, so that a later save of the agent does not fail with
--- store_not_found. Both statements touch only the rows of these stores and
--- their owners, so they are small.
+-- each agent (the owner, and each other agent that attached the store), so
+-- that a later save of the agent does not fail with store_not_found. An
+-- attachment with no store ID stays. Both statements write only the rows
+-- of these stores and the versions that attach them, so they are small.
 --
 -- The release before this migration reads a definition with no
 -- attachment of the store. So this migration needs no revert file.
@@ -26,20 +27,25 @@ SET definition = json_set(
     (
         SELECT json_group_array(json(k.value))
         FROM json_each(agent_versions.definition, '$.knowledge') AS k
-        WHERE json_extract(k.value, '$.store_id') NOT IN (
-            SELECT s.id FROM knowledge_stores AS s
-            WHERE s.private = 1 AND s.owner_agent_id = agent_versions.agent_id
-        )
+        WHERE json_extract(k.value, '$.store_id') IS NULL
+            OR json_extract(k.value, '$.store_id') NOT IN (
+                SELECT s.id FROM knowledge_stores AS s
+                JOIN agents AS a ON a.id = s.owner_agent_id
+                WHERE s.private = 1 AND a.kind = 'code'
+            )
     )
 )
-WHERE agent_id IN (
-    SELECT s.owner_agent_id
-    FROM knowledge_stores AS s
-    JOIN agents AS a ON a.id = s.owner_agent_id
-    WHERE s.private = 1 AND a.kind = 'code'
-)
-    AND json_valid(definition)
-    AND json_type(definition, '$.knowledge') = 'array';
+WHERE json_valid(definition)
+    AND json_type(definition, '$.knowledge') = 'array'
+    AND EXISTS (
+        SELECT 1
+        FROM json_each(agent_versions.definition, '$.knowledge') AS k
+        WHERE json_extract(k.value, '$.store_id') IN (
+            SELECT s.id FROM knowledge_stores AS s
+            JOIN agents AS a ON a.id = s.owner_agent_id
+            WHERE s.private = 1 AND a.kind = 'code'
+        )
+    );
 
 DELETE FROM knowledge_stores
 WHERE private = 1

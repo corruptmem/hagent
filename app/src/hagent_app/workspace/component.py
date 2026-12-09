@@ -177,10 +177,16 @@ class WorkspacesComponent:
         if removed:
             _LOG.info("removed %d workspaces of deleted agents", len(removed))
         # TASK-98: a code agent has no analysis workspace (design-code-first
-        # 18). Remove the folder that an earlier version made for it.
+        # 18). Remove the folder that an earlier version made for it. Only
+        # a harness with a repository (the code harness) gets this step:
+        # an agent of an unknown kind (a harness that did not register) or
+        # of another kind keeps its folder.
         retired = 0
         for agent in agents:
-            if not has(agent.definition, Feature.ANALYSIS_WORKSPACE):
+            definition = agent.definition
+            if has(definition, Feature.REPOSITORY) and not has(
+                definition, Feature.ANALYSIS_WORKSPACE
+            ):
                 retired += await workspaces.remove_folder(agent.id)
         if retired:
             _LOG.info("removed %d old workspaces of code agents", retired)

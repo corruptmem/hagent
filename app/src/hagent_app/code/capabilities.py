@@ -72,7 +72,13 @@ from pydantic_ai.capabilities import (
     WebFetch,
     WebSearch,
 )
-from pydantic_ai.exceptions import ToolFailedError, ToolRetryError
+from pydantic_ai.exceptions import (
+    ModelRetry,
+    SkipToolExecution,
+    ToolFailed,
+    ToolFailedError,
+    ToolRetryError,
+)
 from pydantic_ai.messages import ToolReturn
 from pydantic_ai.models.wrapper import WrapperModel
 from pydantic_ai.native_tools import WebFetchTool, WebSearchTool
@@ -665,11 +671,30 @@ class HagentOutputLimits(ToolOutputLimits[None]):
     ) -> Any:
         """A retry or a failure of a tool goes to the model as a message
         (``ModelRetry``, ``ToolFailed``). It loses the secret values too.
-        The new error has no cause, so no traceback keeps the old text."""
+        A hook of another capability can raise these errors as they are, or
+        give a result with ``SkipToolExecution``, which no
+        ``after_tool_execute`` sees (a refusal of the guard). These lose the
+        secret values here too. The new error has no cause, so no traceback
+        keeps the old text."""
         try:
             return await super().wrap_tool_execute(
                 ctx, call=call, tool_def=tool_def, args=args, handler=handler
             )
+        except SkipToolExecution as err:
+            result = self.redact(err.result)
+            if result is err.result or result == err.result:
+                raise
+            raise SkipToolExecution(result) from None
+        except ModelRetry as err:
+            message = self.redact(err.message)
+            if message == err.message:
+                raise
+            raise ModelRetry(message) from None
+        except ToolFailed as err:
+            message = self.redact(err.message)
+            if message == err.message:
+                raise
+            raise ToolFailed(message) from None
         except ToolRetryError as err:
             part = err.tool_retry
             content = self.redact(part.content)

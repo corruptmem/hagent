@@ -4,8 +4,10 @@ code agent still owns.
 The test builds a database at the migration before it. It holds a code
 agent with a private store from before TASK-66.17 (with an item, and
 attached in two versions), a '<agent>_notes' store that the old start-up
-step kept, and a pipeline agent with its private store. Then it applies the
-migration and checks that only the private store of the code agent goes.
+step kept, a pipeline agent with its private store, and a second pipeline
+agent that attached the private store of the code agent. Then it applies
+the migration and checks that only the private store of the code agent
+goes, and that no version of any agent still attaches it.
 """
 
 from __future__ import annotations
@@ -101,12 +103,19 @@ def test_the_migration_removes_only_private_stores_of_code_agents(
     pipeline = store.create_agent(
         conn, store.parse_definition(json.dumps(definition(name="Pipe")))
     )
+    other = store.create_agent(
+        conn, store.parse_definition(json.dumps(definition(name="Other")))
+    )
     assert code.private_store is None
     assert pipeline.private_store is not None
+    assert other.private_store is not None
     with conn:
         _add_store(conn, "a" * 32, "code_private", owner=code.id, private=1)
         _add_store(conn, "b" * 32, "code_notes", owner=None, private=0)
         _attach(conn, code.id, "a" * 32, "b" * 32, pipeline.private_store.id)
+        # Nit 98-1: another agent attached the private store of the code
+        # agent.
+        _attach(conn, other.id, "a" * 32, "b" * 32)
     before = _store_ids(conn)
     conn.executescript((default_source() / MIGRATION).read_text())
     assert _store_ids(conn) == before - {"a" * 32}
@@ -127,6 +136,10 @@ def test_the_migration_removes_only_private_stores_of_code_agents(
     agent = store.get_agent(conn, code.id)
     assert agent.private_store is None
     store.update_agent(conn, code.id, agent.definition)
+    # The other agent loses the attachment too, and a save of it passes.
+    other_store = other.private_store.id
+    assert _knowledge(conn, other.id) == [[other_store], [other_store, "b" * 32]]
+    store.update_agent(conn, other.id, store.get_agent(conn, other.id).definition)
     # A second run changes nothing.
     snapshot = (_store_ids(conn), _knowledge(conn, code.id))
     conn.executescript((default_source() / MIGRATION).read_text())

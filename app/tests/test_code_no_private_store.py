@@ -226,11 +226,15 @@ async def test_the_start_removes_the_old_workspace_of_a_code_agent(
     h: Harness, tmp_path: Path
 ) -> None:
     """TASK-98: the start removes the folder that an earlier version made
-    for a code agent. The folder of a pipeline agent stays."""
+    for a code agent. The folder of a pipeline agent and of a machine agent
+    stays. The machine harness has no feature, as an agent of an unknown
+    kind (a harness that did not register) has no feature (nit 98-2)."""
     code_agent = await h.agent(kind="code")
     pipeline = await h.agent(name="Pipeline")
+    machine = await h.agent(name="Machine", kind="machine")
     base = tmp_path / "data" / "workspaces"
-    for agent in (code_agent, pipeline):
+    kept = (pipeline, machine)
+    for agent in (code_agent, *kept):
         (base / agent.id / "knowledge").mkdir(parents=True)
         (base / agent.id / "knowledge" / "m.md").write_text("x")
     component = WorkspacesComponent(ChangeEvents(), default_quota_mb=lambda: 2)
@@ -238,7 +242,8 @@ async def test_the_start_removes_the_old_workspace_of_a_code_agent(
     await component.start(cast("AppContext", ctx))
     try:
         assert not (base / code_agent.id).exists()
-        assert (base / pipeline.id / "knowledge" / "m.md").read_text() == "x"
+        for agent in kept:
+            assert (base / agent.id / "knowledge" / "m.md").read_text() == "x"
         # A second start finds nothing to do.
         await component.stop()
         await component.start(cast("AppContext", ctx))

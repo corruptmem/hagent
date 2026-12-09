@@ -14,13 +14,16 @@ from __future__ import annotations
 
 import json
 import re
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from types import SimpleNamespace
+from typing import Any, cast
 
 import pytest
 from hagent_app.agents.definition import Capabilities
 from hagent_app.code import spill_store
 from hagent_app.code.capabilities import (
+    RUN_CODE_CALL,
     SPILL_PREVIEW_CHARS,
     TOOL_RESULT_CHARS,
     CapabilityParts,
@@ -30,9 +33,10 @@ from hagent_app.code.capabilities import (
 )
 from hagent_app.code.redaction import REDACTED, secret_forms
 from hagent_app.repos import brain
+from pydantic import BaseModel
 from pydantic_ai import Agent, BinaryContent, ModelRetry, RunContext, Tool
-from pydantic_ai.capabilities import Toolset
-from pydantic_ai.exceptions import ToolFailed
+from pydantic_ai.capabilities import AbstractCapability, Toolset
+from pydantic_ai.exceptions import SkipToolExecution, ToolFailed
 from pydantic_ai.messages import (
     ModelMessage,
     ModelMessagesTypeAdapter,
@@ -42,6 +46,7 @@ from pydantic_ai.messages import (
     ToolReturn,
 )
 from pydantic_ai.models.function import AgentInfo, FunctionModel
+from pydantic_ai.tools import ToolDefinition
 from pydantic_ai.toolsets import FunctionToolset
 from pydantic_ai_harness.tool_output_limits import READ_TOOL_NAME
 from test_code_conversation import Rig, _chat, _text, _tool_returns, rig
@@ -190,6 +195,181 @@ async def test_a_secret_in_a_tool_error_never_reaches_the_model(kind: str) -> No
     text = _model_text(requests[-1])
     assert not _leaks(text)
     assert REDACTED in text
+
+
+class _Config(BaseModel):
+    token: str
+
+
+@dataclass
+class _Entry:
+    token: str
+
+
+class _Opaque:
+    """An object with no JSON form; its text holds the secret."""
+
+    def __str__(self) -> str:
+        return f"opaque {SECRET}"
+
+
+# Should-fix 215-0: results that ``json`` cannot write.
+NOT_JSON: list[Any] = [
+    _Config(token=SECRET),
+    _Entry(SECRET),
+    {"config": _Config(token=SECRET)},
+    [_Entry(SECRET)],
+    {SECRET, "x"},
+    _Opaque(),
+]
+
+
+@pytest.mark.parametrize("value", NOT_JSON, ids=lambda v: type(v).__name__)
+def test_a_result_that_is_not_json_loses_the_secret(value: Any) -> None:
+    """A Pydantic model, a dataclass, a set, or a container that holds one
+    loses the secret: alone and as the value of a ``ToolReturn``."""
+    limits = HagentOutputLimits(secrets=lambda: [SECRET])
+    for redacted in (
+        limits.redact(value),
+        limits.redact(ToolReturn(return_value=value)).return_value,
+    ):
+        text = json.dumps(redacted, ensure_ascii=False, default=str)
+        assert not _leaks(text)
+        assert REDACTED in text
+
+
+def test_a_result_that_is_not_json_and_has_no_secret_stays() -> None:
+    """A value with no secret keeps its type and its identity."""
+    value = _Config(token="plain")  # noqa: S106 (no secret)
+    assert HagentOutputLimits(secrets=lambda: [SECRET]).redact(value) is value
+
+
+def test_media_beside_a_secret_stay_media() -> None:
+    """An image in a result that is not JSON keeps its type; the text next
+    to it loses the secret."""
+    image = BinaryContent(data=b"\x89PNG\xff\xfe", media_type="image/png")
+    limits = HagentOutputLimits(secrets=lambda: [SECRET])
+    assert limits.redact([f"text {SECRET}", image]) == [f"text {REDACTED}", image]
+    assert limits.redact({"t": SECRET, "image": image}) == {
+        "t": REDACTED,
+        "image": image,
+    }
+    assert limits.redact(image) is image
+
+
+@pytest.mark.parametrize("value", NOT_JSON[:4], ids=lambda v: type(v).__name__)
+async def test_a_model_result_never_reaches_the_model(value: Any) -> None:
+    """The serializer of the model request gets the redacted data."""
+    requests: list[list[ModelMessage]] = []
+
+    def reply(messages: list[ModelMessage], _info: AgentInfo) -> ModelResponse:
+        requests.append(list(messages))
+        if len(requests) == 1:
+            return ModelResponse(parts=[ToolCallPart(TOOL, {}, tool_call_id="c1")])
+        return ModelResponse(parts=[TextPart("done")])
+
+    def read_config() -> Any:
+        return value
+
+    agent = Agent(
+        FunctionModel(reply),
+        tools=[Tool(read_config, name=TOOL)],
+        capabilities=output_limits(secrets=lambda: [SECRET]),
+    )
+    run = await agent.run("go")
+    assert run.output == "done"
+    text = _model_text(requests[-1])
+    assert not _leaks(text)
+    assert REDACTED in text
+
+
+@dataclass
+class _Refuse(AbstractCapability[None]):
+    """A hook that stops the call before the tool runs, as the guard does:
+    with a result (``SkipToolExecution``), a retry or a failure."""
+
+    kind: str = "skip"
+
+    async def before_tool_execute(
+        self,
+        ctx: RunContext[None],
+        *,
+        call: ToolCallPart,
+        tool_def: ToolDefinition,
+        args: dict[str, Any],
+    ) -> dict[str, Any]:
+        message = f"refused: the file holds {SECRET}"
+        if self.kind == "skip":
+            raise SkipToolExecution(ToolReturn(return_value=message))
+        if self.kind == "skip_text":
+            raise SkipToolExecution(message)
+        if self.kind == "retry":
+            raise ModelRetry(message)
+        raise ToolFailed(message)
+
+
+@pytest.mark.parametrize("kind", ["skip", "skip_text", "retry", "failed"])
+async def test_a_secret_in_a_hook_refusal_never_reaches_the_model(kind: str) -> None:
+    """Nit 215-1: a result of ``SkipToolExecution`` gets no
+    ``after_tool_execute``, and a hook can raise a retry or a failure as
+    it is. These lose the secret too."""
+    requests: list[list[ModelMessage]] = []
+
+    def reply(messages: list[ModelMessage], _info: AgentInfo) -> ModelResponse:
+        requests.append(list(messages))
+        if len(requests) == 1:
+            return ModelResponse(parts=[ToolCallPart(TOOL, {}, tool_call_id="c1")])
+        return ModelResponse(parts=[TextPart("done")])
+
+    def read_config() -> str:
+        pytest.fail("the hook stops the call")
+
+    agent = Agent(
+        FunctionModel(reply),
+        tools=[Tool(read_config, name=TOOL)],
+        capabilities=[*output_limits(secrets=lambda: [SECRET]), _Refuse(kind)],
+    )
+    run = await agent.run("go")
+    assert run.output == "done"
+    text = _model_text(requests[-1])
+    assert "refused" in text
+    assert not _leaks(text)
+    assert REDACTED in text
+    # The control: with no secrets, the secret reaches the model.
+    requests.clear()
+    agent = Agent(
+        FunctionModel(reply),
+        tools=[Tool(read_config, name=TOOL)],
+        capabilities=[*output_limits(), _Refuse(kind)],
+    )
+    await agent.run("go")
+    assert _leaks(_model_text(requests[-1]))
+
+
+async def test_a_nested_call_of_run_code_gets_the_full_redacted_result() -> None:
+    """Nit 215-3: a tool call of the code of ``run_code`` gets its full
+    result, with ``[redacted]`` in place of the secret. So code that writes
+    back a whole value writes ``[redacted]``: the design (TASK-215) states
+    the rule that an agent must not write back such a value."""
+    limits = HagentOutputLimits(secrets=lambda: [SECRET])
+    result = _result_across(TOOL_RESULT_CHARS)
+    ctx = cast("RunContext[None]", SimpleNamespace(run_id="r1"))
+    mark = RUN_CODE_CALL.set(("r1", "parent"))
+    try:
+        nested = await limits.after_tool_execute(
+            ctx,
+            call=ToolCallPart(TOOL, {}, tool_call_id="c1"),
+            tool_def=ToolDefinition(name=TOOL),
+            args={},
+            result=result,
+        )
+    finally:
+        RUN_CODE_CALL.reset(mark)
+    # No cut and no spill: the full text, with each form replaced.
+    tail = json.dumps({"token": REDACTED})
+    assert nested.startswith("x" * (TOOL_RESULT_CHARS - 5) + REDACTED + "y")
+    assert nested.endswith("y" + tail)
+    assert not _leaks(nested)
 
 
 async def test_the_secrets_are_read_at_each_result() -> None:
