@@ -115,6 +115,8 @@ function settings(): SettingsResponse {
       price_overrides: {},
       genai_prices_auto_update: false,
       openrouter_anthropic_first_party: true,
+      anthropic_max_output_tokens: 32000,
+      compaction_max_output_tokens: 16000,
       decision_models: [],
       review_prompt: "Built-in review prompt.",
       summary_instructions: "Built-in summary instructions.",

@@ -57,10 +57,13 @@ Cost of a stream that fails (``request_stream``):
   nothing, with the cost source ``refused``.
 
 The reservation assumes a cold prompt cache and the full output limit:
-``max_tokens`` from the model settings, or ``chat_max_output_tokens``. A
-cold cache gives no cache read discount. With a prompt cache, the meter
-prices the input as cache writes when a cache write costs more than
-uncached input (``Meter.estimate``).
+``max_tokens`` from the model settings, or ``chat_max_output_tokens``. An
+``anthropic`` chat model sends ``max_tokens`` (``anthropic_max_output_tokens``,
+and ``compaction_max_output_tokens`` for a compaction), so the reservation
+and the request use the same limit (TASK-195). A cold cache gives no
+cache read discount. With a prompt cache, the meter prices the input as
+cache writes when a cache write costs more than uncached input
+(``Meter.estimate``).
 
 The prompt is what the provider gets (TASK-163): the messages without the
 instructions that each earlier request of the history keeps, the
@@ -514,6 +517,7 @@ class MeteredModel(WrapperModel):
         provider: Provider,
         agent_id: str | None,
         max_output_tokens: int,
+        compaction_max_output_tokens: int | None = None,
         cache: CacheUse | None = None,
         reasoning_effort: str | None = None,
         reasoning_effort_sent: bool = False,
@@ -535,6 +539,9 @@ class MeteredModel(WrapperModel):
         self._vendor: Provider = provider
         self._agent_id = agent_id
         self._max_output_tokens = max_output_tokens
+        # The ``max_tokens`` of an on-demand compaction request, or None
+        # for the ``max_tokens`` of the model (TASK-195).
+        self._compaction_max_output_tokens = compaction_max_output_tokens
         self.cache = cache
 
     @property
@@ -767,13 +774,23 @@ class MeteredModel(WrapperModel):
         deadline limits the call, as Pydantic AI does for a request
         (``NativeCompaction`` calls this method directly). The read
         timeout is the ``compaction_timeout`` of ``HagentResponsesModel``
-        or ``AnthropicChatModel``."""
+        or ``AnthropicChatModel``.
+
+        With ``compaction_max_output_tokens`` (Anthropic, TASK-195), the
+        request sends that ``max_tokens`` in place of the one of the chat
+        model, and the meter reserves it."""
+        settings = request_context.model_settings
+        if self._compaction_max_output_tokens is not None:
+            settings = merge_model_settings(
+                settings, {"max_tokens": self._compaction_max_output_tokens}
+            )
         request_context = replace(
             request_context,
             messages=self.wrapped.prepare_messages(
                 list(request_context.messages),
                 request_context.model_request_parameters,
             ),
+            model_settings=settings,
         )
         messages = request_context.messages
         settings = request_context.model_settings

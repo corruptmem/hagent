@@ -6,8 +6,8 @@ export const PROVIDERS: readonly Provider[] = [
   "openrouter",
   "anthropic",
 ];
-/** The providers with decision models: Anthropic serves chat models only
- * (TASK-195). */
+/** The providers of decision models, of the refusal fallback model and of
+ * embeddings: Anthropic serves chat models only (TASK-195). */
 export const DECISION_PROVIDERS: readonly Provider[] = ["openai", "openrouter"];
 
 export interface ModelRef {
@@ -968,6 +968,10 @@ export interface SettingValues {
   genai_prices_auto_update: boolean | null;
   /** Send OpenRouter calls of anthropic/* models to Anthropic only (TASK-198). */
   openrouter_anthropic_first_party: boolean | null;
+  /** The max_tokens of each Anthropic chat request (TASK-195). */
+  anthropic_max_output_tokens?: number | null;
+  /** The max_tokens of each Anthropic compaction request (TASK-195). */
+  compaction_max_output_tokens?: number | null;
   decision_models: ModelRef[] | null;
   review_prompt: string | null;
   summary_instructions: string | null;

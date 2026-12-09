@@ -87,6 +87,15 @@ class ProvidersConfig:
       price is known. ``None`` refuses such calls.
     - ``chat_max_output_tokens``: the output token limit that the chat
       reservation uses when the model settings set no ``max_tokens``.
+    - ``anthropic_max_output_tokens``: the ``max_tokens`` of each request
+      of an ``anthropic`` chat model (TASK-195). The reservation of the
+      meter uses the same value. Thinking tokens count against it, so the
+      default (32,000) leaves room for thinking and the reply. A value
+      above the maximum output of the model is cut to that maximum.
+    - ``compaction_max_output_tokens``: the ``max_tokens`` of each
+      on-demand compaction request of an ``anthropic`` chat model
+      (TASK-195). The meter reserves the same value. The default is
+      16,000.
     - ``chat_read_timeout_seconds``: the longest wait for the next chunk of
       a streamed chat request (TASK-76). It is the read timeout of the SDK
       client of each chat model; the connect timeout is 10 s. The default
@@ -118,7 +127,8 @@ class ProvidersConfig:
 
     The settings store (task-20) replaces the budgets, the price overrides,
     the decision models, ``genai_prices_auto_update``,
-    ``openrouter_anthropic_first_party`` and the cache lifetime settings with
+    ``openrouter_anthropic_first_party``, the two Anthropic output limits
+    and the cache lifetime settings with
     the values that the user sets in the management UI.
     """
 
@@ -133,6 +143,8 @@ class ProvidersConfig:
     installation_daily_budget_usd: float = 5.00
     unknown_price_reserve_usd: float | None = None
     chat_max_output_tokens: int = 4096
+    anthropic_max_output_tokens: int = 32_000
+    compaction_max_output_tokens: int = 16_000
     chat_read_timeout_seconds: float = 120.0
     chat_request_timeout_seconds: float = 900.0
     drift_warn_ratio: float = 0.05

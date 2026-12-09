@@ -95,6 +95,9 @@ COMPACTED = _message(
 
 
 async def _env(providers_env: Any, **options: Any) -> Any:
+    # One Claude Opus 5.5 call reserves 32,000 output tokens at 20 USD per
+    # million (0.64 USD), above the default agent budget of 0.50 USD.
+    options.setdefault("agent_daily_budget_usd", 5.0)
     return await providers_env(anthropic_api_key=KEY, **options)
 
 
@@ -362,6 +365,93 @@ async def test_a_later_request_sends_the_summary_in_place_of_the_history(
     assert SUMMARY in text
     assert "Name a primary colour." not in text
     assert COMPACTION_BETA in env.fake.seen[-1].headers.get("anthropic-beta", "")
+
+
+# ------------------------------------------------------------ output limit
+
+
+def _spy_reservations(monkeypatch: pytest.MonkeyPatch, env: Any) -> list[Any]:
+    """The token estimate of each reservation of the meter, as
+    ``Meter.call`` gets it."""
+    meter = env.component.meter
+    original = meter.call
+    seen: list[Any] = []
+
+    def call(spec: Any, estimate: Any) -> Any:
+        seen.append(estimate)
+        return original(spec, estimate)
+
+    monkeypatch.setattr(meter, "call", call)
+    return seen
+
+
+async def test_a_thinking_request_sends_max_tokens_and_reserves_it(
+    providers_env: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """B1: with ``reasoning_effort: high``, Claude 5.5 gets adaptive
+    thinking with no ``budget_tokens``. The request sends
+    ``anthropic_max_output_tokens``, and the meter reserves that value."""
+    env = await _env(providers_env)
+    env.fake.reply(route("anthropic", MESSAGES), Reply(json_body=ANSWER))
+    reserved = _spy_reservations(monkeypatch, env)
+    metered = env.component.chat_model(
+        "anthropic", MODEL, agent_id="a1", reasoning_effort="high"
+    )
+    await Agent(metered).run("Colour?")
+    [seen] = env.fake.seen
+    assert seen.body["max_tokens"] == 32_000
+    assert seen.body["thinking"]["type"] == "adaptive"
+    assert "budget_tokens" not in seen.body["thinking"]
+    [estimate] = reserved
+    assert estimate.output_tokens == seen.body["max_tokens"]
+
+
+async def test_the_output_limit_is_cut_to_the_model_maximum(
+    providers_env: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A limit above the maximum output of the model: Pydantic AI sends the
+    maximum, so the meter reserves the maximum."""
+    env = await _env(providers_env, anthropic_max_output_tokens=500_000)
+    env.fake.reply(route("anthropic", MESSAGES), Reply(json_body=ANSWER))
+    reserved = _spy_reservations(monkeypatch, env)
+    metered = env.component.chat_model("anthropic", MODEL, agent_id="a1")
+    await Agent(metered).run("Colour?")
+    [seen] = env.fake.seen
+    assert seen.body["max_tokens"] == 128_000
+    assert [e.output_tokens for e in reserved] == [128_000]
+
+
+async def test_a_compaction_sends_its_own_max_tokens_and_reserves_it(
+    providers_env: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """B1: a compaction request sends ``compaction_max_output_tokens`` in
+    place of the chat limit, and the meter reserves that value."""
+    env = await _env(providers_env, compaction_max_output_tokens=12_000)
+    env.fake.reply(
+        route("anthropic", MESSAGES),
+        Reply(json_body=COMPACTED),
+        Reply(json_body=ANSWER),
+    )
+    reserved = _spy_reservations(monkeypatch, env)
+    metered = env.component.chat_model(
+        "anthropic", MODEL, agent_id="a1", reasoning_effort="high"
+    )
+    await metered.compact_messages(_context(metered))
+    await Agent(metered).run("Colour?")
+    compact, chat = env.fake.seen
+    assert compact.body["compaction"] == {"type": "summarize"}
+    assert compact.body["max_tokens"] == 12_000
+    assert chat.body["max_tokens"] == 32_000
+    assert [e.output_tokens for e in reserved] == [12_000, 32_000]
+
+
+async def test_other_providers_send_no_max_tokens(providers_env: Any) -> None:
+    """The limit is for the direct Anthropic provider only."""
+    env = await _env(providers_env, openrouter_api_key="sk-or-test-0004")
+    routed = env.component.chat_model(
+        "openrouter", "anthropic/claude-opus-5.5", agent_id=None
+    )
+    assert "max_tokens" not in (routed.settings or {})
 
 
 # ------------------------------------------------------------ others

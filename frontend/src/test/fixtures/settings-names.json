@@ -1,9 +1,11 @@
 [
   "agent_daily_budget_usd",
   "allowed_models",
+  "anthropic_max_output_tokens",
   "cache_lifetime_overrides",
   "code_retention",
   "commit_reminder_hours",
+  "compaction_max_output_tokens",
   "daily_budget_usd",
   "decision_models",
   "default_cache_lifetime",

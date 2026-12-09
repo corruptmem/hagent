@@ -195,6 +195,13 @@ function GeneralTab({
             ])}
             data={data}
           />
+          <OutputLimits
+            key={JSON.stringify([
+              data.settings.anthropic_max_output_tokens,
+              data.settings.compaction_max_output_tokens,
+            ])}
+            data={data}
+          />
           <Diagnostics />
           <SettingsHistory data={raw} />
         </SettingsDefaults>
@@ -776,7 +783,7 @@ function EmbeddingForm({
                 setProvider(e.target.value as Provider);
               }}
             >
-              {PROVIDERS.map((p) => (
+              {DECISION_PROVIDERS.map((p) => (
                 <option key={p} value={p}>
                   {PROVIDER_NAMES[p]}
                 </option>
@@ -922,6 +929,72 @@ function Budgets({ data }: { data: ScopedSettings }) {
         }}
       >
         Save budgets
+      </button>
+    </FormSection>
+  );
+}
+
+/** The output token limits of the Anthropic requests (TASK-195). */
+const OUTPUT_LIMIT_FIELDS: readonly SettingName[] = [
+  "anthropic_max_output_tokens",
+  "compaction_max_output_tokens",
+];
+
+function OutputLimits({ data }: { data: ScopedSettings }) {
+  const patch = usePatch();
+  const fields = OUTPUT_LIMIT_FIELDS.filter((n) => has(data, n));
+  const [values, setValues] = useState<Record<string, string>>(() =>
+    Object.fromEntries(
+      fields.map((n) => [
+        n,
+        numberText((data.settings[n] as number | null | undefined) ?? null),
+      ]),
+    ),
+  );
+  if (!fields.length) return null;
+  const toValue = (text: string | undefined) =>
+    text?.trim() ? Number(text) : null;
+  return (
+    <FormSection
+      legend={SECTION.outputLimits.title}
+      help={SECTION.outputLimits.intro}
+      paths={fields}
+    >
+      <div className="row">
+        {fields.map((name) => (
+          <Field key={name} path={name} {...fieldProps(text(name))}>
+            <input
+              id={name}
+              aria-describedby={helpId(name)}
+              type="number"
+              min={1024}
+              max={128000}
+              step="1"
+              placeholder={numberText(
+                (data.defaults[name] as number | null | undefined) ?? null,
+              )}
+              value={values[name] ?? ""}
+              onChange={(e) => {
+                const value = e.target.value;
+                setValues((old) => ({ ...old, [name]: value }));
+              }}
+            />
+          </Field>
+        ))}
+      </div>
+      <SettingsError error={patch.error} />
+      <button
+        type="button"
+        className="primary"
+        disabled={patch.isPending}
+        aria-busy={patch.isPending}
+        onClick={() => {
+          patch.mutate(
+            Object.fromEntries(fields.map((n) => [n, toValue(values[n])])),
+          );
+        }}
+      >
+        Save output limits
       </button>
     </FormSection>
   );
@@ -1817,7 +1890,7 @@ function AgentModels({ data }: { data: ScopedSettings }) {
                 setFallbackProvider(e.target.value as Provider);
               }}
             >
-              {PROVIDERS.map((p) => (
+              {DECISION_PROVIDERS.map((p) => (
                 <option key={p} value={p}>
                   {PROVIDER_NAMES[p]}
                 </option>

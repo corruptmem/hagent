@@ -40,6 +40,7 @@ from anthropic import AsyncAnthropic
 from pydantic_ai.messages import ModelResponse
 from pydantic_ai.models import ModelRequestContext
 from pydantic_ai.models.anthropic import AnthropicModel
+from pydantic_ai.profiles.anthropic import anthropic_model_profile
 from pydantic_ai.providers.anthropic import AnthropicProvider
 from pydantic_ai.settings import ModelSettings
 
@@ -103,6 +104,20 @@ class AnthropicChatModel(AnthropicModel):
             raw = getattr(getattr(response, "source", None), "response", None)
             attach_request_id(err, request_id_of(getattr(raw, "headers", None)))
             raise
+
+
+def output_limit(model: str, limit: int) -> int:
+    """The ``max_tokens`` that a request of ``model`` sends for ``limit``.
+
+    Pydantic AI cuts a ``max_tokens`` above the maximum output of the
+    profile (``anthropic_max_output_tokens``) to that maximum. The meter
+    must reserve the value that the request sends, so the app cuts it
+    first. A model with no known maximum keeps ``limit``."""
+    profile = anthropic_model_profile(model) or {}
+    maximum = profile.get("anthropic_max_output_tokens")
+    if isinstance(maximum, int) and 0 < maximum < limit:
+        return maximum
+    return limit
 
 
 def build_anthropic_model(  # noqa: PLR0913

@@ -48,6 +48,11 @@ function makeSettings(
 
 const ok = (body: unknown) => ({ status: 200, body });
 
+/** The option values of a select. */
+function optionValues(select: HTMLElement): string[] {
+  return [...select.querySelectorAll("option")].map((o) => o.value);
+}
+
 function settingsApi(extra: (call: Call) => unknown = () => undefined) {
   return fakeApi((call) => {
     const special = extra(call);
@@ -86,6 +91,37 @@ function tabTitle(tab: string): string {
 }
 
 describe("settings", () => {
+  it("saves the Anthropic output limits on the general tab", async () => {
+    const api = settingsApi((call) =>
+      call.method === "PATCH" ? ok(makeSettings()) : undefined,
+    );
+    await openSettings();
+    const section = within(
+      must(
+        (
+          await screen.findByText("Output limits", { selector: "legend" })
+        ).closest("fieldset"),
+      ),
+    );
+    await userEvent.type(
+      section.getByLabelText(/^Anthropic output limit/),
+      "20000",
+    );
+    await userEvent.click(
+      section.getByRole("button", { name: "Save output limits" }),
+    );
+    await waitFor(() => {
+      expect(api.calls).toContainEqual({
+        method: "PATCH",
+        path: "/api/settings",
+        body: {
+          anthropic_max_output_tokens: 20000,
+          compaction_max_output_tokens: null,
+        },
+      });
+    });
+  });
+
   it("shows API keys only masked and stores a new key", async () => {
     const api = settingsApi((call) =>
       call.method === "PUT" && call.path === "/api/settings/keys/openrouter"
@@ -149,6 +185,11 @@ describe("settings", () => {
     );
     const panel = within(fieldset);
     expect(panel.queryByRole("note")).toBeNull();
+    // TASK-195: Anthropic serves no embeddings.
+    expect(optionValues(panel.getByLabelText("Provider"))).toEqual([
+      "openai",
+      "openrouter",
+    ]);
     await userEvent.selectOptions(
       panel.getByLabelText("Provider"),
       "openrouter",
@@ -254,6 +295,11 @@ describe("settings", () => {
     expect(scope.getByLabelText("Refusal fallback provider")).toHaveValue(
       "openrouter",
     );
+    // TASK-195: the refusal fallback is a decision model entry, and
+    // Anthropic serves chat models only.
+    expect(
+      optionValues(scope.getByLabelText("Refusal fallback provider")),
+    ).toEqual(["openai", "openrouter"]);
     await userEvent.click(
       scope.getByRole("checkbox", { name: "Use a refusal fallback model" }),
     );

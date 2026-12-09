@@ -763,6 +763,8 @@ const SETTING_DEFAULTS: SettingValues = {
   price_overrides: {},
   genai_prices_auto_update: true,
   openrouter_anthropic_first_party: true,
+  anthropic_max_output_tokens: 32000,
+  compaction_max_output_tokens: 16000,
   decision_models: [],
   review_prompt:
     "Review the last day. Improve the rules where the agent answered the same question many times.",
@@ -814,6 +816,8 @@ const GENERAL_SETTINGS = [
   "price_overrides",
   "genai_prices_auto_update",
   "openrouter_anthropic_first_party",
+  "anthropic_max_output_tokens",
+  "compaction_max_output_tokens",
   "cache_lifetime_overrides",
   "no_agent_daily_budget_usd",
   "pin_notify",
