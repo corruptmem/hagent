@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-09 08:54'
-updated_date: '2026-12-09 13:37'
+updated_date: '2026-12-09 13:45'
 labels:
   - performance
   - app
@@ -49,4 +49,11 @@ Also: outputs.component imports code.declarations (the output overview); the pip
 - Measured (dev PC, 297 messages, 1185 parts, 8.5 MB, tool results as JSON text): worst loop lag of one save 56-71 ms harness store, 16-25 ms app store; latest_snapshot about 15 ms both; list_snapshots (1 kept snapshot) 28 ms harness, 20 ms app. Object-heavy tool results (7.3 MB): save 206-244 ms harness, 62-194 ms app; latest 238-251 ms harness, 42-110 ms app; list 920 ms harness (3 kept), 45 ms app (1 kept).
 - Stays (record for TASK-200): the two deepcopy calls of the messages in the step persistence capability at each save (harness code, on the loop: 9 ms for the string history, 134 ms for the object-heavy history); json.dumps of the whole payload and the parse of the whole file (one C call, in the thread, about 40-50 ms each at 8 MB, holds the GIL); message_hash of each message in ConversationSearch run_history (harness); the pipeline turn finish dump (one turn, small).
 - Declarations: Harness.required_outputs(conn, agent) (BaseHarness: {}); CodeHarness reads get_last_valid; app.py sets outputs.harnesses = router.harnesses; the overview calls it in the same DB transaction. The two recorded edges of tests/test_harness_reach.py are gone.
+
+2026-12-09 follow-up:
+- Correction: the earlier list figure (920 ms harness, 3 kept, against 45 ms app, 1 kept) does not compare like with like: the harness store in that run kept 3 snapshots of each run. With 1 kept snapshot in each store: 28 ms harness, 20 ms app (8.5 MB string history).
+- ConversationSearch over 20 runs of the 8.5 MB history (the snapshot of run n holds n/20 of the history): the harness search held the loop for 300-507 ms, mostly in the BM25 ranking (_render_matches, 300-385 ms in one call; _load_sections 1.6 s across awaits). New ThreadedConversationSearch (code/history.py) runs each search in a worker thread on its own event loop, with the durable operation name 'search'. Same answer; worst loop lag 136 ms.
+- The guard flow test (test_code_guard.py) runs a rejected and an accepted change under the slow file system fake (tests/helpers/slow_disk.py): no patched file call on the loop.
+- The only harness caller of save_snapshot passes a deepcopy, and the app migration passes freshly loaded messages. So the dump in the worker thread reads messages that no other code changes.
+- AC2 was measured on the store operations, the capability deepcopy and the search, not on a full code turn.
 <!-- SECTION:NOTES:END -->

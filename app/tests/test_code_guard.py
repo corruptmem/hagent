@@ -9,6 +9,7 @@ provider API.
 from __future__ import annotations
 
 import json
+import os
 import shutil
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
@@ -58,6 +59,7 @@ from hagent_app.settings import SettingsComponent
 from hagent_app.skills_library import shadowed_name
 from helpers.agents import definition
 from helpers.fake_ha import FakeHA
+from helpers.slow_disk import slow_disk
 from pydantic_ai import Agent as ModelAgent
 from pydantic_ai.messages import (
     ModelMessage,
@@ -1404,3 +1406,29 @@ def test_an_old_core_with_the_removed_tables_still_reads() -> None:
     assert core_block(loaded).encode() == new
     assert "reach" not in guard.flags(Change(AGENT_TOML, old, new))
     assert "reach" not in guard.flags(Change(AGENT_TOML, new, old))
+
+
+async def test_the_guard_reads_and_writes_no_file_on_the_loop(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """TASK-220 AC1: a rejected change that goes back and an accepted change
+    run each file call of the repository in a worker thread (slow file
+    system fake)."""
+    agent = await env.agent()
+    paths = env.service.paths(agent.id)
+    tree = paths.tree
+    accepted = (tree / "env/pyproject.toml").read_bytes()
+    checker = GuardChecker(env.ctx.db, env.service)
+    (tree / "env/pyproject.toml").write_bytes(accepted + b"[tool.x]\ny = 1\n")
+    (tree / ".agents/skills/new").mkdir(parents=True)
+    (tree / ".agents/skills/new/SKILL.md").write_text("Water the plants.\n")
+    root = Path(os.path.commonpath([tree, paths.git_dir]))
+    with slow_disk(root, monkeypatch) as disk:
+        records = await checker.check(agent, source="command")
+    assert {(r.path, r.accepted) for r in records} == {
+        ("env/pyproject.toml", False),
+        (".agents/skills/new/SKILL.md", True),
+    }
+    assert (tree / "env/pyproject.toml").read_bytes() == accepted
+    assert disk.calls
+    assert disk.on_loop == []

@@ -43,6 +43,9 @@ the loop for 100 ms or more. ``LockedFileStepStore`` does the dump and the
 validation in a worker thread, one message at a time
 (``code/message_pieces.py``), so that the loop gets the GIL between two
 messages. The files and the messages stay the same.
+``ConversationSearch`` ranks all kept runs with BM25 in one call of some
+100 ms; ``ThreadedConversationSearch`` runs each search in a worker
+thread on its own event loop, as the transcript reader does.
 The tree keeps the newest ``MAX_TREE_RUNS`` runs, and fewer when the brain
 folder is above ``TARGET_TOTAL_BYTES`` (``brain.prune_plan``). git keeps
 the older ones.
@@ -74,6 +77,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from pydantic_ai.capabilities import durable_operation
 from pydantic_ai.exceptions import ContentFilterError, ModelAPIError
 from pydantic_ai.messages import (
     ModelMessage,
@@ -82,7 +86,9 @@ from pydantic_ai.messages import (
     ToolCallPart,
     ToolReturnPart,
 )
+from pydantic_ai.tools import RunContext
 from pydantic_ai_harness._history import STORED_HISTORY_CONTEXT
+from pydantic_ai_harness.conversation_search import ConversationSearch
 from pydantic_ai_harness.step_persistence import (
     ContinuableSnapshot,
     FileStepStore,
@@ -287,6 +293,20 @@ class LockedFileStepStore(FileStepStore):
             except OSError, ValueError:
                 continue
         return False
+
+
+class ThreadedConversationSearch(ConversationSearch[None]):
+    """``ConversationSearch`` that runs each search in a worker thread on its
+    own event loop (module docstring, "loop time"). The search reads the
+    store and the run context only, so the answer stays the same. The
+    override keeps the durable operation name of the harness."""
+
+    @durable_operation("search")
+    async def _search(
+        self, ctx: RunContext[None], query: str, run_id: str | None
+    ) -> str:
+        search = super()._search
+        return await asyncio.to_thread(lambda: asyncio.run(search(ctx, query, run_id)))
 
 
 def _state_of(value: object) -> SnapshotState:

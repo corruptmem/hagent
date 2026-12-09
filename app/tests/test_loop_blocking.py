@@ -13,25 +13,26 @@ overshoots in it: the longest time in which the loop ran no callback.
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import json
 import shutil
 import subprocess
-import tempfile
 import threading
 import time
-from collections.abc import Callable, Iterator
+from collections.abc import Callable
+from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 from hagent_app.code import history as history_module
-from hagent_app.code.history import history_store
+from hagent_app.code.history import ThreadedConversationSearch, history_store
 from hagent_app.code.message_pieces import dump_messages, load_messages
 from hagent_app.repos import accepted
 from hagent_app.repos.accepted import ACCEPTED_FILE, Snapshot
 from hagent_app.skills.fetch import GitFetcher
+from helpers.slow_disk import on_loop, slow_disk
 from pydantic_ai.messages import (
     ModelMessage,
     ModelMessagesTypeAdapter,
@@ -44,61 +45,21 @@ from pydantic_ai.messages import (
     UserPromptPart,
 )
 from pydantic_ai_harness._history import STORED_HISTORY_CONTEXT
-from pydantic_ai_harness.step_persistence import ContinuableSnapshot, FileStepStore
+from pydantic_ai_harness.conversation_search import (
+    ConversationSearch,
+    SnapshotHistorySource,
+)
+from pydantic_ai_harness.conversation_search._toolset import (
+    ConversationSearchToolset,
+)
+from pydantic_ai_harness.step_persistence import (
+    ContinuableSnapshot,
+    FileStepStore,
+    RunRecord,
+)
 
-# The sleep of each slow file call in a worker thread.
-SLOW_SECONDS = 0.02
 # The loop lag limit of TASK-220 AC2.
 MAX_LAG_SECONDS = 0.2
-
-
-def _on_loop() -> bool:
-    try:
-        asyncio.get_running_loop()
-    except RuntimeError:
-        return False
-    return True
-
-
-class SlowDisk:
-    """The slow file system fake: it records each file call that ran on the
-    loop."""
-
-    def __init__(self, root: Path) -> None:
-        self.root = root.resolve()
-        self.on_loop: list[str] = []
-        self.calls: list[str] = []
-
-    def wrap(self, name: str, call: Callable[..., Any]) -> Callable[..., Any]:
-        def slow(*args: Any, **kwargs: Any) -> Any:
-            if self._ours(args):
-                self.calls.append(name)
-                if _on_loop():
-                    self.on_loop.append(name)
-                else:
-                    time.sleep(SLOW_SECONDS)
-            return call(*args, **kwargs)
-
-        return slow
-
-    def _ours(self, args: tuple[Any, ...]) -> bool:
-        if not args:
-            return True
-        try:
-            return Path(args[0]).resolve().is_relative_to(self.root)
-        except TypeError:
-            return True
-
-
-@contextlib.contextmanager
-def slow_disk(root: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[SlowDisk]:
-    disk = SlowDisk(root)
-    for name in ("read_text", "write_text", "replace", "chmod", "mkdir"):
-        monkeypatch.setattr(Path, name, disk.wrap(name, getattr(Path, name)))
-    monkeypatch.setattr(shutil, "rmtree", disk.wrap("rmtree", shutil.rmtree))
-    monkeypatch.setattr(tempfile, "mkdtemp", disk.wrap("mkdtemp", tempfile.mkdtemp))
-    yield disk
-    monkeypatch.undo()
 
 
 # ------------------------------------------------------ the accepted record
@@ -325,7 +286,7 @@ async def test_a_large_history_keeps_the_loop_free(
 
     def record(call: Callable[..., Any]) -> Callable[..., Any]:
         def recorded(*args: Any, **kwargs: Any) -> Any:
-            threads.append("loop" if _on_loop() else "worker")
+            threads.append("loop" if on_loop() else "worker")
             return call(*args, **kwargs)
 
         return recorded
@@ -359,3 +320,45 @@ async def test_a_large_history_keeps_the_loop_free(
     assert [s.step_index for s in listed] == [2]
     assert threads and set(threads) == {"worker"}
     assert worst < MAX_LAG_SECONDS, f"loop lag {worst:.3f} s"
+
+
+async def test_the_search_runs_off_the_loop_with_the_same_answer(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``ThreadedConversationSearch`` gives the answer of the harness search,
+    and ranks the runs in a worker thread."""
+    store = history_store(tmp_path)
+    full = _history(steps=6, lines=5)
+    for run in range(3):
+        rid = f"run{run}"
+        await store.register_run(
+            RunRecord(
+                run_id=rid,
+                conversation_id="code:a",
+                started_at=datetime(2026, 12, 9, 10, run, tzinfo=UTC),
+            )
+        )
+        part = full[: 1 + 4 * (run + 1)]
+        await store.save_snapshot(replace(_snapshot(part, 1), run_id=rid))
+    ctx: Any = SimpleNamespace(conversation_id="code:a")
+    threads: list[str] = []
+    loop_thread = threading.get_ident()
+    real = ConversationSearchToolset._render_matches
+
+    def render(self: Any, *args: Any) -> str:
+        # The worker thread runs its own event loop: compare the thread.
+        main = threading.get_ident() == loop_thread
+        threads.append("loop" if main else "worker")
+        return real(self, *args)
+
+    monkeypatch.setattr(ConversationSearchToolset, "_render_matches", render)
+    source = SnapshotHistorySource(store)
+    theirs = await ConversationSearch(source, scope="conversation")._search(
+        ctx, "value_3 compute", None
+    )
+    ours = await ThreadedConversationSearch(source, scope="conversation")._search(
+        ctx, "value_3 compute", None
+    )
+    assert ours == theirs
+    assert "run: run2" in ours
+    assert threads == ["loop", "worker"]

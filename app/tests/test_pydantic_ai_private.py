@@ -35,6 +35,7 @@ from pathlib import Path
 import pytest
 from pydantic_ai.models.openai import OpenAIResponsesModel
 from pydantic_ai.models.openrouter import OpenRouterModel
+from pydantic_ai_harness.conversation_search import ConversationSearch
 from pydantic_ai_harness.repo_context import ContextFile, RepoContext
 from pydantic_ai_harness.step_persistence import FileStepStore
 
@@ -163,7 +164,8 @@ PRIVATE_METHODS = [
 def test_the_file_store_parts_that_the_app_store_uses(tmp_path: Path) -> None:
     """TASK-220: ``LockedFileStepStore`` (``code/history.py``) reads the
     snapshot files with these private methods of ``FileStepStore`` and
-    checks its media store. ``test_loop_blocking.py`` checks that the app
+    checks its media store. ``ThreadedConversationSearch`` overrides
+    ``ConversationSearch._search``. ``test_loop_blocking.py`` checks that the app
     store reads and writes the same files as the harness store."""
     store = FileStepStore(tmp_path, media_store=None)
     assert store._media_store is None
@@ -174,6 +176,9 @@ def test_the_file_store_parts_that_the_app_store_uses(tmp_path: Path) -> None:
     ):
         found = list(inspect.signature(getattr(store, name)).parameters)
         assert found == params, f"FileStepStore.{name}: check code/history.py"
+    # ``ThreadedConversationSearch`` overrides the private search method.
+    found = list(inspect.signature(ConversationSearch._search).parameters)
+    assert found == ["self", "ctx", "query", "run_id"], "check code/history.py"
 
 
 def test_private_prompt_cache_constant() -> None:

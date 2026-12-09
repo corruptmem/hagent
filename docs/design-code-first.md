@@ -2603,7 +2603,15 @@ holds the runner. The app binds it to the wake service at start.
     capability of the harness, at each save;
   - the JSON text of the whole snapshot file (`json.dumps`) and the parse
     of the whole file at each read, in the worker thread;
-  - the hash of each message in `ConversationSearch`.
+  - the hash of each message in `ConversationSearch`, between the reads of
+    two runs.
+
+  `ConversationSearch` ranks the messages of all kept runs with BM25
+  (a ranking of text matches) in one call. Over 20 runs of an 8 MB history
+  this call held the loop for 300 ms to 500 ms. The app runs each search
+  in a worker thread on its own event loop (`ThreadedConversationSearch`),
+  as the transcript reader does. The answer stays the same. The worst
+  loop lag of that search went down to 136 ms.
 
   TASK-200 (a delta log for each step) removes the full snapshot at each
   step, and with it most of this cost.
