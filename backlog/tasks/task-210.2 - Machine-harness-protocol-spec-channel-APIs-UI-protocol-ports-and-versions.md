@@ -1,11 +1,11 @@
 ---
 id: TASK-210.2
 title: 'Machine harness protocol spec: channel APIs, UI protocol, ports and versions'
-status: In Progress
+status: Done
 assignee:
   - '@claude'
 created_date: '2026-12-08 18:06'
-updated_date: '2026-12-09 03:08'
+updated_date: '2026-12-09 03:14'
 labels:
   - machine
   - protocol
@@ -29,7 +29,7 @@ Write docs/design-machine.md in ASD-STE100: the channel paths and their standard
 <!-- AC:BEGIN -->
 - [x] #1 The spec covers each channel path with request, response and error shapes, and the scope and budget rule of each
 - [x] #2 The spec names the pinned versions of AG-UI, A2A and MCP Apps, and records the choice of MCP Apps or A2UI
-- [ ] #3 The operator accepts the spec
+- [x] #3 The operator accepts the spec
 <!-- AC:END -->
 
 ## Implementation Plan
@@ -49,3 +49,9 @@ Spike TASK-210.1 (docs/research/2026-12-09-machine-runtime-spike.md): the runtim
 
 Wrote docs/design-machine.md. Checked AC #1 by review: the summary table of section 5 gives each path its scope and budget rule; sections 5.1 to 5.8 give the request, response and error shapes; section 4 maps every code into each native shape. Checked AC #2: section 12 pins AG-UI 1.0, A2A 1.0.1, MCP Apps 2026-01-26 (MCP core 2026-07-28) with links and dates, and records MCP Apps over A2UI 1.0 with reasons. Research of 2026-12-09 read pydantic-ai-slim 2.80.0, openai 3.66.0, anthropic 2.18.0, homeassistant-api 6.2.0, hass-client 1.4.1, appdaemon 4.5.16 and the Node-RED HA nodes 0.85.2. Unverified items are marked in the spec. Open operator decisions D1-D3 are in section 17. Follow-ups are notes on TASK-210.3 to 210.8. AC #3 (operator acceptance) stays open.
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+docs/design-machine.md: the machine harness protocol spec (transport, error model, every channel path with scope and budget rules, limits, inbound agent endpoints over AG-UI/A2A/MCP, port modes, browser origins, egress proxy, versions and revert, observability, availability, pinned versions). The operator accepted it on 2026-12-09; the ADR has a note.
+<!-- SECTION:FINAL_SUMMARY:END -->
