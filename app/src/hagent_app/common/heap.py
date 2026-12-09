@@ -21,9 +21,10 @@ code agents, 450 turns) showed 241 MB to 469 MB RSS with 65 MB in use, and
 
 A trim takes some milliseconds for each 100 MB of free-held memory and
 holds the lock of each heap while it runs. ``HeapTrim`` runs it in a
-thread, and runs at most one trim at a time. A call during a trim does
-nothing: the running trim frees the memory of that turn too, or the next
-turn trims it.
+thread, and runs at most one trim at a time. A call during a trim does not
+start a second trim. It marks the running trim, and that trim runs once
+more when it ends: the turn can free its memory after the start of the
+running trim.
 
 With a C library other than glibc (no ``malloc_trim``), a trim does
 nothing.
@@ -122,21 +123,36 @@ class HeapTrim:
     def __init__(self, trim: Callable[[], bool] = trim_heap) -> None:
         self._trim = trim
         self._running = False
+        # A call came during the running trim: trim once more after it.
+        self._again = False
         self.count = 0
 
     async def __call__(self) -> None:
-        """Trim the heap now, or do nothing while a trim runs."""
+        """Trim the heap now. While a trim runs, mark it to run once more
+        and return."""
         if self._running:
+            self._again = True
             return
         self._running = True
+        try:
+            again = True
+            while again:
+                self._again = False
+                await self._trim_once()
+                again = self._again
+        finally:
+            # A cancel of the caller ends the wait, but not the thread of
+            # the trim. A new call can then start a second trim while the
+            # first one still runs. glibc locks each heap, so this is safe.
+            self._running = False
+
+    async def _trim_once(self) -> None:
         try:
             released = await asyncio.to_thread(self._trim)
             self.count += 1
             _LOG.debug("heap trim: memory released: %s", released)
         except Exception:
             _LOG.exception("the heap trim failed")
-        finally:
-            self._running = False
 
 
 # The trim of the app process: one for all turn runners.

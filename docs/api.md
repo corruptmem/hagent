@@ -7254,9 +7254,11 @@ event loop. Terms:
   large blocks that glibc maps on their own. `trims` counts the heap trims
   since the start: after each code turn, the app gives the free pages
   back to the system (`malloc_trim`, TASK-192). A free page that a trim
-  gave back still counts in `free_bytes`, but not in the RSS. When the RSS
-  grows and `in_use_bytes` stays flat, the growth is free memory, not live
-  objects. Without glibc, `heap` is `{"available": false, "trims": 0}`.
+  gave back still counts in `free_bytes`, but not in the RSS. So
+  `free_bytes` does not show the free memory that stays in the RSS. To
+  find it, compare `rss_anon_bytes` of the app process with
+  `in_use_bytes` plus `mapped_bytes`. When the RSS grows and
+  `in_use_bytes` stays flat, the growth is free memory, not live objects. Without glibc, `heap` is `{"available": false, "trims": 0}`.
 - `allocations` is the state of tracemalloc. While it runs, it also has
   `largest` and `growth`:
 

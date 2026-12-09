@@ -26,6 +26,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from hagent_app.code import conversation as conversation_module
 from hagent_app.code import history as history_module
 from hagent_app.code.component import CodeComponent
 from hagent_app.code.conversation import ConversationRunner, run_id
@@ -175,11 +176,19 @@ async def test_the_app_commits_the_brain_paths_only(rig: Rig) -> None:
     assert await _git(rig, agent.id, "ls-files", "-s", "src") == index_before
 
 
+def _one_protected_run(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The prune protects only the newest complete run. The test sizes its
+    bounds for one protected run. The second protected run (TASK-192,
+    review S1) has its own test in ``test_brain_commit_memory.py``."""
+    monkeypatch.setattr(conversation_module, "PROTECTED_COMPLETE_RUNS", 1)
+
+
 async def test_runs_past_the_bound_leave_the_tree_and_main(
     rig: Rig, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The tree keeps the newest runs only. The commit removes the old run
     from main and from the index; git keeps it in the older commit."""
+    _one_protected_run(monkeypatch)
     monkeypatch.setattr(brain, "MAX_TREE_RUNS", 1)
     agent = await rig.agent()
     await rig.turn(agent)
@@ -1012,6 +1021,7 @@ async def test_a_brain_above_the_byte_bound_recovers_at_its_next_turn(
     keeps each run. With the size rule, the next turn commits the old runs
     in batches, removes them from the tree and commits. git keeps each
     run, and the tree holds at most the target."""
+    _one_protected_run(monkeypatch)
     agent = await rig.agent()
     head = (await _git(rig, agent.id, "rev-parse", BRANCH_REF)).strip()
     # Without a size rule, as in 0.5.31: the folder grows past the bound.
@@ -1118,6 +1128,7 @@ async def test_the_prune_keeps_a_run_whose_snapshot_git_skipped(
     ``MAX_PARTIAL_RUNS`` of such runs. It removes an older one with the
     repository event ``brain_run_dropped``. The full commit still works.
     When git gets the files, the prune removes the runs as usual."""
+    _one_protected_run(monkeypatch)
     monkeypatch.setattr(brain, "MAX_TREE_RUNS", 1)
     monkeypatch.setattr(brain, "MAX_PARTIAL_RUNS", 2)
     monkeypatch.setattr(brain, "MAX_FILE_BYTES", 100_000)
@@ -1170,6 +1181,7 @@ async def test_a_snapshot_above_the_file_limit_reaches_git(
     removes its run as usual, with no ``brain_run_dropped``. Each other
     brain file keeps the limit ``MAX_FILE_BYTES``. A batch of old runs
     holds such a snapshot too."""
+    _one_protected_run(monkeypatch)
     monkeypatch.setattr(brain, "MAX_TREE_RUNS", 1)
     monkeypatch.setattr(brain, "MAX_FILE_BYTES", 200_000)
     monkeypatch.setattr(brain, "MAX_SNAPSHOT_BYTES", 1_000_000)

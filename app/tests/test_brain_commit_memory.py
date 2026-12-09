@@ -27,8 +27,10 @@ from __future__ import annotations
 import asyncio
 import dataclasses
 import gc
+import json
 import os
 import shutil
+import stat
 import subprocess
 import tracemalloc
 from collections.abc import Iterator, Mapping
@@ -36,11 +38,12 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from hagent_app.code.history import LockedFileStepStore
+from hagent_app.code.history import LockedFileStepStore, conversation_id
 from hagent_app.common.heap import HeapTrim, trim_heap
 from hagent_app.repos import brain
 from hagent_app.repos.git import BRANCH_REF, Git, GitError
 from hagent_app.repos.tree import READ_CHUNK, blob_id, read_file
+from pydantic import ValidationError
 from test_code_conversation import _chat
 from test_code_files import Rig
 
@@ -414,7 +417,49 @@ async def test_the_brain_commit_still_keeps_the_newest_complete_run(
     await rig.turn(agent)
     found = await rig.runner._newest_complete(agent.id)
     assert found is not None
-    assert seen == [frozenset({found[0].run_id})]
+    runs = await rig.runner.store(agent.id).list_runs(
+        conversation_id=conversation_id(agent.id)
+    )
+    assert runs[-1].run_id == found[0].run_id
+    # The newest complete run and the run before it (review S1).
+    assert seen == [frozenset({runs[-1].run_id, runs[-2].run_id})]
+
+
+async def test_the_prune_keeps_the_run_before_a_bad_complete_snapshot(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Review S1: the newest complete snapshot file has bad messages, so
+    ``history()`` fails. The prune keeps the run before it: when the
+    operator removes the bad run, the next turn continues from that run."""
+    agent = await rig.agent()
+    for _ in range(3):
+        await rig.turn(agent)
+    runs = await rig.runner.store(agent.id).list_runs(
+        conversation_id=conversation_id(agent.id)
+    )
+    good, bad = runs[-2].run_id, runs[-1].run_id
+    history = rig.tree(agent) / brain.HISTORY_DIR
+    for path in (history / bad / brain.SNAPSHOTS_DIR).glob("*.json"):
+        data = json.loads(path.read_bytes())
+        data["messages"] = [{"kind": "no such kind"}]
+        path.write_text(json.dumps(data))
+    assert await rig.runner._newest_complete_id(agent.id) == bad
+    with pytest.raises((ValidationError, ValueError)):
+        await rig.runner.history(agent.id)
+    real = brain.prune_plan
+
+    def tight(*args: Any, **kwargs: Any) -> Any:
+        # The size rule and the count rule remove each run they can.
+        return real(*args, **{**kwargs, "keep": 0, "target": 0})
+
+    monkeypatch.setattr(brain, "prune_plan", tight)
+    assert await rig.runner._commit_brain(agent.id, rig.repos, "prune") is not None
+    kept = {p.name for p in history.iterdir() if p.is_dir()}
+    assert {good, bad} <= kept
+    assert runs[0].run_id not in kept
+    shutil.rmtree(history / bad)
+    found = await rig.runner.history(agent.id)
+    assert found.messages
 
 
 async def test_each_turn_releases_the_free_memory(rig: Rig) -> None:
@@ -456,10 +501,39 @@ async def test_one_trim_runs_at_a_time() -> None:
     heap = HeapTrim(trim)
     first = asyncio.create_task(heap())
     await started.wait()
-    await heap()  # a trim runs: this call does nothing
+    await heap()  # a trim runs: this call starts no second trim
+    assert runs == [1]
+    gate.set()
+    await first  # the running trim runs once more for the call
+    await heap()
+    assert runs == [1, 1, 1]
+    assert heap.count == 3
+
+
+async def test_a_call_during_a_trim_trims_once_more() -> None:
+    """Review N1: a turn can free its memory after the start of the running
+    trim. Its call marks the running trim, and that trim runs once more.
+    Many such calls give one more trim, not one each."""
+    gate = asyncio.Event()
+    started = asyncio.Event()
+    loop = asyncio.get_running_loop()
+    runs: list[int] = []
+
+    def trim() -> bool:
+        runs.append(1)
+        if len(runs) == 1:
+            loop.call_soon_threadsafe(started.set)
+            asyncio.run_coroutine_threadsafe(gate.wait(), loop).result()
+        return True
+
+    heap = HeapTrim(trim)
+    first = asyncio.create_task(heap())
+    await started.wait()
+    for _ in range(3):
+        await heap()
+    assert runs == [1]
     gate.set()
     await first
-    await heap()
     assert runs == [1, 1]
     assert heap.count == 2
 
@@ -487,6 +561,41 @@ def test_a_small_read_allocates_the_file_size_not_the_limit(tmp_path: Path) -> N
     assert read_file(tmp_path, "big.json", brain.MAX_SNAPSHOT_BYTES, any_mode=True) == (
         big.read_bytes()
     )
-    # The limit still holds, also for a file that grows during the read.
+    # The limit still holds (``test_a_file_that_grows_during_the_read``
+    # covers a file that grows during the read).
     too_large = read_file(tmp_path, "big.json", 3 * READ_CHUNK, any_mode=True)
+    assert getattr(too_large, "reason", None) == "too_large"
+
+
+def test_a_file_that_grows_during_the_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Review N5: the file grows after the ``fstat``. Past the size from
+    ``fstat``, the read asks for ``READ_CHUNK`` at a time, gets each byte,
+    and still refuses the file past the limit."""
+    path = tmp_path / "grows.json"
+    content = os.urandom(3 * READ_CHUNK + 7)
+    path.write_bytes(content)
+    real = os.fstat
+
+    def stale(fd: int) -> os.stat_result:
+        info = real(fd)
+        fields = list(info)
+        fields[stat.ST_SIZE] = 100
+        return os.stat_result(fields)
+
+    # ``os`` is one module: the patch reaches ``repos.tree`` too.
+    monkeypatch.setattr(os, "fstat", stale)
+    asked: list[int] = []
+    read = os.read
+
+    def spy(fd: int, size: int) -> bytes:
+        asked.append(size)
+        return read(fd, size)
+
+    monkeypatch.setattr(os, "read", spy)
+    assert read_file(tmp_path, "grows.json", 4 * READ_CHUNK, any_mode=True) == content
+    # Past the size from ``fstat``, each request is ``READ_CHUNK``.
+    assert asked[: len(content) // READ_CHUNK + 1] == [READ_CHUNK] * 4
+    too_large = read_file(tmp_path, "grows.json", 2 * READ_CHUNK, any_mode=True)
     assert getattr(too_large, "reason", None) == "too_large"
