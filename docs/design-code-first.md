@@ -2817,14 +2817,13 @@ holds the runner. The app binds it to the wake service at start.
   its limits, and then the worker cannot start.
 - `Shell` offers only `run_command`. Each command is a new sandbox
   process (section 9.5), so background commands have no meaning.
-- The protected files are read-only at three layers: the read-only
-  patterns of `FileSystem` (the protected paths on top of its default
-  patterns), the tool executor, and the workspace. Each layer refuses
-  each path whose first part is `core.toml`, `OPERATOR.md` or `env`, in
-  any case. A check of the last part only is not enough: a write of
-  `env/x/y` would remove the entry in its way. `remove_path` has the same
-  three layers: the read-only patterns (also `.git`), the tool executor,
-  and the workspace.
+- No file tool refuses a guarded path (section 7.3) as such. The agent
+  can change `agent.toml`, `AGENTS.md`, `env/**` and `.agents/skills/**`
+  with the file tools. The guard checks each change before a file tool
+  call, after each command and before each commit. A rejected change goes
+  back to the accepted bytes. The read-only patterns of `FileSystem` (its
+  default patterns, also `.git`) and the brain folder `.hagent/` stay
+  read-only for each write and for `remove_path`.
 - Each call goes through the tool executor
   (`app/src/hagent_app/tools/tree_tools.py`), with one executor tool for
   each harness tool: `tree.<name>` and `shell.run_command`. So each call

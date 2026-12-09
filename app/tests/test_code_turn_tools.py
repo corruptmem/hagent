@@ -52,7 +52,7 @@ from hagent_app.code.test_runs import uid_key_of_test_runs
 from hagent_app.code.waker import TURN_RELOADS
 from hagent_app.repos import agent_git
 from hagent_app.repos.git import GitError, Identity, refused_option
-from hagent_app.repos.render import PROTECTED_PATHS, operator_section, with_operator
+from hagent_app.repos.render import operator_section, with_operator
 from hagent_app.repos.service import WRITTEN_FILE, RepoService
 from hagent_app.repos.tree import write_file
 from hagent_app.router.models import InvocationRequest
@@ -355,30 +355,6 @@ async def test_refs_resolve_to_full_shas(turn: Turn) -> None:
 
 
 # ------------------------------------------------------------ git: commit
-
-
-async def test_git_commit_refuses_a_changed_protected_file(turn: Turn) -> None:
-    """AC2: a changed protected file refuses the commit. The app writes the
-    approved content back and records the event; main does not change."""
-    for path in PROTECTED_PATHS:
-        agent = await turn.agent(name=f"A {path}")
-        approved = await turn.repos.approved_files(agent)
-        head = await turn.head(agent)
-        turn.write(agent, path, "TAMPERED = true\n")
-        turn.write(agent, "src/agent/__init__.py", "X = 1\n")
-        result = await turn.call(agent, "git.commit", {"message": "work"})
-        assert result.error_code == "protected_file", (path, result)
-        assert path in (result.error or "")
-        assert await turn.head(agent) == head
-        assert (turn.tree(agent) / path).read_bytes() == approved[path]
-        events = await turn.repos.events(agent.id)
-        assert [
-            e["path"] for e in events if e["kind"] == "protected_file_restored"
-        ] == [path]
-        # After the restore, the commit works.
-        result = await turn.call(agent, "git.commit", {"message": "work"})
-        assert result.ok, result
-        assert await turn.head(agent) != head
 
 
 async def test_git_commit_after_an_operator_change_in_the_turn(turn: Turn) -> None:
