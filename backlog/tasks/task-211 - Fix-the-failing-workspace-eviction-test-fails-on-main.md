@@ -4,7 +4,7 @@ title: Fix the failing workspace eviction test (fails on main)
 status: To Do
 assignee: []
 created_date: '2026-12-08 20:56'
-updated_date: '2026-12-08 21:02'
+updated_date: '2026-12-09 02:22'
 labels:
   - tests
 dependencies: []
@@ -27,4 +27,6 @@ tests/test_workspace_eviction.py::test_output_file_result_lists_evicted_files fa
 
 <!-- SECTION:NOTES:BEGIN -->
 The test passed in the lead's full check with HAGENT_TMPBASE=/dev/shm (2026-12-08) and failed in two runs with the temp base on the 79%-full home disk: likely depends on host free space.
+
+Lead analysis 2026-12-09: workspace/files.py:123 sizes a file as max(st_size, st_blocks*512). On ext4 each small file and each folder costs 4096 bytes; on tmpfs (/dev/shm) folders cost 0. The test fills the quota to the last 64 bytes, so on ext4 the block rounding of the output file (or a folder that the write makes) does not fit even after the eviction ('4096 bytes in use'). Fix the test to work on any file system (measure the block cost on the test file system, or fill relative to the real usage), not the product rule.
 <!-- SECTION:NOTES:END -->
