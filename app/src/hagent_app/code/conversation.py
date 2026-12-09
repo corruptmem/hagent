@@ -2271,6 +2271,9 @@ class ConversationRunner:
         finally:
             current_invocation.reset(invocation)
             current_purpose.reset(purpose)
+            # The compaction reads and writes the whole history, as a turn
+            # does (TASK-192).
+            await self.parts.release_memory()
         if action == "skipped":
             return action
         detail["action"] = action

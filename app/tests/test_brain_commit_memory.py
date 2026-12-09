@@ -18,6 +18,8 @@ Round 3 (TASK-192): the memory that a turn frees goes back to the system.
   Each parse costs memory in the size of the history.
 - The runner trims the heap after each turn, also after a failed turn.
 - ``HeapTrim`` runs at most one trim at a time.
+- A read of a small file with a large limit allocates about the file
+  size, not the limit.
 """
 
 from __future__ import annotations
@@ -38,7 +40,7 @@ from hagent_app.code.history import LockedFileStepStore
 from hagent_app.common.heap import HeapTrim, trim_heap
 from hagent_app.repos import brain
 from hagent_app.repos.git import BRANCH_REF, Git, GitError
-from hagent_app.repos.tree import blob_id
+from hagent_app.repos.tree import READ_CHUNK, blob_id, read_file
 from test_code_conversation import _chat
 from test_code_files import Rig
 
@@ -465,3 +467,26 @@ async def test_one_trim_runs_at_a_time() -> None:
 def test_the_trim_runs_on_this_host() -> None:
     """The real trim runs (glibc), or does nothing (another C library)."""
     assert trim_heap() in {True, False}
+
+
+def test_a_small_read_allocates_the_file_size_not_the_limit(tmp_path: Path) -> None:
+    """``os.read`` allocates its whole request first. A brain file read
+    with a limit of 64 MiB must not ask for 64 MiB (TASK-192)."""
+    (tmp_path / "small.json").write_bytes(b"x" * 1000)
+    big = tmp_path / "big.json"
+    big.write_bytes(os.urandom(3 * READ_CHUNK + 7))
+    tracemalloc.start()
+    try:
+        tracemalloc.reset_peak()
+        assert read_file(
+            tmp_path, "small.json", brain.MAX_SNAPSHOT_BYTES, any_mode=True
+        ) == (b"x" * 1000)
+        assert tracemalloc.get_traced_memory()[1] < 4 * READ_CHUNK
+    finally:
+        tracemalloc.stop()
+    assert read_file(tmp_path, "big.json", brain.MAX_SNAPSHOT_BYTES, any_mode=True) == (
+        big.read_bytes()
+    )
+    # The limit still holds, also for a file that grows during the read.
+    too_large = read_file(tmp_path, "big.json", 3 * READ_CHUNK, any_mode=True)
+    assert getattr(too_large, "reason", None) == "too_large"

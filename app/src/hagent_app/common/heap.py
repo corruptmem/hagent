@@ -68,14 +68,17 @@ class _Mallinfo2(ctypes.Structure):
 
 
 def _libc() -> ctypes.CDLL | None:
-    name = ctypes.util.find_library("c")
-    if name is None:
-        return None
-    try:
-        # CDLL (not PyDLL) releases the GIL during each call.
-        return ctypes.CDLL(name)
-    except OSError:
-        return None
+    """The C library. The glibc name comes first: ``find_library`` runs
+    ``ldconfig`` and can find nothing in a small image."""
+    for name in ("libc.so.6", ctypes.util.find_library("c")):
+        if name is None:
+            continue
+        try:
+            # CDLL (not PyDLL) releases the GIL during each call.
+            return ctypes.CDLL(name)
+        except OSError:
+            continue
+    return None
 
 
 _LIBC = _libc()
