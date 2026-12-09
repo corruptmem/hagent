@@ -66,7 +66,8 @@ conversation turn only for them:
   failure fingerprints and a new one, the app raises the repair issue for
   the agent: the reserved fingerprint ``CHURN_FINGERPRINT`` gets a repair
   issue. Each later issues turn keeps it. It clears after ``QUIET_RESET``
-  with no issues turn, or by ``unblock``.
+  with no issues turn, or by ``unblock``. After ``unblock`` the count
+  starts again after the turn that raised the issue (``failed_turn``).
 - **Lost turns.** A turn that fails or that the app stop interrupts puts
   its chat messages back into the pending wake: they
   come only once. The next tick retries them, not the end of the failed
@@ -821,17 +822,22 @@ def _quiet_success(fp: FingerprintRow, at: str, quiet: timedelta) -> bool:
 
 
 def _issues_turns(
-    conn: sqlite3.Connection, agent_id: str, turn_id: int, since: str
+    conn: sqlite3.Connection,
+    agent_id: str,
+    turn_id: int,
+    since: str,
+    min_id: int = 0,
 ) -> list[tuple[frozenset[str], bool]]:
     """The issues turns of an agent up to ``turn_id`` that started at
     ``since`` or later, newest first, at most ``REPAIR_AFTER`` + 1: the
     failure fingerprints of each wake and whether the turn reloaded the
-    code (TASK-202)."""
+    code (TASK-202). Only turns with an id above ``min_id`` count."""
     rows = conn.execute(
         "SELECT wake, reloaded FROM code_turns WHERE agent_id = ? AND id <= ? "
-        "AND started_at >= ? AND json_array_length(wake, '$.failures') > 0 "
+        "AND id > ? AND started_at >= ? "
+        "AND json_array_length(wake, '$.failures') > 0 "
         "ORDER BY id DESC LIMIT ?",
-        (agent_id, turn_id, since, REPAIR_AFTER + 1),
+        (agent_id, turn_id, min_id, since, REPAIR_AFTER + 1),
     ).fetchall()
     found: list[tuple[frozenset[str], bool]] = []
     for wake, reloaded in rows:
@@ -865,7 +871,10 @@ def _churn(
     row (``churn_streak``), raise the repair issue of the agent: a row of
     ``CHURN_FINGERPRINT`` with a repair issue. Each later issues turn keeps
     the issue. It clears after ``QUIET_RESET`` with no issues turn, or when
-    the operator clears it. Call it in the transaction of the turn start."""
+    the operator clears it. After an operator clear the row stays with no
+    repair issue. The streak then counts only the issues turns after the
+    turn that raised the issue (``failed_turn``), so the churn raises the
+    issue again. Call it in the transaction of the turn start."""
     intake = _Intake()
     if not wake.failures:
         return intake
@@ -876,12 +885,19 @@ def _churn(
         wake_store.delete_fingerprint(conn, agent_id, CHURN_FINGERPRINT)
         intake.cleared = fp.blocked_at is not None
         fp = None
-    if fp is not None:
+    if fp is not None and fp.blocked_at is not None:
         fp.last_at = at
         fp.blocked_count += 1
         wake_store.put_fingerprint(conn, fp)
         return intake
-    if churn_streak(_issues_turns(conn, agent_id, turn_id, since)) < REPAIR_AFTER:
+    min_id = 0 if fp is None or fp.failed_turn is None else fp.failed_turn
+    streak = churn_streak(_issues_turns(conn, agent_id, turn_id, since, min_id))
+    if streak < REPAIR_AFTER:
+        if fp is not None:
+            # Cleared by the operator: keep the row fresh, so that
+            # ``failed_turn`` stays the lower bound of the streak.
+            fp.last_at = at
+            wake_store.put_fingerprint(conn, fp)
         return intake
     wake_store.put_fingerprint(
         conn,

@@ -3711,6 +3711,13 @@ no output part.
 The provider can have read the input, and the app cannot tell if it did.
 A transport error in the phase `pool` or `connect` sent nothing, so it
 costs nothing (`none`).
+A 2xx response that does not parse records the same estimate: the
+provider billed the call, but the app has no usage (review of TASK-175).
+The estimate can count a call that the provider never read. Two examples
+are a cancel while the request waits for a pool connection, and a read
+error on a keep-alive connection that the server closed. The app cannot
+tell these cases apart. The estimate errs high, never low, so the budget
+stays safe.
 
 Decision and embedding requests do not stream. They keep the 60 s read
 timeout of the shared HTTP client. A native compaction request

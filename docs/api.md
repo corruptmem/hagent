@@ -1556,7 +1556,8 @@ least as many failure fingerprints and at least one new fingerprint, the
 app raises the repair issue for the agent (TASK-202). The reserved fingerprint
 `churn:issues_turns` is then blocked, with `failed_attempts` 3. It clears
 after 24 hours with no issues turn, or when the operator clears it with
-that fingerprint.
+that fingerprint. After a clear, the count starts again after the turn
+that raised the issue, so 4 more issues turns of that kind raise it again.
 
 A turn that fails, or that an app stop interrupts, puts its request
 decisions and chat messages back into the pending wake. The next timer
@@ -3086,7 +3087,12 @@ with `type` `epoch` marks the start of a history epoch.
   budget can be the budget of an ancestor: `agent_id` names the agent that
   owns it. The installation budget has no `agent_id`. `needed_usd` is the
   amount that the next call needs. It is absent when the app does not
-  know it. When the budget is free again, the field goes away. The UI
+  know it. `spent_usd` holds the recorded cost of the day only. It
+  leaves out open reservations (the amounts that running calls hold), so
+  the text can read "Spent today: $3.10 of $5.00" while the message
+  waits. This is a decision: reservations last only for one call, and a
+  hold shows `needed_usd`. When the budget is free again, the field goes
+  away. The UI
   then shows "Waiting for more agent budget" or "Waiting for more
   installation budget", the amounts, and a link to the budget setting.
 - `invocation_id` opens the trace ("Read an invocation trace").
@@ -6631,8 +6637,8 @@ conversation turn of a code agent has the differences in the list below.
   - `estimated` (TASK-169, TASK-175): the call ran, but the provider
     reported no usage, for example a stream that a cancel, a timeout or a
     cut connection ended, a request that a cancel or a timeout ended, an
-    error event inside an open stream, or a stream with no usage
-    event. The cost is an estimate, not the bill: the input tokens of the
+    error event inside an open stream, a 2xx response that does not
+    parse, or a stream with no usage event. The cost is an estimate, not the bill: the input tokens of the
     reservation at the uncached input rate, plus the streamed output
     estimate (`stream.estimate`), at most `reserved_usd`. The token fields
     stay 0: they hold reported usage only.

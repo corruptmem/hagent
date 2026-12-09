@@ -80,7 +80,10 @@ class ChatComponent:
         self.code_state: Callable[[str], dict[str, Any] | None] | None = None
         # The operator flag of a waiting chat message of a code agent
         # (``CodeComponent.chat_operator``) and the spent budget that blocks
-        # it (``budget_wait``, TASK-199). The app binds them.
+        # it (``budget_wait``, TASK-199). The app binds them. The flag
+        # comes from the in-memory ticket of the waker, not from the stored
+        # wake that the transcript reads. Both agree, because a message
+        # with no ticket is never ``pending`` here.
         self.code_operator: Callable[[str], bool] = lambda _ident: False
         self.budget_wait: BudgetWait | None = None
         self.code_wait_seconds = CODE_WAIT_SECONDS
@@ -211,13 +214,24 @@ class ChatComponent:
         return None if self.code_state is None else self.code_state(invocation_id)
 
     async def blocking_budget(
-        self, agent_id: str, invocation_id: str
+        self,
+        agent_id: str,
+        invocation_id: str,
+        cache: dict[bool, dict[str, Any] | None] | None = None,
     ) -> dict[str, Any] | None:
         """The spent budget that blocks a waiting chat message of a code
-        agent, or ``None`` (TASK-199)."""
+        agent, or ``None`` (TASK-199). The answer depends only on the agent
+        and the operator flag of the message. ``cache`` keeps the answer of
+        each flag for one agent, so that one read of a timeline reads the
+        budgets at most once for each flag."""
         if self.budget_wait is None:
             return None
-        return await self.budget_wait(agent_id, self.code_operator(invocation_id))
+        operator = self.code_operator(invocation_id)
+        if cache is None:
+            return await self.budget_wait(agent_id, operator)
+        if operator not in cache:
+            cache[operator] = await self.budget_wait(agent_id, operator)
+        return cache[operator]
 
     async def review(self, agent_id: str) -> str:
         """Submit a review invocation now. Return the invocation ID.

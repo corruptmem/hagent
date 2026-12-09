@@ -807,6 +807,24 @@ async def test_a_fingerprint_that_changes_on_each_reload_raises_the_repair_issue
     assert env.waker.blocked(agent.id) == ()
 
 
+async def test_the_churn_raises_the_repair_issue_again_after_an_operator_clear(
+    env: Env,
+) -> None:
+    """TASK-202 (review B1): an operator clear does not turn off the churn
+    check. The streak counts again from the turn after the raise, so the
+    4th churn turn after the clear raises the issue again, once."""
+    agent = await env.agent()
+    env.starter.reload = env.waker
+    raised = await _churn_turns(env, agent, [[_churn_name(n)] for n in range(4)])
+    assert raised == [False, False, False, True]
+    assert await env.waker.unblock(agent.id, CHURN_FINGERPRINT)
+    again = await _churn_turns(env, agent, [[_churn_name(n)] for n in range(10, 16)])
+    assert again == [False, False, False, True, True, True]
+    blocks = [e.action for e in env.events if e.topic == "code_wakes"]
+    assert blocks.count("blocked") == 2
+    assert blocks.count("unblocked") == 1
+
+
 async def test_a_fall_in_the_failure_count_or_no_reload_raises_no_churn_issue(
     env: Env,
 ) -> None:

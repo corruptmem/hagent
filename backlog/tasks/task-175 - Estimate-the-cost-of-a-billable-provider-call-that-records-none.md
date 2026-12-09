@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-06 03:27'
-updated_date: '2026-12-09 05:12'
+updated_date: '2026-12-09 06:07'
 labels:
   - providers
   - cost
@@ -40,6 +40,8 @@ Follow-up of TASK-169. A cancelled or timed-out unstreamed request, a stream can
 Built as planned. Per-provider reasons for 'no bill' were not needed: every listed case now records 'estimated'. Still 'none': a transport error in phase pool or connect, a ModelConnectionError with no phase (credential errors, unknown point), and an HTTP error before the stream opens (not a refusal: for example 5xx). The estimate of a call with no streamed output is input only.
 Behaviour change: the retried failed stream in test_providers_streaming (response.failed with no usage) and a read timeout before the first chunk now cost the input estimate; their tests changed.
 Validation: test_providers_* (incl. new test_billed_unknown, cancel before any answer for stream and unstreamed, direct call after the send, ProviderHTTP sent flag), code conversation, wakes, operator turns, chat, router, handlers, sub-agents, inspect and cross-cutting tests pass (853 + 524).
+
+Fix round (review N4, N5): billed_unknown counts ProviderResponseError (the app raises it only for a 2xx response that does not parse), so such a call records the estimate. design.md and the docstring state that the estimate can count a call that the provider never read.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary

@@ -3503,7 +3503,9 @@ wake service, and `code/wakes.py` holds the merge and the rate policy:
   reserved fingerprint `churn:issues_turns` gets a repair issue, in the
   same `blocked` list. It is a notification only. Each later issues turn
   keeps it. It clears after 24 hours with no issues turn, or when the
-  operator clears it.
+  operator clears it. After an operator clear, the count starts again
+  after the turn that raised the issue. So the churn raises the issue
+  again at the 4th issues turn of that kind after the clear.
 - A turn that fails, or that an app stop interrupts, puts its request
   decisions and chat messages back into the pending wake: they come only
   once. The next timer check retries them, not the end of the failed

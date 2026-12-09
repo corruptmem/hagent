@@ -4,7 +4,7 @@ title: 'Per-harness settings: a Settings tab for each harness'
 status: To Do
 assignee: []
 created_date: '2026-12-09 01:54'
-updated_date: '2026-12-09 04:03'
+updated_date: '2026-12-09 05:56'
 labels:
   - harness
   - app
@@ -35,4 +35,14 @@ Operator decision (2026-12-09): the Settings screen gets a General tab and one t
 
 <!-- SECTION:NOTES:BEGIN -->
 Lead 2026-12-09: main has the code_retention setting (TASK-66.16) with help text but no field; frontend/src/help.test.tsx has NO_CONTROL_YET = {code_retention}. Give it a field on the code harness tab and remove the exemption.
+
+Follow-up from TASK-199 (batch 2 review S2). Apply it in the branch that merges second. TASK-199 shows the budget that blocks a queued chat message (BudgetWait). After 208.4, Meter.spent_budgets returns the harness budget with scope installation, agent_id null and a new field harness (the kind). blocking_budget needs no change. Changes:
+- frontend/src/api/types.ts: add harness?: string to BudgetWait.
+- frontend/src/help.ts (BUDGET_WAIT_TEXT.installation): change the text to "Waiting for more harness budget" and the link text to "Change the harness budget".
+- frontend/src/screens/chat/BudgetWait.tsx: when budget.harness is set, link to /settings with search={{ tab: budget.harness }}, as StatusPopover does.
+- app: pass harness in SpentBudget.wait_data() if 208.4 does not already add it to the JSON.
+- docs/api.md (code_turn.budget and pending_chat[].budget): name the harness budget and the harness field.
+- Update CodeChat.test and Transcript.test.
+- TASK-199 AC #2 then reads harness for installation.
+Batch 2 review finding S3 has no text in the findings; the verdict names S2 and S3 together. These items cover all of S2.
 <!-- SECTION:NOTES:END -->

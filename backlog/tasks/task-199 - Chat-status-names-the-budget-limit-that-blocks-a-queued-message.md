@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-07 15:44'
-updated_date: '2026-12-09 04:57'
+updated_date: '2026-12-09 06:07'
 labels:
   - ui
 dependencies: []
@@ -43,6 +43,8 @@ A chat message to an agent that a daily budget hold blocks shows 'waiting for a 
 Built: meter.blocking_budget picks the budget (installation first; an operator message only the installation). SpentBudget.wait_data adds needed_usd. app.py binds budget_wait on the code and chat components. Chat timeline: code_turn.budget on a pending message. Transcript: pending_chat[].budget. UI: BudgetWait.tsx (amounts and link: agent definition of the budget owner, or Settings), Entries status chip and PendingBubble.
 No settings model or Settings screen change.
 Validation: pytest test_code_chat, test_code_transcript, test_operator_turns, test_providers_budget, test_chat_held, test_chat and the cross-cutting tests pass; npm run check passes (657 tests). Commit 'feat: chat status names the budget ...'.
+
+Fix round (review N1, N2, N3): one timeline read caches the blocking budget per operator flag (ChatComponent.blocking_budget cache). docs/api.md states that spent_usd leaves out open reservations (decision). A comment states that the chat API reads the operator flag from the waker ticket. S2 is recorded as a note on TASK-208.4.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary

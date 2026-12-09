@@ -27,6 +27,7 @@ from hagent_app.providers.cache import CacheUse
 from hagent_app.providers.config import ConfigKeySource, ProvidersConfig
 from hagent_app.providers.errors import (
     ProviderHTTPError,
+    ProviderResponseError,
     billed_unknown,
     provider_refused,
 )
@@ -376,11 +377,30 @@ async def test_meter_refusal_with_usage_keeps_the_usage(
         (ProviderHTTPError("read timeout", sent=True), True),
         (ProviderHTTPError("connect failed"), False),
         (ProviderHTTPError("down", status=502), False),
+        # A 2xx response that does not parse: the provider billed it.
+        (ProviderResponseError("not JSON"), True),
         (ValueError("bad"), False),
     ],
 )
 def test_billed_unknown(err: BaseException, billed: bool) -> None:
     assert billed_unknown(err) is billed
+
+
+async def test_a_2xx_response_that_does_not_parse_costs_the_estimate(
+    providers_env: StartEnv,
+) -> None:
+    """Review N5: the provider billed a 2xx response with no usage that the
+    app cannot parse, so the meter records the input estimate."""
+    env = await providers_env()
+    env.fake.reply(route("openai", "/embeddings"), Reply(json_body=["not", "a map"]))
+    with pytest.raises(ProviderResponseError, match="not a JSON object"):
+        await env.component.embeddings.embed(
+            "openai", "text-embedding-3-small", ["Turn on the heating."], agent_id="a1"
+        )
+    [row] = await env.calls()
+    assert row["status"] == "error"
+    assert row["cost_source"] == "estimated"
+    assert row["cost_pusd"] > 0
 
 
 @pytest.mark.parametrize("stream", [False, True])

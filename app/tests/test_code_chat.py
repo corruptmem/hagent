@@ -330,9 +330,13 @@ async def test_the_timeline_marks_a_waiting_chat_message_as_pending() -> None:
             return self.states.get(ident)
 
         async def blocking_budget(
-            self, agent_id: str, ident: str
+            self,
+            agent_id: str,
+            ident: str,
+            cache: dict[bool, dict[str, Any] | None] | None = None,
         ) -> dict[str, Any] | None:
             assert agent_id == "agent-1"
+            assert cache is not None
             return self.budgets.get(ident)
 
     held = {"state": "pending", "reason": "budget", "turn_id": None}
@@ -356,6 +360,30 @@ async def test_the_timeline_marks_a_waiting_chat_message_as_pending() -> None:
     assert "code_turn" not in entries[2]
     # No spent budget: the normal state, with no budget.
     assert entries[3]["code_turn"] == waits
+
+
+async def test_one_timeline_read_reads_the_budgets_once_for_each_flag() -> None:
+    """TASK-199 (review N1): the chat component keeps the blocking budget of
+    each operator flag in the cache of one timeline read."""
+    from hagent_app.chat.component import ChatComponent  # noqa: PLC0415
+
+    calls: list[tuple[str, bool]] = []
+
+    async def wait(agent_id: str, operator: bool) -> dict[str, Any] | None:
+        calls.append((agent_id, operator))
+        return {"scope": "installation"} if operator else None
+
+    chat = ChatComponent(None, None)  # type: ignore[arg-type]
+    chat.budget_wait = wait
+    chat.code_operator = lambda ident: ident.startswith("op")
+    cache: dict[bool, dict[str, Any] | None] = {}
+    for ident in ["a", "b", "op1", "c", "op2"]:
+        found = await chat.blocking_budget("agent-1", ident, cache)
+        assert found == ({"scope": "installation"} if ident.startswith("op") else None)
+    assert calls == [("agent-1", False), ("agent-1", True)]
+    # With no cache, each call reads the budgets.
+    await chat.blocking_budget("agent-1", "a")
+    assert len(calls) == 3
 
 
 def test_the_installation_budget_wins_and_an_operator_skips_agent_budgets() -> None:

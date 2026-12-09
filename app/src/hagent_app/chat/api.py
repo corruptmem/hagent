@@ -102,6 +102,7 @@ class ChatApi:
         its conversation turn as ``pending``, with the reason (TASK-68).
         While a spent daily budget blocks it, ``code_turn.budget`` names
         that budget (TASK-199)."""
+        budgets: dict[bool, dict[str, Any] | None] = {}
         for entry in entries:
             if entry.get("source") != queries.CHAT_SOURCE:
                 continue
@@ -114,7 +115,7 @@ class ChatApi:
             if found.get("state") == "pending":
                 entry["status"] = "pending"
                 budget = await self._component.blocking_budget(
-                    agent_id, entry["invocation_id"]
+                    agent_id, entry["invocation_id"], budgets
                 )
                 if budget is not None:
                     entry["code_turn"] = {**found, "budget": budget}

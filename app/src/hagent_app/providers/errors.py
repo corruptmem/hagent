@@ -216,14 +216,23 @@ def billed_unknown(err: BaseException) -> bool:
     - an error event inside an open stream (``in_stream``): the provider
       read the input, and it can have reasoned before the error with no
       visible output.
+    - a ``ProviderResponseError``: the app raises it only for a 2xx
+      response that does not parse, so the provider billed the call.
 
-    Only ``err`` itself counts, as for ``provider_refused``."""
+    Only ``err`` itself counts, as for ``provider_refused``.
+
+    The estimate can count a call that the provider never read: for
+    example a cancel while the request waits for a pool connection, or a
+    ``ReadError`` on a keep-alive connection that the server closed. The
+    app cannot tell these cases apart, so the cost can go up, never down."""
     if isinstance(err, asyncio.CancelledError | TimeoutError | ModelRequestTimeout):
         return True
     if isinstance(err, ModelConnectionError):
         return err.phase in _SENT_PHASES
     if isinstance(err, ProviderHTTPError):
         return err.sent
+    if isinstance(err, ProviderResponseError):
+        return True
     return isinstance(err, ModelAPIError) and getattr(err, "in_stream", False) is True
 
 

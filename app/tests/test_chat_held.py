@@ -51,7 +51,9 @@ class _Pending:
     def pending(self, ident: str) -> dict[str, Any] | None:
         return self.env.waker.chat_state(ident)
 
-    async def blocking_budget(self, _agent_id: str, _ident: str) -> None:
+    async def blocking_budget(
+        self, _agent_id: str, _ident: str, _cache: object = None
+    ) -> None:
         return None
 
 
