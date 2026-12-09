@@ -191,6 +191,11 @@ class CodeComponent:
         # ``agents/job_models.py``). The default: no default, so each unset
         # job uses the chat model.
         self.job_default: Callable[[DefaultJob], ModelRef | None] = lambda _job: None
+        # The facts of the menu notes of delegate_task (TASK-222,
+        # ``ConversationParts.menu_facts``).
+        self.menu_facts: (
+            Callable[[], Awaitable[Callable[[str, str], str | None]]] | None
+        ) = None
         # The reasoning efforts that the catalogue lists for a model.
         self.model_efforts: Callable[[str, str], Sequence[str]] | None = None
         self._sandbox = sandbox
@@ -691,6 +696,7 @@ class CodeComponent:
                 pins=self.pins,
                 model_usable=self.model_usable,
                 model_efforts=self.model_efforts,
+                menu_facts=self.menu_facts,
                 spill_root=ctx.config.data_dir / SPILL_FOLDER,
             )
         )

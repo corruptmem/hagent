@@ -38,6 +38,12 @@ from hagent_app.providers.allowed_models import (
     ModelUnknownError,
 )
 from hagent_app.providers.decisions import DecisionModel, DecisionRequest
+from hagent_app.providers.usage import (
+    DEFAULT_WINDOW,
+    MIN_SAMPLES,
+    MODEL_CHOICE_LINE,
+    TOP_PURPOSES,
+)
 from hagent_app.tools.base import (
     Args,
     Prepared,
@@ -228,6 +234,13 @@ class LlmAsk(SelfAskModel):
 
     name = "llm.ask"
     group = "llm"
+    description = (
+        "Ask a chat model one question and get its text answer. The model "
+        "can be any model that the app knows and that the installation "
+        "setting allowed_models allows. It gets no tools and no history: "
+        "put what it needs in 'question'. The call counts towards your "
+        "budget. " + MODEL_CHOICE_LINE
+    )
 
     def available(self, definition: AgentDefinition) -> bool:
         return has(definition, Feature.CLIENT_LIBRARY)
@@ -319,6 +332,11 @@ class ListModelsArgs(Args):
     text: Annotated[str, StringConstraints(max_length=200)] | None = None
     reasoning: bool | None = None
     limit: Annotated[int, Field(ge=1, le=MAX_LIST_LIMIT)] = DEFAULT_LIST_LIMIT
+    # TASK-222: the window of the measured use, and one purpose only.
+    usage: Literal["none", "7d", "30d"] = DEFAULT_WINDOW
+    purpose: Annotated[str, StringConstraints(pattern=r"^[a-z0-9_]{1,64}$")] | None = (
+        None
+    )
 
 
 class SelfListModels(Tool):
@@ -338,7 +356,18 @@ class SelfListModels(Tool):
         "reasoning (true: only models that take a reasoning effort), and "
         f"limit (1 to {MAX_LIST_LIMIT}, default {DEFAULT_LIST_LIMIT}). "
         "'total' counts the matches before the limit; 'sources' gives the "
-        "refresh time of each source. Read only: no model call, no cost."
+        "refresh time of each source. 'usage' gives the measured use of the "
+        "model by all agents of this installation in the last 7 days "
+        "(argument usage: 7d, 30d, or none for no figures), for each "
+        f"purpose (job, for example code_sub_agent; at most {TOP_PURPOSES} "
+        "purposes, or only the one of the argument purpose): calls, "
+        "error_rate and errors by class (refusal, timeout, other), "
+        "time to first token p50 and p90 in seconds, decode rate p50 in "
+        "output tokens per second, USD per call (mean and p90, without "
+        "estimated_calls), and the first and last date. A figure is null "
+        f"below {MIN_SAMPLES} samples; 'usage' is null with no call. Compare "
+        "models only for the same purpose. Read only: no model call, no "
+        "cost."
     )
     args_model = ListModelsArgs
 
@@ -351,11 +380,13 @@ class SelfListModels(Tool):
     async def run(self, ctx: ToolContext, env: ToolEnv, prepared: Prepared) -> Any:
         args: ListModelsArgs = prepared.payload
         try:
-            return _models(env).list_models(
+            return await _models(env).list_models(
                 provider=args.provider,
                 text=args.text,
                 reasoning=args.reasoning,
                 limit=args.limit,
+                usage=args.usage,
+                purpose=args.purpose,
             )
         except ModelCallError as err:
             raise StoreError(err.code, err.message) from err

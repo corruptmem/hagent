@@ -610,6 +610,7 @@ class FakeModels:
     answers: dict[str, Any] = field(default_factory=dict)
     # The filters of each list_models call (TASK-157): no model call.
     listed: list[tuple[Any, ...]] = field(default_factory=list)
+    listed_usage: list[tuple[Any, ...]] = field(default_factory=list)
     # The models ("<provider>:<model>") that the app does not know: a
     # pipeline write refuses them (model_unknown).
     unknown: set[str] = field(default_factory=set)
@@ -624,15 +625,18 @@ class FakeModels:
     ) -> bool:
         return f"{provider}:{model}" not in self.unknown
 
-    def list_models(
+    async def list_models(  # noqa: PLR0913 - keyword-only filters
         self,
         *,
         provider: str | None,
         text: str | None,
         reasoning: bool | None,
         limit: int,
+        usage: str = "7d",
+        purpose: str | None = None,
     ) -> dict[str, Any]:
         self.listed.append((provider, text, reasoning, limit))
+        self.listed_usage.append((usage, purpose))
         return {
             "sources": {},
             "refresh_enabled": False,

@@ -3559,7 +3559,7 @@ invocation.
 | `self.change_pipeline` | `changes` (1 to 20), `reason` | `{"version", "changed", "results"}`. Each change is `{"op": "add", "spec", "position"?}`, `{"op": "edit", "handler_id", "spec"}`, `{"op": "set_state", "handler_id", "state"}` (`active`, `shadow` or `off`), `{"op": "remove", "handler_id"}` or `{"op": "reorder", "handler_ids"}`. A spec passes the checks of `self.create`. All changes apply as one version with the author `agent`, or none applies. Errors before the store: `not_owner`, `tool_off`, `unknown_tool`, `skill_not_found`, `model_unknown` (the model of a model or decision handler that the app does not know; also for `self.create` and `self.update`) and the rule spec errors. The app also checks the model of a handler at each run (`model_unknown`, `model_not_allowed`). Errors of the store: `invalid_order`, `invalid_state`, `too_many_shadow_rules`. |
 | `self.ask_model` | `model` (`provider`, `model`, optional `reasoning_effort`), `question` (1 to 20,000 characters), `instructions` (optional, at most 4000), `max_output_tokens` (1 to 16,000, default 1000) | `{"model", "answer", "usage"}`. The model gets no tools and no history. Errors before any model call: `model_unknown` (the app does not know the model; `self.list_models` lists the known models) and `model_not_allowed` (the setting `allowed_models` does not allow it). The call counts towards the agent budget (purpose `ask`) and towards `guardrails.max_model_calls` of the invocation: error `guardrail` (`model_call_limit: ...`). A model with no known price fails with `provider_error` (`PriceUnknownError`), unless the setting `unknown_price_reserve_usd` is set. |
 | `self.decide` | `model` (optional decision model), `values` (a JSON object, at most 20,000 characters), `questions` (1 to 50, as in a decision action) | `{"model", "answers"}`. Each answer has the form of `answers` in a decision rule. Without `model`, the pipeline decision model applies. Errors before any call: `no_decision_model`, `model_unknown`, `model_not_allowed`, and `guardrail` as for `self.ask_model`. |
-| `self.list_models` | `provider` (optional: `openai`, `openrouter` or `anthropic`), `text` (optional, at most 200 characters: matches the model ID or the name), `reasoning` (optional: `true` keeps the models that take a reasoning effort), `limit` (1 to 200, default 50) | As "List the catalogue" (section "Models"): `{"sources", "refresh_enabled", "total", "models"}`. Each model has `provider`, `model`, `name`, `context_window`, `prices` (USD per million tokens: `input`, `output`, `cache_read`, `cache_write`, or `null`), `price_known` (`false`: a call fails with `provider_error` (`PriceUnknownError`), unless the setting `unknown_price_reserve_usd` is set), `reasoning`, `reasoning_efforts`, `first_seen`, `sources` and `allowed`. The list shows the models that `allowed_models` does not allow, with `"allowed": false`. TASK-157. Read only: no model call, no cost. Code agents call it as `hagent.llm.list_models`. |
+| `self.list_models` | `provider` (optional: `openai`, `openrouter` or `anthropic`), `text` (optional, at most 200 characters: matches the model ID or the name), `reasoning` (optional: `true` keeps the models that take a reasoning effort), `limit` (1 to 200, default 50), `usage` (`none`, `7d` or `30d`, default `7d`: the window of the measured use, TASK-222), `purpose` (optional: only the figures of this meter purpose) | As "List the catalogue" (section "Models"): `{"sources", "refresh_enabled", "total", "models"}`. Each model has `provider`, `model`, `name`, `context_window`, `prices` (USD per million tokens: `input`, `output`, `cache_read`, `cache_write`, or `null`), `price_known` (`false`: a call fails with `provider_error` (`PriceUnknownError`), unless the setting `unknown_price_reserve_usd` is set), `reasoning`, `reasoning_efforts`, `first_seen`, `sources`, `allowed` and `usage` (the measured use of the model, see "Measured use of a model"). The list shows the models that `allowed_models` does not allow, with `"allowed": false`. TASK-157. Read only: no model call, no cost. Code agents call it as `hagent.llm.list_models`. |
 
 ### Sub-agent tools
 
@@ -5336,11 +5336,32 @@ The catalogue fills two gaps:
       "reasoning_efforts": ["high", "low", "max", "medium", "xhigh"],
       "first_seen": null,
       "sources": ["genai-prices"],
-      "allowed": true
+      "allowed": true,
+      "usage": {
+        "window_days": 7,
+        "by_purpose": [
+          {
+            "purpose": "code_turn",
+            "calls": 3807,
+            "error_rate": 0.0058,
+            "errors": {"refusal": 2, "timeout": 5, "other": 15},
+            "ttft_p50_s": 2.1,
+            "ttft_p90_s": 4.8,
+            "decode_tps_p50": 61.5,
+            "usd_per_call_mean": 0.026,
+            "usd_per_call_p90": 0.041,
+            "estimated_calls": 3,
+            "first": "2026-12-02",
+            "last": "2026-12-09"
+          }
+        ]
+      }
     }
   ]
 }
 ```
+
+(The values of `usage` in this example are invented.)
 
 Query parameters, each optional:
 
@@ -5350,6 +5371,8 @@ Query parameters, each optional:
 | `q` | Only the models whose ID or name contains this text, case ignored. At most 200 characters. |
 | `reasoning` | `true`: only the models that take a reasoning setting. `false`: only the others. |
 | `limit` | At most this many models, 1 to 5000. `total` counts the matches before the limit. |
+| `usage` | `7d` (the default) or `30d`: the window of the `usage` block. `none`: no `usage` field (TASK-222). |
+| `purpose` | Only the figures of this meter purpose, for example `code_sub_agent`. Lowercase letters, digits and `_`, at most 64 characters. |
 
 - `sources.genai_prices.snapshot` is the time of the genai-prices data.
 - `sources.openrouter.refreshed_at` is the time of the last good fetch of
@@ -5372,8 +5395,47 @@ Query parameters, each optional:
 - `allowed` is `true` when the setting `allowed_models` of at least one
   harness allows the model. `allowed_kinds` lists the kinds of those
   harnesses (TASK-208.4).
+- `usage` is the measured use of the model (see "Measured use of a
+  model"), or `null` when the window has no call of the model.
 
 A bad query parameter returns 400 `invalid_query`.
+
+### Measured use of a model
+
+TASK-222 (TASK-172 finding). The `usage` block of a model gives the use
+of the model by all agents of the installation in the window. The meter
+row of each provider call is the source. The block holds no agent ID, so
+an agent cannot see the work rhythm of another agent.
+
+The block has `window_days` and `by_purpose`. `by_purpose` holds one
+entry for each **purpose** (the job of a call, for example `code_turn`,
+`code_judge` or `code_sub_agent`), the purpose with the most calls first.
+Without the `purpose` filter, it holds at most 5 purposes. Compare models
+only for the same purpose: one model can cost 40 times more per call for
+one purpose than for another.
+
+| Field | Meaning |
+|---|---|
+| `calls` | The count of calls in the window. Always present. |
+| `error_rate` | The share of calls that failed, 0 to 1. |
+| `errors` | The count of failed calls of each class. `refusal`: the provider refused the request before it read it. `timeout`: the error names a timeout. `other`: each other error. |
+| `ttft_p50_s`, `ttft_p90_s` | The time to first token (TTFT) in seconds: the time from the send of a request to the first streamed event. p50 is the median; p90 is the value below which 90 % of the calls fall. Only streamed calls count. |
+| `decode_tps_p50` | The median decode rate: output tokens per second after the first event. A call with fewer than 50 output tokens does not count. Hidden reasoning can make the rate low. |
+| `usd_per_call_mean`, `usd_per_call_p90` | The cost of one call in USD. A call with an estimated cost (`cost_source` `estimated` or `reserved`) does not count. |
+| `estimated_calls` | The count of calls with an estimated cost. |
+| `first`, `last` | The dates of the first and the last call in the window. |
+
+Each field except `calls`, `estimated_calls`, `first` and `last` is
+`null` when the purpose has fewer than 20 calls, or when the field has
+fewer than 20 samples. The app caches the figures of each window for 10
+minutes. An index on `provider_calls` (`model`, `purpose`, `started_at`)
+serves the query.
+
+The model menu of `delegate_task` (code agents) shows, for each model,
+the mean cost of one call of the purpose `code_sub_agent` in the last 7
+days, with the call count. The menu is part of the instructions of a
+turn, so these figures change only once a day: a note that changed with
+each turn would end the prompt cache.
 
 ### Refresh the catalogue
 

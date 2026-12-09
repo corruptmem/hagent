@@ -47,7 +47,7 @@ import asyncio
 import json
 import logging
 import uuid
-from collections.abc import Callable, Mapping
+from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import TYPE_CHECKING, Any, Literal, Protocol
@@ -80,6 +80,7 @@ from hagent_app.providers.errors import (
 )
 from hagent_app.providers.meter import current_purpose
 from hagent_app.providers.retry import agent_model
+from hagent_app.providers.usage import DEFAULT_WINDOW, UsageWindow
 
 if TYPE_CHECKING:
     from hagent_app.agents.models import Agent
@@ -170,14 +171,16 @@ def _ref_text(ref: Any) -> str:
 class CatalogueLister(Protocol):
     """``providers.api.catalogue_listing`` bound to the providers component."""
 
-    def __call__(
+    def __call__(  # noqa: PLR0913 - keyword-only filters
         self,
         *,
         provider: str | None,
         text: str | None,
         reasoning: bool | None,
         limit: int | None,
-    ) -> dict[str, Any]: ...
+        usage: UsageWindow,
+        purpose: str | None,
+    ) -> Awaitable[dict[str, Any]]: ...
 
 
 class ModelKnown(Protocol):
@@ -298,21 +301,29 @@ class ModelAccess:
 
     # ------------------------------------------------------------ models
 
-    def list_models(
+    async def list_models(  # noqa: PLR0913 - keyword-only filters
         self,
         *,
         provider: str | None,
         text: str | None,
         reasoning: bool | None,
         limit: int,
+        usage: UsageWindow = DEFAULT_WINDOW,
+        purpose: str | None = None,
     ) -> dict[str, Any]:
-        """The catalogue models that match (TASK-157). No model call, no
-        cost. Raise ``ModelCallError`` (``unavailable``)."""
+        """The catalogue models that match (TASK-157), with the measured use
+        of each model (TASK-222). No model call, no cost. Raise
+        ``ModelCallError`` (``unavailable``)."""
         if self.catalogue is None:
             msg = "the model catalogue is not available"
             raise ModelCallError("unavailable", msg)
-        return self.catalogue(
-            provider=provider, text=text, reasoning=reasoning, limit=limit
+        return await self.catalogue(
+            provider=provider,
+            text=text,
+            reasoning=reasoning,
+            limit=limit,
+            usage=usage,
+            purpose=purpose,
         )
 
     # ------------------------------------------------------------ decide

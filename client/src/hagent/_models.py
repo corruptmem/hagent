@@ -137,6 +137,8 @@ class LlmListModels(_Args):
     text: str | None = None
     reasoning: bool | None = None
     limit: int | None = None
+    usage: str | None = None
+    purpose: str | None = None
 
 
 class OperatorAsk(_Args):

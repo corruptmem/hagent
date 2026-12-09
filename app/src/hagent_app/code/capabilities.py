@@ -120,6 +120,7 @@ from hagent_app.providers.allowed_models import model_key
 from hagent_app.providers.errors import ProviderError
 from hagent_app.providers.meter import current_purpose
 from hagent_app.providers.retry import agent_model
+from hagent_app.providers.usage import MODEL_CHOICE_LINE, UsageWindow
 
 if TYPE_CHECKING:
     from pydantic_ai import RunContext
@@ -170,6 +171,9 @@ MENU_NOTE_DEFAULT = (
     "run, data check)"
 )
 MENU_NOTE_JOB = "your {job} job model: pick it for the task that it suits"
+# The window (days) of the measured sub-agent cost in a menu note (TASK-222).
+MENU_USAGE_WINDOW: UsageWindow = "7d"
+MENU_USAGE_DAYS = 7
 # The most advisor calls of one turn.
 ADVISOR_MAX_USES = 100
 # The judge reviews the turn after each of so many model requests.
@@ -330,7 +334,7 @@ ADVISOR_GUIDANCE = (
 SUB_AGENT_GUIDANCE = (
     "When you delegate, use the lightest model that can do a bounded task "
     "(search, summary, test run, data check). Use your chat model or a "
-    "stronger one only for design work or a risky change."
+    "stronger one only for design work or a risky change. " + MODEL_CHOICE_LINE
 )
 # TASK-171: how to find and read code at a low cost. The text is general:
 # no rule for one incident. The harness ``SmartSearch`` adds its own text
@@ -1008,11 +1012,32 @@ def helper_agent(parts: CapabilityParts) -> ModelAgent[None, str]:
     )
 
 
+def menu_fact(
+    tier: str | None, sub_agent: Mapping[str, Any] | None, days: int
+) -> str | None:
+    """The facts of one model for its menu note (TASK-222, TASK-223): the
+    operator tier, and the measured mean cost of one sub-agent call
+    (purpose ``code_sub_agent``) with the window and the call count. Only
+    that purpose: the cost of another purpose says little about a
+    delegation. ``None`` when there is no fact."""
+    parts: list[str] = []
+    if tier:
+        parts.append(tier)
+    cost = None if sub_agent is None else sub_agent.get("usd_per_call_mean")
+    if sub_agent is not None and isinstance(cost, int | float):
+        parts.append(
+            f"~USD {cost:.2g} per sub-agent call, {days} d, "
+            f"{int(sub_agent['calls']):,} calls"
+        )
+    return " — ".join(parts) or None
+
+
 def model_menu(
     definition: AgentDefinition,
     build: Callable[[ModelRef], Model],
     *,
     default: ModelRef | None = None,
+    facts: Callable[[str, str], str | None] | None = None,
 ) -> dict[str, ModelOption]:
     """The model menu of ``delegate_task`` (TASK-123), keyed by model key
     (``<provider>/<model>``).
@@ -1034,6 +1059,9 @@ def model_menu(
     turn, and a model off the menu never gets a request: the harness refuses
     its key before the delegation starts. A menu with one model is no
     choice, so the result is then empty.
+
+    ``facts`` gives the facts of a model (provider, model) for its note
+    (``menu_fact``), or ``None``. The note then ends with them.
     """
     models = definition.models
     candidates: list[tuple[ModelRef, str]] = []
@@ -1060,6 +1088,15 @@ def model_menu(
         # No default on the menu: a delegation with no model runs on the
         # chat model, so its note says that it is the default.
         menu[chat] = ModelOption(menu[chat].model, description=MENU_NOTE_CHAT_DEFAULT)
+    if facts is not None:
+        refs = {model_key(r.provider, r.model): r for r, _ in candidates}
+        for key, option in menu.items():
+            ref = refs[key]
+            fact = facts(ref.provider, ref.model)
+            if fact:
+                menu[key] = ModelOption(
+                    option.model, description=f"{option.description} ({fact})"
+                )
     return menu if len(menu) > 1 else {}
 
 

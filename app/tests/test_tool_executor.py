@@ -2361,6 +2361,15 @@ async def test_list_models_reads_the_catalogue_with_no_model_call(
     assert result.ok, result.error
     assert result.data["models"][0]["model"] == "gpt-6-luna"
     assert h.models.listed == [("openai", "gpt-6", True, 5)]
+    # TASK-222: the usage window and the purpose filter pass through.
+    assert h.models.listed_usage == [("7d", None)]
+    again = await h.call(
+        agent, "self.list_models", {"usage": "30d", "purpose": "code_sub_agent"}
+    )
+    assert again.ok, again.error
+    assert h.models.listed_usage[-1] == ("30d", "code_sub_agent")
+    bad = await h.call(agent, "self.list_models", {"usage": "1d"})
+    assert bad.error_code == "invalid_arguments"
     assert h.models.calls == []
     assert h.store_calls() == []
     assert h.ha.ha_commands() == []

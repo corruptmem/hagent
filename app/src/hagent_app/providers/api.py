@@ -14,6 +14,7 @@ from aiohttp import web
 
 from hagent_app.http.errors import ApiError, json_response
 from hagent_app.providers.catalogue import CATALOGUE_PROVIDERS
+from hagent_app.providers.usage import DEFAULT_WINDOW, UsageWindow
 
 if TYPE_CHECKING:
     from hagent_app.providers.service import ProvidersComponent
@@ -21,15 +22,20 @@ if TYPE_CHECKING:
 MAX_LIMIT = 5000
 MAX_QUERY = 200
 _LIMIT = re.compile(r"[0-9]{1,4}")
+# A meter purpose, for example code_sub_agent (TASK-222).
+_PURPOSE = re.compile(r"[a-z0-9_]{1,64}")
+USAGE_WINDOWS: tuple[UsageWindow, ...] = ("none", "7d", "30d")
 
 
-def catalogue_listing(
+async def catalogue_listing(  # noqa: PLR0913 - keyword-only filters
     providers: ProvidersComponent,
     *,
     provider: str | None = None,
     text: str | None = None,
     reasoning: bool | None = None,
     limit: int | None = None,
+    usage: UsageWindow = DEFAULT_WINDOW,
+    purpose: str | None = None,
 ) -> dict[str, Any]:
     """The catalogue entries that match the filters, and the state of each
     source. ``total`` counts the matches before the limit. Each entry has:
@@ -39,25 +45,37 @@ def catalogue_listing(
     - ``price_known``: the meter has a price for it. When it is false (no
       price, or a dynamic one), a call fails with ``provider_error``
       (``PriceUnknownError``), unless
-      the setting ``unknown_price_reserve_usd`` is set."""
+      the setting ``unknown_price_reserve_usd`` is set;
+    - ``usage`` (TASK-222, not with ``usage="none"``): the measured use of
+      the model in the window, for each purpose (``providers/usage.py``),
+      or ``None`` when the window has no call of it. ``purpose`` keeps one
+      purpose only. The figures are an aggregate over all agents."""
     entries = providers.catalogue.search(
         provider=provider, text=text, reasoning=reasoning
     )
     shown = entries if limit is None else entries[:limit]
+    snapshot = await providers.model_usage(usage)
+    models: list[dict[str, Any]] = []
+    for e in shown:
+        data = {
+            **e.to_data(),
+            "price_known": providers.price_known(e.provider, e.model),
+            # TASK-208.4: the harnesses whose allowed models list it.
+            "allowed": bool(kinds := providers.allowed_kinds(e.provider, e.model)),
+            "allowed_kinds": kinds,
+        }
+        if usage != "none":
+            data["usage"] = (
+                None
+                if snapshot is None
+                else snapshot.block(e.provider, e.model, purpose)
+            )
+        models.append(data)
     return {
         "sources": providers.catalogue.sources_data(),
         "refresh_enabled": providers.catalogue_refresh_enabled,
         "total": len(entries),
-        "models": [
-            {
-                **e.to_data(),
-                "price_known": providers.price_known(e.provider, e.model),
-                # TASK-208.4: the harnesses whose allowed models list it.
-                "allowed": bool(kinds := providers.allowed_kinds(e.provider, e.model)),
-                "allowed_kinds": kinds,
-            }
-            for e in shown
-        ],
+        "models": models,
     }
 
 
@@ -99,13 +117,23 @@ class CatalogueApi:
             if not _LIMIT.fullmatch(raw_limit) or not 1 <= int(raw_limit) <= MAX_LIMIT:
                 raise ApiError(400, "invalid_query", f"limit must be 1 to {MAX_LIMIT}")
             limit = int(raw_limit)
+        raw_usage = query.get("usage", DEFAULT_WINDOW)
+        if raw_usage not in USAGE_WINDOWS:
+            raise ApiError(
+                400, "invalid_query", f"usage must be one of {', '.join(USAGE_WINDOWS)}"
+            )
+        purpose = query.get("purpose") or None
+        if purpose is not None and not _PURPOSE.fullmatch(purpose):
+            raise ApiError(400, "invalid_query", "purpose is not a meter purpose")
         return json_response(
-            catalogue_listing(
+            await catalogue_listing(
                 self._providers,
                 provider=provider,
                 text=text,
                 reasoning=reasoning,
                 limit=limit,
+                usage=raw_usage,
+                purpose=purpose,
             )
         )
 
