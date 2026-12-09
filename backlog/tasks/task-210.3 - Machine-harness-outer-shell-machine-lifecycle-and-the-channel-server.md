@@ -4,7 +4,7 @@ title: 'Machine harness: outer shell, machine lifecycle and the channel server'
 status: To Do
 assignee: []
 created_date: '2026-12-08 18:06'
-updated_date: '2026-12-09 03:00'
+updated_date: '2026-12-09 03:07'
 labels:
   - machine
 dependencies:
@@ -45,4 +45,6 @@ Operator request 2026-12-09: the machine harness is the default of the New agent
 Spike TASK-210.1 (docs/research/2026-12-09-machine-runtime-spike.md): implement the outer shell on the Incus REST API (Debian package incus 6.0 LTS). Profile: no NIC, root disk size, limits.memory, limits.cpu.allowance, limits.processes, security.idmap.isolated=true. Pin security.idmap.base for each machine (the base moved on a restart in the spike and broke socket ownership). Devices: channel directory (disk), /opt/hagent read-only (disk, shift=true), egress proxy device. Storage: btrfs pool on a second virtual disk; add a periodic qgroup consistency check and rescan (the quota did not stop writes while qgroups were inconsistent). Check at start that Incus and the pool exist. Decide the Incus access with the operator (admin socket with a config allowlist, or a restricted project). Document the install.
 
 Operator decisions 2026-12-09: (1) a second virtual disk of 50 GB for the machine pool (operator adds it in Proxmox); (2) the app gets the Incus admin socket with an allowlist of config keys and device types in the outer shell; (3) containers only for now (VM option later). Pool type: lead proposes ZFS on the second disk (hard quotas, fast snapshots, clones for /mnt/broken) after the btrfs qgroup failures of the spike; waits for the operator's OK and a ZFS re-check of quota, snapshot and /mnt/broken.
+
+Spec TASK-210.2 (docs/design-machine.md): add the TCP channel address 127.0.0.1:3180 as a proxy device (bind=instance, listen tcp) that connects to the host socket of the machine; test that a TCP listen proxy device to a host UNIX socket keeps the identity (untested in the spike). Write /opt/hagent/env (section 3.3). Implement the error model of section 4 (x-should-retry: false on surface refusals, 402 for budget_spent). Availability check with the reason codes of section 14. Status values of section 13. Runaway limits of section 6 as machine harness settings. Machine records with audit origin 'machine'.
 <!-- SECTION:NOTES:END -->
