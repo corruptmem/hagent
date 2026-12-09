@@ -433,4 +433,153 @@ The scripts in `machine-spike/`:
 | `net_probe.sh` | Network probe for a machine with a bridge interface. |
 | `bench_incus.sh` | Cold start, warm start and idle memory of N Incus machines. |
 | `vsock_forward.py` | Guest forwarder from a UNIX socket or TCP port to host vsock. |
+| `quota_fill.sh` | Disk quota fill test of a pool (section "Pool on the second disk"). |
 | `ch_boot.sh` | Boots one Cloud Hypervisor machine with vsock and virtiofs. |
+
+## Pool on the second disk (2026-12-09)
+
+Follow-up for TASK-210.3. The operator added a second virtual disk of
+50 GB to the sandbox host. This section compares a ZFS pool and a btrfs
+pool on that disk, and recommends one.
+
+### Terms
+
+| Term | Meaning |
+|---|---|
+| ZFS | A file system and volume manager. Debian ships it in `contrib` as source code that DKMS builds. |
+| DKMS | Dynamic Kernel Module Support. It builds an out-of-tree kernel module for each installed kernel. |
+| zpool | A ZFS storage pool. A dataset is a ZFS file system in a zpool. |
+| ARC | The ZFS read cache in host memory. The kernel does not charge it to the cgroup of a machine. |
+| Clone | A ZFS dataset made from a snapshot. The snapshot cannot be destroyed while the clone exists. |
+| Full machine | A machine that wrote data up to its disk limit. |
+
+### Set-up
+
+- The disk is the second SCSI disk, addressed by its by-id path.
+- ZFS: OpenZFS 2.3.9 (`zfs-dkms` from Debian 13 `contrib`), kernel
+  6.12.121 (cloud flavour). Pool options: `ashift=12`, `autotrim=on`,
+  `compression=lz4`, `atime=off`. The ARC was capped at 1 GiB (the
+  default maximum was 6920 MiB).
+- btrfs: Incus formats the disk (`incus storage create ... btrfs
+  source=<disk>`). Mount options: `discard=async`, `space_cache=v2`.
+- Incus 6.0.4. Image `images:debian/13`, cached before the tests. Each
+  pool held the image before the start tests.
+- The quota test writes random data (`/dev/urandom`), because lz4
+  compresses zeros to almost nothing. The script is
+  `machine-spike/quota_fill.sh`.
+- The live hagent install stayed healthy after each package install and
+  at the end: container healthy, UI HTTP 200, `connections: 1`.
+
+### Results
+
+| Check | ZFS | btrfs |
+|---|---|---|
+| Install | `linux-headers-cloud-amd64` and `dkms` (with a C build tool chain, 55 packages): 96 s. `zfs-dkms` with the module build: 228 s (578 s of CPU time on 4 vCPUs). The module loaded without a reboot. | In the kernel, `btrfs-progs` in Debian `main` |
+| Quota property | `quota` (not `refquota`): it counts the machine's own data and its snapshots, not the image | qgroup limit on referenced data: it counts the shared image (437 MB) too |
+| Quota fill, 2x the 2 GiB limit as root | 3 of 3 runs stopped with `Disk quota exceeded` at 2,146,574,336 bytes | 5 of 5 runs stopped with `Disk quota exceeded` at 1,706,827,776–1,708,670,976 bytes; host referenced 2,147,467,264 bytes |
+| Bytes over the limit | none | none |
+| `df` in the machine | the size of the limit (2.4 GB with the image) | the full pool (50 GB) |
+| qgroup state | n/a | consistent after each run, and after 5 parallel fills, snapshots and deletes |
+| Stop a full machine | the machine stops, but Incus reports an error (`chown ... disk quota exceeded`) | works |
+| Start a full machine | fails (`saving config file for the container failed`) | fails (`backup.yaml: disk quota exceeded`) |
+| Snapshot of a full machine | n/t | fails (`backup.yaml: disk quota exceeded`) |
+| Recovery of a full machine | grow the root disk by 64 MiB, then start: works | same: works |
+| Restore after a forced stop of a full machine | failed with `In use` in 3 of 3 runs (cause not found) | works, 97–158 ms |
+| Snapshot A (2 GiB of new data) | 98–128 ms | 329 ms |
+| Snapshot B (512 MiB changed, 1 GiB deleted) | 96–118 ms | 143 ms |
+| Own disk of A, B | A 1.50 GiB (written 2.00 GiB), B 0–164 KiB (written 513 MiB) | A 1.45 GiB exclusive, B 8–16 KiB exclusive |
+| Restore A while B exists | refused: "cannot be restored due to subsequent snapshot(s)" | 253 ms; stop, restore and boot 1971 ms |
+| B kept after the restore | no: `zfs.remove_snapshots=true` destroys B | yes |
+| B read-only at `/mnt/broken` before the restore | yes: disk device from the `.zfs/snapshot` path, `shift=true`, hot-plug 61 ms | yes: disk device from the snapshot path, `shift=true`, hot-plug 73 ms |
+| B read-only at `/mnt/broken` after the restore | only with a full copy of B and a host-side mount (see below) | yes, hot-plug 66 ms |
+| Owners at `/mnt/broken`, write, remount | correct (`root:shadow 640` on `/etc/shadow`); write refused; remount refused | same |
+| Cold start, one machine | 1.4 s | 1.1 s |
+| Cold start, 5 machines in parallel (3 runs) | 20.4 s, 8.0 s, 9.0 s | 4.6 s, 5.6 s, 7.5 s |
+| Warm start (stop, start) | stop 0.9 s, start 2.1–2.4 s | stop 1.1–1.2 s, start 2.1–2.9 s |
+| Idle memory per machine (`memory.current`) | 39 MiB (the ARC is outside the cgroup) | 107–109 MiB (page cache inside the cgroup) |
+| Host memory for 5 idle machines | 235–255 MiB | 142–167 MiB |
+| Own disk per new machine | 0.75 MiB | 9.5–14.0 MiB exclusive |
+| Kernel log | one `WARNING` in `writeback_iter`, called from `zpl_writepages`, during the first fill | no warning |
+
+### Revert with ZFS
+
+The machine-harness revert keeps the broken version and mounts it at
+`/mnt/broken`. ZFS rolls back only to the newest snapshot. These ways to
+keep B were tested:
+
+1. `incus copy sr/B sr-broken` with the default `zfs.clone_copy=true`
+   makes a clone of B in 457 ms. The restore of A then fails: "cannot be
+   restored due to subsequent internal snapshot(s) (from a copy)".
+   Incus also removed B from its snapshot list (it renamed the ZFS snapshot
+   to `deleted-<uuid>`), although the restore failed.
+2. `zfs.clone_copy=rebase` gave the same result. The copy was still a
+   clone of B.
+3. `zfs.clone_copy=false` makes a full copy of B: 4.5 s and 1.24 GiB of
+   duplicate data. The restore of A then works (340 ms). But the setting
+   is for the pool, and new machines then are full copies of the image
+   too (no clone of the image).
+4. Incus 6.0 cannot copy an instance snapshot to a custom volume
+   ("Storage pool volume not found").
+
+A stopped copy is not mounted, so Incus refuses its path as a disk
+source. The outer shell must mount the dataset itself (`zfs mount`), or
+keep the copy running. That is host-side code outside the Incus API.
+
+### DKMS cost and risk
+
+- The kernel post-install hook (`/etc/kernel/postinst.d/dkms`) builds
+  the module for each new kernel. The build took 228 s and 578 s of CPU
+  time on the live host.
+- `unattended-upgrades` is active. It installs Debian security updates,
+  kernels included, with no automatic reboot. So the build runs at an
+  unplanned time, next to the live install.
+- If the build fails for a new kernel, the host boots without ZFS after
+  the next reboot. Then the pool and all machines are unavailable.
+- OpenZFS 2.3.9 states kernel 4.18 to 7.2 as supported. Debian 13 stays
+  on kernel 6.12, so the build risk is low on the stable kernel. It is
+  higher with a backports kernel.
+- With Secure Boot on, DKMS signs the module with its own key. The
+  firmware must trust that key, which needs a reboot and a console. The
+  sandbox host has Secure Boot off.
+- The module taints the kernel (out-of-tree, CDDL licence).
+- `incus storage delete` destroyed the zpool, although the zpool was
+  made outside Incus.
+
+### Recommendation
+
+Use **btrfs** for the machine pool. Reasons:
+
+1. The quota held in 5 of 5 runs and in a parallel stress test, with
+   consistent qgroups. The spike's qgroup failure (on a loop file) did
+   not occur on the disk. Its cause is still not known.
+2. A revert keeps the broken snapshot, and `/mnt/broken` works through
+   the Incus API before and after the revert. ZFS needs a full copy of
+   the broken version and a host-side mount.
+3. Cold start is faster: 4.6–7.5 s against 8.0–20.4 s for 5 machines.
+4. btrfs is in the kernel. ZFS adds a module build on each kernel
+   update, a C tool chain on the host, and a pool that is lost if a
+   build fails.
+
+ZFS is better in two points. Its quota does not count the image, and
+`df` in the machine shows the limit. The outer shell can correct both
+for btrfs: it adds the image size to the limit, and it reports the use
+from the host.
+
+Changes for TASK-210.3:
+
+- Keep the periodic qgroup check and rescan from the recipe above.
+- A full machine cannot start or take a snapshot. On both pools, Incus
+  writes `backup.yaml` into the volume of the machine. The outer shell
+  must detect `disk quota exceeded`, grow the root disk by a small
+  reserve (64 MiB worked), and report the full disk to the agent.
+
+### State of the sandbox host after this check
+
+- Incus pool `machines` (btrfs) on the second disk. The root disk of the
+  default profile uses it.
+- The spike's loop pool is deleted. Incus deleted its file
+  `/var/lib/incus/disks/machines.img` with the pool.
+- The ZFS packages, `dkms`, the kernel headers and the C tool chain that
+  they installed are purged. `contrib` is removed from the APT sources
+  again. The ZFS module is unloaded. The kernel taint flags stay until
+  the next reboot. There was no reboot.
