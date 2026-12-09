@@ -22,7 +22,6 @@ from typing import TYPE_CHECKING, Any
 
 import aiohttp
 from aiohttp import web
-from aiohttp.typedefs import Middleware
 
 from hagent_app import __version__
 from hagent_app.agents import AgentReader
@@ -39,7 +38,6 @@ from hagent_app.machine.ha_api import HAFailure, HAGateway, HAServices
 from hagent_app.machine.harness import MachineHarness
 from hagent_app.machine.incus import IncusClient, IncusError
 from hagent_app.machine.lifecycle import Machines
-from hagent_app.machine.origin_check import origin_middleware
 from hagent_app.machine.origins import SandboxOrigins
 from hagent_app.machine.ui import MachineUi
 from hagent_app.machine.view_routes import ViewRoutes
@@ -174,13 +172,9 @@ class MachineComponent:
             await self.channel.close_all()
         if self.origins is not None:
             await self.origins.stop()
+            self.origins = None
         if self._incus is not None:
             await self._incus.close()
-
-    def origin_middleware(self) -> Middleware:
-        """The Origin check of the management API: active while the
-        harness runs (TASK-210.5)."""
-        return origin_middleware(lambda: self.origins is not None)
 
     def routes(self) -> list[web.RouteDef]:
         """The management routes of the MCP Apps views (TASK-210.5)."""

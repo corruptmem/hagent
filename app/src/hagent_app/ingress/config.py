@@ -23,9 +23,15 @@ class IngressConfig:
 
     ``ui_dir`` is the directory of the built UI. An empty value selects
     ``frontend/dist`` in the source checkout.
+
+    ``ui_origins`` lists the origins (``scheme://host[:port]``) of the UI
+    on a standalone install, for the Origin and Host check of the API
+    (``origin.py``). ``link.host`` with the app port and with port 80, and
+    loopback names, are always allowed.
     """
 
     allowed_addresses: list[str] = field(default_factory=lambda: [SUPERVISOR_ADDRESS])
+    ui_origins: list[str] = field(default_factory=list)
     ui_dir: str = ""
 
     def ui_path(self) -> Path:

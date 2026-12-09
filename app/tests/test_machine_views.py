@@ -35,6 +35,7 @@ from hagent_app.app import AppContext
 from hagent_app.config import SUPERVISOR_WS_URL, Config
 from hagent_app.harness.descriptor import DESCRIPTORS
 from hagent_app.http.server import HttpServer
+from hagent_app.ingress.origin import OriginGuard
 from hagent_app.machine.component import MachineComponent
 from hagent_app.machine.lifecycle import machine_name
 from hagent_app.machine.origins import VIEW_CSP, Tokens, proxy_page
@@ -158,7 +159,9 @@ async def env(tmp_path: Path) -> AsyncIterator[Env]:
         )
         http = HttpServer()
         http.add_routes(machine.routes())
-        http.add_middleware(machine.origin_middleware())
+        origin = OriginGuard()
+        await origin.start(ctx)
+        http.add_middleware(origin.middleware)
         await machine.start(ctx)
         await router.start(ctx)
         assert machine.endpoints is not None
@@ -366,25 +369,6 @@ async def test_the_api_refuses_a_sandbox_origin(env: Env) -> None:
     response = await env.api.post(path, json=body, headers={"Origin": own})
     assert response.status == 200
     assert env.agent.mcp_requests[-1]["method"] == "resources/read"
-
-
-async def test_no_origin_check_while_the_harness_does_not_run() -> None:
-    machine = MachineComponent(make_router(cast("Any", object())).harnesses)
-    http = HttpServer()
-    http.add_middleware(machine.origin_middleware())
-    http.add_routes(machine.routes())
-    api: TestClient[Any, Any] = TestClient(TestServer(http.make_app()))
-    await api.start_server()
-    try:
-        response = await api.post(
-            "/api/agents/a1/machine/mcp",
-            json={},
-            headers={"Origin": "http://other.test"},
-        )
-        # Not 403: the views answer that the harness does not run.
-        assert response.status == 503
-    finally:
-        await api.close()
 
 
 def test_the_view_csp_matches_the_page_policy() -> None:

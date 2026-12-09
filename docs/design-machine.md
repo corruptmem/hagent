@@ -848,7 +848,9 @@ could call the management API as the operator.
 - **Origin check.** The management API refuses each request that has an
   `Origin` header that is not the origin of the UI. A request that
   changes data must have an `Origin` header or the header
-  `X-Hagent-UI: 1`. So a page of the agent cannot drive the API.
+  `X-Hagent-UI: 1`. So a page of the agent cannot drive the API. The
+  `Host` of each API request must be a host of the UI, so DNS rebinding
+  fails too.
 - **Webhook responses.** A `webhook` port is on the main HTTP port, so
   that outside services reach one address. Each webhook response gets
   `Content-Security-Policy: sandbox` (no tokens) and
@@ -907,9 +909,16 @@ from the rules above, or add to them:
   input and result, and forwards `tools/call` and `resources/read`. It
   refuses each other request of a view (`ui/open-link`, `ui/message` and
   the others) with the JSON-RPC error `-32601`.
-- **The Origin check** runs only while the machine harness runs. Only
-  then can a sandbox origin exist. On an HA app install, Ingress and the
-  HA login protect the API, and the check does not run.
+- **The Origin check** runs on each standalone install, with or without
+  the machine harness (`ingress/origin.py`). A standalone install has no
+  login, so the check also stops cross-site requests and DNS rebinding
+  from other pages in the browser of the operator. It compares `Host`
+  with a list of UI hosts (loopback, `link.host`, `ingress.ui_origins`),
+  not with the request itself. It compares `Origin` with `Host`, port
+  included, so a sandbox origin on the same host fails. On an HA app
+  install, it passes each request from the Supervisor address: Ingress
+  forwards the `Origin` and `Host` of the browser (the HA host), and the
+  HA login protects Ingress. `docs/api.md` gives the rules.
 - **Publish the range.** The sandbox origins are on the host of the UI.
   A container install must publish the port range on the same address as
   the UI port (`deploy/machine/hagent.container.d-machine.conf`).

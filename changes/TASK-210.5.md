@@ -12,9 +12,15 @@
   The view has an opaque origin and a policy that allows no network
   request. The app forwards `tools/call` and `resources/read` of a view
   to the `mcp` port of the agent and records each one in the audit log.
-- While the machine harness runs, the management API refuses a foreign
-  `Origin` header, and a change with neither `Origin` nor
-  `X-Hagent-UI: 1`.
+- The management API of a standalone install checks `Origin` and `Host`.
+  It refuses a `Host` that is not a UI host (loopback, `link.host`, or
+  the new option `ingress.ui_origins`), a foreign `Origin` header, and a
+  change with neither `Origin` nor `X-Hagent-UI: 1`. This stops
+  cross-site requests and DNS rebinding from other web pages. Scripts
+  that change data through the API must send `X-Hagent-UI: 1`. The HA
+  app install behind Ingress does not change.
+- A machine agent that starts gets time to listen: the first run waits up
+  to 60 s for the `agui` port, then fails with `machine_busy`.
 - The machine harness now also counts the Incus error "saving config
   file for the container failed" as a full root disk, and starts the
   machine with the disk reserve.

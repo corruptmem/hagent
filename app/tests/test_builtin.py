@@ -94,7 +94,8 @@ class Install:
         http = self.components[-1]
         assert isinstance(http, HttpServer)
         async with (
-            aiohttp.ClientSession() as session,
+            # As the UI: a change carries X-Hagent-UI (the Origin check).
+            aiohttp.ClientSession(headers={"X-Hagent-UI": "1"}) as session,
             session.request(
                 method, f"http://127.0.0.1:{http.port}{path}", json=body
             ) as resp,

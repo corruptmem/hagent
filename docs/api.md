@@ -35,14 +35,28 @@ sets the UI stack. Design section 7 sets the data that the API manages.
   instead (see "Integration link").
 - The API does not ask for a login. HA authenticates the user before
   Ingress forwards a request (design section 6.1).
-- The Origin check (TASK-210.5) applies while the machine harness runs:
-  then sandbox origins of machine agents exist on the host (see "Views of
-  a machine agent"). The API refuses a request with an `Origin` header
-  that is not the origin of the UI (the scheme and the `Host` of the
-  request) with 403 `foreign_origin`. A request that can change data
-  (not `GET`, `HEAD` or `OPTIONS`) must have an `Origin` header or the
-  header `X-Hagent-UI: 1`, else 403 `origin_required`. The UI sends
-  `X-Hagent-UI: 1` with each request.
+- The **Origin check** (TASK-210.5) protects the API of a standalone
+  install. A standalone install has no login, so a hostile page in a
+  browser on the LAN could otherwise send requests to the API. The check
+  applies to each `api/` path except `api/link/ws`:
+  - The `Host` header must be a **UI host**: `localhost`, `127.0.0.1` or
+    `[::1]` on any port, `link.host` with the app port or with no port,
+    or the host and port of an origin in `ingress.ui_origins` (see
+    "Ingress options"). Else the API answers 403 `foreign_host`, also for
+    a `GET`. This stops DNS rebinding: a rebound host name is not a UI
+    host.
+  - An `Origin` header must have the same host and port as `Host`, else
+    403 `foreign_origin`. The sandbox origins of machine agents use other
+    ports, so the API refuses them (see "Views of a machine agent").
+  - A request that can change data (not `GET`, `HEAD` or `OPTIONS`) must
+    have an `Origin` header or the header `X-Hagent-UI: 1`, else 403
+    `origin_required`. The UI sends `X-Hagent-UI: 1` with each request.
+    A script or `curl` call must send it too.
+  - On an HA app install, the check does not apply to a request from the
+    Supervisor address. Ingress forwards the `Origin` and `Host` of the
+    browser, which name the HA host, and the HA login protects Ingress.
+  - Before the app is ready, the check refuses each request with 503
+    `not_ready`.
 - Request and response bodies are JSON objects, with the content type
   `application/json`.
 - IDs are 32 lower-case hexadecimal characters.
@@ -5706,6 +5720,7 @@ The `ingress` section of the app options has these keys:
 |---|---|---|
 | `allowed_addresses` | `["172.30.32.2"]` | The addresses and CIDR networks that can connect. Change it only for local development, for example to `["127.0.0.1"]`. |
 | `ui_dir` | `""` | The directory of the UI build. An empty value selects `frontend/dist` in the source checkout. |
+| `ui_origins` | `[]` | The origins (`scheme://host[:port]`) at which the operator opens the UI of a standalone install, for the Origin check. `link.host` with the app port and with no port, and loopback names, are always allowed. Add an origin when you open the UI by another name or port, for example `["http://hagent.lan"]`. |
 
 ### Provider timeout options
 
