@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-06 03:28'
-updated_date: '2026-12-09 03:47'
+updated_date: '2026-12-09 04:03'
 labels:
   - security
   - code-agents
@@ -37,3 +37,9 @@ Follow-up of TASK-167. The work log keeps up to 256 Ki characters of each tool r
 5. Measure the cost on a 256 KiB result and a multi-MB snapshot.
 6. Rewrite the rule in docs/design-code-first.md and module docstrings; changes/TASK-176.md.
 <!-- SECTION:PLAN:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Implemented on branch worklog-redact (commit 5df68eac). Shared code/redaction.py (moved secret_forms/redact from transcript; added the double-escaped form and SecretRedactor with a fast path). Redaction before write in LockedFileStepStore (snapshot messages, event error/metadata, tool effect summary, run metadata), BrainWorkLogStore (whole record before the 256 Ki cut; chars = redacted length), CompactionSteps (parsed messages), chat.jsonl. Secrets: ConversationParts.secrets = CodeComponent.secrets (link secret, HA token, API keys), read at each write (key rotation). Tests: app/tests/test_code_redaction.py (8 tests, incl. git object scan). Cost: 256 KiB result about 1.5 ms; 4 MiB snapshot about 22 ms per save, in the worker thread. Open: secret across the 8,000-char model cut leaves a fragment in the snapshot; agent-written files not redacted; old commits keep secrets; no agent-declared secret mechanism exists.
+<!-- SECTION:NOTES:END -->
