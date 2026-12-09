@@ -870,6 +870,11 @@ def _delete_one(
     conn.execute("DELETE FROM output_writes WHERE agent_id = ?", (agent.id,))
     # The values of declared inputs (TASK-83) go with the agent too.
     conn.execute("DELETE FROM code_input_values WHERE agent_id = ?", (agent.id,))
+    # The pending wake and the fix attempts of a code agent (TASK-66.16): the
+    # waker must not see the agent again. The background prune deletes the
+    # larger tables of the agent (code/retention.py).
+    conn.execute("DELETE FROM code_wakes WHERE agent_id = ?", (agent.id,))
+    conn.execute("DELETE FROM code_fingerprints WHERE agent_id = ?", (agent.id,))
 
 
 # ------------------------------------------------------------------ diff

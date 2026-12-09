@@ -16,7 +16,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from aiohttp import web
 
 from hagent_app import json_text
-from hagent_app.code import turn_rows
+from hagent_app.code import retention, turn_rows
 from hagent_app.code.precompaction import RUN_SUFFIX
 from hagent_app.http.errors import ApiError, json_response
 from hagent_app.inspection import queries
@@ -304,10 +304,25 @@ class InspectApi:
         """The full trace of one invocation."""
         invocation_id = request.match_info["invocation_id"]
 
-        def run(conn: sqlite3.Connection) -> dict[str, Any] | None:
-            return queries.invocation_trace(conn, invocation_id)
+        def run(
+            conn: sqlite3.Connection,
+        ) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
+            # A turn that the retention rule deleted (TASK-66.16). The check
+            # comes first: the provider calls of the turn stay, and the
+            # fallback of invocation_trace would show a part of the turn.
+            pruned = retention.pruned_turn(conn, invocation_id)
+            if pruned is not None:
+                return None, pruned
+            return queries.invocation_trace(conn, invocation_id), None
 
-        found = await self._run(run)
+        found, pruned = await self._run(run)
+        if pruned is not None:
+            raise ApiError(
+                410,
+                "invocation_pruned",
+                "the retention rule deleted this conversation turn",
+                pruned,
+            )
         if found is None:
             raise ApiError(404, "invocation_not_found", "no invocation with this ID")
         return self._json(found)

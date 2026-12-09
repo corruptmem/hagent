@@ -1401,9 +1401,18 @@ tool call of an agent turn, through the current tool executor:
   invocation ID and the origin `code` (column `tool_audit.origin`,
   migration 1420). The "Changes to HA" view leaves out the reads. Past a
   call limit, only the first refused call of each limit in an invocation
-  gets a row, so a loop past the limit cannot fill the database. The app
-  keeps each row for now. TASK-66.16 adds a retention rule (an age limit
-  or a row cap) for the permitted reads of origin `code`.
+  gets a row, so a loop past the limit cannot fill the database.
+- **Retention.** TASK-66.16. The executor marks a permitted read from
+  code: a call that changes no HA state, writes nothing and is not of an
+  audited tool (column `tool_audit.code_read`). A background prune
+  (`code/retention.py`) deletes these rows when they are older than
+  `audit_read_days` (default 14) or past the newest
+  `audit_reads_per_agent` rows of the agent (default 100,000). Both are
+  fields of the operator setting `code_retention`. The rows of HA changes,
+  of audited tools and of denied calls stay. Rows from before the flag go
+  by tool name. The same prune deletes old turns, the tool call index of a
+  turn, old would-be writes and the rows of a deleted agent (section
+  11.3, "Retention").
 - **Mode.** In shadow and test mode, a write tool runs its `authorize`
   step and records the call. It never runs a write that leaves the
   agent's own data (section 16).
@@ -2748,6 +2757,51 @@ holds the runner. The app binds it to the wake service at start.
     no symlink, and owned by the outer UID of the agent.
   - The brain commit holds only `.hagent/`, so the notebook files stay
     dirty until the agent commits them.
+
+
+**Retention (TASK-66.16).** The app rows of a turn grow with each turn: the
+turn row (`code_turns`, with the full wake), its invocation row (source
+`wake:`), its chat links (`code_turn_chats`) and the tool call index
+(`code_turn_tool_calls`, up to about 1.6 MB for each turn at the default
+call limit). The tree keeps the full run (`.hagent/history/`), so the app
+rows are an index. A background prune (`code/retention.py`) deletes them
+in batches of at most 1,000 rows, each in one short transaction, with a
+50 ms pause between two batches. It runs 5 minutes after the start and
+then one time each hour. The operator setting `code_retention` gives the
+limits:
+
+| Rows | The rows go when | Default |
+|---|---|---|
+| tool call index of a turn | the turn started more than `trace_days` ago, or the turn goes | 30 days |
+| turn, invocation row and chat links | older than `turn_days`, or past the newest `turns_per_agent` turns of the agent | 400 days, 20,000 turns |
+| permitted reads from code (`tool_audit`, section 10.2) | older than `audit_read_days`, or past the newest `audit_reads_per_agent` rows | 14 days, 100,000 rows |
+| would-be writes of shadow mode (`code_shadow_writes`) | older than `shadow_write_days` | 30 days |
+| blocked rows of `code_fingerprints` | past the newest 200 of the agent | fixed |
+| each row above, `code_wakes` and `code_fingerprints` | the agent is deleted | at once for the two small tables |
+
+The prune keeps:
+
+- a running turn, and each turn after it;
+- the newest turn of an agent that is not deleted, because `start_turn`
+  numbers the next turn from it;
+- each turn that a pin names, open or closed, because the pin reads the
+  reply of the turn;
+- the row with the highest ID of each table, because SQLite gives the next
+  row that ID plus 1, and a turn ID must not come back.
+
+The table `code_retention` holds two marks for each agent: each turn up to
+`turns_through` is deleted or kept by a pin, and each turn up to
+`calls_through` has no tool call index. The inspect API reads the marks.
+The trace of a deleted turn fails with 410 `invocation_pruned`, and the UI
+shows it as a state. A kept turn with no index gets `calls_pruned`.
+
+The defaults keep the reads of the app. The rate limits of turns look back
+1 day, and the shadow overlay and `output.set` 24 hours. The cost report
+looks back at most 366 days and joins the invocation row for the path, so
+`turn_days` is 400 by default. The budgets read the provider calls, which
+stay. `logs.read` of an agent reads the audit rows of an invocation: it
+shows the reads of the last 14 days. The prune does not shrink the
+database file: SQLite uses the free pages again.
 
 ### 11.4 Tools
 

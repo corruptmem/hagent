@@ -2,7 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import { requestReview, reviewWords } from "./reviewText";
 import { ExplainedHeader } from "../../components/Explain";
 import { Intro } from "../../components/helpText";
-import { api } from "../../api/client";
+import { api, ApiError } from "../../api/client";
 import { rulesQuery, traceQuery } from "../../api/queries";
 import type {
   HandlerStep,
@@ -403,7 +403,11 @@ function TurnView({
       </Fold>
       {compact ? null : <h3>Tool calls</h3>}
       {turn.tool_calls.length === 0 ? (
-        <EmptyState>No tool calls.</EmptyState>
+        <EmptyState>
+          {turn.calls_pruned
+            ? "The trace of the tool calls of this turn is past its retention time. The agent history keeps the calls."
+            : "No tool calls."}
+        </EmptyState>
       ) : compact ? (
         <LazyDetails
           className="trace-tool-calls"
@@ -456,6 +460,12 @@ function TurnLinks({
   );
 }
 
+/** True for the answer of a turn that the retention rule deleted
+ * (TASK-66.16): a state, not an error. */
+function isPruned(error: unknown): boolean {
+  return error instanceof ApiError && error.code === "invocation_pruned";
+}
+
 /** The full trace of one invocation (design section 7.2). */
 /** The words of each source and path in the trace header (task-56). */
 const SOURCE_WORDS: Record<string, string> = {
@@ -494,6 +504,16 @@ export function Trace({
   const trace = useQuery(traceQuery(invocationId));
   const scope = useId();
   const agentName = useAgentNames();
+  if (isPruned(trace.error)) {
+    return (
+      <section className={compact ? "trace compact" : "trace"}>
+        <EmptyState>
+          This conversation turn is past its retention time. The app deleted its
+          trace. The agent history keeps the turn.
+        </EmptyState>
+      </section>
+    );
+  }
   if (trace.error) return <ErrorMessage error={trace.error} />;
   if (!trace.data) return <Loading />;
   const { invocation: inv } = trace.data;

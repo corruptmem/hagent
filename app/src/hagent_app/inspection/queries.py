@@ -18,7 +18,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, time, timedelta, tzinfo
 from typing import Any
 
-from hagent_app.code import turn_rows
+from hagent_app.code import retention, turn_rows
 from hagent_app.code.precompaction import EVENT as CACHE_EVENT
 from hagent_app.code.precompaction import RUN_SUFFIX
 from hagent_app.providers.prices import MILLION, from_pusd, uncached_input
@@ -386,6 +386,10 @@ def _code_turn(
         "tool_calls": tool_calls,
         "compactions": [],
         "history": info["history"] if info else None,
+        # TASK-66.16: the retention rule deleted the tool call index. The
+        # tree still holds the calls (``history``).
+        "calls_pruned": info is not None
+        and retention.calls_pruned(conn, row["agent_id"], info["turn_id"]),
     }
 
 

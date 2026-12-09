@@ -1281,6 +1281,9 @@ export interface TraceTurn {
   /** Conversation turns of code agents only: the run in the tree of the
    * agent that holds the full tool calls (TASK-71). */
   history?: TraceHistory | null;
+  /** Conversation turns of code agents only: the retention rule deleted
+   * the tool call index of the turn (TASK-66.16). The tree keeps the calls. */
+  calls_pruned?: boolean;
 }
 
 /** The place of the run of a conversation turn in the agent tree. */

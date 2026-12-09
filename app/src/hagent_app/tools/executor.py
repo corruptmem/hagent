@@ -23,8 +23,10 @@ for a denial or a tool error: it returns a ``ToolResult`` for the model.
 
 **Calls from code** (design-code-first 10.2). A call from the code of a code
 agent has ``ToolContext.origin`` ``code``. It takes the same steps. In
-step 5, each call gets an audit row, also a read. The executor of
-``for_code`` knows only the tools of ``CODE_TOOL_NAMES``.
+step 5, each call gets an audit row, also a read. The row of a permitted
+read (no HA change, no write, no audited tool) gets ``code_read``: the
+retention rule deletes only such rows (TASK-66.16, ``code/retention.py``).
+The executor of ``for_code`` knows only the tools of ``CODE_TOOL_NAMES``.
 
 The app has no approvals (TASK-159): the scope of the definition decides
 each call, and no call waits for a person.
@@ -382,6 +384,7 @@ class ToolExecutor:
             return await self._deny(
                 call, "check_failed", "the check failed because of an internal error"
             )
+        from_code = ctx.origin == CODE_ORIGIN
         call = AuditCall(
             call.agent_id,
             call.agent_version,
@@ -390,8 +393,13 @@ class ToolExecutor:
             prepared.audit_level or call.level,
             _with_live(ctx, dict(prepared.request)),
             ctx.origin,
+            # TASK-66.16: only a permitted read from code can go by the
+            # retention rule. An HA change, a write and an audited tool stay.
+            code_read=from_code
+            and not call_changes_ha(tool, prepared)
+            and not call_writes(tool, prepared)
+            and not tool.audited,
         )
-        from_code = ctx.origin == CODE_ORIGIN
 
         # A dry run stops here for a call that writes.
         if ctx.dry_run and call_writes(tool, prepared):

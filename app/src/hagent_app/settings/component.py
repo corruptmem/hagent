@@ -34,6 +34,7 @@ from hagent_app.providers.credits import DEFAULT_LOW_CREDIT_THRESHOLD_USD
 from hagent_app.settings.api import SettingsApi
 from hagent_app.settings.keys import SettingsKeySource
 from hagent_app.settings.model import (
+    DEFAULT_CODE_RETENTION,
     DEFAULT_JOB_MODELS,
     DEFAULT_MAX_WORKERS,
     DEFAULT_REFUSAL_FALLBACK_MODEL,
@@ -190,6 +191,19 @@ class SettingsComponent:
             return {}
         value = self._service.stored("sandbox_limits")
         return dict(value) if isinstance(value, dict) else {}
+
+    def code_retention(self) -> dict[str, int]:
+        """The ``code_retention`` setting (TASK-66.16): each field of the
+        stored object, else its built-in default (also before start)."""
+        values = dict(DEFAULT_CODE_RETENTION)
+        stored = (
+            None if self._service is None else self._service.stored("code_retention")
+        )
+        if isinstance(stored, dict):
+            for name, value in stored.items():
+                if name in values and isinstance(value, int):
+                    values[name] = value
+        return values
 
     def sandbox_min_free_disk_mb(self) -> int | None:
         """The stored ``sandbox_min_free_disk_mb`` setting, or ``None``."""

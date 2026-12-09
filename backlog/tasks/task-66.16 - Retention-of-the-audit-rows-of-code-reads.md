@@ -1,10 +1,11 @@
 ---
 id: TASK-66.16
 title: Retention of the audit rows of code reads
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - '@claude'
 created_date: '2026-11-28 17:32'
-updated_date: '2026-12-08 16:56'
+updated_date: '2026-12-09 02:47'
 labels: []
 dependencies: []
 documentation:
@@ -31,6 +32,17 @@ Scope: the permitted read rows of origin `code`. Rows of HA changes, of audited 
 - [ ] #4 Tests prove the age or cap limit, and that the kept row kinds survive the pruning
 - [ ] #5 design-code-first 10.2 and docs/api.md state the retention rule
 <!-- AC:END -->
+
+## Implementation Plan
+
+<!-- SECTION:PLAN:BEGIN -->
+1. Migration (timestamp version): tool_audit.code_read flag (1 = permitted read from code, set by the executor; backfill of legacy rows by read tool names), partial indexes for the prune, table code_retention (per agent: turns_through, calls_through marks), removal of code_wakes and code_fingerprints rows of deleted agents.
+2. Executor: set code_read for a permitted call from code that is no HA change, no audited tool and no write.
+3. Setting code_retention (one object, operator only, so that TASK-208.4 moves it as a unit): audit_read_days, audit_reads_per_agent, turn_days, turns_per_agent, trace_days, shadow_write_days, with defaults.
+4. code/retention.py: background prune task (hourly, small batches, one short transaction each, a sleep between batches). Rules: audit read rows by age and cap; code_turns with code_turn_chats, code_turn_tool_calls and the wake: invocation rows by age and cap (keep running turns, the newest turn of a live agent, the global max id, pinned turns); code_turn_tool_calls by trace age; code_shadow_writes by age; blocked code_fingerprints over a cap; rows of deleted agents (cap 0, code_wakes and code_fingerprints at once in delete_agent).
+5. Inspect: trace of a pruned turn returns a pruned state; a turn with a pruned tool call index says so; Trace.tsx shows a neutral note.
+6. Tests (age, cap, kept kinds, deleted agents, inspect), benchmark of 1,000,000 rows (gated), docs (design-code-first 10.2, api.md), changelog fragment, report.
+<!-- SECTION:PLAN:END -->
 
 ## Implementation Notes
 

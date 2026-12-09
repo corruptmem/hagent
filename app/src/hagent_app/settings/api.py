@@ -22,6 +22,7 @@ from hagent_app.providers.credits import DEFAULT_LOW_CREDIT_THRESHOLD_USD
 from hagent_app.providers.decisions import DEFAULT_DECISION_MODELS
 from hagent_app.settings.keys import KeyFormatError, check_key, hint
 from hagent_app.settings.model import (
+    DEFAULT_CODE_RETENTION,
     DEFAULT_JOB_MODELS,
     DEFAULT_MAX_WORKERS,
     DEFAULT_REFUSAL_FALLBACK_MODEL,
@@ -137,6 +138,7 @@ def settings_view(component: SettingsComponent) -> dict[str, Any]:
             "allowed_models": list(DEFAULT_ALLOWED_MODELS),
             "library_skills_default": list(DEFAULT_LIBRARY_SKILLS),
             "pin_notify": {"users": [], "services": []},
+            "code_retention": dict(DEFAULT_CODE_RETENTION),
             "default_cache_lifetime": base.default_cache_lifetime,
             "cache_lifetime_overrides": dict(base.cache_lifetime_overrides),
         },
