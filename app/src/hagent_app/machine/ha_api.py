@@ -38,7 +38,7 @@ from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
 from hagent_app.ha.client import HAError
-from hagent_app.tools.audit import AuditCall
+from hagent_app.tools.audit import MACHINE_ORIGIN, AuditCall
 from hagent_app.tools.base import ToolContext
 from hagent_app.tools.registry import RegistryUnavailableError
 from hagent_app.tools.scope import (
@@ -56,11 +56,10 @@ if TYPE_CHECKING:
     from hagent_app.tools.base import StateView, ToolResult
     from hagent_app.tools.executor import ToolExecutor
     from hagent_app.tools.registry import HARegistry, RegistrySnapshot
+    from hagent_app.tools.scope import ResolvedScope
 
 _LOG = logging.getLogger(__name__)
 
-# The origin of each channel call in the audit log (design-machine 5.2).
-MACHINE_ORIGIN = "machine"
 # Runaway limit of design-machine section 6: HA calls in a window.
 HA_CALLS = 600
 HA_WINDOW = 60.0
@@ -466,7 +465,7 @@ class HAGateway:
         raw = await self._command(command)
         rows = raw if isinstance(raw, list) else []
         return [
-            {**row, "when": iso(row.get("when"))}
+            _logbook_row(row, read)
             for row in rows
             if isinstance(row, Mapping)
             and isinstance(row.get("entity_id"), str)
@@ -612,3 +611,19 @@ async def gather_quietly(*tasks: asyncio.Task[Any]) -> None:
             pass
         except Exception:
             _LOG.exception("a machine HA task failed")
+
+
+def _logbook_row(row: Mapping[str, Any], read: ResolvedScope) -> dict[str, Any]:
+    """A logbook row of an entity in the read scope. The ``context_*`` keys
+    name the cause of the entry: another entity, a service or a user. They
+    stay only when the cause is an entity in the read scope. The user ID
+    never stays."""
+    cause = row.get("context_entity_id")
+    keep = isinstance(cause, str) and read.contains(cause)
+    out = {
+        k: v
+        for k, v in row.items()
+        if not k.startswith("context_") or (keep and k != "context_user_id")
+    }
+    out["when"] = iso(row.get("when"))
+    return out

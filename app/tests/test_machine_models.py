@@ -8,6 +8,7 @@ reaches the provider, and no key reaches the machine.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import sqlite3
 from collections.abc import AsyncIterator, Awaitable, Callable
@@ -18,16 +19,20 @@ from pathlib import Path
 from typing import Any
 
 import aiohttp
+import anthropic
 import httpx2
 import openai
 import pytest
 from hagent_app.machine.channel import ChannelServer, ChannelServices
-from hagent_app.providers import relay as relay_module
-from hagent_app.providers.config import PROVIDERS, Secret
 from hagent_app.providers.meter import OperatorTurn, current_operator
-from hagent_app.providers.relay import ModelRelay, RelayRefusal
+from hagent_app.providers.relay import RelayRefusal
 from helpers.fake_incus import short_dir
-from helpers.fake_providers import OPENAI_BASE, OPENAI_KEY, OPENROUTER_KEY
+from helpers.fake_providers import (
+    ANTHROPIC_BASE,
+    OPENAI_BASE,
+    OPENAI_KEY,
+    OPENROUTER_KEY,
+)
 from helpers.providers_env import ProvidersEnv
 from pydantic_ai import Agent
 from pydantic_ai.models.openai import OpenAIChatModel
@@ -390,19 +395,153 @@ async def test_a_stream_without_usage_costs_an_estimate(
     make_env: Callable[..., Awaitable[Env]],
 ) -> None:
     env = await make_env()
-    text = 'data: {"choices": [{"delta": {"content": "x"}}]}\n\ndata: [DONE]\n\n'
+    # The stock openai SDK sends no stream_options.include_usage; the
+    # channel adds no field, so the stream has no usage (B2).
+    chunks = [
+        {"choices": [{"index": 0, "delta": {"role": "assistant", "content": ""}}]},
+        {"choices": [{"index": 0, "delta": {"content": "x" * 300}}]},
+        {
+            "choices": [
+                {
+                    "index": 0,
+                    "delta": {
+                        "tool_calls": [
+                            {
+                                "index": 0,
+                                "id": "call_1",
+                                "type": "function",
+                                "function": {"name": "f", "arguments": "y" * 100},
+                            }
+                        ]
+                    },
+                }
+            ]
+        },
+    ]
+    text = "".join(f"data: {json.dumps(c)}\n\n" for c in chunks) + "data: [DONE]\n\n"
     env.upstream.reply = lambda _r: httpx2.Response(
         200, content=text.encode(), headers={"content-type": "text/event-stream"}
     )
-    status, _, _ = await env.call(
-        "POST",
-        "/llm/openai/v1/chat/completions",
-        {"model": "openai/gpt-4o-mini", "stream": True, "messages": []},
-    )
+    body = {
+        "model": "openai/gpt-4o-mini",
+        "stream": True,
+        "max_tokens": 4000,
+        "messages": [],
+    }
+    status, _, _ = await env.call("POST", "/llm/openai/v1/chat/completions", body)
     assert status == 200
+    assert "stream_options" not in env.upstream.body()
     [row] = await env.rows()
     assert row["cost_source"] == "estimated"
-    assert 0 < row["cost_pusd"] <= row["reserved_pusd"]
+    stats = json.loads(row["stream_stats"])
+    # 300 + 1 (name) + 100 bytes, 4 bytes for each token.
+    assert stats["bytes"] == 401
+    assert stats["estimate"]["output_tokens"] == 101
+    assert 0 < row["cost_pusd"] < row["reserved_pusd"]
+    # The output part counts: the same call with no output costs less.
+    env.upstream.reply = lambda _r: httpx2.Response(
+        200, content=b"data: [DONE]\n\n", headers={"content-type": "text/event-stream"}
+    )
+    await env.call("POST", "/llm/openai/v1/chat/completions", body)
+    _, empty = await env.rows()
+    assert json.loads(empty["stream_stats"])["estimate"]["output_tokens"] == 0
+    assert empty["cost_pusd"] < row["cost_pusd"]
+
+
+async def test_a_machine_that_closes_a_stream_closes_the_upstream_stream(
+    make_env: Callable[..., Awaitable[Env]],
+) -> None:
+    """S4: the machine closes the stream after the first chunk. The relay
+    closes the upstream stream and records one estimated call."""
+    env = await make_env()
+    closed = asyncio.Event()
+    first = b'data: {"choices": [{"delta": {"content": "Hello"}}]}\n\n'
+
+    async def endless() -> AsyncIterator[bytes]:
+        try:
+            yield first
+            for _ in range(2000):
+                await asyncio.sleep(0.005)
+                yield b'data: {"choices": [{"delta": {"content": "more"}}]}\n\n'
+        finally:
+            closed.set()
+
+    env.upstream.reply = lambda _r: httpx2.Response(
+        200, content=endless(), headers={"content-type": "text/event-stream"}
+    )
+    connector = aiohttp.UnixConnector(path=str(env.sock))
+    async with aiohttp.ClientSession(connector=connector) as session:
+        response = await session.post(
+            URL + "/llm/openai/v1/chat/completions",
+            json={"model": "openai/gpt-4o-mini", "stream": True, "messages": []},
+            headers={"Authorization": "Bearer hagent"},
+        )
+        assert await response.content.readuntil(b"\n\n") == first
+        response.close()
+    await asyncio.wait_for(closed.wait(), 5)
+    for _ in range(200):
+        rows = await env.rows()
+        if rows:
+            break
+        await asyncio.sleep(0.01)
+    [row] = rows
+    assert row["cost_source"] == "estimated"
+    assert json.loads(row["stream_stats"])["estimate"]["output_tokens"] > 0
+
+
+async def test_a_provider_5xx_passes_and_the_sdk_may_retry(
+    make_env: Callable[..., Awaitable[Env]],
+) -> None:
+    """S1: a provider fault passes with its status and headers; only the
+    errors of the channel carry x-should-retry: false."""
+    env = await make_env()
+    env.upstream.reply = lambda _r: _json(
+        503, {"error": {"message": "overloaded"}}, **{"retry-after": "2"}
+    )
+    status, raw, headers = await env.call(
+        "POST",
+        "/llm/openai/v1/chat/completions",
+        {"model": "openai/gpt-4o-mini", "messages": []},
+    )
+    assert status == 503
+    assert headers["retry-after"] == "2"
+    assert "x-should-retry" not in headers
+    assert json.loads(raw)["error"]["message"] == "overloaded"
+    # A hint of the provider passes as it is.
+    env.upstream.reply = lambda _r: _json(
+        500, {"error": {"message": "bad"}}, **{"x-should-retry": "true"}
+    )
+    status, _, headers = await env.call(
+        "POST",
+        "/llm/openai/v1/chat/completions",
+        {"model": "openai/gpt-4o-mini", "messages": []},
+    )
+    assert (status, headers["x-should-retry"]) == (500, "true")
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        {"models": ["openai/gpt-4o-mini", "anthropic/claude-opus-4"]},
+        {"route": "fallback"},
+    ],
+)
+async def test_an_openrouter_fallback_list_is_refused(
+    make_env: Callable[..., Awaitable[Env]], extra: dict[str, Any]
+) -> None:
+    """S2: OpenRouter can serve another model from ``models``; the
+    allowlist must hold."""
+    env = await make_env()
+    env.upstream.reply = lambda _r: _json(200, _chat_reply())
+    status, raw, headers = await env.call(
+        "POST",
+        "/llm/openai/v1/chat/completions",
+        {"model": "openrouter/openai/gpt-4o-mini", "messages": [], **extra},
+    )
+    assert status == 403
+    assert json.loads(raw)["error"]["code"] == "model_not_allowed"
+    assert headers["x-should-retry"] == "false"
+    assert env.upstream.seen == []
 
 
 # ---------------------------------------------------------- stock clients
@@ -443,106 +582,187 @@ async def test_the_stock_openai_sdk_and_pydantic_ai_work_with_a_base_url(
 
 # ------------------------------------------------------- Anthropic (TASK-195)
 
-
-class _AnthropicKeys:
-    def key(self, provider: str) -> Secret | None:
-        return Secret(KEYS[2]) if provider == "anthropic" else None
+ANTHROPIC_MODEL = "claude-opus-5-5"
 
 
-class _Allow:
-    def check_allowed(
-        self, provider: str, model: str, agent_id: str | None, *, decision: bool = False
-    ) -> None:
-        del provider, model, agent_id, decision
+def _sse(events: list[tuple[str, dict[str, Any]]]) -> str:
+    return "".join(f"event: {n}\ndata: {json.dumps(d)}\n\n" for n, d in events)
 
 
-async def test_the_anthropic_path_relays_messages_with_event_lines(
-    providers_env: StartEnv, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """The ``anthropic`` provider comes with TASK-195. The relay reads it
-    through the provider interface; here a fake stands in for it."""
-    monkeypatch.setattr(relay_module, "PROVIDERS", (*PROVIDERS, "anthropic"))
-    upstream = Upstream()
-    client = httpx2.AsyncClient(transport=httpx2.MockTransport(upstream.handle))
-    env = await providers_env(
-        http_client=client,
-        price_overrides={"anthropic:claude-test": {"input": 3, "output": 15}},
-    )
-    await env.db.run(lambda c: _agent_row(c, AGENT, "machine"))
-    component = env.component
-    relay = ModelRelay(
-        checks=_Allow(),
-        meter=component.meter,
-        keys=_AnthropicKeys(),
-        client=client,
-        config=lambda: component._config,  # type: ignore[arg-type,return-value]
-        catalogue=component.catalogue,
-        allowed=lambda _k: ("*",),
-        pins=lambda *_a: {},
-    )
-    events = [
+def _anthropic_events(*, delta: bool = True) -> list[tuple[str, dict[str, Any]]]:
+    start = {
+        "type": "message_start",
+        "message": {
+            "id": "msg_1",
+            "type": "message",
+            "role": "assistant",
+            "model": ANTHROPIC_MODEL,
+            "content": [],
+            "stop_reason": None,
+            "stop_sequence": None,
+            "usage": {
+                "input_tokens": 10,
+                "cache_read_input_tokens": 100,
+                "cache_creation_input_tokens": 50,
+                "output_tokens": 1,
+            },
+        },
+    }
+    events: list[tuple[str, dict[str, Any]]] = [
+        ("message_start", start),
         (
-            "message_start",
+            "content_block_start",
             {
-                "type": "message_start",
-                "message": {
-                    "usage": {
-                        "input_tokens": 10,
-                        "cache_read_input_tokens": 100,
-                        "cache_creation_input_tokens": 50,
-                        "output_tokens": 1,
-                    }
-                },
+                "type": "content_block_start",
+                "index": 0,
+                "content_block": {"type": "text", "text": ""},
             },
         ),
         (
             "content_block_delta",
-            {"type": "content_block_delta", "delta": {"text": "Hi"}},
+            {
+                "type": "content_block_delta",
+                "index": 0,
+                "delta": {"type": "text_delta", "text": "Blue. " * 40},
+            },
         ),
-        ("message_delta", {"type": "message_delta", "usage": {"output_tokens": 7}}),
-        ("message_stop", {"type": "message_stop"}),
+        ("content_block_stop", {"type": "content_block_stop", "index": 0}),
     ]
-    text = "".join(f"event: {n}\ndata: {json.dumps(d)}\n\n" for n, d in events)
-    upstream.reply = lambda _r: httpx2.Response(
-        200, content=text.encode(), headers={"content-type": "text/event-stream"}
-    )
-    async with short_dir() as folder:
-        server = ChannelServer(lambda _a: _none(), ChannelServices(relay=lambda: relay))
-        sock = folder / "a.sock"
-        await server.open(AGENT, sock, None)
-        try:
-            channel = Env(env, upstream, sock)
-            status, raw, headers = await channel.call(
-                "POST",
-                "/llm/anthropic/v1/messages?beta=true",
-                {"model": "claude-test", "stream": True, "max_tokens": 64},
-                headers={"x-api-key": "hagent", "anthropic-beta": "b1"},
+    if delta:
+        events += [
+            (
+                "message_delta",
+                {
+                    "type": "message_delta",
+                    "delta": {"stop_reason": "end_turn", "stop_sequence": None},
+                    "usage": {"output_tokens": 7},
+                },
+            ),
+            ("message_stop", {"type": "message_stop"}),
+        ]
+    return events
+
+
+async def test_the_stock_anthropic_sdk_works_with_the_real_provider(
+    make_env: Callable[..., Awaitable[Env]],
+) -> None:
+    """The Anthropic path with the provider of TASK-195 and the stock SDK."""
+    env = await make_env(anthropic_api_key=KEYS[2], agent_daily_budget_usd=5.0)
+    text = _sse(_anthropic_events())
+    message = {
+        "id": "msg_2",
+        "type": "message",
+        "role": "assistant",
+        "model": ANTHROPIC_MODEL,
+        "content": [{"type": "text", "text": "Blue."}],
+        "stop_reason": "end_turn",
+        "stop_sequence": None,
+        "usage": {"input_tokens": 12, "output_tokens": 3},
+    }
+
+    def reply(request: httpx2.Request) -> httpx2.Response:
+        if json.loads(request.content).get("stream"):
+            return httpx2.Response(
+                200,
+                content=text.encode(),
+                headers={"content-type": "text/event-stream"},
             )
-        finally:
-            await server.close_all()
-    assert status == 200
-    assert raw.decode() == text
-    _no_key(raw, headers)
-    sent = upstream.seen[0]
-    assert str(sent.url) == "https://api.anthropic.com/v1/messages"
-    assert sent.headers["x-api-key"] == KEYS[2]
-    assert sent.headers["anthropic-beta"] == "b1"
-    assert "authorization" not in sent.headers
-    [row] = await env.calls()
-    assert (
-        row["provider"],
-        row["input_tokens"],
-        row["cache_read_tokens"],
-        row["cache_write_tokens"],
-        row["output_tokens"],
-    ) == ("anthropic", 160, 100, 50, 7)
-    # Without the provider (before TASK-195), the model is not allowed.
-    monkeypatch.setattr(relay_module, "PROVIDERS", ("openai", "openrouter"))
-    with pytest.raises(RelayRefusal) as info:
-        await relay.forward(
-            "anthropic_messages", AGENT, {"model": "claude-test"}, {}, _NullWriter()
+        return _json(200, message)
+
+    env.upstream.reply = reply
+    http = anthropic.DefaultAsyncHttpxClient(
+        transport=httpx2.AsyncHTTPTransport(uds=str(env.sock))
+    )
+    client = anthropic.AsyncAnthropic(
+        base_url=f"{URL}/llm/anthropic", api_key="hagent", http_client=http
+    )
+    try:
+        reply_message = await client.messages.create(
+            model=ANTHROPIC_MODEL,
+            max_tokens=64,
+            messages=[{"role": "user", "content": "Name a colour."}],
         )
-    assert info.value.code == "model_not_allowed"
+        assert reply_message.content[0].text == "Blue."  # type: ignore[union-attr]
+        async with client.messages.stream(
+            model=ANTHROPIC_MODEL,
+            max_tokens=64,
+            messages=[{"role": "user", "content": "Name a colour."}],
+            extra_headers={"anthropic-beta": "b1"},
+        ) as stream:
+            streamed = await stream.get_final_message()
+        assert streamed.content[0].text == "Blue. " * 40  # type: ignore[union-attr]
+    finally:
+        await http.aclose()
+    for sent in env.upstream.seen:
+        assert str(sent.url) == f"{ANTHROPIC_BASE}/v1/messages"
+        assert sent.headers["x-api-key"] == KEYS[2]
+        assert "authorization" not in sent.headers
+    assert env.upstream.seen[1].headers["anthropic-beta"] == "b1"
+    rows = await env.rows()
+    assert [
+        (
+            r["provider"],
+            r["input_tokens"],
+            r["cache_read_tokens"],
+            r["cache_write_tokens"],
+            r["output_tokens"],
+            r["cost_source"],
+        )
+        for r in rows
+    ] == [
+        ("anthropic", 12, 0, 0, 3, "price_table"),
+        ("anthropic", 160, 100, 50, 7, "price_table"),
+    ]
+
+
+async def test_the_anthropic_path_needs_the_key_of_the_provider(
+    make_env: Callable[..., Awaitable[Env]],
+) -> None:
+    env = await make_env(anthropic_api_key="")
+    status, raw, headers = await env.call(
+        "POST",
+        "/llm/anthropic/v1/messages",
+        {"model": ANTHROPIC_MODEL, "max_tokens": 8, "messages": []},
+    )
+    assert status == 403
+    assert json.loads(raw)["error"]["type"] == "permission_error"
+    assert headers["x-should-retry"] == "false"
+    assert env.upstream.seen == []
+
+
+@pytest.mark.parametrize("cut", ["provider", "no_delta"])
+async def test_an_anthropic_stream_with_only_the_start_usage_is_an_estimate(
+    make_env: Callable[..., Awaitable[Env]], cut: str
+) -> None:
+    """B2: the usage of message_start holds the input only. A stream that
+    the provider cuts, or that ends with no message_delta, settles as an
+    estimate with the streamed output."""
+    env = await make_env(anthropic_api_key=KEYS[2], agent_daily_budget_usd=5.0)
+    head = _sse(_anthropic_events(delta=False)).encode()
+
+    async def broken() -> AsyncIterator[bytes]:
+        yield head
+        raise httpx2.ReadError("broken")
+
+    env.upstream.reply = lambda _r: httpx2.Response(
+        200,
+        content=broken() if cut == "provider" else head,
+        headers={"content-type": "text/event-stream"},
+    )
+    status, raw, _ = await env.call(
+        "POST",
+        "/llm/anthropic/v1/messages",
+        {"model": ANTHROPIC_MODEL, "stream": True, "max_tokens": 4000},
+    )
+    assert status == 200
+    assert raw.startswith(head)
+    [row] = await env.rows()
+    assert row["cost_source"] == "estimated"
+    stats = json.loads(row["stream_stats"])
+    assert stats["bytes"] == len(("Blue. " * 40).encode())
+    assert stats["estimate"]["output_tokens"] == 60
+    assert row["output_tokens"] == 0
+    assert 0 < row["cost_pusd"] < row["reserved_pusd"]
 
 
 async def _none() -> dict[str, Any] | None:

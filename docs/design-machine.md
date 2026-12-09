@@ -349,25 +349,46 @@ and other tools read it to check a key.
   model ID without the prefix to the provider.
 - `GET /llm/openai/v1/models` lists the model keys of the model catalogue
   that the machine harness allows, for each provider with a key.
-- The `anthropic` provider is the direct Anthropic API of TASK-195. Until
-  the app has it, a call on `/llm/anthropic` gets `model_not_allowed`.
+- The `anthropic` provider is the direct Anthropic API of TASK-195. When
+  the app has no Anthropic key, a call on `/llm/anthropic` gets
+  `model_not_allowed`.
 - An OpenRouter call gets the session ID and the upstream route of the
   other harnesses (design section 16) in its body. An upstream route that
-  the agent sets wins.
+  the agent sets wins. The OpenRouter body fields `models` (a model
+  fallback list) and `route` can serve a model that `allowed_models` does
+  not allow. The channel refuses a body with one of them
+  (`model_not_allowed`).
 - The reservation: the whole request body as input (3 characters for
   each token, at most the context window), and the output limit of the
   request (`max_tokens`, `max_completion_tokens` or `max_output_tokens`).
   The price table has no output limit for each model. So a request
   without a limit reserves the setting `chat_max_output_tokens`, and the
   meter records the real cost after the call.
+- The reservation counts one choice. A chat request with `n` above 1
+  makes more output. The tools of the responses API that have a fee of
+  their own (`web_search`, `code_interpreter`) are not in the token
+  price. After an OpenRouter call, the meter records the real cost
+  (`usage.cost`). After a direct OpenAI call, the recorded cost does not
+  hold these parts.
 - A direct OpenAI chat stream sends its usage only when the request sets
   `stream_options.include_usage`. The channel does not add the field. A
-  stream without usage costs an estimate (design section 18).
+  stream without usage costs an estimate (design section 18). The relay
+  counts the UTF-8 bytes of the streamed output (the text, the thinking
+  text and the tool call arguments of each delta, also of each choice).
+  The estimate is the input of the reservation plus 1 output token for
+  each 4 bytes, at most the reservation. The same rule applies to a
+  stream that the machine or the provider cuts before its usage, and to
+  an Anthropic stream with `message_start` but no `message_delta`.
 - A provider reply with HTTP 401 or 403 can hold a part of the key. The
   machine gets `upstream_error` (502) in its place. Only the headers
   `content-type`, `retry-after`, `retry-after-ms`, `x-request-id`,
-  `request-id` and `openai-processing-ms` of a provider reply reach the
-  machine.
+  `request-id`, `openai-processing-ms` and `x-should-retry` of a provider
+  reply reach the machine.
+- Another provider error passes with its status and its headers. The
+  channel does not add `x-should-retry: false` to it, so the SDK retries
+  a short fault (for example 500, 503 or the Anthropic 529). The errors
+  of the channel itself (a refusal, the 502 of the key case, a reply that
+  is not JSON) carry `x-should-retry: false`.
 - The meter records each call with the purpose `machine`.
 
 ### 5.2 HA APIs: `/ha/api/...` and `/ha/api/websocket`
@@ -479,12 +500,30 @@ Out of the subset, with `not_supported` (REST) or `unknown_command`
 - The scope check of an event uses a cached scope. A definition change
   of the agent clears the cache at once. The cache also ends after 5 s
   and after a registry reload.
-- A machine whose reader is too slow loses events past 2000 queued
-  events on one connection. The channel logs the loss.
+- A machine whose reader is too slow loses its subscriptions when more
+  than 2000 events wait on one connection. The channel ends each
+  subscription of the connection with a result message with `success:
+  false` and the code `home_assistant_error`, and logs one warning.
+- An HA failure in a subscribe command (for example while HA reconnects)
+  is a result message with `success: false` and the code
+  `home_assistant_error`. The connection stays open.
+- The result of a subscribe command comes before the first event of the
+  subscription, as in HA.
+- `GET /ha/api/history/period` and `GET /ha/api/logbook` without a time
+  start one day ago, as in HA.
+- A logbook row of an entity in the scope can name its cause: another
+  entity, a service or a user (the `context_*` keys). The keys stay only
+  when the cause is an entity in the read scope. `context_user_id` never
+  stays.
 - The audit log records each REST call and each WebSocket command (not
   each event) with the origin `machine`. A permitted read gets the
   `code_read` flag, so the retention rule of code agents
   (`code/retention.py`) deletes it on time.
+- The table stores the origin `machine` as the flag column
+  `tool_audit.machine` with the column `origin` NULL. A change of the
+  CHECK of `origin` rewrites the whole table and grows the WAL by about
+  the table size. The flag column costs one read of the table at the
+  migration and no write. The API shows `origin: "machine"`.
 
 ### 5.3 Outputs: `/outputs/...`
 

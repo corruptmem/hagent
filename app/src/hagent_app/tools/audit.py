@@ -11,6 +11,11 @@ run.
 (design-code-first 10.2), and ``machine`` for each HA call from the
 channel of a machine (design-machine 5.2). Each such call has a row, also
 a read. Other rows have no origin.
+
+The table stores the origin ``machine`` as the flag column ``machine``
+with the column ``origin`` NULL (migration 20261209072337). The CHECK of
+``origin`` allows only ``code``, and a change of the CHECK rewrites the
+table. ``_stored`` and ``row_origin`` convert between the two forms.
 """
 
 from __future__ import annotations
@@ -75,6 +80,21 @@ class AuditCall:
     code_read: bool = False
 
 
+MACHINE_ORIGIN = "machine"
+
+
+def _stored(origin: str | None) -> tuple[str | None, int]:
+    """The values of the columns ``origin`` and ``machine`` for an origin."""
+    if origin == MACHINE_ORIGIN:
+        return None, 1
+    return origin, 0
+
+
+def row_origin(row: sqlite3.Row) -> str | None:
+    """The origin of a ``tool_audit`` row, ``machine`` included."""
+    return MACHINE_ORIGIN if row["machine"] else row["origin"]
+
+
 class AuditLog:
     """Write and read the audit log."""
 
@@ -88,8 +108,8 @@ class AuditLog:
             cur = conn.execute(
                 "INSERT INTO tool_audit (created_at, finished_at, agent_id,"
                 " agent_version, invocation_id, tool, level, request, decision,"
-                " reason_code, reason, status, origin)"
-                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'denied', ?, ?, 'denied', ?)",
+                " reason_code, reason, status, origin, machine)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'denied', ?, ?, 'denied', ?, ?)",
                 (
                     _now(),
                     _now(),
@@ -101,7 +121,7 @@ class AuditLog:
                     _json(call.request),
                     code,
                     reason,
-                    call.origin,
+                    *_stored(call.origin),
                 ),
             )
             return int(cur.lastrowid or 0)
@@ -121,8 +141,8 @@ class AuditLog:
             cur = conn.execute(
                 "INSERT INTO tool_audit (created_at, agent_id, agent_version,"
                 " invocation_id, tool, level, request, decision, status,"
-                " previous, previous_note, origin, code_read)"
-                " VALUES (?, ?, ?, ?, ?, ?, ?, 'allowed', 'pending', ?, ?, ?, ?)",
+                " previous, previous_note, origin, machine, code_read)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, 'allowed', 'pending', ?, ?, ?, ?, ?)",
                 (
                     _now(),
                     call.agent_id,
@@ -133,7 +153,7 @@ class AuditLog:
                     _json(call.request),
                     None if previous is None else _json(previous),
                     previous_note,
-                    call.origin,
+                    *_stored(call.origin),
                     int(call.code_read),
                 ),
             )
@@ -195,5 +215,5 @@ def _entry(row: sqlite3.Row) -> AuditEntry:
         context_id=row["context_id"],
         previous=None if row["previous"] is None else json.loads(row["previous"]),
         previous_note=row["previous_note"],
-        origin=row["origin"],
+        origin=row_origin(row),
     )

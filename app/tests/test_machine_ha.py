@@ -11,6 +11,7 @@ import asyncio
 import json
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -18,7 +19,8 @@ import aiohttp
 import pytest
 from hagent_app.agents.definition import AgentDefinition
 from hagent_app.agents.models import Agent
-from hagent_app.machine import ha_api
+from hagent_app.ha.client import HAError
+from hagent_app.machine import ha_api, ha_routes
 from hagent_app.machine.channel import ChannelServer, ChannelServices
 from hagent_app.machine.ha_api import HAGateway, HAServices, event_passes
 from hagent_app.tools.scope import agent_scope
@@ -133,7 +135,7 @@ async def test_states_hold_only_the_read_scope(env: Env) -> None:
         assert headers["Hagent-Error"] == "not_found"
     rows = await env.audit()
     assert rows
-    assert {r["origin"] for r in rows} == {"machine"}
+    assert {(r["origin"], r["machine"]) for r in rows} == {(None, 1)}
     assert {r["code_read"] for r in rows} == {1}
 
 
@@ -151,7 +153,7 @@ async def test_an_out_of_scope_service_call_never_reaches_ha(env: Env) -> None:
     assert _service_calls(env) == []
     rows = await env.audit()
     assert [r["decision"] for r in rows] == ["denied"] * 4
-    assert {r["origin"] for r in rows} == {"machine"}
+    assert {(r["origin"], r["machine"]) for r in rows} == {(None, 1)}
 
 
 async def test_an_in_scope_service_call_runs_with_its_audit_row(env: Env) -> None:
@@ -162,9 +164,10 @@ async def test_an_in_scope_service_call_runs_with_its_audit_row(env: Env) -> Non
     [call] = _service_calls(env)
     assert call["target"] == {"entity_id": ["light.kitchen"]}
     [row] = await env.audit()
-    assert (row["tool"], row["origin"], row["status"]) == (
+    assert (row["tool"], row["origin"], row["machine"], row["status"]) == (
         "ha.call_service",
-        "machine",
+        None,
+        1,
         "ok",
     )
     assert row["code_read"] == 0
@@ -191,6 +194,57 @@ async def test_history_holds_only_the_read_scope(env: Env) -> None:
     )
     assert (status, body) == (200, [])
     assert env.h.ha.commands_of("history/history_during_period") == []
+
+
+async def test_history_and_logbook_without_a_time_start_one_day_ago(
+    env: Env,
+) -> None:
+    """N4: HA reads the last day when the path has no time."""
+    env.h.ha.handlers["logbook/get_events"] = lambda _ha, _msg: []
+    before = datetime.now(UTC) - timedelta(days=1, minutes=1)
+    status, _, _ = await env.call("GET", "/ha/api/history/period")
+    assert status == 200
+    status, _, _ = await env.call("GET", "/ha/api/logbook")
+    assert status == 200
+    [history] = env.h.ha.commands_of("history/history_during_period")
+    [logbook] = env.h.ha.commands_of("logbook/get_events")
+    for command in (history, logbook):
+        start = datetime.fromisoformat(command["start_time"])
+        assert before < start < datetime.now(UTC) - timedelta(hours=23)
+
+
+async def test_the_logbook_hides_a_cause_outside_the_scope(env: Env) -> None:
+    """S3: a logbook row names its cause in the context_* keys. A cause
+    outside the read scope, and each user ID, never reach the machine."""
+    when = 1765238400.0
+    cause = {
+        "context_entity_id": "binary_sensor.front_door",
+        "context_entity_id_name": "Front Door",
+        "context_state": "on",
+        "context_event_type": "state_changed",
+        "context_user_id": "u1",
+    }
+    env.h.ha.handlers["logbook/get_events"] = lambda _ha, _msg: [
+        {"entity_id": "light.kitchen", "state": "on", "when": when, **cause},
+        {
+            "entity_id": "switch.kettle",
+            "state": "on",
+            "when": when,
+            "context_entity_id": "light.kitchen",
+            "context_state": "on",
+            "context_user_id": "u1",
+        },
+        {"entity_id": "light.lounge", "state": "on", "when": when},
+    ]
+    status, body, _ = await env.call("GET", "/ha/api/logbook/2026-12-09T00:00:00Z")
+    assert status == 200
+    assert [row["entity_id"] for row in body] == ["light.kitchen", "switch.kettle"]
+    assert not [k for k in body[0] if k.startswith("context_")]
+    assert body[1]["context_entity_id"] == "light.kitchen"
+    assert "context_user_id" not in body[1]
+    text = json.dumps(body)
+    assert "front_door" not in text
+    assert "Front Door" not in text
 
 
 async def test_config_hides_the_home_location_and_urls(env: Env) -> None:
@@ -380,6 +434,76 @@ async def test_subscribe_entities_sends_the_scope_in_compressed_form(env: Env) -
             "a": {"switch.kettle": change["event"]["a"]["switch.kettle"]}
         }
         assert change["event"]["a"]["switch.kettle"]["s"] == "on"
+
+
+async def test_an_ha_failure_in_subscribe_keeps_the_connection(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """S6: an HA error while HA reconnects is an error result, not the end
+    of the WebSocket."""
+
+    async def broken(*_a: Any, **_k: Any) -> Any:
+        msg = "HA reconnects"
+        raise HAError(msg)
+
+    monkeypatch.setattr(env.h.client, "subscribe_events", broken)
+    connector = aiohttp.UnixConnector(path=str(env.sock))
+    async with (
+        aiohttp.ClientSession(connector=connector) as session,
+        session.ws_connect(f"{URL}/ha/api/websocket") as ws,
+    ):
+        await _auth(ws)
+        await ws.send_json(
+            {"id": 1, "type": "subscribe_events", "event_type": "state_changed"}
+        )
+        result = await _result(ws, 1)
+        assert result["success"] is False
+        assert result["error"]["code"] == "home_assistant_error"
+        await ws.send_json({"id": 2, "type": "ping"})
+        assert await ws.receive_json() == {"id": 2, "type": "pong"}
+
+
+async def test_a_slow_reader_loses_its_subscriptions_once(
+    env: Env, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """S5: past MAX_QUEUED waiting events, the channel ends each
+    subscription with a result message success false and logs once."""
+    monkeypatch.setattr(ha_routes, "MAX_QUEUED", 2)
+    release = asyncio.Event()
+    passes = env.gateway.passes
+
+    async def slow(agent_id: str, event: Any) -> bool:
+        await release.wait()
+        return await passes(agent_id, event)
+
+    monkeypatch.setattr(env.gateway, "passes", slow)
+    connector = aiohttp.UnixConnector(path=str(env.sock))
+    async with (
+        aiohttp.ClientSession(connector=connector) as session,
+        session.ws_connect(f"{URL}/ha/api/websocket") as ws,
+    ):
+        await _auth(ws)
+        await ws.send_json(
+            {"id": 1, "type": "subscribe_events", "event_type": "state_changed"}
+        )
+        assert (await _result(ws, 1))["success"] is True
+        await wait_until(lambda: len(env.h.ha.commands_of("subscribe_events")) >= 1)
+        for state in ("on", "off", "on", "off", "on", "off"):
+            await env.h.ha.set_state("light.kitchen", state)
+        ended = await asyncio.wait_for(_result(ws, 1), 5)
+        assert ended["success"] is False
+        assert ended["error"]["code"] == "home_assistant_error"
+        release.set()
+        await wait_until(lambda: len(env.h.ha.commands_of("unsubscribe_events")) >= 1)
+        # The subscription is gone: a new event does not reach the machine.
+        await env.h.ha.set_state("light.kitchen", "on")
+        await ws.send_json({"id": 2, "type": "ping"})
+        assert await asyncio.wait_for(ws.receive_json(), 5) == {
+            "id": 2,
+            "type": "pong",
+        }
+    warnings = [r for r in caplog.records if "too slow" in r.getMessage()]
+    assert len(warnings) == 1
 
 
 # ---------------------------------------------------------- event filter

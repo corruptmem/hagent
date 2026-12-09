@@ -24,6 +24,7 @@ from hagent_app.code.precompaction import RUN_SUFFIX
 from hagent_app.providers.prices import MILLION, from_pusd, uncached_input
 from hagent_app.repos.brain import HISTORY_DIR
 from hagent_app.scheduler.redact import redact
+from hagent_app.tools.audit import row_origin
 
 # An invocation row without its large text columns.
 _LIST_COLUMNS = (
@@ -412,7 +413,7 @@ def _audit(row: sqlite3.Row) -> dict[str, Any]:
         "context_id": row["context_id"],
         "previous": redact(_load(row["previous"])),
         "previous_note": row["previous_note"],
-        "origin": row["origin"],
+        "origin": row_origin(row),
     }
 
 

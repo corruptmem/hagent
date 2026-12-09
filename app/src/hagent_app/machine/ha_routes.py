@@ -17,11 +17,13 @@ import contextlib
 import json
 import logging
 from collections.abc import Awaitable, Callable, Mapping
+from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
 from aiohttp import WSMsgType, web
 
 from hagent_app import json_text
+from hagent_app.ha.client import HAError
 from hagent_app.http.errors import json_response
 from hagent_app.machine.ha_api import (
     HAFailure,
@@ -62,8 +64,11 @@ WS_CODES: Mapping[str, str] = {
 # Runaway limit of design-machine section 6.
 MAX_SUBSCRIPTIONS = 200
 # The events that wait for the machine on one connection. A slow reader
-# past this loses its subscriptions.
+# past this loses its subscriptions: each gets a result message with
+# success false (section 4.2).
 MAX_QUEUED = 2000
+# The start of a history or logbook read with no time, the same as HA.
+DEFAULT_PERIOD = timedelta(days=1)
 _NO_RETRY = frozenset({"scope_denied", "not_supported", "too_large"})
 _SERVER_ERROR = 500
 
@@ -83,6 +88,14 @@ def rest_error(code: str, message: str) -> web.Response:
         response.headers["retry-after"] = "1"
         response.headers["retry-after-ms"] = "1000"
     return response
+
+
+def _start(request: web.Request) -> str:
+    """The start time of the path, else one day ago (as HA does)."""
+    start = request.match_info.get("time")
+    if start is not None:
+        return start
+    return (datetime.now(UTC) - DEFAULT_PERIOD).isoformat()
 
 
 def _flag(request: web.Request, name: str, default: bool = False) -> bool:
@@ -180,10 +193,8 @@ class HARoutes:
         return await self._run(request, work)
 
     async def _history(self, request: web.Request) -> web.Response:
-        start = request.match_info.get("time")
+        start = _start(request)
         end = request.query.get("end_time")
-        if start is None:
-            return rest_error("bad_request", "the history path needs a start time")
         flags = {
             "minimal_response": _flag(request, "minimal_response"),
             "no_attributes": _flag(request, "no_attributes"),
@@ -197,9 +208,7 @@ class HARoutes:
         )
 
     async def _logbook(self, request: web.Request) -> web.Response:
-        start = request.match_info.get("time")
-        if start is None:
-            return rest_error("bad_request", "the logbook path needs a start time")
+        start = _start(request)
         end = request.query.get("end_time")
         ids = _ids(request)
         return await self._run(
@@ -246,10 +255,15 @@ class _Session:
         self._send_lock = asyncio.Lock()
         # The entity filter of each ``subscribe_entities`` (None: each).
         self._wanted: dict[int, set[str] | None] = {}
+        # The task that ends the subscriptions after a queue overflow.
+        self._overflow: asyncio.Task[None] | None = None
 
     async def send(self, message: Mapping[str, Any]) -> None:
         async with self._send_lock:
-            await self._ws.send_str(json_text.dumps(message))
+            await self._send_unlocked(message)
+
+    async def _send_unlocked(self, message: Mapping[str, Any]) -> None:
+        await self._ws.send_str(json_text.dumps(message))
 
     async def run(self) -> None:
         version = await self._gateway.ha_version()
@@ -283,6 +297,8 @@ class _Session:
             with contextlib.suppress(Exception):
                 await sub.unsubscribe()
         self._subs.clear()
+        if self._overflow is not None:
+            await gather_quietly(self._overflow)
         if self._sender is not None:
             await gather_quietly(self._sender)
         with contextlib.suppress(Exception):
@@ -294,14 +310,7 @@ class _Session:
         )
 
     async def _error(self, msg_id: Any, code: str, message: str) -> None:
-        await self.send(
-            {
-                "id": msg_id,
-                "type": "result",
-                "success": False,
-                "error": {"code": WS_CODES.get(code, code), "message": message},
-            }
-        )
+        await self.send(_error_result(msg_id, code, message))
 
     async def _handle(self, message: dict[str, Any]) -> None:
         msg_id = message.get("id")
@@ -390,28 +399,65 @@ class _Session:
             try:
                 self._queue.put_nowait((msg_id, kind, event))
             except asyncio.QueueFull:
-                _LOG.warning("machine HA events dropped: the reader is too slow")
+                self._overflowed()
 
-        sub = await self._ha.subscribe_events(
-            handler, "state_changed" if entities else (event_type or None)
-        )
-        self._subs[msg_id] = sub
-        if entities:
-            self._wanted[msg_id] = wanted
-        await self._result(msg_id)
-        if entities:
-            visible = await self._gateway.visible(
-                self._agent_id,
-                (s.entity_id for s in self._gateway.current_states()),
+        try:
+            sub = await self._ha.subscribe_events(
+                handler, "state_changed" if entities else (event_type or None)
             )
-            if wanted is not None:
-                visible &= wanted
-            added = {
-                s.entity_id: compressed(state_data(s))
-                for s in self._gateway.current_states()
-                if s.entity_id in visible
-            }
-            await self.send({"id": msg_id, "type": "event", "event": {"a": added}})
+        except (HAError, TimeoutError) as err:
+            raise HAFailure("ha_unavailable", f"HA failed: {err}") from None
+        # The lock keeps each event of the subscription after its result
+        # (and after the first state list of subscribe_entities), as HA does.
+        async with self._send_lock:
+            self._subs[msg_id] = sub
+            if entities:
+                self._wanted[msg_id] = wanted
+            await self._send_unlocked(
+                {"id": msg_id, "type": "result", "success": True, "result": None}
+            )
+            if entities:
+                visible = await self._gateway.visible(
+                    self._agent_id,
+                    (s.entity_id for s in self._gateway.current_states()),
+                )
+                if wanted is not None:
+                    visible &= wanted
+                added = {
+                    s.entity_id: compressed(state_data(s))
+                    for s in self._gateway.current_states()
+                    if s.entity_id in visible
+                }
+                await self._send_unlocked(
+                    {"id": msg_id, "type": "event", "event": {"a": added}}
+                )
+
+    def _overflowed(self) -> None:
+        """The event queue is full: end each subscription once (section 4.2)."""
+        if self._overflow is not None and not self._overflow.done():
+            return
+        _LOG.warning(
+            "machine HA events: the reader of agent %s is too slow;"
+            " the channel ends its %d subscriptions",
+            self._agent_id,
+            len(self._subs),
+        )
+        self._overflow = asyncio.create_task(self._end_subscriptions())
+
+    async def _end_subscriptions(self) -> None:
+        subs = dict(self._subs)
+        self._subs.clear()
+        self._wanted.clear()
+        for sub in subs.values():
+            with contextlib.suppress(Exception):
+                await sub.unsubscribe()
+        # Drop the queued events of the ended subscriptions.
+        while not self._queue.empty():
+            self._queue.get_nowait()
+        message = f"the reader is too slow: more than {MAX_QUEUED} events wait"
+        for msg_id in subs:
+            with contextlib.suppress(Exception):
+                await self.send(_error_result(msg_id, "rate_limited", message))
 
     async def _unsubscribe(self, msg_id: Any, subscription: Any) -> None:
         sub = (
@@ -432,6 +478,8 @@ class _Session:
                 continue
             if not await self._gateway.passes(self._agent_id, event):
                 continue
+            if msg_id not in self._subs:
+                continue  # the subscription ended during the scope check
             if kind == "events":
                 await self.send({"id": msg_id, "type": "event", "event": event})
                 continue
@@ -449,3 +497,13 @@ class _Session:
                 else {"r": [entity_id]}
             )
             await self.send({"id": msg_id, "type": "event", "event": change})
+
+
+def _error_result(msg_id: Any, code: str, message: str) -> dict[str, Any]:
+    """An HA WebSocket result message with success false."""
+    return {
+        "id": msg_id,
+        "type": "result",
+        "success": False,
+        "error": {"code": WS_CODES.get(code, code), "message": message},
+    }

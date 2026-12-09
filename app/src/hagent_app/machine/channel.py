@@ -142,9 +142,11 @@ class _Writer(ChannelWriter):
         self.response: web.StreamResponse | None = None
 
     def _common(self, response: web.StreamResponse, headers: Mapping[str, str]) -> None:
+        # A provider status passes with its own retry headers (section 4.2):
+        # a short 5xx fault must not stop the retry of the SDK. The relay
+        # adds ``x-should-retry: false`` to its own errors.
         response.headers.update(headers)
         response.headers["Hagent-Request"] = self._request[RECORD]
-        _no_retry(response, None)
 
     async def json(self, status: int, body: Any, headers: Mapping[str, str]) -> None:
         response = json_response(body, status=status)

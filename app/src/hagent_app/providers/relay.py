@@ -32,9 +32,17 @@ agent. A provider reply with HTTP 401 or 403 can echo a part of the key,
 so the agent gets a general ``upstream_error`` in its place. Each other
 error text goes through ``redact``.
 
-The ``anthropic`` provider comes with TASK-195. The relay reads its key
-and base URL at each call, so it works when that provider is set up, and
-refuses the model before (``model_not_allowed``).
+The relay reads the key and the base URL of the provider at each call. A
+provider with no key refuses the model (``model_not_allowed``).
+
+Output estimate: a stream that ends with no usage (for example an OpenAI
+chat stream without ``stream_options.include_usage``, or a stream that the
+machine or the provider cut) settles as an estimate. The relay counts the
+UTF-8 bytes of the streamed output (text, thinking text and tool call
+arguments) and gives ``estimated_output_tokens`` to the meter in
+``MeteredCall.stream``. An Anthropic stream that sent ``message_start``
+but no ``message_delta`` has only the input usage, so it also settles as
+an estimate.
 """
 
 from __future__ import annotations
@@ -78,8 +86,6 @@ _LOG = logging.getLogger(__name__)
 
 Family = Literal["openai_chat", "openai_responses", "anthropic_messages"]
 
-# The base URL of the Anthropic API when the options set none (TASK-195).
-ANTHROPIC_BASE = "https://api.anthropic.com"
 ANTHROPIC_VERSION = "2023-06-01"
 # The providers of each family. The first one is the default.
 FAMILY_PROVIDERS: Mapping[Family, tuple[str, ...]] = {
@@ -101,10 +107,22 @@ PASS_HEADERS = (
     "x-request-id",
     "request-id",
     "openai-processing-ms",
+    "x-should-retry",
 )
+# The reply header that stops the retry of a stock SDK. The relay adds it
+# to each error of its own; a provider error passes with its own headers.
+NO_RETRY = {"x-should-retry": "false"}
+# The body fields of OpenRouter that can serve a model other than the
+# checked one: a model fallback list and its route.
+OPENROUTER_FALLBACKS = ("models", "route")
 # The request headers of the agent that reach the Anthropic API.
 ANTHROPIC_PASS = ("anthropic-version", "anthropic-beta")
 CHARS_PER_TOKEN = 3
+# Bytes per token, for the estimate of the streamed output (the same value
+# as ``chat.STREAM_CHARS_PER_TOKEN``).
+STREAM_CHARS_PER_TOKEN = 4
+# The keys of a stream delta that hold no model output.
+_DELTA_META = frozenset({"type", "role", "index", "id", "call_id", "item_id"})
 MAX_ERROR_BYTES = 64 * 1024
 # A provider reply with one of these statuses can echo a part of the key.
 _AUTH_STATUSES = frozenset({401, 403})
@@ -261,6 +279,12 @@ class _Seen:
     upstream: str | None = None
     # Anthropic streams split the usage: message_start, then message_delta.
     anthropic: dict[str, Any] = field(default_factory=dict)
+    # An Anthropic stream sent message_start but no message_delta yet: its
+    # usage holds the input only, so it is not the usage of the call.
+    partial: bool = False
+    # The UTF-8 bytes of the streamed output: the text, the thinking text
+    # and the tool call arguments of each delta.
+    output_bytes: int = 0
 
     def read(self, family: Family, body: Any) -> None:
         """Read one JSON reply or one stream event."""
@@ -269,6 +293,7 @@ class _Seen:
         provider = body.get("provider")
         if isinstance(provider, str) and provider:
             self.upstream = provider
+        self.output_bytes += _delta_bytes(family, body)
         if family == "anthropic_messages":
             self._anthropic(body)
             return
@@ -285,27 +310,63 @@ class _Seen:
         usage = source.get("usage")
         if not isinstance(usage, Mapping):
             return
+        kind = body.get("type")
+        if kind == "message_start":
+            self.partial = True
+        elif kind == "message_delta":
+            self.partial = False
         for key, value in usage.items():
             if isinstance(value, int) and not isinstance(value, bool):
                 self.anthropic[key] = value
         self.usage = anthropic_usage(self.anthropic)
 
 
+def _delta_bytes(family: Family, event: Mapping[str, Any]) -> int:
+    """The UTF-8 bytes of the model output in one stream event."""
+    if family == "openai_chat":
+        choices = event.get("choices")
+        if not isinstance(choices, list):
+            return 0
+        return sum(
+            _text_bytes(choice.get("delta"))
+            for choice in choices
+            if isinstance(choice, Mapping)
+        )
+    # Responses: ``response.*.delta`` events. Anthropic: content_block_delta.
+    return _text_bytes(event.get("delta"))
+
+
+def _text_bytes(value: Any) -> int:
+    """The UTF-8 bytes of the strings in a delta, without its meta keys."""
+    if isinstance(value, str):
+        return len(value.encode())
+    if isinstance(value, Mapping):
+        return sum(_text_bytes(v) for k, v in value.items() if k not in _DELTA_META)
+    if isinstance(value, list):
+        return sum(_text_bytes(v) for v in value)
+    return 0
+
+
 class _SSE:
-    """Reads the ``data:`` lines of an SSE stream, part by part."""
+    """Reads the ``data:`` lines of an SSE stream, part by part. Each byte
+    is searched once, also for a long event in many parts."""
 
     def __init__(self) -> None:
-        self._buffer = b""
+        self._buffer = bytearray()
+        # The bytes of the buffer that hold no line end.
+        self._scanned = 0
 
     def feed(self, data: bytes) -> list[Any]:
         self._buffer += data
         events: list[Any] = []
+        start = 0
         while True:
-            end = self._buffer.find(b"\n")
+            end = self._buffer.find(b"\n", max(start, self._scanned))
             if end < 0:
                 break
-            line = self._buffer[:end].rstrip(b"\r")
-            self._buffer = self._buffer[end + 1 :]
+            line = bytes(self._buffer[start:end]).rstrip(b"\r")
+            start = end + 1
+            self._scanned = start
             if not line.startswith(b"data:"):
                 continue
             text = line[5:].strip()
@@ -313,6 +374,8 @@ class _SSE:
                 continue
             with contextlib.suppress(ValueError):
                 events.append(json.loads(text))
+        del self._buffer[:start]
+        self._scanned = len(self._buffer)
         return events
 
 
@@ -413,6 +476,14 @@ class ModelRelay:
             self._checks.check_allowed(target.provider, target.model, agent_id)
         except (ModelUnknownError, ModelNotAllowedError) as err:
             raise RelayRefusal("model_not_allowed", str(err)) from None
+        if target.provider == "openrouter":
+            fallbacks = [name for name in OPENROUTER_FALLBACKS if name in body]
+            if fallbacks:
+                msg = (
+                    f"the channel does not pass the OpenRouter fields"
+                    f" {', '.join(fallbacks)}: name one allowed model"
+                )
+                raise RelayRefusal("model_not_allowed", msg)
         upstream_body = self._body(family, agent_id, target, body)
         stream = bool(body.get("stream"))
         spec = CallSpec(
@@ -466,11 +537,7 @@ class ModelRelay:
         return secret.reveal() if secret else None
 
     def _base(self, provider: str) -> str:
-        config = self._config()
-        if provider == "anthropic":
-            base = config.base_urls.get(provider, ANTHROPIC_BASE)
-            return base.rstrip("/")
-        return config.base_url(cast("Provider", provider))
+        return self._config().base_url(cast("Provider", provider))
 
     def _body(
         self,
@@ -543,6 +610,7 @@ class ModelRelay:
                 "content-type", ""
             ):
                 await self._stream(family, response, out_headers, seen, writer, call)
+                self._complete(call, seen)
             else:
                 raw = await response.aread()
                 try:
@@ -554,12 +622,13 @@ class ModelRelay:
                         family_error(
                             family, "upstream_error", "the provider reply is not JSON"
                         ),
-                        {},
+                        NO_RETRY,
                     )
                     return
                 seen.read(family, body)
+                # Record the usage first: a send error must not lose it.
+                self._complete(call, seen)
                 await writer.json(response.status_code, body, out_headers)
-            self._complete(call, seen)
         finally:
             await response.aclose()
 
@@ -579,6 +648,7 @@ class ModelRelay:
             body: Any = family_error(family, "upstream_error", message)
             status = 502
             headers.pop("content-type", None)
+            headers.update(NO_RETRY)
         else:
             try:
                 body = text_codes(json.loads(text))
@@ -614,11 +684,20 @@ class ModelRelay:
         except ConnectionError:
             # The agent closed the stream; the provider bills what it made.
             call.usage_unknown()
+        finally:
+            # The estimate of a stream with no usage (meter module docstring).
+            call.stream = {
+                "streamed": True,
+                "bytes": seen.output_bytes,
+                "estimated_output_tokens": -(
+                    -seen.output_bytes // STREAM_CHARS_PER_TOKEN
+                ),
+            }
 
     @staticmethod
     def _complete(call: MeteredCall, seen: _Seen) -> None:
         call.upstream = seen.upstream
-        if seen.usage is None:
+        if seen.usage is None or seen.partial:
             call.usage_unknown()
             return
         call.complete(seen.usage, seen.cost)
