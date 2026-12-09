@@ -65,6 +65,7 @@ Terms:
 from __future__ import annotations
 
 import asyncio
+import inspect
 import json
 import logging
 import re
@@ -102,6 +103,7 @@ from pydantic_ai_harness.step_persistence import (
 
 from hagent_app.code.message_pieces import dump_messages, load_messages, load_object
 from hagent_app.code.redaction import SecretRedactor
+from hagent_app.common.threads import run_to_end
 from hagent_app.providers.errors import ProviderError
 
 if TYPE_CHECKING:
@@ -209,7 +211,10 @@ class LockedFileStepStore(FileStepStore):
 
     # The snapshot dump and validation in pieces (module docstring, "loop
     # time"). A store with a media store keeps the harness path: the media
-    # functions of the harness are async.
+    # functions of the harness are async. Each thread call is
+    # ``run_to_end``: a cancel waits until the thread ends. So a cancelled
+    # save has written its file before the caller sees the cancel, and the
+    # saves keep their order.
 
     async def save_snapshot(self, snapshot: ContinuableSnapshot) -> None:
         """Save ``snapshot``. The caller gives its own copy of the messages
@@ -218,7 +223,7 @@ class LockedFileStepStore(FileStepStore):
         if self._media_store is not None:
             await super().save_snapshot(snapshot)
             return
-        await asyncio.to_thread(self._dump_and_save, snapshot)
+        await run_to_end(self._dump_and_save, snapshot)
 
     def _dump_and_save(self, snapshot: ContinuableSnapshot) -> None:
         self._sync_save_snapshot(snapshot, dump_messages(snapshot.messages))
@@ -231,7 +236,7 @@ class LockedFileStepStore(FileStepStore):
             return await super().latest_snapshot(
                 run_id=run_id, include_interrupted=include_interrupted
             )
-        return await asyncio.to_thread(self._read_latest, run_id, include_interrupted)
+        return await run_to_end(self._read_latest, run_id, include_interrupted)
 
     def _read_latest(
         self, run_id: str, include_interrupted: bool
@@ -252,7 +257,7 @@ class LockedFileStepStore(FileStepStore):
             return await super().list_snapshots(
                 run_id=run_id, include_interrupted=include_interrupted
             )
-        return await asyncio.to_thread(self._read_list, run_id, include_interrupted)
+        return await run_to_end(self._read_list, run_id, include_interrupted)
 
     def _read_list(
         self, run_id: str, include_interrupted: bool
@@ -305,8 +310,12 @@ class ThreadedConversationSearch(ConversationSearch[None]):
     async def _search(
         self, ctx: RunContext[None], query: str, run_id: str | None
     ) -> str:
-        search = super()._search
-        return await asyncio.to_thread(lambda: asyncio.run(search(ctx, query, run_id)))
+        # The undecorated method of the harness: the decorator above already
+        # dispatched this call, so the worker thread must not dispatch again.
+        search = inspect.unwrap(ConversationSearch._search)
+        return await asyncio.to_thread(
+            lambda: asyncio.run(search(self, ctx, query, run_id))
+        )
 
 
 def _state_of(value: object) -> SnapshotState:

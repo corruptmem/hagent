@@ -30,11 +30,11 @@ from pydantic import ConfigDict, TypeAdapter
 from pydantic_ai.messages import ModelMessage, ModelMessagesTypeAdapter, ModelRequest
 
 # The configuration of ``ModelMessagesTypeAdapter``, for one message.
+# The adapter is built here, at import, and not at its first use: the save,
+# read and search threads can use it first at the same time.
 _MESSAGE: TypeAdapter[ModelMessage] = TypeAdapter(
     ModelMessage,
-    config=ConfigDict(
-        defer_build=True, ser_json_bytes="base64", val_json_bytes="base64"
-    ),
+    config=ConfigDict(ser_json_bytes="base64", val_json_bytes="base64"),
 )
 # The JSON object of a snapshot file, as the harness file store reads it.
 _OBJECT: TypeAdapter[dict[str, object]] = TypeAdapter(dict[str, object])

@@ -179,6 +179,11 @@ def test_the_file_store_parts_that_the_app_store_uses(tmp_path: Path) -> None:
     # ``ThreadedConversationSearch`` overrides the private search method.
     found = list(inspect.signature(ConversationSearch._search).parameters)
     assert found == ["self", "ctx", "query", "run_id"], "check code/history.py"
+    # The override calls the undecorated method, so that the worker thread
+    # does not run the durable dispatch a second time.
+    plain = inspect.unwrap(ConversationSearch._search)
+    assert plain is not ConversationSearch._search, "check code/history.py"
+    assert inspect.unwrap(plain) is plain, "check code/history.py"
 
 
 def test_private_prompt_cache_constant() -> None:

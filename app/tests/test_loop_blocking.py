@@ -1,13 +1,14 @@
 """TASK-220: no file I/O of the guard and skill paths runs on the event loop,
 and the step store keeps the loop free for a large history.
 
-A **slow file system fake** patches the file calls of the code under test.
-Each patched call fails when it runs on the event loop thread, and sleeps
-when it runs in a worker thread. So a file call that runs on the loop fails
-the test, and a slow disk costs the loop no time.
+A **slow file system fake** (``helpers/slow_disk.py``) patches the file
+calls of the code under test. A patched call that runs on the event loop
+thread is recorded in ``on_loop``, and the test asserts that this list is
+empty. A patched call in a worker thread sleeps, so a slow disk costs the
+loop no time.
 
-The **loop lag** of a time is the most that a 1 ms sleep on the loop
-overshoots in it: the longest time in which the loop ran no callback.
+The tests assert where the work runs (the thread of each call), not a wall
+time: the TASK-220 notes keep the measured loop lag.
 """
 
 from __future__ import annotations
@@ -17,7 +18,6 @@ import json
 import shutil
 import subprocess
 import threading
-import time
 from collections.abc import Callable
 from dataclasses import replace
 from datetime import UTC, datetime
@@ -29,6 +29,7 @@ import pytest
 from hagent_app.code import history as history_module
 from hagent_app.code.history import ThreadedConversationSearch, history_store
 from hagent_app.code.message_pieces import dump_messages, load_messages
+from hagent_app.common.threads import run_to_end
 from hagent_app.repos import accepted
 from hagent_app.repos.accepted import ACCEPTED_FILE, Snapshot
 from hagent_app.skills.fetch import GitFetcher
@@ -57,10 +58,6 @@ from pydantic_ai_harness.step_persistence import (
     FileStepStore,
     RunRecord,
 )
-
-# The loop lag limit of TASK-220 AC2.
-MAX_LAG_SECONDS = 0.2
-
 
 # ------------------------------------------------------ the accepted record
 
@@ -279,9 +276,9 @@ async def test_a_large_history_keeps_the_loop_free(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """AC2: the save, the read of the newest snapshot and the list of the
-    snapshots (``ConversationSearch``) of a history of about 8 MB. The dump
-    and the validation run in a worker thread, and the loop lag stays
-    under 0.2 s."""
+    snapshots (``ConversationSearch``) of a history of about 8 MB. Each
+    dump and each validation runs in a worker thread: two saves, one read
+    and one list give four calls, none on the loop."""
     threads: list[str] = []
 
     def record(call: Callable[..., Any]) -> Callable[..., Any]:
@@ -296,30 +293,80 @@ async def test_a_large_history_keeps_the_loop_free(
     monkeypatch.setattr(history_module, "load_messages", record(load_messages))
     messages = _history()
     store = history_store(tmp_path)
-    worst = 0.0
-    stop = threading.Event()
-
-    async def probe() -> None:
-        nonlocal worst
-        while not stop.is_set():
-            start = time.perf_counter()
-            await asyncio.sleep(0.001)
-            worst = max(worst, time.perf_counter() - start - 0.001)
-
-    task = asyncio.create_task(probe())
-    await asyncio.sleep(0.01)
-    try:
-        for step in (1, 2):
-            await store.save_snapshot(_snapshot(messages, step))
-        found = await store.latest_snapshot(run_id="run")
-        listed = await store.list_snapshots(run_id="run")
-    finally:
-        stop.set()
-        await task
+    for step in (1, 2):
+        await store.save_snapshot(_snapshot(messages, step))
+    found = await store.latest_snapshot(run_id="run")
+    listed = await store.list_snapshots(run_id="run")
     assert found is not None and found.messages == messages
     assert [s.step_index for s in listed] == [2]
-    assert threads and set(threads) == {"worker"}
-    assert worst < MAX_LAG_SECONDS, f"loop lag {worst:.3f} s"
+    assert threads == ["worker"] * 4
+
+
+# ------------------------------------------------------ cancel during a write
+
+
+class Gate:
+    """Holds a call in its worker thread until the test opens the gate."""
+
+    def __init__(self) -> None:
+        self.entered = threading.Event()
+        self.opened = threading.Event()
+
+    def hold(self, call: Callable[..., Any]) -> Callable[..., Any]:
+        def held(*args: Any, **kwargs: Any) -> Any:
+            self.entered.set()
+            assert self.opened.wait(30), "the test did not open the gate"
+            return call(*args, **kwargs)
+
+        return held
+
+    async def cancel_inside(self, task: asyncio.Task[Any]) -> None:
+        """Cancel ``task`` while its thread is held, then open the gate. The
+        task must not end before the thread ends."""
+        assert await asyncio.to_thread(self.entered.wait, 30)
+        task.cancel()
+        for _ in range(20):
+            await asyncio.sleep(0)
+        assert not task.done(), "the cancel did not wait for the thread"
+        self.opened.set()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+
+async def test_a_cancelled_save_writes_its_snapshot_before_the_cancel(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """B1 of the TASK-220 review: a turn stop during a save. The cancel
+    waits for the worker thread, so the file of the step is on disk before
+    the caller sees the cancel. A save after the cancel (the frontier save of
+    the step persistence capability) then gets the higher sequence number
+    and stays the newest snapshot."""
+    gate = Gate()
+    monkeypatch.setattr(history_module, "dump_messages", gate.hold(dump_messages))
+    messages = _history(steps=4, lines=5)
+    store = history_store(tmp_path)
+    task = asyncio.create_task(store.save_snapshot(_snapshot(messages[:3], 1)))
+    await gate.cancel_inside(task)
+    saved = await store.latest_snapshot(run_id="run")
+    assert saved is not None and saved.step_index == 1
+    await store.save_snapshot(_snapshot(messages, 2))
+    newest = await store.latest_snapshot(run_id="run")
+    assert newest is not None and newest.step_index == 2
+    assert newest.messages == messages
+
+
+async def test_a_cancelled_record_write_ends_before_the_cancel(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """B1 of the TASK-220 review: a cancel during a write of the accepted
+    record. The callers hold ``repos.lock`` around the read and the write,
+    so the write must end before the cancel releases the lock."""
+    gate = Gate()
+    monkeypatch.setattr(accepted, "store_record", gate.hold(accepted.store_record))
+    record = {"AGENTS.md": "1" * 40}
+    task = asyncio.create_task(accepted.save_record(tmp_path, record))
+    await gate.cancel_inside(task)
+    assert accepted.read_record(tmp_path) == record
 
 
 async def test_the_search_runs_off_the_loop_with_the_same_answer(
@@ -362,3 +409,20 @@ async def test_the_search_runs_off_the_loop_with_the_same_answer(
     assert ours == theirs
     assert "run: run2" in ours
     assert threads == ["loop", "worker"]
+
+
+async def test_a_second_cancel_does_not_stop_the_wait_for_the_thread() -> None:
+    """``run_to_end`` waits for the thread through each cancel."""
+    gate = Gate()
+    done: list[str] = []
+    task = asyncio.create_task(run_to_end(gate.hold(lambda: done.append("x"))))
+    assert await asyncio.to_thread(gate.entered.wait, 30)
+    for _ in range(3):
+        task.cancel()
+        for _ in range(10):
+            await asyncio.sleep(0)
+        assert not task.done()
+    gate.opened.set()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert done == ["x"]

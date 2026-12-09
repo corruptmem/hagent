@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-09 08:54'
-updated_date: '2026-12-09 13:45'
+updated_date: '2026-12-09 14:30'
 labels:
   - performance
   - app
@@ -56,4 +56,10 @@ Also: outputs.component imports code.declarations (the output overview); the pip
 - The guard flow test (test_code_guard.py) runs a rejected and an accepted change under the slow file system fake (tests/helpers/slow_disk.py): no patched file call on the loop.
 - The only harness caller of save_snapshot passes a deepcopy, and the app migration passes freshly loaded messages. So the dump in the worker thread reads messages that no other code changes.
 - AC2 was measured on the store operations, the capability deepcopy and the search, not on a full code turn.
+
+2026-12-09 fix round (review of the branch):
+- B1: the review proposed anyio.to_thread.run_sync. A gated test showed that it does not wait for the thread on a native Task.cancel() (only on a cancel of an anyio cancel scope). New helper common/threads.py run_to_end: it runs the call in a worker thread and, on a cancel, waits until the thread ends, then raises the CancelledError. A second cancel does not stop the wait. Used by save_snapshot, latest_snapshot, list_snapshots (code/history.py), load_record, save_record (repos/accepted.py) and the clone folder of the skill import (N3). Tests: a cancel during a save (the file is on disk at the cancel; a later save stays the newest), a cancel during a record write, a second cancel.
+- Not changed: the harness store methods that the app does not override (append_event, record_tool_effect, register_run, the media-store path) use anyio and abandon their thread on Task.cancel(). That was so before this branch.
+- S1: slow_disk patches through monkeypatch.context(). S2: the loop-lag wall-time bound is gone; the test asserts four worker-thread calls (two dumps, two validations). The measured lag stays in these notes.
+- N1: ThreadedConversationSearch calls inspect.unwrap(ConversationSearch._search) (pinned in test_pydantic_ai_private.py). N2: the message adapter is built at import. N4: the fake also patches exists, is_dir, is_file, stat, iterdir, glob and open. It found two stats on the loop: guard_service.check and repos/service.py operator_instructions. Both run in a thread now. N5, N6: docstring and design doc fixed; loop lag defined.
 <!-- SECTION:NOTES:END -->

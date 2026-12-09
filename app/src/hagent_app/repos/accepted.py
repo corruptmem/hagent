@@ -26,7 +26,6 @@ then never share the temporary file.
 
 from __future__ import annotations
 
-import asyncio
 import json
 import os
 import stat
@@ -35,6 +34,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
+from hagent_app.common.threads import run_to_end
 from hagent_app.repos.git import BRANCH_REF, Git
 from hagent_app.repos.tree import Refusal, read_file
 
@@ -117,14 +117,20 @@ def store_record(git_dir: Path, record: dict[str, str]) -> None:
 
 
 async def load_record(git_dir: Path) -> dict[str, str] | None:
-    """``read_record`` in a worker thread."""
-    return await asyncio.to_thread(read_record, git_dir)
+    """``read_record`` in a worker thread. A cancel waits until the thread
+    ends (``run_to_end``), as for ``save_record``."""
+    return await run_to_end(read_record, git_dir)
 
 
 async def save_record(git_dir: Path, record: dict[str, str]) -> None:
     """``store_record`` in a worker thread. The thread gets a copy of
-    ``record``: a change of the caller after the call never reaches it."""
-    await asyncio.to_thread(store_record, git_dir, dict(record))
+    ``record``: a change of the caller after the call never reaches it.
+
+    A cancel waits until the thread ends (``run_to_end``, not
+    ``asyncio.to_thread``). The callers hold ``repos.lock`` around the read
+    and the write of the record. So the next holder of the lock never reads
+    the record while an earlier write still runs."""
+    await run_to_end(store_record, git_dir, dict(record))
 
 
 def _roots(patterns: tuple[str, ...]) -> set[str]:

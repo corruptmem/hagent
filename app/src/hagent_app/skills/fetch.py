@@ -43,6 +43,8 @@ from urllib.parse import urljoin, urlsplit
 import aiohttp
 from aiohttp.abc import AbstractResolver, ResolveResult
 
+from hagent_app.common.threads import run_to_end
+
 MAX_DOWNLOAD_BYTES = 5 * 1024 * 1024
 MAX_REPO_BYTES = 50 * 1024 * 1024
 # The most blob bytes that one Git import reads into memory. The same
@@ -470,11 +472,13 @@ class GitFetcher:
                 pinned = pin_order(found)
         # The clone folder is made and removed in a thread, not on the loop
         # (TASK-220): the removal deletes each file of the clone.
-        holder = await asyncio.to_thread(self._clone_folder)
+        # A cancel waits until the thread ends (``run_to_end``), so the holder
+        # is never lost and the folder is always removed.
+        holder = await run_to_end(self._clone_folder)
         try:
             return await self._fetch_into(holder.name, checked, ref, path, pinned)
         finally:
-            await asyncio.to_thread(holder.cleanup)
+            await run_to_end(holder.cleanup)
 
     def _clone_folder(self) -> tempfile.TemporaryDirectory[str]:
         """A new temporary folder for one clone, in ``work_dir``."""

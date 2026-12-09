@@ -460,7 +460,8 @@ class RepoService:
         damaged section never reads as empty."""
         fallback = agent.definition.operator_instructions or ""
         paths = self.paths(agent.id)
-        if not paths.git_dir.exists():
+        # The stat runs in a thread: the guard calls this at each check.
+        if not await asyncio.to_thread(paths.git_dir.exists):
             return fallback
         git = self._git(paths)
         try:

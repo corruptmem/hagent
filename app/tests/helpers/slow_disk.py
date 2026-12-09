@@ -32,6 +32,13 @@ PATH_CALLS = (
     "chmod",
     "mkdir",
     "unlink",
+    "exists",
+    "is_dir",
+    "is_file",
+    "stat",
+    "iterdir",
+    "glob",
+    "open",
 )
 
 
@@ -75,10 +82,13 @@ class SlowDisk:
 
 @contextlib.contextmanager
 def slow_disk(root: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[SlowDisk]:
+    """Patch the file calls below ``root`` for the ``with`` block. The
+    patches are undone at the end of the block. Patches that the test set
+    outside the block stay."""
     disk = SlowDisk(root)
-    for name in PATH_CALLS:
-        monkeypatch.setattr(Path, name, disk.wrap(name, getattr(Path, name)))
-    monkeypatch.setattr(shutil, "rmtree", disk.wrap("rmtree", shutil.rmtree))
-    monkeypatch.setattr(tempfile, "mkdtemp", disk.wrap("mkdtemp", tempfile.mkdtemp))
-    yield disk
-    monkeypatch.undo()
+    with monkeypatch.context() as patch:
+        for name in PATH_CALLS:
+            patch.setattr(Path, name, disk.wrap(name, getattr(Path, name)))
+        patch.setattr(shutil, "rmtree", disk.wrap("rmtree", shutil.rmtree))
+        patch.setattr(tempfile, "mkdtemp", disk.wrap("mkdtemp", tempfile.mkdtemp))
+        yield disk

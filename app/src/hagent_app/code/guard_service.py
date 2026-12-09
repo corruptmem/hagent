@@ -482,7 +482,9 @@ class GuardChecker:
         """Run the diff check of ``agent``. Return the records. Raise
         ``GuardCheckError`` when the check fails: the caller must block its
         gate."""
-        if not self.repos.paths(agent.id).git_dir.exists():
+        # The stat of the folder runs in a thread, not on the loop (TASK-220).
+        git_dir = self.repos.paths(agent.id).git_dir
+        if not await asyncio.to_thread(git_dir.exists):
             return []
         async with self._lock(agent.id):
             try:

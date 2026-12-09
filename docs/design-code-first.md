@@ -737,7 +737,10 @@ The record of the accepted bytes is the file `hagent-accepted.json` in the
 git folder of the repository. It maps each guarded path to a blob ID. The
 guard reads and writes this file in a worker thread, never on the event
 loop (TASK-220). Each write takes the lock of its record file, because all
-writes use the same temporary file.
+writes use the same temporary file. A cancel of a write waits until the
+thread ends (`common/threads.py`, `run_to_end`). The callers hold the
+repository lock around the read and the write. So a cancel never releases
+that lock while a write still runs.
 
 The tests `app/tests/test_code_guard.py` show the enforcement: a change
 of the operator section, of `env/uv.lock` or of `env/pyproject.toml`
@@ -2627,20 +2630,25 @@ holds the runner. The app binds it to the wake service at start.
   store (`LockedFileStepStore`) does the dump and the validation in a
   worker thread, one message at a time (`code/message_pieces.py`). The
   loop gets the GIL between two messages. The files and the messages stay
-  the same. These steps stay on the loop or in one large call:
+  the same. A cancel of a save waits until the thread ends (`run_to_end`).
+  So the file of a cancelled step is on disk before the next save starts,
+  and the saves keep their order.
+
+  The **loop lag** is the longest time in which the event loop runs no
+  callback. A probe measures it as the most that a 1 ms sleep on the loop
+  overshoots. These steps stay on the loop or in one large call:
   - the two deep copies of the messages in the step persistence
     capability of the harness, at each save;
   - the JSON text of the whole snapshot file (`json.dumps`) and the parse
-    of the whole file at each read, in the worker thread;
-  - the hash of each message in `ConversationSearch`, between the reads of
-    two runs.
+    of the whole file at each read, in the worker thread.
 
   `ConversationSearch` ranks the messages of all kept runs with BM25
   (a ranking of text matches) in one call. Over 20 runs of an 8 MB history
   this call held the loop for 300 ms to 500 ms. The app runs each search
   in a worker thread on its own event loop (`ThreadedConversationSearch`),
-  as the transcript reader does. The answer stays the same. The worst
-  loop lag of that search went down to 136 ms.
+  as the transcript reader does. The answer stays the same. The hash of
+  each message also runs in that thread. The worst loop lag of that search
+  went down to 136 ms.
 
   TASK-200 (a delta log for each step) removes the full snapshot at each
   step, and with it most of this cost.
