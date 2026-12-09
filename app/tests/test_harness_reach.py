@@ -56,6 +56,13 @@ RECORDED: dict[Edge, str] = {
         "hagent_app.code.declarations",
     ): "the output overview reads the required outputs of the last valid "
     "declarations of a code agent",
+    (
+        "machine",
+        "hagent_app.outputs.component",
+        "hagent_app.code.declarations",
+    ): "the same output overview edge: the channel /outputs path uses the "
+    "outputs component (TASK-210.4); moving the declarations read out of "
+    "the code package is TASK-220",
 }
 
 

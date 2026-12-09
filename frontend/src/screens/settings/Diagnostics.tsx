@@ -9,6 +9,7 @@ import {
 } from "../../api/queries";
 import type {
   CgroupMemory,
+  DatabaseSize,
   DiagnosticsPatch,
   LoopFigures,
   MemoryReport,
@@ -41,6 +42,21 @@ function seconds(value: number): string {
 
 function bytes(value: number | null | undefined): string {
   return value == null ? "unknown" : formatBytes(value);
+}
+
+/** One line: the used and the file size of the database (TASK-219). */
+function databaseLine(db: DatabaseSize): string {
+  const parts = [
+    `Database: ${bytes(db.used_bytes)} used, file ${bytes(db.file_bytes)}, free ${bytes(db.free_bytes)}, WAL ${bytes(db.wal_bytes)}.`,
+  ];
+  if (db.warning_mb) {
+    parts.push(
+      db.large
+        ? `Above the warning of ${String(db.warning_mb)} MiB: HA shows a repair issue.`
+        : `Warning above ${String(db.warning_mb)} MiB.`,
+    );
+  }
+  return parts.join(" ");
 }
 
 /** One line: the recent and the largest loop delay, and the last stall. */
@@ -202,6 +218,14 @@ export function Diagnostics() {
             : "The loop figures are not available."}{" "}
         <Toggletip name="Loop delay">{DIAGNOSTICS_TEXT.lag}</Toggletip>
       </p>
+      {data?.database ? (
+        <p role="status" aria-label="Database size">
+          {databaseLine(data.database)}{" "}
+          <Toggletip name="Database size">
+            {DIAGNOSTICS_TEXT.database}
+          </Toggletip>
+        </p>
+      ) : null}
       {data ? (
         <div className="diagnostics-controls">
           <label htmlFor="diagnostics-stall">

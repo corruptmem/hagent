@@ -58,6 +58,8 @@ from hagent_app.link.config import LinkConfig
 from hagent_app.link.protocol import (
     APPROVAL_DELIVERY,
     CREDIT,
+    DATABASE,
+    INSTALLATION_BUDGETS,
     INVALID_MESSAGE,
     LAST_INVOCATION,
     LAST_TURN,
@@ -114,6 +116,13 @@ type BlockedSource = Callable[[str], Awaitable[tuple[str, ...]]]
 type BudgetSource = Callable[[str], Awaitable[list[dict[str, Any]]]]
 # The open pins of a code agent (TASK-158): ``{"open", "titles"}``.
 type PinSource = Callable[[str], Awaitable[dict[str, Any]]]
+# The spent budgets of the harnesses and of the calls of no agent as JSON
+# objects (TASK-208.6).
+type InstallationBudgetSource = Callable[[], Awaitable[list[dict[str, Any]]]]
+# The git size warning of a code agent (TASK-66.21): ``{"git_mb",
+# "warning_mb"}`` above the limit, ``None`` at or below it, or the text
+# ``unknown`` before the first measure.
+type RepoSizeSource = Callable[[str], dict[str, Any] | Literal["unknown"] | None]
 
 
 class OutputSource(Protocol):
@@ -198,8 +207,18 @@ class LinkComponent:
         self.pins: PinSource | None = None
         # The OpenRouter credit balance (TASK-186): ``CreditWatcher.status``.
         self.credit: Callable[[], dict[str, Any] | None] | None = None
+        # The database size (TASK-219): ``DiagnosticsComponent.database_state``.
+        self.database: Callable[[], dict[str, Any]] | None = None
         # The spent daily budgets of an agent (TASK-131).
         self._budgets = budgets
+        # The spent budgets of the harnesses and of the calls of no agent
+        # (TASK-208.6), and the list that the link sent last. The refresher
+        # sends the list again when it changed (``_check_installation``).
+        self.installation_budgets: InstallationBudgetSource | None = None
+        self._installation_sent: list[dict[str, Any]] | None = None
+        self._installation_due = False
+        # The git size warning of each code agent (TASK-66.21).
+        self.repo_size: RepoSizeSource | None = None
         # The declared inputs of code agents (TASK-83): ``InputsComponent``.
         self._inputs = inputs
         self._blocked = blocked
@@ -562,6 +581,22 @@ class LinkComponent:
         # TASK-186: the credit balance. A low balance raises one repair
         # issue in an integration of revision 12 or later.
         hello[CREDIT] = self._credit_state()
+        # TASK-219: the database size. A large database raises one repair
+        # issue in an integration of revision 13 or later.
+        hello[DATABASE] = self._database_state()
+        # TASK-208.6: the spent budgets of the harnesses and of the calls of
+        # no agent. Each raises one repair issue in an integration of
+        # revision 14 or later.
+        installation = await self._installation_budgets()
+        if installation is not None:
+            hello[INSTALLATION_BUDGETS] = installation
+            self._installation_sent = installation
+        else:
+            # The integration has no list from this connection (review S2):
+            # the next good read sends the list, also an unchanged one.
+            self._installation_sent = None
+            if self.installation_budgets is not None:
+                self._check_installation_soon()
         for agent_id, size in _fit_hello(hello):
             self._note_withheld(agent_id, withheld=True, size=size)
         return hello
@@ -659,6 +694,7 @@ class LinkComponent:
             devices=devices,
             durations=durations,
             pins=await self._pins_of(agent),
+            repo_size=self._repo_size_of(agent),
         )
         if outputs is not None:
             self._fit_outputs(snapshot, outputs)
@@ -729,6 +765,44 @@ class LinkComponent:
             _LOG.warning("no budget data for agent %s", agent.id, exc_info=True)
             return None
 
+    def _repo_size_of(self, agent: Agent) -> dict[str, Any] | Literal["unknown"] | None:
+        """The git size warning of the snapshot (TASK-66.21)."""
+        if self.repo_size is None or not has(agent.definition, Feature.REPOSITORY):
+            return "unknown"
+        return self.repo_size(agent.id)
+
+    def repo_size_changed(self, agent_id: str) -> None:
+        """Send the snapshot of the agent: its git size warning changed."""
+        self._mark(agent_id)
+
+    async def _installation_budgets(self) -> list[dict[str, Any]] | None:
+        """The spent budgets of the harnesses and of the calls of no agent
+        (TASK-208.6). ``None`` when the app cannot read them."""
+        if self.installation_budgets is None:
+            return None
+        try:
+            return await self.installation_budgets()
+        except Exception:
+            _LOG.warning("no installation budget data", exc_info=True)
+            return None
+
+    def _check_installation_soon(self) -> None:
+        """Let the refresher check the installation budgets."""
+        self._installation_due = True
+        self._wake.set()
+
+    async def _check_installation(self) -> None:
+        """Send the installation budgets when they changed since the last
+        send (TASK-208.6)."""
+        self._installation_due = False
+        if not self._connections:
+            return
+        found = await self._installation_budgets()
+        if found is None or found == self._installation_sent:
+            return
+        self._installation_sent = found
+        self._broadcast({"type": INSTALLATION_BUDGETS, INSTALLATION_BUDGETS: found})
+
     def _fit_outputs(
         self, snapshot: dict[str, Any], outputs: list[dict[str, Any]]
     ) -> None:
@@ -777,6 +851,18 @@ class LinkComponent:
                 _LOG.exception("cannot read the credit balance")
         return credit_state(status)
 
+    def _database_state(self) -> dict[str, Any]:
+        if self.database is not None:
+            try:
+                return self.database()
+            except Exception:
+                _LOG.exception("cannot read the database size")
+        return {"large": None, "used_mb": None, "file_mb": None, "threshold_mb": None}
+
+    def database_changed(self) -> None:
+        """Send the database size: its large state changed (TASK-219)."""
+        self._broadcast({"type": DATABASE, DATABASE: self._database_state()})
+
     def credit_changed(self) -> None:
         """Send the credit balance: its low state changed (TASK-186)."""
         self._broadcast({"type": CREDIT, CREDIT: self._credit_state()})
@@ -824,6 +910,7 @@ class LinkComponent:
             # A new installation or default agent budget (TASK-131) can
             # free or spend a budget of each agent.
             self._spawn_refresh_all()
+            self._check_installation_soon()
 
     def _on_activity(self, agent_id: str, _running: int) -> None:
         self._mark_run(agent_id)
@@ -847,6 +934,8 @@ class LinkComponent:
         data["agent_id"] = result.agent_id
         self._broadcast({"type": "result", "delivered": delivered, "result": data})
         self._mark_run(result.agent_id)
+        # The calls of the run can spend the budget of its harness.
+        self._check_installation_soon()
 
     async def _refresher(self) -> None:
         """Send the snapshot of each changed agent."""
@@ -875,6 +964,11 @@ class LinkComponent:
                         self._broadcast({"type": "agent", "agent": snapshot})
                 except Exception:
                     _LOG.exception("could not send the snapshot of %s", agent_id)
+            if self._installation_due:
+                try:
+                    await self._check_installation()
+                except Exception:
+                    _LOG.exception("could not send the installation budgets")
 
     def _spawn_refresh_all(self) -> None:
         if not self._connections:
@@ -895,6 +989,9 @@ class LinkComponent:
             if not self._connections:
                 continue
             await self._mark_all()
+            # The calls of no agent send no event: the tick finds their
+            # spent budget.
+            self._check_installation_soon()
 
     # ------------------------------------------------------------ discovery
 

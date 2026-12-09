@@ -456,6 +456,37 @@ async def test_storage_route_shows_the_size_and_the_warning(
     assert data["repack"]["after_bytes"] is not None
 
 
+async def test_the_size_warning_reports_each_change(rig: Rig) -> None:
+    """TASK-66.21: ``measure`` keeps the git size warning of each code agent
+    for the link snapshot, and reports each change: above the limit, and
+    back at or below it after a higher limit."""
+    # The measure at start runs in the timer task: stop it, so that only
+    # the calls of the test measure.
+    await rig.repos.stop_timer()
+    agent_id = await rig.create()
+    changes: list[str] = []
+    rig.repos.on_size_change = changes.append
+    assert rig.repos.size_warning("no-such-agent") == "unknown"
+    await rig.repos.measure()
+    assert rig.repos.size_warning(agent_id) is None
+    assert changes == [agent_id]
+    await rig.repos.measure()
+    assert changes == [agent_id]
+    git = rig.git(agent_id)
+    await git.commit_files(APP, "Big", {".hagent/big.bin": os.urandom(2 << 20)})
+    await rig.settings(**{"code.repo_git_warning_mb": 1})
+    await rig.repos.measure()
+    warning = rig.repos.size_warning(agent_id)
+    assert isinstance(warning, dict)
+    assert warning["warning_mb"] == 1
+    assert warning["git_mb"] >= 2
+    assert changes == [agent_id, agent_id]
+    await rig.settings(**{"code.repo_git_warning_mb": 100})
+    await rig.repos.maintain()
+    assert rig.repos.size_warning(agent_id) is None
+    assert changes == [agent_id, agent_id, agent_id]
+
+
 async def test_git_size_counts_regular_files_only(tmp_path: Path) -> None:
     (tmp_path / "a").write_bytes(b"x" * 10)
     (tmp_path / "sub").mkdir()

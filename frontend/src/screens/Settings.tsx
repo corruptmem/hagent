@@ -39,6 +39,7 @@ import {
   type Provider,
   type ReasoningEffort,
   type CodeRetention,
+  type PipelineRetention,
   type SandboxLimits,
   type ScopedSettings,
   type SettingName,
@@ -202,6 +203,10 @@ function GeneralTab({
             ])}
             data={data}
           />
+          <DatabaseWarning
+            key={JSON.stringify(data.settings.database_warning_mb ?? null)}
+            data={data}
+          />
           <Diagnostics />
           <SettingsHistory data={raw} />
         </SettingsDefaults>
@@ -256,7 +261,10 @@ function HarnessSettings({ data }: { data: ScopedSettings }) {
           data={data}
         />
         <RetentionSettings
-          key={JSON.stringify(data.settings.code_retention ?? null)}
+          key={JSON.stringify([
+            data.settings.code_retention ?? null,
+            data.settings.pipeline_retention ?? null,
+          ])}
           data={data}
         />
       </SettingsDefaults>
@@ -1154,52 +1162,86 @@ function WorkspaceQuota({ data }: { data: ScopedSettings }) {
 
 // ------------------------------------------------------------ retention
 
-const CODE_RETENTION: readonly [keyof CodeRetention, number, number][] = [
-  ["audit_read_days", 1, 3660],
-  ["audit_reads_per_agent", 1000, 100000000],
-  ["turn_days", 2, 3660],
-  ["turns_per_agent", 100, 10000000],
-  ["trace_days", 1, 3660],
-  ["shadow_write_days", 2, 3660],
+/** One retention setting: its name, its fields with their bounds, and the
+ * text of its section. */
+interface RetentionSpec {
+  name: "code_retention" | "pipeline_retention";
+  fields: readonly [string, number, number][];
+  section: { title: string; intro: string };
+}
+
+const RETENTION_SPECS: readonly RetentionSpec[] = [
+  {
+    // TASK-66.16: the audit and trace rows of code agents.
+    name: "code_retention",
+    fields: [
+      ["audit_read_days", 1, 3660],
+      ["audit_reads_per_agent", 1000, 100000000],
+      ["turn_days", 2, 3660],
+      ["turns_per_agent", 100, 10000000],
+      ["trace_days", 1, 3660],
+      ["shadow_write_days", 2, 3660],
+    ] satisfies readonly [keyof CodeRetention, number, number][],
+    section: SECTION.retention,
+  },
+  {
+    // TASK-219: the turns of pipeline agents.
+    name: "pipeline_retention",
+    fields: [
+      ["turn_days", 1, 3660],
+      ["turns_per_agent", 10, 10000000],
+    ] satisfies readonly [keyof PipelineRetention, number, number][],
+    section: SECTION.pipelineRetention,
+  },
 ];
 
-/** The retention of the audit and trace rows of code agents (TASK-66.16).
- * Each empty field keeps its built-in default. */
+/** The retention setting of the open tab (TASK-66.16, TASK-219). Each empty
+ * field keeps its built-in default. */
 function RetentionSettings({ data }: { data: ScopedSettings }) {
+  const spec = RETENTION_SPECS.find((s) => has(data, s.name));
+  return spec ? <RetentionForm data={data} spec={spec} /> : null;
+}
+
+function RetentionForm({
+  data,
+  spec,
+}: {
+  data: ScopedSettings;
+  spec: RetentionSpec;
+}) {
   const patch = usePatch();
-  const stored = data.settings.code_retention;
-  const defaults = data.defaults.code_retention;
+  const stored = data.settings[spec.name] as Record<
+    string,
+    number | null
+  > | null;
+  const defaults = data.defaults[spec.name] as Record<string, number> | null;
   const [values, setValues] = useState<Record<string, string>>(() =>
     Object.fromEntries(
-      CODE_RETENTION.map(([name]) => [
-        name,
-        numberText(stored?.[name] ?? null),
-      ]),
+      spec.fields.map(([name]) => [name, numberText(stored?.[name] ?? null)]),
     ),
   );
-  if (!has(data, "code_retention")) return null;
-  const paths = CODE_RETENTION.map(([name]) => `code_retention.${name}`);
+  const paths = spec.fields.map(([name]) => `${spec.name}.${name}`);
   const save = () => {
-    const entered = CODE_RETENTION.map(([name]) => values[name]?.trim() ?? "");
+    const entered = spec.fields.map(([name]) => values[name]?.trim() ?? "");
     // Each empty field is null: the built-in default applies.
     const next = entered.every((v) => v === "")
       ? null
-      : (Object.fromEntries(
-          CODE_RETENTION.map(([name], i) => [
+      : Object.fromEntries(
+          spec.fields.map(([name], i) => [
             name,
             entered[i] ? Number(entered[i]) : null,
           ]),
-        ) as unknown as CodeRetention<number | null>);
-    patch.mutate({ code_retention: next });
+        );
+    patch.mutate({ [spec.name]: next });
   };
   return (
     <FormSection
-      legend={SECTION.retention.title}
-      help={SECTION.retention.intro}
+      legend={spec.section.title}
+      help={spec.section.intro}
       paths={paths}
     >
-      {CODE_RETENTION.map(([name, min, max]) => {
-        const path = `code_retention.${name}`;
+      {spec.fields.map(([name, min, max]) => {
+        const path = `${spec.name}.${name}`;
         return (
           <Field key={name} path={path} {...fieldProps(text(path))}>
             <input
@@ -1228,6 +1270,52 @@ function RetentionSettings({ data }: { data: ScopedSettings }) {
         onClick={save}
       >
         Save retention
+      </button>
+    </FormSection>
+  );
+}
+
+/** The database size warning of the general tab (TASK-219). */
+function DatabaseWarning({ data }: { data: ScopedSettings }) {
+  const patch = usePatch();
+  const [value, setValue] = useState(() =>
+    numberText(data.settings.database_warning_mb ?? null),
+  );
+  if (!has(data, "database_warning_mb")) return null;
+  const path = "database_warning_mb";
+  return (
+    <FormSection
+      legend={SECTION.database.title}
+      help={SECTION.database.intro}
+      paths={[path]}
+    >
+      <Field path={path} {...fieldProps(text(path))}>
+        <input
+          id={path}
+          aria-describedby={helpId(path)}
+          type="number"
+          min={0}
+          step="1"
+          placeholder={numberText(data.defaults.database_warning_mb ?? null)}
+          value={value}
+          onChange={(e) => {
+            setValue(e.target.value);
+          }}
+        />
+      </Field>
+      <SettingsError error={patch.error} />
+      <button
+        type="button"
+        className="primary"
+        disabled={patch.isPending}
+        aria-busy={patch.isPending}
+        onClick={() => {
+          patch.mutate({
+            database_warning_mb: value.trim() ? Number(value) : null,
+          });
+        }}
+      >
+        Save warning
       </button>
     </FormSection>
   );

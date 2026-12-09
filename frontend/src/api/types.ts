@@ -533,11 +533,27 @@ export interface AllocationStatus {
   growth?: AllocationSite[];
 }
 
+/** The database size in GET api/diagnostics (TASK-219). `used_bytes` is
+ * the file less its free pages. The file does not get smaller when rows go. */
+export interface DatabaseSize {
+  file_bytes: number | null;
+  wal_bytes: number | null;
+  used_bytes: number;
+  free_bytes: number;
+  page_size: number;
+  /** True while the used size is above `warning_mb` (an HA repair issue). */
+  large: boolean | null;
+  /** The setting `database_warning_mb`; 0 is off. */
+  warning_mb: number | null;
+}
+
 /** GET api/diagnostics. */
 export interface DiagnosticsStatus {
   now: string;
   loop: LoopFigures;
   tracemalloc: AllocationStatus;
+  /** TASK-219: null before the first read. An older app has no field. */
+  database?: DatabaseSize | null;
 }
 
 /** PATCH api/diagnostics. */
@@ -1008,6 +1024,18 @@ export interface SettingValues {
    * (TASK-66.16). Each null: the built-in default. An older app has no
    * field. */
   code_retention?: CodeRetention<number | null> | null;
+  /** The retention of the turns of pipeline agents (TASK-219). Each null:
+   * the built-in default. An older app has no field. */
+  pipeline_retention?: PipelineRetention<number | null> | null;
+  /** General: the used database size in MiB above which HA shows a repair
+   * issue (TASK-219); 0 is off. An older app has no field. */
+  database_warning_mb?: number | null;
+}
+
+/** The fields of the `pipeline_retention` setting (TASK-219). */
+export interface PipelineRetention<T = number> {
+  turn_days: T;
+  turns_per_agent: T;
 }
 
 /** The fields of the `code_retention` setting (TASK-66.16). */

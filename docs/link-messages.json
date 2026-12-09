@@ -1,9 +1,9 @@
 {
-  "_comment": "Example messages of the integration link, protocol 1, revision 12 (see docs/link.md). The app tests check that the app sends messages with these keys. The integration tests replay them from a fake app. IDs and values are placeholders.",
+  "_comment": "Example messages of the integration link, protocol 1, revision 14 (see docs/link.md). The app tests check that the app sends messages with these keys. The integration tests replay them from a fake app. IDs and values are placeholders.",
   "hello": {
     "type": "hello",
     "protocol": 1,
-    "revision": 12,
+    "revision": 14,
     "installation_id": "installation-1",
     "agents": [
       {
@@ -61,7 +61,14 @@
       "low": false,
       "balance_usd": 42.5,
       "threshold_usd": 5.0
-    }
+    },
+    "database": {
+      "large": false,
+      "used_mb": 1800.0,
+      "file_mb": 2400.0,
+      "threshold_mb": 4096
+    },
+    "installation_budgets": []
   },
   "agent": {
     "type": "agent",
@@ -239,5 +246,32 @@
       "balance_usd": 3.25,
       "threshold_usd": 5.0
     }
+  },
+  "database": {
+    "type": "database",
+    "database": {
+      "large": true,
+      "used_mb": 5120.0,
+      "file_mb": 12000.0,
+      "threshold_mb": 4096
+    }
+  },
+  "installation_budgets": {
+    "type": "installation_budgets",
+    "installation_budgets": [
+      {
+        "scope": "installation",
+        "harness": "code",
+        "budget_usd": 5.0,
+        "spent_usd": 5.02,
+        "resets_at": "2026-12-10T00:00:00+00:00"
+      },
+      {
+        "scope": "no_agent",
+        "budget_usd": 1.0,
+        "spent_usd": 1.0,
+        "resets_at": "2026-12-10T00:00:00+00:00"
+      }
+    ]
   }
 }

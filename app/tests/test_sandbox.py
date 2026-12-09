@@ -29,16 +29,19 @@ from hagent_app.agents.definition import AgentDefinition
 from hagent_app.code.test_runs import RG_CONFIG, env_of_test_runs, script_of_test_run
 from hagent_app.pipeline.rules.python import rule_uid_key
 from hagent_app.sandbox import seccomp
+from hagent_app.sandbox import service as sandbox_service
 from hagent_app.sandbox.checks import NETWORK_CHECKS, check_code, isolation_report
 from hagent_app.sandbox.launcher import (
     CODE_DIR,
     REPO_MOUNT,
     SANDBOX_ENV,
+    LimitName,
     Limits,
     RunResult,
     Runtime,
     SandboxStartError,
     _hint_from,
+    _result_hint,
     _Sampler,
     bwrap_argv,
     command_for,
@@ -506,14 +509,32 @@ async def test_no_workspace_file_runs_because_of_its_name(
 
 
 async def test_cpu_time_limit_stops_the_run(
-    runtime: Runtime, tmp_path: Path, workspaces: Workspaces, db: Database
+    runtime: Runtime,
+    tmp_path: Path,
+    workspaces: Workspaces,
+    db: Database,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    # Review N3: the launcher gets the CPU limit of the effective limits. A
+    # wrong mapping below the wall limit would also end with cpu_time.
+    launched: list[Limits] = []
+    real_run = run
+
+    async def spy(rt: Runtime, launch: Limits, **kwargs: Any) -> RunResult:
+        launched.append(launch)
+        return await real_run(rt, launch, **kwargs)
+
+    # After the probe of ``sandbox_for``: it launches with its own limits.
     sandbox = await sandbox_for(runtime, tmp_path / "data", db)
+    monkeypatch.setattr(sandbox_service, "run", spy)
     data = await sandbox.run(
         workspaces.get(AGENT_A), limits(cpu_seconds=1), "bash", "while :; do :; done"
     )
+    assert [launch.cpu_seconds for launch in launched] == [1]
+    # Only the kernel sends SIGXCPU (RLIMIT_CPU), so the limit proves that the
+    # CPU limit stopped the run and the wall limit (20 s) did not. The wall
+    # seconds are no proof: on a loaded host 1 s of CPU time takes longer.
     assert data["limit"] == "cpu_time"
-    assert data["seconds"] < 5
 
 
 async def test_wall_time_limit_stops_the_run_and_every_process(
@@ -581,6 +602,13 @@ async def test_a_file_cannot_pass_the_free_quota(
         "python",
         "open('big.bin', 'wb').write(b'x' * (2 * 1024 * 1024))",
     )
+    # The quota watch counts disk blocks: under load a metadata block can
+    # make it stop the run after the write failed. The hint stays then
+    # (TASK-217). Name any other limit on a failure.
+    assert data["limit"] in (None, "workspace_quota"), {
+        k: data.get(k)
+        for k in ("limit", "seconds", "used_bytes", "exit_code", "notes", "stderr")
+    }
     assert data["limit_hint"] == "file_size"
     assert "File too large" in data["stderr"]
     # The file stops at the free quota; folder blocks can add a few KiB.
@@ -1274,6 +1302,55 @@ def test_io_eagain_text_of_a_passing_run_is_no_process_hint(text: bytes) -> None
     # failed run.
     assert _hint_from(0, text) is None
     assert _hint_from(1, text) == "processes"
+
+
+def test_only_the_quota_watch_keeps_the_hint() -> None:
+    # TASK-217: the quota watch can stop a run after a write failed at the
+    # file size limit. The hint keeps that cause. Each other limit that
+    # stopped the run names the cause itself.
+    text = b"OSError: [Errno 27] File too large\n"
+    assert _result_hint(None, 1, text) == "file_size"
+    assert _result_hint("workspace_quota", 137, text) == "file_size"
+    assert _result_hint("wall_time", 137, text) is None
+    assert _result_hint("file_size", 153, text) is None
+    assert _result_hint("workspace_quota", 137, b"") is None
+
+
+async def test_a_quota_stop_after_a_file_size_error_keeps_the_hint(
+    runtime: Runtime, tmp_path: Path
+) -> None:
+    # TASK-217, lead decision (option 2): the watch stops the run with
+    # workspace_quota after the write failed with EFBIG. The result keeps
+    # the file size hint.
+    workspace = tmp_path / "ws"
+    workspace.mkdir()
+    if runtime.as_root:
+        give_to(workspace, UID_BASE)
+    code = (
+        "import sys, time\n"
+        "try:\n"
+        "    open('big.bin', 'wb').write(b'x' * (2 * 1024 * 1024))\n"
+        "except OSError as err:\n"
+        "    print(f'OSError: {err}', file=sys.stderr, flush=True)\n"
+        "open('failed', 'w').close()\n"
+        "time.sleep(30)\n"
+    )
+
+    async def watch() -> LimitName | None:
+        return "workspace_quota" if (workspace / "failed").exists() else None
+
+    result = await run(
+        runtime,
+        Limits(file_bytes=1024 * 1024, wall_seconds=25),
+        workspace=workspace,
+        outer_uid=UID_BASE,
+        language="python",
+        code=code,
+        watch=watch,
+        watch_seconds=0.1,
+    )
+    assert result.limit == "workspace_quota", result
+    assert result.limit_hint == "file_size", result.stderr
 
 
 def test_the_status_counts_private_memory_in_ram_and_in_swap() -> None:

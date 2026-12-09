@@ -1,0 +1,1 @@
+- Sandbox: when the workspace quota stops a run after a write failed at the file size limit, the run result keeps the hint `file_size` (TASK-217).

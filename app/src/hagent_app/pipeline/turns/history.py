@@ -816,13 +816,25 @@ class TurnHistory:
         """The agent that owns the turn, or ``None``. Reads no other field.
 
         A test invocation (dry run) is not part of the history, so it has no
-        owner here, and ``memory.read_turn`` refuses it.
+        owner here, and ``memory.read_turn`` refuses it. A turn that the
+        retention deleted (TASK-219) has the owner of the history entry that
+        names it: ``read_turn`` then returns ``None``.
         """
-        row = await self.db.run(
-            lambda c: c.execute(
+
+        def run(conn: sqlite3.Connection) -> Any:
+            row = conn.execute(
                 "SELECT agent_id FROM turns WHERE id = ? AND dry_run = 0", (turn_id,)
             ).fetchone()
-        )
+            if row is not None:
+                return row
+            if conn.execute("SELECT 1 FROM turns WHERE id = ?", (turn_id,)).fetchone():
+                return None
+            return conn.execute(
+                "SELECT agent_id FROM history_entries WHERE turn_id = ? LIMIT 1",
+                (turn_id,),
+            ).fetchone()
+
+        row = await self.db.run(run)
         return None if row is None else str(row[0])
 
     async def read_turn(

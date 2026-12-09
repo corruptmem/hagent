@@ -476,7 +476,8 @@ class GitFetcher:
             await self._run(
                 self.fetch_command(checked, ref, pinned), env, repo=repo, watch=True
             )
-            if _folder_size(repo) > self._max_repo_bytes:
+            # The walk reads each file of the clone: a thread, not the loop.
+            if await asyncio.to_thread(_folder_size, repo) > self._max_repo_bytes:
                 msg = f"the repository data is larger than {self._max_repo_bytes} bytes"
                 raise FetchError(msg, "too_large")
             commit = (
@@ -592,7 +593,7 @@ class GitFetcher:
         """Stop git when the clone folder grows past the byte limit."""
         while process.returncode is None:
             await asyncio.sleep(0.25)
-            if _folder_size(repo) > self._max_repo_bytes:
+            if await asyncio.to_thread(_folder_size, repo) > self._max_repo_bytes:
                 process.hagent_too_large = True
                 _kill(process)
                 return

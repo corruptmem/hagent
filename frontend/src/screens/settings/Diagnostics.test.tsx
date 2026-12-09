@@ -115,6 +115,31 @@ describe("Diagnostics", () => {
     expect(status.textContent).toContain("Stalls: 1");
   });
 
+  it("shows the database size and its warning (TASK-219)", async () => {
+    fakeApi((call) =>
+      call.method === "GET" && call.path === "/api/diagnostics"
+        ? ok({
+            ...DIAGNOSTICS,
+            database: {
+              file_bytes: 12 * 1024 * MIB,
+              wal_bytes: 4 * MIB,
+              used_bytes: 5 * 1024 * MIB,
+              free_bytes: 7 * 1024 * MIB,
+              page_size: 4096,
+              large: true,
+              warning_mb: 4096,
+            },
+          })
+        : undefined,
+    );
+    const box = await section();
+    const status = await within(box).findByRole("status", {
+      name: "Database size",
+    });
+    expect(status.textContent).toContain("Database: 5.4 GB used");
+    expect(status.textContent).toContain("HA shows a repair issue");
+  });
+
   it("changes the threshold and the trace through PATCH", async () => {
     const api = fakeApi((call) =>
       call.method === "PATCH" && call.path === "/api/diagnostics"
