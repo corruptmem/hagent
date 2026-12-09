@@ -944,7 +944,6 @@ def _worker_config(tmp_path: Path) -> WorkerConfig:
         tree=Path("/data/agents/x/tree"),
         run_tree=run,
         build=Path("/data/envs/x/b-1"),
-        protected=("core.toml", "env/pyproject.toml", "env/uv.lock"),
         wall_seconds=60.0,
         cpu_seconds=30.0,
         memory_mb=4096,
@@ -1007,19 +1006,9 @@ def test_the_launch_argv_of_a_worker_and_of_a_one_off_run(tmp_path: Path) -> Non
         "/repo",
     ]
     assert worker[worker.index("--chdir") + 1] == "/repo"
-    protected = worker.index(str(tmp_path / "run/protected/core.toml"))
-    assert worker[protected - 1] == "--ro-bind"
-    assert worker[protected + 1] == "/repo/core.toml"
-    assert worker.index("--bind") < protected
-    # env/ is one read-only folder bind, so the worker cannot rename it.
-    env = worker.index(str(tmp_path / "run/protected/env"))
-    assert worker[env - 1 : env + 2] == [
-        "--ro-bind",
-        str(tmp_path / "run/protected/env"),
-        "/repo/env",
-    ]
-    assert worker.index("--bind") < env
-    assert "/repo/env/uv.lock" not in worker
+    # TASK-216: no file of the tree is a read-only bind of the operator.
+    assert not any("run/protected" in arg for arg in worker)
+    assert "/repo/env" not in worker
     assert worker[-9:] == [
         "/usr/local/bin/python3.14",
         "-I",

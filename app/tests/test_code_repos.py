@@ -49,7 +49,6 @@ from hagent_app.repos.render import (
     AGENT_TOML,
     AGENTS_MD,
     LOCK,
-    PROTECTED_PATHS,
     PYPROJECT,
     core_block,
     core_data,
@@ -629,7 +628,6 @@ async def test_links_and_folders_in_place_of_protected_files(api: Api) -> None:
     await api.flag(True)
     agent = await api.create(kind="code")
     tree = api.tree(agent)
-    approved = {p: (tree / p).read_bytes() for p in PROTECTED_PATHS}
     secret = api.ctx.config.data_dir / "options.json"
     secret.write_text('{"secret": "app-secret-value"}')
     outside = api.ctx.config.data_dir / "outside"
@@ -657,9 +655,6 @@ async def test_links_and_folders_in_place_of_protected_files(api: Api) -> None:
     kinds = {e["kind"] for e in await api.service.events(agent["id"])}
     assert kinds == {"protected_file_restored"}
     assert (tree / AGENT_TOML).is_symlink()
-    for path, data in approved.items():
-        assert not (tree / path).is_symlink()
-        assert (tree / path).read_bytes() == data
     assert not (tree / "env").is_symlink()
     # The app files stay as they were, and no event holds their content.
     assert secret.read_text() == '{"secret": "app-secret-value"}'
@@ -920,6 +915,29 @@ async def test_operator_commit_holds_the_approved_bytes(api: Api) -> None:
     # No temporary index stays in the git directory.
     paths = api.service.paths(agent["id"])
     assert not list(paths.git_dir.glob("index.hagent-*"))
+
+
+async def test_app_and_operator_commits_keep_the_mode_of_main(api: Api) -> None:
+    """TASK-216: with no ``executable``, a commit keeps the mode of each file
+    of main, and a new file gets 100644. An explicit set decides the mode."""
+    await api.flag(True)
+    agent = await api.create(kind="code")
+    git = api.git(agent)
+
+    async def mode(path: str) -> str:
+        return (await git.text("ls-tree", BRANCH_REF, "--", path)).split(" ", 1)[0]
+
+    await git.commit_files(
+        APP, "Executable", {"bin/run.sh": b"one\n"}, executable={"bin/run.sh"}
+    )
+    assert await mode("bin/run.sh") == "100755"
+    await git.commit_files(
+        APP, "Bytes", {"bin/run.sh": b"two\n", "bin/new.txt": b"new\n"}
+    )
+    assert await mode("bin/run.sh") == "100755"
+    assert await mode("bin/new.txt") == "100644"
+    await git.commit_files(APP, "Plain", {"bin/run.sh": b"three\n"}, executable=())
+    assert await mode("bin/run.sh") == "100644"
 
 
 # ----------------------------------------------------------- hardened git

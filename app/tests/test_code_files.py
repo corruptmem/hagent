@@ -1862,14 +1862,6 @@ async def test_each_layer_of_remove_path_refuses_a_protected_path(rig: Rig) -> N
     assert _protected(rig, agent) == before
 
 
-def test_no_part_of_the_tree_is_protected_but_the_root() -> None:
-    """TASK-109: ``env`` is no protected part; the judge checks it."""
-    from hagent_app.code.repo_workspace import protected_part  # noqa: PLC0415
-
-    for parts in (["env", "pyproject.toml"], ["ENV", "x"], ["env"], ["src", "env"]):
-        assert not protected_part(parts), parts
-
-
 @pytest.mark.parametrize("timeout", [float("inf"), float("nan"), 0.0, -1.0])
 async def test_a_bad_timeout_is_refused_before_the_run_counts(
     rig: Rig,

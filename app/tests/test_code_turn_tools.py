@@ -655,6 +655,34 @@ async def test_git_restore_writes_files_of_a_commit(turn: Turn) -> None:
     assert entries and entries[0].status == "ok"
 
 
+async def test_git_restore_keeps_the_executable_bit(turn: Turn) -> None:
+    """TASK-216: a restore writes a file of mode 100755 as a file that its
+    owner can run, so a restore then a commit keeps the mode 100755. A file
+    of mode 100644 stays not executable."""
+    agent = await turn.agent()
+    tree = turn.tree(agent)
+    git = turn.repos.git(agent.id)
+    turn.write(agent, "bin/run.sh", "echo one\n")
+    (tree / "bin/run.sh").chmod(0o755)
+    await git.commit(GIT_OPERATOR, "An executable file")
+    head = await turn.head(agent)
+    assert head is not None
+    turn.write(agent, "bin/run.sh", "BROKEN\n")
+    (tree / "bin/run.sh").chmod(0o600)
+    (tree / "src/agent/__init__.py").chmod(0o700)
+    result = await turn.call(
+        agent, "git.restore", {"ref": head[:10], "paths": ["bin", "src"]}
+    )
+    assert result.ok, result
+    assert (tree / "bin/run.sh").stat().st_mode & 0o777 == 0o700
+    assert (tree / "src/agent/__init__.py").stat().st_mode & 0o777 == 0o600
+    turn.write(agent, "src/agent/__init__.py", "X = 2\n")
+    result = await turn.call(agent, "git.commit", {"message": "work"})
+    assert result.ok and unframe(result.data)["commit"] is not None, result
+    assert await _main_mode(turn, agent, "bin/run.sh") == "100755"
+    assert await git.blob("bin/run.sh") == b"echo one\n"
+
+
 async def test_git_restore_refuses_protected_and_outside_paths(turn: Turn) -> None:
     """AC4: a protected path, a traversal and an absolute path elsewhere are
     refused; a symlink to the tree of another agent is replaced, not
@@ -1568,7 +1596,9 @@ async def test_any_other_error_of_a_turn_tool_is_framed(
     which names the path) has its details in a frame too."""
     from hagent_app.repos.tree import TreeError  # noqa: PLC0415
 
-    def fail(_tree: Path, path: str, _data: bytes, _owner: int | None) -> None:
+    def fail(
+        _tree: Path, path: str, _data: bytes, _owner: int | None, **_kw: bool
+    ) -> None:
         msg = f"cannot write {FORGED}: denied"
         raise TreeError(msg)
 

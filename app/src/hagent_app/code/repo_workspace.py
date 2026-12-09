@@ -10,26 +10,23 @@ history of earlier turns still names this workspace.
 
 Terms:
 
-- **Protected part**: the first part of a tree path that names a protected
-  file or folder: ``core.toml``, ``OPERATOR.md`` or ``env``
-  (``PROTECTED_TOPS``). The operator owns these (design-code-first 7.1).
 - **Brain part**: the first part ``.hagent`` of a brain path
   (``repos/brain.py``). Only the app writes it (TASK-66.18). The backend
-  refuses it as it refuses a protected part, with its own message.
+  refuses it.
 
 Reads follow the rules of design-code-first 5.4 in any file mode
 (``TreeBackend``): the code of the agent sets the modes of its own files, so
-the 0600 rule of the protected-file sync does not apply (TASK-66.8 note N3).
+the 0600 rule of the sync does not apply (TASK-66.8 note N3).
 
 Writes go through ``repos/tree.py``: atomic, with no symlink followed, and
 as the outer UID of the agent (design-code-first 9.4 "Ownership"). The
 backend refuses a write, a new folder and a removal of each path with a
-protected part. This is the last of the three layers of the file tools:
-``FileSystem`` marks the protected paths read-only, the tool executor
-refuses them in ``authorize`` (``tools/tree_tools.py``), and this backend
-refuses them again. A check of the last part only is not enough:
-``write_file`` replaces each entry that is in the way, so a write of
-``env/x/y`` or ``core.toml/x`` would remove a protected file.
+brain part. This is the last of the three layers of the file tools:
+``FileSystem`` marks the brain paths read-only, the tool executor refuses
+them in ``authorize`` (``tools/tree_tools.py``), and this backend refuses
+them again. A check of the last part only is not enough: ``write_file``
+replaces each entry that is in the way, so a write of ``.hagent/x/y`` would
+remove a brain file.
 
 Two backends:
 
@@ -69,19 +66,12 @@ from pydantic_ai.workspaces import (
 from hagent_app.code.tree_workspace import MAX_READ_BYTES, ROOT, TreeBackend, tree_path
 from hagent_app.repos import tree as tree_files
 from hagent_app.repos.brain import BRAIN_DIR, BRAIN_TOPS, refuses_agent_write_parts
-from hagent_app.repos.render import PROTECTED_PATHS
 from hagent_app.sandbox.service import usage
 
 if TYPE_CHECKING:
     from pydantic_ai import RunContext
     from pydantic_ai.messages import WorkspaceRef
 
-# The first parts of the protected paths: the top-level files and the
-# ``env`` folder (design-code-first 7.2 point 1 binds the whole folder).
-PROTECTED_TOPS: frozenset[str] = frozenset(p.split("/", 1)[0] for p in PROTECTED_PATHS)
-# The same parts in lower case. The compare ignores case, as the read-only
-# patterns of the harness do (review 66.8.3 N6).
-_PROTECTED_LOWER: frozenset[str] = frozenset(top.lower() for top in PROTECTED_TOPS)
 # The most parts of a tree path. A deeper path is refused: each part of a
 # new path is a new folder (review 66.8.3 S2).
 MAX_PATH_PARTS = 64
@@ -99,19 +89,13 @@ type CommandRunner = Callable[
 ]
 
 
-# The first parts that no tool of the agent writes: the protected parts and
-# the brain part.
-READ_ONLY_TOPS: frozenset[str] = PROTECTED_TOPS | BRAIN_TOPS
+# The first parts that no tool of the agent writes: the brain part.
+READ_ONLY_TOPS: frozenset[str] = BRAIN_TOPS
 # The message of a refused write of a brain path.
 BRAIN_REFUSAL = (
     "{path} is a file of the conversation history, and only the app writes "
     "it. Read and search it; keep your own notes in knowledge/."
 )
-
-
-def protected_part(parts: Sequence[str]) -> bool:
-    """True if the tree path ``parts`` starts with a protected part."""
-    return bool(parts) and parts[0].lower() in _PROTECTED_LOWER
 
 
 def new_entries(tree: Path, parts: Sequence[str]) -> int:
@@ -175,7 +159,7 @@ def room_error(
 def writable_parts(path: str) -> list[str]:
     """The tree parts of ``path`` for a change. Raise ``PermissionError``
     for a path outside the tree, for the tree root, and for a path with a
-    protected part."""
+    brain part."""
     parts = tree_path(path)
     if parts is None:
         msg = f"the path is outside the working tree: {path}"
@@ -188,12 +172,6 @@ def writable_parts(path: str) -> list[str]:
         raise PermissionError(msg)
     if refuses_agent_write_parts(parts):
         raise WorkspaceReadOnlyError(BRAIN_REFUSAL.format(path=path))
-    if protected_part(parts):
-        msg = (
-            f"{path} is a protected file of the operator. Write a change "
-            "request in requests/ to ask for a change."
-        )
-        raise WorkspaceReadOnlyError(msg)
     return parts
 
 
@@ -401,14 +379,12 @@ __all__ = [
     "BRAIN_REFUSAL",
     "MAX_PATH_PARTS",
     "MAX_WRITE_BYTES",
-    "PROTECTED_TOPS",
     "READ_ONLY_TOPS",
     "ROOT",
     "RepoCommands",
     "RepoFiles",
     "RepoWorkspace",
     "new_entries",
-    "protected_part",
     "room_error",
     "tree_usage",
     "writable_parts",

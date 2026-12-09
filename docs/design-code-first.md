@@ -271,14 +271,17 @@ file during the commit cannot change what the commit holds.
   shows it. The commit holds blobs only, so an
   embedded repository never becomes a gitlink. git does not list a FIFO,
   so the commit leaves it out. After the commit, the index of the
-  repository names the new commit. The protected files keep the content of
-  `main`: only the operator commits them.
+  repository names the new commit. The brain files keep the content of
+  `main`: only the app commits them. The commits of the app and of the
+  operator keep the mode of each file of `main`, and a new file gets
+  100644.
 - Each commit is a reload point with the reason `commit`. The wake service
   counts it as a reload of the turn (`TURN_RELOADS`), as `code_reload` and
   `turn_end`.
 - `git.restore` reads each file of the commit with `ls-tree` and
   `cat-file`, and writes it with `repos/tree.write_file` as the outer UID.
-  It refuses a protected path, skips a symlink and an embedded repository
+  A file of mode 100755 gets the mode 0700, each other file 0600, so a
+  later commit keeps the mode of the commit. It refuses a brain path, skips a symlink and an embedded repository
   of the commit, and checks the tree quota. A restore that changes an
   existing file below `state/` needs the current hash of the file in
   `expected_hashes` (section 9.6). The hash is the hash of the file tools:
@@ -724,8 +727,10 @@ reload. The rules (`code/guard_service.py`, `GuardChecker.deterministic`):
 - A private skill does not take the name of a library skill or an app
   skill.
 
-A rejected change goes back to the accepted bytes, and the result tells
-the agent why. An accepted `[core]` is a new definition version, and
+The guard checks bytes only. A change of the executable bit alone (git
+mode 100755 or 100644) needs no check, and the commit takes the mode of
+the tree. A rejected change goes back to the accepted bytes, and the
+result tells the agent why. An accepted `[core]` is a new definition version, and
 accepted dependencies go through the environment steps of section 8.3.
 The app records each change with its verdict and its **flags**: facts of
 the change that the app finds with no model, for example `reach` (a wider
