@@ -108,7 +108,7 @@ Accepted costs:
   settings stay common. Models per job type, budgets, quotas, guardrails
   and limits are settings of each harness, on a Settings tab of that
   harness. The surface still enforces budgets and limits; only the values
-  are per harness. Backlog: TASK-212.
+  are per harness. Backlog: TASK-208.4.
 
 - ADR 2026-11-28 "Make agents code-first" (the code harness).
 - ADR 2026-12-08 "Add a sandbox harness with a minimal outer shell" (the
