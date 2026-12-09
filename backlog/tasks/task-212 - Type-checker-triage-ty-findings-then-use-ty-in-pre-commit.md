@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-09 02:11'
-updated_date: '2026-12-09 17:27'
+updated_date: '2026-12-09 17:29'
 labels:
   - tooling
 dependencies: []
@@ -47,6 +47,8 @@ Hook: ty replaces mypy in pre-commit (scripts/heavy, typecheck class, uvx ty@1.3
 Measured: mypy cold 68.5 s 1.41 GB (nice 19 under lock), warm 2.5 s 0.21 GB, 647 files; ty 1.0-2.9 s 0.37 GB. Note in docs/tooling.md.
 
 Validation: uvx ty@1.3.0 check --error-on-warning: All checks passed (app/src, client/src). pre-commit run ty: Passed. mypy strict (647 files): no issues. ruff check and format: clean. Full app suite (pytest-slot b212): 5688 passed, 29 skipped, 1 failed. The failure is test_a_default_agent_with_an_open_goal_renders_within_the_bound (instructions 17057 > 17000). It fails the same way on the branch base ded5ef8b and passes on main 300dd66f, so it does not come from this branch.
+
+Merge check: git merge-tree main(300dd66f) HEAD has no conflicts. ty on the merge result finds 6 invalid-argument-type errors at code/step_log.py:185 (a file main added after the base; ty does not narrow through all()). Fix or suppress that line in the merge, or the new hook fails each commit.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary
