@@ -284,7 +284,11 @@ class RemotePusher:
         async with self._lock(agent_id):
             state = await self._for_url(git_dir, config)
             retry = _time(state.retry_at)
-            if retry is not None and self._clock() < retry:
+            now = self._clock()
+            if retry is not None and now < retry:
+                # The timer of the retry can be gone (an app restart) or
+                # early: a new one runs the push at the retry time.
+                self._schedule_retry(agent_id, (retry - now).total_seconds())
                 return state
             if state.visibility is None:
                 state = await self._checked(agent_id, git_dir, config, state)

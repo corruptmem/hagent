@@ -57,6 +57,7 @@ from hagent_app.repos.remote import (
 from hagent_app.settings import SettingsComponent
 from helpers.agents import definition
 from helpers.fake_ha import FakeHA
+from helpers.wait import wait_until
 
 GIT = shutil.which("git") or "git"
 pytestmark = pytest.mark.skipif(shutil.which("git") is None, reason="needs git")
@@ -380,6 +381,54 @@ async def test_a_failure_does_not_block_a_commit_and_retries(
     assert (done.error, done.failures, done.retry_at) == (None, 0, None)
     assert _head_of(missing) == await git.head()
     await pusher.stop()
+
+
+async def test_a_failed_push_retries_by_itself(rig: Rig) -> None:
+    """AC4 with the real clock: the retry timer pushes after the remote is
+    fixed, with no other call. A new pusher (an app restart: no timer) with
+    a stored retry time retries at that time after a nudge."""
+    agent_id = await rig.create()
+    missing = rig.tmp / "later.git"
+    rig.sources.remotes[agent_id] = RemoteConfig(missing.as_uri())
+    rig.sources.secrets[agent_id] = PushSecret("token", TOKEN)
+
+    def pusher(delay: float = 0.05) -> RemotePusher:
+        made = RemotePusher(
+            rig.service,
+            remote=rig.sources.remote,
+            secret=rig.sources.secret,
+            options=PushOptions(
+                protocols=("file",), public_check=False, base_delay=delay
+            ),
+        )
+        rig.service.on_commit = made.nudge
+        return made
+
+    first = pusher()
+    sha = await _commit(rig.service.git(agent_id), 1)
+    await first.idle()
+    state = await first.state(agent_id)
+    assert state is not None and state.failures == 1
+    rig.bare("later.git")
+    await wait_until(lambda: _head_of(missing) == sha)
+    await first.stop()
+
+    # The restart: a failure with a stored retry time 0.5 s ahead, and a
+    # new pusher with no timer. Its nudge comes before the retry time.
+    missing_two = rig.tmp / "other.git"
+    rig.sources.remotes[agent_id] = RemoteConfig(missing_two.as_uri())
+    second = pusher(0.5)
+    failed = await second.push(agent_id)
+    assert failed is not None and failed.retry_at is not None
+    await second.stop()
+    third = pusher(0.5)
+    rig.bare("other.git")
+    third.nudge(agent_id)
+    await third.idle()
+    waiting = await third.state(agent_id)
+    assert waiting is not None and waiting.pushed != sha
+    await wait_until(lambda: _head_of(missing_two) == sha)
+    await third.stop()
 
 
 async def test_the_delay_stops_at_the_maximum(rig: Rig) -> None:

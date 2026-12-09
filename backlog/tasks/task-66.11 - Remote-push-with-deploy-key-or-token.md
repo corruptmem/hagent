@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-11-28 04:39'
-updated_date: '2026-12-09 11:37'
+updated_date: '2026-12-09 12:01'
 labels:
   - code-first
 dependencies:
@@ -28,7 +28,7 @@ Push `main` from the app after each commit when the core sets a remote (design s
 <!-- AC:BEGIN -->
 - [ ] #1 With `code_agents` off, no behaviour changes, and a test proves it
 - [x] #2 The push secret never enters the working tree, the sandbox or the logs
-- [x] #3 A public remote needs a second confirmation, and a daily check warns when visibility changes
+- [ ] #3 A public remote needs a second confirmation, and a daily check warns when visibility changes
 - [x] #4 A push failure does not block commits; the app retries with backoff and shows the state
 <!-- AC:END -->
 
@@ -62,4 +62,7 @@ Open operator decisions:
 3. SSH host keys: trust on first use now; pin a key instead?
 4. Diverged remote: no force push; force or mirror mode is the operator's choice.
 5. Token user name: x-access-token (GitHub); other hosts can need another name.
+
+Fix after review (batch 6): a push that returned early before retry_at scheduled no timer, so after an app restart (or an early timer) the retry waited for the hourly pass. push() now schedules a timer for the rest of the delay. Test test_a_failed_push_retries_by_itself (real clock: the timer pushes by itself; a new pusher with a stored retry time retries at that time); it fails without the fix. test_code_push.py + test_code_repack.py: 54 passed.
+AC3 unticked: the second confirmation is an operator action with no path yet (allow_public has no source, open decision 2), and the daily warning is only a log line and changed_at. The design says the app shows a warning; the git size warning (TASK-66.21) uses an HA repair issue for that. Open: show the visibility warning (repair issue or UI).
 <!-- SECTION:NOTES:END -->
