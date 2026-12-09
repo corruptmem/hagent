@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-08 18:07'
-updated_date: '2026-12-09 17:19'
+updated_date: '2026-12-09 23:17'
 labels:
   - machine
 dependencies:
@@ -51,4 +51,6 @@ Spec TASK-210.2 (docs/design-machine.md, section 3.3): the image loads /opt/hage
 
 Built (branch machine-image): machine-agent/ (default agent: Pydantic AI 2.80 AGUIAdapter on 127.0.0.1:8700, PUT /ports/chat mode agui with retries, model from HAGENT_AGENT_MODEL or the first model of GET /self, anthropic/ keys on the Anthropic path, shell tool with bash -lc, 120 s default and 600 s cap, 16 KiB output cut; history for each thread in /var/lib/hagent-agent with manage_message_history=server, appended under a lock; starter instructions /etc/hagent-agent/instructions.md). deploy/machine/image/ (build.sh, inside.sh, customize.sh, pins.env): mmdebstrap minbase from snapshot 20261208T000000Z in debian:trixie-slim by digest, wheels with --require-hashes from machine-agent/uv.lock, uv 0.13.0 by sha256, service.d and profile.d env loading, /usr/bin/hagent symlink, systemd-modules-load masked, empty machine-id, fixed hostname. Outer shell default image hagent-default (363 MiB unpacked; image_size_mib 512 kept).
 Evidence: machine-agent 10 tests, ruff, strict mypy. Two clean builds byte-identical, fingerprint 4e4919b5e97a9a7b74b7ccbf37ed1027c5fb5dab4a135eb8641c33efc0b01aba (Incus import shows the same). VM test_machine_incus on hagent-default: 19/20; the default agent answers AG-UI chats over the forwarded port, runs a shell command, keeps the thread history; the agent adds a systemd timer through its shell tool, the timer is enabled and runs again after a machine restart. The one failure is the full-disk test: the revert test leaves the btrfs qgroups inconsistent, so the quota does not hold; after a rescan it passes alone (also on debian13 before the rescan it failed). The VM has no qgroup check timer installed.
+
+Review (2026-12-09): merged into main (709265c7) with review fix d68d7685 (httpx2 in instructions.md; tar sets owner 0 and fixed modes). AC #3 evidence is stale: the fix changes the image fingerprint. To do: build twice on the VM (this checkout and a fresh clone with umask 022), compare the fingerprints, record the new value here, and re-import the image. Review leftovers L2/L3 are in a follow-up subtask of TASK-210.
 <!-- SECTION:NOTES:END -->
