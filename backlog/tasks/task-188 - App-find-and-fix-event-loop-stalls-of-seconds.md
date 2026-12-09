@@ -8,7 +8,6 @@ updated_date: '2026-12-09 07:59'
 labels:
   - performance
   - app
-  - observing
 dependencies: []
 ordinal: 231000
 ---
