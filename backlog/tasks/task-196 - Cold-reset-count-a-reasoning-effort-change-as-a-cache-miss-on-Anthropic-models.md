@@ -6,8 +6,10 @@ title: >-
 status: To Do
 assignee: []
 created_date: '2026-12-07 09:39'
+updated_date: '2026-12-09 13:28'
 labels:
   - feature
+  - waiting-operator
 dependencies:
   - TASK-194
 priority: low
