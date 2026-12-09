@@ -21,7 +21,9 @@ Terms:
 The rules, with the fields of the ``code_retention`` setting:
 
 - ``tool_audit``, permitted reads: older than ``audit_read_days``, or
-  past the newest ``audit_reads_per_agent`` rows of the agent.
+  past the newest ``audit_reads_per_agent`` rows of the agent. A service
+  call on the read path counts as a read. A would-be write that shadow mode
+  records does not (``ToolExecutor._record_shadow``).
 - ``tool_audit``, legacy reads: older than ``audit_read_days``.
 - ``code_turn_tool_calls``: the turn started more than ``trace_days``
   ago, or the turn goes.
@@ -194,7 +196,12 @@ def split_turn_id(invocation_id: str) -> tuple[str, int] | None:
 def pruned_turn(conn: sqlite3.Connection, invocation_id: str) -> dict[str, Any] | None:
     """The pruned state of a turn that the prune deleted: its agent ID and
     turn ID. ``None`` when the ID names no such turn: the turn exists, or the
-    prune never reached it."""
+    prune never reached it.
+
+    Turn IDs are global and the marks are per agent, so the function does
+    not prove that the turn was of this agent. A deleted turn ID of agent B
+    under the mark of agent A gives a pruned state for A. This is accepted:
+    the ID was never a real ID of A, and the answer leaks nothing of B."""
     parts = split_turn_id(invocation_id)
     if parts is None:
         return None

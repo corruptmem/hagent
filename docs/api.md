@@ -5378,7 +5378,7 @@ The settings:
 | `job_models` | The default model of each job of a code agent (TASK-168). A **job** is a part of a code turn that makes model calls of its own (see `models.jobs` in "Agent definition"). The value is an object. Each key is a job: `compaction`, `chat_compaction`, `advisor`, `trajectory_judge`, `smart_search`, `file_understanding` or `goal_verify`, or `sub_agent`. `sub_agent` is the model of a sub-agent of `delegate_task` and of a helper of `run_workflow` when the agent names no model; a definition has no such job. Each value is `{"provider", "model", "reasoning_effort"}` (`openai` or `openrouter`; `reasoning_effort` is optional) or `"chat"`. `"chat"` uses the chat model of the agent (`models.chat`). A job that the object does not name keeps its built-in default. A change replaces the whole stored object, so send each job that must differ from its built-in default. `null` removes the object. The built-in defaults: `{"provider": "openai", "model": "gpt-6-luna", "reasoning_effort": "low"}` for `compaction`, `chat_compaction`, `trajectory_judge`, `smart_search`, `file_understanding` and `sub_agent`; `{"provider": "openrouter", "model": "anthropic/claude-opus-5.5", "reasoning_effort": "high"}` for `advisor`; and `"chat"` for `goal_verify`. The goal verifier judges if the work of the agent is correct, so it keeps the chat model. The advisor is the stronger model that the agent asks before a risky change, so its default is above the chat model. A job model in `models.jobs` of a definition replaces the setting for that agent. A change to a model that the app does not know fails with 422 `model_unknown` at `["job_models", "<job>"]`. When the app does not know the default model, `allowed_models` does not allow it, or its provider has no API key, the job uses the chat model, and the app logs one warning for each job and model. The model of the job `compaction` counts in the context limit of the turns, so a default with a small context window makes the compaction start earlier. |
 | `allowed_models` | The models that agents may use (TASK-109): a list of 1 to 200 patterns `"<provider>/<model>"`, for example `"openai/*"` or `"openrouter/anthropic/claude-*"`. `*` matches any text, also `/`; `?` matches one character; the match is case sensitive. The list has no price limits: the installation daily budget limits cost. A save of a definition whose chat, summary, job or refusal fallback model is not in the list fails with the error type `model_not_allowed` (for a job model at `["models", "jobs", "<job>"]`). A model call that the app charges to an agent with a model out of the list fails before it reaches the provider. `null` allows each model (the default `["*"]`). When the list does not allow the model of the setting `refusal_fallback_model`, that setting counts as `"off"`, so a narrowed list does not stop each turn. The default allows the free variants of OpenRouter (model IDs that end in `:free`). Their providers can log the prompts or train on them, so the operator can narrow the list to keep home data from them. |
 | `pin_notify` | Who gets a notice of a new pin (TASK-158, see "Pin notice settings"). Only the operator changes it. The default is `{"users": [], "services": []}`: no notice. |
-| `code_retention` | The retention of the audit and trace rows of code agents (TASK-66.16, see "Retention of code agent rows"). An object with 6 fields; each field can be `null` for its default. `audit_read_days` (1 to 3,660, default 14) and `audit_reads_per_agent` (1,000 to 100,000,000, default 100,000): the permitted reads from code in the audit log. `turn_days` (2 to 3,660, default 400) and `turns_per_agent` (100 to 10,000,000, default 20,000): the conversation turns. `trace_days` (1 to 3,660, default 30): the tool call index of a turn. `shadow_write_days` (2 to 3,660, default 30): the would-be writes of shadow mode. Only the operator changes it, so that an agent cannot shorten its own audit trail. A change applies at the next prune. |
+| `code_retention` | The retention of the audit and trace rows of code agents (TASK-66.16, see "Retention of code agent rows"). An object with 6 fields; each field can be `null` for its default. `audit_read_days` (1 to 3,660, default 14) and `audit_reads_per_agent` (1,000 to 100,000,000, default 100,000): the permitted reads from code in the audit log. `turn_days` (2 to 3,660, default 400) and `turns_per_agent` (100 to 10,000,000, default 20,000): the conversation turns. The cap can delete turns inside the 366 days of the cost report, and a cap below the turns of one day changes the pacing of turns (see "Retention of code agent rows"). `trace_days` (1 to 3,660, default 30): the tool call index of a turn. `shadow_write_days` (2 to 3,660, default 30): the would-be writes of shadow mode. Only the operator changes it, so that an agent cannot shorten its own audit trail. A change applies at the next prune. |
 | `library_skills_default` | The library skills of a new code agent (TASK-115): a list of at most 50 skill names of the skill library (see "Library skills"), each once. A create of a code agent with `library_skills` `null` gets this list. A change applies only to new agents. `[]`: no library skill. A name that the library does not have, or a name twice, fails with `settings_invalid`. Only the operator changes it. The default is each skill of the library at TASK-115. |
 
 A change takes effect for the next call. It needs no restart.
@@ -6647,14 +6647,27 @@ batch. The setting `code_retention` gives the limits:
 
 A **permitted read** is an audit row of a call from code that the scope
 check allowed, that changes no HA state, writes nothing and is not of an
-audited (`manage`) tool. The rule never deletes an audit row of an HA
+audited (`manage`) tool. A service call on the read path of
+`ha.call_service`, for example a forecast with a response, is a permitted
+read. In shadow mode, the audit row of a recorded would-be write is not a
+permitted read. The rule never deletes an audit row of an HA
 change, of an audited tool or of a denied call. The rule keeps a running
 turn, the newest turn of each agent that is not deleted, and each turn
 that a pin names. A deleted turn takes its row in "Invocations" with it.
 The provider calls stay, so the cost totals stay. The cost report then
-shows the path `none` for the cost of the turn: with the default
-`turn_days` (400), no turn in the window of the report (366 days) goes by
-age.
+shows the cost of the turn under the path `none`.
+
+- The age rule: with the default `turn_days` (400), no turn in the window
+  of the report (366 days) goes by age.
+- The cap: `turns_per_agent` deletes turns by count, also inside that
+  window. An agent with 288 turns each day reaches the default cap
+  (20,000) in about 70 days.
+- The cap can also change the pacing of turns. The wake service reads the
+  turns of the last day. When an agent starts more turns in one day than
+  `turns_per_agent`, a warning can start a turn of its own before 1 day.
+
+The trace of the cache run of a deleted turn (`code-<agent>-<turn>-cache`)
+still answers 200. The app builds it from the provider calls, which stay.
 
 ### Audit log
 

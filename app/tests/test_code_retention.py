@@ -16,6 +16,7 @@ import os
 import sqlite3
 import time
 from collections.abc import AsyncIterator
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -24,12 +25,16 @@ import pytest
 from aiohttp.test_utils import TestClient, TestServer
 from hagent_app.agents import store
 from hagent_app.app import AppContext
-from hagent_app.code import retention
-from hagent_app.code.retention import Policy, prune
-from hagent_app.code.turn_rows import invocation_id
+from hagent_app.code import retention, turn_rows, wake_store
+from hagent_app.code.retention import CodeRetentionComponent, Policy, prune
+from hagent_app.code.turn_rows import ToolCallRecord, invocation_id
+from hagent_app.code.wakes import Wake
+from hagent_app.config import Config
 from hagent_app.http.events import ChangeEvents
 from hagent_app.http.server import HttpServer
 from hagent_app.inspection import InspectComponent
+from hagent_app.inspection.queries import cost
+from hagent_app.settings.component import SettingsComponent
 from hagent_app.settings.model import (
     DEFAULT_CODE_RETENTION,
     OPERATOR_ONLY_SETTINGS,
@@ -43,6 +48,9 @@ from helpers.migrations import before
 from helpers.tools import Harness, harness
 from pydantic import ValidationError
 from test_code_calls import CONTROL_LIGHT, TURN_ON, _calls
+from test_code_shadow import _calls as shadow_calls
+from test_code_shadow import _forecast_handler
+from test_tool_executor import READ_LOUNGE_LIGHT, _add_services, _ro_call
 
 NOW = datetime(2026, 12, 9, 12, 0, tzinfo=UTC)
 POLICY = Policy.from_values({})
@@ -105,42 +113,20 @@ def add_turn(
     status: str = "ok",
     calls: int = 2,
 ) -> int:
-    """A turn row with its invocation row, a chat link and ``calls`` rows
-    of the tool call index, as the wake service writes them."""
-    number = conn.execute(
-        "SELECT COALESCE(MAX(number), 0) + 1 FROM code_turns WHERE agent_id = ?",
-        (agent_id,),
-    ).fetchone()[0]
-    cur = conn.execute(
-        "INSERT INTO code_turns (agent_id, started_at, ended_at, reasons, wake,"
-        " status, number) VALUES (?, ?, ?, '[\"chat\"]', '{}', ?, ?)",
-        (
-            agent_id,
-            started_at,
-            None if status == "running" else started_at,
-            status,
-            number,
-        ),
+    """A turn with its invocation row, a chat link and ``calls`` rows of the
+    tool call index, through the writers of the wake service (review N1)."""
+    chat_id = f"chat-{agent_id}-{started_at}"
+    wake = Wake(chat=[{"invocation_id": chat_id, "text": "hi"}])
+    turn_id = wake_store.start_turn(conn, agent_id, started_at, wake)
+    if status != "running":
+        wake_store.end_turn(conn, turn_id, started_at, status, reloaded=False)
+    records = [
+        ToolCallRecord("read_file", f"c{seq}", {}, ok=True, result="x")
+        for seq in range(calls)
+    ]
+    turn_rows.add_tool_calls(
+        conn, invocation_id(agent_id, turn_id), records, started_at
     )
-    turn_id = int(cur.lastrowid or 0)
-    ident = invocation_id(agent_id, turn_id)
-    conn.execute(
-        "INSERT INTO invocations (id, agent_id, queue_key, source, source_key,"
-        " dry_run, request, created_at, status, path) VALUES (?, ?, ?, 'wake:chat',"
-        " 'wake', 0, '{}', ?, 'ok', 'conversation')",
-        (ident, agent_id, f"{agent_id}/wake", started_at),
-    )
-    conn.execute(
-        "INSERT INTO code_turn_chats (chat_invocation_id, turn_id) VALUES (?, ?)",
-        (f"chat-{turn_id}", turn_id),
-    )
-    for seq in range(calls):
-        conn.execute(
-            "INSERT INTO code_turn_tool_calls (invocation_id, seq, created_at,"
-            " tool, arguments, ok, result, result_chars, cut)"
-            " VALUES (?, ?, ?, 'read_file', '{}', 1, 'x', 1, 0)",
-            (ident, seq, started_at),
-        )
     return turn_id
 
 
@@ -339,6 +325,75 @@ async def test_the_turn_cap_and_the_kept_turns(db: Database) -> None:
     ids = rows["a"]
     assert await db.run(lambda c: left(c, a)) == [ids[1], *ids[5:]]
     assert await db.run(lambda c: left(c, b)) == [rows["lone"]]
+
+
+async def test_the_turn_cap_moves_the_cost_of_a_pruned_turn_to_path_none(
+    db: Database,
+) -> None:
+    """Review S2: the cap deletes turns inside the 366-day window of the
+    cost report, with their invocation rows. The provider calls stay, so
+    the totals stay. The cost of a pruned turn shows under the path
+    ``none``. The docs state this rule."""
+    agent = await make_agent(db, "A")
+
+    def fill(conn: sqlite3.Connection) -> list[int]:
+        ids = [add_turn(conn, agent, at(10 - i)) for i in range(4)]
+        for turn_id in ids:
+            conn.execute(
+                "INSERT INTO provider_calls (started_at, finished_at, budget_day,"
+                " agent_id, provider, call_type, model, status, cost_pusd,"
+                " cost_source, invocation_id) VALUES (?, ?, ?, ?, 'p', 'chat',"
+                " 'm', 'ok', 1000000, 'price_table', ?)",
+                (
+                    NOW.isoformat(),
+                    NOW.isoformat(),
+                    NOW.date().isoformat(),
+                    agent,
+                    invocation_id(agent, turn_id),
+                ),
+            )
+        return ids
+
+    await db.run(fill)
+    since = (NOW - timedelta(days=366)).date().isoformat()
+    before = await db.run(lambda c: cost(c, since, agent))
+    assert before["by_path"] == [{**before["total"], "path": "conversation"}]
+    await prune(db, Policy.from_values({"turns_per_agent": 100}), NOW, pause=0)
+    assert await db.run(lambda c: cost(c, since, agent)) == before
+    # A cap below the floor of the setting shows the effect on 4 turns.
+    await prune(db, replace(POLICY, turns_per_agent=1), NOW, pause=0)
+    after = await db.run(lambda c: cost(c, since, agent))
+    assert after["total"] == before["total"]
+    paths = {r["path"]: r["calls"] for r in after["by_path"]}
+    assert paths == {"none": 3, "conversation": 1}
+
+
+async def test_run_once_reads_the_stored_setting(tmp_path: Path) -> None:
+    """Review N1: the component reads the ``code_retention`` setting through
+    the settings component at each prune."""
+    config = Config(ha_url="http://ha.invalid", ha_token="t", data_dir=tmp_path)  # noqa: S106 - a fake token
+    db = await Database.open(tmp_path / "hagent.db")
+    settings = SettingsComponent(env={})
+    ctx = AppContext(config, db, None, None, "test")  # type: ignore[arg-type]
+    component = CodeRetentionComponent(settings.code_retention, clock=lambda: NOW)
+    try:
+        await settings.start(ctx)
+        await component.start(ctx)
+        await component.stop()
+        agent = await make_agent(db, "A")
+        await db.run(
+            lambda c: [add_audit(c, agent, at(days)) for days in (20, 10, 5, 1)]
+        )
+        report = await component.run_once()
+        # The default (14 days) deletes the read of day 20 only.
+        assert report.deleted == {"tool_audit": 1}
+        await settings.service().update({"code_retention": {"audit_read_days": 3}})
+        report = await component.run_once()
+        # The stored value (3 days) deletes the reads of day 10 and day 5.
+        assert report.deleted == {"tool_audit": 2}
+    finally:
+        await settings.stop()
+        await db.close()
 
 
 async def test_a_running_turn_stops_the_prune(db: Database) -> None:
@@ -543,6 +598,61 @@ async def test_the_executor_flags_only_the_permitted_reads_from_code(
         ("peer.list", "allowed", 1),
         ("ha.get_state", "denied", 0),
     ]
+
+
+@pytest.mark.parametrize("mode", ["live", "shadow"])
+async def test_a_read_path_service_call_is_a_read_until_shadow_records_it(
+    h: Harness, mode: str
+) -> None:
+    """Review S1 and S3: a service call on the read path changes no HA state
+    and writes nothing, so it is a permitted read (``code_read = 1``) and it
+    goes by age. In shadow mode the tool records the call. The recorded
+    audit row has ``code_read = 0``, so it stays while its would-be write
+    points at it, also after the age limit of the reads."""
+    await _add_services(h)
+    _forecast_handler(h)
+    agent = await h.agent(kind="code", mode=mode, **READ_LOUNGE_LIGHT)
+    calls = shadow_calls(h, agent, shadow=mode == "shadow")
+    result = await calls.run("ha.call_service", _ro_call("light.lounge", "get_info"))
+    assert result.ok, result.error
+    assert (result.recorded is not None) == (mode == "shadow")
+
+    def rows(conn: sqlite3.Connection) -> list[tuple[int, str, int]]:
+        return [
+            (r[0], r[1], r[2])
+            for r in conn.execute(
+                "SELECT id, status, code_read FROM tool_audit WHERE agent_id = ?"
+                " AND tool = 'ha.call_service'",
+                (agent.id,),
+            )
+        ]
+
+    [(audit_id, status, flag)] = await h.db.run(rows)
+    assert (status, flag) == (("ok", 1) if mode == "live" else ("dry_run", 0))
+    # The top row of tool_audit always stays (its ID must not come back), so
+    # a later row of another kind goes on top.
+    later = datetime.now(UTC) + timedelta(days=15)
+    await h.db.run(
+        lambda c: add_audit(c, agent.id, later.isoformat(), code_read=0, origin=None)
+    )
+    # 15 days later: past audit_read_days (14), inside shadow_write_days (30).
+    await prune(h.db, POLICY, datetime.now(UTC) + timedelta(days=15), pause=0)
+    left = await h.db.run(rows)
+    links = await h.db.run(
+        lambda c: [
+            r[0]
+            for r in c.execute(
+                "SELECT audit_id FROM code_shadow_writes WHERE agent_id = ?",
+                (agent.id,),
+            )
+        ]
+    )
+    if mode == "live":
+        assert left == []
+        assert links == []
+    else:
+        assert left == [(audit_id, "dry_run", 0)]
+        assert links == [audit_id]
 
 
 # ------------------------------------------------------------ inspect

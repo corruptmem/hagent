@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-11-28 17:32'
-updated_date: '2026-12-09 03:19'
+updated_date: '2026-12-09 03:36'
 labels: []
 dependencies: []
 documentation:
@@ -56,4 +56,6 @@ From the TASK-71 review (S4): add the tables code_turn_tool_calls and code_turn_
 2026-12-08 backlog review: TASK-204 is merged into this task: include code_turns and code_turn_tool_calls (AC of TASK-204: removal by age or a cap per agent, and the inspect API and UI handle a removed turn).
 
 Built on branch code-retention (commit 113de6ff): migration 20261209024912 (tool_audit.code_read, partial index, code_retention marks, legacy pass state), executor flag, code/retention.py (background prune, batches of 1,000 rows, 50 ms pause), operator setting code_retention, deletes of code_wakes and code_fingerprints with the agent, inspect 410 invocation_pruned and calls_pruned, Trace view state. Tests: test_code_retention.py 13 passed; related suites pass after mise run setup; npm run check passes. Benchmark: 1,000,000 rows in 71.6 s, longest batch 115 ms, longest write wait 110 ms. Not merged; report with open questions to the lead.
+
+Fix round of the review (branch code-retention, after a merge of main): S1: the executor writes the audit row of a recorded shadow write with code_read = 0, so it stays while its code_shadow_writes row points at it. A read-path service call without shadow stays a permitted read (code_read = 1), as design 10.2 now states. S2: chosen rule: the turn cap can delete turns inside the 366-day window of the cost report; their cost moves to the path none, and the totals stay. api.md, design 11.3 and the setting text state it; a test pins it. S3: test for the read-path flag, live and shadow, with a prune 15 days later. N1: the turn tests use wake_store.start_turn, end_turn and turn_rows.add_tool_calls; a run_once test reads the stored setting through SettingsComponent. N2: docstring of pruned_turn. N3: one sentence in api.md. N4: the pacing limit is stated in api.md, design 11.3 and the setting defaults; the floor stays 100. N5: TASK-214 is not in this branch; name code_chat_posts in the follow-up task of Q1. N6: no change. The legacy pass is unchanged (optional item 4 of S1 not done). Tests: 631 passed, 2 skipped in the related suites.
 <!-- SECTION:NOTES:END -->

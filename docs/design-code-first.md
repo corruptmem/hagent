@@ -1404,7 +1404,11 @@ tool call of an agent turn, through the current tool executor:
   gets a row, so a loop past the limit cannot fill the database.
 - **Retention.** TASK-66.16. The executor marks a permitted read from
   code: a call that changes no HA state, writes nothing and is not of an
-  audited tool (column `tool_audit.code_read`). A background prune
+  audited tool (column `tool_audit.code_read`). A service call on the
+  read path of `ha.call_service` (for example a forecast with a response)
+  changes no HA state and writes nothing, so it is a read. In shadow mode,
+  a recorded would-be write is not a read: its audit row stays while its
+  `code_shadow_writes` row points at it. A background prune
   (`code/retention.py`) deletes these rows when they are older than
   `audit_read_days` (default 14) or past the newest
   `audit_reads_per_agent` rows of the agent (default 100,000). Both are
@@ -2798,7 +2802,15 @@ shows it as a state. A kept turn with no index gets `calls_pruned`.
 The defaults keep the reads of the app. The rate limits of turns look back
 1 day, and the shadow overlay and `output.set` 24 hours. The cost report
 looks back at most 366 days and joins the invocation row for the path, so
-`turn_days` is 400 by default. The budgets read the provider calls, which
+`turn_days` is 400 by default. The age rule keeps each turn of that window.
+The cap does not: an agent with 288 turns each day (one each 5 minutes)
+reaches 20,000 turns in about 70 days. The cap deletes an older turn with
+its invocation row. Its provider calls stay, so the cost totals stay, but
+the report shows the cost of that turn under the path `none`. The cap can
+also change the pacing of turns. The wake service reads the turns of the
+last day to space issues turns and turns of warnings alone. When an agent
+starts more turns in one day than `turns_per_agent`, the cap deletes some
+of them, and a warning can start a turn before 1 day. The budgets read the provider calls, which
 stay. `logs.read` of an agent reads the audit rows of an invocation: it
 shows the reads of the last 14 days. The prune does not shrink the
 database file: SQLite uses the free pages again.

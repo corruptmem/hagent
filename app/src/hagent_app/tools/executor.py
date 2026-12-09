@@ -513,9 +513,14 @@ class ToolExecutor:
         if recorder is None:
             # Fail closed: a write that the app cannot record does not run.
             return await self._deny(call, SHADOW_UNAVAILABLE, SHADOW_UNAVAILABLE_TEXT)
+        # TASK-66.16: a recorded would-be write keeps its audit row while its
+        # code_shadow_writes row points at it, also on the read path of the
+        # tool (for example a service call with a response).
         try:
             audit_id = await self._audit.begin(
-                call, previous=prepared.previous, previous_note=prepared.previous_note
+                replace(call, code_read=False),
+                previous=prepared.previous,
+                previous_note=prepared.previous_note,
             )
         except Exception:
             _LOG.exception("cannot write the audit log; the call stops")
