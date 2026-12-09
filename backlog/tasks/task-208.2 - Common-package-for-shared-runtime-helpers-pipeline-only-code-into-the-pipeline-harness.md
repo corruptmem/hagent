@@ -3,11 +3,11 @@ id: TASK-208.2
 title: >-
   Common package for shared runtime helpers; pipeline-only code into the
   pipeline harness
-status: In Progress
+status: Done
 assignee:
   - '@claude'
 created_date: '2026-12-08 18:06'
-updated_date: '2026-12-09 01:56'
+updated_date: '2026-12-09 02:45'
 labels:
   - harness
   - app
@@ -28,9 +28,9 @@ Move the helpers that code agents take from turns/ (tool call records, model fac
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 No harness package imports another harness package
-- [ ] #2 The pipeline-only packages live under the pipeline harness; the full suite passes unchanged
-- [ ] #3 A test fails when a harness package imports another harness package
+- [x] #1 No harness package imports another harness package
+- [x] #2 The pipeline-only packages live under the pipeline harness; the full suite passes unchanged
+- [x] #3 A test fails when a harness package imports another harness package
 <!-- AC:END -->
 
 ## Implementation Plan
@@ -49,3 +49,9 @@ Move the helpers that code agents take from turns/ (tool call records, model fac
 <!-- SECTION:NOTES:BEGIN -->
 From the 208.1 review: move HA_WAIT_SECONDS out of router.component (code/harness.py imports it inside a function to avoid a cycle); the pipeline run (_run_pipeline) still lives in the router.
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Shared helpers moved from turns/ to hagent_app/common/. turns/, rules/ and backtest/ moved under pipeline/; the router's pipeline run moved to pipeline/harness.py (PipelineHarness). HA wait constants in router/outage.py. tests/test_harness_imports.py fails on a cross-harness import; tests/test_render_worker_imports.py pins the render worker's module set. Review fixes done; the structural follow-ups are TASK-208.5. Full check: 5145 passed.
+<!-- SECTION:FINAL_SUMMARY:END -->
