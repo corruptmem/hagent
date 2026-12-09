@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-01 00:24'
-updated_date: '2026-12-09 05:08'
+updated_date: '2026-12-09 11:59'
 labels:
   - code-first
   - settings
@@ -22,10 +22,10 @@ Remove for code agents: guardrails.models (D8), budget.max_tool_calls and budget
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 A code agent definition without the removed fields loads and runs; an old one that holds them loads, and the next save drops them
+- [x] #1 A code agent definition without the removed fields loads and runs; an old one that holds them loads, and the next save drops them
 - [ ] #2 Every harness capability is on for every code turn; a test lists them
-- [ ] #3 Worker processes keep fixed internal limits (memory, processes, output) and a test proves a runaway worker still stops
-- [ ] #4 Pipeline agents keep all their settings; a test proves it
+- [x] #3 Worker processes keep fixed internal limits (memory, processes, output) and a test proves a runaway worker still stops
+- [x] #4 Pipeline agents keep all their settings; a test proves it
 <!-- AC:END -->
 
 ## Implementation Plan
@@ -44,4 +44,8 @@ Remove for code agents: guardrails.models (D8), budget.max_tool_calls and budget
 Also remove the installation setting max_workers (I8): workers stop when idle (fixed internal idle time); no installation-wide count.
 
 Branch harness-settings (cc1b710b): plan items 1-3 and the installation part of 5 are done. Removed the settings code_agents and max_workers (4 workers prestart, idle workers stop), the option chat_request_timeout_seconds (fixed 900 s request limit), added code.commit_reminder_hours (default 6), raised repo_git_warning_mb default to 8192. Not done: item 4 (drop budget.max_tool_calls, budget.max_tokens, capabilities.*, worker.* from code definitions). An after-validator on AgentDefinition broke about 140 code tests that toggle capabilities and worker limits per agent; it needs a test seam first. Note that all capabilities on includes refine_output (more model calls). AC3 can cite the runaway-worker tests in test_code_calls.py. No AC checked.
+
+2026-12-09 (branch agent-settings, 626910ea): plan item 4 done. code/fixed.py holds the fixed capability flags (CAPABILITIES) and the fixed internal worker limits (WORKER: 32 threads, 100,000 tool calls and 1000 model calls per invocation, 64 KiB output, idle 30 min, life 24 h or 10,000 invocations). AgentDefinition drops worker and capabilities for every kind (they were never pipeline settings), like approval and wake_up. budget.max_tool_calls and budget.max_tokens became harness fields that only the pipeline takes: a pipeline definition gets the defaults, a code (or machine) definition has None and no dump holds them. Pipeline readers use Budget.tool_calls_limit / tokens_limit. Guard: the capability reach checks and budget.max_tool_calls left the reach lists. Test seam: set_for_tests/clear_for_tests in code/fixed.py; tests/helpers/fixed.py pops capabilities/worker (and capabilities__x, worker__x) from the changes of the agent helpers (helpers/tools.py, helpers/code.py, test_handlers Env) and sets them for the new agent; an autouse fixture clears them. About 140 tests needed no change. Docs: api.md, design-code-first 9.4/11.3/19.1, two app skills; frontend help, form rows, types, fixtures.
+Decision on refine_output: it stays off. TASK-114 (2026-12-02, after the operator decision of 2026-12-01) turned it off because the extra request after each final answer mostly restated the answer with more hedges. That reason still holds, and the design 19.1 now records it. AC2 stays unchecked for the operator: every capability except RefineOutput is on (test_every_capability_but_refine_output_is_on_for_each_code_turn lists them). To turn RefineOutput on, set refine_output = True in code/fixed.py and update that test.
+Evidence: AC1 test_fixed_settings.py (old definition loads; the next save drops the fields); AC3 test_code_calls.py test_the_fixed_tool_call_limit_stops_a_runaway_invocation plus the per-agent runaway tests through the seam; AC4 test_fixed_settings.py test_a_pipeline_agent_keeps_its_turn_limits. Full app suite: 5462 passed, 27 skipped. Frontend check: 668 passed. ruff and mypy clean.
 <!-- SECTION:NOTES:END -->
