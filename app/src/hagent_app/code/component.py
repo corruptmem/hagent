@@ -235,9 +235,9 @@ class CodeComponent:
         # The test invocations that run now, per agent (at most
         # MAX_PARALLEL_TESTS each).
         self._tests: dict[str, int] = {}
-        # The values that a transcript response must never show (API keys,
-        # the link secret). The app binds it after the start of the
-        # settings and the link.
+        # The values that a transcript response and a brain file must never
+        # show (API keys, the HA token, the link secret). The app binds it
+        # after the start of the settings and the link.
         self.secrets: Callable[[], list[str]] = list
 
     def routes(self) -> list[web.RouteDef]:
@@ -651,7 +651,12 @@ class CodeComponent:
             ConversationParts(
                 db=ctx.db,
                 model_for=models,
-                store=lambda _agent_id, root: history_store(root),
+                # The app binds ``secrets`` after this call (TASK-176).
+                store=lambda _agent_id, root: history_store(
+                    root,
+                    secrets=lambda: self.secrets(),  # noqa: PLW0108
+                ),
+                secrets=lambda: self.secrets(),  # noqa: PLW0108
                 migrate=migrate_history,
                 executor=executor,
                 repos=lambda: self._repos.service if self._repos is not None else None,

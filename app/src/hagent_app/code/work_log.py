@@ -29,6 +29,11 @@ Rules:
   ``MAX_ENTRY_CHARS`` and adds a cut mark (TASK-167 review, S4). ``chars``
   keeps the real length of the content. Git keeps the work log of each
   run, so the cut bounds what one tool call adds to git.
+- The store replaces each secret value (``code/redaction.py``) in an
+  entry before it cuts and writes it (TASK-176). Git keeps the work log,
+  and a tool result can hold a secret, for example in a configuration
+  dump. The cut comes after the redaction, so it never keeps the start of
+  a secret.
 - A read parses each file once for each change of its size or time
   (``_parsed``, bounded by ``CACHE_BYTES``). A read of one entry
   (``read_work_log``) opens only the files whose sequence range holds the
@@ -43,14 +48,17 @@ import stat
 import threading
 from collections import OrderedDict
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, cast
 
 import anyio
 import anyio.to_thread
 from pydantic import TypeAdapter, ValidationError
 from pydantic_ai_harness.work_log import WorkLogEntry
 
+from hagent_app.code.redaction import SecretRedactor
+
 if TYPE_CHECKING:
+    from collections.abc import Callable, Iterable
     from pathlib import Path
 
     from pydantic_ai_harness.work_log import WorkLogRecord
@@ -264,9 +272,16 @@ class BrainWorkLogStore:
 
     root: Path
     run: str
+    # The secret values now (``code/redaction.py``). The store replaces
+    # each of them in an entry before it writes it.
+    secrets: Callable[[], Iterable[str]] = tuple
+    _redactor: SecretRedactor = field(init=False, repr=False)
     _keys: dict[str, int] | None = field(default=None, init=False, repr=False)
     _next: int = field(default=1, init=False, repr=False)
     _lock: anyio.Lock = field(default_factory=anyio.Lock, init=False, repr=False)
+
+    def __post_init__(self) -> None:
+        self._redactor = SecretRedactor(self.secrets)
 
     @property
     def path(self) -> Path:
@@ -290,7 +305,7 @@ class BrainWorkLogStore:
             seq = keys.get(record["key"])
             if seq is None:
                 seq = self._next
-                entry = WorkLogEntry(**_cut(record), seq=seq)
+                entry = WorkLogEntry(**_cut(self._redacted(record)), seq=seq)
                 line = _ENTRY.dump_json(entry)
                 await anyio.to_thread.run_sync(self._write_line, line)
                 keys[record["key"]] = seq
@@ -311,6 +326,18 @@ class BrainWorkLogStore:
             for entry in entries
             if start <= entry["seq"] and (stop is None or entry["seq"] < stop)
         ]
+
+    def _redacted(self, record: WorkLogRecord) -> WorkLogRecord:
+        """``record`` with each secret value replaced, before the cut. The
+        key stays: it is the identity of the entry. ``chars`` is the
+        length of the redacted content."""
+        fields = {k: v for k, v in record.items() if k != "key"}
+        clean = self._redactor.value(fields)
+        if clean is fields:
+            return record
+        out = cast("WorkLogRecord", {**clean, "key": record["key"]})
+        out["chars"] = len(out["content"])
+        return out
 
     def locate(self, log_id: str) -> str | None:
         """``None``: the model reads the log with the tools of ``WorkLog``.
