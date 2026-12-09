@@ -4,8 +4,10 @@ title: Remote push with deploy key or token
 status: To Do
 assignee: []
 created_date: '2026-11-28 04:39'
+updated_date: '2026-12-09 12:03'
 labels:
   - code-first
+  - waiting-operator
 dependencies:
   - TASK-66.2
 documentation:
