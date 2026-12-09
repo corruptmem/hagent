@@ -609,7 +609,7 @@ short form. Sections 7.1 and 7.2 describe the earlier design.
 |---|---|---|
 | Models: conversation model, job models (TASK-143, before: summary model). LLM and decision calls from Python take any model that the app knows and that the installation setting `allowed_models` allows (TASK-157) | Operator | `core.toml` |
 | Budgets: daily cost, cost of one turn, cost of the LLM calls of one invocation | Operator | `core.toml` |
-| Limits: invocation wall time, CPU time and memory of the worker, tool calls per invocation, turns per day | Operator | `core.toml` |
+| Limits: invocation wall time, CPU time and memory of the worker (TASK-82.1: the other worker limits, such as tool calls per invocation, are fixed internal limits) | Operator | `core.toml` |
 | Scopes: HA scope, tool groups, knowledge store attachments, peers | Operator | `core.toml` |
 | Outputs allowlist: the maximum number of outputs, and optional allowed key patterns and platforms | Operator | `core.toml` |
 | Approval rules (removed by TASK-159) | Operator | `core.toml` |

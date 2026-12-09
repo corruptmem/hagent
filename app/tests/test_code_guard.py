@@ -48,6 +48,7 @@ from hagent_app.repos.guarded import guarded_changes
 from hagent_app.repos.render import (
     AGENT_TOML,
     AGENTS_MD,
+    CORE_END,
     core_block,
     core_of,
     definition_data,
@@ -1377,3 +1378,29 @@ def test_a_removal_of_a_shadowing_skill_is_not_refused() -> None:
         shadowed_name(".agents/skills/plot/SKILL.md", b"---\nname: plot\n---\n") is None
     )
     assert shadowed_name("src/agent-notes/SKILL.md", b"x") is None
+
+
+def test_an_old_core_with_the_removed_tables_still_reads() -> None:
+    """TASK-82.1: the ``[core]`` of a release before TASK-82.1 holds
+    ``[core.capabilities]``, ``[core.worker]`` and the turn limits of the
+    budget. It still gives a valid definition without them, and the change
+    to the new core is not a wider reach in either direction."""
+    new = _core()
+    text = new.decode()
+    old_tables = (
+        "[core.capabilities]\nrefine_output = true\ngoal = false\n\n"
+        "[core.worker]\ntool_calls = 5\nprocesses = 8\n\n"
+    )
+    end = text.index(CORE_END)
+    old = (text[:end] + old_tables + text[end:]).encode()
+    core = core_of(old)
+    assert core is not None
+    assert "capabilities" in core
+    base = parse_definition(
+        json.dumps(definition(kind="code", operator_instructions="x"))
+    )
+    loaded = parse_definition(json.dumps(definition_data(base, core)))
+    assert not {"capabilities", "worker"} & loaded.to_data().keys()
+    assert core_block(loaded).encode() == new
+    assert "reach" not in guard.flags(Change(AGENT_TOML, old, new))
+    assert "reach" not in guard.flags(Change(AGENT_TOML, new, old))
