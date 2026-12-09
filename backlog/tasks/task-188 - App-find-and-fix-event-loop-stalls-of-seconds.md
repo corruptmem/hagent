@@ -4,7 +4,7 @@ title: 'App: find and fix event-loop stalls of seconds'
 status: In Progress
 assignee: []
 created_date: '2026-12-07 02:03'
-updated_date: '2026-12-09 07:59'
+updated_date: '2026-12-09 08:31'
 labels:
   - performance
   - app
@@ -34,4 +34,6 @@ The app main loop stalls for seconds (2 s on 2026-12-07 01:09, 13.6 s on 2026-12
 2026-12-08 backlog review: In Progress, label observing. The watchdog (TASK-180) records the stack of each stall above 2 s. AC1 waits for a recorded long stall.
 
 Live evidence 2026-12-09 (live 0.5.65, up since 2026-12-07): 3 loop stalls overnight, 2.8 s (02:44 UTC), 3.5 s (03:25) and 37.5 s (03:41). Each stack is the same: apscheduler AsyncIOScheduler wakeup -> _process_jobs -> SQLAlchemyJobStore.update_job -> engine.begin() commit -> sqlite3 commit, on the event loop. The scheduler job store writes synchronously in the loop; a slow SQLite commit (WAL checkpoint, fsync, disk contention on the HA host) blocks the whole app. Fix direction: move the job store off the loop (a MemoryJobStore with our own persistence of next-run times through the async database, or run the APScheduler jobstore writes in a thread), and check other synchronous SQLite commits on the loop. The operator saw the old hagent UI not load around 07:58 UTC (it came back by itself).
+
+2026-12-09 08:20-08:31 UTC live: every DB-backed API route (agents list, agent get, memory diagnostics) timed out after 30 s while the loop stayed healthy and non-DB routes answered: the single sqlite worker thread (storage/database.py, ThreadPoolExecutor max_workers=1) was saturated. HA host I/O pressure 'some' 18-30% sustained. Stopping the hagent app dropped it to 0.03% within 90 s, so the hagent database load saturates the host disk. Likely: large live tables (no retention deployed) plus one audit row per code tool call, each commit with fsync. The operator stopped the app at 08:29 (lead did it on request).
 <!-- SECTION:NOTES:END -->
