@@ -2297,8 +2297,10 @@ holds the runner. The app binds it to the wake service at start.
     value, also not a part of a value that crosses the cut to 8,000
     characters or the preview of a spill. The rule applies to the turn, to
     the helper agent of the sub-agents and to the tool calls of the code
-    of `run_code`. A `ToolReturn` keeps its type: its value and its text
-    content lose the values, and its metadata (which no model gets) stays.
+    of `run_code`, and to the message of a retry (`ModelRetry`) or a
+    failure (`ToolFailed`) of a tool. A `ToolReturn` keeps its type: its
+    value and its text content lose the values, and its metadata (which no
+    model gets) stays.
     The replacement is the fixed text `[redacted]`. So the tool result in
     the history has the same text in each later request, and the redacted
     snapshot that the next turn loads holds the same text: the prompt
