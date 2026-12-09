@@ -230,3 +230,64 @@ async def test_a_change_of_an_agent_or_the_settings_checks_the_pending_wakes(
     code._on_change(ChangeEvent("settings", "updated", "settings"))
     await asyncio.gather(*code._tasks)
     assert ticks == ["tick", "tick"]
+
+
+async def test_the_runner_parts_redact_the_secrets_that_the_app_binds_later(
+    tmp_path: Path, db: Database
+) -> None:
+    """TASK-176 (review S2): the component gives the runner a step store and
+    a secret list that read ``CodeComponent.secrets`` at each write. The app
+    binds ``secrets`` after the runner is built."""
+    from types import SimpleNamespace  # noqa: PLC0415
+
+    from hagent_app.code.redaction import REDACTED  # noqa: PLC0415
+    from hagent_app.code.work_log import (  # noqa: PLC0415
+        WORK_LOG_FILE,
+        BrainWorkLogStore,
+        read_entries,
+    )
+    from pydantic_ai_harness.step_persistence import RunRecord  # noqa: PLC0415
+    from pydantic_ai_harness.work_log import WorkLogRecord  # noqa: PLC0415
+
+    secret = "app-secret-0123456789abcdef"
+    code, _ = component(tmp_path, [False])
+    code.models = object()  # type: ignore[assignment]
+    config = SimpleNamespace(database_path=":memory:", data_dir=tmp_path / "data")
+    ctx = SimpleNamespace(db=db, config=config)
+    runner = code._make_runner(ctx)  # type: ignore[arg-type]
+    assert runner is not None
+    # The app binds the list after the build.
+    code.secrets = lambda: [secret]
+    parts = runner.parts
+    assert list(parts.secrets()) == [secret]
+
+    root = tmp_path / "history"
+    store = parts.store(AGENT, root)
+    await store.register_run(RunRecord(run_id="r1", metadata={"note": secret}))
+    work_log = BrainWorkLogStore(root, "r1", secrets=parts.secrets)
+    await work_log.append(
+        "log",
+        WorkLogRecord(
+            key="k1",
+            run_id="r1",
+            step=1,
+            context=0,
+            kind="tool",
+            tool_name="read_config",
+            tool_call_id="c1",
+            parent_tool_call_id=None,
+            args="{}",
+            outcome="success",
+            content=f"token {secret}",
+            chars=0,
+            timestamp="2026-12-09T00:00:00+00:00",
+        ),
+    )
+    files = [p for p in root.rglob("*") if p.is_file()]
+    assert files
+    for path in files:
+        assert secret.encode() not in path.read_bytes(), path
+    [entry] = read_entries(root / "r1" / WORK_LOG_FILE)
+    assert entry["content"] == f"token {REDACTED}"
+    # The chat file of the runner uses the same list.
+    assert runner._redactor.value({"reply": secret}) == {"reply": REDACTED}

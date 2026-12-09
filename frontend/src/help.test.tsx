@@ -132,6 +132,14 @@ function settings(): SettingsResponse {
         output_kb: 32,
         runs_per_turn: 10,
       },
+      code_retention: {
+        audit_read_days: 14,
+        audit_reads_per_agent: 100000,
+        turn_days: 400,
+        turns_per_agent: 20000,
+        trace_days: 30,
+        shadow_write_days: 30,
+      },
       sandbox_min_free_disk_mb: 1024,
       rule_backtest_cases: 50,
       rule_backtest_seconds: 120,
@@ -142,7 +150,6 @@ function settings(): SettingsResponse {
         model: "anthropic/claude-opus-5.5",
       },
       job_models: {
-        compaction: LUNA,
         chat_compaction: LUNA,
         advisor: {
           provider: "openrouter",
@@ -227,7 +234,7 @@ describe("help text of the settings screen", () => {
         await screen.findByRole("list", { name: "HA users for pin notices" });
         await screen.findAllByText(/keyword search only/);
       } else {
-        await screen.findByText("Job models", { selector: "legend" });
+        await screen.findByText("Budgets", { selector: "legend" });
       }
       for (const key of keys) {
         const text = SETTINGS_FIELDS[key];

@@ -278,7 +278,6 @@ describe("settings", () => {
     const settings = makeSettings({
       defaults: {
         job_models: {
-          compaction: luna,
           chat_compaction: luna,
           advisor: "chat",
           trajectory_judge: luna,
@@ -330,7 +329,7 @@ describe("settings", () => {
       reasoning_effort: "low" as const,
     };
     const settings = makeSettings({
-      defaults: { job_models: { compaction: luna } },
+      defaults: { job_models: { chat_compaction: luna } },
     });
     fakeApi((call) => {
       if (call.method === "GET" && call.path === "/api/settings")
@@ -339,21 +338,21 @@ describe("settings", () => {
         return ok({ embedding: null });
       return undefined;
     });
-    renderApp("/settings?tab=pipeline");
+    renderApp("/settings?tab=code");
     const section = (
       await screen.findByText("Job models", { selector: "legend" })
     ).closest("fieldset");
     if (!section) throw new Error("no job models section");
     const scope = within(section);
-    expect(scope.getByLabelText("Turn compaction model")).toHaveValue(
+    expect(scope.getByLabelText("Chat compaction model")).toHaveValue(
       "gpt-6-luna",
     );
     await userEvent.selectOptions(
-      scope.getByLabelText("Turn compaction model provider"),
+      scope.getByLabelText("Chat compaction model provider"),
       "openrouter",
     );
-    expect(scope.getByLabelText("Turn compaction model")).toHaveValue("");
-    expect(scope.getByLabelText("Turn compaction model effort")).toHaveValue(
+    expect(scope.getByLabelText("Chat compaction model")).toHaveValue("");
+    expect(scope.getByLabelText("Chat compaction model effort")).toHaveValue(
       "",
     );
     // An empty model blocks the save.
@@ -610,10 +609,16 @@ describe("settings tabs", () => {
     await screen.findByText("Models and skills", { selector: "legend" });
     expect(screen.getByLabelText("Harness budget (USD per day)")).toBeVisible();
     expect(screen.queryByText("Providers and API keys")).toBeNull();
-    // The code harness has no decision models and no prompts.
+    // The code harness has its own decision models, summary instructions,
+    // job models and retention, but no wake-up note.
     expect(
-      screen.queryByText("Decision models", { selector: "legend" }),
-    ).toBeNull();
+      screen.getByText("Decision models", { selector: "legend" }),
+    ).toBeVisible();
+    expect(
+      screen.getByText("Job models", { selector: "legend" }),
+    ).toBeVisible();
+    expect(screen.getByText("Retention", { selector: "legend" })).toBeVisible();
+    expect(screen.getByLabelText("Turn records (days)")).toBeVisible();
     expect(screen.queryByLabelText("Wake-up note")).toBeNull();
 
     await userEvent.click(within(tabs).getByRole("link", { name: "Pipeline" }));
@@ -622,6 +627,38 @@ describe("settings tabs", () => {
       screen.queryByText("Models and skills", { selector: "legend" }),
     ).not.toBeNull();
     expect(screen.queryByLabelText("Refusal fallback model")).toBeNull();
+    // No pipeline agent reads job models, and only code agents have the
+    // retention of audit and trace rows.
+    expect(screen.queryByText("Job models", { selector: "legend" })).toBeNull();
+    expect(screen.queryByText("Retention", { selector: "legend" })).toBeNull();
+  });
+
+  it("saves the code retention with null for each empty field", async () => {
+    const api = settingsApi((call) =>
+      call.method === "PATCH" ? ok(makeSettings()) : undefined,
+    );
+    await openSettings("code");
+    const turns = await screen.findByLabelText("Turn records (days)");
+    await userEvent.type(turns, "90");
+    await userEvent.click(
+      screen.getByRole("button", { name: "Save retention" }),
+    );
+    await waitFor(() => {
+      expect(api.calls).toContainEqual({
+        method: "PATCH",
+        path: "/api/settings",
+        body: {
+          "code.code_retention": {
+            audit_read_days: null,
+            audit_reads_per_agent: null,
+            turn_days: 90,
+            turns_per_agent: null,
+            trace_days: null,
+            shadow_write_days: null,
+          },
+        },
+      });
+    });
   });
 
   it("allows up to 10000 sandbox runs in one turn", async () => {

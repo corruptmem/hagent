@@ -73,6 +73,11 @@ PLAN_FILE = f"{BRAIN_DIR}/plan.json"
 # The finished plan steps (TASK-170): one JSON line for each completed or
 # cancelled step that a turn moved out of ``PLAN_FILE``.
 PLAN_ARCHIVE_FILE = f"{BRAIN_DIR}/plan-archive.jsonl"
+# The rotated plan archive (TASK-177). When the plan archive reaches
+# ``PLAN_ARCHIVE_ROTATE_BYTES``, the next append first moves it here and
+# replaces the older rotated file. The reads take both files.
+PLAN_ARCHIVE_ROTATED = f"{BRAIN_DIR}/plan-archive.1.jsonl"
+PLAN_ARCHIVE_ROTATE_BYTES = 4 * 1024 * 1024
 # The largest plan file that a turn reads.
 MAX_PLAN_BYTES = 1024 * 1024
 # The temporary files of ``write_plan``, in the folder of ``PLAN_FILE``.
@@ -551,14 +556,60 @@ def append_chat(tree: Path, entries: Iterable[Mapping[str, Any]]) -> int:
 
 def append_plan_archive(tree: Path, entries: Iterable[Mapping[str, Any]]) -> int:
     """Append ``entries`` to the plan archive of ``tree`` (TASK-170). Return
-    the count of the new lines. It runs in a thread. Raise ``TreeError``."""
-    return _append_lines(tree, PLAN_ARCHIVE_FILE, entries)
+    the count of the new lines. It runs in a thread. Raise ``TreeError``.
+
+    TASK-177: when the plan archive has ``PLAN_ARCHIVE_ROTATE_BYTES`` or
+    more, it first moves to ``PLAN_ARCHIVE_ROTATED`` (the older rotated
+    file goes), and the entries start a new plan archive. So each read
+    stays far below ``MAX_FILE_BYTES``."""
+    lines = list(entries)
+    if lines:
+        _rotate(tree, PLAN_ARCHIVE_FILE, PLAN_ARCHIVE_ROTATED)
+    return _append_lines(tree, PLAN_ARCHIVE_FILE, lines)
 
 
-def read_plan_archive(tree: Path) -> list[dict[str, Any]]:
-    """The entries of the plan archive of ``tree``, oldest first. A line
-    that is not a JSON object is skipped."""
-    return _read_lines(tree, PLAN_ARCHIVE_FILE)
+def _rotate(tree: Path, path: str, rotated: str) -> None:
+    """Move the brain file ``path`` to ``rotated`` when it has
+    ``PLAN_ARCHIVE_ROTATE_BYTES`` or more. The folder belongs to the app,
+    and ``os.replace`` follows no symlink."""
+    try:
+        info = os.lstat(tree / path)
+    except FileNotFoundError:
+        return
+    if stat.S_ISREG(info.st_mode) and info.st_size >= PLAN_ARCHIVE_ROTATE_BYTES:
+        (tree / path).replace(tree / rotated)
+        _LOG.info("rotated the plan archive %s to %s", tree / path, rotated)
+
+
+def read_plan_archive(tree: Path, agent_id: str) -> list[dict[str, Any]]:
+    """The entries of the plan archive of ``tree``, oldest first: the
+    rotated file, then the current file (TASK-177). A line that is not a
+    JSON object is skipped. When a read fails or the rules refuse a file
+    (for example a file above ``MAX_FILE_BYTES``), the app logs a warning
+    with ``agent_id`` and skips that file. A missing file is no warning."""
+    found: list[dict[str, Any]] = []
+    for path in (PLAN_ARCHIVE_ROTATED, PLAN_ARCHIVE_FILE):
+        try:
+            data = read_file(tree, path, MAX_FILE_BYTES, any_mode=True)
+        except OSError as err:
+            _LOG.warning(
+                "agent %s: the read of the plan archive %s failed: %s",
+                agent_id,
+                path,
+                err,
+            )
+            continue
+        if isinstance(data, Refusal):
+            if data.reason != "missing":
+                _LOG.warning(
+                    "agent %s: the app refused the plan archive %s (%s)",
+                    agent_id,
+                    path,
+                    data.reason,
+                )
+            continue
+        found += _json_lines(data)
+    return found
 
 
 def _append_lines(tree: Path, path: str, entries: Iterable[Mapping[str, Any]]) -> int:
@@ -595,6 +646,11 @@ def _read_lines(tree: Path, path: str) -> list[dict[str, Any]]:
     data = read_file(tree, path, MAX_FILE_BYTES, any_mode=True)
     if isinstance(data, Refusal):
         return []
+    return _json_lines(data)
+
+
+def _json_lines(data: bytes) -> list[dict[str, Any]]:
+    """The JSON object lines of ``data``, in order."""
     found: list[dict[str, Any]] = []
     for line in data.decode("utf-8", "replace").splitlines():
         try:
@@ -787,6 +843,8 @@ __all__ = [
     "MAX_TOTAL_BYTES",
     "MAX_TREE_RUNS",
     "PLAN_ARCHIVE_FILE",
+    "PLAN_ARCHIVE_ROTATED",
+    "PLAN_ARCHIVE_ROTATE_BYTES",
     "PLAN_FILE",
     "TARGET_TOTAL_BYTES",
     "TEMP_PATTERNS",

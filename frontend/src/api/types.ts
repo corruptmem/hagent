@@ -12,7 +12,6 @@ export interface ModelRef {
 
 /** A job of a code agent with a model of its own (TASK-143). */
 export type ModelJob =
-  | "compaction"
   | "chat_compaction"
   | "advisor"
   | "trajectory_judge"
@@ -994,6 +993,20 @@ export interface SettingValues {
   library_skills_default: string[] | null;
   /** The notices of new pins (TASK-158). An older app has no field. */
   pin_notify?: PinNotifySettings | null;
+  /** The retention of the audit and trace rows of code agents
+   * (TASK-66.16). Each null: the built-in default. An older app has no
+   * field. */
+  code_retention?: CodeRetention<number | null> | null;
+}
+
+/** The fields of the `code_retention` setting (TASK-66.16). */
+export interface CodeRetention<T = number> {
+  audit_read_days: T;
+  audit_reads_per_agent: T;
+  turn_days: T;
+  turns_per_agent: T;
+  trace_days: T;
+  shadow_write_days: T;
 }
 
 /** One skill of the read-only skill library of the app (TASK-115). */
@@ -1353,6 +1366,9 @@ export interface TraceTurn {
   /** Conversation turns of code agents only: the run in the tree of the
    * agent that holds the full tool calls (TASK-71). */
   history?: TraceHistory | null;
+  /** Conversation turns of code agents only: the retention rule deleted
+   * the tool call index of the turn (TASK-66.16). The tree keeps the calls. */
+  calls_pruned?: boolean;
 }
 
 /** The place of the run of a conversation turn in the agent tree. */

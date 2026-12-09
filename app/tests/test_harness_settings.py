@@ -22,7 +22,7 @@ from typing import Any
 
 import pytest
 from hagent_app.agents import store
-from hagent_app.app import AppContext
+from hagent_app.app import AppContext, default_components
 from hagent_app.config import Config
 from hagent_app.ha import HAClient, StateCache
 from hagent_app.harness.descriptor import (
@@ -31,7 +31,9 @@ from hagent_app.harness.descriptor import (
     HARNESS_SETTINGS,
     HarnessDescriptor,
 )
+from hagent_app.pipeline.turns import TurnsComponent
 from hagent_app.providers import BudgetExceededError, CallSpec, ProvidersComponent
+from hagent_app.providers.allowed_models import ModelUnknownError
 from hagent_app.providers.meter import harness_payer
 from hagent_app.providers.prices import TokenUsage
 from hagent_app.settings import SettingsComponent
@@ -84,7 +86,10 @@ OLD_VALUES: dict[str, Any] = {
     "allowed_models": ["openai/*"],
     "library_skills_default": [],
     "pin_notify": {"users": [], "services": ["mobile_app_phone"]},
+    "code_retention": {"turn_days": 100},
 }
+# An API key row (``settings/service.py``): no migration touches it.
+API_KEY_ROW = ("api_key.openai", json.dumps("sk-test-208"))
 
 
 @asynccontextmanager
@@ -328,17 +333,59 @@ def test_a_new_agent_gets_the_kind_of_its_first_version(tmp_path: Path) -> None:
     assert store.agent_kinds(conn) == {code.id: "code", pipe.id: "pipeline"}
 
 
-def test_the_revert_file_puts_the_old_rows_back(tmp_path: Path) -> None:
-    conn, _code, _pipeline, _reminder = _old_database(tmp_path / "db.sqlite")
-    conn.executescript((default_source() / MIGRATION).read_text())
-    conn.executescript(REVERT.read_text())
-    rows = {
+def _settings_rows(conn: sqlite3.Connection) -> dict[str, Any]:
+    return {
         k: json.loads(v)
         for k, v in conn.execute("SELECT key, value FROM app_settings").fetchall()
     }
+
+
+def _add_api_key(conn: sqlite3.Connection) -> None:
+    conn.execute(
+        "INSERT INTO app_settings (key, value, updated_at) VALUES (?, ?, 't')",
+        API_KEY_ROW,
+    )
+
+
+def test_the_revert_file_puts_the_old_rows_back(tmp_path: Path) -> None:
+    conn, _code, _pipeline, _reminder = _old_database(tmp_path / "db.sqlite")
+    _add_api_key(conn)
+    conn.executescript((default_source() / MIGRATION).read_text())
+    assert _settings_rows(conn)["api_key.openai"] == "sk-test-208"
+    conn.executescript(REVERT.read_text())
+    rows = _settings_rows(conn)
+    # The revert keeps the API keys: it deletes only the scoped rows of the
+    # harnesses.
+    assert rows.pop("api_key.openai") == "sk-test-208"
     assert rows == OLD_VALUES
     columns = [r[1] for r in conn.execute("PRAGMA table_info(agents)")]
     assert "kind" not in columns
+    tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master")}
+    assert "harness_settings_backup" not in tables
+    conn.close()
+
+
+def test_a_second_upgrade_backs_up_the_rows_of_its_time(tmp_path: Path) -> None:
+    """Upgrade, revert, change a setting on the old release, upgrade and
+    revert again: the second revert gives the later value."""
+    conn, _code, _pipeline, _reminder = _old_database(tmp_path / "db.sqlite")
+    migration = (default_source() / MIGRATION).read_text()
+    conn.executescript(migration)
+    conn.executescript(REVERT.read_text())
+    conn.execute(
+        "UPDATE app_settings SET value = ? WHERE key = 'job_models'",
+        (json.dumps({"advisor": "chat", "sub_agent": "chat"}),),
+    )
+    conn.executescript(migration)
+    assert _settings_rows(conn)["code.job_models"] == {
+        "advisor": "chat",
+        "sub_agent": "chat",
+    }
+    conn.executescript(REVERT.read_text())
+    assert _settings_rows(conn)["job_models"] == {
+        "advisor": "chat",
+        "sub_agent": "chat",
+    }
     conn.close()
 
 
@@ -361,17 +408,18 @@ async def test_the_effective_settings_of_each_harness_stay(tmp_path: Path) -> No
             assert harness.sandbox_min_free_disk_mb() == 2048
             assert harness.allowed_models() == ("openai/*",)
             assert harness.job_model("advisor") is None
+            assert harness.prompt_text("summary_instructions") == "Keep it short."
+            assert harness.decision_models() == [
+                {"provider": "openai", "model": "gpt-6-decide"}
+            ]
         assert settings.no_agent_daily_budget_usd() == 7.5
         assert settings.low_credit_threshold_usd() == 3.0
         assert pipeline.prompt_text("review_prompt") == "Review the day."
-        assert pipeline.prompt_text("summary_instructions") == "Keep it short."
         assert pipeline.tool_result_threshold_chars() == 9000
         assert pipeline.tool_result_retention_days() == 3
         assert pipeline.rule_backtest_limits() == (20, 60)
-        assert pipeline.decision_models() == [
-            {"provider": "openai", "model": "gpt-6-decide"}
-        ]
         assert code.repo_git_warning_mb() == 900
+        assert code.code_retention()["turn_days"] == 100
         assert code.refusal_fallback_model() is None
         assert code.library_skills_default() == ()
         assert settings.pin_targets().services == ("mobile_app_phone",)
@@ -537,3 +585,105 @@ async def test_the_default_agent_budget_is_the_one_of_its_harness(
         )
         assert await meter.agent_budget_usd(code_id) == Decimal("1.25")
         assert await meter.agent_budget_usd(pipeline_id) == Decimal("0.3")
+
+
+# ------------------------------------------------------------ cross-harness
+
+
+async def test_a_decision_model_is_known_only_in_its_own_harness(
+    tmp_path: Path,
+) -> None:
+    """A code agent's ``llm.decide`` checks the decision models of the code
+    harness, and a pipeline agent those of the pipeline harness."""
+    async with _started(tmp_path) as settings:
+        code_id, pipeline_id = await _agents(settings)
+        # The app takes the kind from the agents component (app.py).
+        kinds = {code_id: "code", pipeline_id: "pipeline"}
+        settings.kind_of = kinds.__getitem__
+        await settings.service().update(
+            {
+                "pipeline.decision_models": [
+                    {"provider": "openai", "model": "decide-pipe-x1"}
+                ],
+                "code.decision_models": [
+                    {"provider": "openai", "model": "decide-code-x1"}
+                ],
+            }
+        )
+        providers: ProvidersComponent = settings.providers  # type: ignore[attr-defined]
+
+        def known(model: str, kind: str | None) -> bool:
+            return providers.model_known("openai", model, decision=True, kind=kind)
+
+        assert known("decide-code-x1", "code")
+        assert not known("decide-code-x1", "pipeline")
+        assert known("decide-pipe-x1", "pipeline")
+        assert not known("decide-pipe-x1", "code")
+        # The built-in decision models stay in each harness.
+        assert known("gpt-6-luna", "code")
+        assert known("gpt-6-luna", "pipeline")
+        # With no harness, the extra models of each harness count.
+        assert known("decide-code-x1", None)
+        assert known("decide-pipe-x1", None)
+        providers.check_decision_allowed("openai", "decide-code-x1", code_id)
+        providers.check_decision_allowed("openai", "decide-pipe-x1", pipeline_id)
+        with pytest.raises(ModelUnknownError):
+            providers.check_decision_allowed("openai", "decide-pipe-x1", code_id)
+        with pytest.raises(ModelUnknownError):
+            providers.check_decision_allowed("openai", "decide-code-x1", pipeline_id)
+
+
+async def test_the_turn_runner_reads_the_settings_of_the_agent_harness(
+    tmp_path: Path,
+) -> None:
+    """The turn runner also runs the manual compaction of a code agent
+    (``/compact``). Its job model and summary instructions come from the
+    harness of the agent, not from the pipeline harness."""
+    components = {c.name: c for c in default_components()}
+    settings, providers, turns = (
+        components["settings"],
+        components["providers"],
+        components["turns"],
+    )
+    assert isinstance(settings, SettingsComponent)
+    assert isinstance(providers, ProvidersComponent)
+    assert isinstance(turns, TurnsComponent)
+    providers.has_key = lambda provider: True  # type: ignore[method-assign]
+    db = await Database.open(tmp_path / "hagent.db")
+    config = Config(
+        ha_url="ws://unused.invalid/api/websocket",
+        ha_token="unused",  # noqa: S106 - not a secret
+        data_dir=tmp_path,
+        options={"providers": provider_options()},
+    )
+    ha = HAClient(config.ha_url, config.ha_token)  # never started
+    await settings.start(AppContext(config, db, ha, StateCache(ha), "test"))
+    try:
+        await settings.service().update(
+            {
+                "code.job_models": {
+                    "chat_compaction": {
+                        "provider": "openai",
+                        "model": "gpt-6-luna",
+                        "reasoning_effort": "high",
+                    }
+                },
+                "code.summary_instructions": "Code summary.",
+                "pipeline.summary_instructions": "Pipeline summary.",
+            }
+        )
+        ref = turns.job_default("code", "chat_compaction")
+        assert ref is not None
+        assert (ref.model, ref.reasoning_effort) == ("gpt-6-luna", "high")
+        # The pipeline harness has no job models.
+        assert turns.job_default("pipeline", "chat_compaction") is None
+        assert turns.prompt_settings is not None
+        code_prompts = turns.prompt_settings("code")
+        pipeline_prompts = turns.prompt_settings("pipeline")
+        assert code_prompts is not None
+        assert pipeline_prompts is not None
+        assert code_prompts("summary_instructions") == "Code summary."
+        assert pipeline_prompts("summary_instructions") == "Pipeline summary."
+    finally:
+        await settings.stop()
+        await db.close()

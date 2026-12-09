@@ -52,8 +52,8 @@ def _code(**models: Any) -> AgentDefinition:
 
 
 def test_the_definition_wins_then_the_default_then_the_chat_model() -> None:
-    d = _code(jobs={"compaction": NANO})
-    assert d.models.job("compaction", LUNA).model == "gpt-5-nano"
+    d = _code(jobs={"chat_compaction": NANO})
+    assert d.models.job("chat_compaction", LUNA).model == "gpt-5-nano"
     assert d.models.job("trajectory_judge", LUNA) == LUNA
     assert d.models.job("trajectory_judge", None) == d.models.chat
     assert d.models.job("trajectory_judge") == d.models.chat
@@ -65,7 +65,6 @@ def test_the_built_in_defaults() -> None:
     model for the goal verifier."""
     settings = SettingsComponent()
     for job in (
-        "compaction",
         "chat_compaction",
         "trajectory_judge",
         "smart_search",
@@ -76,7 +75,6 @@ def test_the_built_in_defaults() -> None:
     assert settings.harness("code").job_model("advisor") == OPUS
     assert settings.harness("code").job_model("goal_verify") is None
     assert set(DEFAULT_JOB_MODELS) == {
-        "compaction",
         "chat_compaction",
         "advisor",
         "trajectory_judge",
@@ -94,16 +92,16 @@ def test_an_unusable_default_falls_back_to_the_chat_model(
     key) gives the chat model, with one log line for each job and model."""
     usable = {"ok": True}
     defaults = JobDefaults(lambda _job: LUNA, lambda _p, _m: usable["ok"])
-    assert defaults("compaction") == LUNA
+    assert defaults("chat_compaction") == LUNA
     usable["ok"] = False
     with caplog.at_level(logging.WARNING, logger="hagent_app.agents.job_models"):
-        assert defaults("compaction") is None
-        assert defaults("compaction") is None
+        assert defaults("chat_compaction") is None
+        assert defaults("chat_compaction") is None
     assert len(caplog.records) == 1
     assert "gpt-6-luna" in caplog.records[0].getMessage()
-    assert "compaction" in caplog.records[0].getMessage()
+    assert "chat_compaction" in caplog.records[0].getMessage()
     d = _code()
-    assert d.models.job("compaction", defaults("compaction")) == d.models.chat
+    assert d.models.job("chat_compaction", defaults("chat_compaction")) == d.models.chat
 
 
 def test_the_epoch_summary_uses_the_chat_compaction_default() -> None:
@@ -138,9 +136,9 @@ async def test_the_setting_replaces_a_default(env: Env) -> None:
     assert advisor is not None
     assert (advisor.model, advisor.reasoning_effort) == ("gpt-6.2-sol", None)
     # A job that the map does not name keeps its built-in default.
-    assert settings.harness("code").job_model("compaction") == LUNA
+    assert settings.harness("code").job_model("chat_compaction") == LUNA
     _, view = await env.request("GET", "/api/settings")
-    assert view["defaults"]["code.job_models"]["compaction"] == {
+    assert view["defaults"]["code.job_models"]["chat_compaction"] == {
         "provider": "openai",
         "model": "gpt-6-luna",
         "reasoning_effort": "low",
@@ -157,13 +155,13 @@ async def test_the_setting_refuses_an_unknown_model(env: Env) -> None:
         "/api/settings",
         {
             "code.job_models": {
-                "compaction": {"provider": "openai", "model": "gpt-6-lunna"}
+                "chat_compaction": {"provider": "openai", "model": "gpt-6-lunna"}
             }
         },
     )
     assert status == 422
     assert body["error"]["code"] == "model_unknown"
-    assert body["error"]["details"][0]["loc"] == ["code.job_models", "compaction"]
+    assert body["error"]["details"][0]["loc"] == ["code.job_models", "chat_compaction"]
 
 
 @pytest.mark.parametrize(
@@ -171,12 +169,27 @@ async def test_the_setting_refuses_an_unknown_model(env: Env) -> None:
     [
         {"advisor": "heavy"},
         {"unknown_job": "chat"},
-        {"compaction": {"provider": "openai", "model": "m", "reasoning_effort": "x"}},
+        {"advisor": {"provider": "openai", "model": "m", "reasoning_effort": "x"}},
     ],
 )
 async def test_the_setting_refuses_a_bad_value(env: Env, value: Any) -> None:
     status, _ = await env.request("PATCH", "/api/settings", {"code.job_models": value})
     assert status == 422
+
+
+async def test_the_setting_drops_the_removed_compaction_job(env: Env) -> None:
+    """TASK-174: an old client can still send the job ``compaction``. The
+    save drops it, and the defaults no longer name it."""
+    status, body = await env.request(
+        "PATCH",
+        "/api/settings",
+        {"code.job_models": {"compaction": "chat", "advisor": "chat"}},
+    )
+    assert status == 200, body
+    assert env.settings.harness("code").job_model("advisor") is None
+    _, view = await env.request("GET", "/api/settings")
+    assert "compaction" not in view["defaults"]["code.job_models"]
+    assert "compaction" not in (view["settings"]["code.job_models"] or {})
 
 
 async def test_allowed_models_and_keys_decide_the_default(env: Env) -> None:
@@ -315,12 +328,11 @@ async def test_a_turn_uses_the_defaults_and_the_judge_asks_for_no_cache(
     no_cache = [ref for ref, lifetime in seen if lifetime == NO_CACHE]
     assert no_cache == [LUNA]
     luna = [ref for ref, _ in seen if ref == LUNA]
-    # compaction (twice: the turn and the limit), smart search, file
-    # understanding and the judge.
+    # Smart search, file understanding and the judge.
     assert len(luna) >= 4
     assert any(ref == chat for ref, _ in seen)
     assert rig.runner._job_ref(agent.definition, "advisor") == chat
-    assert rig.runner._job_ref(agent.definition, "compaction") == LUNA
+    assert rig.runner._job_ref(agent.definition, "chat_compaction") == LUNA
 
 
 async def test_a_definition_job_model_wins_in_a_turn(rig: Rig) -> None:
@@ -426,7 +438,7 @@ def test_the_chat_note_says_default_when_the_sub_agent_default_falls_back() -> N
     )
     from pydantic_ai.models.test import TestModel  # noqa: PLC0415
 
-    d = _code(jobs={"compaction": NANO})
+    d = _code(jobs={"chat_compaction": NANO})
     chat = f"{d.models.chat.provider}/{d.models.chat.model}"
     # No default (the default falls back): the chat entry is the default.
     menu = caps.model_menu(d, lambda _ref: TestModel())

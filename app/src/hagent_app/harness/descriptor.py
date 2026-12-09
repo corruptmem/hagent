@@ -181,6 +181,8 @@ HARNESS_SETTINGS = frozenset(
         "repo_git_warning_mb",
         "commit_reminder_hours",
         "library_skills_default",
+        # TASK-66.16: the retention of the audit and trace rows.
+        "code_retention",
     }
 )
 

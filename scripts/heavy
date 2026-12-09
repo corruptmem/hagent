@@ -6,26 +6,37 @@
 #
 # Usage: scripts/heavy <command...>
 #
-# - HAGENT_HEAVY_LOCK sets the lock file (default: a file in
+# - HAGENT_HEAVY_CLASS names the lock: `test` (default) or `typecheck`.
+#   One check of each class runs at a time, so a short type check does not
+#   wait behind a long test run.
+# - HAGENT_HEAVY_LOCK sets the lock file (default: a file for the class in
 #   XDG_RUNTIME_DIR, else /tmp).
 # - HAGENT_HEAVY_WAIT sets the longest wait for the lock in seconds
 #   (default 3600). After it, the command fails with exit code 75.
-# - A command that already holds the lock (HAGENT_HEAVY_HELD=1 in its
-#   environment) runs at once. So `scripts/heavy mise run check` holds the
-#   lock once, and its tasks run in parallel inside it.
+# - A command that already holds the lock of its class (HAGENT_HEAVY_HELD
+#   names the class, or `all`) runs at once. `HAGENT_HEAVY_CLASS=all
+#   scripts/heavy mise run check` holds one lock for the whole check, and
+#   its tasks run in parallel inside it.
 # - HAGENT_HEAVY_OFF=1 runs the command with no lock and no priority change.
 set -u
-if [ "${HAGENT_HEAVY_OFF:-}" = 1 ] || [ "${HAGENT_HEAVY_HELD:-}" = 1 ]; then
-  exec "$@"
-fi
-lock=${HAGENT_HEAVY_LOCK:-${XDG_RUNTIME_DIR:-/tmp}/hagent-heavy.lock}
-prio=()
-command -v nice >/dev/null && prio+=(nice -n 19)
-command -v ionice >/dev/null && prio+=(ionice -c 3)
-exec {fd}>>"$lock"
-if ! flock -w "${HAGENT_HEAVY_WAIT:-3600}" "$fd"; then
-  echo "scripts/heavy: no lock after ${HAGENT_HEAVY_WAIT:-3600} s: $lock" >&2
-  exit 75
-fi
-export HAGENT_HEAVY_HELD=1
-"${prio[@]}" "$@"
+# The body is one function, so bash reads the whole file before it runs.
+# An edit of this file then cannot change a run that is in progress.
+main() {
+  if [ "${HAGENT_HEAVY_OFF:-}" = 1 ] || [ "${HAGENT_HEAVY_HELD:-}" = "${HAGENT_HEAVY_CLASS:-test}" ] || [ "${HAGENT_HEAVY_HELD:-}" = all ]; then
+    exec "$@"
+  fi
+  class=${HAGENT_HEAVY_CLASS:-test}
+  lock=${HAGENT_HEAVY_LOCK:-${XDG_RUNTIME_DIR:-/tmp}/hagent-heavy-$class.lock}
+  prio=()
+  command -v nice >/dev/null && prio+=(nice -n 19)
+  command -v ionice >/dev/null && prio+=(ionice -c 3)
+  exec {fd}>>"$lock"
+  if ! flock -w "${HAGENT_HEAVY_WAIT:-3600}" "$fd"; then
+    echo "scripts/heavy: no lock after ${HAGENT_HEAVY_WAIT:-3600} s: $lock" >&2
+    exit 75
+  fi
+  export HAGENT_HEAVY_HELD=$class
+  "${prio[@]}" "$@"
+  exit $?
+}
+main "$@"

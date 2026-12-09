@@ -182,6 +182,7 @@ requests/                 package requests (section 8.3)
 .hagent/chat.jsonl        chat transcript (app-written, section 11.5)
 .hagent/plan.json         plan: the milestones (app-written, section 11.2)
 .hagent/plan-archive.jsonl finished plan steps (app-written, section 11.2)
+.hagent/plan-archive.1.jsonl older finished plan steps (rotated, section 11.2)
 .hagent/goal.json         goal of the agent (app-written, section 11.2)
 ```
 
@@ -262,7 +263,12 @@ file during the commit cannot change what the commit holds.
   commit fails (`protected_file`). A new rendering of an operator change
   during the turn is no refusal. It also refuses a
   commit that holds a symlink, a hard link, a file that is not regular or a
-  file above 4 MiB (`refused_files`). The commit holds blobs only, so an
+  file above 4 MiB (`refused_files`). A symlink of `main` with the same
+  target is no change. A symlink of `main` with a new target is a refused
+  file: the app commits no symlink (TASK-205). A file whose owner can run
+  it in the tree (`S_IXUSR`) gets the mode 100755, each other file 100644,
+  as with `git add`. A change of this bit only is a change, and `git.diff`
+  shows it. The commit holds blobs only, so an
   embedded repository never becomes a gitlink. git does not list a FIFO,
   so the commit leaves it out. After the commit, the index of the
   repository names the new commit. The protected files keep the content of
@@ -1401,9 +1407,22 @@ tool call of an agent turn, through the current tool executor:
   invocation ID and the origin `code` (column `tool_audit.origin`,
   migration 1420). The "Changes to HA" view leaves out the reads. Past a
   call limit, only the first refused call of each limit in an invocation
-  gets a row, so a loop past the limit cannot fill the database. The app
-  keeps each row for now. TASK-66.16 adds a retention rule (an age limit
-  or a row cap) for the permitted reads of origin `code`.
+  gets a row, so a loop past the limit cannot fill the database.
+- **Retention.** TASK-66.16. The executor marks a permitted read from
+  code: a call that changes no HA state, writes nothing and is not of an
+  audited tool (column `tool_audit.code_read`). A service call on the
+  read path of `ha.call_service` (for example a forecast with a response)
+  changes no HA state and writes nothing, so it is a read. In shadow mode,
+  a recorded would-be write is not a read: its audit row stays while its
+  `code_shadow_writes` row points at it. A background prune
+  (`code/retention.py`) deletes these rows when they are older than
+  `audit_read_days` (default 14) or past the newest
+  `audit_reads_per_agent` rows of the agent (default 100,000). Both are
+  fields of the operator setting `code_retention`. The rows of HA changes,
+  of audited tools and of denied calls stay. Rows from before the flag go
+  by tool name. The same prune deletes old turns, the tool call index of a
+  turn, old would-be writes and the rows of a deleted agent (section
+  11.3, "Retention").
 - **Mode.** In shadow and test mode, a write tool runs its `authorize`
   step and records the call. It never runs a write that leaves the
   agent's own data (section 16).
@@ -2049,6 +2068,31 @@ turn prompt gives one line with the count of archived steps. The guidance
   entry leaves an archived step open in `plan.json`. The next load finds
   this step, and the next save appends its restore entry.
 
+TASK-177: the warning and the rotation of the plan archive. Each turn
+reads the whole archive. A read takes a file of at most 16 MiB
+(`MAX_FILE_BYTES`).
+
+- When a read of an archive file fails, or the read rules (section 5.4)
+  refuse the file, the app logs a warning with the agent ID. The read then
+  skips that file. A missing file gives no warning.
+- **Rotation**: when the archive has 4 MiB or more
+  (`PLAN_ARCHIVE_ROTATE_BYTES`), the next append first moves it to
+  `.hagent/plan-archive.1.jsonl`. This move replaces the older rotated
+  file. The new entries then start a new archive. 4 MiB holds about 20,000
+  finished plan steps.
+- Each read takes the rotated file and then the current file. So after one
+  rotation, the count of archived steps, the duplicate check and the list
+  of the plan route see each entry.
+- A second rotation drops the entries of the older rotated file from the
+  files that the app reads. The brain commits keep them in the git history.
+  The count in the prompt and the list of the plan route then leave out
+  these steps. The duplicate check needs only the newest entry of a step
+  that is still in `plan.json`. A turn archives such a step at its start,
+  so its entry is in the current file. A step whose entry was dropped and
+  that `write_plan` brings back is a new step: its next finish gets a new
+  entry.
+- The prompt line names both files.
+
 With an open goal, the preamble changes the chat rule: the agent goes on
 with the goal after a chat message, and the final text is a progress
 report that also answers each message. The trajectory judge gets the goal
@@ -2205,13 +2249,44 @@ holds the runner. The app binds it to the wake service at start.
     held. A
     turn then adds at most a few MiB to git, below the file limit of the
     brain commit (16 MiB), so the commit does not skip the file and the
-    prune does not drop the run. The snapshot and the steps file go to git
-    with no redaction of secret values, and the work log does the same. The
-    difference: the snapshot holds the preview of a spill or a result after
-    the cut to 8,000 characters, and the work log holds up to 256 Ki
-    characters of it. A read parses
+    prune does not drop the run. The snapshot holds the preview of a spill
+    or a result after the cut to 8,000 characters. The work log holds up to
+    256 Ki characters of it. A read parses
     each file once for each change of the file (a cache of at most 32 MiB),
     and a read of one entry opens only the file that holds it.
+  - Rule (TASK-176): no **secret value** reaches a brain commit. A secret
+    value is a value that the app knows and that a response must never
+    show: the link secret, the HA access token and each API key. The app
+    replaces each of them with `[redacted]` before it writes a brain file
+    that holds tool results or model messages (`code/redaction.py`):
+    - the snapshots, the step events, the tool effect ledger and the run
+      records (`LockedFileStepStore`);
+    - the work log (`BrainWorkLogStore`), before the cut to 256 Ki
+      characters, so that the cut never keeps the start of a secret;
+    - the steps file (`CompactionSteps`);
+    - the chat transcript (`.hagent/chat.jsonl`).
+
+    The redaction replaces each value as it is, as a JSON string escapes
+    it, and escaped twice. It works on the parsed value before the writer
+    makes its JSON. Each writer reads the list of values at each write, so
+    a key that the operator adds during a run is replaced from the next
+    write on. The model still gets the tool result unchanged in the turn.
+    The next turn continues from the redacted snapshot. A value of less
+    than 8 characters is not replaced. A file that the agent writes itself
+    (memory, knowledge, the plan, the goal) gets no redaction.
+
+    Limits of the redaction:
+    - Cost: each write makes one JSON text of the value to look for the
+      values. The store makes it in its worker thread, but the JSON
+      encoder holds the Python lock (GIL). So a save still stops the event
+      loop for about 22 ms for a 4 MiB snapshot and 94 ms for 16 MiB.
+    - Forms not covered: base64, URL encoding of a value with characters
+      to escape, and a value split across two fields. A value with a
+      prefix (`Bearer `) and a URL-safe value match as they are.
+    - Prompt cache: a redacted snapshot changes the history that the next
+      turn sends. The prompt cache misses from the first redacted message.
+      This occurs only when a tool result or a message holds a secret
+      value.
   - A **reset** (harness `ResetCompaction`, TASK-167) clears the history
     down to the user prompts of the current run and the newest 2 messages. It adds a notice: the
     history before this point was cleared, and the earlier work is in the
@@ -2652,9 +2727,9 @@ holds the runner. The app binds it to the wake service at start.
     cold cache, and the option nothing prices that compaction. Only the
     provider compaction (`NativeCompaction`, OpenAI Responses) reads that
     cache.
-    The summary path sends a new prompt to the model of the job
-    `compaction`, so its
-    timing saves nothing, and the app never runs it before the expiry. The
+    The reset (`ResetCompaction`) makes no model call and reads no cache,
+    so its timing saves nothing, and the app never runs it before the
+    expiry. The
     app does not change the lifetime. The event gives its cost, so that the
     operator can set `models.cache_lifetime`.
   - **Timing.** The cache expires one cache window after the request of
@@ -2749,6 +2824,59 @@ holds the runner. The app binds it to the wake service at start.
   - The brain commit holds only `.hagent/`, so the notebook files stay
     dirty until the agent commits them.
 
+
+**Retention (TASK-66.16).** The app rows of a turn grow with each turn: the
+turn row (`code_turns`, with the full wake), its invocation row (source
+`wake:`), its chat links (`code_turn_chats`) and the tool call index
+(`code_turn_tool_calls`, up to about 1.6 MB for each turn at the default
+call limit). The tree keeps the full run (`.hagent/history/`), so the app
+rows are an index. A background prune (`code/retention.py`) deletes them
+in batches of at most 1,000 rows, each in one short transaction, with a
+50 ms pause between two batches. It runs 5 minutes after the start and
+then one time each hour. The operator setting `code_retention` gives the
+limits:
+
+| Rows | The rows go when | Default |
+|---|---|---|
+| tool call index of a turn | the turn started more than `trace_days` ago, or the turn goes | 30 days |
+| turn, invocation row and chat links | older than `turn_days`, or past the newest `turns_per_agent` turns of the agent | 400 days, 20,000 turns |
+| permitted reads from code (`tool_audit`, section 10.2) | older than `audit_read_days`, or past the newest `audit_reads_per_agent` rows | 14 days, 100,000 rows |
+| would-be writes of shadow mode (`code_shadow_writes`) | older than `shadow_write_days` | 30 days |
+| blocked rows of `code_fingerprints` | past the newest 200 of the agent | fixed |
+| each row above, `code_wakes` and `code_fingerprints` | the agent is deleted | at once for the two small tables |
+
+The prune keeps:
+
+- a running turn, and each turn after it;
+- the newest turn of an agent that is not deleted, because `start_turn`
+  numbers the next turn from it;
+- each turn that a pin names, open or closed, because the pin reads the
+  reply of the turn;
+- the row with the highest ID of each table, because SQLite gives the next
+  row that ID plus 1, and a turn ID must not come back.
+
+The table `code_retention` holds two marks for each agent: each turn up to
+`turns_through` is deleted or kept by a pin, and each turn up to
+`calls_through` has no tool call index. The inspect API reads the marks.
+The trace of a deleted turn fails with 410 `invocation_pruned`, and the UI
+shows it as a state. A kept turn with no index gets `calls_pruned`.
+
+The defaults keep the reads of the app. The rate limits of turns look back
+1 day, and the shadow overlay and `output.set` 24 hours. The cost report
+looks back at most 366 days and joins the invocation row for the path, so
+`turn_days` is 400 by default. The age rule keeps each turn of that window.
+The cap does not: an agent with 288 turns each day (one each 5 minutes)
+reaches 20,000 turns in about 70 days. The cap deletes an older turn with
+its invocation row. Its provider calls stay, so the cost totals stay, but
+the report shows the cost of that turn under the path `none`. The cap can
+also change the pacing of turns. The wake service reads the turns of the
+last day to space issues turns and turns of warnings alone. When an agent
+starts more turns in one day than `turns_per_agent`, the cap deletes some
+of them, and a warning can start a turn before 1 day. The budgets read the provider calls, which
+stay. `logs.read` of an agent reads the audit rows of an invocation: it
+shows the reads of the last 14 days. The prune does not shrink the
+database file: SQLite uses the free pages again.
+
 ### 11.4 Tools
 
 | Tool | Source | Purpose |
@@ -2817,14 +2945,13 @@ holds the runner. The app binds it to the wake service at start.
   its limits, and then the worker cannot start.
 - `Shell` offers only `run_command`. Each command is a new sandbox
   process (section 9.5), so background commands have no meaning.
-- The protected files are read-only at three layers: the read-only
-  patterns of `FileSystem` (the protected paths on top of its default
-  patterns), the tool executor, and the workspace. Each layer refuses
-  each path whose first part is `core.toml`, `OPERATOR.md` or `env`, in
-  any case. A check of the last part only is not enough: a write of
-  `env/x/y` would remove the entry in its way. `remove_path` has the same
-  three layers: the read-only patterns (also `.git`), the tool executor,
-  and the workspace.
+- No file tool refuses a guarded path (section 7.3) as such. The agent
+  can change `agent.toml`, `AGENTS.md`, `env/**` and `.agents/skills/**`
+  with the file tools. The guard checks each change before a file tool
+  call, after each command and before each commit. A rejected change goes
+  back to the accepted bytes. The read-only patterns of `FileSystem` (its
+  default patterns, also `.git`) and the brain folder `.hagent/` stay
+  read-only for each write and for `remove_path`.
 - Each call goes through the tool executor
   (`app/src/hagent_app/tools/tree_tools.py`), with one executor tool for
   each harness tool: `tree.<name>` and `shell.run_command`. So each call
@@ -3943,7 +4070,6 @@ A code agent has no summary model: the definition check refuses
 
 | Job key | Job | Meter purpose |
 |---|---|---|
-| `compaction` | None since TASK-167: the turn compaction is a reset with no model call, or the provider compaction with the chat model. The key stays, so that saved definitions load. | none |
 | `chat_compaction` | The epoch summary of `POST /api/agents/{id}/chat/compact` | `summary` |
 | `advisor` | harness `Advisor` | `code_advisor` |
 | `trajectory_judge` | harness `TrajectoryJudge` | `code_judge` |
@@ -3961,12 +4087,19 @@ Rules:
   runs. A job model of a capability that is off never stops a turn.
 - **Context limit.** No job model gets the history (TASK-167), so no job
   model window counts in the effective limit (section 11.3).
+- **Removed job (TASK-174).** The job `compaction` did nothing since
+  TASK-167. TASK-174 removed it from `models.jobs` and from the setting
+  `job_models`. The migration `20261209031621_remove_compaction_job`
+  removes the key from each stored definition version, each built-in copy
+  and the stored setting. The definition model and the settings model
+  drop the key on load, so an old client and an old `agent.toml` still
+  load.
 - **Guard.** TASK-159 removed the guard judge and its setting
   `guard_judge_model`. Fixed rules check the guarded paths, with no model.
 - **Installation default (TASK-168).** A cost analysis of 29 November to
   6 December showed that each job ran on the chat model. The setting
   `job_models` gives the default of each job: gpt-6-luna with reasoning
-  effort low for `compaction`, `chat_compaction`, `trajectory_judge`,
+  effort low for `chat_compaction`, `trajectory_judge`,
   `smart_search`, `file_understanding` and `sub_agent` (a delegation that
   names no model). `advisor` defaults to Claude Opus 5.5 through
   OpenRouter with reasoning effort high: it is the stronger model that the

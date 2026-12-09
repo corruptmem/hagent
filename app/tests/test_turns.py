@@ -1814,7 +1814,11 @@ async def test_the_epoch_summary_uses_the_effective_instructions(h: Harness) -> 
     summary = Script(default=text("S" * 900))
     run = runner(h, Models(Script(default=text("ok")), summary), summary_max_chars=300)
     stored: dict[str, str] = {}
-    run.epochs.prompt_settings = stored.get
+    # TASK-208.4: the runner reads the prompts of the agent's own harness.
+    other: dict[str, str] = {"summary_instructions": "Code summary."}
+    run.epochs.prompt_settings = lambda kind: (
+        stored.get if kind == "pipeline" else other.get
+    )
 
     async def new_epoch(agent: Agent, words: str) -> tuple[Agent, str]:
         agent = await _edit(h, agent, instructions=words)

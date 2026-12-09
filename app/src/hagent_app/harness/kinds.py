@@ -31,9 +31,10 @@ PIPELINE = HarnessDescriptor(
     new_agent_order=2,
     # The harness settings of pipeline agents (TASK-208.4), in display
     # order. The budget settings come first for each harness.
+    # The pipeline has no ``job_models``: its turns take the summary model
+    # from the definition (``models.summary``).
     settings=(
         "allowed_models",
-        "job_models",
         "decision_models",
         "default_cache_lifetime",
         "review_prompt",
@@ -101,15 +102,18 @@ CODE = HarnessDescriptor(
     settings=(
         "allowed_models",
         "job_models",
+        "decision_models",
         "refusal_fallback_model",
         "default_cache_lifetime",
         "library_skills_default",
+        "summary_instructions",
         "workspace_quota_mb",
         "workspace_max_entries",
         "sandbox_limits",
         "sandbox_min_free_disk_mb",
         "repo_git_warning_mb",
         "commit_reminder_hours",
+        "code_retention",
     ),
 )
 

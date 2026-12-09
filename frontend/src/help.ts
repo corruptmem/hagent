@@ -77,10 +77,6 @@ export const DEFINITION_FIELDS: Record<string, FieldText> = {
     label: "Summary model",
     help: "Only for a pipeline agent. The model that writes the summary of the old history when a new epoch starts. A low-cost model is usually sufficient. When it is not set, the agent uses the chat model with the chat reasoning effort. A code agent sets a model for each job instead.",
   },
-  "models.jobs.compaction": {
-    label: "Turn compaction model",
-    help: "Only for a code agent. Not used now: when the history of a turn gets too long, the app clears it and keeps a work log that the agent can search, with no model call. A model that compacts at the provider uses the chat model. The setting stays so that saved definitions still load.",
-  },
   "models.jobs.chat_compaction": {
     label: "Chat compaction model",
     help: "Only for a code agent. The model that writes the summary of the old history when the operator compacts the chat history with the API. When it is not set, the agent uses the default of the settings (Job models), else the chat model. The agent can change this model in agent.toml, and the definition checks of the app check each change. The model must be allowed by the settings.",
@@ -734,6 +730,30 @@ export const SETTINGS_FIELDS: Record<string, FieldText> = {
     label: "Default agent budget (USD per day)",
     help: "The daily budget of each agent of this harness whose definition sets no budget. Empty: the value of the app options.",
   },
+  "code_retention.audit_read_days": {
+    label: "Read audit rows (days)",
+    help: "How long the app keeps the audit rows of permitted reads from the code of an agent, 1 to 3,660 days. Rows of HA changes, manage tools and refused calls always stay. Empty: 14.",
+  },
+  "code_retention.audit_reads_per_agent": {
+    label: "Read audit rows per agent",
+    help: "The most audit rows of permitted reads of one agent, 1,000 to 100,000,000. The oldest rows go first. Empty: 100,000.",
+  },
+  "code_retention.turn_days": {
+    label: "Turn records (days)",
+    help: "How long the app keeps the conversation turns of a code agent, 2 to 3,660 days. The cost report looks back up to 366 days, so a shorter time moves old costs to the path none. Empty: 400.",
+  },
+  "code_retention.turns_per_agent": {
+    label: "Turn records per agent",
+    help: "The most conversation turns of one agent, 100 to 10,000,000. The oldest turns go first. A value below the turns of one day changes the pacing of turns, which reads the turns of the last day. Empty: 20,000.",
+  },
+  "code_retention.trace_days": {
+    label: "Call traces (days)",
+    help: "How long the app keeps the tool call index of a turn, 1 to 3,660 days. Empty: 30.",
+  },
+  "code_retention.shadow_write_days": {
+    label: "Shadow writes (days)",
+    help: "How long the app keeps the would-be writes of an agent in shadow mode, 2 to 3,660 days. Empty: 30.",
+  },
   "pin_notify.users": {
     label: "",
     name: "Pin notices to users",
@@ -878,7 +898,7 @@ export const SETTINGS_SECTIONS = {
   decisionModels: {
     title: "Decision models",
     intro:
-      "Decision models return typed answers with probabilities. Rules with a decision action use them. The app has a built-in list.",
+      "Decision models return typed answers with probabilities. Rules with a decision action and the decision calls of code agents use them. The agents of a harness can use the built-in list and the extra models of their own harness only.",
   },
   prompts: {
     title: "Prompts",
@@ -894,6 +914,11 @@ export const SETTINGS_SECTIONS = {
     title: "Workspaces",
     intro:
       "Each agent has a private folder for data files. The folder is under the app data folder. The app deletes it when you delete the agent. The app also saves the full result of a large tool call there, and gives the agent a summary.",
+  },
+  retention: {
+    title: "Retention",
+    intro:
+      "The app deletes old audit rows, call traces and turn records of code agents once a day. A row goes when it is older than the days or past the count of its agent. Only you can change these values, so that an agent cannot shorten its own audit trail.",
   },
   sandbox: {
     title: "Code sandbox",
@@ -1228,7 +1253,7 @@ export const INTROS = {
     all: "The plan of this code agent: its plan steps and their waits.",
   },
   settings: {
-    all: "The settings of the whole installation.",
+    all: "The general settings, and the settings of each harness on its own tab.",
   },
 } satisfies Record<string, IntroText>;
 

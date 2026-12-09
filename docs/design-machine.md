@@ -887,9 +887,13 @@ Decided on 2026-12-09:
 
 - D1: option (a), the admin socket with an allowlist.
 - D2: option (a), containers only. A VM option can come later.
-- D3: open. A check of ZFS and btrfs on the second virtual disk (50 GB)
-  runs. ZFS is a third option: hard quotas, fast snapshots, and clones
-  for `/mnt/broken` through the Incus API.
+- D3: option (a), btrfs on the second virtual disk (50 GB). On that disk
+  the quota held in 10 of 10 fill runs. ZFS refuses a revert while a newer
+  snapshot exists, starts machines more slowly, and needs a DKMS build for
+  each kernel update (spike document, section "Pool on the second disk").
+  The outer shell keeps the periodic qgroup check, adds the image size to
+  the limit, and grows a full disk by a reserve so that the machine can
+  start.
 
 **D1. Incus access of the app.**
 

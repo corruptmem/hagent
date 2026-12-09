@@ -49,7 +49,14 @@ from hagent_app.repos.accepted import AcceptedView
 from hagent_app.repos.brain import BRAIN_TOPS, refuses_agent_write
 from hagent_app.repos.git import BRANCH_REF, Git, GitError, Identity
 from hagent_app.repos.render import PROTECTED_PATHS
-from hagent_app.repos.tree import Refusal, blob_id, read_file, write_file
+from hagent_app.repos.tree import (
+    Refusal,
+    blob_id,
+    read_code_file,
+    read_file,
+    read_link,
+    write_file,
+)
 
 if TYPE_CHECKING:
     from hagent_app.agents.models import Agent
@@ -71,6 +78,7 @@ PROTECTED_TOPS = (
 )
 _GITLINK = "160000"
 _SYMLINK = "120000"
+_EXECUTABLE = "100755"
 # The folder of the state files (design-code-first 9.6). A restore of an
 # existing state file needs its expected hash.
 STATE_FOLDER = "state"
@@ -162,12 +170,17 @@ class Snapshot:
     ``files`` holds the bytes of each new or changed file, ``removed`` each
     path of ``main`` that the tree no longer has, and ``refused`` each file
     that the rules of design-code-first 5.4 refused, with the reason.
+    ``executable`` holds each path of ``files`` whose owner can run it in
+    the tree (mode 100755), and ``main_executable`` each file of ``main``
+    with the mode 100755 (TASK-205).
     """
 
     head: str
     files: dict[str, bytes] = field(default_factory=dict)
     removed: list[str] = field(default_factory=list)
     refused: list[tuple[str, str]] = field(default_factory=list)
+    executable: set[str] = field(default_factory=set)
+    main_executable: set[str] = field(default_factory=set)
 
     @property
     def changed(self) -> bool:
@@ -215,6 +228,8 @@ async def snapshot(  # noqa: PLR0912 - one branch for each kind of entry
     snap = Snapshot(head)
     names: set[str] = set()
     for path, (mode, _sha) in entries.items():
+        if mode == _EXECUTABLE:
+            snap.main_executable.add(path)
         if mode == _GITLINK:
             # An embedded repository in main: the commit drops it.
             snap.removed.append(path)
@@ -232,30 +247,44 @@ async def snapshot(  # noqa: PLR0912 - one branch for each kind of entry
     for path in sorted(names):
         if is_protected(path):
             continue
-        data = await asyncio.to_thread(
-            read_file, tree, path, MAX_FILE_BYTES, any_mode=True
-        )
+        read = await asyncio.to_thread(read_code_file, tree, path, MAX_FILE_BYTES)
         entry = entries.get(path)
-        if isinstance(data, Refusal):
-            if data.reason == "missing":
+        if isinstance(read, Refusal):
+            if read.reason == "missing":
                 if entry is not None:
                     snap.removed.append(path)
             elif (
-                entry is not None and entry[0] == _SYMLINK and data.reason == "symlink"
+                entry is not None
+                and entry[0] == _SYMLINK
+                and read.reason == "symlink"
+                and await _same_link(tree, path, entry[1])
             ):
-                # A symlink of main that is still a symlink: no change.
+                # A symlink of main with the same target: no change. The
+                # app commits no symlink, so a new target is refused.
                 continue
             else:
-                snap.refused.append((path, data.reason))
+                snap.refused.append((path, read.reason))
             continue
+        data, executable = read
         if (
             entry is not None
             and entry[0] != _SYMLINK
             and blob_id(data, len(entry[1])) == entry[1]
+            and executable == (entry[0] == _EXECUTABLE)
         ):
             continue
         snap.files[path] = data
+        if executable:
+            snap.executable.add(path)
     return snap
+
+
+async def _same_link(tree: Path, path: str, sha: str) -> bool:
+    """True when the symlink ``path`` of the tree has the target that the
+    blob ``sha`` of ``main`` holds (git stores a symlink as a blob of its
+    target)."""
+    target = await asyncio.to_thread(read_link, tree, path)
+    return not isinstance(target, Refusal) and blob_id(target, len(sha)) == sha
 
 
 @dataclass(frozen=True, slots=True)
@@ -319,7 +348,8 @@ async def commit(
                 "the commit holds files that the app does not read (a symlink, "
                 "a hard link, a file that is not regular, a file above "
                 f"{MAX_FILE_BYTES // (1024 * 1024)} MiB or an embedded "
-                f"repository): {shown}. Remove them, or add them to .gitignore."
+                f"repository): {shown}. Remove them, or add them to .gitignore. For a "
+                "symlink of main: restore its old target or remove it."
             )
             raise AgentGitError(msg, "refused_files")
         try:
@@ -337,6 +367,7 @@ async def commit(
             snap.files,
             removed=snap.removed,
             reset_index=True,
+            executable=snap.executable,
         )
     # The agents list shows the time of this commit as its change time
     # (TASK-85). The commits of the app and of the operator do not come here.
@@ -350,15 +381,17 @@ async def _with_accepted(git: Git, snap: Snapshot, view: AcceptedView) -> None:
     """Put the accepted bytes in place of each guarded path of ``snap``
     (TASK-109). A commit then holds only bytes that the judge or the app
     accepted, also when the tree changed after the last diff check. The
+    mode follows the tree: the guard checks bytes only (TASK-205). The
     caller holds the repository lock."""
     for path in [p for p in snap.files if view.guarded(p)]:
         new = view.files.get(path)
         old = await git.blob(path)
         del snap.files[path]
         if new is None:
+            snap.executable.discard(path)
             if old is not None and path not in snap.removed:
                 snap.removed.append(path)
-        elif new != old:
+        elif new != old or (path in snap.executable) != (path in snap.main_executable):
             snap.files[path] = new
     for path in [p for p in snap.removed if view.guarded(p)]:
         new = view.files.get(path)
@@ -366,6 +399,8 @@ async def _with_accepted(git: Git, snap: Snapshot, view: AcceptedView) -> None:
             snap.removed.remove(path)
             if new != await git.blob(path):
                 snap.files[path] = new
+                if path in snap.main_executable:
+                    snap.executable.add(path)
 
 
 async def diff(  # noqa: PLR0913 - keyword-only options
@@ -385,7 +420,7 @@ async def diff(  # noqa: PLR0913 - keyword-only options
     if target is None:
         snap = await snapshot(git, tree, paths)
         refused = snap.refused
-        target_id = await git.tree_with(snap.files, snap.removed)
+        target_id = await git.tree_with(snap.files, snap.removed, snap.executable)
     else:
         target_id = await resolve(git, target)
     args = ["diff", "--no-ext-diff", "--no-textconv", "--no-color", "--no-renames"]

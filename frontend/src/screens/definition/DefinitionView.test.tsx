@@ -152,16 +152,14 @@ describe("definition view", () => {
       reasoning_effort: "low" as const,
     };
     // Only the job models of the settings response matter here.
-    // The agent is a code agent: only the code settings count. The other
-    // harness has other job models.
+    // The agent is a code agent: only the code settings count.
     const settings: SettingsResponse = settingsBody({
       settings: {
         "code.job_models": { smart_search: "chat" },
-        "pipeline.job_models": { compaction: "chat" },
       },
       defaults: {
         "code.job_models": {
-          compaction: luna,
+          chat_compaction: luna,
           smart_search: luna,
           goal_verify: "chat",
         },
@@ -179,7 +177,7 @@ describe("definition view", () => {
     const row = (job: string) =>
       container.querySelector(`[data-path="models.jobs.${job}"]`);
     await waitFor(() => {
-      expect(row("compaction")).toHaveTextContent(
+      expect(row("chat_compaction")).toHaveTextContent(
         "Settings default (gpt-6-luna, low)",
       );
     });

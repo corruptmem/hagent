@@ -797,6 +797,14 @@ const SETTING_DEFAULTS: SettingValues = {
     "systematic-debugging",
     "writing-plans",
   ],
+  code_retention: {
+    audit_read_days: 14,
+    audit_reads_per_agent: 100000,
+    turn_days: 400,
+    turns_per_agent: 20000,
+    trace_days: 30,
+    shadow_write_days: 30,
+  },
 };
 
 /** The general settings (TASK-208.4); each other setting belongs to the

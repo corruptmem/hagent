@@ -37,6 +37,7 @@ import {
   type PromptName,
   type Provider,
   type ReasoningEffort,
+  type CodeRetention,
   type SandboxLimits,
   type ScopedSettings,
   type SettingName,
@@ -243,6 +244,10 @@ function HarnessSettings({ data }: { data: ScopedSettings }) {
             data.settings.rule_backtest_cases,
             data.settings.rule_backtest_seconds,
           ])}
+          data={data}
+        />
+        <RetentionSettings
+          key={JSON.stringify(data.settings.code_retention ?? null)}
           data={data}
         />
       </SettingsDefaults>
@@ -1072,6 +1077,87 @@ function WorkspaceQuota({ data }: { data: ScopedSettings }) {
   );
 }
 
+// ------------------------------------------------------------ retention
+
+const CODE_RETENTION: readonly [keyof CodeRetention, number, number][] = [
+  ["audit_read_days", 1, 3660],
+  ["audit_reads_per_agent", 1000, 100000000],
+  ["turn_days", 2, 3660],
+  ["turns_per_agent", 100, 10000000],
+  ["trace_days", 1, 3660],
+  ["shadow_write_days", 2, 3660],
+];
+
+/** The retention of the audit and trace rows of code agents (TASK-66.16).
+ * Each empty field keeps its built-in default. */
+function RetentionSettings({ data }: { data: ScopedSettings }) {
+  const patch = usePatch();
+  const stored = data.settings.code_retention;
+  const defaults = data.defaults.code_retention;
+  const [values, setValues] = useState<Record<string, string>>(() =>
+    Object.fromEntries(
+      CODE_RETENTION.map(([name]) => [
+        name,
+        numberText(stored?.[name] ?? null),
+      ]),
+    ),
+  );
+  if (!has(data, "code_retention")) return null;
+  const paths = CODE_RETENTION.map(([name]) => `code_retention.${name}`);
+  const save = () => {
+    const entered = CODE_RETENTION.map(([name]) => values[name]?.trim() ?? "");
+    // Each empty field is null: the built-in default applies.
+    const next = entered.every((v) => v === "")
+      ? null
+      : (Object.fromEntries(
+          CODE_RETENTION.map(([name], i) => [
+            name,
+            entered[i] ? Number(entered[i]) : null,
+          ]),
+        ) as unknown as CodeRetention<number | null>);
+    patch.mutate({ code_retention: next });
+  };
+  return (
+    <FormSection
+      legend={SECTION.retention.title}
+      help={SECTION.retention.intro}
+      paths={paths}
+    >
+      {CODE_RETENTION.map(([name, min, max]) => {
+        const path = `code_retention.${name}`;
+        return (
+          <Field key={name} path={path} {...fieldProps(text(path))}>
+            <input
+              id={path}
+              aria-describedby={helpId(path)}
+              type="number"
+              min={min}
+              max={max}
+              step="1"
+              placeholder={String(defaults?.[name] ?? "")}
+              value={values[name] ?? ""}
+              onChange={(e) => {
+                const value = e.target.value;
+                setValues((old) => ({ ...old, [name]: value }));
+              }}
+            />
+          </Field>
+        );
+      })}
+      <SettingsError error={patch.error} />
+      <button
+        type="button"
+        className="primary"
+        disabled={patch.isPending}
+        aria-busy={patch.isPending}
+        onClick={save}
+      >
+        Save retention
+      </button>
+    </FormSection>
+  );
+}
+
 // ---------------------------------------------------------------- sandbox
 
 const SANDBOX_LIMITS: readonly [keyof SandboxLimits, number, number][] = [
@@ -1815,7 +1901,6 @@ function AgentModels({ data }: { data: ScopedSettings }) {
 /** The jobs of a code agent (TASK-143), in the order of the API, and the
  * sub-agent default (TASK-168). */
 const JOBS: readonly DefaultJob[] = [
-  "compaction",
   "chat_compaction",
   "advisor",
   "trajectory_judge",

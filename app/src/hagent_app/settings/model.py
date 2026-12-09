@@ -26,11 +26,13 @@ from pydantic import (
     ConfigDict,
     Field,
     ValidationError,
+    field_validator,
     model_validator,
 )
 
 from hagent_app.agents.definition import (
     MAX_LIBRARY_SKILLS,
+    REMOVED_JOB,
     DefaultJob,
     SandboxLimits,
     SkillName,
@@ -76,6 +78,27 @@ DEFAULT_SANDBOX_LIMITS: dict[str, int] = {
 # The least free space of the data folder (MiB) that a sandbox run leaves.
 # A run does not start, and a running one stops, below it.
 DEFAULT_SANDBOX_MIN_FREE_DISK_MB = 1024
+# The retention of the audit and trace rows of code agents (TASK-66.16,
+# ``code/retention.py``). Each value is a default of a field of the
+# ``code_retention`` setting. The floors of ``CodeRetention`` keep the reads
+# of the app: the rate limits of turns and the shadow overlay look back one
+# day.
+DEFAULT_CODE_RETENTION: dict[str, int] = {
+    # Permitted reads from code in tool_audit.
+    "audit_read_days": 14,
+    "audit_reads_per_agent": 100_000,
+    # Conversation turns: code_turns, code_turn_chats and the turn rows of
+    # invocations. The cost report looks back at most 366 days: the age
+    # limit keeps that window, the cap does not (the cost of a pruned turn
+    # moves to the path 'none'). A cap below the turns of one day changes
+    # the pacing of wakes.py, which reads the turns of the last day.
+    "turn_days": 400,
+    "turns_per_agent": 20_000,
+    # The tool call index of a turn (code_turn_tool_calls).
+    "trace_days": 30,
+    # The would-be writes of shadow mode (code_shadow_writes).
+    "shadow_write_days": 30,
+}
 # The default limits of a backtest of a python rule (design section 10.8):
 # the most matched cases, and the most clock time of the whole backtest.
 DEFAULT_RULE_BACKTEST_CASES = 50
@@ -105,7 +128,6 @@ _ADVISOR_MODEL: dict[str, str] = {
     "reasoning_effort": "high",
 }
 DEFAULT_JOB_MODELS: dict[str, dict[str, str] | str] = {
-    "compaction": dict(_LIGHT_JOB_MODEL),
     "chat_compaction": dict(_LIGHT_JOB_MODEL),
     "advisor": dict(_ADVISOR_MODEL),
     "trajectory_judge": dict(_LIGHT_JOB_MODEL),
@@ -152,6 +174,8 @@ OPERATOR_ONLY_SETTINGS = frozenset(
         "pin_notify",
         # TASK-186: an agent must not turn off the low credit warning.
         "low_credit_threshold_usd",
+        # TASK-66.16: an agent must not shorten its own audit trail.
+        "code_retention",
     }
 )
 # The settings before TASK-208.4, and the scoped names that took their
@@ -168,13 +192,16 @@ LEGACY_SETTINGS: dict[str, tuple[str, ...]] = {
         "pipeline.agent_daily_budget_usd",
         "code.agent_daily_budget_usd",
     ),
-    "decision_models": ("pipeline.decision_models",),
+    "decision_models": ("pipeline.decision_models", "code.decision_models"),
     "default_cache_lifetime": (
         "pipeline.default_cache_lifetime",
         "code.default_cache_lifetime",
     ),
     "review_prompt": ("pipeline.review_prompt",),
-    "summary_instructions": ("pipeline.summary_instructions",),
+    "summary_instructions": (
+        "pipeline.summary_instructions",
+        "code.summary_instructions",
+    ),
     "workspace_quota_mb": ("pipeline.workspace_quota_mb", "code.workspace_quota_mb"),
     "workspace_max_entries": (
         "pipeline.workspace_max_entries",
@@ -193,9 +220,10 @@ LEGACY_SETTINGS: dict[str, tuple[str, ...]] = {
     "max_workers": (),
     "repo_git_warning_mb": ("code.repo_git_warning_mb",),
     "refusal_fallback_model": ("code.refusal_fallback_model",),
-    "job_models": ("pipeline.job_models", "code.job_models"),
+    "job_models": ("code.job_models",),
     "allowed_models": ("pipeline.allowed_models", "code.allowed_models"),
     "library_skills_default": ("code.library_skills_default",),
+    "code_retention": ("code.code_retention",),
 }
 
 
@@ -347,6 +375,24 @@ class PinNotifySettings(_Strict):
         return self
 
 
+class CodeRetention(_Strict):
+    """The retention of the audit and trace rows of code agents
+    (TASK-66.16, ``code/retention.py``). Each field can be null: the
+    built-in default (``DEFAULT_CODE_RETENTION``) applies. A row goes when
+    it is older than the days or past the count of its agent.
+
+    It is a setting of the code harness (TASK-208.4): its stored name is
+    ``code.code_retention``.
+    """
+
+    audit_read_days: Annotated[int, Field(ge=1, le=3660)] | None = None
+    audit_reads_per_agent: Annotated[int, Field(ge=1000, le=100_000_000)] | None = None
+    turn_days: Annotated[int, Field(ge=2, le=3660)] | None = None
+    turns_per_agent: Annotated[int, Field(ge=100, le=10_000_000)] | None = None
+    trace_days: Annotated[int, Field(ge=1, le=3660)] | None = None
+    shadow_write_days: Annotated[int, Field(ge=2, le=3660)] | None = None
+
+
 class GeneralPatch(_Strict):
     """A change to the general settings. ``null`` returns to the default."""
 
@@ -432,6 +478,17 @@ class HarnessPatch(_Strict):
     library_skills_default: (
         Annotated[list[SkillName], Field(max_length=MAX_LIBRARY_SKILLS)] | None
     ) = None
+    # TASK-66.16: the retention of the audit and trace rows of code agents.
+    code_retention: CodeRetention | None = None
+
+    @field_validator("job_models", mode="before")
+    @classmethod
+    def _drop_removed_job(cls, value: Any) -> Any:
+        """Drop the removed job ``compaction`` (TASK-174): an old client or
+        an old stored row can still name it."""
+        if isinstance(value, dict) and REMOVED_JOB in value:
+            return {k: v for k, v in value.items() if k != REMOVED_JOB}
+        return value
 
     @model_validator(mode="after")
     def _check(self) -> HarnessPatch:

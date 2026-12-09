@@ -2,6 +2,7 @@
   "agent_daily_budget_usd",
   "allowed_models",
   "cache_lifetime_overrides",
+  "code_retention",
   "commit_reminder_hours",
   "daily_budget_usd",
   "decision_models",

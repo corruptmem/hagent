@@ -22,6 +22,7 @@ from hagent_app.providers.credits import DEFAULT_LOW_CREDIT_THRESHOLD_USD
 from hagent_app.providers.decisions import DEFAULT_DECISION_MODELS
 from hagent_app.settings.keys import KeyFormatError, check_key, hint
 from hagent_app.settings.model import (
+    DEFAULT_CODE_RETENTION,
     DEFAULT_COMMIT_REMINDER_HOURS,
     DEFAULT_JOB_MODELS,
     DEFAULT_REFUSAL_FALLBACK_MODEL,
@@ -155,6 +156,7 @@ def _harness_defaults(base: ProvidersConfig) -> dict[str, Any]:
         "rule_backtest_seconds": DEFAULT_RULE_BACKTEST_SECONDS,
         "repo_git_warning_mb": DEFAULT_REPO_GIT_WARNING_MB,
         "commit_reminder_hours": DEFAULT_COMMIT_REMINDER_HOURS,
+        "code_retention": dict(DEFAULT_CODE_RETENTION),
         "refusal_fallback_model": dict(DEFAULT_REFUSAL_FALLBACK_MODEL),
         "job_models": {
             job: dict(value) if isinstance(value, dict) else value

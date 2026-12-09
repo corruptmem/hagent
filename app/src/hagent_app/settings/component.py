@@ -43,6 +43,7 @@ from hagent_app.providers.credits import DEFAULT_LOW_CREDIT_THRESHOLD_USD
 from hagent_app.settings.api import SettingsApi
 from hagent_app.settings.keys import SettingsKeySource
 from hagent_app.settings.model import (
+    DEFAULT_CODE_RETENTION,
     DEFAULT_COMMIT_REMINDER_HOURS,
     DEFAULT_JOB_MODELS,
     DEFAULT_REFUSAL_FALLBACK_MODEL,
@@ -194,7 +195,9 @@ class SettingsComponent:
         lifetime are harness settings: the providers read them through
         ``harness`` and ``for_agent``. ``decision_models`` holds the extra
         decision models of each harness that has the setting, so that the
-        decision client knows each of them."""
+        decision client knows each of them. The check of a call of an agent
+        reads only the decision models of its own harness
+        (``ProvidersComponent.harness_decision_models``)."""
         base = base or self.base
         service = self.service()
         changes: dict[str, Any] = {}
@@ -347,6 +350,17 @@ class HarnessSettings:
         default."""
         value = _int(self.stored("commit_reminder_hours"))
         return DEFAULT_COMMIT_REMINDER_HOURS if value is None else value
+
+    def code_retention(self) -> dict[str, int]:
+        """The ``code_retention`` setting (TASK-66.16): each field of the
+        stored object, else its built-in default (also before start)."""
+        values = dict(DEFAULT_CODE_RETENTION)
+        stored = self.stored("code_retention")
+        if isinstance(stored, dict):
+            for name, value in stored.items():
+                if name in values and isinstance(value, int):
+                    values[name] = value
+        return values
 
     def allowed_models(self) -> tuple[str, ...]:
         """The ``allowed_models`` setting (TASK-109): the stored patterns,

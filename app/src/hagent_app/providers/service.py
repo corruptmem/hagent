@@ -24,6 +24,7 @@ settings change takes effect without a restart.
 
 from __future__ import annotations
 
+import dataclasses
 import logging
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any, Protocol, cast
@@ -385,16 +386,39 @@ class ProvidersComponent:
             return False
         return True
 
-    def model_known(self, provider: str, model: str, *, decision: bool = False) -> bool:
-        """True when the app knows the model (``allowed_models.py``)."""
+    def harness_decision_models(self, kind: str) -> list[DecisionModel]:
+        """The decision models of the harness ``kind`` (TASK-208.4): the
+        built-in models plus the extra models of its settings. Before start,
+        or with no settings, the decision models of the options."""
+        if self._settings is None or self._base is None:
+            return self.decision_models
+        extras = self._settings.harness(kind).decision_models(self._base)
+        return decision_models(dataclasses.replace(self._base, decision_models=extras))
+
+    def model_known(
+        self,
+        provider: str,
+        model: str,
+        *,
+        decision: bool = False,
+        kind: str | None = None,
+    ) -> bool:
+        """True when the app knows the model (``allowed_models.py``). For a
+        decision model, ``kind`` names the harness of the caller: only the
+        decision models of that harness count (TASK-208.4). With no kind,
+        the decision models of each harness count."""
         if self.catalogue.get(provider, model) is not None:
             return True
         if self.cache_table.has_override(provider, model):
             return True
-        if decision and any(
-            m.provider == provider and m.model == model for m in self.decision_models
-        ):
-            return True
+        if decision:
+            listed = (
+                self.decision_models
+                if kind is None
+                else self.harness_decision_models(kind)
+            )
+            if any(m.provider == provider and m.model == model for m in listed):
+                return True
         prices = self._prices
         if prices is None:
             return False
@@ -429,11 +453,14 @@ class ProvidersComponent:
         does not allow it. A call of no agent passes."""
         if agent_id is None:
             return
-        if not self.model_known(provider, model, decision=decision):
-            raise ModelUnknownError(provider, model)
         if self._settings is None:
+            if not self.model_known(provider, model, decision=decision):
+                raise ModelUnknownError(provider, model)
             return
-        allowed = self._settings.for_agent(agent_id).allowed_models()
+        harness = self._settings.for_agent(agent_id)
+        if not self.model_known(provider, model, decision=decision, kind=harness.kind):
+            raise ModelUnknownError(provider, model)
+        allowed = harness.allowed_models()
         if not model_allowed(allowed, provider, model):
             raise ModelNotAllowedError(provider, model)
 

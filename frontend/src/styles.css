@@ -1653,6 +1653,45 @@ table.data td > .actions {
   padding-left: var(--hg-space-4);
 }
 
+/* On a phone the job model table stacks its columns: each job shows its
+ * name, then the provider, model and effort controls at full width. Each
+ * control has its own label, so the column headers can go. */
+@media (max-width: 720px) {
+  table[data-path="job_models"],
+  table[data-path="job_models"] tbody,
+  table[data-path="job_models"] tr,
+  table[data-path="job_models"] th,
+  table[data-path="job_models"] td {
+    display: block;
+    width: 100%;
+  }
+
+  table[data-path="job_models"] thead {
+    display: none;
+  }
+
+  table[data-path="job_models"] tr {
+    padding: var(--hg-space-2) var(--hg-space-3);
+    border-bottom: var(--hg-card-border);
+  }
+
+  table[data-path="job_models"] tr:last-child {
+    border-bottom: none;
+  }
+
+  table[data-path="job_models"] th,
+  table[data-path="job_models"] td {
+    padding: var(--hg-space-1) 0;
+    border: none;
+    text-align: left;
+  }
+
+  table[data-path="job_models"] select,
+  table[data-path="job_models"] input {
+    width: 100%;
+  }
+}
+
 /* ------------------------------------------------------------ Code */
 
 pre.json,

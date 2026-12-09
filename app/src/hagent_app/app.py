@@ -22,6 +22,7 @@ from functools import partial
 from typing import TYPE_CHECKING, Any, Protocol
 
 from hagent_app.agents import AgentsComponent
+from hagent_app.agents.definition import DefaultJob, ModelRef
 from hagent_app.agents.job_models import JobDefaults
 from hagent_app.backup import BackupComponent
 from hagent_app.backup.snapshot import (
@@ -31,6 +32,7 @@ from hagent_app.backup.snapshot import (
 )
 from hagent_app.code import CodeComponent
 from hagent_app.code.definition_writer import AcceptedDefinitionWriter
+from hagent_app.code.retention import CodeRetentionComponent
 from hagent_app.common.reviews import SYSTEM_SOURCE, FollowUp
 from hagent_app.config import Config
 from hagent_app.diagnostics import DiagnosticsComponent
@@ -284,7 +286,8 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
             ),
         )
 
-    code.job_default = job_defaults_of(code_settings)
+    code_job_defaults = job_defaults_of(code_settings)
+    code.job_default = code_job_defaults
     code.model_efforts = lambda provider, model: (
         ()
         if (entry := providers.catalogue.get(provider, model)) is None
@@ -292,6 +295,9 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
     )
     code.definitions = AcceptedDefinitionWriter(agents.service, lambda: repos.service)
     http.add_routes(code.routes())
+    # The background prune of the audit and trace rows of code agents
+    # (TASK-66.16).
+    code_retention = CodeRetentionComponent(code_settings.code_retention)
     knowledge = KnowledgeComponent(
         http.events, providers=providers, registry=tools.registry_handle
     )
@@ -324,8 +330,19 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
     # TurnsComponent plugs its history into tools.history.
     turns = TurnsComponent(providers, tools, model_for=models)
     # The review prompt and summary instructions of the settings (task-26).
-    turns.prompt_settings = pipeline_settings.prompt_text
-    turns.job_default = job_defaults_of(pipeline_settings)
+    # TASK-208.4: the turn runner also compacts code agents (``/compact``),
+    # so it reads the settings of the agent's own harness.
+    turns.prompt_settings = lambda kind: settings.harness(kind).prompt_text
+    # One JobDefaults for each kind, so that each warns once.
+    job_defaults: dict[str, JobDefaults] = {CODE.kind: code_job_defaults}
+
+    def harness_job_default(kind: str, job: DefaultJob) -> ModelRef | None:
+        found = job_defaults.get(kind)
+        if found is None:
+            found = job_defaults[kind] = job_defaults_of(settings.harness(kind))
+        return found(job)
+
+    turns.job_default = harness_job_default
     # The default threshold for large tool results (task-37).
     turns.tool_result_threshold = pipeline_settings.tool_result_threshold_chars
     turns.tool_result_retention = pipeline_settings.tool_result_retention_days
@@ -547,6 +564,7 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
         sandbox,
         envs,
         code,
+        code_retention,
         tools,
         knowledge,
         skills,

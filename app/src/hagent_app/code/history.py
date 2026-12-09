@@ -19,6 +19,13 @@ brain folder of its tree, at ``.hagent/history/`` (``repos/brain.py``).
 
 The store has no media store, so a large part stays in the snapshot JSON.
 
+**Redaction** (TASK-176): git keeps these files, and they hold tool results
+and model messages. The store replaces each secret value
+(``code/redaction.py``) before it writes: in the messages of a snapshot,
+in the error and the metadata of an event, in the summary of a tool effect
+and in the metadata of a run record. A turn then continues from the
+redacted history.
+
 A **log race** (TASK-207): the harness ``FileStepStore`` checks the key of
 an event in ``events.jsonl`` under a lock, but it writes the line after it
 releases the lock. A background tool (``BackgroundTools``) writes its
@@ -53,10 +60,11 @@ import re
 import shutil
 import sqlite3
 import threading
-from collections.abc import Sequence
+from collections.abc import Callable, Iterable, Sequence
+from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from pydantic_ai.exceptions import ContentFilterError, ModelAPIError
 from pydantic_ai.messages import (
@@ -69,12 +77,14 @@ from pydantic_ai.messages import (
 from pydantic_ai_harness.step_persistence import (
     ContinuableSnapshot,
     FileStepStore,
+    RunRecord,
     SqliteStepStore,
     StepEvent,
     StepStore,
     ToolEffectRecord,
 )
 
+from hagent_app.code.redaction import SecretRedactor
 from hagent_app.providers.errors import ProviderError
 
 if TYPE_CHECKING:
@@ -121,12 +131,35 @@ class LockedFileStepStore(FileStepStore):
     """The harness ``FileStepStore`` with one lock of the run for each
     check, write and read of its JSON Lines logs and for each snapshot save
     (module docstring, "log race"). A reader then never sees a line that
-    another thread did not finish."""
+    another thread did not finish.
+
+    The store replaces each secret value of ``secrets`` before it writes
+    (module docstring, "redaction"): in the metadata of a run record, in
+    the error and the metadata of an event, in the summary of a tool
+    effect and in the messages of a snapshot."""
+
+    def __init__(
+        self,
+        directory: str | Path,
+        *,
+        secrets: Callable[[], Iterable[str]] = tuple,
+        **options: Any,
+    ) -> None:
+        super().__init__(directory, **options)
+        self._redactor = SecretRedactor(secrets)
 
     def _lock(self, run_id: str) -> threading.Lock:
         return _run_lock(self._run_dir(run_id))
 
+    def _sync_register_run(self, record: RunRecord) -> None:
+        record = replace(record, metadata=self._redactor.value(record.metadata))
+        super()._sync_register_run(record)
+
     def _sync_append_event(self, event: StepEvent) -> None:
+        redact = self._redactor.value
+        event = replace(
+            event, error=redact(event.error), metadata=redact(event.metadata)
+        )
         with self._lock(event.run_id):
             super()._sync_append_event(event)
 
@@ -137,10 +170,13 @@ class LockedFileStepStore(FileStepStore):
     def _sync_save_snapshot(
         self, snapshot: ContinuableSnapshot, messages_json: object
     ) -> None:
+        messages_json = self._redactor.value(messages_json)
         with self._lock(snapshot.run_id):
             super()._sync_save_snapshot(snapshot, messages_json)
 
     def _sync_record_tool_effect(self, record: ToolEffectRecord) -> None:
+        summary = self._redactor.value(record.effect_summary)
+        record = replace(record, effect_summary=summary)
         with self._lock(record.run_id):
             super()._sync_record_tool_effect(record)
 
@@ -198,11 +234,17 @@ def _snapshot_state(path: Path) -> str:
     return "complete" if state is None else str(state)
 
 
-def history_store(root: Path) -> LockedFileStepStore:
+def history_store(
+    root: Path, secrets: Callable[[], Iterable[str]] = tuple
+) -> LockedFileStepStore:
     """The step store of one agent: ``LockedFileStepStore`` on the history
-    folder ``root`` of its tree."""
+    folder ``root`` of its tree. It replaces each value of ``secrets``
+    before it writes. A store that only reads needs no ``secrets``."""
     return LockedFileStepStore(
-        root, media_store=None, max_snapshots_per_run=MAX_SNAPSHOTS_PER_RUN
+        root,
+        secrets=secrets,
+        media_store=None,
+        max_snapshots_per_run=MAX_SNAPSHOTS_PER_RUN,
     )
 
 

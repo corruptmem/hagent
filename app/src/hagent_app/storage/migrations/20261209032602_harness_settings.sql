@@ -12,6 +12,9 @@
 --   and the daily budget of the calls of no agent.
 -- - a setting that both harnesses read goes to both.
 -- - a setting that one harness read goes to that harness only.
+-- - job_models goes to the code harness only: no pipeline agent reads it.
+-- - decision_models and summary_instructions go to both harnesses: code
+--   agents make decision calls (llm.decide) and compact their chat.
 -- - code_agents and max_workers go (TASK-82.1): code agents are always on,
 --   and workers stop when they are idle.
 --
@@ -41,10 +44,12 @@ INSERT INTO harness_settings_map (old, new) VALUES
     ('agent_daily_budget_usd', 'pipeline.agent_daily_budget_usd'),
     ('agent_daily_budget_usd', 'code.agent_daily_budget_usd'),
     ('decision_models', 'pipeline.decision_models'),
+    ('decision_models', 'code.decision_models'),
     ('default_cache_lifetime', 'pipeline.default_cache_lifetime'),
     ('default_cache_lifetime', 'code.default_cache_lifetime'),
     ('review_prompt', 'pipeline.review_prompt'),
     ('summary_instructions', 'pipeline.summary_instructions'),
+    ('summary_instructions', 'code.summary_instructions'),
     ('workspace_quota_mb', 'pipeline.workspace_quota_mb'),
     ('workspace_quota_mb', 'code.workspace_quota_mb'),
     ('workspace_max_entries', 'pipeline.workspace_max_entries'),
@@ -59,11 +64,11 @@ INSERT INTO harness_settings_map (old, new) VALUES
     ('rule_backtest_seconds', 'pipeline.rule_backtest_seconds'),
     ('repo_git_warning_mb', 'code.repo_git_warning_mb'),
     ('refusal_fallback_model', 'code.refusal_fallback_model'),
-    ('job_models', 'pipeline.job_models'),
     ('job_models', 'code.job_models'),
     ('allowed_models', 'pipeline.allowed_models'),
     ('allowed_models', 'code.allowed_models'),
-    ('library_skills_default', 'code.library_skills_default');
+    ('library_skills_default', 'code.library_skills_default'),
+    ('code_retention', 'code.code_retention');
 
 CREATE TEMP TABLE harness_settings_old (old TEXT PRIMARY KEY);
 
@@ -88,9 +93,10 @@ INSERT INTO harness_settings_old (old) VALUES
     ('refusal_fallback_model'),
     ('job_models'),
     ('allowed_models'),
-    ('library_skills_default');
+    ('library_skills_default'),
+    ('code_retention');
 
-INSERT OR IGNORE INTO harness_settings_backup (key, value, updated_at)
+INSERT OR REPLACE INTO harness_settings_backup (key, value, updated_at)
 SELECT key, value, updated_at FROM app_settings
 WHERE key IN (SELECT old FROM harness_settings_old);
 

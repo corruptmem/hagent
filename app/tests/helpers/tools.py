@@ -611,7 +611,14 @@ class FakeModels:
     # pipeline write refuses them (model_unknown).
     unknown: set[str] = field(default_factory=set)
 
-    def model_known(self, provider: str, model: str, *, decision: bool = False) -> bool:
+    def model_known(
+        self,
+        provider: str,
+        model: str,
+        *,
+        decision: bool = False,
+        kind: str | None = None,
+    ) -> bool:
         return f"{provider}:{model}" not in self.unknown
 
     def list_models(

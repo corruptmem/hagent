@@ -137,6 +137,11 @@ from hagent_app.code.message_model import message_model
 from hagent_app.code.plan_archive import StepKey, archived_entries, step_key
 from hagent_app.code.precompaction import EVENT as CACHE_EVENT
 from hagent_app.code.precompaction import META_CACHE, RUN_SUFFIX
+from hagent_app.code.redaction import (
+    REDACTED,
+    redact,
+    secret_forms,
+)
 from hagent_app.code.refusal import EVENT as REFUSAL_EVENT
 from hagent_app.code.wake_store import load as load_wake
 from hagent_app.code.work_log import OriginalKey, original_results
@@ -201,7 +206,6 @@ CATEGORIES = {
 BACKGROUND_MARK = "is running in background (task "
 # The metadata of a summary of ``SummarizingCompaction``.
 SUMMARY_TIME = "pydantic-ai-harness.compaction.summary.created_at"
-REDACTED = "[redacted]"
 # The capability part kind of the notice of a reset (harness ResetNoticePart).
 RESET_NOTICE_KIND = "reset_compaction.notice"
 # The capability part kind of the focus of a reset (harness
@@ -215,8 +219,6 @@ _CUT_PREFIXES = (
     str(PruneToolResults.placeholder),
 )
 _CUT_MARKS = ("[truncated: ", "\n[clamped: removed ")
-# The shortest secret value that the redaction replaces (as the chat routes).
-MIN_SECRET_CHARS = 8
 # The cache of the parts of ended turns: the most turns and the most
 # characters of text in all of them.
 CACHE_TURNS = 64
@@ -230,35 +232,7 @@ _READ_ERRORS = (OSError, ValueError, KeyError, TypeError, pydantic.ValidationErr
 # ------------------------------------------------------------ the redaction
 
 
-def secret_forms(secrets: Iterable[str]) -> tuple[str, ...]:
-    """The texts to replace for ``secrets``: each value of at least
-    ``MIN_SECRET_CHARS`` characters as it is and as a JSON string escapes it
-    (with and with no ASCII escapes), longest first."""
-    forms: set[str] = set()
-    for secret in secrets:
-        if len(secret) < MIN_SECRET_CHARS:
-            continue
-        forms.add(secret)
-        forms.add(json.dumps(secret)[1:-1])
-        forms.add(json.dumps(secret, ensure_ascii=False)[1:-1])
-    return tuple(sorted(forms, key=lambda f: (-len(f), f)))
-
-
-def redact(value: Any, forms: Sequence[str]) -> Any:
-    """A copy of ``value`` with each form of a secret replaced in each text,
-    also in nested dicts and lists."""
-    if not forms:
-        return value
-    if isinstance(value, str):
-        for form in forms:
-            if form in value:
-                value = value.replace(form, REDACTED)
-        return value
-    if isinstance(value, Mapping):
-        return {k: redact(v, forms) for k, v in value.items()}
-    if isinstance(value, list | tuple):
-        return [redact(v, forms) for v in value]
-    return value
+# ``secret_forms`` and ``redact`` are in ``code/redaction.py`` (TASK-176).
 
 
 # ------------------------------------------------------------ the parts
@@ -1735,7 +1709,7 @@ class TranscriptApi:
             lambda: (
                 brain.read_goal(tree),
                 brain.read_plan(tree),
-                brain.read_plan_archive(tree),
+                brain.read_plan_archive(tree, agent_id),
             )
         )
         goal = goal_file.load(data)

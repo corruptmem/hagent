@@ -118,7 +118,7 @@ every default value.
 | `models.summary` | model or `null` | `null` | Only for the kind `pipeline`: a code agent with a summary model fails with `definition_invalid`. `null` means: use `models.chat`, with its `reasoning_effort`. Migration `20261204124430` sets it to `null` in each stored version of each code agent (TASK-143). |
 | `models.cache_lifetime` | cache lifetime or `null` | `null` | The prompt cache lifetime of the chat model. `null` uses `default_cache_lifetime` of the settings where the model supports it, else the provider default. A save refuses a lifetime that the lifetime table does not list for `models.chat` (see "Cache lifetimes"). |
 | `models.refusal_fallback` | model, `"off"` or `null` | `null` | Only for the kind `code`. The **refusal fallback model**: the model that gets a request of a conversation turn that `models.chat` refuses, after the automatic recovery (see "Refusal recovery"). `null` uses the setting `refusal_fallback_model`. `"off"` turns it off for this agent. It is not the fallback model of the pipeline (`models.chat`). |
-| `models.jobs` | table of job models | each `null` | TASK-143. Only for the kind `code`: a pipeline agent with a job model fails with `definition_invalid` (an empty table or a table of `null` is valid). The model of each **job**: a part of a code turn that makes model calls of its own. The keys: `compaction` (not used since TASK-167: the turn compaction is a reset with no model call, or the provider compaction with the chat model; the key stays so that saved definitions load), `chat_compaction` (the epoch summary of `POST /api/agents/{id}/chat/compact`; purpose `summary`), `advisor` (`code_advisor`), `trajectory_judge` (`code_judge`), `smart_search` (`code_smart_search`), `file_understanding` (`code_file_understanding`) and `goal_verify` (`code_goal_verify`). Each value is a model or `null`. `null` uses the setting `job_models` (TASK-168), else `models.chat` with its `reasoning_effort`. A job model passes the same checks as each model: the app must know it, and the setting `allowed_models` must allow it. The field is in `[core]` of `agent.toml`, so the agent can change it, and the guard checks each change (see "List the guarded changes"). |
+| `models.jobs` | table of job models | each `null` | TASK-143. Only for the kind `code`: a pipeline agent with a job model fails with `definition_invalid` (an empty table or a table of `null` is valid). The model of each **job**: a part of a code turn that makes model calls of its own. The keys: `chat_compaction` (the epoch summary of `POST /api/agents/{id}/chat/compact`; purpose `summary`), `advisor` (`code_advisor`), `trajectory_judge` (`code_judge`), `smart_search` (`code_smart_search`), `file_understanding` (`code_file_understanding`) and `goal_verify` (`code_goal_verify`). Each value is a model or `null`. `null` uses the setting `job_models` (TASK-168), else `models.chat` with its `reasoning_effort`. A job model passes the same checks as each model: the app must know it, and the setting `allowed_models` must allow it. The field is in `[core]` of `agent.toml`, so the agent can change it, and the guard checks each change (see "List the guarded changes"). TASK-174 removed the key `compaction`: since TASK-167 the turn compaction makes no model call. The app drops the key from an old request, an old definition version and an old `agent.toml`. |
 | `guardrails.models` | removed | | TASK-157 removed the model allowlist and its price limits. A definition, a PUT or an `agent.toml` that still has the field is valid: the app drops the field, and logs it once for each process. The definition never returns it. |
 | `guardrails.max_chain_depth` | integer | 10 | 1 to 50. The most handlers that run in one invocation. A handler whose match is false does not count. The next handler gets the step outcome `skipped`, and the fallback gets the invocation. |
 | `guardrails.max_model_calls` | integer or null | null | 0 to 100000, or null. The most model calls of handlers in one invocation. null sets no limit for one invocation: the daily budget still applies. Each retry is a call. The fallback turn does not count. Migration 1350 changes a stored value of exactly 10 (the old default) to null. |
@@ -1995,6 +1995,14 @@ plan steps that the last turn finished. Query `archived=1` adds
 `archived`: the archived plan steps, newest first. The route identifies an
 archived plan step by its ID and its content. A plan step with the ID of
 an archived plan step and other content is a different step.
+
+TASK-177. When the plan archive has 4 MiB or more, the next append moves
+it to `.hagent/plan-archive.1.jsonl` and starts a new file. This move
+replaces the older rotated file. The route reads both files. So
+`progress.archived` and `archived` leave out the steps of the older rotated
+file after a second rotation. When the app cannot read an archive file, it
+logs a warning with the agent ID, and the route leaves out the steps of
+that file.
 
 ```json
 {
@@ -5283,12 +5291,16 @@ The app never writes a key to the log.
     "pipeline.daily_budget_usd": 5.0,
     "pipeline.decision_models": [],
     "code.daily_budget_usd": 5.0,
-    "code.job_models": {"compaction": {"provider": "openai",
-                                       "model": "gpt-6-luna",
-                                       "reasoning_effort": "low"},
+    "code.job_models": {"chat_compaction": {"provider": "openai",
+                                            "model": "gpt-6-luna",
+                                            "reasoning_effort": "low"},
                         "...": "..."},
     "code.refusal_fallback_model": {"provider": "openrouter",
                                     "model": "anthropic/claude-opus-5.5"},
+    "code.code_retention": {"audit_read_days": 14,
+                            "audit_reads_per_agent": 100000,
+                            "turn_days": 400, "turns_per_agent": 20000,
+                            "trace_days": 30, "shadow_write_days": 30},
     "...": null
   },
   "scopes": [
@@ -5325,8 +5337,11 @@ The general settings are `low_credit_threshold_usd`, `price_overrides`,
 `cache_lifetime_overrides`, `no_agent_daily_budget_usd` and `pin_notify`.
 Each other setting is a harness setting. A harness has a harness setting
 only when its descriptor lists it. For example, only the pipeline harness
-has `decision_models`, and only the code harness has
-`refusal_fallback_model`.
+has `review_prompt`, and only the code harness has `job_models`,
+`refusal_fallback_model` and `code_retention`. Each harness reads only
+its own settings. The turn runner also compacts code agents (`/compact`),
+so it reads the job models and the summary instructions of the harness
+of the agent.
 
 Retention settings (TASK-66.16) are harness settings. A new retention
 setting goes into the `settings` list of each harness descriptor that
@@ -5337,8 +5352,12 @@ The upgrade to TASK-208.4 (the migration
 of the earlier version into each harness that used it. The behaviour does
 not change. `installation_daily_budget_usd` goes into
 `pipeline.daily_budget_usd`, `code.daily_budget_usd` and
-`no_agent_daily_budget_usd`. The migration also rewrites each settings
-history entry, so that a restore of an old entry works.
+`no_agent_daily_budget_usd`. `job_models` goes to the code harness only:
+no pipeline agent reads it. `decision_models` and `summary_instructions`
+go to both harnesses. The migration does not change the settings history.
+The app reads the setting names of an old history entry as the scoped
+names that took their values (`legacy_names` and `legacy_values` in
+`settings/model.py`). A restore of an old entry therefore works.
 
 The settings (the plain names):
 
@@ -5351,9 +5370,9 @@ The settings (the plain names):
 | `price_overrides` | Prices in USD per million tokens, keyed by `"<price provider>:<model>"`, for example `"openai:gpt-6"`. Each value has `input`, and can have `output`, `cache_read`, `cache_write` and `cache_write_lifetimes`. `cache_write_lifetimes` maps a cache lifetime to its cache-write rate, for example `{"12h": 5.0}`. An override wins over the other price sources. |
 | `genai_prices_auto_update` | `true` lets genai-prices fetch its newest price data from GitHub once an hour. The model catalogue then lists a new OpenAI model without an app release. The default is `true`. |
 | `openrouter_anthropic_first_party` | `true` sends each OpenRouter call of an `anthropic/*` model to the first-party Anthropic API only (OpenRouter provider routing: order `["anthropic"]`, `allow_fallbacks` `false`). OpenRouter then uses no other upstream provider, such as Amazon Bedrock or Google Vertex. When the Anthropic API is not available, the call fails. `false` lets OpenRouter select the upstream. A change applies from the next turn of each agent, without a restart. A turn in progress keeps the old routing. Other models and the OpenAI provider get no routing. The default is `true`. |
-| `decision_models` | Extra decision models, as `{"provider": ..., "model": ...}` objects. They extend `built_in_decision_models`. |
+| `decision_models` | Harness setting. Extra decision models, as `{"provider": ..., "model": ...}` objects. They extend `built_in_decision_models` for the agents of the harness: a decision call of a pipeline agent (a decision action) or of a code agent (`llm.decide`) can use the built-in models and the extra models of its own harness only. A model of another harness fails with `model_unknown`. |
 | `review_prompt` | Text, 1 to 20,000 characters, not blank. The wake-up note: the request text of each conversation trigger without instructions and of each review invocation. It replaces the built-in text for all agents. The instructions of a conversation trigger replace it for one trigger (see "Prompts"). |
-| `summary_instructions` | Text, 1 to 20,000 characters, not blank. It replaces the built-in summary instructions for all agents. A definition with `summary.instructions` replaces it for one agent (see "Prompts"). |
+| `summary_instructions` | Harness setting. Text, 1 to 20,000 characters, not blank. It replaces the built-in summary instructions for all agents of the harness. For a code agent it applies to a manual compaction (`/compact`). A definition with `summary.instructions` replaces it for one agent (see "Prompts"). |
 | `default_cache_lifetime` | The prompt cache lifetime for agents whose definition sets none. It applies only to models that support it. `null` uses the provider default. |
 | `cache_lifetime_overrides` | Entries of the lifetime table (see "Cache lifetimes"), keyed by `"<provider>:<model>"`. Each value is `{"form": ..., "lifetimes": {<lifetime>: <write multiplier>}, "default": <lifetime> or null, "default_needs_markers": true or false}`. The form must suit the provider, and each lifetime and the default must suit the form. An entry adds a model or replaces a built-in entry. An entry with no lifetimes removes the choice for a model. |
 | `workspace_quota_mb` | The default quota of an agent workspace in MiB, 1 to 100,000. It applies to an agent whose definition has `workspace.quota_mb` set to `null`. The default is 100. |
@@ -5365,11 +5384,12 @@ The settings (the plain names):
 | `rule_backtest_cases` | The default `limit` of a backtest of a python rule, 1 to 1000. Each case starts one sandbox run. The default is 50. |
 | `rule_backtest_seconds` | The time budget of one backtest of a python rule in seconds, 10 to 3600. At the budget the backtest stops the running case and ends with the status `time_limit`. The default is 120. |
 | `commit_reminder_hours` | Harness setting of the code harness. The hours after which a code agent with uncommitted changes gets a reminder to commit, 1 to 168. `turns.commit_reminder_hours` of a definition replaces it for one agent. The default is 6. |
-| `repo_git_warning_mb` | The git size warning of an agent repository in MiB, 1 to 1,000,000. Above it, `GET api/agents/{id}/code/storage` gives `warning: true`, and the maintenance pass at 03:00 local time logs a warning once a day (see "Repository of a code agent"). The default is 512. |
+| `repo_git_warning_mb` | The git size warning of an agent repository in MiB, 1 to 1,000,000. Above it, `GET api/agents/{id}/code/storage` gives `warning: true`, and the maintenance pass at 03:00 local time logs a warning once a day (see "Repository of a code agent"). The default is 8192. |
 | `refusal_fallback_model` | The refusal fallback model of code agents: `{"provider", "model"}` (`openai` or `openrouter`), or `"off"`. A conversation request that the chat model refuses goes to it after the automatic recovery (see "Refusal recovery"). `models.refusal_fallback` of a definition replaces it for one agent. The default is `{"provider": "openrouter", "model": "anthropic/claude-opus-5.5"}`. It costs more per token than the usual models; the budgets still apply. A change to a model that the app does not know fails with 422 `model_unknown` (TASK-157). When a turn cannot build the fallback model (the app does not know it, or `allowed_models` does not allow it), the turn runs with no fallback, and the app logs one warning. |
-| `job_models` | The default model of each job of a code agent (TASK-168). A **job** is a part of a code turn that makes model calls of its own (see `models.jobs` in "Agent definition"). The value is an object. Each key is a job: `compaction`, `chat_compaction`, `advisor`, `trajectory_judge`, `smart_search`, `file_understanding` or `goal_verify`, or `sub_agent`. `sub_agent` is the model of a sub-agent of `delegate_task` and of a helper of `run_workflow` when the agent names no model; a definition has no such job. Each value is `{"provider", "model", "reasoning_effort"}` (`openai` or `openrouter`; `reasoning_effort` is optional) or `"chat"`. `"chat"` uses the chat model of the agent (`models.chat`). A job that the object does not name keeps its built-in default. A change replaces the whole stored object, so send each job that must differ from its built-in default. `null` removes the object. The built-in defaults: `{"provider": "openai", "model": "gpt-6-luna", "reasoning_effort": "low"}` for `compaction`, `chat_compaction`, `trajectory_judge`, `smart_search`, `file_understanding` and `sub_agent`; `{"provider": "openrouter", "model": "anthropic/claude-opus-5.5", "reasoning_effort": "high"}` for `advisor`; and `"chat"` for `goal_verify`. The goal verifier judges if the work of the agent is correct, so it keeps the chat model. The advisor is the stronger model that the agent asks before a risky change, so its default is above the chat model. A job model in `models.jobs` of a definition replaces the setting for that agent. A change to a model that the app does not know fails with 422 `model_unknown` at `["job_models", "<job>"]`. When the app does not know the default model, `allowed_models` does not allow it, or its provider has no API key, the job uses the chat model, and the app logs one warning for each job and model. The model of the job `compaction` counts in the context limit of the turns, so a default with a small context window makes the compaction start earlier. |
+| `job_models` | The default model of each job of a code agent (TASK-168). A **job** is a part of a code turn that makes model calls of its own (see `models.jobs` in "Agent definition"). The value is an object. Each key is a job: `chat_compaction`, `advisor`, `trajectory_judge`, `smart_search`, `file_understanding` or `goal_verify`, or `sub_agent`. `sub_agent` is the model of a sub-agent of `delegate_task` and of a helper of `run_workflow` when the agent names no model; a definition has no such job. Each value is `{"provider", "model", "reasoning_effort"}` (`openai` or `openrouter`; `reasoning_effort` is optional) or `"chat"`. `"chat"` uses the chat model of the agent (`models.chat`). A job that the object does not name keeps its built-in default. A change replaces the whole stored object, so send each job that must differ from its built-in default. `null` removes the object. The built-in defaults: `{"provider": "openai", "model": "gpt-6-luna", "reasoning_effort": "low"}` for `chat_compaction`, `trajectory_judge`, `smart_search`, `file_understanding` and `sub_agent`; `{"provider": "openrouter", "model": "anthropic/claude-opus-5.5", "reasoning_effort": "high"}` for `advisor`; and `"chat"` for `goal_verify`. The goal verifier judges if the work of the agent is correct, so it keeps the chat model. The advisor is the stronger model that the agent asks before a risky change, so its default is above the chat model. A job model in `models.jobs` of a definition replaces the setting for that agent. A change to a model that the app does not know fails with 422 `model_unknown` at `["code.job_models", "<job>"]`. When the app does not know the default model, `allowed_models` does not allow it, or its provider has no API key, the job uses the chat model, and the app logs one warning for each job and model. No job model counts in the context limit of the turns (TASK-167). A save drops the key `compaction` (TASK-174): the job does not exist now. |
 | `allowed_models` | The models that agents may use (TASK-109): a list of 1 to 200 patterns `"<provider>/<model>"`, for example `"openai/*"` or `"openrouter/anthropic/claude-*"`. `*` matches any text, also `/`; `?` matches one character; the match is case sensitive. The list has no price limits: the installation daily budget limits cost. A save of a definition whose chat, summary, job or refusal fallback model is not in the list fails with the error type `model_not_allowed` (for a job model at `["models", "jobs", "<job>"]`). A model call that the app charges to an agent with a model out of the list fails before it reaches the provider. `null` allows each model (the default `["*"]`). When the list does not allow the model of the setting `refusal_fallback_model`, that setting counts as `"off"`, so a narrowed list does not stop each turn. The default allows the free variants of OpenRouter (model IDs that end in `:free`). Their providers can log the prompts or train on them, so the operator can narrow the list to keep home data from them. |
 | `pin_notify` | Who gets a notice of a new pin (TASK-158, see "Pin notice settings"). Only the operator changes it. The default is `{"users": [], "services": []}`: no notice. |
+| `code_retention` | Harness setting of the code harness. The retention of the audit and trace rows of code agents (TASK-66.16, see "Retention of code agent rows"). An object with 6 fields; each field can be `null` for its default. `audit_read_days` (1 to 3,660, default 14) and `audit_reads_per_agent` (1,000 to 100,000,000, default 100,000): the permitted reads from code in the audit log. `turn_days` (2 to 3,660, default 400) and `turns_per_agent` (100 to 10,000,000, default 20,000): the conversation turns. The cap can delete turns inside the 366 days of the cost report, and a cap below the turns of one day changes the pacing of turns (see "Retention of code agent rows"). `trace_days` (1 to 3,660, default 30): the tool call index of a turn. `shadow_write_days` (2 to 3,660, default 30): the would-be writes of shadow mode. Only the operator changes it, so that an agent cannot shorten its own audit trail. A change applies at the next prune. |
 | `library_skills_default` | The library skills of a new code agent (TASK-115): a list of at most 50 skill names of the skill library (see "Library skills"), each once. A create of a code agent with `library_skills` `null` gets this list. A change applies only to new agents. `[]`: no library skill. A name that the library does not have, or a name twice, fails with `settings_invalid`. Only the operator changes it. The default is each skill of the library at TASK-115. |
 
 A change takes effect for the next call. It needs no restart.
@@ -5382,7 +5402,8 @@ operator changes `pin_notify` (TASK-158) and
 `library_skills_default` (TASK-115) too: it is not a backstop, but it
 sets the skills of each new agent. Only the operator changes
 `low_credit_threshold_usd` (TASK-186), so that an agent cannot turn off
-the low credit warning. The settings service refuses a change by an agent actor,
+the low credit warning, and `code_retention` (TASK-66.16), so that an agent
+cannot shorten its own audit trail. The settings service refuses a change by an agent actor,
 and `manage.change_settings` refuses it with `operator_only_setting`.
 
 ### Change settings
@@ -6461,7 +6482,9 @@ conversation turn of a code agent has the differences in the list below.
   older than TASK-71). For example: `"history": {"run_id":
   "code-<agent ID>-7", "path": ".hagent/history/code-<agent ID>-7",
   "commit": "<commit SHA>"}`. The trace of an invocation that is not a
-  conversation turn has no `history`.
+  conversation turn has no `history`. `calls_pruned` is `true` when the
+  retention rule deleted the tool call index of the turn (TASK-66.16):
+  `tool_calls` is then empty, and `history` still locates the calls.
   `error_code` is the error code of an executor tool, `retried` for a
   call that the model must send again, `no_result` for a call that got no
   result before the run stopped, or `null`. A failed call takes the first
@@ -6620,7 +6643,54 @@ conversation turn of a code agent has the differences in the list below.
 - `cost.costs` sums `costs` over the calls with a price.
   `cost.unpriced_calls` counts the calls without one.
 
-Error: 404 `invocation_not_found`.
+Errors:
+
+- 410 `invocation_pruned`: the retention rule deleted this conversation
+  turn (TASK-66.16, see "Retention of code agent rows"). `details` holds
+  `id`, `agent_id` and `turn_id`. The UI shows it as a state, not as an
+  error. The provider calls of the turn stay in the cost routes.
+- 404 `invocation_not_found`.
+
+### Retention of code agent rows
+
+TASK-66.16. A background task of the app deletes old rows of code agents
+one time each hour, and 5 minutes after the start. Each batch deletes at
+most 1,000 rows in one short transaction. The task waits 50 ms between
+two batches, so a tool call or an audit write waits for at most one
+batch. The setting `code_retention` gives the limits:
+
+| Rows | The rows go when |
+|---|---|
+| Permitted reads from code in the audit log | older than `audit_read_days`, or past the newest `audit_reads_per_agent` rows of the agent |
+| Tool call index of a turn (`tool_calls` of the trace) | the turn started more than `trace_days` ago, or the turn goes |
+| Conversation turns, with their invocation row and their chat links | older than `turn_days`, or past the newest `turns_per_agent` turns of the agent |
+| Would-be writes of shadow mode | older than `shadow_write_days` |
+| Blocked fix attempts (repair issues) | past the newest 200 of the agent |
+| Each row above, the pending wake and the fix attempts | the agent is deleted |
+
+A **permitted read** is an audit row of a call from code that the scope
+check allowed, that changes no HA state, writes nothing and is not of an
+audited (`manage`) tool. A service call on the read path of
+`ha.call_service`, for example a forecast with a response, is a permitted
+read. In shadow mode, the audit row of a recorded would-be write is not a
+permitted read. The rule never deletes an audit row of an HA
+change, of an audited tool or of a denied call. The rule keeps a running
+turn, the newest turn of each agent that is not deleted, and each turn
+that a pin names. A deleted turn takes its row in "Invocations" with it.
+The provider calls stay, so the cost totals stay. The cost report then
+shows the cost of the turn under the path `none`.
+
+- The age rule: with the default `turn_days` (400), no turn in the window
+  of the report (366 days) goes by age.
+- The cap: `turns_per_agent` deletes turns by count, also inside that
+  window. An agent with 288 turns each day reaches the default cap
+  (20,000) in about 70 days.
+- The cap can also change the pacing of turns. The wake service reads the
+  turns of the last day. When an agent starts more turns in one day than
+  `turns_per_agent`, a warning can start a turn of its own before 1 day.
+
+The trace of the cache run of a deleted turn (`code-<agent>-<turn>-cache`)
+still answers 200. The app builds it from the provider calls, which stay.
 
 ### Audit log
 
@@ -6631,7 +6701,8 @@ holds each change to HA, each denied call, each `manage` tool call
 (level `manage`) and each call from the code of a code agent (origin
 `code`, also a read). `decision=allowed` lists the permitted rows, and
 `decision=denied` the denied calls only. `before` is an audit row ID: only
-older rows.
+older rows. The retention rule deletes the old permitted reads from code
+(TASK-66.16, see "Retention of code agent rows"). The other rows stay.
 
 `view` is `all` (the default), `changes` or `actions`. `view=changes` is the "Changes
 to HA" view of the UI: it leaves out each permitted call of a tool that
