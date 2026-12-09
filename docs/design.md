@@ -199,8 +199,10 @@ ADR 2026-12-08 "Host several agent harnesses behind one surface" makes the
 app a surface with harnesses behind one interface (TASK-208).
 
 - A **harness** is the code that runs one agent kind. It decides how an
-  agent starts, gets work, thinks, acts and stops. The app has two
-  harnesses: `pipeline` (ADR 2026-11-22) and `code` (ADR 2026-11-28).
+  agent starts, gets work, thinks, acts and stops. The app has three
+  harnesses: `pipeline` (ADR 2026-11-22), `code` (ADR 2026-11-28) and
+  `machine` (ADR 2026-12-08 "Add a sandbox harness with a minimal outer
+  shell", `design-machine.md`).
 - The **surface** is the part of the app that each harness uses. It owns
   the agent registry, the router, the provider calls, the meter, the
   budget, the HA link, the runtime scope check, the tool audit, the
@@ -242,8 +244,9 @@ as before the change.
 fields that the harness does not read (`hidden_fields`), the screens below
 the Code tab (`tabs`), the chat commands of the harness (`commands`) and
 the order of the New agent button (`new_agent_order`). The available
-harness with the lowest order is the default. Code has 1 and pipeline has
-2. The machine harness (TASK-210) takes 0.
+harness with the lowest order is the default. Machine has 0, code has 1
+and pipeline has 2. `default_kind` of the route is the harness with the
+lowest order. The UI falls back to the next available harness.
 `GET api/harnesses` serves the descriptors with a definition schema for
 each kind. The frontend builds the agent screens, the New agent button
 and the definition view from them. Each harness has its own folder in
@@ -251,14 +254,17 @@ and the definition view from them. Each harness has its own folder in
 fails on a kind check outside these folders.
 
 **Availability.** A descriptor can name a prerequisite check. The app
-runs each check once at start, with its configuration. A harness with a
-failed check is **unavailable**: the route reports it with a reason, the
-UI shows it disabled, and the router refuses each invocation of its agents
-with `harness_unavailable`. The check is the only way for a harness to
-report "this install cannot run it". The app binds a runtime for each
-registered harness, and a harness must not leave its runtime unbound
-instead. A check that raises an exception makes only its own harness
-unavailable. The app logs the exception.
+runs each check once at start, with its configuration, before the
+components start. A harness with a failed check is **unavailable**: the
+route reports it with a reason, the UI shows it disabled, and the router
+refuses each invocation of its agents with `harness_unavailable` and the
+reason of the check. A check that raises an exception makes only its own
+harness unavailable. The app logs the exception. The pipeline and code
+harnesses bind their runtimes in the router. The machine harness binds
+its runtime only when its check passed (`MachineComponent`), because
+without Incus it has nothing to run. The router reads the reason of the
+check before it looks for a runtime, so an unbound machine agent gets the
+reason of the check.
 
 **Runtime protocol.** The router is the part of the surface that runs
 invocations. It holds one runtime registry (`router.harnesses`). It binds
@@ -293,12 +299,16 @@ A stop reaches the harness in two ways:
 | deliver a wake or a chat message | `run` |
 | stop | `cancelled` and `keeps_on_stop` |
 | status after a restart | `resumes` |
-| provision, start, agent status, list versions, revert, remove | each harness keeps them in its own components |
+| provision, start, stop, remove | `changed` |
+| agent status, list versions, revert | each harness keeps them in its own components |
 
-The last row has no surface caller yet. The interface gets these
-operations when a surface component calls them, for example the machine
-harness (ADR 2026-12-08 "Add a sandbox harness with a minimal outer
-shell").
+The router calls `changed` with an `AgentChange` (`created`, `updated` or
+`deleted`) after each change event of an agent, outside any invocation.
+A create or a change goes to the harness of the agent. A delete goes to
+each bound harness, because the kind of a deleted agent is not known.
+The machine harness provisions and starts a machine for an agent that is
+on, stops it for an agent that is off, and removes it with the agent
+(TASK-210.3). The last row has no surface caller yet.
 
 **Safety.** The safety model stays in the surface. Each tool call and
 model call of a harness goes through the scope check, the budget, the
@@ -310,6 +320,9 @@ kind:
 
 - `hagent_app/code/`: the code harness. `code/harness.py` holds the
   refusal, the run, the stop and the resume of code agents.
+- `hagent_app/machine/`: the machine harness (TASK-210.3): the Incus
+  client and its allowlist, the machine lifecycle, the channel server, the
+  `/opt/hagent` files, the availability check and `MachineComponent`.
 - `hagent_app/pipeline/`: the pipeline harness. `pipeline/harness.py` runs
   the handler stage and then the fallback turn. The subpackages
   `pipeline/turns/` (the agent turn and the history in epochs),

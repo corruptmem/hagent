@@ -4,11 +4,12 @@ The descriptors stay in this leaf module, so that the agent definition can
 read them with no import of the harness packages (``pipeline/`` and
 ``code/``), which hold the harness code.
 
-``new_agent_order`` puts code before pipeline. The machine harness
-(TASK-210) takes 0 when it exists.
+``new_agent_order`` puts machine first, then code, then pipeline.
 """
 
 from __future__ import annotations
+
+from typing import Any
 
 from hagent_app.harness.descriptor import DESCRIPTORS, Feature, HarnessDescriptor
 
@@ -79,9 +80,41 @@ CODE = HarnessDescriptor(
     new_agent_order=1,
 )
 
+
+def _machine_prerequisite(config: Any) -> str | None:
+    """The availability check of the machine harness (design-machine
+    section 14). The import is late, so that this module stays a leaf."""
+    from hagent_app.machine.check import check  # noqa: PLC0415 - leaf module
+
+    return check(config)
+
+
+# The machine harness (ADR 2026-12-08 "Add a sandbox harness with a minimal
+# outer shell", design-machine): an Incus system container that runs its
+# own agent. The app is the outer shell. It sets no ``conversation``
+# feature yet: chat goes over AG-UI (TASK-210.5).
+MACHINE = HarnessDescriptor(
+    kind="machine",
+    title="Machine",
+    features=frozenset(),
+    definition_fields=frozenset({"operator_instructions"}),
+    # The common fields that the outer shell does not read: the machine
+    # runs its own loop, tools and memory.
+    hidden_fields=(
+        *CODE.hidden_fields,
+        "sandbox",
+        "worker",
+        "turns",
+        "capabilities",
+        "assist",
+    ),
+    new_agent_order=0,
+    prerequisite=_machine_prerequisite,
+)
+
 # The kind of a definition with no ``kind`` field.
 DEFAULT_KIND = PIPELINE.kind
 
-for _descriptor in (PIPELINE, CODE):
+for _descriptor in (PIPELINE, CODE, MACHINE):
     if _descriptor.kind not in DESCRIPTORS:
         DESCRIPTORS.register(_descriptor)

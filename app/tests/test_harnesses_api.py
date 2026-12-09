@@ -8,6 +8,7 @@ from typing import Any
 
 from hagent_app.agents.api import descriptor_json
 from hagent_app.agents.definition import AgentDefinition
+from hagent_app.config import SUPERVISOR_WS_URL, Config
 from hagent_app.harness.descriptor import (
     CHECK_FAILED,
     DESCRIPTORS,
@@ -15,6 +16,13 @@ from hagent_app.harness.descriptor import (
     HarnessDescriptor,
 )
 from test_agents_api import Api, api  # noqa: F401 - the fixture
+
+# The configuration of an HA app install (no machines).
+SUPERVISOR_CONFIG = Config(
+    ha_url=SUPERVISOR_WS_URL,
+    ha_token="unused",  # noqa: S106
+    data_dir=Path("/nonexistent"),
+)
 
 FIXTURE = (
     Path(__file__).resolve().parents[2]
@@ -29,7 +37,9 @@ FIXTURE = (
 async def test_the_route_lists_each_harness(api: Api) -> None:  # noqa: F811
     status, data = await api.call("GET", "/api/harnesses")
     assert status == 200
-    assert data["default_kind"] == "code"
+    # The machine harness has the lowest order (TASK-210.3). The UI falls
+    # back to code when it is unavailable.
+    assert data["default_kind"] == "machine"
     by_kind = {h["kind"]: h for h in data["harnesses"]}
     assert list(by_kind) == list(DESCRIPTORS.kinds())
     code, pipeline = by_kind["code"], by_kind["pipeline"]
@@ -46,6 +56,10 @@ async def test_the_route_lists_each_harness(api: Api) -> None:  # noqa: F811
     assert code["new_agent_order"] < pipeline["new_agent_order"]
     assert code["available"] is True
     assert code["unavailable_reason"] is None
+    machine = by_kind["machine"]
+    assert machine["new_agent_order"] < code["new_agent_order"]
+    assert machine["definition_fields"] == ["operator_instructions"]
+    assert "conversation" not in machine["features"]
 
 
 async def test_the_route_reports_an_unavailable_harness(api: Api) -> None:  # noqa: F811
@@ -66,7 +80,7 @@ async def test_the_route_reports_an_unavailable_harness(api: Api) -> None:  # no
     assert by_kind["fake"]["schema"]["properties"]["kind"]["const"] == "fake"
     assert by_kind["code"]["available"] is True
     # The default harness does not change: the UI falls back.
-    assert data["default_kind"] == "code"
+    assert data["default_kind"] == "machine"
 
 
 def test_a_prerequisite_check_that_raises_marks_only_its_harness() -> None:
@@ -114,7 +128,9 @@ def _without_schema(item: dict[str, Any]) -> dict[str, Any]:
 
 def test_frontend_harnesses_fixture_matches_the_api() -> None:
     """The front-end fake API serves this fixture. It is the body of the
-    route without the schemas (the UI does not read them)."""
+    route without the schemas (the UI does not read them). The check runs
+    for an HA app install, so the machine harness is unavailable."""
+    DESCRIPTORS.check(SUPERVISOR_CONFIG)
     data = json.loads(FIXTURE.read_text(encoding="utf-8"))
     assert data == {
         "default_kind": DESCRIPTORS.default_kind(),

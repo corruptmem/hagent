@@ -1,0 +1,339 @@
+"""TASK-210.3: the machine harness through the surface, on a fake Incus API.
+
+- With the prerequisites, the app binds the harness. A create provisions
+  and starts the machine, a turn-off stops it, and a delete removes it.
+- Without them, the app binds no machine runtime, and the router refuses
+  each invocation with the reason of the check (AC #4).
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import subprocess
+from collections.abc import AsyncIterator
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+import aiohttp
+import pytest
+from hagent_app.agents import Agent
+from hagent_app.app import AppContext
+from hagent_app.config import SUPERVISOR_WS_URL, Config
+from hagent_app.harness.descriptor import DESCRIPTORS
+from hagent_app.machine.component import MachineComponent, qgroup_problem
+from hagent_app.machine.lifecycle import machine_name
+from hagent_app.pipeline.turns import TurnInput, TurnResult
+from hagent_app.pipeline.turns.models import TurnRecord
+from hagent_app.router import InvocationRequest, RouterComponent
+from hagent_app.router.models import HARNESS_UNAVAILABLE
+from helpers.fake_incus import FakeIncus, fake_incus, short_dir
+from helpers.tools import Harness, harness
+from helpers.wait import wait_until
+
+SUPERVISOR = Config(ha_url=SUPERVISOR_WS_URL, ha_token="x", data_dir=Path("/x"))  # noqa: S106
+
+
+class NoTurns:
+    """The turn component of the router: no machine agent may use it."""
+
+    class _History:
+        async def get(self, turn_id: str) -> TurnRecord | None:
+            return None
+
+    @property
+    def history(self) -> NoTurns._History:
+        return self._History()
+
+    async def run_turn(self, agent: Agent, turn: TurnInput, **_: object) -> TurnResult:
+        msg = "a machine agent never runs a pipeline turn"
+        raise AssertionError(msg)
+
+
+@dataclass
+class Env:
+    h: Harness
+    router: RouterComponent
+    machine: MachineComponent
+    fake: FakeIncus | None
+    root: Path
+    ctx: AppContext
+
+    async def restart_machine(self) -> None:
+        """Stop the outer shell and start a new one (an app restart)."""
+        await self.machine.stop()
+        self.machine = MachineComponent(self.router.harnesses)
+        await self.machine.start(self.ctx)
+
+
+async def _env(tmp_path: Path, *, available: bool) -> AsyncIterator[Env]:
+    async with (
+        short_dir() as folder,
+        fake_incus(folder) as fake,
+        harness(tmp_path) as h,
+    ):
+        root = folder / "m"
+        root.mkdir()
+        config = Config(
+            ha_url=h.ha.url,
+            ha_token=h.ha.token,
+            data_dir=tmp_path,
+            options={"machine": {"incus_socket": fake.socket, "root_dir": str(root)}},
+        )
+        await asyncio.to_thread(DESCRIPTORS.check, config if available else SUPERVISOR)
+        ctx = AppContext(config, h.db, h.client, h.states, "test-installation")
+        router = RouterComponent(NoTurns())
+        router.agent_events = h.agents._events
+        machine = MachineComponent(router.harnesses)
+        await machine.start(ctx)
+        await router.start(ctx)
+        try:
+            env = Env(h, router, machine, fake, root, ctx)
+            yield env
+        finally:
+            await router.stop()
+            await env.machine.stop()
+            await asyncio.to_thread(DESCRIPTORS.check, SUPERVISOR)
+
+
+@pytest.fixture
+async def env(tmp_path: Path) -> AsyncIterator[Env]:
+    async for item in _env(tmp_path, available=True):
+        yield item
+
+
+@pytest.fixture
+async def unavailable(tmp_path: Path) -> AsyncIterator[Env]:
+    async for item in _env(tmp_path, available=False):
+        yield item
+
+
+def _status(env: Env, agent_id: str) -> str | None:
+    assert env.fake is not None
+    name = machine_name(env.machine._machines().config, agent_id)
+    found = env.fake.instances.get(name)
+    return None if found is None else str(found["status"])
+
+
+async def _self(sock: Path) -> dict[str, Any]:
+    connector = aiohttp.UnixConnector(path=str(sock))
+    async with (
+        aiohttp.ClientSession(connector=connector) as session,
+        session.get("http://127.0.0.1:3180/self") as response,
+    ):
+        assert response.status == 200
+        data: dict[str, Any] = await response.json()
+        return data
+
+
+async def test_the_lifecycle_follows_the_agent(env: Env) -> None:
+    assert "machine" in env.router.harnesses.kinds()
+    agent = await env.h.agent(kind="machine", operator_instructions="Watch the heat.")
+    await wait_until(lambda: _status(env, agent.id) == "Running")
+    sock = env.root / "channels" / f"hagent-{agent.id}" / "hagent.sock"
+    assert sock.exists()
+    facts = await _self(sock)
+    assert facts["agent_id"] == agent.id
+    assert facts["kind"] == "machine"
+    assert facts["operator_instructions"] == "Watch the heat."
+    assert facts["limits"]["memory_mib"] == 1024
+    # The client files are in place.
+    assert sorted(p.name for p in (env.root / "opt").iterdir()) == ["env", "hagent"]
+
+    await env.h.agents.set_enabled(agent.id, False)
+    await wait_until(lambda: _status(env, agent.id) == "Stopped")
+    await env.h.agents.set_enabled(agent.id, True)
+    await wait_until(lambda: _status(env, agent.id) == "Running")
+
+    await env.h.agents.delete(agent.id, "delete")
+    # The directory goes after the Incus delete operation ends, so wait for
+    # it, not for the instance (review B2).
+    await wait_until(lambda: not sock.parent.exists())
+    assert _status(env, agent.id) is None
+    assert not sock.exists()
+
+
+def _channel_dir(env: Env, agent_id: str) -> Path:
+    return env.root / "channels" / f"hagent-{agent_id}"
+
+
+async def test_a_delete_during_a_slow_create_leaves_no_machine(env: Env) -> None:
+    assert env.fake is not None
+    env.fake.create_delay = 0.3
+    agent = await env.h.agent(kind="machine")
+    # The delete lands while the image unpacks (review S3).
+    await asyncio.sleep(0.05)
+    await env.h.agents.delete(agent.id, "delete")
+    await wait_until(lambda: not env.router._follow_ups)
+    assert _status(env, agent.id) is None
+    assert not _channel_dir(env, agent.id).exists()
+    assert not env.machine.channel or not env.machine.channel.is_open(agent.id)
+
+
+async def test_off_during_a_slow_create_leaves_the_machine_stopped(env: Env) -> None:
+    assert env.fake is not None
+    env.fake.create_delay = 0.3
+    agent = await env.h.agent(kind="machine")
+    await asyncio.sleep(0.05)
+    await env.h.agents.set_enabled(agent.id, False)
+    await wait_until(lambda: not env.router._follow_ups)
+    assert _status(env, agent.id) == "Stopped"
+
+
+async def test_the_start_converges_each_machine(env: Env) -> None:
+    fake = env.fake
+    assert fake is not None
+    kept = await env.h.agent(kind="machine")
+    turned_off = await env.h.agent(kind="machine")
+    await wait_until(lambda: _status(env, kept.id) == "Running")
+    await wait_until(lambda: _status(env, turned_off.id) == "Running")
+    await env.machine.stop()
+    assert "machine" not in env.router.harnesses.kinds()
+    # While the app is down: the host restarts (each machine stops), an
+    # agent is made, an agent is turned off, and an agent goes away.
+    for name in list(fake.instances):
+        fake.instances[name]["status"] = "Stopped"
+    made = await env.h.agent(kind="machine")
+    await env.h.agents.set_enabled(turned_off.id, False)
+    gone = await env.h.agent(kind="machine")
+    await env.h.agents.delete(gone.id, "delete")
+    orphan = "0123456789abcdef0123456789abcdef"
+    config = env.machine.machines.config if env.machine.machines else None
+    assert config is not None
+    fake.instances[machine_name(config, orphan)] = {
+        "config": {
+            "user.hagent.managed": "true",
+            "user.hagent.agent_id": orphan,
+            "security.idmap.isolated": "true",
+            "security.idmap.base": str(config.idmap_base_first + 9 * 65536),
+        },
+        "devices": {},
+        "profiles": [],
+        "status": "Running",
+    }
+    _channel_dir(env, orphan).mkdir(parents=True)
+
+    await env.restart_machine()
+    await wait_until(lambda: _status(env, kept.id) == "Running")
+    await wait_until(lambda: _status(env, made.id) == "Running")
+    await wait_until(lambda: _status(env, orphan) is None)
+    await wait_until(lambda: not _channel_dir(env, orphan).exists())
+    assert _status(env, turned_off.id) == "Stopped"
+    assert _status(env, gone.id) is None
+    # The channel of each machine is open again.
+    assert env.machine.channel is not None
+    for agent in (kept, made, turned_off):
+        assert env.machine.channel.is_open(agent.id)
+
+
+async def test_an_incus_fault_at_start_keeps_the_app_up(env: Env) -> None:
+    assert env.fake is not None
+    env.fake.list_error = True
+    await env.restart_machine()
+    assert "machine" not in env.router.harnesses.kinds()
+    reason = DESCRIPTORS.unavailable_reason("machine") or ""
+    assert reason.startswith("incus_unreachable")
+    agent = await env.h.agent(kind="machine")
+    result = await env.router.invoke(InvocationRequest(agent.id, "schedule"))
+    assert result.error_code == HARNESS_UNAVAILABLE
+    assert result.error == reason
+
+
+async def test_an_agent_of_another_kind_gets_no_machine(env: Env) -> None:
+    agent = await env.h.agent()
+    await env.h.agents.set_enabled(agent.id, False)
+    await env.h.agents.delete(agent.id, "delete")
+    await asyncio.sleep(0.1)
+    assert env.fake is not None
+    assert env.fake.writes() == []
+
+
+async def test_an_invocation_starts_the_machine(env: Env) -> None:
+    agent = await env.h.agent(kind="machine")
+    await wait_until(lambda: _status(env, agent.id) == "Running")
+    # A machine that stopped by itself starts again for an invocation.
+    await env.machine.halt(agent.id)
+    assert _status(env, agent.id) == "Stopped"
+    result = await env.router.invoke(InvocationRequest(agent.id, "schedule"))
+    # Delivery over AG-UI comes with TASK-210.5: the invocation ends with
+    # the fallback result, and the reason names the missing endpoint.
+    assert result.path == "fallback"
+    assert result.fallback_reason == "runtime_unavailable"
+    assert "machine_busy" in (result.error or "")
+    assert _status(env, agent.id) == "Running"
+
+
+async def test_without_prerequisites_nothing_binds(unavailable: Env) -> None:
+    env = unavailable
+    assert "machine" not in env.router.harnesses.kinds()
+    reason = DESCRIPTORS.unavailable_reason("machine")
+    assert reason is not None
+    assert reason.startswith("app_install")
+    agent = await env.h.agent(kind="machine")
+    result = await env.router.invoke(InvocationRequest(agent.id, "schedule"))
+    assert result.status == "error"
+    assert result.error_code == HARNESS_UNAVAILABLE
+    assert result.error == reason
+    # No request reached Incus: the component never started the shell.
+    assert env.fake is not None
+    assert env.fake.requests == []
+    assert not (env.root / "opt").exists()
+
+
+def test_the_qgroup_status_file(tmp_path: Path) -> None:
+    path = tmp_path / "qgroup-status.json"
+    assert "install the host timer" in (qgroup_problem(path, 1000.0) or "")
+    path.write_text('{"checked_at": 1000, "state": "consistent"}')
+    assert qgroup_problem(path, 1100.0) is None
+    assert "stale" in (qgroup_problem(path, 1000.0 + 4 * 3600) or "")
+    path.write_text('{"checked_at": 1000, "state": "rescanned"}')
+    assert "rescan" in (qgroup_problem(path, 1100.0) or "")
+    path.write_text('{"checked_at": 1000, "state": "rescan_failed"}')
+    assert "failed" in (qgroup_problem(path, 1100.0) or "")
+    for state, word in (
+        ("quota_off", "not enabled"),
+        ("check_failed", "failed"),
+        ("odd", "unknown"),
+    ):
+        path.write_text(f'{{"checked_at": 1000, "state": "{state}"}}')
+        assert word in (qgroup_problem(path, 1100.0) or "")
+    path.write_text("[]")
+    assert qgroup_problem(path, 1100.0) is not None
+
+
+SCRIPT = Path(__file__).parents[2] / "deploy" / "machine" / "hagent-qgroup-check.sh"
+
+
+@pytest.mark.parametrize(
+    ("show", "state"),
+    [
+        ("exit 0", "consistent"),
+        ("echo 'WARNING: qgroup data inconsistent' >&2; exit 0", "rescanned"),
+        (
+            "echo 'ERROR: cannot find the qgroup: quotas not enabled' >&2; exit 1",
+            "quota_off",
+        ),
+        ("echo 'ERROR: cannot access: No such file or directory' >&2; exit 1", ""),
+    ],
+)
+def test_the_qgroup_script_writes_each_state(
+    tmp_path: Path, show: str, state: str
+) -> None:
+    # A fake btrfs: "qgroup show" runs ``show``; "quota rescan" works.
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    fake = bin_dir / "btrfs"
+    fake.write_text(f'#!/bin/sh\nif [ "$1" = qgroup ]; then {show}; fi\nexit 0\n')
+    fake.chmod(0o755)
+    status = tmp_path / "status.json"
+    env = {
+        "PATH": f"{bin_dir}:/usr/bin:/bin",
+        "POOL_PATH": str(tmp_path / "pool"),
+        "STATUS": str(status),
+    }
+    subprocess.run(["/bin/sh", str(SCRIPT)], env=env, check=True, capture_output=True)  # noqa: S603
+    data = json.loads(status.read_text())
+    assert data["state"] == (state or "check_failed")
+    problem = qgroup_problem(status, data["checked_at"])
+    assert (problem is None) == (state == "consistent")

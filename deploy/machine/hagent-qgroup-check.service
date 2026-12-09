@@ -1,0 +1,10 @@
+# The qgroup check of the machine pool. README.md in this folder installs it.
+[Unit]
+Description=hagent machine pool qgroup check
+ConditionPathIsMountPoint=/var/lib/incus/storage-pools/machines
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/hagent-qgroup-check
+Nice=10
+IOSchedulingClass=idle

@@ -14,11 +14,11 @@ from collections.abc import Iterable
 from pathlib import Path
 
 import hagent_app
-from hagent_app.harness.kinds import CODE, PIPELINE
+from hagent_app.harness.kinds import CODE, MACHINE, PIPELINE
 
 ROOT = Path(hagent_app.__file__).parent
 PACKAGE = "hagent_app"
-HARNESS_PACKAGES = tuple(d.kind for d in (PIPELINE, CODE))
+HARNESS_PACKAGES = tuple(d.kind for d in (PIPELINE, CODE, MACHINE))
 
 
 def _imported(tree: ast.AST, module: str) -> Iterable[tuple[int, str]]:
