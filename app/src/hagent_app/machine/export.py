@@ -26,6 +26,9 @@ from pathlib import Path, PurePosixPath
 from typing import IO, Any
 
 MAX_PATTERNS = 100
+# gzip level 9 took about a minute for the stock Debian root on the VM;
+# level 6 is the gzip default.
+COMPRESS_LEVEL = 6
 MAX_PATTERN_LENGTH = 1024
 
 
@@ -92,7 +95,12 @@ def write_export(root: Path, patterns: Sequence[str], out: IO[bytes]) -> int:
     paths. Return the number of entries. The entries have paths relative
     to the root of the machine (``etc/hostname``)."""
     count = 0
-    with tarfile.open(fileobj=out, mode="w|gz", format=tarfile.PAX_FORMAT) as tar:
+    with tarfile.open(
+        fileobj=out,
+        mode="w|gz",
+        format=tarfile.PAX_FORMAT,
+        compresslevel=COMPRESS_LEVEL,
+    ) as tar:
         for current, dirs, files in os.walk(root, followlinks=False):
             rel = os.path.relpath(current, root)
             machine_dir = "/" if rel == "." else f"/{rel}"

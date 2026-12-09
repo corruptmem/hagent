@@ -1034,7 +1034,10 @@ from the rules above, or add to them:
 - **Revert.** A restore brings back the config and the devices of the
   version. So after the restore the outer shell sets its limits and the
   root disk again, removes a `/mnt/broken` device of the version, and
-  forwards the declared ports again. A revert of an agent that is off
+  forwards the declared ports again. On the VM, Incus twice refused a
+  restore just after the stop with "In use"; the cause is not known. The
+  outer shell tries the restore up to 5 times, 2 s apart. A revert of an
+  agent that is off
   restores the version, but does not start the machine and sends no
   wake run.
 - **Wake run.** The `reverted` event is in
@@ -1048,7 +1051,8 @@ from the rules above, or add to them:
   allowlist, and sends it back with its `ETag`.
 - **Export.** `GET api/agents/<id>/machine/versions/<version>/export`
   reads the snapshot path of the version. The walk never follows a
-  symbolic link. A pattern that matches a directory removes the
+  symbolic link. The gzip level is 6: level 9 took about a minute for the
+  stock Debian root. A pattern that matches a directory removes the
   directory and everything below it. `/var/cache/**` keeps the empty
   directory `/var/cache`.
 

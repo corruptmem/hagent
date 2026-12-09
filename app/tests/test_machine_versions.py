@@ -45,7 +45,7 @@ from hagent_app.machine.export import (
     parse_exclude,
     write_export,
 )
-from hagent_app.machine.incus import IncusClient
+from hagent_app.machine.incus import IncusClient, IncusError
 from hagent_app.machine.lifecycle import Machines, machine_name
 from hagent_app.machine.version_routes import VersionRoutes
 from hagent_app.machine.versions import (
@@ -426,6 +426,20 @@ async def test_a_revert_without_mount_removes_a_restored_broken_device(
     assert not result.mounted
     assert BROKEN_DEVICE not in box.fake.instances[box.name]["devices"]
     del paths
+
+
+async def test_a_restore_that_is_in_use_runs_again(
+    box: Box, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("hagent_app.machine.lifecycle.RESTORE_WAIT_SECONDS", 0.0)
+    target = await box.versions.save(AGENT, "agent")
+    box.fake.restores_in_use = 2
+    await box.versions.revert(AGENT, target.id, mount_broken=False)
+    assert box.fake.instances[box.name]["restored"] == target.id
+    # Past the tries, the error passes to the operator.
+    box.fake.restores_in_use = 9
+    with pytest.raises(IncusError, match="In use"):
+        await box.versions.revert(AGENT, target.id, mount_broken=False)
 
 
 async def test_a_revert_of_an_agent_that_is_off_does_not_start_it(

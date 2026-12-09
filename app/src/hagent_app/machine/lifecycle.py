@@ -49,6 +49,11 @@ from hagent_app.machine.ports import INBOUND_MODES
 from hagent_app.machine.ports import socket_name as port_socket
 
 _LOG = logging.getLogger(__name__)
+# The tries of a restore that Incus refuses with "In use". On the VM, two
+# reverts in a row got it at once after the stop (TASK-210.7), then the
+# error did not come back; the cause is not known.
+RESTORE_TRIES = 5
+RESTORE_WAIT_SECONDS = 2.0
 
 type MachineState = Literal["running", "stopped", "missing", "error"]
 
@@ -454,7 +459,7 @@ class Machines:
         async with self._lock(paths.machine):
             data = await self._incus.instance(paths.machine)
             base = int((data.get("config") or {})["security.idmap.base"])
-            await self._incus.snapshot_restore(paths.machine, snapshot, paths)
+            await self._restore(paths, snapshot)
             await self._incus.patch(
                 paths.machine,
                 {
@@ -465,6 +470,24 @@ class Machines:
             )
             await self._incus.remove_device(paths.machine, BROKEN_DEVICE, paths)
         self.reserve_used.discard(agent_id)
+
+    async def _restore(self, paths: MachinePaths, snapshot: str) -> None:
+        for attempt in range(1, RESTORE_TRIES + 1):
+            try:
+                await self._incus.snapshot_restore(paths.machine, snapshot, paths)
+            except IncusError as err:
+                if "in use" not in err.message.lower() or attempt == RESTORE_TRIES:
+                    raise
+                _LOG.warning(
+                    "Incus refused the restore of %s (%s); try %d of %d",
+                    paths.machine,
+                    err.message,
+                    attempt + 1,
+                    RESTORE_TRIES,
+                )
+                await asyncio.sleep(RESTORE_WAIT_SECONDS)
+            else:
+                return
 
     async def mount_broken(self, agent_id: str, snapshot: str) -> None:
         """Show the version ``snapshot`` read-only at ``/mnt/broken``. A

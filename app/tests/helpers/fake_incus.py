@@ -73,6 +73,8 @@ class FakeIncus:
     snaps: dict[str, list[dict[str, Any]]] = field(default_factory=dict)
     # The number of snapshots that fail with a full disk.
     full_disk_snapshots: int = 0
+    # The number of restores that fail with "In use".
+    restores_in_use: int = 0
 
     async def forward(self, device: dict[str, Any]) -> None:
         """Serve one ``bind=host`` proxy device."""
@@ -235,30 +237,36 @@ def _app(fake: FakeIncus) -> web.Application:  # noqa: PLR0915 - one fake API
     def etag(found: dict[str, Any]) -> str:
         return str(hash(repr(sorted(found["devices"].items()))))
 
+    def restore(request: web.Request, found: dict[str, Any]) -> web.Response:
+        if found["status"] == "Running":
+            return op(ok=False, err="The instance is running")
+        snap = next(
+            (
+                x
+                for x in fake.snaps.get(request.match_info["name"], [])
+                if x["name"] == request[BODY]["restore"]
+            ),
+            None,
+        )
+        if snap is None:
+            return op(ok=False, err="Snapshot not found")
+        if fake.restores_in_use > 0:
+            fake.restores_in_use -= 1
+            return op(ok=False, err="In use")
+        # As Incus: the restore brings back the config and the devices of
+        # the snapshot. Newer snapshots stay (btrfs).
+        found["config"] = copy.deepcopy(snap["config"])
+        found["devices"] = copy.deepcopy(snap["devices"])
+        found["restored"] = snap["name"]
+        return op(ok=True)
+
     async def put_instance(request: web.Request) -> web.Response:
         found = find(request)
         if found is None:
             return _error(404, "Instance not found")
         body = request[BODY]
         if "restore" in body:
-            if found["status"] == "Running":
-                return op(ok=False, err="The instance is running")
-            snap = next(
-                (
-                    x
-                    for x in fake.snaps.get(request.match_info["name"], [])
-                    if x["name"] == body["restore"]
-                ),
-                None,
-            )
-            if snap is None:
-                return op(ok=False, err="Snapshot not found")
-            # As Incus: the restore brings back the config and the devices
-            # of the snapshot. Newer snapshots stay (btrfs).
-            found["config"] = copy.deepcopy(snap["config"])
-            found["devices"] = copy.deepcopy(snap["devices"])
-            found["restored"] = snap["name"]
-            return op(ok=True)
+            return restore(request, found)
         if request.headers.get("If-Match") not in {None, etag(found)}:
             return _error(412, "ETag doesn't match")
         found["config"] = dict(body["config"])
