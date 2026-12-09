@@ -1,11 +1,11 @@
 ---
 id: TASK-210.1
 title: 'Spike: sandbox runtime for the machine harness on the VM'
-status: In Progress
+status: Done
 assignee:
   - '@claude'
 created_date: '2026-12-08 18:06'
-updated_date: '2026-12-09 02:53'
+updated_date: '2026-12-09 02:58'
 labels:
   - machine
   - sandbox
@@ -49,3 +49,9 @@ On the VM, compare a microVM runtime (Firecracker or Cloud Hypervisor, nested vi
 <!-- SECTION:NOTES:BEGIN -->
 Tested on the sandbox VM: Incus 6.0.4 containers (btrfs and LVM-thin pools) and VMs, Cloud Hypervisor v55.0, systemd-nspawn; Podman on paper. Measurements and recommendation in docs/research/2026-12-09-machine-runtime-spike.md, scripts in docs/research/machine-spike/. Recommendation: Incus unprivileged system containers, no NIC, btrfs pool on a second virtual disk. Follow-ups added as notes to TASK-210.2 to 210.8; TASK-210.6 description and AC #1 updated (panel proxy dropped). VM left with Incus installed, one empty btrfs pool, no networks, images or instances; the losing runtimes and test tools removed. Open operator questions: second disk, Incus access mode, shared kernel, pool type.
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Finding: docs/research/2026-12-09-machine-runtime-spike.md. Recommendation: unprivileged Incus system containers (isolated idmap, no NIC, channel/opt-hagent/egress as Incus devices, btrfs pool on a second virtual disk); Incus VMs and Cloud Hypervisor lose on memory and start time; nspawn and Podman lack snapshot, quota and lifecycle support. Measured: cold start 3.4 s, idle 11 MiB anon per machine, snapshot of 2 GiB 0.15 s, revert 2.3 s, limits hold against root, egress via proxy device with an allowlist. Open operator decisions recorded on TASK-210.2/210.3.
+<!-- SECTION:FINAL_SUMMARY:END -->
