@@ -269,6 +269,20 @@ async def test_no_tool_can_run_repack(rig: Rig) -> None:
     assert info.value.code == "git_refused"
 
 
+async def test_the_agent_repository_never_drops_an_object(rig: Rig) -> None:
+    """The brain repository reads the objects of the agent repository
+    through its alternates (TASK-200): the runner of the agent repository
+    refuses each step that drops objects."""
+    agent_id = await rig.create()
+    git = rig.git(agent_id)
+    with pytest.raises(GitError) as info:
+        await git.repack(drop_unreachable=True)
+    assert info.value.code == "git_refused"
+    with pytest.raises(GitError) as info:
+        await git._internal("prune", "--expire=now")
+    assert info.value.code == "git_refused"
+
+
 async def test_repack_time_limit_kills_the_whole_process_group(
     tmp_path: Path,
 ) -> None:

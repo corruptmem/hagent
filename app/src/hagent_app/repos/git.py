@@ -195,6 +195,11 @@ INTERNAL_COMMANDS = frozenset(
         "ls-remote",
     }
 )
+# The internal steps that drop objects. They run only on a bare repository
+# (the brain repository, TASK-200): the brain repository reads the objects
+# of the agent repository through its alternates, so the agent repository
+# must keep each object.
+_BARE_ONLY = frozenset({"prune"})
 # The protocols of ``push`` and ``ls-remote``. Each other protocol (file,
 # ext, git, http) is refused (``protocol.allow=never``). A test names
 # ``file`` to push to a local bare repository.
@@ -559,6 +564,12 @@ class Git:
         if internal:
             if not args or args[0] not in INTERNAL_COMMANDS:
                 msg = f"git {args[0] if args else ''} is not an internal step"
+                raise GitError(msg, "git_refused")
+            if args[0] in _BARE_ONLY and not self.bare:
+                # The brain repository reads the objects of the agent
+                # repository through its alternates: the agent repository
+                # must never drop an object (TASK-200).
+                msg = f"git {args[0]} runs only on the brain repository"
                 raise GitError(msg, "git_refused")
         else:
             self.check_command(args)
@@ -974,6 +985,9 @@ class Git:
         and ``prune --expire=now`` then removes such loose objects. The
         caller must hold the lock of each writer of the repository.
         """
+        if drop_unreachable and not self.bare:
+            msg = "only the brain repository can drop unreachable objects"
+            raise GitError(msg, "git_refused")
         await asyncio.to_thread(self._remove_repack_temp)
         args: tuple[str, ...] = REPACK_ARGS
         if drop_unreachable:
