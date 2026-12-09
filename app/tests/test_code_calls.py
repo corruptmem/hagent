@@ -23,13 +23,16 @@ library in its build, against the tool harness of ``helpers.tools``.
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 from collections.abc import AsyncIterator
 from pathlib import Path
 from typing import Any
 
 import pytest
+from hagent_app.agents.definition import AgentDefinition
 from hagent_app.agents.models import Agent
+from hagent_app.agents.service import AgentReader
 from hagent_app.code import calls as calls_module
 from hagent_app.code import worker as worker_module
 from hagent_app.code.calls import CodeCalls
@@ -761,6 +764,93 @@ def handle(inv):
     assert outcome.ok, outcome.record
     assert outcome.record.log == "out_of_scope"
     assert h.ha.ha_commands() == []
+
+
+# ------------------------------------- the current definition (TASK-203)
+
+
+class _ChangingReader(AgentReader):
+    """The agent reader of the runtime, with a definition change before
+    the read with a given number (1 is the first read)."""
+
+    def __init__(self, h: Harness, changes: dict[int, dict[str, Any]]) -> None:
+        super().__init__(h.db)
+        self.h = h
+        self.changes = changes
+        self.reads = 0
+
+    async def get(self, agent_id: str) -> Agent | None:
+        self.reads += 1
+        change = self.changes.get(self.reads)
+        if change is not None:
+            agent = await super().get(agent_id)
+            assert agent is not None
+            data = agent.definition.to_data()
+            data["tools"]["ha"] = change
+            await self.h.agents.update(
+                agent_id, AgentDefinition.from_json(json.dumps(data))
+            )
+        return await super().get(agent_id)
+
+
+# Worker code that calls the same service twice in one invocation.
+_TWO_CALLS = """
+from hagent import ToolError, ha
+def handle(inv):
+    out = []
+    for entity_id in inv["data"]["targets"]:
+        try:
+            ha.call_service(
+                domain="light", service="turn_on", target={"entity_id": entity_id}
+            )
+            out.append("ok")
+        except ToolError as err:
+            out.append(err.code)
+    return {"log": out}
+"""
+KITCHEN_AND_HALL = {
+    "level": "control",
+    "scope": {"areas": ["kitchen"], "entities": ["light.hall"]},
+}
+HALL_ONLY = {"level": "control", "scope": {"entities": ["light.hall"]}}
+
+
+async def test_a_narrower_scope_applies_at_the_next_call_of_a_worker(
+    hr: tuple[Harness, Rig],
+) -> None:
+    """TASK-203: the operator narrows the HA scope between two calls of
+    one worker invocation (``CodeRuntime.invoke``). The second call is out
+    of scope and never reaches HA."""
+    h, rig = hr
+    agent = await rig.add_agent(tools={"ha": KITCHEN_AND_HALL})
+    rig.handler(agent, code(_TWO_CALLS))
+    rig.runtime._reader = _ChangingReader(h, {2: HALL_ONLY})
+    h.reset()
+    targets = ["light.kitchen", "light.kitchen"]
+    outcome = await rig.invoke(agent, "inv-narrow", data={"targets": targets})
+    assert outcome.ok, outcome.record
+    assert outcome.record.log == ["ok", "out_of_scope"]
+    assert len(h.ha.commands_of("call_service")) == 1
+
+
+async def test_a_wider_scope_does_not_apply_during_a_worker_invocation(
+    hr: tuple[Harness, Rig],
+) -> None:
+    """TASK-203 (lead decision): a wider HA scope applies at the next
+    invocation. A call to the new entity during the invocation is denied
+    and never reaches HA."""
+    h, rig = hr
+    agent = await rig.add_agent(tools={"ha": dict(CONTROL_LIGHT["tools__ha"])})
+    rig.handler(agent, code(_TWO_CALLS))
+    rig.runtime._reader = _ChangingReader(h, {1: KITCHEN_AND_HALL})
+    h.reset()
+    targets = ["light.hall", "light.kitchen"]
+    outcome = await rig.invoke(agent, "inv-wide", data={"targets": targets})
+    assert outcome.ok, outcome.record
+    assert outcome.record.log == ["out_of_scope", "ok"]
+    commands = h.ha.commands_of("call_service")
+    assert len(commands) == 1
+    assert "light.hall" not in str(commands)
 
 
 async def test_the_sandbox_environment_holds_no_secret(
