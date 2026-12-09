@@ -458,7 +458,7 @@ describe("chat of a code agent", () => {
     renderApp(`/agents/${AGENT_ID}/chat`);
     expect(await screen.findByText("Are you there?")).toBeInTheDocument();
     expect(
-      screen.getByText(/waiting for more installation budget/),
+      screen.getByText(/waiting for more harness budget/),
     ).toBeInTheDocument();
     expect(screen.queryByText(/waiting for a turn/)).toBeNull();
     expect(
@@ -467,8 +467,8 @@ describe("chat of a code agent", () => {
       ),
     ).toBeInTheDocument();
     expect(
-      screen.getByRole("link", { name: "Change the installation budget" }),
-    ).toBeInTheDocument();
+      screen.getByRole("link", { name: "Change the harness budget" }),
+    ).not.toHaveAttribute("href", expect.stringContaining("tab="));
   });
 
   it("sends a message and shows it until a turn holds it", async () => {

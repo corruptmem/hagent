@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-07 15:44'
-updated_date: '2026-12-09 06:07'
+updated_date: '2026-12-09 06:53'
 labels:
   - ui
 dependencies: []
@@ -22,7 +22,7 @@ A chat message to an agent that a daily budget hold blocks shows 'waiting for a 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
 - [x] #1 While the agent budget hold blocks the turn, the chat status of a queued message reads 'Waiting for more agent budget'
-- [x] #2 While the installation budget hold blocks the turn, it reads 'Waiting for more installation budget' (installation wins when both hold)
+- [x] #2 While the harness budget hold blocks the turn (scope installation, TASK-208.4), it reads 'Waiting for more harness budget' (the harness budget wins when both hold)
 - [x] #3 The status shows how much the next call needs and the spent and limit of that budget, and links to the budget setting
 - [x] #4 The status returns to the normal text when the hold clears
 - [x] #5 Wording is plain human text, not internal terms such as 'hold' or 'held by budget'; frontend and API tests cover both cases
@@ -45,10 +45,12 @@ No settings model or Settings screen change.
 Validation: pytest test_code_chat, test_code_transcript, test_operator_turns, test_providers_budget, test_chat_held, test_chat and the cross-cutting tests pass; npm run check passes (657 tests). Commit 'feat: chat status names the budget ...'.
 
 Fix round (review N1, N2, N3): one timeline read caches the blocking budget per operator flag (ChatComponent.blocking_budget cache). docs/api.md states that spent_usd leaves out open reservations (decision). A comment states that the chat API reads the operator flag from the waker ticket. S2 is recorded as a note on TASK-208.4.
+
+Follow-up after TASK-208.4 (batch 2 review S2): the installation scope is now the harness budget. BudgetWait has harness (the kind); SpentBudget.wait_data already sends it through to_data, and test_code_chat asserts it. Text: 'Waiting for more harness budget', link 'Change the harness budget' to /settings?tab=<harness> (plain /settings without harness). docs/api.md (code_turn.budget) and changes/TASK-199.md updated. CodeChat.test checks tab=code; Transcript.test covers the link with no harness. Validation: test_code_chat, test_code_transcript, test_http_server, test_frontend_fixture pass (84); mypy passes; npm run check passes (664 tests).
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary
 
 <!-- SECTION:FINAL_SUMMARY:BEGIN -->
-A pending chat message of a code agent names the spent daily budget that blocks it: 'Waiting for more agent budget' or 'Waiting for more installation budget' (installation wins), with the needed, spent and limit amounts and a link to the budget setting. The normal text returns when the budget is free. Verified with API tests (both scopes, operator flag, cleared budget) and frontend tests (both scopes). Left In Progress for the lead to review and merge.
+A pending chat message of a code agent names the spent daily budget that blocks it: 'Waiting for more agent budget' or 'Waiting for more harness budget' (the harness budget wins), with the needed, spent and limit amounts and a link to the budget setting (the agent definition, or the Settings tab of the harness). The normal text returns when the budget is free. Verified with API tests (both scopes, operator flag, cleared budget, harness field) and frontend tests (both scopes, harness tab link). Left In Progress for the lead to review and merge.
 <!-- SECTION:FINAL_SUMMARY:END -->

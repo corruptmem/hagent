@@ -105,7 +105,7 @@ describe("pending chat message of a code agent", () => {
     expect(screen.queryByText(/hold/i)).toBeNull();
   });
 
-  it("names the installation budget and links to Settings", async () => {
+  it("names the harness budget and links to its Settings tab", async () => {
     await withClient(
       <EntryView
         entry={message({
@@ -115,6 +115,7 @@ describe("pending chat message of a code agent", () => {
             turn_id: null,
             budget: {
               scope: "installation",
+              harness: "code",
               budget_usd: 5,
               spent_usd: 5.25,
               resets_at: "2026-01-02T00:00:00Z",
@@ -124,16 +125,17 @@ describe("pending chat message of a code agent", () => {
       />,
     );
     expect(
-      screen.getByText("Waiting for more installation budget"),
+      screen.getByText("Waiting for more harness budget"),
     ).toBeInTheDocument();
     expect(
       screen.getByText(/Spent today: \$5\.25 of \$5\./),
     ).toBeInTheDocument();
     expect(screen.queryByText(/next call needs/)).toBeNull();
     const link = screen.getByRole("link", {
-      name: "Change the installation budget",
+      name: "Change the harness budget",
     });
     expect(link.getAttribute("href")).toContain("/settings");
+    expect(link.getAttribute("href")).toContain("tab=code");
   });
 
   it("shows a default text without a reason", async () => {

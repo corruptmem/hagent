@@ -389,7 +389,9 @@ def test_the_installation_budget_wins_and_an_operator_skips_agent_budgets() -> N
     resets = datetime(2026, 12, 8, tzinfo=UTC)
     need = Decimal("0.02")
     own = SpentBudget("agent", "a1", day, Decimal(1), Decimal(1), need, resets)
-    whole = SpentBudget("installation", None, day, Decimal(5), Decimal(5), None, resets)
+    whole = SpentBudget(
+        "installation", None, day, Decimal(5), Decimal(5), None, resets, harness="code"
+    )
     assert blocking_budget([own, whole], operator=False) is whole
     assert blocking_budget([own], operator=False) is own
     assert blocking_budget([own], operator=True) is None
@@ -404,6 +406,8 @@ def test_the_installation_budget_wins_and_an_operator_skips_agent_budgets() -> N
         "resets_at": "2026-12-08T00:00:00+00:00",
     }
     assert "needed_usd" not in whole.wait_data()
+    assert whole.wait_data()["harness"] == "code"
+    assert "agent_id" not in whole.wait_data()
 
 
 async def test_a_restart_keeps_a_waiting_chat_message(wenv: Env) -> None:
