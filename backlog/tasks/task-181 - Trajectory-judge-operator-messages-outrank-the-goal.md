@@ -4,7 +4,10 @@ title: 'Trajectory judge: operator messages outrank the goal'
 status: To Do
 assignee: []
 created_date: '2026-12-06 18:39'
-labels: []
+updated_date: '2026-12-09 02:09'
+labels:
+  - bug
+  - waiting-operator
 dependencies: []
 type: bug
 ordinal: 224000
@@ -25,3 +28,9 @@ The trajectory judge (purpose code_judge, judge_focus in code/goal.py) gets the 
 - [ ] #5 Tests cover the judge focus with and without a goal, and the operator-precedence text; the rule stays general (no incident-specific wording)
 - [ ] #6 Changelog fragment
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+2026-12-09: on hold by operator request ("add it as a backlog task but don't do it right now").
+<!-- SECTION:NOTES:END -->

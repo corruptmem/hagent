@@ -6,8 +6,10 @@ title: >-
 status: To Do
 assignee: []
 created_date: '2026-12-07 09:14'
+updated_date: '2026-12-09 02:09'
 labels:
   - feature
+  - waiting-operator
 dependencies:
   - TASK-194
 priority: medium
@@ -28,3 +30,9 @@ hagent reaches Claude models only through OpenRouter, whose OpenAI-style chat AP
 - [ ] #4 Credit and spend: the low-credit watcher (TASK-186) handles a provider with no balance endpoint without false warnings
 - [ ] #5 Comparison: reuse the TASK-122 evaluation on recorded histories. At recorded compaction points, compare (a) reset plus work log and (b) on-demand summary plus work log: answers to questions about earlier work, follow-on task success where replayable, and cost per compaction and per next turn. Report the numbers to the operator before any default changes
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+2026-12-09: waits on the operator.
+<!-- SECTION:NOTES:END -->
