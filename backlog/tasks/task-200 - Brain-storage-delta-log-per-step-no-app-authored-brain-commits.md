@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-07 16:00'
-updated_date: '2026-12-09 14:40'
+updated_date: '2026-12-09 15:16'
 labels:
   - performance
   - app
@@ -49,4 +49,13 @@ Part 2 (later branch): no app-authored brain commits (AC3), commit ownership in 
 
 <!-- SECTION:NOTES:BEGIN -->
 2026-12-09 from TASK-220 (dev PC, 8.5 MB history of 297 messages, tool results as JSON text). TASK-220 moved the snapshot dump and validation into a worker thread, one message at a time. Save lag dropped from 56-71 ms to 16-25 ms, and ConversationSearch runs in a thread (lag 136 ms over 20 runs). Remaining cost that a delta log can remove: (1) the step persistence capability deepcopies the whole message list twice for each save, on the loop: 9 ms (string history), 134 ms (dict-heavy tool results); (2) json.dumps of the whole snapshot payload and the parse of the whole file, each one C call that holds the GIL for about 40-50 ms at 8 MB; (3) ConversationSearch parses one full snapshot for each kept run (1.6 s of work across 20 runs) and hashes each message on the loop; (4) the write volume of one full snapshot at each step.
+
+2026-12-09 part 1 (branch brain-delta, commit 727bd375):
+- No harness option for a delta step store (step_persistence and conversation_store have none). The capability keeps _last_snapshot_messages for its after_run compare, so its two deepcopy calls stay (harness code).
+- Built code/step_log.py: <run>/step-log.jsonl (records: header line + one line per new message; keep = messages of the previous record that stay; keep 0 = base) and <run>/step-log-index.jsonl (seq, offset, length, keep, count, state, step_index, key; no hash, no text). A record counts only with its index line and all its log bytes; the next save cuts a torn tail. The writer compares the dump hash of each message with the last record (hashes in memory only, 8 runs per store); a restart, a changed file or new secret values give a base. A log above 3x the history and 16 MiB is written again as one base.
+- LockedFileStepStore: save_snapshot writes the log; latest_snapshot, list_snapshots and complete_snapshot_saved read the log, else the old snapshots/ files (no conversion; the next turn writes a base). transcript snapshot_mark uses the index. brain.file_limit gives step-log.jsonl the 64 MiB snapshot limit. _complete_ids (prune protect, TASK-207 check) reads only the index (AC4).
+- Note: the harness register_run still makes an empty snapshots/ folder; git keeps no empty folder.
+- Measured (dev PC, 50-step turn after 100 steps, 302 messages, 7.4 MB; deepcopy on the loop as in the capability): written 310 MB -> 7.4 MB; store time 14.4 s -> 4.2-5.3 s; traced peak of the saves 33 -> 20 MB; worst save lag 111-168 -> 67-78 ms; worst read lag at turn start 42-52 -> 8-10 ms.
+- Rollback: 0.6.0 cannot read a run that has only a step log; the next turn on 0.6.0 continues from the newest run with a snapshot file.
+Left for part 2: no app-authored brain commits (AC3), commit count before and after (AC6 second half), ADR/design for commit ownership (AC7 second half). Checks before part 2: code_turns.history_commit (inspection) and the prune rule (drops only runs that main holds) depend on the per-turn app commit. Open operator question: without app commits, an agent that never commits keeps all runs in .hagent/ (the prune cannot drop them), so the folder grows with no bound.
 <!-- SECTION:NOTES:END -->
