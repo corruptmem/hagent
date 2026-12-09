@@ -201,6 +201,9 @@ def test_model_keys_pick_the_api_family() -> None:
     assert isinstance(anthropic, AnthropicModel)
     assert anthropic.model_name == "anthropic/claude-sonnet-5-5"
     assert str(anthropic.client.base_url).startswith(settings.anthropic_base_url)
+    # The cap keeps the reservation of an Anthropic call below the default
+    # budget.
+    assert anthropic.settings == {"max_tokens": 4096}
     openai = build_model("openrouter/anthropic/claude-sonnet-5.5", settings)
     assert isinstance(openai, OpenAIChatModel)
     assert str(openai.client.base_url).rstrip("/") == settings.openai_base_url
@@ -214,6 +217,7 @@ def test_settings_from_the_environment() -> None:
             "OPENAI_BASE_URL": "http://o",
             "ANTHROPIC_BASE_URL": "http://a",
             "HAGENT_SOCKET": "/run/x/s.sock",
+            "HAGENT_AGENT_MAX_TOKENS": "1024",
         }
     )
     assert settings.port == 8800
@@ -221,6 +225,7 @@ def test_settings_from_the_environment() -> None:
     assert settings.openai_base_url == "http://o"
     assert settings.anthropic_base_url == "http://a"
     assert settings.socket == "/run/x/s.sock"
+    assert settings.max_tokens == 1024
     assert Settings.from_env({}) == Settings()
 
 

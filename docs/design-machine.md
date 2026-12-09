@@ -246,6 +246,12 @@ fingerprint. The image metadata has the templates for `/etc/hostname` and
   else the first model of `GET /self`. A key that starts with
   `anthropic/` uses the Anthropic path of the channel. Each other key uses
   the OpenAI chat completions path.
+- An Anthropic call has the output limit `HAGENT_AGENT_MAX_TOKENS`
+  (default 4096). Without a limit, Pydantic AI asks for the full output
+  limit of the model. The channel reserves the cost of that limit, and
+  the reservation is above the default daily budget of 0.50 USD (2.56
+  USD for one model). The OpenAI path gets no limit from the agent: the
+  channel reserves `chat_max_output_tokens` for it.
 - The instructions are `/etc/hagent-agent/instructions.md` (the agent can
   change them), then the operator instructions of `GET /self`.
 - The tool `shell` runs one command with `bash -lc` as root. The time

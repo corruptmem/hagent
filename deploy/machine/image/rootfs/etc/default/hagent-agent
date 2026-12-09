@@ -3,7 +3,10 @@
 # HAGENT_AGENT_MODEL: the model key, for example openai/gpt-5.2. Empty:
 # the first model of GET /self.
 # HAGENT_AGENT_PORT: the loopback port of the AG-UI server.
+# HAGENT_AGENT_MAX_TOKENS: the output limit of an Anthropic call. The
+# channel reserves the cost of this limit from the daily budget.
 #
 # After a change: systemctl restart hagent-agent
 HAGENT_AGENT_MODEL=
 HAGENT_AGENT_PORT=8700
+HAGENT_AGENT_MAX_TOKENS=4096

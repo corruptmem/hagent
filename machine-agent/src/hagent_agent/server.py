@@ -30,6 +30,7 @@ from pydantic_ai.models.openai import OpenAIChatModel
 from pydantic_ai.providers.anthropic import AnthropicProvider
 from pydantic_ai.providers.openai import OpenAIProvider
 from pydantic_ai.run import AgentRunResult
+from pydantic_ai.settings import ModelSettings
 from pydantic_ai.ui.ag_ui import AGUIAdapter
 from starlette.applications import Starlette
 from starlette.requests import Request
@@ -55,6 +56,10 @@ class Settings:
     - ``instructions``: the file of the starter instructions. The agent
       can change it. Without the file, the packaged text applies.
     - ``state``: the folder of the chat history.
+    - ``max_tokens``: the output limit of an Anthropic call
+      (``HAGENT_AGENT_MAX_TOKENS``). Without it, Pydantic AI asks for the
+      full output limit of the model, and the channel reserves its cost
+      from the budget: more than the default daily budget of 0.50 USD.
     """
 
     port: int = 8700
@@ -64,6 +69,7 @@ class Settings:
     openai_base_url: str = "http://127.0.0.1:3180/llm/openai/v1"
     anthropic_base_url: str = "http://127.0.0.1:3180/llm/anthropic"
     socket: str = channel.SOCKET
+    max_tokens: int = 4096
 
     @classmethod
     def from_env(cls, env: Mapping[str, str]) -> Settings:
@@ -76,6 +82,7 @@ class Settings:
             openai_base_url=env.get("OPENAI_BASE_URL", base.openai_base_url),
             anthropic_base_url=env.get("ANTHROPIC_BASE_URL", base.anthropic_base_url),
             socket=env.get("HAGENT_SOCKET", base.socket),
+            max_tokens=int(env.get("HAGENT_AGENT_MAX_TOKENS", base.max_tokens)),
         )
 
 
@@ -88,6 +95,7 @@ def build_model(key: str, settings: Settings) -> Model:
             provider=AnthropicProvider(
                 base_url=settings.anthropic_base_url, api_key="hagent"
             ),
+            settings=ModelSettings(max_tokens=settings.max_tokens),
         )
     return OpenAIChatModel(
         key,
