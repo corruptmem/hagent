@@ -1,10 +1,10 @@
 ---
 id: TASK-208
 title: 'Multi-harness surface: the app hosts agent harnesses behind one interface'
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-08 18:05'
-updated_date: '2026-12-08 21:02'
+updated_date: '2026-12-09 13:14'
 labels:
   - harness
   - architecture
@@ -24,7 +24,19 @@ Make the app a surface that hosts agent harnesses behind one harness interface (
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 All subtasks are done
-- [ ] #2 No code outside a harness package checks the agent kind, in the app and in the frontend
-- [ ] #3 The full test suite passes with no change to test expectations
+- [x] #1 All subtasks are done
+- [x] #2 No code outside a harness package checks the agent kind, in the app and in the frontend
+- [x] #3 The full test suite passes with no change to test expectations
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+AC #3: the harness refactor subtasks (208.1, 208.2, 208.5) changed no test expectation (import paths only); the expectation changes on main come from deliberate behaviour changes of other tasks (settings scopes 208.4, removed settings 82.1, retention).
+<!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+The app is a surface with harnesses behind one interface (208.1); shared helpers in common/ and the pipeline code in its harness (208.2, 208.5); the UI from harness descriptors with the New agent split button and availability (208.3); per-harness settings (208.4); harness budget repair issues (208.6). Released in 0.6.0.
+<!-- SECTION:FINAL_SUMMARY:END -->

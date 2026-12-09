@@ -3,13 +3,13 @@ id: TASK-196
 title: >-
   Cold reset: count a reasoning effort change as a cache miss on Anthropic
   models
-status: In Progress
-assignee:
-  - '@claude'
+status: To Do
+assignee: []
 created_date: '2026-12-07 09:39'
-updated_date: '2026-12-09 13:07'
+updated_date: '2026-12-09 13:28'
 labels:
   - feature
+  - waiting-operator
 dependencies:
   - TASK-194
 priority: low

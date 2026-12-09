@@ -1,11 +1,11 @@
 ---
 id: TASK-82.1
 title: Remove code agent settings that the operator dropped
-status: In Progress
+status: Done
 assignee:
   - '@claude'
 created_date: '2026-12-01 00:24'
-updated_date: '2026-12-09 12:04'
+updated_date: '2026-12-09 13:12'
 labels:
   - code-first
   - settings
