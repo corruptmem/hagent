@@ -144,6 +144,7 @@ async def test_default_components_serve_the_api(
         "settings",
         "providers",
         "ingress_guard",
+        "origin_guard",
         "agents",
         "repos",
         "pins",
@@ -223,7 +224,8 @@ async def test_new_agent_defaults_follow_the_settings_budget(
         http = components[-1]
         assert isinstance(http, HttpServer)
         base = f"http://127.0.0.1:{http.port}/api"
-        async with aiohttp.ClientSession() as session:
+        # As the UI: a change carries X-Hagent-UI (the Origin check).
+        async with aiohttp.ClientSession(headers={"X-Hagent-UI": "1"}) as session:
             async with session.get(f"{base}/agents/defaults") as resp:
                 body = await resp.json()
                 assert body["definition"]["budget"]["daily_usd"] == 0.5

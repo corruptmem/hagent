@@ -180,6 +180,12 @@ image, set `BUILD_FROM` before the script:
      secret.
    - `link.host`: the host name or address of the host, as HA reaches it.
      HA uses it to reach the app. `/api/integration` shows the value.
+   - `ingress.ui_origins`: the origins at which you open the UI, if you
+     open it by another name or port than `link.host` with port 8099 or
+     port 80, for example `["http://hagent.lan"]`. The API refuses a
+     request for another host name (403 `foreign_host`). This stops a
+     hostile web page that points its own name at the address of the
+     host (DNS rebinding).
    - `providers`: the provider API keys. The options of the app install
      (`hagent/config.yaml`, `schema`) give every key.
 

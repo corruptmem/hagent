@@ -7065,3 +7065,42 @@ button.status-button[aria-expanded="true"] {
 .agent-unavailable {
   margin: 8px 16px 0;
 }
+
+/* The AG-UI runs of a machine agent in the chat (TASK-210.5). */
+.agui-runs,
+.agui-run {
+  display: flex;
+  flex-direction: column;
+  gap: var(--hg-space-2);
+}
+.agui-tools > summary,
+.agui-reasoning > summary {
+  cursor: pointer;
+  color: var(--hg-color-text-muted);
+}
+.agui-reasoning-text {
+  white-space: pre-wrap;
+  margin: 0.25rem 0 0;
+}
+.agui-view-card {
+  border: 1px dashed var(--hg-color-border);
+  border-radius: 6px;
+  padding: 0.5rem 0.75rem;
+  overflow-wrap: anywhere;
+}
+.agui-error,
+.agui-interrupt {
+  margin: 0;
+}
+.chat-run-origin {
+  display: block;
+  font-size: 0.85em;
+  margin-bottom: 0.25rem;
+}
+.agui-view-frame {
+  display: block;
+  width: 100%;
+  border: 1px solid var(--hg-color-border);
+  border-radius: 6px;
+  background: var(--hg-color-surface);
+}

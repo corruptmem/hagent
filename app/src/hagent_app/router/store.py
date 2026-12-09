@@ -117,10 +117,46 @@ def mark_running(
     )
 
 
+# The path of the machine harness (TASK-210.5). The CHECK of
+# ``invocations.path`` does not allow it, so the row holds the stand-in
+# ``agent_turn`` and the flag ``machine_path`` (migration 20261209092108).
+MACHINE_PATH = "machine"
+_MACHINE_STAND_IN = "agent_turn"
+
+
+def path_sql(alias: str = "") -> str:
+    """The path of an invocation row in SQL: ``machine`` for a row with
+    the flag. ``alias`` is the table alias with its dot, for example
+    ``i.``."""
+    return (
+        f"CASE WHEN {alias}machine_path = 1 THEN '{MACHINE_PATH}' ELSE {alias}path END"
+    )
+
+
+def path_filter(alias: str = "") -> str:
+    """A SQL condition with two parameters, both the path: the row has
+    that path."""
+    return (
+        f"(CASE WHEN ? = '{MACHINE_PATH}' THEN {alias}machine_path = 1"
+        f" ELSE ({alias}machine_path = 0 AND {alias}path = ?) END)"
+    )
+
+
+def stored_path(row: Any) -> str | None:
+    """The path of an invocation row (a mapping with ``path`` and
+    ``machine_path``)."""
+    if row["machine_path"]:
+        return MACHINE_PATH
+    path = row["path"]
+    return None if path is None else str(path)
+
+
 def finish(conn: sqlite3.Connection, result: InvocationResult) -> None:
     """Write the final state of an invocation."""
+    machine = result.path == MACHINE_PATH
     conn.execute(
         "UPDATE invocations SET status = ?, finished_at = ?, path = ?,"
+        " machine_path = ?,"
         " fallback_reason = ?, error_code = ?, error = ?, result = ?,"
         " agent_version = COALESCE(?, agent_version), rule_id = ?,"
         " rule_version = ?, rule_detail = ?, turn_id = ?, cost_pusd = ?,"
@@ -129,7 +165,8 @@ def finish(conn: sqlite3.Connection, result: InvocationResult) -> None:
         (
             result.status,
             now(),
-            result.path,
+            _MACHINE_STAND_IN if machine else result.path,
+            int(machine),
             result.fallback_reason,
             result.error_code,
             result.error,
@@ -230,6 +267,7 @@ def get(conn: sqlite3.Connection, invocation_id: str) -> dict[str, Any] | None:
     if row is None:
         return None
     data = dict(row)
+    data["path"] = stored_path(row)
     data["request"] = json.loads(data["request"])
     data["result"] = None if data["result"] is None else json.loads(data["result"])
     data["dry_run"] = bool(data["dry_run"])

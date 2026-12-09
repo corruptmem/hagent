@@ -1,0 +1,41 @@
+---
+id: TASK-210.10
+title: 'Machine channel: pins, interrupts, stored views and the conversation refactor'
+status: To Do
+assignee: []
+created_date: '2026-12-09 10:24'
+updated_date: '2026-12-09 12:03'
+labels:
+  - machine
+  - frontend
+dependencies:
+  - TASK-210.5
+parent_task_id: TASK-210
+type: feature
+ordinal: 283000
+---
+
+## Description
+
+<!-- SECTION:DESCRIPTION:BEGIN -->
+Follow-up of TASK-210.5. TASK-210.5 delivered chat over AG-UI, agent-started runs (/ui/events), MCP Apps views in a double frame on a sandbox origin per agent, and the Origin check of the management API. This task finishes the operator surface of machine agents (docs/design-machine.md sections 5.7, 9 and 9.1) and moves the conversation delivery behind the harness interface (docs/design.md 6.3). The 208.1 review found that the scheduler, the chat API and the link still reach code-harness internals for the conversation feature.
+<!-- SECTION:DESCRIPTION:END -->
+
+## Acceptance Criteria
+<!-- AC:BEGIN -->
+- [ ] #1 The channel path /ui/pins works (it gives 501 with TASK-210.10 now). Pins of a machine agent show in the chat and the pins screen, as for the other harnesses
+- [ ] #2 An AG-UI interrupt (RUN_FINISHED outcome interrupt) shows as a pin. The operator answer resumes the run with RunAgentInput.resume (test)
+- [ ] #3 The app stores the HTML of an MCP Apps view with the run record. A view of an old run shows when the mcp port is gone (test)
+- [ ] #4 The view policy adds the domains that a view declares (_meta.ui.csp), within a limit (test)
+- [ ] #5 A chat message to a busy machine (machine_busy) waits and retries with a backoff instead of failing at once (test)
+- [ ] #6 The scheduler, the chat API and the link reach the conversation feature only through the harness interface. test_harness_reach covers it
+- [ ] #7 Settings has a 'check again' action for the availability check of a harness
+- [ ] #8 A machine agent has its own tabs below the Code tab (for example ports and machine state). Today the Code tab of a machine agent opens the definition view, because the machine descriptor has no tabs
+- [ ] #9 The remaining items of the TASK-210.5 review are fixed, each with a test where it changes behaviour: (a) machine/origins.py: the head regex /<head[^>]*>/i also matches <header>; use /<head(\s[^>]*)?>/i. (b) machine/config.py origin_host: the comment 'the address guard applies' is wrong (origins.py builds a bare web.Application); fix the comment or bind origin_host to the UI publish address in the docs. (c) machine/ports.py delete_all has no caller: remove it. delete_port (ui.py) removes the row but leaves the Incus proxy device and its socket: remove both. (d) machine/agui.py stream_lines: buffer += chunk with find from the start is quadratic for a 4 MiB line in small chunks; use a bytearray and a scan offset. (e) frontend Entries.tsx (SystemRow) shows 'Agent turn' for path machine. (f) Cancellation of a machine run (RUN_ERROR cancelled, shielded record) has no test: add one with the fake agent. (g) Decide on a CI browser test for scripts/view-isolation (manual check today). (h) Retention for machine_runs of live agents (only deleted agents are pruned now), and the HTML of stored views (AC #3) must fall under the same retention
+<!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+TASK-210.5 fix round (review S1-S5, B1, B2) left the nits above for this task: the head regex, the origin_host comment, delete_all and the proxy device of a deleted port, the quadratic stream_lines, the SystemRow label, a cancellation test, the CI browser test decision and retention for live machine agents. Done in 210.5: stop() clears origins, a duplicate run ID gives bad_request, the missing idle read timeout is a documented choice, WebRTC and the Pydantic AI version are notes in design 9.1.
+<!-- SECTION:NOTES:END -->

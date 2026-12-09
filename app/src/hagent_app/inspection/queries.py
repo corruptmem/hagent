@@ -18,11 +18,13 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, time, timedelta, tzinfo
 from typing import Any
 
+from hagent_app.agui_runs import store as agui_runs
 from hagent_app.code import retention, turn_rows
 from hagent_app.code.precompaction import EVENT as CACHE_EVENT
 from hagent_app.code.precompaction import RUN_SUFFIX
 from hagent_app.providers.prices import MILLION, from_pusd, uncached_input
 from hagent_app.repos.brain import HISTORY_DIR
+from hagent_app.router.store import path_filter, path_sql, stored_path
 from hagent_app.scheduler.redact import redact
 from hagent_app.tools.audit import row_origin
 
@@ -31,7 +33,7 @@ _LIST_COLUMNS = (
     "id, agent_id, source, source_key, conversation_id, dry_run, created_at,"
     " started_at, finished_at, status, path, fallback_reason, error_code, request_id,"
     " agent_version, rule_id, rule_version, rule_detail, turn_id, cost_pusd,"
-    " pipeline_version, coalesced_into"
+    " pipeline_version, coalesced_into, machine_path"
 )
 # The most merged invocation IDs in a trace (task-57).
 COALESCED_SHOWN = 50
@@ -112,7 +114,13 @@ _HEADS = (
 
 
 def _invocation_brief(row: sqlite3.Row) -> dict[str, Any]:
-    data = {k: row[k] for k in row.keys() if k != "cost_pusd"}  # noqa: SIM118
+    data = {
+        k: row[k]
+        for k in row.keys()  # noqa: SIM118
+        if k not in {"cost_pusd", "machine_path"}
+    }
+    if "machine_path" in row.keys():  # noqa: SIM118
+        data["path"] = stored_path(row)
     data["dry_run"] = bool(row["dry_run"])
     data["cost_usd"] = _usd(row["cost_pusd"])
     # The decline reason can hold the end of a rule script's stderr.
@@ -139,12 +147,14 @@ def list_invocations(
     for column, value in (
         ("i.agent_id", filters.agent_id),
         ("i.source", filters.source),
-        ("i.path", filters.path),
         ("i.status", filters.status),
     ):
         if value is not None:
             where.append(f"{column} = ?")
             args.append(value)
+    if filters.path is not None:
+        where.append(path_filter("i."))
+        args += [filters.path, filters.path]
     if not filters.dry_run:
         where.append("i.dry_run = 0")
     if filters.before is not None:
@@ -617,8 +627,11 @@ def invocation_trace(
             )
         ],
     }
+    # The AG-UI runs of the invocation with their raw events (TASK-210.5).
+    agui = agui_runs.runs_of_invocations(conn, [invocation_id], raw=True)
     return {
         "invocation": invocation,
+        "agui_runs": agui.get(invocation_id, []),
         "coalesced": coalesced,
         "turns": turns,
         "audit": audit_rows,
@@ -810,7 +823,7 @@ def summary_statements(span: SummaryRange) -> tuple[str, str, list[Any]]:
     minute = "substr(i.created_at, 1, 16)"
 
     counts_sql = (
-        f"SELECT {minute} AS m, COALESCE(i.path, 'none') AS path, i.source,"  # noqa: S608 - fixed clauses
+        f"SELECT {minute} AS m, COALESCE({path_sql('i.')}, 'none') AS path, i.source,"  # noqa: S608 - fixed clauses
         " i.status, COUNT(*) AS n, SUM(i.cost_pusd) AS cost"
         f" FROM invocations i WHERE {clause} GROUP BY m, path, i.source, i.status"
     )
@@ -1091,7 +1104,7 @@ def cost(
     path = (
         "CASE WHEN p.invocation_id IS NULL THEN"
         " (CASE WHEN p.call_type = 'embedding' THEN 'embedding' ELSE 'other' END)"
-        " ELSE COALESCE(i.path, 'none') END"
+        f" ELSE COALESCE({path_sql('i.')}, 'none') END"
     )
     base = (
         " FROM provider_calls p LEFT JOIN invocations i ON i.id = p.invocation_id"

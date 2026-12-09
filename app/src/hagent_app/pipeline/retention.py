@@ -29,6 +29,8 @@ Terms:
 - ``rule_trials``;
 - ``output_writes`` (before TASK-219 the delete of the agent removed them
   in one statement).
+- ``machine_run_events``, then ``machine_runs``: the AG-UI runs of a
+  machine agent (TASK-210.5). A running run stays until it ends.
 
 These rows of a deleted agent stay:
 
@@ -436,6 +438,32 @@ def prune_rule_batch(
     }
 
 
+def prune_machine_run_batch(
+    conn: sqlite3.Connection, agent_id: str, *, limit: int
+) -> dict[str, int]:
+    """Delete the next ``limit`` run events of a deleted machine agent.
+    When none is left, delete its runs. A running run stays."""
+    with transaction(conn):
+        events = _delete_rowids(
+            conn,
+            "machine_run_events",
+            "SELECT e.rowid FROM machine_run_events e JOIN machine_runs r"
+            " ON r.id = e.run_id WHERE r.agent_id = ? AND r.status != 'running'"
+            " LIMIT ?",
+            (agent_id, limit),
+        )
+        if events:
+            return {"machine_run_events": events}
+        runs = _delete_rowids(
+            conn,
+            "machine_runs",
+            "SELECT rowid FROM machine_runs WHERE agent_id = ?"
+            " AND status != 'running' LIMIT ?",
+            (agent_id, limit),
+        )
+    return {"machine_runs": runs}
+
+
 def mark_done(conn: sqlite3.Connection, agent_id: str, now: str) -> None:
     """Record that the prune found no pipeline row of a deleted agent."""
     with transaction(conn):
@@ -522,10 +550,16 @@ class _Run:
         found += await self.until_empty(
             partial(prune_rule_batch, agent_id=agent_id), self.row_pace
         )
-        # A running turn stays until it ends: the next prune takes it.
+        found += await self.until_empty(
+            partial(prune_machine_run_batch, agent_id=agent_id), self.row_pace
+        )
+        # A running turn or run stays until it ends: the next prune takes it.
         left = await self.db.run(
             lambda c: c.execute(
-                "SELECT 1 FROM turns WHERE agent_id = ? LIMIT 1", (agent_id,)
+                "SELECT 1 FROM turns WHERE agent_id = ?"
+                " UNION ALL SELECT 1 FROM machine_runs WHERE agent_id = ?"
+                " LIMIT 1",
+                (agent_id, agent_id),
             ).fetchone()
         )
         if left is None:
@@ -534,7 +568,9 @@ class _Run:
             )
             self.report.done_agents.append(agent_id)
         elif found:
-            _LOG.info("pipeline retention: agent %s keeps a running turn", agent_id)
+            _LOG.info(
+                "pipeline retention: agent %s keeps a running turn or run", agent_id
+            )
 
     async def live_agent(self, agent_id: str, policy: Policy, now: datetime) -> None:
         """Delete the turns of a live agent past the age or the cap."""

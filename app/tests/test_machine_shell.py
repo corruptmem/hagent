@@ -374,6 +374,18 @@ async def test_a_stop_with_an_error_that_stopped_is_no_error(shell: Shell) -> No
     assert len(stops) == 1
 
 
+def test_the_full_disk_errors_of_incus() -> None:
+    """TASK-210.5: Incus can give the failed write of backup.yaml without
+    its cause."""
+    for message in (
+        "Failed to write backup.yaml: disk quota exceeded",
+        "write /var/lib/incus/x/backup.yaml: no space left on device",
+        "saving config file for the container failed",
+    ):
+        assert IncusError(500, message).disk_full
+    assert not IncusError(500, "Instance is busy").disk_full
+
+
 async def test_another_start_error_passes(shell: Shell) -> None:
     with pytest.raises(IncusError) as err:
         await shell.machines.start("a1")

@@ -1,4 +1,6 @@
 import { useAgentHarness } from "../../harnesses/descriptors";
+import { runViewOf } from "../../harnesses/registry";
+import { RunViewContext } from "./runView";
 import {
   useInfiniteQuery,
   useMutation,
@@ -47,6 +49,7 @@ function estimate(row: Row | undefined): number {
   if (row.kind === "day") return 40;
   const entry = row.entry;
   if (entry.type === "epoch") return 72;
+  if (entry.type === "run") return 120;
   return entry.source === "chat" ? 180 : 48;
 }
 
@@ -103,6 +106,11 @@ export function Thread({
   const client = useQueryClient();
   // The harness of the agent picks the slash commands (TASK-208.3).
   const { harness } = useAgentHarness(agentId);
+  // The run view of the harness shows the AG-UI runs (TASK-210.5).
+  const runView = useMemo(
+    () => ({ agentId, view: runViewOf(harness?.kind) }),
+    [agentId, harness?.kind],
+  );
   const panelRef = useRef<HTMLElement>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
   const boxRef = useRef<HTMLTextAreaElement>(null);
@@ -458,7 +466,9 @@ export function Thread({
                     <span>{row.label}</span>
                   </div>
                 ) : (
-                  <EntryView entry={row.entry} />
+                  <RunViewContext.Provider value={runView}>
+                    <EntryView entry={row.entry} />
+                  </RunViewContext.Provider>
                 )}
               </div>
             );

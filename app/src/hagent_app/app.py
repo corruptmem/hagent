@@ -43,6 +43,7 @@ from hagent_app.harness.descriptor import DESCRIPTORS
 from hagent_app.harness.kinds import CODE, PIPELINE
 from hagent_app.http import HttpServer
 from hagent_app.ingress import IngressGuard, UiComponent
+from hagent_app.ingress.origin import OriginGuard
 from hagent_app.repos import ReposComponent
 from hagent_app.storage import Database, transaction
 from hagent_app.storage.modes import secure_data_folder
@@ -194,6 +195,10 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
     # guard exempts only the link path; the link checks the shared secret.
     guard = IngressGuard(exempt_paths=LinkComponent.exempt_paths)
     http.add_middleware(guard.middleware)
+    # The Origin and Host check of the API (TASK-210.5): no cross-site
+    # request and no DNS rebinding on a standalone install.
+    origin = OriginGuard(exempt_paths=LinkComponent.exempt_paths)
+    http.add_middleware(origin.middleware)
     settings = SettingsComponent(http.events)
     http.add_routes(settings.routes())
     # TASK-208.4: each harness reads only its own harness settings.
@@ -417,7 +422,10 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
         allowed_models=machine_settings.allowed_models,
         providers=providers,
         tools=tools,
+        events=http.events,
     )
+    # The MCP Apps views of a machine agent (TASK-210.5).
+    http.add_routes(machine.routes())
     rules.forks = pipeline_harness.forks
     sub_agents.peers.use_router(router)
     sub_agents.service.history = turns.history
@@ -623,6 +631,7 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
         settings,
         providers,
         guard,
+        origin,
         agents,
         repos,
         pins,

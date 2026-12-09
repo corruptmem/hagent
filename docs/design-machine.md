@@ -730,6 +730,7 @@ reports an error. The outer shell reads the state after a stop error.
 | A2A sends | `peers.max_per_hour` for each pair | peer service | `peer_rate_limit` |
 | Egress | 1 GiB a day | egress proxy | `egress_denied` with HTTP 429 |
 | AG-UI run of the agent (`POST /ui/events`) | 1 hour, 16 MiB of events | channel server | the run ends with `RUN_ERROR` |
+| Runs that the agent starts (`POST /ui/events`) | 600 runs or 512 MiB of events in one hour, for each agent | channel server | `429 rate_limited`; the app records no run |
 
 Root in the machine cannot change a limit (spike, section 5). The
 settings view shows the limits. A hit of a limit goes into the record of
@@ -848,7 +849,9 @@ could call the management API as the operator.
 - **Origin check.** The management API refuses each request that has an
   `Origin` header that is not the origin of the UI. A request that
   changes data must have an `Origin` header or the header
-  `X-Hagent-UI: 1`. So a page of the agent cannot drive the API.
+  `X-Hagent-UI: 1`. So a page of the agent cannot drive the API. The
+  `Host` of each API request must be a host of the UI, so DNS rebinding
+  fails too.
 - **Webhook responses.** A `webhook` port is on the main HTTP port, so
   that outside services reach one address. Each webhook response gets
   `Content-Security-Policy: sandbox` (no tokens) and
@@ -868,6 +871,83 @@ could call the management API as the operator.
   `text/html;profile=mcp-app`) from the run or from the `mcp` port, and
   stores it with the chat record. TASK-210.5 checks the exact event
   content against Pydantic AI 2.80.
+
+### 9.1 As built in TASK-210.5
+
+TASK-210.5 built the views and the Origin check. These points differ
+from the rules above, or add to them:
+
+- **The event of a view.** Pydantic AI 2.80 sends one
+  `ACTIVITY_SNAPSHOT` event for each MCP Apps tool result. Its
+  `activityType` is `mcp-apps`. Its `content` holds `resourceUri`,
+  `toolInput`, `result` (the MCP `CallToolResult`), `serverId` and
+  `serverHash`. The event does not hold the HTML of the view.
+- **The HTML of a view.** The UI reads the HTML from the `mcp` port
+  (`resources/read`) each time it shows the view. The app does not store
+  it with the chat record yet. So a view of an old run shows only while
+  the agent serves the resource.
+- **The view policy.** Each view gets the strict default policy
+  (`default-src 'none'`, inline scripts and styles, images and fonts
+  from `data:`). The app does not apply the CSP that a view declares
+  (`connectDomains` and the other domain lists) yet.
+- **The sandbox port.** The app gives the port at the first view request
+  of the agent, not at the create of the agent, and keeps it
+  (`machine_origins`). The listener serves only the proxy page,
+  `/view-proxy`. The `ui` and `api` ports come with TASK-210.6.
+- **The proxy page token.** The proxy page needs a token from
+  `GET /api/agents/<id>/machine/view`. The token names the agent and the
+  UI origin, and holds an HMAC with a key of the process and an expiry
+  of one hour. The page has `frame-ancestors` of the UI origin, and
+  sends messages only to the UI origin. So a foreign page cannot frame
+  the proxy page and run HTML on the origin of an agent.
+- **The double frame.** The outer frame is the proxy page with
+  `allow-scripts allow-same-origin` on the sandbox origin. The inner
+  frame holds the view with `sandbox="allow-scripts"` only: the view has
+  an opaque origin. The inner frame is a `srcdoc` frame, so it inherits
+  the policy of the proxy page. The proxy also puts the policy into the
+  view as a `meta` element.
+- **The host side.** The UI answers `ui/initialize`, sends the tool
+  input and result, and forwards `tools/call` and `resources/read`. It
+  refuses each other request of a view (`ui/open-link`, `ui/message` and
+  the others) with the JSON-RPC error `-32601`.
+- **The Origin check** runs on each standalone install, with or without
+  the machine harness (`ingress/origin.py`). A standalone install has no
+  login, so the check also stops cross-site requests and DNS rebinding
+  from other pages in the browser of the operator. It compares `Host`
+  with a list of UI hosts (loopback, `link.host`, `ingress.ui_origins`),
+  not with the request itself. It compares `Origin` with `Host`, port
+  included, so a sandbox origin on the same host fails. On an HA app
+  install, it passes each request from the Supervisor address: Ingress
+  forwards the `Origin` and `Host` of the browser (the HA host), and the
+  HA login protects Ingress. `docs/api.md` gives the rules.
+- **Publish the range.** The sandbox origins are on the host of the UI.
+  A container install must publish the port range on the same address as
+  the UI port (`deploy/machine/hagent.container.d-machine.conf`).
+- **Run records.** The app stores the folded chat items of a run when
+  the run ends (`machine_runs.items`). A chat read folds the events only
+  of a run that runs. A running run sends its change event at most once
+  each second. The pipeline retention deletes the runs of a deleted
+  agent. At each start, the app ends each run that an earlier process
+  left in `running`.
+- **Browser check.** `scripts/view-isolation/` is a manual check in
+  Chrome (`serve.py` and `check.mjs`; the head of each file gives the
+  steps). It puts a hostile view in the frames of two agents, on the real
+  sandbox origins. The view could not read the document, the location or
+  the storage of its parents, or its own storage or cookies. It could not
+  fetch the API of the UI or the sandbox origin. A form post, a
+  navigation of the view itself, a top navigation and `window.open` did
+  not reach the UI either. A forged JSON-RPC request of a view reaches the
+  UI from the view window, not from the proxy window, so the UI drops it
+  (`McpAppView.tsx` checks `event.source`). A view can post a message to
+  the view of another agent; the MCP Apps SDK of the receiver checks
+  `event.source`, so this is defence in depth only. The check is not part
+  of `mise run check`.
+- **WebRTC.** The CSP does not cover WebRTC, so a view can open an
+  `RTCPeerConnection`. A view can send only data that the agent already
+  has, so the design accepts this.
+- **Pydantic AI version.** The `ACTIVITY_SNAPSHOT` shape is from Pydantic
+  AI 2.80, and the app pins an older version. That is correct: the agent
+  runs its own Pydantic AI in the machine, not the version of the app.
 
 ## 10. Egress
 

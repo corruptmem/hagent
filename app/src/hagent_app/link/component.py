@@ -95,6 +95,7 @@ from hagent_app.router.models import (
     InvocationRequest,
     InvocationResult,
 )
+from hagent_app.router.store import path_sql
 from hagent_app.tools.stores import StoreError
 
 if TYPE_CHECKING:
@@ -1104,7 +1105,7 @@ def _fit_hello(hello: dict[str, Any]) -> list[tuple[str, int]]:
 
 def _last_row(conn: sqlite3.Connection, agent_id: str) -> tuple[Any, ...] | None:
     row = conn.execute(
-        "SELECT id, status, path, result, error_code, error, finished_at"
+        f"SELECT id, status, {path_sql()}, result, error_code, error, finished_at"  # noqa: S608 - fixed clause
         " FROM invocations WHERE agent_id = ? AND dry_run = 0"
         " AND finished_at IS NOT NULL AND status != 'coalesced'"
         # The rows of the conversation turns of code agents (TASK-71) are

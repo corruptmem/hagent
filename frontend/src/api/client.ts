@@ -76,6 +76,16 @@ import type {
   WriteResult,
 } from "./types";
 
+/**
+ * The headers of each API request. `X-Hagent-UI` marks a request of the
+ * UI: on an install with machine agents, the API refuses a change that
+ * has neither an Origin header nor this header (TASK-210.5).
+ */
+const UI_HEADERS: Readonly<Record<string, string>> = {
+  Accept: "application/json",
+  "X-Hagent-UI": "1",
+};
+
 /** An error response of the management API (docs/api.md, "Errors"). */
 export class ApiError extends Error {
   readonly status: number;
@@ -112,7 +122,7 @@ export async function request<T>(
   path: string,
   body?: unknown,
 ): Promise<T> {
-  const headers: Record<string, string> = { Accept: "application/json" };
+  const headers: Record<string, string> = { ...UI_HEADERS };
   const init: RequestInit = { method, headers };
   if (body !== undefined) {
     init.body = JSON.stringify(body);
@@ -127,7 +137,7 @@ export async function request<T>(
  * extension.
  */
 async function upload<T>(method: string, path: string, file: Blob): Promise<T> {
-  const headers: Record<string, string> = { Accept: "application/json" };
+  const headers: Record<string, string> = { ...UI_HEADERS };
   if (file.type) headers["Content-Type"] = file.type;
   return send<T>(path, { method, headers, body: file });
 }

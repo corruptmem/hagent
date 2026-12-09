@@ -35,6 +35,28 @@ sets the UI stack. Design section 7 sets the data that the API manages.
   instead (see "Integration link").
 - The API does not ask for a login. HA authenticates the user before
   Ingress forwards a request (design section 6.1).
+- The **Origin check** (TASK-210.5) protects the API of a standalone
+  install. A standalone install has no login, so a hostile page in a
+  browser on the LAN could otherwise send requests to the API. The check
+  applies to each `api/` path except `api/link/ws`:
+  - The `Host` header must be a **UI host**: `localhost`, `127.0.0.1` or
+    `[::1]` on any port, `link.host` with the app port or with no port,
+    or the host and port of an origin in `ingress.ui_origins` (see
+    "Ingress options"). Else the API answers 403 `foreign_host`, also for
+    a `GET`. This stops DNS rebinding: a rebound host name is not a UI
+    host.
+  - An `Origin` header must have the same host and port as `Host`, else
+    403 `foreign_origin`. The sandbox origins of machine agents use other
+    ports, so the API refuses them (see "Views of a machine agent").
+  - A request that can change data (not `GET`, `HEAD` or `OPTIONS`) must
+    have an `Origin` header or the header `X-Hagent-UI: 1`, else 403
+    `origin_required`. The UI sends `X-Hagent-UI: 1` with each request.
+    A script or `curl` call must send it too.
+  - On an HA app install, the check does not apply to a request from the
+    Supervisor address. Ingress forwards the `Origin` and `Host` of the
+    browser, which name the HA host, and the HA login protects Ingress.
+  - Before the app is ready, the check refuses each request with 503
+    `not_ready`.
 - Request and response bodies are JSON objects, with the content type
   `application/json`.
 - IDs are 32 lower-case hexadecimal characters.
@@ -3116,6 +3138,42 @@ with `type` `epoch` marks the start of a history epoch.
 Errors: 400 `invalid_query` when `limit` or `before` is not valid, or
 when the cursor names no invocation of the agent; 404 `agent_not_found`.
 
+#### AG-UI runs of a machine agent
+
+A machine agent answers over AG-UI (TASK-210.5, design-machine section
+9). Its invocations have the path `machine`. A `turn` entry of such an
+agent has the field `runs`: the AG-UI runs of the invocation, oldest
+first. A run that the agent started itself (channel path `POST
+/ui/events`) is an entry of the type `run`, with `created_at` (the start
+of the run) for its place in the timeline.
+
+```json
+{"type": "run", "created_at": "2026-12-09T10:00:00+00:00",
+ "run_id": "<run ID>", "thread_id": "hagent-chat-<agent ID>",
+ "invocation_id": null, "source": "agent", "status": "finished",
+ "started_at": "2026-12-09T10:00:00+00:00",
+ "finished_at": "2026-12-09T10:00:02+00:00", "error": null,
+ "event_count": 6, "bytes": 812,
+ "items": [{"kind": "text", "message_id": "m1", "role": "assistant",
+            "text": "The tank is full."}]}
+```
+
+- `source` is `chat`, `invoke`, `trigger`, `wake` or `peer` for a run of
+  an invocation, and `agent` for a run that the agent started.
+- `status` is `running`, `finished`, `error` or `interrupted`.
+- `items` are the events of the run, folded. `kind` is `text`,
+  `reasoning`, `tool` (`tool_call_id`, `name`, `args`, `result`, `done`),
+  `activity` (`activity_type`, `content`; MCP Apps views have
+  `activity_type` `mcp-apps`), `step`, `state`, `custom`, `error`
+  (`message`, `code`) or `interrupt` (the fields of the AG-UI interrupt,
+  for example `id` and `reason`).
+
+The Inspect trace of an invocation has the field `agui_runs`: its runs
+with `input` (the RunAgentInput), `result` and `events` (each recorded
+AG-UI event as JSON, in order; at most the first events of a long run).
+`GET api/inspect/agui-runs/{run_id}` gives one run with its events, also a
+run that the agent started. An unknown run ID gives 404 `run_not_found`.
+
 #### Send a message
 
 `POST api/agents/{id}/chat/messages`
@@ -3297,6 +3355,41 @@ summary model fails (the history does not change); 503 `not_ready`.
 `trace_invocation_id` is the invocation whose trace shows the start of a
 manual epoch. It is null until the first turn of the epoch starts.
 Errors: 404 `agent_not_found`, 404 `epoch_not_found`.
+
+### Views of a machine agent
+
+MCP Apps views of a machine agent (TASK-210.5, design-machine section
+9). A view is HTML from the `mcp` port of the agent. The UI shows it in
+a double frame on the sandbox origin of the agent: a listener port of its
+own (the machine settings `origin_port_first` to `origin_port_last`,
+default 18000 to 18999). The outer frame is the sandbox proxy page. The
+inner frame holds the view with `sandbox="allow-scripts"` and a
+Content-Security-Policy that allows no network request.
+
+`GET api/agents/{id}/machine/view`
+
+```json
+{"agent_id": "<agent ID>", "origin": "http://<host>:18000",
+ "proxy_url": "http://<host>:18000/view-proxy?t=<token>"}
+```
+
+The token is valid for one hour, for this agent and the UI origin of the
+request. 404 `not_found` for an agent of another harness. 503
+`harness_unavailable` while the machine harness does not run. 503
+`origin_unavailable` when each port of the range is in use.
+
+`POST api/agents/{id}/machine/mcp`
+
+```json
+{"method": "tools/call", "params": {"name": "refresh", "arguments": {}}}
+```
+
+Sends one MCP request of a view to the `mcp` port of the agent, and
+returns `{"result": <the JSON-RPC result>}`. `method` is `tools/call` or
+`resources/read`; other methods give 400 `bad_request`. The audit log
+records each request (tool `view.<method>`, level `view`, origin
+`machine`). 503 `machine_busy`: the agent has no `mcp` port. 502
+`agent_error`: the port gave an error.
 
 ## Pipeline
 
@@ -5671,6 +5764,7 @@ The `ingress` section of the app options has these keys:
 |---|---|---|
 | `allowed_addresses` | `["172.30.32.2"]` | The addresses and CIDR networks that can connect. Change it only for local development, for example to `["127.0.0.1"]`. |
 | `ui_dir` | `""` | The directory of the UI build. An empty value selects `frontend/dist` in the source checkout. |
+| `ui_origins` | `[]` | The origins (`scheme://host[:port]`) at which the operator opens the UI of a standalone install, for the Origin check. `link.host` with the app port and with no port, and loopback names, are always allowed. Add an origin when you open the UI by another name or port, for example `["http://hagent.lan"]`. |
 
 ### Provider timeout options
 
@@ -6307,7 +6401,7 @@ uses `now` as `since`, so that the client clock never counts:
 | Parameter | Content |
 |---|---|
 | `source` | The source of the invocation, for example `invoke`, `schedule` or `assist`. |
-| `path` | `rule`, `agent_turn`, `fallback`, `code` or `conversation`. |
+| `path` | `rule`, `agent_turn`, `fallback`, `code`, `conversation` or `machine`. |
 | `status` | `queued`, `running`, `ok`, `fallback`, `error`, `cancelled` or `coalesced`. |
 | `q` | The history search. A text match that ignores case, on the request, the result and the error of the invocation, and on the input and the result of its agent turns. At most 200 characters. |
 | `since` | An ISO time with a time zone, in the years 1970 to 9000. Only invocations created at or after it. With `before`, it gives a date range. |
