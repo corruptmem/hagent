@@ -530,7 +530,9 @@ app and from each fire, not from the last fallback invocation.
   an entity, list it in `entities`. A read of such an entity outside the
   scope fails with `out_of_scope`, and the message says that the entity
   is hidden or has an entity category, and that the operator can add it by
-  its entity ID.
+  its entity ID. Only an entity that a scoped device, area, floor or label
+  holds gets this text. Each other denial has the plain message, so it
+  tells nothing about entities outside the scope.
 - For `none` and `admin`, the scope must be empty, and `services` must be
   empty. `admin` has no narrower form (design section 8).
 - For `read`, `services` names response-only services that the read path

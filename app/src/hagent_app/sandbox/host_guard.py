@@ -135,14 +135,17 @@ def shortage(memory: HostMemory, thresholds: Thresholds) -> str | None:
         and memory.available_bytes < floor * MIB
     ):
         return "available"
+    return "pressure" if pressure_high(memory, thresholds) else None
+
+
+def pressure_high(memory: HostMemory, thresholds: Thresholds) -> bool:
+    """True when the pressure check is on and the reading passes it."""
     limit = thresholds.pressure_percent
-    if (
+    return (
         limit > 0
         and memory.pressure_percent is not None
         and memory.pressure_percent > limit
-    ):
-        return "pressure"
-    return None
+    )
 
 
 def choose_victim(uses: Mapping[int, int]) -> int | None:
@@ -232,7 +235,9 @@ class HostMemoryGuard:
             return None
         memory = self._read()
         cause = shortage(memory, thresholds)
-        if cause != "pressure":
+        if not pressure_high(memory, thresholds):
+            # Only a pressure reading re-arms the pressure check: a stop for
+            # low available memory can come while the pressure is high.
             self._pressure_cleared = True
         now = self._clock()
         if not self._may_stop(cause, now):

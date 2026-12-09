@@ -232,14 +232,35 @@ def agent_scope(
 # ------------------------------------------------------------ read checks
 
 
-def _left_out_by_target_rules(reg: RegistrySnapshot | None, entity_id: str) -> bool:
-    """True if an area, device, floor or label scope leaves the entity out
-    because it is hidden or has an entity category (TASK-133)."""
-    entry = None if reg is None else reg.entities.get(entity_id)
-    return (
-        entry is not None
-        and not entry.disabled
-        and (entry.hidden or entry.entity_category is not None)
+def left_out_members(
+    targets: HAScope, reg: RegistrySnapshot, entity_ids: Iterable[str]
+) -> list[str]:
+    """The entities of ``entity_ids`` that a device, area, floor or label of
+    ``targets`` holds by membership, but that the HA target rules leave out:
+    hidden entities and entities with an entity category (TASK-133).
+    Disabled entities do not count."""
+    candidates = []
+    for entity_id in entity_ids:
+        entry = reg.entities.get(entity_id)
+        if (
+            entry is not None
+            and not entry.disabled
+            and (entry.hidden or entry.entity_category is not None)
+        ):
+            candidates.append(entry)
+    if not candidates:
+        return []
+    areas = set(targets.areas) | reg.areas_of_floors(targets.floors)
+    labels = set(targets.labels)
+    areas |= {a.id for a in reg.areas.values() if a.labels & labels}
+    devices = set(targets.devices)
+    devices |= {d.id for d in reg.devices.values() if d.labels & labels}
+    return sorted(
+        entry.entity_id
+        for entry in candidates
+        if entry.device_id in devices
+        or entry.labels & labels
+        or reg.area_of(entry.entity_id) in areas
     )
 
 
@@ -247,14 +268,18 @@ def check_read(
     scope: AgentScope,
     entity_ids: Iterable[str],
     reg: RegistrySnapshot | None = None,
+    targets: HAScope | None = None,
 ) -> None:
     """Deny unless the read scope permits every entity.
 
     The read scope resolves areas, devices, floors and labels with the HA
     target rules, so it leaves out hidden entities and entities with an
     entity category (TASK-133, design section 8). Only the entity ID (or
-    the domain, or ``all``) admits such an entity. With ``reg``, the denial
-    says so for each such entity.
+    the domain, or ``all``) admits such an entity. With ``reg`` and the
+    scope ``targets`` of the definition, the denial says so for each
+    entity that a scoped device, area, floor or label holds by membership.
+    Other denials keep the plain message, so it tells nothing about
+    entities outside the scope.
     """
     if not scope.can_read:
         raise ScopeDeniedError("level", "the agent has no HA read access")
@@ -266,7 +291,11 @@ def check_read(
     if not outside:
         return
     message = f"outside the read scope: {', '.join(outside)}"
-    left_out = [e for e in outside if _left_out_by_target_rules(reg, e)]
+    left_out = (
+        []
+        if reg is None or targets is None
+        else left_out_members(targets, reg, outside)
+    )
     if left_out:
         message += (
             f". {', '.join(left_out)}: hidden or with an entity category. An "

@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-02 20:45'
-updated_date: '2026-12-09 10:51'
+updated_date: '2026-12-09 11:07'
 labels: []
 dependencies: []
 priority: low
@@ -35,6 +35,8 @@ Decision (safety): read scope by area keeps the HA target rules. Hidden entities
 Decision (2026-12-09, safety): read scope by area keeps the HA target rules; hidden and categorised entities do not count. Reason: the scope check must never widen access unexpectedly. An integration hides an entity or gives it a category (often diagnostic or config entities) without a person, and the operator who picked the area saw what HA shows for it. Area membership would silently add these entities to every existing area scope at the update. The entity ID admits such an entity. Recorded in docs/design.md section 8 (Hidden entities) and docs/api.md (HA scope).
 Implemented: check_read takes the registry snapshot; a denied hidden or categorised entity gets a hint that names the rule and the entity-ID route. ha.get_state, ha.get_history and ha.get_statistics pass the snapshot. No scope grows.
 Tests: test_registry_membership.py (3 new: area and device scopes deny hidden and diagnostic members with the hint, the entity ID admits a hidden entity, a plain denial has no hint), test_tool_executor.py::test_an_area_read_scope_does_not_read_a_hidden_member (no HA command). test_registry_membership, test_tool_executor, test_tool_scope, test_rules_python: 491 passed.
+
+Review fix: the hint now goes only to an entity that a scoped device, area, floor or label holds by membership (left_out_members, from the HAScope of the definition, computed on denial only). Other denials keep the plain message, so an agent cannot probe which entities outside its scope exist or are hidden. Scope growth detection compares entity sets only, so it is unchanged. New check in test_a_plain_denial_has_no_target_rule_hint (a hidden entity in another area). test_registry_membership, test_tool_executor, test_tool_scope: 452 passed.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary

@@ -171,6 +171,30 @@ def test_a_second_pressure_stop_needs_a_reading_below_the_threshold() -> None:
     assert host.killed == [102, 101]
 
 
+def test_a_stop_for_available_memory_also_needs_the_pressure_to_fall() -> None:
+    """A stop for low available memory while the pressure is high: the
+    pressure of the same episode does not stop a second run later."""
+    host = _Host()
+    guard = host.guard()
+    host.add(guard, 101, 200)
+    large = host.add(guard, 102, 900)
+    host.memory = HostMemory(100 * MIB, 40.0)
+    assert guard.check() is large
+    guard.remove(large)
+    host.now += 1.0
+    # Still short of available memory, pressure still high: the cool-down.
+    assert guard.check() is None
+    # The memory of the stopped run is free, but avg10 stays high.
+    host.memory = HostMemory(2000 * MIB, 40.0)
+    host.now += 60.0
+    assert guard.check() is None
+    host.memory = HostMemory(2000 * MIB, 5.0)
+    assert guard.check() is None
+    host.memory = HostMemory(2000 * MIB, 40.0)
+    assert guard.check() is not None
+    assert host.killed == [102, 101]
+
+
 def test_the_guard_never_kills_an_ended_or_small_run() -> None:
     host = _Host()
     guard = host.guard()

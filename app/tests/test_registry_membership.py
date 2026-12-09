@@ -116,37 +116,46 @@ def test_an_area_read_scope_keeps_the_target_rules() -> None:
     """TASK-133: a hidden or categorised member of a scoped area is not in
     the read scope. The scope never grows past the HA target rules."""
     reg = _snapshot()
-    scope = _read_scope(HAScope(areas=("lounge",)), reg)
-    check_read(scope, ["sensor.lounge_temp", "climate.lounge"], reg)
+    targets = HAScope(areas=("lounge",))
+    scope = _read_scope(targets, reg)
+    check_read(scope, ["sensor.lounge_temp", "climate.lounge"], reg, targets)
     for entity_id in ("sensor.lounge_hidden", "sensor.lounge_signal"):
         assert entity_id in reg.entities_in_areas(["lounge"])
         with pytest.raises(ScopeDeniedError) as err:
-            check_read(scope, [entity_id], reg)
+            check_read(scope, [entity_id], reg, targets)
         assert err.value.code == "out_of_scope"
         assert f"{entity_id}: hidden or with an entity category" in str(err.value)
         assert "by its entity ID" in str(err.value)
     # A device or label scope follows the same rules.
-    device = _read_scope(HAScope(devices=(DEV_THERMO,)), reg)
-    with pytest.raises(ScopeDeniedError):
-        check_read(device, ["sensor.lounge_hidden"], reg)
+    by_device = HAScope(devices=(DEV_THERMO,))
+    device = _read_scope(by_device, reg)
+    with pytest.raises(ScopeDeniedError) as err:
+        check_read(device, ["sensor.lounge_hidden"], reg, by_device)
+    assert "by its entity ID" in str(err.value)
 
 
 def test_the_entity_id_admits_a_hidden_entity() -> None:
     reg = _snapshot()
-    scope = _read_scope(
-        HAScope(areas=("lounge",), entities=("sensor.lounge_hidden",)), reg
-    )
-    check_read(scope, ["sensor.lounge_hidden", "sensor.lounge_temp"], reg)
+    targets = HAScope(areas=("lounge",), entities=("sensor.lounge_hidden",))
+    scope = _read_scope(targets, reg)
+    check_read(scope, ["sensor.lounge_hidden", "sensor.lounge_temp"], reg, targets)
     with pytest.raises(ScopeDeniedError):
-        check_read(scope, ["sensor.lounge_signal"], reg)
+        check_read(scope, ["sensor.lounge_signal"], reg, targets)
 
 
 def test_a_plain_denial_has_no_target_rule_hint() -> None:
     reg = _snapshot()
-    scope = _read_scope(HAScope(areas=("lounge",)), reg)
+    targets = HAScope(areas=("lounge",))
+    scope = _read_scope(targets, reg)
     with pytest.raises(ScopeDeniedError) as err:
-        check_read(scope, ["light.kitchen"], reg)
+        check_read(scope, ["light.kitchen"], reg, targets)
     assert str(err.value).endswith("outside the read scope: light.kitchen")
+    # A hidden entity outside each scoped target gets the plain denial: the
+    # message tells nothing about entities outside the scope.
+    assert reg.area_of("sensor.thermo_bedroom") == "bedroom"
+    with pytest.raises(ScopeDeniedError) as err:
+        check_read(scope, ["sensor.thermo_bedroom"], reg, targets)
+    assert str(err.value).endswith("outside the read scope: sensor.thermo_bedroom")
     # Without the registry, the denial has no hint.
     with pytest.raises(ScopeDeniedError) as err:
         check_read(scope, ["sensor.lounge_hidden"])
