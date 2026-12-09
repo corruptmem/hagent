@@ -1185,7 +1185,7 @@ export type InvocationStatus =
  * that one answered (TASK-71).
  */
 export type InvocationPath =
-  "rule" | "agent_turn" | "fallback" | "code" | "conversation";
+  "rule" | "agent_turn" | "fallback" | "code" | "conversation" | "machine";
 
 /**
  * A chat invocation of a code agent: the conversation turns that held its
@@ -1815,6 +1815,8 @@ export interface ChatMessage {
    * in the running turn.
    */
   code_turn?: CodeTurnState | null;
+  /** The AG-UI runs of the invocation (TASK-210.5), oldest first. */
+  runs?: AguiRun[];
 }
 
 /** The state of the conversation turn of a chat message of a code agent. */
@@ -1858,7 +1860,61 @@ export interface ChatEpochMarker {
   trace_invocation_id: string | null;
 }
 
-export type ChatEntry = ChatMessage | ChatEpochMarker;
+/**
+ * One item of an AG-UI run in the chat (TASK-210.5): the app folds the
+ * events of a run into these items. `kind` says which fields it has.
+ */
+export type AguiItem =
+  | { kind: "text"; message_id: string; role: string; text: string }
+  | { kind: "reasoning"; message_id: string; text: string }
+  | {
+      kind: "tool";
+      tool_call_id: string;
+      name: string;
+      args: string;
+      result: string | null;
+      done: boolean;
+    }
+  | {
+      kind: "activity";
+      message_id: string;
+      activity_type: string | null;
+      content: unknown;
+    }
+  | { kind: "step"; name: string | null; status: "started" | "finished" }
+  | { kind: "state"; snapshot: unknown }
+  | { kind: "custom"; name: string | null; value: unknown }
+  | { kind: "error"; message: string | null; code: string | null }
+  | {
+      kind: "interrupt";
+      id: string;
+      reason: string;
+      message?: string | null;
+    };
+
+/** One AG-UI run of an agent that speaks AG-UI (TASK-210.5). */
+export interface AguiRun {
+  run_id: string;
+  thread_id: string;
+  invocation_id: string | null;
+  /** chat, invoke, trigger, wake, peer, or agent (the agent started it). */
+  source: string;
+  status: "running" | "finished" | "error" | "interrupted";
+  started_at: string;
+  finished_at: string | null;
+  error: string | null;
+  event_count: number;
+  bytes: number;
+  items: AguiItem[];
+}
+
+/** A run that the agent started itself, in the chat timeline. */
+export interface ChatAgentRun extends AguiRun {
+  type: "run";
+  created_at: string;
+}
+
+export type ChatEntry = ChatMessage | ChatEpochMarker | ChatAgentRun;
 
 /** One page of the chat timeline, newest first. */
 export interface ChatTimelinePage {

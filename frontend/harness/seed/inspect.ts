@@ -288,6 +288,7 @@ function emptyCounts(): InvocationCounts {
       fallback: 0,
       code: 0,
       conversation: 0,
+      machine: 0,
       none: 0,
     },
     by_source: {},
