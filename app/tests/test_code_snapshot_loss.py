@@ -26,7 +26,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 import pytest
-from hagent_app.code import history
+from hagent_app.code import history, step_log
 from hagent_app.code.conversation import run_id
 from hagent_app.code.history import (
     SNAPSHOT_MISSING,
@@ -339,9 +339,10 @@ def _steps(turn: int, *steps: tuple[str, dict[str, Any]]) -> Any:
     return reply
 
 
-def _snapshots(rig: Rig, agent: Any, turn: int) -> list[str]:
+def _snapshots(rig: Rig, agent: Any, turn: int) -> list[int]:
+    """The sequences of the complete records of the step log of a turn."""
     run = rig.tree(agent) / HISTORY / run_id(agent.id, turn)
-    return sorted(p.name for p in (run / "snapshots").glob("*.json"))
+    return [e.seq for e in step_log.read_index(run).entries if e.state == "complete"]
 
 
 async def test_turns_after_a_failed_append_save_snapshots_again(
@@ -407,7 +408,7 @@ async def test_an_ok_turn_with_no_snapshot_is_an_error_with_a_note(
     note of the turn."""
     agent = await rig.agent()
     assert (await rig.runner(agent, _chat("FIRST"), 1)).ok
-    monkeypatch.setattr(LockedFileStepStore, "_sync_save_snapshot", lambda *_args: None)
+    monkeypatch.setattr(LockedFileStepStore, "_write_log", lambda *_args: None)
     with caplog.at_level(logging.ERROR):
         outcome = await rig.runner(agent, _chat("SECOND"), 2)
     assert outcome.ok, outcome.error

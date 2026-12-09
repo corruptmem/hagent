@@ -113,6 +113,10 @@ MAX_FILE_BYTES = 16 * 1024 * 1024
 MAX_SNAPSHOT_BYTES = 64 * 1024 * 1024
 # The name of the snapshot folder of a run.
 SNAPSHOTS_DIR = "snapshots"
+# The name of the step log of a run (TASK-200, ``code/step_log.py``). It
+# holds the full conversation too, so the commit reads it up to
+# ``MAX_SNAPSHOT_BYTES``.
+STEP_LOG_FILE = "step-log.jsonl"
 # The most files of the brain folder that the commit reads.
 MAX_FILES = 2_000
 # The most bytes of all brain files that the commit reads.
@@ -229,19 +233,25 @@ def history_root(tree: Path) -> Path:
     return tree / HISTORY_DIR
 
 
+# The parts of a snapshot path after the history folder: run, folder, file.
+_SNAPSHOT_PARTS = 3
+
+
 def file_limit(path: str) -> int:
     """The largest size of the brain file ``path`` (a tree path) that the
     commit reads: ``MAX_SNAPSHOT_BYTES`` for a conversation snapshot file
-    (``.hagent/history/<run>/snapshots/<file>``), else ``MAX_FILE_BYTES``
-    (TASK-134)."""
+    (``.hagent/history/<run>/snapshots/<file>``) and for the step log of a
+    run (``.hagent/history/<run>/step-log.jsonl``), else ``MAX_FILE_BYTES``
+    (TASK-134, TASK-200)."""
     parts = path.split("/")
     history = HISTORY_DIR.split("/")
-    snapshot = (
-        len(parts) == len(history) + 3
-        and parts[: len(history)] == history
-        and parts[len(history) + 1] == SNAPSHOTS_DIR
-    )
-    return MAX_SNAPSHOT_BYTES if snapshot else MAX_FILE_BYTES
+    if parts[: len(history)] != history:
+        return MAX_FILE_BYTES
+    # <run>/snapshots/<file> or <run>/step-log.jsonl
+    rest = parts[len(history) :]
+    snapshot = rest[1:2] == [SNAPSHOTS_DIR] and len(rest) == _SNAPSHOT_PARTS
+    log = rest[1:] == [STEP_LOG_FILE]
+    return MAX_SNAPSHOT_BYTES if snapshot or log else MAX_FILE_BYTES
 
 
 @dataclass(frozen=True, slots=True)

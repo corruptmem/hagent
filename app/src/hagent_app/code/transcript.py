@@ -116,6 +116,7 @@ import hagent_app.code.capabilities  # noqa: F401
 from hagent_app import json_text
 from hagent_app.agents.store import find_agent
 from hagent_app.code import goal as goal_file
+from hagent_app.code import step_log
 from hagent_app.code.compaction_steps import STEPS_FILE
 from hagent_app.code.context import gauge_json
 from hagent_app.code.conversation import (
@@ -1238,9 +1239,17 @@ class PartCache:
 def snapshot_mark(root: Path, run: str) -> tuple[int, int, int] | None:
     """The sequence, the change time (ns) and the size of the newest
     snapshot file of the run ``run``, or ``None``. ``latest_snapshot``
-    reads the same file, so an equal mark means equal parts."""
+    reads the same file, so an equal mark means equal parts. A run with a
+    step log (TASK-200) gives the mark of its index: each save appends a
+    line to it (sequence -1)."""
     if not _RUN_ID.fullmatch(run) or ".." in run:
         return None
+    try:
+        info = os.lstat(root / run / step_log.INDEX_FILE)
+    except OSError:
+        pass
+    else:
+        return -1, info.st_mtime_ns, info.st_size
     folder = root / run / "snapshots"
     newest: tuple[int, str] | None = None
     try:

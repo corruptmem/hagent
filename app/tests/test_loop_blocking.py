@@ -28,7 +28,11 @@ from typing import Any
 import pytest
 from hagent_app.code import history as history_module
 from hagent_app.code.history import ThreadedConversationSearch, history_store
-from hagent_app.code.message_pieces import dump_messages, load_messages
+from hagent_app.code.message_pieces import (
+    dump_message_bytes,
+    dump_messages,
+    load_messages,
+)
 from hagent_app.common.threads import run_to_end
 from hagent_app.repos import accepted
 from hagent_app.repos.accepted import ACCEPTED_FILE, Snapshot
@@ -235,30 +239,29 @@ def test_the_pieces_give_the_result_of_the_whole_call() -> None:
         load_messages({"not": "a list"}, STORED_HISTORY_CONTEXT)
 
 
-async def test_the_app_store_reads_and_writes_the_files_of_the_harness(
+async def test_the_app_store_reads_the_files_of_the_harness(
     tmp_path: Path,
 ) -> None:
-    """The app store writes the same snapshot file as the harness store, and
-    each store reads the file of the other the same way."""
+    """The app store reads a snapshot file of the harness store (a run of an
+    older version, TASK-200) as the harness reads it. Its own saves go to
+    the step log, and it reads them back as the same messages."""
     messages = _history(steps=3, lines=5)
-    ours = history_store(tmp_path / "ours")
-    theirs = FileStepStore(
-        tmp_path / "theirs", media_store=None, max_snapshots_per_run=1
-    )
-    for store in (ours, theirs):
-        await store.save_snapshot(_snapshot(messages, 1))
-    [ours_file] = (tmp_path / "ours" / "run" / "snapshots").glob("*.json")
-    [theirs_file] = (tmp_path / "theirs" / "run" / "snapshots").glob("*.json")
-    assert ours_file.read_bytes() == theirs_file.read_bytes()
-    mixed = FileStepStore(tmp_path / "ours", media_store=None)
-    assert await ours.latest_snapshot(run_id="run") == await mixed.latest_snapshot(
+    theirs = FileStepStore(tmp_path, media_store=None, max_snapshots_per_run=1)
+    await theirs.save_snapshot(_snapshot(messages, 1))
+    ours = history_store(tmp_path)
+    assert await ours.latest_snapshot(run_id="run") == await theirs.latest_snapshot(
         run_id="run"
     )
-    assert await ours.list_snapshots(run_id="run") == await mixed.list_snapshots(
+    assert await ours.list_snapshots(run_id="run") == await theirs.list_snapshots(
         run_id="run"
     )
     assert await ours.latest_snapshot(run_id="none") is None
     assert await ours.list_snapshots(run_id="none") == []
+    saved = _snapshot(messages, 1)
+    await ours.save_snapshot(replace(saved, run_id="new"))
+    found = await ours.latest_snapshot(run_id="new")
+    assert found == replace(saved, run_id="new")
+    assert not (tmp_path / "new" / "snapshots").exists()
 
 
 async def test_an_unparsable_snapshot_is_skipped_in_the_list(
@@ -289,7 +292,9 @@ async def test_a_large_history_keeps_the_loop_free(
         return recorded
 
     # The store looks the functions up in its module at each call.
-    monkeypatch.setattr(history_module, "dump_messages", record(dump_messages))
+    monkeypatch.setattr(
+        history_module, "dump_message_bytes", record(dump_message_bytes)
+    )
     monkeypatch.setattr(history_module, "load_messages", record(load_messages))
     messages = _history()
     store = history_store(tmp_path)
@@ -342,7 +347,9 @@ async def test_a_cancelled_save_writes_its_snapshot_before_the_cancel(
     the step persistence capability) then gets the higher sequence number
     and stays the newest snapshot."""
     gate = Gate()
-    monkeypatch.setattr(history_module, "dump_messages", gate.hold(dump_messages))
+    monkeypatch.setattr(
+        history_module, "dump_message_bytes", gate.hold(dump_message_bytes)
+    )
     messages = _history(steps=4, lines=5)
     store = history_store(tmp_path)
     task = asyncio.create_task(store.save_snapshot(_snapshot(messages[:3], 1)))

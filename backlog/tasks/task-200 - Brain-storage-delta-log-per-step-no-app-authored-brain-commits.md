@@ -1,10 +1,11 @@
 ---
 id: TASK-200
 title: 'Brain storage: delta log per step, no app-authored brain commits'
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - '@claude'
 created_date: '2026-12-07 16:00'
-updated_date: '2026-12-09 15:58'
+updated_date: '2026-12-09 16:58'
 labels:
   - performance
   - app
@@ -30,10 +31,35 @@ Each step of a code turn rewrites the full conversation snapshot (.hagent/histor
 - [ ] #7 Design and ADR updated in ASD-STE100
 <!-- AC:END -->
 
+## Implementation Plan
+
+<!-- SECTION:PLAN:BEGIN -->
+Part 1 (branch brain-delta): delta log per step, reader for both formats.
+1. Measure before (current store): a turn of 150 steps on a large history: bytes written to .hagent/history, tracemalloc peak, worst loop lag of a save and of a turn-start read.
+2. Run log: <run>/step-log.jsonl. Each record holds keep (count of messages of the previous record that stay), the new messages, state, step index, time and idempotency key. keep 0 is a base (run start, reset, compaction). The store hashes the redacted dump of each message and finds the common prefix with the last record (hash list in memory per run, bounded; rebuilt from the log after a restart).
+3. Run marker: <run>/step-log-index.jsonl, one short line per record (seq, offset, length, keep, state). A record counts only with its index line; a torn tail is cut before the next append.
+4. Reader: latest_snapshot, list_snapshots, complete_snapshot_saved read the log when the run has one, else the old snapshots/ files (no conversion: old runs stay readable until the prune drops them; the next turn writes a base).
+5. Prune and _complete_ids read only the index (AC4). transcript snapshot_mark covers the log. brain.file_limit gives the log the snapshot limit.
+6. Tests: byte-identical rebuild (thinking, tool pairs, in-place edit, reset, compaction, redaction), crash resume from the log, torn tail, old-format runs; update tests that build snapshots/ paths.
+7. Measure after; design 11.3 and redaction text in ASD-STE100; changelog fragment.
+Part 2 (later branch): no app-authored brain commits (AC3), commit ownership in ADR/design (AC7), commit count (AC6). Open operator question: the prune drops only runs that main holds, so without app commits an agent that never commits grows .hagent/ with no bound.
+<!-- SECTION:PLAN:END -->
+
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
 2026-12-09 from TASK-220 (dev PC, 8.5 MB history of 297 messages, tool results as JSON text). TASK-220 moved the snapshot dump and validation into a worker thread, one message at a time. Save lag dropped from 56-71 ms to 16-25 ms, and ConversationSearch runs in a thread (lag 136 ms over 20 runs). Remaining cost that a delta log can remove: (1) the step persistence capability deepcopies the whole message list twice for each save, on the loop: 9 ms (string history), 134 ms (dict-heavy tool results); (2) json.dumps of the whole snapshot payload and the parse of the whole file, each one C call that holds the GIL for about 40-50 ms at 8 MB; (3) ConversationSearch parses one full snapshot for each kept run (1.6 s of work across 20 runs) and hashes each message on the loop; (4) the write volume of one full snapshot at each step.
 
+2026-12-09 part 1 (branch brain-delta, commit 727bd375):
+- No harness option for a delta step store (step_persistence and conversation_store have none). The capability keeps _last_snapshot_messages for its after_run compare, so its two deepcopy calls stay (harness code).
+- Built code/step_log.py: <run>/step-log.jsonl (records: header line + one line per new message; keep = messages of the previous record that stay; keep 0 = base) and <run>/step-log-index.jsonl (seq, offset, length, keep, count, state, step_index, key; no hash, no text). A record counts only with its index line and all its log bytes; the next save cuts a torn tail. The writer compares the dump hash of each message with the last record (hashes in memory only, 8 runs per store); a restart, a changed file or new secret values give a base. A log above 3x the history and 16 MiB is written again as one base.
+- LockedFileStepStore: save_snapshot writes the log; latest_snapshot, list_snapshots and complete_snapshot_saved read the log, else the old snapshots/ files (no conversion; the next turn writes a base). transcript snapshot_mark uses the index. brain.file_limit gives step-log.jsonl the 64 MiB snapshot limit. _complete_ids (prune protect, TASK-207 check) reads only the index (AC4).
+- Note: the harness register_run still makes an empty snapshots/ folder; git keeps no empty folder.
+- Measured (dev PC, 50-step turn after 100 steps, 302 messages, 7.4 MB; deepcopy on the loop as in the capability): written 310 MB -> 7.4 MB; store time 14.4 s -> 4.2-5.3 s; traced peak of the saves 33 -> 20 MB; worst save lag 111-168 -> 67-78 ms; worst read lag at turn start 42-52 -> 8-10 ms.
+- Rollback: 0.6.0 cannot read a run that has only a step log; the next turn on 0.6.0 continues from the newest run with a snapshot file.
+Left for part 2: no app-authored brain commits (AC3), commit count before and after (AC6 second half), ADR/design for commit ownership (AC7 second half). Checks before part 2: code_turns.history_commit (inspection) and the prune rule (drops only runs that main holds) depend on the per-turn app commit. Open operator question: without app commits, an agent that never commits keeps all runs in .hagent/ (the prune cannot drop them), so the folder grows with no bound.
+
 Lead decision for part 2 (2026-12-09, from the part 1 review): the app commits .hagent to its own brain ref in a separate bare repository that only the app writes (the agent repository as an alternate object store), with git plumbing at the end of each run and no checkout; the agent's main gets no app commits; the prune drops runs that main or the brain ref holds; code_turns.history_commit points at the brain ref commit; the brain ref can be squashed if it grows. Not chosen: pruning by age and size independent of git (breaks the brain-is-the-repository decision) and an app commit on main per run (the noise part 2 removes). Fix the rewrite gap (review S2) before part 2.
+
+2026-12-09 part 1 fix round (branch brain-delta, commit 7ecb5946), from the part 1 review. S1: a read takes the newest record that reads; a bad newest record or a bad base no longer hides older records; when records read but none parses, the read still fails (TASK-207 rule); the complete check reads the header line of each record of the chain. S2: write_files writes both temporary files first, then moves the log, then the index; recover rolls forward only when the temporary index fits the log, else deletes the temporary files. S3: when the log holds a form of a new secret value, the save writes each record again with the value replaced (relog). N1: a new log carries the keys of dropped records; snapshot-keys.jsonl of an older version counts. N2: run lock covers the index read only. N3: absolute rewrite bound 48 MiB at a complete record. N4: no temporary file stays after recover. N5: the list of a mixed run holds the old complete snapshot. N6: release note line in changes/TASK-200.md. N7: waits for part 2. Also: a new log of an interrupted record keeps the newest complete record.
 <!-- SECTION:NOTES:END -->

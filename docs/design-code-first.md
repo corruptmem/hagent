@@ -307,7 +307,8 @@ file during the commit cannot change what the commit holds.
   file that the read takes. Each brain path of `main` that the tree no
   longer has (an old run, section 11.3) leaves the commit and the index.
   The read takes a file of at most 16 MiB, and a conversation snapshot
-  file (`.hagent/history/<run>/snapshots/<file>`) of at most 64 MiB
+  file (`.hagent/history/<run>/snapshots/<file>`) or a step log
+  (`.hagent/history/<run>/step-log.jsonl`, TASK-200) of at most 64 MiB
   (`brain.file_limit`, TASK-134). A file that the read refuses (for
   example a larger file) keeps the bytes of `main`, and the app records the repository event
   `brain_file_skipped` with the path and the reason. The prune then keeps
@@ -2695,7 +2696,8 @@ holds the runner. The app binds it to the wake service at start.
 - The update part of the prompt shows the newest 50 events, with at most
   60,000 characters. A line gives the count of older events that did not
   fit.
-- The step store keeps 1 snapshot for each turn: the newest complete one,
+- The step store keeps the step log of each turn (TASK-200, below). A
+  run of an older version keeps 1 snapshot file: the newest complete one,
   which the next turn continues from. When the newest snapshot is not
   complete, the store keeps it too.
 
@@ -2706,10 +2708,101 @@ holds the runner. The app binds it to the wake service at start.
   `.hagent/history/`. `ConversationSearch` reads the same store through
   `SnapshotHistorySource`. One folder for each turn holds `run.json` (the
   run record, with the turn ID and the event cursor), `events.jsonl`,
-  `tool_effects.jsonl`, `snapshot-keys.jsonl` and `snapshots/<seq>.json`.
-  The compaction summaries are in the snapshots. The store has no media
-  store, so each snapshot is one JSON file that the agent can read and
+  `tool_effects.jsonl`, `step-log.jsonl` and `step-log-index.jsonl`.
+  The compaction summaries are in the step log. The store has no media
+  store, so the step log is a JSON Lines file that the agent can read and
   grep.
+- **Step log** (TASK-200, `code/step_log.py`). The harness capability
+  gives the store the whole message list at each step. The harness store
+  wrote all of it as a new snapshot file each time. The app store writes
+  a step log instead. Terms:
+  - A **record** is one save: a header line (the step index, the time,
+    the state, the idempotency key, `keep` and `count`), then one line for
+    each new message. `keep` is the count of messages of the record
+    before it that stay. `count` is the count of message lines that
+    follow.
+  - A **base** is a record with `keep` 0: it holds the whole history.
+
+  Rules:
+  - The first save of a run writes a base. A step that only adds
+    messages writes only them. A change of an older message
+    (`prune_tool_result`, the refusal removal) keeps the messages before
+    it. A reset or a compaction changes the first message, so its save
+    writes a base.
+  - The store compares the JSON dump of each message with the dump of
+    the last record. It keeps only a hash of each dump, and only in
+    memory. After a restart, or when the files changed on disk, the next
+    save writes a base. A change of the secret values (section 11.3,
+    redaction) also writes a base. The index holds no hash, so no hash of
+    a secret reaches git.
+  - When the secret values change, the store also looks for each new
+    form in the bytes of the log. When it finds one, it writes each
+    record again with the value replaced. The records stay; only their
+    offsets change. So no record of the live run keeps a new secret
+    value. After a restart, the store does not know the forms of the last
+    save, so its first save does this byte search once.
+  - The index `step-log-index.jsonl` has one short line for each record:
+    the sequence, the offset and the length in the log, `keep`, `count`,
+    the state, the step index and the key. A record counts only when the
+    index has its line and the log holds all its bytes. The store writes
+    the log first and the index second. So a crash during a save loses
+    only that save, and the run continues from the record before it. The
+    next save cuts both files back to the last good record.
+  - A read finds the record in the index (the newest complete one, or
+    the newest one). It reads the log from the newest base before that
+    record to its end, and parses one message at a time. When that record
+    does not read (a bad byte, or zeros after a power cut), the read takes
+    the record before it. A bad base makes each record after it bad up to
+    the next base, so the read goes back past them. When the records read
+    but no record parses (bad message data), the read fails with the
+    error of the newest record. The turn then fails and does not continue
+    from an older run with no notice (TASK-207). The run lock covers the
+    read of the index only, not the read of the messages.
+  - A check of a run (the snapshot check of TASK-207, the protected runs
+    of the prune) reads the index and the header line of each record of
+    the chain of a complete record. It parses no message. A record with
+    zeros does not count.
+  - When the log grows above 3 times the size of the history and above
+    16 MiB, or (at a complete record) above 48 MiB with 8 MiB or more
+    above the history, the save
+    writes the log and the index again. The new log holds the newest
+    complete record (when the new record is not complete) and the new
+    record, each one as a base. The index line of the first base holds
+    the keys of the records that the new log drops. The 48 MiB bound keeps
+    the log below the 64 MiB file limit of the brain commit.
+  - The store writes the new log and the new index as temporary files
+    first. Then it moves the log into place, and then the index. A crash
+    between the two moves leaves the new index as a temporary file. The
+    next store call on the run moves it into place (roll forward). A
+    crash before the first move leaves both temporary files, and the old
+    pair is good: the next store call deletes them. The roll forward
+    first checks that the temporary index fits the log: its newest record
+    ends at the end of the log, and the header line of each record of its
+    chain matches. Else it deletes the temporary index. A brain commit can
+    hold the old pair and only the temporary index (the commit skips a
+    temporary log above 16 MiB), and the check keeps the old pair then.
+  - Upgrade: nothing converts the snapshot files of older runs. The store
+    reads a run with no step log from its snapshot files. The first save
+    of the next turn writes a base of the whole history, and the prune
+    removes the old runs in time. A downgrade to an earlier version does
+    not read the step log: the next turn continues from the newest run
+    with a snapshot file.
+  - Measured on a development PC, two runs each. The turn had 50 steps
+    after a history of 100 steps (302 messages, 7.4 MB at the end). Each
+    save had the deep copy of the capability on the loop.
+
+    | Value | Snapshot files | Step log |
+    |---|---|---|
+    | Bytes written by the turn | 310 MB | 7.4 MB |
+    | Store time of the turn | 14.4 s | 4.2 s to 5.3 s |
+    | Traced memory peak of the saves | 33 MB | 20 MB |
+    | Traced memory peak of the read at the next turn start | 16.5 MB | 18.4 MB |
+    | Worst loop lag of a save | 111 ms to 168 ms | 67 ms to 78 ms |
+    | Worst loop lag of the read at the next turn start | 42 ms to 52 ms | 8 ms to 10 ms |
+
+    The read keeps the bytes of the log, their text and the list of
+    lines at the same time, so its peak went up by about 2 MB. The peak
+    of the turn (the saves) went down.
 - **Loop time** (TASK-220). The app runs on a GIL build of Python. The
   GIL (global interpreter lock) lets one thread run Python at a time. One
   call of compiled code holds the GIL until it returns, so a worker thread
@@ -2729,8 +2822,10 @@ holds the runner. The app binds it to the wake service at start.
   overshoots. These steps stay on the loop or in one large call:
   - the two deep copies of the messages in the step persistence
     capability of the harness, at each save;
-  - the JSON text of the whole snapshot file (`json.dumps`) and the parse
-    of the whole file at each read, in the worker thread.
+  - before TASK-200: the JSON text of the whole snapshot file
+    (`json.dumps`) and the parse of the whole file at each read, in the
+    worker thread. The step log writes and parses one line for each
+    message.
 
   `ConversationSearch` ranks the messages of all kept runs with BM25
   (a ranking of text matches) in one call. Over 20 runs of an 8 MB history
@@ -2740,10 +2835,8 @@ holds the runner. The app binds it to the wake service at start.
   each message also runs in that thread. The worst loop lag of that search
   went down to 136 ms.
 
-  TASK-200 (a delta log for each step) removes the full snapshot at each
-  step, and with it most of this cost.
 - A turn reads and writes its history only in the tree. A restart
-  continues from the newest complete snapshot in the tree. The app no
+  continues from the newest complete record (or snapshot) in the tree. The app no
   longer reads or writes a step store table, except for the migration.
 - **Bad files.** A run with no continuable snapshot (a failed turn, or a
   missing or bad snapshot file) is skipped. The turn then continues from
@@ -2752,13 +2845,13 @@ holds the runner. The app binds it to the wake service at start.
   A bad `run.json` is different: the store cannot list the runs, so each
   turn fails before the model runs until the operator fixes the file
   (fail closed). Only the app and the operator write that file.
-- **Bound.** `max_snapshots_per_run=1` keeps one snapshot for each turn.
-  After each turn the app removes old run folders (`brain.prune_plan`).
-  Two rules apply:
+- **Bound.** Each turn has one step log (a run of an older version: one
+  snapshot file, `max_snapshots_per_run=1`). After each turn the app
+  removes old run folders (`brain.prune_plan`). Two rules apply:
   - The count rule: the runs past the newest 50 (`MAX_TREE_RUNS`).
   - The size rule (TASK-130): the oldest runs until the brain folder holds
     at most 192 MiB (`TARGET_TOTAL_BYTES`, 3/4 of the 256 MiB bound of the
-    commit). A snapshot holds the full conversation, so one run can hold
+    commit). A base holds the full conversation, so one run can hold
     more than 10 MiB, and 50 runs can be above the bound of the commit.
     The space under the bound lets the next turn add a run.
 
