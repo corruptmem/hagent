@@ -4,6 +4,7 @@ title: Remaining blocking work on the event loop
 status: To Do
 assignee: []
 created_date: '2026-12-09 08:54'
+updated_date: '2026-12-09 09:15'
 labels:
   - performance
   - app
@@ -24,3 +25,9 @@ From TASK-188 (report: other blocking calls). File I/O on the loop: repos/accept
 - [ ] #1 No file I/O of the guard and skill paths runs on the loop (test with a slow file system fake)
 - [ ] #2 The loop lag of a code turn with a large history stays under 0.2 s (measured), or the remaining cost is recorded with TASK-200
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Also: outputs.component imports code.declarations (the output overview); the pipeline and machine harnesses reach the code package through it (recorded edges in tests/test_harness_reach.py). Move the declarations read behind the harness interface.
+<!-- SECTION:NOTES:END -->

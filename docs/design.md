@@ -2312,10 +2312,22 @@ normally. Event deliveries to a turned-off agent drop with
 `agent_unavailable`.
 
 APScheduler runs the time triggers. APScheduler is a Python library for
-scheduled jobs. It keeps jobs in SQLite through its SQLAlchemy job store,
-and restores them when the app starts. hagent runs the event triggers
-itself, from the HA WebSocket event stream, because APScheduler has no HA
-event source.
+scheduled jobs. The job store is the APScheduler object that keeps the
+jobs. The hagent job store keeps them in memory, and one writer thread
+writes each change to a SQLite file. The file has the table format of the
+APScheduler SQLAlchemy job store. APScheduler calls the job store on the
+event loop, so a SQLite commit there can stop the whole app for seconds.
+The writer thread prevents that. It logs a write that takes 1 s or more.
+After a failed write, the writer tries again each second with a new
+connection. It logs the first failure with its traceback, then one warning
+at most each 5 minutes. The app reads the file in a thread when it starts
+and restores the jobs. When the app stops, it waits 4 s at most for the
+writer. A crash, or a stop that does not finish in that time, loses the
+changes that the writer did not write yet. The next start can then run the
+last due time of a job again, under the missed-run policy.
+
+hagent runs the event triggers itself, from the HA WebSocket event stream,
+because APScheduler has no HA event source.
 
 **Migration.** Migration `20261205122555_triggers` changes each stored
 schedule and subscription into a trigger. A schedule with `review: true`
@@ -4554,7 +4566,7 @@ primitives. None of this logic is part of hagent.
 | HA user for the app | The app uses the Supervisor proxy, which acts as an administrator. The runtime scope check enforces agent scopes. A separate non-admin HA user is a possible later option. |
 | Python version | Python 3.14 for the app and the integration. HA Core requires 3.14 and loads the integration with its own interpreter. The app uses the same version for consistency. |
 | Agent framework | Pydantic AI runs agent turns: tool loop, structured results, compaction and prompt caching, for both providers. hagent keeps history storage, scopes, rules, knowledge stores and decision models. |
-| Scheduler | APScheduler, with its SQLAlchemy job store in SQLite. |
+| Scheduler | APScheduler, with an in-memory job store that a writer thread saves to SQLite. |
 | Knowledge | Knowledge stores: several per agent, shareable between agents, each with a description, with agent-written files and user-uploaded documents. |
 | Retrieval | Hybrid search (SQLite FTS5 plus sqlite-vec, merged with RRF) over stores, history, conversations and the HA entity catalogue, in the first version. Agent-driven by default. Automatic recall is optional and off by default. |
 | Embedding model | A low-cost model available through both providers, for example OpenAI `text-embedding-3-small`. Check the current models before release. |
