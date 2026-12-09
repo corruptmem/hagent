@@ -51,6 +51,7 @@ from hagent_app.config import SUPERVISOR_WS_URL, ConfigError
 from hagent_app.http.errors import ApiError
 from hagent_app.http.users import SUPERVISOR_ADDRESS
 from hagent_app.ingress.config import IngressConfig
+from hagent_app.ingress.guard import address_allowed, parse_networks
 from hagent_app.link.config import LinkConfig
 
 if TYPE_CHECKING:
@@ -62,6 +63,9 @@ SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
 UI_HEADER = "X-Hagent-UI"
 LOOPBACK_NAMES = frozenset({"localhost", "127.0.0.1", "[::1]"})
 API_PREFIX = "/api/"
+# The Supervisor address, as the Ingress guard matches it (an IPv4-mapped
+# IPv6 address too).
+_SUPERVISOR = parse_networks([SUPERVISOR_ADDRESS])
 
 
 def _host_name(host: str) -> str:
@@ -155,7 +159,7 @@ class OriginGuard:
         hosts = self._hosts
         if hosts is None:
             raise ApiError(503, "not_ready", "the app is starting or stopping")
-        if hosts.app_install and request.remote == SUPERVISOR_ADDRESS:
+        if hosts.app_install and address_allowed(request.remote, _SUPERVISOR):
             return await handler(request)
         check_request(request, hosts)
         return await handler(request)

@@ -184,6 +184,8 @@ async def test_the_app_install_trusts_only_the_supervisor() -> None:
     assert await _code(guard, request) is None
     request = _request("POST", remote="172.30.32.2", headers={"Host": "x"})
     assert await _code(guard, request) is None
+    request = _request("POST", remote="::ffff:172.30.32.2", headers=ingress)
+    assert await _code(guard, request) is None
     # Another peer (allowed_addresses for development) gets the check.
     request = _request("POST", remote="127.0.0.1", headers=ingress)
     assert await _code(guard, request) == "foreign_host"

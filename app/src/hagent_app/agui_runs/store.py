@@ -13,6 +13,7 @@ errors. The trace of Inspect shows the raw events.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import sqlite3
@@ -63,6 +64,7 @@ class RunRecord:
     _buffer: list[tuple[int, str, str, str]] = field(default_factory=list)
     _flushed: float = field(default_factory=time.monotonic)
     _published: float = 0.0
+    _pending: asyncio.TimerHandle | None = None
 
     async def add(self, event: Mapping[str, Any]) -> None:
         text = json_text.dumps(event, ensure_ascii=False)
@@ -95,15 +97,33 @@ class RunRecord:
                 )
 
         await self.runs.db.run(work)
-        now = time.monotonic()
-        if now - self._published >= PUBLISH_SECONDS:
-            self._published = now
-            self.runs.publish(self.agent_id, "updated")
+        self._publish_updated()
+
+    def _publish_updated(self) -> None:
+        """Send "updated" at most once each ``PUBLISH_SECONDS``. A flush in
+        that time gets one later send, so the chat sees its rows."""
+        if self._pending is not None:
+            return
+        wait = self._published + PUBLISH_SECONDS - time.monotonic()
+        if wait <= 0:
+            self._send_updated()
+        else:
+            loop = asyncio.get_running_loop()
+            self._pending = loop.call_later(wait, self._send_updated)
+
+    def _send_updated(self) -> None:
+        self._pending = None
+        self._published = time.monotonic()
+        self.runs.publish(self.agent_id, "updated")
 
     async def end(
         self, status: str, *, error: str | None = None, result: Any = None
     ) -> None:
         await self.flush()
+        # "finished" follows: no late "updated".
+        if self._pending is not None:
+            self._pending.cancel()
+            self._pending = None
         run_id = self.run_id
         text = None if result is None else json_text.dumps(result, ensure_ascii=False)
 

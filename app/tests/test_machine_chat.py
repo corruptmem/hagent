@@ -31,6 +31,7 @@ from typing import Any, cast
 import aiohttp
 import pytest
 from hagent_app.agents import Agent
+from hagent_app.agui_runs import store
 from hagent_app.agui_runs.store import Runs
 from hagent_app.app import AppContext
 from hagent_app.chat import queries as chat_queries
@@ -509,6 +510,36 @@ async def test_an_ended_run_keeps_its_folded_items(env: Env) -> None:
     page = await env.h.db.run(lambda c: chat_queries.timeline(c, agent.id, None, 10))
     (run,) = [e for e in page["entries"] if e["type"] == "run"]
     assert run["items"][0]["text"] == "Stored once."
+
+
+async def test_updated_events_are_throttled_but_not_lost(env: Env) -> None:
+    """S4: two quick flushes give one "updated" at once and one after the
+    throttle time. The end cancels a pending one: "finished" follows."""
+    agent = await env.machine_agent(port=False)
+    sent: list[str] = []
+    runs = Runs(env.h.db, lambda _, action: sent.append(action))
+    record = await runs.start(
+        run_id="thr-1",
+        agent_id=agent.id,
+        thread="t",
+        source="agent",
+        invocation_id=None,
+        sent=None,
+    )
+    await record.add({"type": "RUN_STARTED"})
+    await record.flush()
+    await record.add({"type": "STEP_STARTED"})
+    await record.flush()
+    assert sent == ["started", "updated"]
+    await asyncio.sleep(store.PUBLISH_SECONDS + 0.3)
+    assert sent == ["started", "updated", "updated"]
+    await record.add({"type": "STEP_FINISHED"})
+    await record.flush()
+    await record.add({"type": "RUN_FINISHED"})
+    await record.flush()
+    await record.end("finished")
+    await asyncio.sleep(store.PUBLISH_SECONDS + 0.3)
+    assert sent == ["started", "updated", "updated", "finished"]
 
 
 async def test_a_run_left_running_ends_at_the_next_start(env: Env) -> None:
