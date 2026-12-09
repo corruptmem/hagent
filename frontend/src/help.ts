@@ -730,6 +730,11 @@ export const SETTINGS_FIELDS: Record<string, FieldText> = {
     label: "Default agent budget (USD per day)",
     help: "The daily budget of each agent whose definition sets no budget. Empty: the value of the app options.",
   },
+  code_retention: {
+    label: "",
+    name: "Retention of code agent records",
+    help: "How long the app keeps the read audit rows, the call traces and the turn records of code agents, by age and by count for each agent. Rows of HA changes, manage tools and refused calls always stay. Empty: 14 days for reads, 30 days for traces, 400 days for turns.",
+  },
   "pin_notify.users": {
     label: "",
     name: "Pin notices to users",

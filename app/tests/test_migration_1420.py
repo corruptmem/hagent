@@ -56,10 +56,14 @@ async def test_the_audit_rows_stay_and_take_an_origin(tmp_path: Path) -> None:
     _row(conn, agent.id, "allowed")
     _row(conn, agent.id, "denied")
     conn.commit()
-    before = [tuple(r) for r in conn.execute("SELECT * FROM tool_audit ORDER BY id")]
+    before_rows = conn.execute("SELECT * FROM tool_audit ORDER BY id").fetchall()
+    columns = before_rows[0].keys()
+    before = [tuple(r) for r in before_rows]
     migrate(conn, default_source())
     rows = conn.execute("SELECT * FROM tool_audit ORDER BY id").fetchall()
-    assert [tuple(r)[:-1] for r in rows] == before
+    # Later migrations add columns (origin here, code_read in TASK-66.16):
+    # compare the columns that existed before.
+    assert [tuple(r[c] for c in columns) for r in rows] == before
     assert [r["origin"] for r in rows] == [None, None]
     names = {
         r[0]
