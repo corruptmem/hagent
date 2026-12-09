@@ -4633,7 +4633,7 @@ primitives. None of this logic is part of hagent.
 | Local embedding model | Not in the first version. |
 | Management UI stack | A React single-page application with TanStack Router, TanStack Query and TanStack Table, built with Vite. The app serves the built files through Ingress. A JSON API supplies data, and a WebSocket sends change events. The router uses the Ingress base path from `X-Ingress-Path`. |
 | Code sandbox | bwrap with all namespaces, a separate read-only root file system, one UID and one workspace per agent, rlimits, and an app AppArmor profile. No new Supervisor privileges (section 19.1). |
-| Tooling | mise installs the tools. uv manages Python and dependencies. Backlog.md tracks work. pre-commit runs ruff (lint, static analysis and formatting) and mypy (strict type checking) before each commit. |
+| Tooling | mise installs the tools. uv manages Python and dependencies. Backlog.md tracks work. pre-commit runs ruff (lint, static analysis and formatting) and ty (type checking) before each commit. `mise run check` runs strict mypy. |
 
 ## 23. Open questions
 

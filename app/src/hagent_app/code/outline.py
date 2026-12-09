@@ -57,11 +57,12 @@ def _entries(nodes: list[ast.stmt], depth: int) -> list[Entry]:
         if isinstance(node, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
             start = min([node.lineno, *(d.lineno for d in node.decorator_list)])
             end = node.end_lineno or node.lineno
-            kind = {
+            kinds: dict[type[ast.stmt], str] = {
                 ast.ClassDef: "class",
                 ast.FunctionDef: "def",
                 ast.AsyncFunctionDef: "async def",
-            }[type(node)]
+            }
+            kind = kinds[type(node)]
             out.append(Entry(kind, node.name, start, end, depth))
             if isinstance(node, ast.ClassDef):
                 out.extend(_entries(node.body, depth + 1))

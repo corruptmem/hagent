@@ -984,7 +984,8 @@ class CodeTestInvoke(_TurnTool):
             turn_id=services.turn_id,
             invocation_id=test_id,
             invocation=invocation,
-            calls=capture,  # type: ignore[arg-type]
+            # ty: the capture has the methods of CodeCalls that the runner calls.
+            calls=capture,  # type: ignore[arg-type]  # ty: ignore[invalid-argument-type]
             kind=kind,
             result_schema=schema,
         )

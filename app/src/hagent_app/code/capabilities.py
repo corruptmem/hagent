@@ -1128,7 +1128,8 @@ def _prompt_capabilities(  # noqa: PLR0912 - one branch for each flag
     out: list[AbstractCapability[None]] = []
     if flags.thinking:
         effort = thinking_effort(flags, parts.effort)
-        out.append(Thinking(effort=effort))  # type: ignore[arg-type]
+        # ty: the effort is a configured string; Pydantic AI checks the value.
+        out.append(Thinking(effort=effort))  # type: ignore[arg-type]  # ty: ignore[invalid-argument-type]
     if flags.announce_working_directory:
         out.append(AnnounceWorkingDirectory())
     if flags.report_stale_files:

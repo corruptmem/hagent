@@ -517,14 +517,15 @@ class CodeRuntime:
             fields["warnings"] = [w.model_dump() for w in frame.warnings]
         if frame is None:
             limit = out.limit or "stopped"
+            error = f"the worker stopped at the limit {limit}"
             fields |= {
                 "status": "failed",
                 "failure": "limit",
                 "limit_name": limit,
                 "fingerprint": limit_fingerprint(limit, kind, out.stderr),
-                "error": f"the worker stopped at the limit {limit}",
+                "error": error,
             }
-            return await self._failed(fields, "code_failed", fields["error"])
+            return await self._failed(fields, "code_failed", error)
         if isinstance(frame, ErrorFrame):
             fields |= {
                 "status": "failed",

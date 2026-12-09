@@ -312,7 +312,8 @@ class HAClient:
             self._url,
             heartbeat=HEARTBEAT,
             max_msg_size=0,
-            timeout=aiohttp.ClientWSTimeout(ws_close=10.0),
+            # ty: aiohttp builds ClientWSTimeout with attr.ib; ty does not model its __init__.
+            timeout=aiohttp.ClientWSTimeout(ws_close=10.0),  # ty: ignore[unknown-argument]
         )
         try:
             async with asyncio.timeout(self._timeout):

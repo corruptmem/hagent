@@ -316,7 +316,8 @@ class _Prober:
         token = current_purpose.set(PURPOSE_PROBE)
         try:
             prepared = model.prepare_messages(list(messages), parameters)
-            response = await model.request(prepared, settings, parameters)  # type: ignore[arg-type]
+            # ty: probe_settings returns a plain dict with ModelSettings keys.
+            response = await model.request(prepared, settings, parameters)  # type: ignore[arg-type]  # ty: ignore[invalid-argument-type]
         except BudgetExceededError:
             raise
         except Exception as err:

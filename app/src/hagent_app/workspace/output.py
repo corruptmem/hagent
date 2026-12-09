@@ -70,7 +70,7 @@ def output_format(path: str, allowed: Sequence[Format]) -> Format:
         raise ScopeDeniedError(
             "output_format", f"this tool writes {names} files; rename the output file"
         )
-    return suffix  # type: ignore[return-value]
+    return next(a for a in allowed if a == suffix)
 
 
 def require_workspace(ctx: ToolContext, env: ToolEnv) -> None:

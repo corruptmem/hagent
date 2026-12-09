@@ -22,9 +22,12 @@ repos:
 
   - repo: local
     hooks:
-      - id: mypy
-        name: mypy (strict)
-        entry: env HAGENT_HEAVY_CLASS=typecheck scripts/heavy uv run mypy
+      # ty is fast, so it runs on each commit. Strict mypy runs in
+      # `mise run check`. docs/tooling.md gives the reason. pyproject.toml
+      # ([tool.ty]) sets the scope; the version stays pinned here.
+      - id: ty
+        name: ty
+        entry: env HAGENT_HEAVY_CLASS=typecheck scripts/heavy uvx ty@1.3.0 check --error-on-warning
         language: system
         types: [python]
         pass_filenames: false
