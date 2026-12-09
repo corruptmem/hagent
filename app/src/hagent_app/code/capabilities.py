@@ -72,6 +72,7 @@ from pydantic_ai.capabilities import (
     WebFetch,
     WebSearch,
 )
+from pydantic_ai.exceptions import ToolFailedError, ToolRetryError
 from pydantic_ai.messages import ToolReturn
 from pydantic_ai.models.wrapper import WrapperModel
 from pydantic_ai.native_tools import WebFetchTool, WebSearchTool
@@ -599,7 +600,9 @@ class HagentOutputLimits(ToolOutputLimits[None]):
       brain files never get a secret, also not a part of a secret that a
       band cuts. The replacement is a fixed text, so the same result gives
       the same text in each request, and the prompt cache prefix stays
-      stable. This applies to a tool call of the code of ``run_code`` too.
+      stable. This applies to a tool call of the code of ``run_code`` too,
+      and to the message of a retry or a failure of a tool
+      (``wrap_tool_execute``).
 
     - A tool call of the code of ``run_code`` keeps its full result. The
       harness runs the capability hooks for these nested calls too, so
@@ -650,6 +653,35 @@ class HagentOutputLimits(ToolOutputLimits[None]):
         if isinstance(result, str):
             return redactor.text(result)
         return redactor.value(result)
+
+    async def wrap_tool_execute(
+        self,
+        ctx: RunContext[None],
+        *,
+        call: ToolCallPart,
+        tool_def: ToolDefinition,
+        args: dict[str, Any],
+        handler: Callable[[dict[str, Any]], Awaitable[Any]],
+    ) -> Any:
+        """A retry or a failure of a tool goes to the model as a message
+        (``ModelRetry``, ``ToolFailed``). It loses the secret values too.
+        The new error has no cause, so no traceback keeps the old text."""
+        try:
+            return await super().wrap_tool_execute(
+                ctx, call=call, tool_def=tool_def, args=args, handler=handler
+            )
+        except ToolRetryError as err:
+            part = err.tool_retry
+            content = self.redact(part.content)
+            if content == part.content:
+                raise
+            raise ToolRetryError(replace(part, content=content)) from None
+        except ToolFailedError as err:
+            failed = err.tool_failed
+            content = self.redact(failed.content)
+            if content == failed.content:
+                raise
+            raise ToolFailedError(replace(failed, content=content)) from None
 
     async def after_tool_execute(
         self,

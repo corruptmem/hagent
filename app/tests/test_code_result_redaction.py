@@ -4,7 +4,8 @@ them (TASK-215).
 - AC1: a secret in a tool result never reaches the model, the spill store
   or a brain file, also when it crosses the cut of the model (8,000
   characters) or the preview of a spill (2,000 characters). The helper
-  agent and a ``ToolReturn`` get the same redaction.
+  agent, a ``ToolReturn`` and the message of a retry or a failure of a
+  tool get the same redaction.
 - AC2: the prompt cache prefix stays stable across turns: the tool result
   of the first turn has the same text in each later request.
 """
@@ -29,8 +30,9 @@ from hagent_app.code.capabilities import (
 )
 from hagent_app.code.redaction import REDACTED, secret_forms
 from hagent_app.repos import brain
-from pydantic_ai import Agent, BinaryContent, RunContext, Tool
+from pydantic_ai import Agent, BinaryContent, ModelRetry, RunContext, Tool
 from pydantic_ai.capabilities import Toolset
+from pydantic_ai.exceptions import ToolFailed
 from pydantic_ai.messages import (
     ModelMessage,
     ModelMessagesTypeAdapter,
@@ -157,6 +159,37 @@ def test_a_secret_never_reaches_the_spill_store(tmp_path: Path) -> None:
     assert REDACTED in str(returns[1].content)
     for messages in requests:
         assert not _leaks(_model_text(messages))
+
+
+@pytest.mark.parametrize("kind", ["retry", "failed"])
+async def test_a_secret_in_a_tool_error_never_reaches_the_model(kind: str) -> None:
+    """A tool that asks for a retry (``ModelRetry``) or fails
+    (``ToolFailed``) sends its message to the model. The message loses the
+    secret too."""
+    requests: list[list[ModelMessage]] = []
+
+    def reply(messages: list[ModelMessage], _info: AgentInfo) -> ModelResponse:
+        requests.append(list(messages))
+        if len(requests) == 1:
+            return ModelResponse(parts=[ToolCallPart(TOOL, {}, tool_call_id="c1")])
+        return ModelResponse(parts=[TextPart("done")])
+
+    def read_config() -> str:
+        message = f"the token {SECRET} is wrong"
+        if kind == "retry":
+            raise ModelRetry(message)
+        raise ToolFailed(message)
+
+    agent = Agent(
+        FunctionModel(reply),
+        tools=[Tool(read_config, name=TOOL)],
+        capabilities=output_limits(secrets=lambda: [SECRET]),
+    )
+    run = await agent.run("go")
+    assert run.output == "done"
+    text = _model_text(requests[-1])
+    assert not _leaks(text)
+    assert REDACTED in text
 
 
 async def test_the_secrets_are_read_at_each_result() -> None:

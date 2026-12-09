@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-09 04:04'
-updated_date: '2026-12-09 11:12'
+updated_date: '2026-12-09 11:22'
 labels:
   - security
   - code-agents
@@ -42,4 +42,6 @@ From TASK-176 open question 1 (lead decision 2026-12-09): a secret that crosses 
 Implemented (batch 6): HagentOutputLimits.secrets and redact(); output_limits(secrets=...); CapabilityParts.secrets for the helper agent; the turn passes ConversationParts.secrets. The capabilities run after_tool_execute in reverse order, so the work log and the step persistence (earlier in the list) get the redacted result.
 Tests: new app/tests/test_code_result_redaction.py (7 tests, incl. a control run that shows the fragment leak without redaction); test_code_redaction updated. Related suites: 339 passed (test_code_result_redaction, test_code_redaction, test_code_spill, test_code_capabilities, test_code_conversation, test_retry_layers, test_sub_agent_models, test_import_cycles, test_pydantic_ai_private, test_code_snapshot_loss, test_harness_reach, test_code_work_log). ruff and mypy clean.
 Not in scope: the pipeline harness tool results (pipeline/turns/tool_results.py) get no such redaction; the task names code agents only.
+
+Review gap fixed (batch 6): a ModelRetry or ToolFailed message of a tool also went to the model unredacted (probe showed the leak). HagentOutputLimits.wrap_tool_execute now redacts the content of ToolRetryError and ToolFailedError and raises new errors with no cause. Test: test_a_secret_in_a_tool_error_never_reaches_the_model[retry|failed]. Related suites: 294 passed.
 <!-- SECTION:NOTES:END -->
