@@ -1551,10 +1551,9 @@ holds.
 
 Agent code that changes its failure fingerprint after each reload never
 reaches the count `failed_attempts` of one fingerprint. So after 3 issues
-turns in a row that reloaded the
-code, while the next issues turn had at least as many failure
-fingerprints and at least one new fingerprint, the app raises the repair
-issue for the agent (TASK-202). The reserved fingerprint
+turns in a row that reloaded the code, while the next issues turn had at
+least as many failure fingerprints and at least one new fingerprint, the
+app raises the repair issue for the agent (TASK-202). The reserved fingerprint
 `churn:issues_turns` is then blocked, with `failed_attempts` 3. It clears
 after 24 hours with no issues turn, or when the operator clears it with
 that fingerprint.
