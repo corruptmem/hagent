@@ -883,6 +883,14 @@ A later task can add a path when two agents need it.
 The operator decides these. Each option fits this spec. The rules that
 depend on a decision are listed for each option.
 
+Decided on 2026-12-09:
+
+- D1: option (a), the admin socket with an allowlist.
+- D2: option (a), containers only. A VM option can come later.
+- D3: open. A check of ZFS and btrfs on the second virtual disk (50 GB)
+  runs. ZFS is a third option: hard quotas, fast snapshots, and clones
+  for `/mnt/broken` through the Incus API.
+
 **D1. Incus access of the app.**
 
 - (a) The Incus admin socket in the app container, with an allowlist of
