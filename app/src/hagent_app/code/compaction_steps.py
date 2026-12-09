@@ -28,12 +28,15 @@ these messages and puts them before the parts of the snapshot
 (``transcript.with_steps``).
 
 The file holds the full messages, as the snapshot did before the
-compaction. The transcript redacts them when it reads them.
+compaction, with each secret value replaced before the write
+(``code/redaction.py``, TASK-176). The transcript redacts them again when
+it reads them.
 """
 
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import os
 from dataclasses import dataclass, field, replace
@@ -66,8 +69,10 @@ from pydantic_ai_harness.compaction._shared import (
     user_turn_starts,
 )
 
+from hagent_app.code.redaction import SecretRedactor
+
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable, Sequence
+    from collections.abc import Awaitable, Callable, Iterable, Sequence
     from pathlib import Path
 
     from pydantic_ai import RunContext
@@ -103,9 +108,17 @@ class CompactionSteps(AbstractCapability[None]):
     the history store."""
 
     run_dir: Path
+    # The secret values now (``code/redaction.py``). The steps file holds
+    # tool results, and git keeps it, so each value is replaced before the
+    # write (TASK-176).
+    secrets: Callable[[], Iterable[str]] = tuple
     # The newest line: a compaction that Pydantic AI discarded and made
     # again summarizes the same messages, and the file keeps them once.
     _last: bytes | None = field(default=None, repr=False)
+    _redactor: SecretRedactor = field(init=False, repr=False)
+
+    def __post_init__(self) -> None:
+        self._redactor = SecretRedactor(self.secrets)
 
     async def on_event(self, ctx: RunContext[None], *, event: AgentStreamEvent) -> None:
         if isinstance(event, CompactionEndEvent) and event.record.summarized:
@@ -117,7 +130,12 @@ class CompactionSteps(AbstractCapability[None]):
         own = [m for m in summarized if m.run_id == ctx.run_id]
         if not own:
             return
-        line = ModelMessagesTypeAdapter.dump_json(own)
+        # The redaction works on the parsed messages: a tool call holds its
+        # arguments as a JSON text, so the line would escape a secret in it
+        # twice.
+        data = ModelMessagesTypeAdapter.dump_python(own, mode="json")
+        data = self._redactor.value(data)
+        line = json.dumps(data, ensure_ascii=False).encode()
         if line == self._last:
             return
         self._last = line

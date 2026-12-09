@@ -1,5 +1,5 @@
 {
-  "default_kind": "code",
+  "default_kind": "machine",
   "harnesses": [
     {
       "kind": "pipeline",
@@ -65,6 +65,41 @@
       "new_agent_order": 1,
       "available": true,
       "unavailable_reason": null
+    },
+    {
+      "kind": "machine",
+      "title": "Machine",
+      "features": [],
+      "definition_fields": ["operator_instructions"],
+      "other_fields": ["library_skills", "models.jobs", "models.summary"],
+      "hidden_fields": [
+        "guardrails.max_pipeline_changes_per_day",
+        "guardrails.sub_agent_depth",
+        "guardrails.rollback",
+        "tools.memory",
+        "tools.manage",
+        "tools.skill",
+        "tools.workspace",
+        "tools.sandbox",
+        "workspace.eviction",
+        "tool_results",
+        "history",
+        "skills",
+        "retrieval",
+        "knowledge.inject_main",
+        "budget.max_tokens",
+        "summary",
+        "sandbox",
+        "worker",
+        "turns",
+        "capabilities",
+        "assist"
+      ],
+      "tabs": [],
+      "commands": [],
+      "new_agent_order": 0,
+      "available": false,
+      "unavailable_reason": "app_install: Machines need a standalone install, not an HA app."
     }
   ]
 }

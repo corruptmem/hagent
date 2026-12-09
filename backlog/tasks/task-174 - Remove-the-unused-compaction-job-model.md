@@ -1,10 +1,10 @@
 ---
 id: TASK-174
 title: Remove the unused compaction job model
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-06 03:27'
-updated_date: '2026-12-09 03:22'
+updated_date: '2026-12-09 04:46'
 labels:
   - code-agents
   - cleanup

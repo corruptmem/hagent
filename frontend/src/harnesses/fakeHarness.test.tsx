@@ -90,11 +90,13 @@ describe("a new harness (TASK-208.3)", () => {
       screen.getByRole("button", { name: "Other agent kinds" }),
     );
     const menu = screen.getByRole("menu", { name: "Other agent kinds" });
+    // The machine harness of the fixture is unavailable (an HA app
+    // install), so it shows first and disabled (TASK-210.3).
     expect(
       within(menu)
         .getAllByRole("menuitem")
-        .map((m) => m.textContent),
-    ).toEqual(["New Pipeline agent", "New Fake agent"]);
+        .map((m) => m.querySelector(".menu-item-name")?.textContent),
+    ).toEqual(["New Machine agent", "New Pipeline agent", "New Fake agent"]);
     await userEvent.click(
       within(menu).getByRole("menuitem", { name: "New Fake agent" }),
     );
@@ -130,12 +132,13 @@ describe("a new harness (TASK-208.3)", () => {
       screen.getByRole("button", { name: "Other agent kinds" }),
     );
     const menu = screen.getByRole("menu", { name: "Other agent kinds" });
-    // The menu follows the order too.
+    // The menu follows the order too. A tie keeps the order of the list:
+    // the machine harness of the fixture comes before the fake harness.
     expect(
       within(menu)
         .getAllByRole("menuitem")
         .map((m) => m.querySelector(".menu-item-name")?.textContent),
-    ).toEqual(["New Fake agent", "New Pipeline agent"]);
+    ).toEqual(["New Machine agent", "New Fake agent", "New Pipeline agent"]);
     expect(
       within(menu).getByRole("menuitem", { name: "New Pipeline agent" }),
     ).not.toHaveAttribute("aria-disabled");

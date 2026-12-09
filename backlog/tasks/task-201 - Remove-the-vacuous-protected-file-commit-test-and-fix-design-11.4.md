@@ -1,10 +1,10 @@
 ---
 id: TASK-201
 title: Remove the vacuous protected-file commit test and fix design 11.4
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-07 16:33'
-updated_date: '2026-12-09 02:49'
+updated_date: '2026-12-09 04:45'
 labels: []
 dependencies: []
 priority: low

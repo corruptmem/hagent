@@ -15,6 +15,7 @@ same surface services as before.
 from __future__ import annotations
 
 from collections.abc import Mapping
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Protocol
 
 if TYPE_CHECKING:
@@ -28,6 +29,19 @@ if TYPE_CHECKING:
         InvocationResult,
     )
     from hagent_app.tools.base import StateView
+
+
+@dataclass(frozen=True, slots=True)
+class AgentChange:
+    """One change of an agent, for ``Harness.changed``.
+
+    ``action`` is ``created``, ``updated`` or ``deleted``. ``agent`` is the
+    agent after the change, or ``None`` for a delete.
+    """
+
+    action: str
+    agent_id: str
+    agent: Agent | None
 
 
 class HarnessRun(Protocol):
@@ -122,11 +136,12 @@ class Harness(Protocol):
     - deliver a wake or a chat message: ``run``;
     - stop: ``cancelled`` (the operator stops one invocation) and
       ``keeps_on_stop`` (the app stops);
-    - status after a restart: ``resumes``.
+    - status after a restart: ``resumes``;
+    - provision, start, stop and remove of the runtime of an agent:
+      ``changed``, after each create, change and delete of an agent
+      (TASK-210.3).
 
-    Provision, start, status of the agent, list versions, revert and remove
-    have no surface caller yet. Each harness keeps them in its own
-    components (TASK-208.1 report).
+    Agent status, list versions and revert have no surface caller yet.
     """
 
     @property
@@ -157,6 +172,13 @@ class Harness(Protocol):
         the start, instead of a fallback result."""
         ...
 
+    async def changed(self, change: AgentChange) -> None:
+        """An agent of the harness was created or changed, or an agent was
+        deleted. The router calls it after the change, outside any
+        invocation. A delete reaches each bound harness, because the kind
+        of a deleted agent is not known."""
+        ...
+
 
 class BaseHarness:
     """Defaults for a harness: no refusal, nothing kept over a stop, nothing
@@ -180,6 +202,9 @@ class BaseHarness:
     def resumes(self, request: InvocationRequest) -> bool:
         del request
         return False
+
+    async def changed(self, change: AgentChange) -> None:
+        del change
 
 
 class UnknownHarnessError(LookupError):

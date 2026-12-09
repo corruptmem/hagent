@@ -161,6 +161,7 @@ async def test_default_components_serve_the_api(
         "turns",
         "rules",
         "backtest",
+        "machine",
         "router",
         "sub_agents",
         "scheduler",

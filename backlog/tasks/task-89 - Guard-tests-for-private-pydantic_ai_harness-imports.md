@@ -1,10 +1,10 @@
 ---
 id: TASK-89
 title: Guard tests for private pydantic_ai_harness imports
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-01 06:37'
-updated_date: '2026-12-09 02:52'
+updated_date: '2026-12-09 04:46'
 labels:
   - code-first
 dependencies: []
