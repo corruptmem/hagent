@@ -2,9 +2,10 @@
 id: TASK-188
 title: 'App: find and fix event-loop stalls of seconds'
 status: In Progress
-assignee: []
+assignee:
+  - '@claude'
 created_date: '2026-12-07 02:03'
-updated_date: '2026-12-09 07:59'
+updated_date: '2026-12-09 08:31'
 labels:
   - performance
   - app
@@ -26,6 +27,17 @@ The app main loop stalls for seconds (2 s on 2026-12-07 01:09, 13.6 s on 2026-12
 - [ ] #4 Tests cover the change
 <!-- AC:END -->
 
+## Implementation Plan
+
+<!-- SECTION:PLAN:BEGIN -->
+1. Replace the SQLAlchemyJobStore of the scheduler with a write-behind job store: the scheduler reads and writes an in-memory MemoryJobStore; one writer thread applies each add, update and remove to the same SQLite table (jobs.sqlite, same format). The start loads the table in a thread. The stop flushes the writer in a thread.
+2. Keep missed runs, coalescing, misfire grace and restart behaviour; test them with the new store (restart reads the file).
+3. Test: a patched commit that sleeps 2 s; the loop lag stays under 0.2 s while the scheduler fires jobs.
+4. Search for other blocking calls on the loop (sync SQLite, file writes, git, large JSON) and fix or record them.
+5. Diagnostics: the writer thread logs slow commits with their cause; the watchdog names the cause of a stall.
+6. Docs (design.md scheduler section), changelog fragment changes/TASK-188.md.
+<!-- SECTION:PLAN:END -->
+
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
@@ -34,4 +46,7 @@ The app main loop stalls for seconds (2 s on 2026-12-07 01:09, 13.6 s on 2026-12
 2026-12-08 backlog review: In Progress, label observing. The watchdog (TASK-180) records the stack of each stall above 2 s. AC1 waits for a recorded long stall.
 
 Live evidence 2026-12-09 (live 0.5.65, up since 2026-12-07): 3 loop stalls overnight, 2.8 s (02:44 UTC), 3.5 s (03:25) and 37.5 s (03:41). Each stack is the same: apscheduler AsyncIOScheduler wakeup -> _process_jobs -> SQLAlchemyJobStore.update_job -> engine.begin() commit -> sqlite3 commit, on the event loop. The scheduler job store writes synchronously in the loop; a slow SQLite commit (WAL checkpoint, fsync, disk contention on the HA host) blocks the whole app. Fix direction: move the job store off the loop (a MemoryJobStore with our own persistence of next-run times through the async database, or run the APScheduler jobstore writes in a thread), and check other synchronous SQLite commits on the loop. The operator saw the old hagent UI not load around 07:58 UTC (it came back by itself).
+
+2026-12-09 fix (branch loop-stalls): new scheduler/jobstore.py WriteBehindJobStore. APScheduler reads and changes the jobs in memory; one writer thread writes a dirty map (one row or removal per job ID) to the same apscheduler_jobs table in one transaction. The start reads the file in a thread; the stop closes the writer in a thread. The pickle of each job state runs on the loop (small). A write of 1 s or more logs a warning that names the job store writer. Crash window: changes not yet written (milliseconds) are lost; the next start can repeat the last run of a job under the missed-run policy.
+Other blocking calls (search 2026-12-09): skills/fetch.py measured the clone size (os.walk) on the loop every 0.25 s during a skill import: moved to a thread. Not fixed here (CPU work in pydantic_ai_harness, not file I/O, and a thread does not help under the GIL): FileStepStore.save_snapshot dumps and re-parses the whole history on the loop at each model cycle; latest_snapshot validates the whole history on the loop at each turn start; the ConversationSearch tool parses and validates all kept snapshots on the loop; pipeline turn finish dumps one turn's messages. These match AC2 of this task and need a separate fix (process pool or a smaller parse).
 <!-- SECTION:NOTES:END -->
