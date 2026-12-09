@@ -1,10 +1,10 @@
 ---
 id: TASK-66.21
 title: HA repair issue for a large agent repository
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-11-29 23:10'
-updated_date: '2026-12-09 10:26'
+updated_date: '2026-12-09 10:48'
 labels:
   - code-first
 dependencies: []

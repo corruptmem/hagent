@@ -1,10 +1,10 @@
 ---
 id: TASK-208.6
 title: HA repair issue names the spent harness budget
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-09 05:33'
-updated_date: '2026-12-09 10:26'
+updated_date: '2026-12-09 10:48'
 labels: []
 dependencies: []
 parent_task_id: TASK-208

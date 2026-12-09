@@ -1,10 +1,10 @@
 ---
 id: TASK-218
 title: Guard write-back keeps the executable bit
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-09 06:35'
-updated_date: '2026-12-09 07:58'
+updated_date: '2026-12-09 10:48'
 labels:
   - code-agents
 dependencies: []

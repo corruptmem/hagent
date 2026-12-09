@@ -1,10 +1,10 @@
 ---
 id: TASK-217
 title: Harden the load-sensitive sandbox tests
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-09 06:34'
-updated_date: '2026-12-09 10:25'
+updated_date: '2026-12-09 10:47'
 labels:
   - tests
 dependencies: []
