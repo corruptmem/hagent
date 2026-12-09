@@ -62,6 +62,7 @@ from hagent_app.guardrails.runtime import (
 )
 from hagent_app.harness.descriptor import DESCRIPTORS
 from hagent_app.harness.interface import (
+    AgentChange,
     Harness,
     HarnessRuntimes,
 )
@@ -953,12 +954,34 @@ class RouterComponent:
                 self._cancel_fork(job)
 
     def _on_agent_change(self, event: ChangeEvent) -> None:
-        """Check the running forks when an agent changes (task-58)."""
-        if event.topic != "agents" or not any(True for _ in self._forks):
+        """Check the running forks when an agent changes (task-58), and tell
+        the harness of the agent (``Harness.changed``, TASK-210.3)."""
+        if event.topic != "agents" or self._stopping:
             return
-        task = asyncio.get_running_loop().create_task(self._check_forks())
-        self._follow_ups.add(task)
-        task.add_done_callback(self._follow_ups.discard)
+        loop = asyncio.get_running_loop()
+        tasks = [loop.create_task(self._harness_changed(event.action, event.id))]
+        if any(True for _ in self._forks):
+            tasks.append(loop.create_task(self._check_forks()))
+        for task in tasks:
+            self._follow_ups.add(task)
+            task.add_done_callback(self._follow_ups.discard)
+
+    async def _harness_changed(self, action: str, agent_id: str) -> None:
+        """Hand one agent change to the harness of the agent. A deleted
+        agent has no kind any more, so each bound harness gets it."""
+        try:
+            agent: Agent | None = None
+            if action == "deleted":
+                targets = list(self.harnesses.kinds().values())
+            else:
+                agent = await self._agents().get(agent_id)
+                found = None if agent is None else self.harnesses.find(agent)
+                targets = [] if found is None else [found]
+            change = AgentChange(action, agent_id, agent)
+            for harness in targets:
+                await harness.changed(change)
+        except Exception:
+            _LOG.exception("the harness of agent %s failed on %s", agent_id, action)
 
     async def _check_forks(self) -> None:
         """Cancel each fork whose agent or an ancestor is off or deleted."""
@@ -1800,17 +1823,19 @@ class RouterComponent:
     def _harness_refusal(self, agent: Agent, job: _Job) -> tuple[str, str] | None:
         """The refusal of the harness of ``agent``. An install that binds no
         runtime for the kind refuses with ``harness_unavailable``."""
-        harness = self.harnesses.find(agent)
         kind = agent.definition.kind
+        # A harness whose prerequisite check failed at start (TASK-208.3).
+        # Its runtime is not bound (TASK-210.3), so the reason of the check
+        # comes first.
+        reason = DESCRIPTORS.unavailable_reason(kind)
+        if reason is not None:
+            return HARNESS_UNAVAILABLE, reason
+        harness = self.harnesses.find(agent)
         if harness is None:
             return (
                 HARNESS_UNAVAILABLE,
                 f"no harness runs agents of the kind {kind!r} on this install",
             )
-        # A harness whose prerequisite check failed at start (TASK-208.3).
-        reason = DESCRIPTORS.unavailable_reason(kind)
-        if reason is not None:
-            return HARNESS_UNAVAILABLE, reason
         return harness.refusal(agent, job.request, dry_run=job.dry_run)
 
     def _harness_of(self, job: _Job) -> Harness | None:

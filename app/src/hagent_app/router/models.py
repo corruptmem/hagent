@@ -22,7 +22,7 @@ from hagent_app.common.reviews import (
 type InvocationStatus = Literal[
     "queued", "running", "ok", "fallback", "error", "cancelled", "coalesced"
 ]
-type Path = Literal["rule", "agent_turn", "fallback", "code", "conversation"]
+type Path = Literal["rule", "agent_turn", "fallback", "code", "conversation", "machine"]
 
 # Sources of design section 9.1. ``parent`` is a message of a parent agent
 # to its sub-agent (task-51.5): a message tool or a sub-agent handler. Only

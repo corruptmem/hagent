@@ -1,0 +1,108 @@
+"""The settings of the machine harness (the ``machine`` section of
+``options.json``, TASK-210.3).
+
+The values are install settings. The limits are runaway limits only
+(design-machine section 6): the budget is the guardrail.
+
+Host paths: Incus runs on the sandbox host, and the app runs in a Podman
+container. Incus reads ``root_dir`` as a host path (disk sources, proxy
+connect paths, ``raw.lxc`` mounts). So the app container must mount
+``root_dir`` at the same path as on the host.
+"""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass
+from pathlib import Path
+
+# A host path that goes into a ``raw.lxc`` mount entry and into device
+# values. Only these characters, so that no value can add an entry.
+SAFE_PATH = re.compile(r"^/[A-Za-z0-9/_.-]+$")
+# The size of the isolated user ID range of one machine (Incus default).
+IDMAP_SIZE = 65536
+
+
+@dataclass(frozen=True, slots=True)
+class MachineConfig:
+    """The ``machine`` section of ``options.json``.
+
+    - ``incus_socket``: the Incus admin socket (decision D1).
+    - ``project``: the Incus project of the machines.
+    - ``pool``: the storage pool of the machines (decision D3: btrfs).
+    - ``image``: the image alias of a new machine.
+    - ``image_size_mib``: the unpacked size of the image. The btrfs quota
+      counts the shared image data, so the root disk gets this size on top
+      of the disk limit. The Incus API does not report the unpacked size.
+    - ``root_dir``: the host directory of the machine files: ``opt/`` (the
+      source of ``/opt/hagent``) and ``channels/<machine>/`` (the host
+      endpoint of each machine).
+    - ``name_prefix``: the prefix of each machine name.
+    - ``idmap_base_first``: the host user ID of the first pinned idmap
+      base. Each machine gets a range of 65536 from there.
+    - ``idmap_slots``: the number of ranges.
+    - ``memory_mib``, ``cpu_percent``, ``processes``, ``disk_gib``: the
+      default limits of a machine (design-machine section 6).
+    - ``disk_reserve_mib``: the reserve that the outer shell adds to the
+      root disk of a full machine, so that it can start.
+    - ``timeout_seconds``: the time limit of one Incus operation.
+    """
+
+    incus_socket: str = "/var/lib/incus/unix.socket"
+    project: str = "default"
+    pool: str = "machines"
+    image: str = "debian13"
+    image_size_mib: int = 512
+    root_dir: str = "/var/lib/hagent-machines"
+    name_prefix: str = "hagent-"
+    idmap_base_first: int = 10_000_000
+    idmap_slots: int = 1000
+    memory_mib: int = 1024
+    cpu_percent: int = 100
+    processes: int = 2000
+    disk_gib: int = 10
+    disk_reserve_mib: int = 64
+    timeout_seconds: float = 120.0
+
+    def __post_init__(self) -> None:
+        if not SAFE_PATH.match(self.root_dir):
+            msg = f"machine.root_dir is not a safe absolute path: {self.root_dir!r}"
+            raise ValueError(msg)
+        if not re.fullmatch(r"[a-z][a-z0-9-]{0,15}", self.name_prefix):
+            msg = "machine.name_prefix must match [a-z][a-z0-9-]{0,15}"
+            raise ValueError(msg)
+        for name in (
+            "image_size_mib",
+            "idmap_base_first",
+            "idmap_slots",
+            "memory_mib",
+            "cpu_percent",
+            "processes",
+            "disk_gib",
+            "disk_reserve_mib",
+        ):
+            if getattr(self, name) <= 0:
+                msg = f"machine.{name} must be positive"
+                raise ValueError(msg)
+
+    @property
+    def opt_dir(self) -> Path:
+        """The host source of ``/opt/hagent``."""
+        return Path(self.root_dir) / "opt"
+
+    @property
+    def channels_dir(self) -> Path:
+        """The parent of the host endpoint directories."""
+        return Path(self.root_dir) / "channels"
+
+    def channel_dir(self, machine: str) -> Path:
+        """The host endpoint directory of ``machine``."""
+        return self.channels_dir / machine
+
+    def root_size_bytes(self, *, reserve: bool = False) -> int:
+        """The root disk size: the disk limit, the image and, after a
+        full-disk event, the reserve."""
+        mib = self.disk_gib * 1024 + self.image_size_mib
+        if reserve:
+            mib += self.disk_reserve_mib
+        return mib * 1024 * 1024

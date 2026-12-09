@@ -129,6 +129,9 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
     from hagent_app.inspection import InspectComponent  # noqa: PLC0415 - import cycle
     from hagent_app.knowledge import KnowledgeComponent  # noqa: PLC0415 - import cycle
     from hagent_app.link import LinkComponent  # noqa: PLC0415 - import cycle
+    from hagent_app.machine.component import (  # noqa: PLC0415 - import cycle
+        MachineComponent,
+    )
     from hagent_app.manage import (  # noqa: PLC0415 - import cycle
         ManageComponent,
         ManageWriterComponent,
@@ -350,6 +353,13 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
     # The forks of the self.fork tool and of fork handlers (task-58).
     tools.forks = router
     router.agent_events = http.events
+    # The machine harness (TASK-210.3). It binds its runtime to the router
+    # only when its availability check passed at start.
+    machine = MachineComponent(
+        router.harnesses,
+        default_budget=lambda: settings.providers_config().agent_daily_budget_usd,
+        allowed_models=settings.allowed_models,
+    )
     rules.forks = router
     sub_agents.peers.use_router(router)
     sub_agents.service.history = turns.history
@@ -546,6 +556,7 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
         turns,
         rules,
         backtest,
+        machine,
         router,
         sub_agents,
         scheduler,

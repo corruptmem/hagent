@@ -1,0 +1,214 @@
+"""The allowlist of the outer shell (decision D1 of design-machine).
+
+The app holds the Incus admin socket, which is root on the sandbox host.
+So each instance write passes this allowlist before any byte goes to
+Incus. Each config key and each device has a validator. A value that the
+outer shell does not generate itself fails. Agent input never reaches an
+instance config: the outer shell builds every value from its own settings
+and the machine name.
+"""
+
+from __future__ import annotations
+
+import re
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass
+from typing import Any
+
+from hagent_app.machine.config import IDMAP_SIZE, MachineConfig
+
+CHANNEL_SOCKET = "hagent.sock"
+CHANNEL_TCP = "tcp:127.0.0.1:3180"
+ROOT_DEVICE = "root"
+OPT_DEVICE = "hagent-opt"
+CHANNEL_DEVICE = "hagent-channel"
+MANAGED_KEY = "user.hagent.managed"
+AGENT_KEY = "user.hagent.agent_id"
+
+
+class ForbiddenConfigError(ValueError):
+    """An instance write that the allowlist refuses. No request went to
+    Incus."""
+
+
+@dataclass(frozen=True, slots=True)
+class MachinePaths:
+    """The host paths and values that one machine may use."""
+
+    machine: str
+    channel_dir: str
+    opt_dir: str
+    pool: str
+    image: str
+
+    @property
+    def channel_socket(self) -> str:
+        return f"{self.channel_dir}/{CHANNEL_SOCKET}"
+
+    def raw_lxc(self) -> str:
+        """The ``raw.lxc`` text: a tmpfs on ``/run`` before boot, then the
+        channel directory at ``/run/hagent`` (spike section 2). systemd does
+        not mount ``/run`` again when it is a mount point. The bind is
+        read-only: a socket on a read-only mount still accepts connections."""
+        return (
+            "lxc.mount.entry = tmpfs run tmpfs "
+            "rw,nosuid,nodev,mode=755,create=dir 0 0\n"
+            f"lxc.mount.entry = {self.channel_dir} run/hagent none "
+            "bind,ro,create=dir 0 0\n"
+        )
+
+
+def paths_for(config: MachineConfig, machine: str) -> MachinePaths:
+    """The paths of ``machine`` under ``config``."""
+    return MachinePaths(
+        machine=machine,
+        channel_dir=str(config.channel_dir(machine)),
+        opt_dir=str(config.opt_dir),
+        pool=config.pool,
+        image=config.image,
+    )
+
+
+type Check = Callable[[str, MachinePaths, MachineConfig], bool]
+
+_INT = re.compile(r"^[1-9][0-9]{0,12}$")
+_AGENT_ID = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+
+
+def _idmap_base(value: str, _: MachinePaths, config: MachineConfig) -> bool:
+    if not _INT.match(value):
+        return False
+    base = int(value)
+    offset = base - config.idmap_base_first
+    return (
+        offset >= 0
+        and offset % IDMAP_SIZE == 0
+        and offset // IDMAP_SIZE < config.idmap_slots
+    )
+
+
+# Each config key that the outer shell may write, with its check.
+CONFIG_KEYS: Mapping[str, Check] = {
+    "limits.memory": lambda v, _p, _c: (
+        re.fullmatch(r"[1-9][0-9]{0,7}MiB", v) is not None
+    ),
+    "limits.cpu.allowance": lambda v, _p, _c: (
+        re.fullmatch(r"[1-9][0-9]{0,4}ms/100ms", v) is not None
+    ),
+    "limits.processes": lambda v, _p, _c: _INT.match(v) is not None,
+    "security.idmap.isolated": lambda v, _p, _c: v == "true",
+    "security.idmap.base": _idmap_base,
+    "raw.lxc": lambda v, p, _c: v == p.raw_lxc(),
+    "boot.autostart": lambda v, _p, _c: v == "false",
+    MANAGED_KEY: lambda v, _p, _c: v == "true",
+    AGENT_KEY: lambda v, _p, _c: _AGENT_ID.match(v) is not None,
+}
+
+
+def _root(device: Mapping[str, Any], paths: MachinePaths) -> bool:
+    size = device.get("size", "")
+    return (
+        set(device) == {"type", "path", "pool", "size"}
+        and device["type"] == "disk"
+        and device["path"] == "/"
+        and device["pool"] == paths.pool
+        and isinstance(size, str)
+        and re.fullmatch(r"[1-9][0-9]{0,15}B", size) is not None
+    )
+
+
+def _opt(device: Mapping[str, Any], paths: MachinePaths) -> bool:
+    return dict(device) == {
+        "type": "disk",
+        "source": paths.opt_dir,
+        "path": "/opt/hagent",
+        "readonly": "true",
+        "shift": "true",
+    }
+
+
+def _channel(device: Mapping[str, Any], paths: MachinePaths) -> bool:
+    return dict(device) == {
+        "type": "proxy",
+        "bind": "instance",
+        "listen": CHANNEL_TCP,
+        "connect": f"unix:{paths.channel_socket}",
+    }
+
+
+# Each device that the outer shell may add, by name, with its check. Every
+# other device name or type (nic, unix-char, unix-block, gpu, usb, pci,
+# infiniband, tpm and other disks or proxies) fails.
+DEVICES: Mapping[str, Callable[[Mapping[str, Any], MachinePaths], bool]] = {
+    ROOT_DEVICE: _root,
+    OPT_DEVICE: _opt,
+    CHANNEL_DEVICE: _channel,
+}
+
+
+def check_config(
+    config: Mapping[str, Any], paths: MachinePaths, settings: MachineConfig
+) -> None:
+    """Raise ``ForbiddenConfigError`` unless each key and value passes."""
+    for key, value in config.items():
+        check = CONFIG_KEYS.get(key)
+        if check is None:
+            msg = f"config key {key!r} is not on the allowlist"
+            raise ForbiddenConfigError(msg)
+        if not isinstance(value, str) or not check(value, paths, settings):
+            msg = f"config value of {key!r} is not allowed"
+            raise ForbiddenConfigError(msg)
+
+
+def check_devices(devices: Mapping[str, Any], paths: MachinePaths) -> None:
+    """Raise ``ForbiddenConfigError`` unless each device passes."""
+    for name, device in devices.items():
+        check = DEVICES.get(name)
+        if check is None:
+            msg = f"device {name!r} is not on the allowlist"
+            raise ForbiddenConfigError(msg)
+        if not isinstance(device, Mapping) or not check(device, paths):
+            msg = f"device {name!r} is not allowed"
+            raise ForbiddenConfigError(msg)
+
+
+def check_create(
+    body: Mapping[str, Any], paths: MachinePaths, settings: MachineConfig
+) -> None:
+    """Check the body of an instance create. Raise ``ForbiddenConfigError``."""
+    allowed = {"name", "type", "source", "profiles", "config", "devices"}
+    extra = set(body) - allowed
+    if extra:
+        msg = f"instance fields not allowed: {sorted(extra)}"
+        raise ForbiddenConfigError(msg)
+    if body.get("name") != paths.machine:
+        msg = "the instance name is not the machine name"
+        raise ForbiddenConfigError(msg)
+    if body.get("type") != "container":
+        msg = "only containers are allowed (decision D2)"
+        raise ForbiddenConfigError(msg)
+    if body.get("source") != {"type": "image", "alias": paths.image}:
+        msg = "the instance source is not the machine image"
+        raise ForbiddenConfigError(msg)
+    # No profile: a NIC in a profile would reach each machine.
+    if body.get("profiles") != []:
+        msg = "a machine takes no profile"
+        raise ForbiddenConfigError(msg)
+    check_config(body.get("config", {}), paths, settings)
+    devices = body.get("devices", {})
+    check_devices(devices, paths)
+    if set(devices) != set(DEVICES):
+        msg = "a machine needs exactly the devices of the outer shell"
+        raise ForbiddenConfigError(msg)
+
+
+def check_patch(
+    body: Mapping[str, Any], paths: MachinePaths, settings: MachineConfig
+) -> None:
+    """Check the body of an instance patch. Raise ``ForbiddenConfigError``."""
+    extra = set(body) - {"config", "devices"}
+    if extra:
+        msg = f"instance fields not allowed: {sorted(extra)}"
+        raise ForbiddenConfigError(msg)
+    check_config(body.get("config", {}), paths, settings)
+    check_devices(body.get("devices", {}), paths)
