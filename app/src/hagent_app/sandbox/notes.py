@@ -39,6 +39,11 @@ class NoteValues:
       limit of the run also holds (the live worker of a code agent).
     - ``peak_tasks``, ``peak_rss_bytes``: the peaks that the launcher saw,
       or ``None``. ``peak_tasks`` includes the processes of bwrap.
+    - ``memory_setting``, ``processes_setting``: the settings that the
+      address space note and the process note name. A one-off worker
+      (TASK-190) takes its address space limit from
+      ``sandbox.run_memory_mb`` and its thread limit from
+      ``worker.processes``.
     """
 
     processes: int
@@ -51,6 +56,8 @@ class NoteValues:
     reserved_tasks: int = 0
     peak_tasks: int | None = None
     peak_rss_bytes: int | None = None
+    memory_setting: str = "sandbox.memory_mb"
+    processes_setting: str = "sandbox.processes"
 
 
 def _mib(value: int) -> int:
@@ -86,7 +93,7 @@ def _processes(values: NoteValues, source: str) -> str:
         )
     return (
         f"limit processes{source}: the run {_reached(source)} its task limit of "
-        f"{values.processes} tasks (sandbox.processes; each thread counts as "
+        f"{values.processes} tasks ({values.processes_setting}; each thread counts as "
         f"a task){reserved}{_seen_tasks(values)}. Run fewer commands or "
         "workers at once, or start fewer threads (for example rg -j 2, "
         "pytest -n 2)."
@@ -105,7 +112,7 @@ def _memory(values: NoteValues, source: str) -> str:
     return (
         f"limit memory{source}: a process {_reached(source)} its address space "
         "limit of "
-        f"{values.memory_mb} MiB (sandbox.memory_mb){_seen_memory(values)}. "
+        f"{values.memory_mb} MiB ({values.memory_setting}){_seen_memory(values)}. "
         "Process the data in parts, or start fewer threads: each thread "
         "stack uses address space."
     )
@@ -154,6 +161,15 @@ def _killed(values: NoteValues, _source: str) -> str:
     )
 
 
+def _host_memory(values: NoteValues, _source: str) -> str:
+    return (
+        "limit host_memory: the host was short of memory, so the app stopped "
+        "the sandbox run with the most memory: this run"
+        f"{_seen_memory(values)}. The cause can be other runs or programs "
+        "on the host. Process the data in parts, or try again later."
+    )
+
+
 _NOTES: dict[str, Callable[[NoteValues, str], str]] = {
     "processes": _processes,
     "memory": _memory,
@@ -162,6 +178,7 @@ _NOTES: dict[str, Callable[[NoteValues, str], str]] = {
     "wall_time": _wall_time,
     "output": _output,
     "killed": _killed,
+    "host_memory": _host_memory,
 }
 # The limits that have a note here. The others (quota, entries, disk) have
 # their own notes in the service.
@@ -183,6 +200,32 @@ def limit_note(limit: str | None, hint: str | None, values: NoteValues) -> str |
         return _NOTES[hint](values, _HINT)
     build = _NOTES.get(limit)
     return None if build is None else build(values, "")
+
+
+# The stop reasons of a worker (``code/worker.py``) and the note of each
+# one (TASK-190): the name of the note, and whether the reason is a hint. A
+# worker names ``memory_limit``, ``processes`` and ``file_size`` also from
+# the error text of a dead worker, so these notes say "probably".
+_WORKER_LIMITS: dict[str, tuple[str, str]] = {
+    "timeout": ("wall_time", ""),
+    "cpu_limit": ("cpu_time", ""),
+    "start_cpu": ("cpu_time", ""),
+    "memory_limit": ("memory", _HINT),
+    "processes": ("processes", _HINT),
+    "file_size": ("file_size", _HINT),
+    "host_memory": ("host_memory", ""),
+}
+
+
+def worker_limit_note(limit: str | None, values: NoteValues) -> str | None:
+    """The note for the stop reason ``limit`` of a worker, or ``None``.
+
+    The wording is the wording of the notes of a sandbox run.
+    """
+    if limit is None or limit not in _WORKER_LIMITS:
+        return None
+    name, source = _WORKER_LIMITS[limit]
+    return _NOTES[name](values, source)
 
 
 def wait_note(seconds: float) -> str:

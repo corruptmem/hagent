@@ -177,7 +177,12 @@ class GetState(_ReadTool):
             if isinstance(args.entity_id, str)
             else list(dict.fromkeys(args.entity_id))
         )
-        check_read(scope_of(ctx, env), ids)
+        check_read(
+            scope_of(ctx, env),
+            ids,
+            snapshot_or_none(env),
+            ctx.definition.tools.ha.scope,
+        )
         require_states(env)
         request: dict[str, Any] = {"entity_id": ids[0] if single else ids}
         if args.attributes is not True:
@@ -380,7 +385,12 @@ class GetHistory(_ReadTool):
     async def authorize(
         self, ctx: ToolContext, env: ToolEnv, args: HistoryArgs
     ) -> Prepared:
-        check_read(scope_of(ctx, env), args.entity_ids)
+        check_read(
+            scope_of(ctx, env),
+            args.entity_ids,
+            snapshot_or_none(env),
+            ctx.definition.tools.ha.scope,
+        )
         await _check_output(ctx, env, args.output_file)
         command = {
             "type": "history/history_during_period",
@@ -445,7 +455,12 @@ class GetStatistics(_ReadTool):
     ) -> Prepared:
         # Only entity statistics: an external statistic ID has a colon and
         # fails the argument pattern.
-        check_read(scope_of(ctx, env), args.statistic_ids)
+        check_read(
+            scope_of(ctx, env),
+            args.statistic_ids,
+            snapshot_or_none(env),
+            ctx.definition.tools.ha.scope,
+        )
         await _check_output(ctx, env, args.output_file)
         command = {
             "type": "recorder/statistics_during_period",

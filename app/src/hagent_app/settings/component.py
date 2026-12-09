@@ -52,6 +52,7 @@ from hagent_app.settings.model import (
     DEFAULT_REPO_GIT_WARNING_MB,
     DEFAULT_RULE_BACKTEST_CASES,
     DEFAULT_RULE_BACKTEST_SECONDS,
+    DEFAULT_SANDBOX_MEMORY_GUARD,
     REFUSAL_FALLBACK_OFF,
     scoped,
 )
@@ -177,6 +178,17 @@ class SettingsComponent:
         (also before start). 0 turns the warning off."""
         value = _int(self.stored("database_warning_mb"))
         return DEFAULT_DATABASE_WARNING_MB if value is None else value
+
+    def sandbox_memory_guard(self) -> dict[str, int]:
+        """The ``sandbox_memory_guard`` setting (TASK-189): each field of
+        the stored object, else its built-in default (also before start)."""
+        values = dict(DEFAULT_SANDBOX_MEMORY_GUARD)
+        stored = self.stored("sandbox_memory_guard")
+        if isinstance(stored, dict):
+            for name, value in stored.items():
+                if name in values and isinstance(value, int):
+                    values[name] = value
+        return values
 
     def no_agent_daily_budget_usd(self) -> float:
         """The daily budget of the model calls of no agent (TASK-208.4):

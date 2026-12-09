@@ -1978,6 +1978,52 @@ async def test_find_entities_by_area_finds_hidden_members(h: Harness) -> None:
     }
 
 
+async def test_an_area_read_scope_does_not_read_a_hidden_member(h: Harness) -> None:
+    """TASK-133: the read scope of an area keeps the HA target rules. A
+    hidden entity of the area stays out, and the denial names the route:
+    the entity ID. The call never reaches HA."""
+    h.ha.registry["entity"].append(
+        {
+            "area_id": None,
+            "labels": [],
+            "entity_category": None,
+            "entity_id": "sensor.lounge_hidden",
+            "device_id": DEV_THERMO,
+            "hidden_by": "integration",
+            "disabled_by": None,
+        }
+    )
+    count = h.registry.reload_count
+    await h.ha.registry_updated("entity")
+    await wait_until(lambda: h.registry.reload_count > count)
+    agent = await h.agent(tools__ha={"level": "read", "scope": {"areas": ["lounge"]}})
+    h.reset()
+    result = await h.call(agent, "ha.get_state", {"entity_id": "sensor.lounge_hidden"})
+    assert result.error_code == "out_of_scope", result
+    assert "by its entity ID" in (result.error or "")
+    history = await h.call(
+        agent,
+        "ha.get_history",
+        {
+            "entity_ids": ["sensor.lounge_hidden"],
+            "start": "2026-12-01T00:00:00+00:00",
+            "end": "2026-12-01T01:00:00+00:00",
+        },
+    )
+    assert history.error_code == "out_of_scope", history
+    assert h.ha.ha_commands() == []
+    listed = await h.agent(
+        tools__ha={
+            "level": "read",
+            "scope": {"areas": ["lounge"], "entities": ["sensor.lounge_hidden"]},
+        }
+    )
+    allowed = await h.call(
+        listed, "ha.get_state", {"entity_id": "sensor.lounge_hidden"}
+    )
+    assert allowed.error_code != "out_of_scope", allowed
+
+
 async def test_get_state_reads_the_cache(h: Harness) -> None:
     agent = await h.agent(**READ_HALL)
     result = await h.call(agent, "ha.get_state", {"entity_id": "light.hall"})

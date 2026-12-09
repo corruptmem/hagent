@@ -32,6 +32,7 @@ from hagent_app.settings.model import (
     DEFAULT_RULE_BACKTEST_CASES,
     DEFAULT_RULE_BACKTEST_SECONDS,
     DEFAULT_SANDBOX_LIMITS,
+    DEFAULT_SANDBOX_MEMORY_GUARD,
     DEFAULT_SANDBOX_MIN_FREE_DISK_MB,
     DEFAULT_TOOL_RESULT_RETENTION_DAYS,
     DEFAULT_TOOL_RESULT_THRESHOLD_CHARS,
@@ -185,6 +186,7 @@ def setting_defaults(base: ProvidersConfig) -> dict[str, Any]:
         "no_agent_daily_budget_usd": base.installation_daily_budget_usd,
         "pin_notify": {"users": [], "services": []},
         "database_warning_mb": DEFAULT_DATABASE_WARNING_MB,
+        "sandbox_memory_guard": dict(DEFAULT_SANDBOX_MEMORY_GUARD),
     }
     harness = _harness_defaults(base)
     for descriptor in DESCRIPTORS:

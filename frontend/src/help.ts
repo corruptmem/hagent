@@ -766,6 +766,14 @@ export const SETTINGS_FIELDS: Record<string, FieldText> = {
     label: "Database warning (MiB)",
     help: "HA shows a repair issue when the database uses more than this size. The used size is the file less its free space: it falls when the app deletes rows, but the file keeps its size. The app reads the size every 15 minutes. 0 turns the warning off. Empty: 4,096.",
   },
+  "sandbox_memory_guard.min_available_mb": {
+    label: "Least available memory (MiB)",
+    help: "When the available memory of the host falls below this value, the app stops the one-off sandbox run with the most memory: a command, a workspace run or a test run. The agent gets a note with the limit host_memory. The app never stops a live worker or a rule run. 0 to 1,000,000; 0 turns this check off. Empty: 256.",
+  },
+  "sandbox_memory_guard.pressure_percent": {
+    label: "Most memory pressure (%)",
+    help: "When the memory pressure of the host passes this value, the app stops the one-off sandbox run with the most memory. The pressure is the part of the last 10 s in which all busy tasks of the host waited for memory (the kernel value full avg10). A host without this value uses the available memory only. 0 to 100; 0 turns this check off. Empty: 20.",
+  },
   "pin_notify.users": {
     label: "",
     name: "Pin notices to users",
@@ -953,6 +961,11 @@ export const SETTINGS_SECTIONS = {
     title: "Retention",
     intro:
       "The app deletes old turns of pipeline agents every hour, in small batches. A turn goes when it is older than the days or past the count of its agent. The app also deletes the turns, history and records of a deleted agent soon after the delete. Only you can change these values.",
+  },
+  memoryGuard: {
+    title: "Host memory guard",
+    intro:
+      "Each sandbox run has its own memory limit, but several runs can go at once. The app checks the memory of the host each second. When the host is short of memory, it stops the one-off sandbox run that uses the most memory, so that HA keeps running. After a stop it waits at least 5 s. Only you can change these values.",
   },
   database: {
     title: "Database",

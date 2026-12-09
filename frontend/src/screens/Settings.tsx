@@ -40,6 +40,7 @@ import {
   type ReasoningEffort,
   type CodeRetention,
   type PipelineRetention,
+  type SandboxMemoryGuard,
   type SandboxLimits,
   type ScopedSettings,
   type SettingName,
@@ -205,6 +206,10 @@ function GeneralTab({
           />
           <DatabaseWarning
             key={JSON.stringify(data.settings.database_warning_mb ?? null)}
+            data={data}
+          />
+          <MemoryGuard
+            key={JSON.stringify(data.settings.sandbox_memory_guard ?? null)}
             data={data}
           />
           <Diagnostics />
@@ -1165,9 +1170,11 @@ function WorkspaceQuota({ data }: { data: ScopedSettings }) {
 /** One retention setting: its name, its fields with their bounds, and the
  * text of its section. */
 interface RetentionSpec {
-  name: "code_retention" | "pipeline_retention";
+  name: "code_retention" | "pipeline_retention" | "sandbox_memory_guard";
   fields: readonly [string, number, number][];
   section: { title: string; intro: string };
+  /** The text of the save button. Empty: "Save retention". */
+  save?: string;
 }
 
 const RETENTION_SPECS: readonly RetentionSpec[] = [
@@ -1194,6 +1201,24 @@ const RETENTION_SPECS: readonly RetentionSpec[] = [
     section: SECTION.pipelineRetention,
   },
 ];
+
+/** The host memory guard of the general tab (TASK-189). It has the shape of
+ * a retention setting: an object of numbers, each empty field null. */
+const MEMORY_GUARD_SPEC: RetentionSpec = {
+  name: "sandbox_memory_guard",
+  fields: [
+    ["min_available_mb", 0, 1000000],
+    ["pressure_percent", 0, 100],
+  ] satisfies readonly [keyof SandboxMemoryGuard, number, number][],
+  section: SECTION.memoryGuard,
+  save: "Save memory guard",
+};
+
+function MemoryGuard({ data }: { data: ScopedSettings }) {
+  return has(data, MEMORY_GUARD_SPEC.name) ? (
+    <RetentionForm data={data} spec={MEMORY_GUARD_SPEC} />
+  ) : null;
+}
 
 /** The retention setting of the open tab (TASK-66.16, TASK-219). Each empty
  * field keeps its built-in default. */
@@ -1269,7 +1294,7 @@ function RetentionForm({
         aria-busy={patch.isPending}
         onClick={save}
       >
-        Save retention
+        {spec.save ?? "Save retention"}
       </button>
     </FormSection>
   );

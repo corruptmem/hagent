@@ -45,12 +45,18 @@ from hagent_app.code.contract import (
 from hagent_app.code.declarations import entry_of, get_last_valid
 from hagent_app.code.runtree import RunTree, copy_tree
 from hagent_app.code.test_runs import copy_tree_for_test, uid_key_of_test_runs
-from hagent_app.code.worker import Worker, WorkerConfig, WorkerStartError
+from hagent_app.code.worker import (
+    FILE_LIMIT,
+    Worker,
+    WorkerConfig,
+    WorkerStartError,
+)
 from hagent_app.repos.accepted import AcceptedUnavailableError
 from hagent_app.sandbox.launcher import SANDBOX_PYTHON
-from hagent_app.sandbox.notes import wait_note
+from hagent_app.sandbox.notes import NoteValues, wait_note, worker_limit_note
 from hagent_app.sandbox.service import (
     WAIT_NOTE_SECONDS,
+    EffectiveLimits,
     SandboxBusyError,
     SandboxUnavailableError,
     allow_search,
@@ -87,6 +93,32 @@ class OneOffError(RuntimeError):
 def _tail(data: bytes, limit: int = MAX_OUTPUT_CHARS) -> str:
     text = data.decode("utf-8", "replace")
     return text if len(text) <= limit else text[-limit:]
+
+
+def _note_values(limits: EffectiveLimits, config: WorkerConfig) -> NoteValues:
+    """The values of the limit notes of a one-off worker (TASK-190).
+
+    The worker is one process: its address space limit is
+    ``sandbox.run_memory_mb``, and its thread limit ``worker.processes``.
+    """
+    return NoteValues(
+        processes=config.processes,
+        memory_mb=config.memory_mb,
+        run_memory_mb=config.memory_mb,
+        cpu_seconds=limits.cpu_seconds,
+        wall_seconds=limits.wall_seconds,
+        output_kb=config.output_bytes // 1024,
+        file_bytes=min(FILE_LIMIT, max(config.quota_bytes, 0)),
+        memory_setting="sandbox.run_memory_mb",
+        processes_setting="worker.processes",
+    )
+
+
+def _add_limit_note(data: dict[str, Any], values: NoteValues) -> None:
+    """Add the note of the limit that stopped the worker, if any."""
+    note = worker_limit_note(data.get("limit"), values)
+    if note is not None:
+        data.setdefault("notes", []).append(note)
 
 
 @dataclass(frozen=True, slots=True)
@@ -216,6 +248,7 @@ class OneOffRunner:
                 invocation=run_decl.invocation,
                 one_off=True,
                 interpreter=self.parts.interpreter,
+                memory_guard=sandbox.memory_guard,
             )
             # The one-off workers of one agent share the outer UID of its
             # test runs, so they take turns (TASK-187). A run waits at most
@@ -237,6 +270,7 @@ class OneOffRunner:
                     )
             except SandboxBusyError as err:
                 raise OneOffError(err.code, err.message) from err
+            _add_limit_note(data, _note_values(limits, config))
             if waited > WAIT_NOTE_SECONDS:
                 data.setdefault("notes", []).append(wait_note(waited))
             return data
