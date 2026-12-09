@@ -1,7 +1,14 @@
 // Types of the management API. docs/api.md is the contract.
 
-export type Provider = "openai" | "openrouter";
-export const PROVIDERS: readonly Provider[] = ["openai", "openrouter"];
+export type Provider = "openai" | "openrouter" | "anthropic";
+export const PROVIDERS: readonly Provider[] = [
+  "openai",
+  "openrouter",
+  "anthropic",
+];
+/** The providers with decision models: Anthropic serves chat models only
+ * (TASK-195). */
+export const DECISION_PROVIDERS: readonly Provider[] = ["openai", "openrouter"];
 
 export interface ModelRef {
   provider: Provider;

@@ -28,7 +28,7 @@ from hagent_app.http.errors import ApiError
 from hagent_app.providers.allowed_models import model_key, unknown_message
 from hagent_app.providers.reasoning import EFFORTS
 
-PROVIDERS = ("openai", "openrouter")
+PROVIDERS = ("openai", "openrouter", "anthropic")
 MAX_MODEL_CHARS = 200
 
 

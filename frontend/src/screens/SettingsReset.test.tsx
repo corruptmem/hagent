@@ -92,6 +92,7 @@ function makeSettings(
         default_source: "options",
       },
       openrouter: { set: false, hint: null, source: null },
+      anthropic: { set: false, hint: null, source: null },
     },
     settings: { ...EMPTY, ...settings },
     defaults: DEFAULTS,
@@ -340,8 +341,8 @@ describe("settings defaults", () => {
       names: ["installation_daily_budget_usd"],
       before: { ...EMPTY, installation_daily_budget_usd: 3 },
       after: EMPTY,
-      keys_before: { openai: false, openrouter: false },
-      keys_after: { openai: false, openrouter: false },
+      keys_before: { openai: false, openrouter: false, anthropic: false },
+      keys_after: { openai: false, openrouter: false, anthropic: false },
       restored_from: null,
     };
     const api = settingsApi(

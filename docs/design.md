@@ -89,7 +89,8 @@ rules that the agent writes itself.
   full administration, including changes to automations.
 - R11. The definition can expose the agent to Assist. This is optional and
   off by default.
-- R12. hagent supports OpenAI and OpenRouter.
+- R12. hagent supports OpenAI and OpenRouter, and Anthropic directly for
+  chat models (TASK-195).
 - R13. hagent runs as an HA app.
 - R14. Cost is a primary design goal.
 - R15. The design is generic. No feature exists for one use case only.
@@ -3640,9 +3641,15 @@ to an agent through Assist. `docs/link.md` describes the rule.
   embeddings.
 - **OpenRouter**: chat models through the OpenAI-compatible API, the
   decisions endpoint, which provides Jev, and embeddings.
+- **Anthropic** (provider `anthropic`, TASK-195): Claude chat models
+  through the Anthropic Messages API, with the key of the settings
+  (`api_key.anthropic`), the environment (`HAGENT_ANTHROPIC_API_KEY`) or
+  the options (`anthropic_api_key`). It has no decision models and no
+  embeddings.
 
-Pydantic AI supplies the chat model adapters for both providers:
-`OpenAIResponsesModel` for OpenAI and `OpenRouterModel` for OpenRouter.
+Pydantic AI supplies the chat model adapters: `OpenAIResponsesModel` for
+OpenAI, `OpenRouterModel` for OpenRouter and `AnthropicModel` for
+Anthropic.
 hagent calls the embeddings endpoints of both providers through their
 OpenAI-compatible interface. Each adapter reports token use, cache-read and
 cache-write tokens, and cost for each call. Pydantic AI reports a cost for
@@ -3689,7 +3696,33 @@ with cost 0.
 Decision and embedding requests do not stream. They keep the 60 s read
 timeout of the shared HTTP client. A native compaction request
 (`/responses/compact`) does not stream either. Its read timeout is the
-request limit, and the request limit is also its deadline.
+request limit, and the request limit is also its deadline. An Anthropic
+compaction request (the `compaction` parameter of the Messages API) has
+the same read timeout. Pydantic AI can stream it when the default output
+limit is large, but the caller still gets one response.
+
+Direct Anthropic provider (TASK-195). OpenRouter sends a Claude model the
+OpenAI-style chat API, which cannot carry the Anthropic **on-demand
+compaction** (beta `compact-2026-09-04`). In an on-demand compaction, the
+model writes a summary of the conversation in place of a reply. The
+request is a request of the conversation, so it can read the prompt cache.
+Later requests send the summary in place of the messages before it.
+Pydantic AI sets the profile flag `supports_compaction_on_demand` for the
+Claude models that take it (Claude Opus, Sonnet and Haiku 5.5, among
+others). So `NativeCompaction` and the cache expiry compaction (TASK-99)
+apply to these models on the `anthropic` provider. The same models through
+OpenRouter keep the reset. The live check of the cached price of a
+compaction request, and the comparison of reset and summary on recorded
+histories (`scripts/compaction_compare.py`), are TASK-213. Until then, no
+default changes. The provider has no balance endpoint, so the low credit
+warning (TASK-186) stays an OpenRouter warning: an Anthropic key and a
+failed Anthropic call start no balance read. The meter records an
+Anthropic call as any other call. Pydantic AI gives the input as the sum
+of the uncached input, the cache reads and the cache writes, as the price
+table expects. The early collapse of tool results is not verified on the
+direct provider: its moving cache breakpoint is on the newest full result
+(automatic caching), so a pipeline turn collapses only with
+`tool_results.collapse_unverified_providers`.
 
 Pydantic AI also has decision model classes. `OpenAIDecisionsModel` calls
 the OpenAI Decisions API. `SystemOneModel` calls Jev through a second
@@ -3727,7 +3760,7 @@ calculated costs with `usage.cost` and records a difference.
 Model catalogue (TASK-156). The **model catalogue** lists the chat models
 that the app knows for each provider, with their facts: name, context
 window, prices, reasoning support and first-seen time. It has no store of
-its own. It joins genai-prices (the OpenAI and OpenRouter models), the
+its own. It joins genai-prices (the OpenAI, OpenRouter and Anthropic Claude models), the
 daily OpenRouter model list (the models that genai-prices does not list
 yet, and the context length, reasoning support and first-seen time) and
 the Pydantic AI model profiles (reasoning support and efforts). The app
@@ -3779,6 +3812,7 @@ OpenRouter prompt caching guides):
 | OpenAI before GPT-5.6 | `prompt_cache_retention` | `in_memory`, `24h` (GPT-5.5: `24h` only) | no cache-write charge |
 | OpenRouter, OpenAI GPT-5.6 and later | `prompt_cache_options.ttl` | as OpenAI | as OpenAI |
 | OpenRouter, Anthropic models | `cache_control` with `ttl` | `5m`, `1h` | 1.25x input (5m), 2x (1h) |
+| Anthropic, Claude 3 and later (TASK-195) | `cache_control` with `ttl` | `5m`, `1h` | 1.25x input (5m), 2x (1h) |
 
 A cache read costs 0.1x input (0.05x on some GPT-6.x models). The OpenRouter
 guide does not mention `prompt_cache_retention`, so the app never sends it
@@ -3806,8 +3840,13 @@ unsupported is not sent: the call uses the provider default.
 
 The chat adapter sends the lifetime through the provider-specific Pydantic
 AI model settings: `openai_prompt_cache_options`,
-`openai_prompt_cache_retention`, or the three `openrouter_cache_*`
-settings. It does not use the unified `cache` setting, because that setting
+`openai_prompt_cache_retention`, the three `openrouter_cache_*`
+settings, or (on the direct Anthropic provider)
+`anthropic_cache_tool_definitions`, `anthropic_cache_instructions` and
+`anthropic_cache`. The last one is automatic caching: one top-level
+`cache_control` that caches the messages up to the last block, as the
+unified `cache` setting of Pydantic AI maps it. The request then has 3 of
+the 4 breakpoints that Anthropic allows. It does not use the unified `cache` setting, because that setting
 moves an unsupported value to a near lifetime. A provider-specific setting
 turns off the unified setting of the `Caching` capability for the request.
 On OpenAI, the adapter therefore also sets `openai_cache_instructions`, so
@@ -4048,7 +4087,7 @@ keys to HA and never writes them to logs.
 | A decision call fails. | The runtime retries with backoff. If it still fails, the rule declines, and the router starts an agent turn. |
 | A chat model call fails. | The runtime retries the request with backoff. It never repeats the whole turn. An agent run retries with the Pydantic AI capability `RetryOnModelErrors`. A model that a Pydantic AI capability gives to an agent of its own retries in `RetryingModel`. The wait doubles after each attempt. In an agent run, the wait has jitter. When the provider sends `retry_after`, an agent run waits that long. It does not retry when that wait is longer than `retry_max_delay`. `RetryingModel` adds no jitter to this wait. It reads `retry_after` only for an in-flight 402 (next row). In an agent run, one `chat_request_timeout_seconds` deadline covers all attempts and waits. If the request still fails, the router returns the fallback. |
 | OpenRouter refuses a chat model call with HTTP 402 for the cost of the other open requests (`in_flight_budget_exhausted`, TASK-186). | A second `RetryOnModelErrors` retries only this error. It waits for the `Retry-After` of the error plus a random part of up to half of it, else for a backoff from 5 s with jitter. The random part spreads the retries of agents that got the error at the same moment. It has its own limits: `retry_in_flight_attempts` (default 8) and `retry_in_flight_max_delay` (default 120 s). In an agent run, the `chat_request_timeout_seconds` deadline limits the total wait. `RetryingModel` follows the same rule, with the same jitter, but it has no deadline: the attempt limit and the longest wait limit it. The two capabilities count the attempts of one step together. For example, after 3 in-flight 402s, a 503 is not retried, because the transient retry allows 3 attempts in all. The attempts do not multiply. Every other HTTP 402 fails at once. The turn error and the log name the reason of the 402. |
-| The OpenRouter credit balance is low (TASK-186). | The app reads the balance every 15 minutes, and soon after an HTTP 402. Below the setting `low_credit_threshold_usd` (default 5 USD), HA shows the repair issue `low_credit` through the link. A balance at or above the threshold clears it. |
+| The OpenRouter credit balance is low (TASK-186). | The app reads the balance every 15 minutes, and soon after an OpenRouter HTTP 402. OpenAI and Anthropic have no balance endpoint, so they give no warning (TASK-195). Below the setting `low_credit_threshold_usd` (default 5 USD), HA shows the repair issue `low_credit` through the link. A balance at or above the threshold clears it. |
 | A chat model stream stops. | No chunk for `chat_read_timeout_seconds`: the call fails with a timeout and the runtime retries it. A request that runs longer than `chat_request_timeout_seconds` fails with `ModelRequestTimeout`, with no retry. After the first chunk, a stopped stream with no usage costs an estimate from the input and the streamed output, at most the reservation (section 16). |
 | The embedding provider fails. | Search falls back to keyword search. The runtime embeds the queued texts later. |
 | A rule fails. | The runtime records the error against the rule, and starts an agent turn. |
@@ -4369,7 +4408,7 @@ primitives. None of this logic is part of hagent.
 | Question | Decision |
 |---|---|
 | Runtime location | An HA app. |
-| Providers | OpenAI and OpenRouter. |
+| Providers | OpenAI and OpenRouter; Anthropic directly for chat models (TASK-195). |
 | Installation | By hand for the first version. |
 | Where agents are defined | In the app, through its own management UI. The integration creates one HA device per agent automatically. |
 | AI Task entity | Each agent exposes one, with the `GENERATE_DATA`, `SUPPORT_ATTACHMENTS` and `EVALUATE` features. |

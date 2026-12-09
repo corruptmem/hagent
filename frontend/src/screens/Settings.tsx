@@ -15,6 +15,7 @@ import {
   settingsQuery,
 } from "../api/queries";
 import {
+  DECISION_PROVIDERS,
   PROVIDERS,
   type CacheLifetime,
   type CacheLifetimeEntry,
@@ -80,6 +81,7 @@ function text(path: string) {
 const PROVIDER_NAMES: Record<Provider, string> = {
   openai: "OpenAI",
   openrouter: "OpenRouter",
+  anthropic: "Anthropic",
 };
 
 /** The settings area (design section 7.2). */
@@ -1953,7 +1955,7 @@ function DecisionModels({ data }: { data: SettingsResponse }) {
                 );
               }}
             >
-              {PROVIDERS.map((p) => (
+              {DECISION_PROVIDERS.map((p) => (
                 <option key={p} value={p}>
                   {PROVIDER_NAMES[p]}
                 </option>

@@ -377,7 +377,7 @@ export const DEFINITION_FIELDS: Record<string, FieldText> = {
   },
   "capabilities.native_compaction": {
     label: "Provider compaction",
-    help: "Code agents only. When the context is above its target, the provider compacts the history where the model supports it (OpenAI Responses). Other models use the compaction of the app. The compaction call counts against the agent budget. On by default.",
+    help: "Code agents only. When the context is above its target, the provider compacts the history where the model supports it (OpenAI Responses, and Claude models on the direct Anthropic provider). Other models, also Claude models through OpenRouter, use the compaction of the app. The compaction call counts against the agent budget. On by default.",
   },
   "capabilities.cache_expiry_compaction": {
     label: "Compaction before the cache expires",
@@ -818,6 +818,10 @@ export const SETTINGS_FIELDS: Record<string, FieldText> = {
   "api_key.openrouter": {
     label: "OpenRouter",
     help: "The key for chat, decision and embedding calls through OpenRouter.",
+  },
+  "api_key.anthropic": {
+    label: "Anthropic",
+    help: "The key for chat calls to Claude models through the Anthropic API. Claude models there compact the history at the provider, where the agent allows it. Anthropic has no decision models and no embeddings, and the app reads no credit balance for it.",
   },
   "embedding.provider": {
     label: "Provider",

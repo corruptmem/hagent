@@ -191,14 +191,20 @@ class DecisionModelRef(_Model):
     model: ModelName
 
 
-class ModelRef(DecisionModelRef):
+class ModelRef(_Model):
     """A chat model and its provider (design section 16).
+
+    The chat providers include ``anthropic``, the direct Anthropic API
+    (TASK-195). It has no decision endpoint, so ``DecisionModelRef`` does
+    not take it.
 
     ``reasoning_effort`` is the reasoning effort of the calls to the model
     (``providers/reasoning.py``). ``None`` sends nothing, so the provider
     default applies.
     """
 
+    provider: Literal["openai", "openrouter", "anthropic"]
+    model: ModelName
     reasoning_effort: ReasoningEffort | None = None
 
 

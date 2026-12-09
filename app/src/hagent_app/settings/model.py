@@ -250,7 +250,7 @@ class DecisionModelEntry(_Strict):
 class JobModelEntry(_Strict):
     """The default model of a job of a code agent (TASK-168)."""
 
-    provider: Literal["openai", "openrouter"]
+    provider: Literal["openai", "openrouter", "anthropic"]
     model: Annotated[str, Field(min_length=1, max_length=200, pattern=r"^\S+$")]
     reasoning_effort: ReasoningEffort | None = None
 

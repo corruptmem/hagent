@@ -143,6 +143,12 @@ function settings(): SettingsResponse {
         source: null,
         default_source: null,
       },
+      anthropic: {
+        set: false,
+        hint: null,
+        source: null,
+        default_source: null,
+      },
     },
     // Rows in each list, so that each row control renders.
     settings: {

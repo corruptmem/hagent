@@ -811,6 +811,7 @@ export const SETTINGS: SettingsResponse = {
       source: "environment",
       default_source: "environment",
     },
+    anthropic: { set: false, hint: null, source: null, default_source: null },
   },
   settings: {
     ...SETTING_DEFAULTS,
@@ -831,8 +832,8 @@ export const SETTINGS_HISTORY: SettingsHistoryEntry[] = [
     names: ["installation_daily_budget_usd"],
     before: { ...SETTINGS.settings, installation_daily_budget_usd: 5 },
     after: SETTINGS.settings,
-    keys_before: { openai: true, openrouter: true },
-    keys_after: { openai: true, openrouter: true },
+    keys_before: { openai: true, openrouter: true, anthropic: false },
+    keys_after: { openai: true, openrouter: true, anthropic: false },
     restored_from: null,
   },
   {
@@ -843,8 +844,8 @@ export const SETTINGS_HISTORY: SettingsHistoryEntry[] = [
     names: ["code_agents"],
     before: { ...SETTINGS.settings, code_agents: false },
     after: SETTINGS.settings,
-    keys_before: { openai: true, openrouter: true },
-    keys_after: { openai: true, openrouter: true },
+    keys_before: { openai: true, openrouter: true, anthropic: false },
+    keys_after: { openai: true, openrouter: true, anthropic: false },
     restored_from: null,
   },
   {
@@ -855,8 +856,8 @@ export const SETTINGS_HISTORY: SettingsHistoryEntry[] = [
     names: [],
     before: SETTINGS.settings,
     after: SETTINGS.settings,
-    keys_before: { openai: false, openrouter: true },
-    keys_after: { openai: true, openrouter: true },
+    keys_before: { openai: false, openrouter: true, anthropic: false },
+    keys_after: { openai: true, openrouter: true, anthropic: false },
     restored_from: null,
   },
 ];

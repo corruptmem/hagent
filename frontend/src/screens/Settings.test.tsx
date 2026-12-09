@@ -49,6 +49,7 @@ function makeSettings(
     keys: {
       openai: { set: true, hint: "…abcd", source: "options" },
       openrouter: { set: false, hint: null, source: null },
+      anthropic: { set: false, hint: null, source: null },
     },
     settings: empty,
     defaults: {
@@ -107,6 +108,7 @@ describe("settings", () => {
               keys: {
                 openai: { set: true, hint: "…abcd", source: "options" },
                 openrouter: { set: true, hint: "…wxyz", source: "settings" },
+                anthropic: { set: false, hint: null, source: null },
               },
             }),
           )
@@ -117,6 +119,10 @@ describe("settings", () => {
       "Key …abcd from the app options",
     );
     expect(screen.getByTestId("key-status-openrouter")).toHaveTextContent(
+      "No key",
+    );
+    // TASK-195: the direct Anthropic provider has a key field too.
+    expect(screen.getByTestId("key-status-anthropic")).toHaveTextContent(
       "No key",
     );
     const input = screen.getByLabelText("OpenRouter");
@@ -486,6 +492,13 @@ describe("settings", () => {
       screen.getAllByText("gpt-6-luna", { exact: false }).length,
     ).toBeGreaterThan(0);
     await userEvent.click(screen.getByRole("button", { name: "Add model" }));
+    // TASK-195: Anthropic serves chat models only, so no decision model.
+    const decisionProvider = screen.getByLabelText("Decision provider 1");
+    expect(
+      Array.from(decisionProvider.querySelectorAll("option")).map(
+        (o) => o.textContent,
+      ),
+    ).toEqual(["OpenAI", "OpenRouter"]);
     await userEvent.type(
       screen.getByLabelText("Decision model 1"),
       "vendor/new-1",

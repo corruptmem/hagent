@@ -15,14 +15,24 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any, Literal, Protocol
 
-Provider = Literal["openai", "openrouter"]
-PROVIDERS: tuple[Provider, ...] = ("openai", "openrouter")
+Provider = Literal["openai", "openrouter", "anthropic"]
+PROVIDERS: tuple[Provider, ...] = ("openai", "openrouter", "anthropic")
+# The providers that serve chat models only (TASK-195): no decision models
+# and no embeddings.
+CHAT_ONLY_PROVIDERS: frozenset[Provider] = frozenset({"anthropic"})
 
+# The Anthropic SDK adds ``/v1/messages`` to its base URL, so the Anthropic
+# base URL has no ``/v1``.
 DEFAULT_BASE_URLS: Mapping[Provider, str] = {
     "openai": "https://api.openai.com/v1",
     "openrouter": "https://openrouter.ai/api/v1",
+    "anthropic": "https://api.anthropic.com",
 }
-KEY_ENV = {"openai": "HAGENT_OPENAI_API_KEY", "openrouter": "HAGENT_OPENROUTER_API_KEY"}
+KEY_ENV: Mapping[Provider, str] = {
+    "openai": "HAGENT_OPENAI_API_KEY",
+    "openrouter": "HAGENT_OPENROUTER_API_KEY",
+    "anthropic": "HAGENT_ANTHROPIC_API_KEY",
+}
 
 
 class Secret:
@@ -56,7 +66,9 @@ class Secret:
 class ProvidersConfig:
     """The ``providers`` section of ``options.json``.
 
-    - ``openai_api_key``, ``openrouter_api_key``: the API keys.
+    - ``openai_api_key``, ``openrouter_api_key``, ``anthropic_api_key``: the
+      API keys. The ``anthropic`` provider (TASK-195) is the direct
+      Anthropic Messages API. It serves chat models only.
     - ``base_urls``: replace the API base URL of a provider (for tests or a
       proxy).
     - ``decision_models``: extra decision models, as ``{"model": ...,
@@ -110,6 +122,7 @@ class ProvidersConfig:
 
     openai_api_key: str = field(default="", repr=False)
     openrouter_api_key: str = field(default="", repr=False)
+    anthropic_api_key: str = field(default="", repr=False)
     base_urls: Mapping[str, str] = field(default_factory=dict)
     decision_models: list[Mapping[str, Any]] = field(default_factory=list)
     price_overrides: Mapping[str, Mapping[str, Any]] = field(default_factory=dict)
@@ -134,6 +147,15 @@ class ProvidersConfig:
         return self.base_urls.get(provider, DEFAULT_BASE_URLS[provider]).rstrip("/")
 
 
+def configured_keys(config: ProvidersConfig) -> list[tuple[Provider, str]]:
+    """The key of each provider in the options (empty when not set)."""
+    return [
+        ("openai", config.openai_api_key),
+        ("openrouter", config.openrouter_api_key),
+        ("anthropic", config.anthropic_api_key),
+    ]
+
+
 class KeySource(Protocol):
     """Gives the API key of a provider."""
 
@@ -144,8 +166,8 @@ class KeySource(Protocol):
 class ConfigKeySource:
     """Reads the keys from ``ProvidersConfig`` and the environment.
 
-    ``HAGENT_OPENAI_API_KEY`` and ``HAGENT_OPENROUTER_API_KEY`` override the
-    options, for development.
+    ``HAGENT_OPENAI_API_KEY``, ``HAGENT_OPENROUTER_API_KEY`` and
+    ``HAGENT_ANTHROPIC_API_KEY`` override the options, for development.
     """
 
     def __init__(
@@ -153,10 +175,7 @@ class ConfigKeySource:
     ) -> None:
         env = os.environ if env is None else env
         self._keys: dict[str, Secret] = {}
-        for provider, configured in (
-            ("openai", config.openai_api_key),
-            ("openrouter", config.openrouter_api_key),
-        ):
+        for provider, configured in configured_keys(config):
             value = env.get(KEY_ENV[provider]) or configured
             if value:
                 self._keys[provider] = Secret(value)

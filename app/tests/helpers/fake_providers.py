@@ -31,7 +31,13 @@ FIXTURES = Path(__file__).parent.parent / "fixtures" / "providers"
 
 OPENAI_BASE = "https://api.openai.test/v1"
 OPENROUTER_BASE = "https://openrouter.test/api/v1"
-BASE_URLS = {"openai": OPENAI_BASE, "openrouter": OPENROUTER_BASE}
+# The Anthropic SDK adds ``/v1/messages`` (TASK-195).
+ANTHROPIC_BASE = "https://api.anthropic.test"
+BASE_URLS = {
+    "openai": OPENAI_BASE,
+    "openrouter": OPENROUTER_BASE,
+    "anthropic": ANTHROPIC_BASE,
+}
 
 
 def fixture(name: str) -> dict[str, Any]:
@@ -151,7 +157,61 @@ def sse_from_json(body: dict[str, Any]) -> str | None:
         return _responses_sse(body)
     if body.get("object") == "chat.completion":
         return _chat_sse(body)
+    if body.get("type") == "message":
+        return _anthropic_sse(body)
     return None
+
+
+def _anthropic_sse(body: dict[str, Any]) -> str:
+    """The events of an Anthropic Messages response (TASK-195): each block
+    starts in full, but a text block and a tool call send their text and
+    their input in one delta. The usage comes in ``message_start`` and
+    ``message_delta``."""
+    usage = dict(body["usage"])
+    start = {**body, "content": [], "stop_reason": None, "usage": usage}
+    events: list[tuple[str, dict[str, Any]]] = [
+        ("message_start", {"type": "message_start", "message": start})
+    ]
+    for index, block in enumerate(body["content"]):
+        first = dict(block)
+        delta: dict[str, Any] | None = None
+        if block["type"] == "text":
+            first["text"] = ""
+            delta = {"type": "text_delta", "text": block["text"]}
+        elif block["type"] == "tool_use":
+            first["input"] = {}
+            delta = {
+                "type": "input_json_delta",
+                "partial_json": json.dumps(block["input"]),
+            }
+        events.append(
+            (
+                "content_block_start",
+                {"type": "content_block_start", "index": index, "content_block": first},
+            )
+        )
+        if delta is not None:
+            events.append(
+                (
+                    "content_block_delta",
+                    {"type": "content_block_delta", "index": index, "delta": delta},
+                )
+            )
+        events.append(
+            ("content_block_stop", {"type": "content_block_stop", "index": index})
+        )
+    events.append(
+        (
+            "message_delta",
+            {
+                "type": "message_delta",
+                "delta": {"stop_reason": body["stop_reason"], "stop_sequence": None},
+                "usage": {"output_tokens": usage["output_tokens"]},
+            },
+        )
+    )
+    events.append(("message_stop", {"type": "message_stop"}))
+    return "".join(_sse(data, name) for name, data in events)
 
 
 def _responses_sse(body: dict[str, Any]) -> str:

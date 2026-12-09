@@ -38,8 +38,9 @@ Terms:
   (``--grade-model``) is optional. Its result is a separate column.
 
 The script reads API keys only from the environment: ``HAGENT_OPENAI_API_KEY``
-(else ``OPENAI_API_KEY``) and ``HAGENT_OPENROUTER_API_KEY`` (else
-``OPENROUTER_API_KEY``). It writes ``report.md`` and ``rows.json`` to
+(else ``OPENAI_API_KEY``), ``HAGENT_OPENROUTER_API_KEY`` (else
+``OPENROUTER_API_KEY``) and ``HAGENT_ANTHROPIC_API_KEY`` (else
+``ANTHROPIC_API_KEY``, TASK-195). It writes ``report.md`` and ``rows.json`` to
 ``--out``. Keep the output and the histories out of the repository.
 """
 
@@ -62,7 +63,12 @@ from typing import Any, cast
 
 from hagent_app.code.context import clamp
 from hagent_app.providers.chat import build_chat_model, reported_cost, token_usage
-from hagent_app.providers.config import KEY_ENV, ConfigKeySource, ProvidersConfig
+from hagent_app.providers.config import (
+    KEY_ENV,
+    ConfigKeySource,
+    Provider,
+    ProvidersConfig,
+)
 from hagent_app.providers.errors import PriceUnknownError
 from hagent_app.providers.prices import PriceTable
 from pydantic_ai.messages import (
@@ -77,7 +83,12 @@ from pydantic_ai.messages import (
     ToolCallPart,
     UserPromptPart,
 )
-from pydantic_ai.models import Model, ModelRequestParameters, StreamedResponse
+from pydantic_ai.models import (
+    Model,
+    ModelRequestContext,
+    ModelRequestParameters,
+    StreamedResponse,
+)
 from pydantic_ai.models.wrapper import WrapperModel
 from pydantic_ai.settings import ModelSettings
 from pydantic_ai.usage import RunUsage
@@ -99,12 +110,17 @@ SUMMARY_METADATA_KEY = "pydantic-ai-harness.compaction.summary.v1"
 # The context of a stored history (as FileStepStore validates a snapshot).
 STORED_HISTORY_CONTEXT = {"pydantic_ai": {"rebuild_unrecorded_tool_files": True}}
 # The SDK default key variable of each provider, after the hagent variable.
-SDK_KEY_ENV = {"openai": "OPENAI_API_KEY", "openrouter": "OPENROUTER_API_KEY"}
+SDK_KEY_ENV = {
+    "openai": "OPENAI_API_KEY",
+    "openrouter": "OPENROUTER_API_KEY",
+    "anthropic": "ANTHROPIC_API_KEY",
+}
 # The price provider of each model provider (the app meters decisions as
 # "openai-decisions").
 PRICE_PROVIDERS = {
     "openai": ("openai",),
     "openrouter": ("openrouter",),
+    "anthropic": ("anthropic",),
     "openai-decisions": ("openai-decisions", "openai"),
 }
 MODEL_PROVIDERS = tuple(PRICE_PROVIDERS)
@@ -226,12 +242,14 @@ def build_model(spec: str, env: Mapping[str, str] | None = None) -> Model:
             name, provider=OpenAIProvider(api_key=keys.get(KEY_ENV["openai"]))
         )
     config = ProvidersConfig()
+    chat_provider: Provider = cast("Provider", provider)
     return build_chat_model(
-        "openai" if provider == "openai" else "openrouter",
+        chat_provider,
         name,
         ConfigKeySource(config, env=keys),
         config,
         read_timeout=config.chat_read_timeout_seconds,
+        compaction_timeout=config.chat_request_timeout_seconds,
     )
 
 
@@ -362,6 +380,16 @@ class MeteredModel(WrapperModel):
         ) as stream:
             yield stream
         self._record(stream.get())
+
+    async def compact_messages(
+        self, request_context: ModelRequestContext, *, instructions: str | None = None
+    ) -> ModelResponse:
+        """An on-demand compaction (TASK-195) is one metered request."""
+        response = await self.wrapped.compact_messages(
+            request_context, instructions=instructions
+        )
+        self._record(response)
+        return response
 
 
 @dataclass(slots=True)

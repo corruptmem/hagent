@@ -460,8 +460,9 @@ class CompactionPurposeModel(WrapperModel):
 
 
 def supports_native_compaction(model: Model) -> bool:
-    """True when the provider of ``model`` compacts on demand (the OpenAI
-    Responses API)."""
+    """True when the provider of ``model`` compacts on demand: the OpenAI
+    Responses API, or a Claude model on the direct Anthropic provider
+    (TASK-195). OpenRouter models, also its Claude models, do not."""
     return bool(model.profile.get("supports_compaction_on_demand", False))
 
 

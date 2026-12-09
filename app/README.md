@@ -1660,9 +1660,11 @@ Rules:
   `providers/chat.py`.
 - Code reads the keys through a `KeySource`. In the app it is the
   `SettingsKeySource` of the settings area: the key from the UI, then
-  `HAGENT_OPENAI_API_KEY` and `HAGENT_OPENROUTER_API_KEY`, then the
+  `HAGENT_OPENAI_API_KEY`, `HAGENT_OPENROUTER_API_KEY` and
+  `HAGENT_ANTHROPIC_API_KEY`, then the
   `providers` section of `options.json`. A key goes only into the
-  `Authorization` header of a provider request. Error texts pass through
+  `Authorization` header (Anthropic: as the SDK sends it) of a provider
+  request. Error texts pass through
   `redact`.
 - With a `SettingsComponent`, the budgets, the price overrides, the
   decision models and `genai_prices_auto_update` come from the settings,
@@ -1710,5 +1712,6 @@ Outside an app container, set these environment variables:
 | `HAGENT_LOG_LEVEL` | The log level. | `INFO` |
 | `HAGENT_OPENAI_API_KEY` | The OpenAI API key. | the `providers` option |
 | `HAGENT_OPENROUTER_API_KEY` | The OpenRouter API key. | the `providers` option |
+| `HAGENT_ANTHROPIC_API_KEY` | The Anthropic API key (TASK-195). | the `providers` option |
 
 Never commit a token or an `.env` file.

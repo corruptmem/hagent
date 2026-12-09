@@ -231,6 +231,9 @@ class ProvidersComponent:
         watcher.start()
 
     def _payment_required(self, provider: str) -> None:
+        """Read the OpenRouter balance soon after a payment failure there.
+        A provider with no balance endpoint (``openai``, ``anthropic``)
+        changes nothing: its failure shows only in the call record."""
         if provider == "openrouter" and self.credits is not None:
             self.credits.kick()
 
@@ -254,11 +257,13 @@ class ProvidersComponent:
 
     def _credits_on_settings(self, names: frozenset[str]) -> None:
         """Check the low credit state again with the new threshold. A change
-        of an API key reads the balance soon, not after 15 minutes."""
+        of the OpenRouter key reads the balance soon, not after 15 minutes.
+        The key of another provider does not: only OpenRouter has a balance
+        endpoint (TASK-195)."""
         if self.credits is None:
             return
         self.credits.recheck()
-        if any(name.startswith(_KEY_SETTING_PREFIX) for name in names):
+        if f"{_KEY_SETTING_PREFIX}openrouter" in names:
             self.credits.kick()
 
     def _set_cache(self, config: ProvidersConfig) -> None:

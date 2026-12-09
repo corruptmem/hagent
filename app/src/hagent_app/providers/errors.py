@@ -19,6 +19,8 @@ from pydantic_ai.exceptions import (
 
 # The response header with the request ID of OpenAI and of OpenRouter.
 REQUEST_ID_HEADER = "x-request-id"
+# The response header with the request ID of Anthropic (TASK-195).
+ANTHROPIC_REQUEST_ID_HEADER = "request-id"
 # The exception attribute that holds a request ID that the app attaches.
 _REQUEST_ID_ATTR = "hagent_request_id"
 # The longest request ID that the app keeps.
@@ -85,13 +87,16 @@ class BudgetExceededError(ProviderError):
 def request_id_of(headers: Any) -> str | None:
     """The request ID in ``headers`` (a mapping), or ``None``.
 
-    The provider request ID is the ``x-request-id`` response header. The
-    support of the provider finds a request by it.
+    The provider request ID is the ``x-request-id`` response header
+    (Anthropic: ``request-id``). The support of the provider finds a
+    request by it.
     """
     if headers is None:
         return None
     try:
-        value = headers.get(REQUEST_ID_HEADER)
+        value = headers.get(REQUEST_ID_HEADER) or headers.get(
+            ANTHROPIC_REQUEST_ID_HEADER
+        )
     except AttributeError:
         return None
     return _clean(value)

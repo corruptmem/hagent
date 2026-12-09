@@ -626,7 +626,7 @@ DEFAULT_LIST_LIMIT = 50
 class ListModelsArgs(Args):
     """Arguments of ``self.list_models``."""
 
-    provider: Literal["openai", "openrouter"] | None = None
+    provider: Literal["openai", "openrouter", "anthropic"] | None = None
     text: Annotated[str, StringConstraints(max_length=200)] | None = None
     reasoning: bool | None = None
     limit: Annotated[int, Field(ge=1, le=MAX_LIST_LIMIT)] = DEFAULT_LIST_LIMIT
@@ -645,7 +645,7 @@ class SelfListModels(Tool):
         "provider_error PriceUnknownError), reasoning support and efforts, "
         "the first-seen time, and 'allowed' (false: the installation setting "
         "allowed_models refuses calls to it). Optional filters: provider "
-        "(openai or openrouter), text (matches the ID or the name), "
+        "(openai, openrouter or anthropic), text (matches the ID or the name), "
         "reasoning (true: only models that take a reasoning effort), and "
         f"limit (1 to {MAX_LIST_LIMIT}, default {DEFAULT_LIST_LIMIT}). "
         "'total' counts the matches before the limit; 'sources' gives the "

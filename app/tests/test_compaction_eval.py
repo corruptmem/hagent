@@ -556,7 +556,13 @@ def test_models_come_from_the_environment() -> None:
     with pytest.raises(ValueError, match="provider:model"):
         ce.parse_model_spec("gpt-test")
     with pytest.raises(ValueError, match="provider:model"):
-        ce.parse_model_spec("anthropic:claude")
+        ce.parse_model_spec("vertex:gemini")
+    # TASK-195: the direct Anthropic provider, with the SDK key variable.
+    claude = ce.build_model(
+        "anthropic:claude-opus-5-5", {"ANTHROPIC_API_KEY": "sk-ant"}
+    )
+    assert claude.model_name == "claude-opus-5-5"
+    assert claude.profile.get("supports_compaction_on_demand")
 
 
 async def test_metered_model_prices_each_request() -> None:

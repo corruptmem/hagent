@@ -134,8 +134,16 @@ async def test_history_records_each_change_without_key_values(env: Env) -> None:
     assert change["before"]["pin_notify"] is None
     assert change["after"]["pin_notify"] == PIN_NOTIFY
     assert key_set["names"] == ["api_key.openai"]
-    assert key_set["keys_before"] == {"openai": False, "openrouter": False}
-    assert key_set["keys_after"] == {"openai": True, "openrouter": False}
+    assert key_set["keys_before"] == {
+        "openai": False,
+        "openrouter": False,
+        "anthropic": False,
+    }
+    assert key_set["keys_after"] == {
+        "openai": True,
+        "openrouter": False,
+        "anthropic": False,
+    }
     assert reset["keys_after"]["openai"] is False
     assert all(v is None for v in reset["after"].values())
     assert NEW_KEY not in json.dumps(body)

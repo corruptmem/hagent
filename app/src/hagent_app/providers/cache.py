@@ -15,8 +15,8 @@ on the provider and on the model generation:
   confirm that OpenRouter passes this field through, so the form is for
   the ``openai`` provider only.
 - ``anthropic_cache_control``: ``cache_control`` with a ``ttl`` on the
-  cache breakpoints (Anthropic models through OpenRouter). Values ``5m``
-  and ``1h``.
+  cache breakpoints (Anthropic models through OpenRouter, and the direct
+  ``anthropic`` provider, TASK-195). Values ``5m`` and ``1h``.
 
 The **lifetime table** says which models support which lifetimes, in
 which request form, and what a cache write costs for each lifetime (a
@@ -63,7 +63,7 @@ FORM_LIFETIMES: Mapping[str, tuple[CacheLifetime, ...]] = {
 FORM_PROVIDERS: Mapping[str, frozenset[str]] = {
     "openai_ttl": frozenset({"openai", "openrouter"}),
     "openai_retention": frozenset({"openai"}),
-    "anthropic_cache_control": frozenset({"openrouter"}),
+    "anthropic_cache_control": frozenset({"openrouter", "anthropic"}),
 }
 
 LIFETIME_LABELS: Mapping[str, str] = {
@@ -233,7 +233,8 @@ def rule_entry(provider: str, model: str) -> CacheEntry | None:  # noqa: PLR0911
     - OpenAI GPT-5.5 (``gpt-5.5``, ``gpt-5.5-mini``): ``openai_retention``
       with ``24h`` only, only directly.
     - Anthropic Claude 3 and later through OpenRouter
-      (``anthropic/claude-*``): ``anthropic_cache_control``.
+      (``anthropic/claude-*``) and directly (``claude-*``, TASK-195):
+      ``anthropic_cache_control``.
 
     An OpenAI rule covers only known shapes of an ID: the base model, the
     ``-mini`` and ``-nano`` sizes, a named tier of GPT-5.6 and later
@@ -245,6 +246,10 @@ def rule_entry(provider: str, model: str) -> CacheEntry | None:  # noqa: PLR0911
     Other models have no rule: they have no lifetime choice.
     """
     name = model
+    if provider == "anthropic":
+        if not name.startswith("claude-"):
+            return None
+        return _ANTHROPIC if _claude_rule(f"anthropic/{name}") else None
     if provider == "openrouter":
         name = model.partition(":")[0]
         if name.startswith("anthropic/claude-"):
@@ -355,6 +360,8 @@ def request_settings(entry: CacheEntry, lifetime: str, provider: str) -> dict[st
     instruction breakpoint that the capability adds. Through OpenRouter, the
     capability adds no breakpoint for OpenAI models, and no source confirms
     that OpenRouter takes one, so only ``prompt_cache_options`` is sent.
+    The Anthropic form uses three of the four breakpoints that Anthropic
+    allows in one request.
     """
     if entry.form == "openai_ttl":
         # mode "implicit" is the OpenAI default and what the Caching
@@ -368,7 +375,16 @@ def request_settings(entry: CacheEntry, lifetime: str, provider: str) -> dict[st
     if entry.form == "openai_retention":
         return {"openai_prompt_cache_retention": lifetime}
     # anthropic_cache_control: a breakpoint after the tools, after the
-    # instructions and on the last message, each with the lifetime.
+    # instructions and on the last message, each with the lifetime. The
+    # direct provider takes the Anthropic settings of Pydantic AI, as its
+    # unified ``cache`` setting maps them: automatic caching
+    # (``anthropic_cache``, a top-level ``cache_control``) for the messages.
+    if provider == "anthropic":
+        return {
+            "anthropic_cache_tool_definitions": lifetime,
+            "anthropic_cache_instructions": lifetime,
+            "anthropic_cache": lifetime,
+        }
     return {
         "openrouter_cache_tool_definitions": lifetime,
         "openrouter_cache_instructions": lifetime,
