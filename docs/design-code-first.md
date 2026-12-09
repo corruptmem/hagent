@@ -2274,8 +2274,7 @@ holds the runner. The app binds it to the wake service at start.
     it, and escaped twice. It works on the parsed value before the writer
     makes its JSON. Each writer reads the list of values at each write, so
     a key that the operator adds during a run is replaced from the next
-    write on. The model still gets the tool result unchanged in the turn.
-    The next turn continues from the redacted snapshot. A value of less
+    write on. The next turn continues from the redacted snapshot. A value of less
     than 8 characters is not replaced. A file that the agent writes itself
     (memory, knowledge, the plan, the goal) gets no redaction.
 
@@ -2288,9 +2287,25 @@ holds the runner. The app binds it to the wake service at start.
       to escape, and a value split across two fields. A value with a
       prefix (`Bearer `) and a URL-safe value match as they are.
     - Prompt cache: a redacted snapshot changes the history that the next
-      turn sends. The prompt cache misses from the first redacted message.
-      This occurs only when a tool result or a message holds a secret
-      value.
+      turn sends when a model message holds a secret value. The prompt
+      cache then misses from that message. A tool result does not cause
+      this miss (TASK-215, below).
+  - Rule (TASK-215): no secret value in a tool result reaches the model.
+    `HagentOutputLimits` (`code/capabilities.py`) replaces the same values
+    in each tool result first, before its bands cut or spill the result.
+    So the model, the spill store and the brain files never hold a secret
+    value, also not a part of a value that crosses the cut to 8,000
+    characters or the preview of a spill. The rule applies to the turn, to
+    the helper agent of the sub-agents and to the tool calls of the code
+    of `run_code`. A `ToolReturn` keeps its type: its value and its text
+    content lose the values, and its metadata (which no model gets) stays.
+    The replacement is the fixed text `[redacted]`. So the tool result in
+    the history has the same text in each later request, and the redacted
+    snapshot that the next turn loads holds the same text: the prompt
+    cache prefix stays stable. The capabilities run their
+    `after_tool_execute` hooks in reverse order, so the work log and the
+    step persistence, which come before the limits in the list, get the
+    redacted result too.
   - A **reset** (harness `ResetCompaction`, TASK-167) clears the history
     down to the user prompts of the current run and the newest 2 messages. It adds a notice: the
     history before this point was cleared, and the earlier work is in the

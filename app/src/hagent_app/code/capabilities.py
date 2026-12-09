@@ -42,7 +42,14 @@ Safety rules:
 from __future__ import annotations
 
 import json
-from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
+from collections.abc import (
+    AsyncIterator,
+    Awaitable,
+    Callable,
+    Iterable,
+    Mapping,
+    Sequence,
+)
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
 from contextvars import ContextVar
@@ -65,6 +72,7 @@ from pydantic_ai.capabilities import (
     WebFetch,
     WebSearch,
 )
+from pydantic_ai.messages import ToolReturn
 from pydantic_ai.models.wrapper import WrapperModel
 from pydantic_ai.native_tools import WebFetchTool, WebSearchTool
 from pydantic_ai.tools import DeferredToolResults, ToolDenied
@@ -100,6 +108,7 @@ from pydantic_ai_harness.tool_output_limits import (
 from pydantic_ai_harness.trajectory_judge import TrajectoryJudge
 
 from hagent_app.agents.definition import ModelRef
+from hagent_app.code.redaction import SecretRedactor
 from hagent_app.providers.allowed_models import model_key
 from hagent_app.providers.errors import ProviderError
 from hagent_app.providers.meter import current_purpose
@@ -581,7 +590,16 @@ def nested_in_run_code(ctx: RunContext[None], call: ToolCallPart) -> bool:
 
 @dataclass
 class HagentOutputLimits(ToolOutputLimits[None]):
-    """The harness ``ToolOutputLimits`` with three hagent rules (TASK-173).
+    """The harness ``ToolOutputLimits`` with four hagent rules (TASK-173,
+    TASK-215).
+
+    - Each result loses the forms of the secret values (``secrets``, the
+      link secret, the HA token and the API keys) first, before each other
+      rule (``code/redaction.py``). So the model, the spill store and the
+      brain files never get a secret, also not a part of a secret that a
+      band cuts. The replacement is a fixed text, so the same result gives
+      the same text in each request, and the prompt cache prefix stays
+      stable. This applies to a tool call of the code of ``run_code`` too.
 
     - A tool call of the code of ``run_code`` keeps its full result. The
       harness runs the capability hooks for these nested calls too, so
@@ -596,7 +614,42 @@ class HagentOutputLimits(ToolOutputLimits[None]):
       the original text.
     - A page of ``read_tool_result`` or ``grep_tool_result`` stays below
       the band (``_page``). The harness allows 50,000 characters.
+
+    The capabilities run their ``after_tool_execute`` hooks in reverse
+    order, so the capabilities before this one in the list (the step
+    persistence, the work log) get the redacted result.
     """
+
+    # The secret values now (``ConversationParts.secrets``), read at each
+    # result, so that a new key is redacted from the next result on.
+    secrets: Callable[[], Iterable[str]] = field(default=tuple, repr=False)
+    _redactor: SecretRedactor | None = field(
+        default=None, init=False, repr=False, compare=False
+    )
+
+    def redact(self, result: Any) -> Any:
+        """``result`` with each form of a secret value replaced. A
+        ``ToolReturn`` keeps its type: its value and its text content are
+        redacted, its metadata goes to no model and stays."""
+        if self._redactor is None:
+            self._redactor = SecretRedactor(self.secrets)
+        redactor = self._redactor
+        if isinstance(result, ToolReturn):
+            content = result.content
+            if isinstance(content, str):
+                content = redactor.text(content)
+            elif content is not None:
+                content = [
+                    redactor.text(c) if isinstance(c, str) else c for c in content
+                ]
+            return replace(
+                result,
+                return_value=self.redact(result.return_value),
+                content=content,
+            )
+        if isinstance(result, str):
+            return redactor.text(result)
+        return redactor.value(result)
 
     async def after_tool_execute(
         self,
@@ -607,6 +660,7 @@ class HagentOutputLimits(ToolOutputLimits[None]):
         args: dict[str, Any],
         result: Any,
     ) -> Any:
+        result = self.redact(result)
         if nested_in_run_code(ctx, call):
             return result
         if tool_def.tool_kind in _SPILL_READ_KINDS:
@@ -732,8 +786,10 @@ def output_limits(
     max_chars: int = TOOL_RESULT_CHARS,
     *,
     store: OverflowStore | None = None,
+    secrets: Callable[[], Iterable[str]] = tuple,
 ) -> list[AbstractCapability[None]]:
-    """The tool result limits of a turn (``HagentOutputLimits``).
+    """The tool result limits of a turn (``HagentOutputLimits``). Each
+    result loses the forms of ``secrets`` first (TASK-215).
 
     With ``store`` (TASK-173): one ``Spill`` band from ``max_chars`` on,
     with a ``Truncate`` fallback when the store cannot take the result. The
@@ -750,7 +806,10 @@ def output_limits(
     truncate = Truncate(max_chars=max_chars)
     if store is None:
         bands = [Band(over=max_chars, action=truncate)]
-        return [HagentOutputLimits(bands=bands), PrepareTools(_without_result_tools)]
+        return [
+            HagentOutputLimits(bands=bands, secrets=secrets),
+            PrepareTools(_without_result_tools),
+        ]
     spill = Spill(preview_chars=SPILL_PREVIEW_CHARS, then=truncate)
     per_tool: dict[str, list[Band]] = {
         READ_FILE: [Band(over=max_chars, action=truncate)]
@@ -763,6 +822,7 @@ def output_limits(
         per_tool=per_tool,
         store=store,
         serializer=json_lines,
+        secrets=secrets,
     )
     return [limits, Guidance(SPILL_GUIDANCE.format(chars=max_chars))]
 
@@ -829,6 +889,8 @@ class CapabilityParts:
       purpose (the chat model).
     - ``sub_models``: the model menu of ``delegate_task`` (``model_menu``),
       or empty: no menu, and the tool has no ``model`` argument.
+    - ``secrets``: the secret values that the tool results of the helper
+      agent lose (TASK-215), as the results of the turn.
     """
 
     flags: Capabilities
@@ -846,6 +908,7 @@ class CapabilityParts:
     sub_models: Mapping[str, ModelOption] = field(
         default_factory=dict[str, ModelOption]
     )
+    secrets: Callable[[], Iterable[str]] = tuple
 
 
 def goal_capability(parts: CapabilityParts) -> Goal[None]:
@@ -883,7 +946,7 @@ def helper_agent(parts: CapabilityParts) -> ModelAgent[None, str]:
         tools=list(parts.tools),
         output_type=str,
         retries={"tools": TOOL_RETRIES},
-        capabilities=[*output_limits(), *retries],
+        capabilities=[*output_limits(secrets=parts.secrets), *retries],
     )
 
 
