@@ -45,6 +45,10 @@ PRIVATE_IMPORTS: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
         ("LOOKBACK_SAFE_BLOCKS",),
         ("providers/breakpoints.py",),
     ),
+    "pydantic_ai.models.anthropic._request_params": (
+        ("_MIN_TOKENS_AFTER_THINKING_BUDGET", "default_max_tokens"),
+        ("providers/anthropic_model.py",),
+    ),
     "pydantic_ai_harness.bubblewrap_sandbox._seccomp": (
         ("NETWORK_FILTER_BASE64",),
         ("sandbox/seccomp.py",),
