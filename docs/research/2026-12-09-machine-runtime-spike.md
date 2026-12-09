@@ -36,8 +36,11 @@ Use **Incus system containers** for machines. Use these settings:
 
 Reasons:
 
-1. Incus containers meet all nine requirements on the sandbox host with
-   packaged software. Section "Results" gives the measurements.
+1. Incus containers meet the requirements on the sandbox host with
+   packaged software, with two limits. The btrfs disk quota failed twice
+   (section 5). `/mnt/broken` with correct file owners works only in an
+   unrestricted Incus project (section 4). Section "Results" gives the
+   measurements.
 2. They are cheap. An idle machine uses 11 MiB of anonymous memory and
    8 MiB of its own disk. Five machines start in 5.2 s together.
 3. Snapshot, revert and the read-only mount of an old snapshot work
@@ -101,7 +104,7 @@ TASK-210.8 must add it.
 
 | Check | Incus container | Incus VM | Cloud Hypervisor | systemd-nspawn |
 |---|---|---|---|---|
-| Mechanism that works | host directory as a disk device | vsock and a forwarder in the guest | hybrid vsock to a host UNIX socket, and a forwarder in the guest | `--bind` of a host directory |
+| Mechanism that works | host directory, mounted after a `raw.lxc` tmpfs on `/run`; or a disk device at `/.hagent` and a tmpfiles symlink (see below) | vsock and a forwarder in the guest | hybrid vsock to a host UNIX socket, and a forwarder in the guest | `--bind` of a host directory |
 | `GET` | yes | yes | yes | n/t (idmap) |
 | 1 MiB `POST` | 3 ms | 39 ms | 26 ms | n/t |
 | SSE, 5 events 0.5 s apart | arrive 0.5 s apart | arrive 0.5 s apart | arrive 0.5 s apart | n/t |
@@ -124,7 +127,8 @@ Findings for containers:
 - The socket owner must map into the machine. With `shift=true` the
   socket shows as root. Without shift (a restricted project forbids
   shift on host paths), the socket shows as `nobody`. Mode 0666 on the
-  socket then lets root in the machine connect.
+  socket then lets root in the machine connect by the Unix permission
+  rules. The spike did not send a request in that set-up.
 - With an isolated idmap, the host UID base of a machine can change on a
   restart. The spike saw it move from 1065536 to 1131072. After that, a
   socket that hagent gave to the old base refused the machine. The outer
@@ -163,11 +167,11 @@ deleted data, took snapshot B, and reverted to A.
 
 | Measurement | Incus container, btrfs | Incus container, LVM-thin | Incus VM, btrfs | Cloud Hypervisor, btrfs reflink |
 |---|---|---|---|---|
-| Snapshot A (2 GiB data) | 143 ms | 8530 ms (first snapshot) | 259 ms | 77 ms (pause, copy, resume of a 2 GiB image) |
+| Snapshot A (2 GiB data) | 143 ms | 8530 ms (first snapshot) | 259 ms | 77 ms (pause, reflink copy, resume of a 2 GiB image file with about 0.5 GiB of data, not 2 GiB) |
 | Snapshot B | 171 ms | 393 ms | 164 ms | n/t |
 | Revert to A | 2280 ms (stop and start included) | 3175 ms | 1641 ms, then 18.8 s to boot | n/t |
 | Snapshot B kept after the revert | yes | yes | yes | n/a |
-| Disk use of a snapshot | only changed data: A 8 KiB, B 512 MiB own | thin blocks | see note | reflink: only changed blocks |
+| Disk use of a snapshot | only changed data: A 8 KiB, B 512 MiB own | thin blocks (not measured) | not reliable: btrfs showed A 80 KiB and B 8 KiB own, although B held 512 MiB of new data (see note) | reflink: only changed blocks (not measured) |
 | B read-only at `/mnt/broken` | yes, hot-plug 89 ms, needs `shift=true` | yes, but hagent must activate and mount the snapshot volume itself | yes, attach B's `root.img` read-only, hot-plug 77 ms | n/t |
 | Root in the machine can write or remount it | no | no | no | n/a |
 
@@ -187,7 +191,10 @@ Findings:
   or the image must mount its root by device path.
 - For VMs, btrfs reports 895 MiB of own disk for each new VM. The image
   is a raw file. Data that the guest deletes stays allocated on the host
-  without discard.
+  without discard. The own-disk values that `btrfs filesystem du` gave
+  for VM snapshots (A 80 KiB, B 8 KiB) do not match the 512 MiB that B
+  wrote. The spike did not find the cause, so it gives no VM snapshot
+  disk figure.
 
 ### 5. Limits from outside
 
