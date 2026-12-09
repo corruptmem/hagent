@@ -1312,6 +1312,38 @@ async def test_one_off_runs_keep_the_run_limit(real: Real) -> None:
     assert second.error_code == "sandbox_run_limit", second
 
 
+async def test_test_invoke_names_the_limit_it_hit(real: Real) -> None:
+    """TASK-190: a one-off worker that passes its wall time or its CPU time
+    gets the TASK-187 note of the limit."""
+    agent = await _code_agent(real)
+    real.rig.settings["wall_seconds"] = 2
+    real.turn.write(
+        agent,
+        "src/agent/__init__.py",
+        "import time\n\ndef handle(invocation):\n    time.sleep(30)\n",
+    )
+    slow = (await real.turn.cli(agent, "code.test_invoke", {})).data
+    assert slow["status"] == "failed", slow
+    assert slow["limit"] == "timeout", slow
+    assert any(
+        n.startswith("limit wall_time: the run passed its wall time of 2 s")
+        for n in slow["notes"]
+    ), slow
+    real.rig.settings["wall_seconds"] = 30
+    real.rig.settings["cpu_seconds"] = 1
+    real.turn.write(
+        agent,
+        "src/agent/__init__.py",
+        "def handle(invocation):\n    while True:\n        pass\n",
+    )
+    busy = (await real.turn.cli(agent, "code.test_invoke", {})).data
+    assert busy["limit"] == "cpu_limit", busy
+    assert any(
+        n.startswith("limit cpu_time: a process used its CPU time of 1 s")
+        for n in busy["notes"]
+    ), busy
+
+
 PRINT_RAN = """\
 def handle(invocation):
     print("ran")

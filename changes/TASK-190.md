@@ -1,0 +1,1 @@
+- Code agents: the result of a `code.test_invoke` run that hits a limit now names the limit (wall time, CPU time, memory, threads or file size) with the same note as a sandbox command (TASK-190).

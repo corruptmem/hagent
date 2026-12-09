@@ -49,7 +49,12 @@ from hagent_app.sandbox.launcher import (
     strip_keyring_line,
     tree_use,
 )
-from hagent_app.sandbox.notes import NOTED_LIMITS, NoteValues, limit_note
+from hagent_app.sandbox.notes import (
+    NOTED_LIMITS,
+    NoteValues,
+    limit_note,
+    worker_limit_note,
+)
 from hagent_app.sandbox.seccomp import (
     SeccompUnavailableError,
     seccomp_filter,
@@ -1217,6 +1222,37 @@ def test_a_hint_note_says_it_comes_from_the_error_text() -> None:
     file_size = limit_note(None, "file_size", values)
     assert file_size is not None
     assert "a file probably reached the file size limit" in file_size
+
+
+def test_a_worker_stop_reason_has_the_note_of_its_limit() -> None:
+    """TASK-190: a one-off worker names its limit with the TASK-187 notes."""
+    values = _values(
+        memory_setting="sandbox.run_memory_mb", processes_setting="worker.processes"
+    )
+    expected = {
+        "timeout": ("limit wall_time: ", "60 s (sandbox.wall_seconds"),
+        "cpu_limit": ("limit cpu_time: ", "30 s (sandbox.cpu_seconds)"),
+        "start_cpu": ("limit cpu_time: ", "30 s (sandbox.cpu_seconds)"),
+        "memory_limit": (
+            "limit memory (from the error text): ",
+            "1024 MiB (sandbox.run_memory_mb)",
+        ),
+        "processes": (
+            "limit processes (from the error text): ",
+            "48 tasks (worker.processes;",
+        ),
+        "file_size": ("limit file_size (from the error text): ", "64 MiB"),
+    }
+    for limit, (start, part) in expected.items():
+        note = worker_limit_note(limit, values)
+        assert note is not None, limit
+        assert note.startswith(start), note
+        assert part in note, (limit, note)
+    # The same wording as the note of a sandbox run.
+    assert worker_limit_note("timeout", values) == limit_note("wall_time", None, values)
+    assert worker_limit_note(None, values) is None
+    for other in ("stopped", "worker_exit", "workspace_quota", "protocol"):
+        assert worker_limit_note(other, values) is None
 
 
 def test_a_note_has_constant_wording() -> None:
