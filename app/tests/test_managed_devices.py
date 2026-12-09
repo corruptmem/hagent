@@ -23,8 +23,8 @@ from hagent_app.agents.store import delete_agent
 from hagent_app.http import ChangeEvents, HttpServer
 from hagent_app.outputs import OutputsComponent, OutputSpec
 from hagent_app.outputs.spec import MAX_DEVICES, DeviceSpec
+from hagent_app.pipeline.turns.prompt import BaseParts
 from hagent_app.tools import ToolContext, ToolResult
-from hagent_app.turns.prompt import BaseParts
 from pydantic import ValidationError
 from test_backtest import Env, _start
 

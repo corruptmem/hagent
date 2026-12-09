@@ -21,8 +21,14 @@ from collections.abc import Mapping, Sequence
 from typing import Any
 
 from hagent_app.knowledge.context import data_block
-from hagent_app.turns.models import EpochReason, TurnRecord
-from hagent_app.turns.prompt import MAIN_FILE, STATE_KINDS, BaseParts, clip, dumps
+from hagent_app.pipeline.turns.models import EpochReason, TurnRecord
+from hagent_app.pipeline.turns.prompt import (
+    MAIN_FILE,
+    STATE_KINDS,
+    BaseParts,
+    clip,
+    dumps,
+)
 
 _FILE_LIST_MAX = 20
 _ERROR_MAX = 500

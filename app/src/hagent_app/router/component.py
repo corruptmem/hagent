@@ -71,6 +71,7 @@ from hagent_app.harness.interface import (
 from hagent_app.harness.kinds import PIPELINE
 from hagent_app.http.errors import ApiError
 from hagent_app.peers.rules import link_refusal, sender_refusal
+from hagent_app.pipeline.turns.models import TurnInput, TurnRecord, TurnResult
 from hagent_app.providers.meter import (
     OperatorTurn,
     current_invocation,
@@ -124,7 +125,6 @@ from hagent_app.router.rules import (
     RuleRequest,
     RuleStage,
 )
-from hagent_app.turns.models import TurnInput, TurnRecord, TurnResult
 
 if TYPE_CHECKING:
     from hagent_app.app import AppContext

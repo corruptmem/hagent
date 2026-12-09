@@ -42,10 +42,10 @@ from hagent_app.knowledge.context import (
     TurnContext,
     render,
 )
+from hagent_app.pipeline.turns.config import TurnsConfig
+from hagent_app.pipeline.turns.models import TurnInput
 from hagent_app.skills.context import build_skill_context
 from hagent_app.tools import ToolContext, ToolExecutor
-from hagent_app.turns.config import TurnsConfig
-from hagent_app.turns.models import TurnInput
 
 _LOG = logging.getLogger(__name__)
 

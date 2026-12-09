@@ -22,9 +22,7 @@ import pytest
 from hagent_app.agents import Agent
 from hagent_app.agents.definition import AgentDefinition, ModelRef
 from hagent_app.common.reviews import FollowUp
-from hagent_app.providers.errors import BudgetExceededError
-from hagent_app.providers.meter import current_purpose
-from hagent_app.turns import (
+from hagent_app.pipeline.turns import (
     TurnHistory,
     TurnInput,
     TurnRunner,
@@ -32,7 +30,9 @@ from hagent_app.turns import (
     model_tool_name,
     turn_model_ref,
 )
-from hagent_app.turns.runner import PLACEHOLDER
+from hagent_app.pipeline.turns.runner import PLACEHOLDER
+from hagent_app.providers.errors import BudgetExceededError
+from hagent_app.providers.meter import current_purpose
 from helpers.providers_env import ProvidersEnv
 from helpers.tools import Harness, harness
 from pydantic_ai.messages import (
@@ -855,7 +855,7 @@ async def test_a_turn_that_finishes_during_compaction_is_not_lost(
     assert epoch is not None
     entries = await history.entries(agent.id, 1)
     # The summary covers only the first entry; the second arrived later.
-    from hagent_app.turns.history import NewEntry  # noqa: PLC0415
+    from hagent_app.pipeline.turns.history import NewEntry  # noqa: PLC0415
 
     new = EpochRecordFactory.next(epoch)
     written = await history.create_epoch(
@@ -1345,9 +1345,9 @@ async def test_history_index_receives_turns_and_serves_search(h: Harness) -> Non
 
 
 async def test_component_plugs_history_into_the_tools() -> None:
+    from hagent_app.pipeline.turns import TurnsComponent, TurnsUnavailableError  # noqa: PLC0415
     from hagent_app.providers import ProvidersComponent  # noqa: PLC0415
     from hagent_app.tools import ToolsComponent  # noqa: PLC0415
-    from hagent_app.turns import TurnsComponent, TurnsUnavailableError  # noqa: PLC0415
 
     tools = ToolsComponent()
     turns = TurnsComponent(ProvidersComponent(), tools)
@@ -1387,9 +1387,9 @@ async def test_rule_state_changes_do_not_break_the_stable_prefix(h: Harness) -> 
 async def test_component_start_fails_turns_from_the_last_run(
     h: Harness, tmp_path: Path
 ) -> None:
+    from hagent_app.pipeline.turns import TurnsComponent  # noqa: PLC0415
     from hagent_app.providers import ProvidersComponent  # noqa: PLC0415
     from hagent_app.tools import ToolsComponent  # noqa: PLC0415
-    from hagent_app.turns import TurnsComponent  # noqa: PLC0415
 
     agent = await make_agent(h)
     history = TurnHistory(h.db)
@@ -1424,7 +1424,7 @@ async def test_component_start_fails_turns_from_the_last_run(
 
 def test_invocation_keeps_the_request_apart_from_the_marked_data() -> None:
     """The request text stays a request; the other caller data is marked."""
-    from hagent_app.turns.prompt import _invocation  # noqa: PLC0415
+    from hagent_app.pipeline.turns.prompt import _invocation  # noqa: PLC0415
 
     text = _invocation(
         {
@@ -1503,7 +1503,7 @@ async def test_read_turn_returns_the_full_turn_with_clipped_results(
 async def test_review_queue_submits_and_does_not_wait() -> None:
     """AC9 wiring: the app queues the review through ``router.submit``."""
     from hagent_app.app import default_components, review_queue  # noqa: PLC0415
-    from hagent_app.turns import TurnsComponent  # noqa: PLC0415
+    from hagent_app.pipeline.turns import TurnsComponent  # noqa: PLC0415
 
     turns = next(c for c in default_components() if c.name == "turns")
     assert isinstance(turns, TurnsComponent)
@@ -1533,9 +1533,9 @@ async def test_component_start_epoch_is_the_manual_compaction(
 ) -> None:
     """AC16: the public method for task-23."""
     from hagent_app.config import Config  # noqa: PLC0415
+    from hagent_app.pipeline.turns import TurnsComponent, TurnsUnavailableError  # noqa: PLC0415
     from hagent_app.providers import ProvidersComponent  # noqa: PLC0415
     from hagent_app.tools import ToolsComponent  # noqa: PLC0415
-    from hagent_app.turns import TurnsComponent, TurnsUnavailableError  # noqa: PLC0415
 
     agent = await make_agent(h)
     tools = ToolsComponent()
@@ -1675,8 +1675,8 @@ async def test_a_pending_review_goes_on_to_a_size_epoch(h: Harness) -> None:
 
 def test_error_text_cannot_forge_an_entry_header() -> None:
     """L1: the error is JSON on one line, the conversation ID is checked."""
-    from hagent_app.turns.entries import turn_entry  # noqa: PLC0415
-    from hagent_app.turns.models import TurnRecord, TurnUsage  # noqa: PLC0415
+    from hagent_app.pipeline.turns.entries import turn_entry  # noqa: PLC0415
+    from hagent_app.pipeline.turns.models import TurnRecord, TurnUsage  # noqa: PLC0415
 
     record = TurnRecord(
         id="a" * 32,
@@ -1707,7 +1707,7 @@ def test_error_text_cannot_forge_an_entry_header() -> None:
 def test_the_summary_is_marked_as_a_record() -> None:
     """L2: the summary instructions and entry say the history is data."""
     from hagent_app.agents.prompts import summary_instructions_text  # noqa: PLC0415
-    from hagent_app.turns.entries import summary_entry  # noqa: PLC0415
+    from hagent_app.pipeline.turns.entries import summary_entry  # noqa: PLC0415
 
     # The runtime adds the rule to every text, also to custom instructions.
     text = summary_instructions_text("Custom text.", 500)
@@ -1766,8 +1766,8 @@ async def test_each_turn_kind_sends_the_effort_of_its_model(
     """Task-40 AC3: turns and summaries each send the reasoning effort of
     their model, and the call record names it. A review turn is a turn of
     the fallback model (task-51.1)."""
+    from hagent_app.pipeline.turns.component import provider_chat_model  # noqa: PLC0415
     from hagent_app.router.component import RetryingChatModels  # noqa: PLC0415
-    from hagent_app.turns.component import provider_chat_model  # noqa: PLC0415
     from helpers.fake_providers import Reply, route  # noqa: PLC0415
 
     env = await providers_env(unknown_price_reserve_usd=0.01)

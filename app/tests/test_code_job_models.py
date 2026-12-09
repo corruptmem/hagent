@@ -24,9 +24,9 @@ from hagent_app.code.capabilities import (
 )
 from hagent_app.code.conversation import PURPOSE_JOBS
 from hagent_app.code.goal import PURPOSE_GOAL_VERIFY
+from hagent_app.pipeline.turns.summaries import summary_model_ref
 from hagent_app.providers.allowed_models import definition_errors
 from hagent_app.repos.render import core_data, definition_data, toml_document
-from hagent_app.turns.summaries import summary_model_ref
 from helpers.agents import definition
 from helpers.code import CODE_DEFINITION
 from pydantic import ValidationError

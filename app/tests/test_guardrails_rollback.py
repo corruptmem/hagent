@@ -35,11 +35,11 @@ from hagent_app.guardrails.component import GuardrailsComponent
 from hagent_app.http import HttpServer
 from hagent_app.pipeline import store as pipeline_store
 from hagent_app.pipeline.service import PipelineService
+from hagent_app.pipeline.turns import TurnInput, TurnResult
 from hagent_app.router import InvocationRequest, RouterComponent
 from hagent_app.router import store as router_store
 from hagent_app.rules import AgentStateStores, RuleStore
 from hagent_app.tools import ToolContext, ToolExecutor, ToolsComponent
-from hagent_app.turns import TurnInput, TurnResult
 from helpers.fake_ha import FakeHA
 from helpers.home import populate
 from helpers.tools import Harness, harness

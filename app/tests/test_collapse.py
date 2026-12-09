@@ -19,16 +19,16 @@ from typing import Any
 import pytest
 from hagent_app.agents import Agent
 from hagent_app.agents.definition import ModelRef
-from hagent_app.providers.breakpoints import collapse_unverified, moving_breakpoint
-from hagent_app.turns import TurnHistory, TurnInput, TurnResult, TurnRunner
-from hagent_app.turns.collapse import (
+from hagent_app.pipeline.turns import TurnHistory, TurnInput, TurnResult, TurnRunner
+from hagent_app.pipeline.turns.collapse import (
     HEAD_CHARS,
     CollapsedResult,
     CollapseLedger,
     compact_form,
 )
-from hagent_app.turns.runner import PLACEHOLDER, model_tool_name
-from hagent_app.turns.tool_results import ReducedResult
+from hagent_app.pipeline.turns.runner import PLACEHOLDER, model_tool_name
+from hagent_app.pipeline.turns.tool_results import ReducedResult
+from hagent_app.providers.breakpoints import collapse_unverified, moving_breakpoint
 from helpers.providers_env import ProvidersEnv
 from helpers.tools import Harness, harness
 from pydantic_ai.messages import (
@@ -612,7 +612,7 @@ async def test_openai_ttl_form_skips_the_collapse_unless_forced(
 ) -> None:
     agent = await make_agent(h, tool_results__collapse_unverified_providers=force)
     serve_rows(h)
-    caplog.set_level(logging.INFO, logger="hagent_app.turns.runner")
+    caplog.set_level(logging.INFO, logger="hagent_app.pipeline.turns.runner")
     runner = make_runner(h, Models(Script()))
     for _ in range(2):
         chat = Script(replies=[*reads(agent, 3), text("done")])
@@ -640,7 +640,7 @@ async def test_skipped_collapse_is_logged_once_per_agent(
 ) -> None:
     agent = await make_agent(h)
     serve_rows(h)
-    caplog.set_level(logging.INFO, logger="hagent_app.turns.runner")
+    caplog.set_level(logging.INFO, logger="hagent_app.pipeline.turns.runner")
     chat = Script(default=text("done"))
     runner = TurnRunner(lambda: h.executor, TurnHistory(h.db), TtlModels(chat))
     for _ in range(3):

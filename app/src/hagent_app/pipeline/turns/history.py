@@ -35,9 +35,7 @@ from typing import Any, Protocol
 
 from hagent_app import json_text
 from hagent_app.common.history import conversation_key
-from hagent_app.storage import Database, transaction
-from hagent_app.tools.base import ToolUnavailableError
-from hagent_app.turns.models import (
+from hagent_app.pipeline.turns.models import (
     CompactionKind,
     CompactionRecord,
     EntryKind,
@@ -49,6 +47,8 @@ from hagent_app.turns.models import (
     TurnStatus,
     TurnUsage,
 )
+from hagent_app.storage import Database, transaction
+from hagent_app.tools.base import ToolUnavailableError
 
 _LOG = logging.getLogger(__name__)
 

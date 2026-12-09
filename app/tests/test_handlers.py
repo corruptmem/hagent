@@ -44,6 +44,7 @@ from hagent_app.pipeline.models import (
     ModelAccess,
     cut_tool_result,
 )
+from hagent_app.pipeline.turns import TurnsComponent
 from hagent_app.providers import (
     ConfigKeySource,
     Meter,
@@ -65,7 +66,6 @@ from hagent_app.skills.component import SkillsComponent
 from hagent_app.storage import migrate
 from hagent_app.tools import ToolContext, ToolResult, ToolsComponent
 from hagent_app.tools.store_tools import SPEC_CHECKS
-from hagent_app.turns import TurnsComponent
 from helpers.agents import definition
 from helpers.fake_ha import FakeHA
 from helpers.home import populate

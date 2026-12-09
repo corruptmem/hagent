@@ -5,11 +5,11 @@ sections 9.5, 11, 13.1 and 13.2.
 """
 
 from hagent_app.common.attachments import Attachment
-from hagent_app.turns.component import TurnsComponent, TurnsUnavailableError
-from hagent_app.turns.config import TurnsConfig
-from hagent_app.turns.epochs import EpochChange, EpochManager
-from hagent_app.turns.history import HistoryIndex, TurnHistory
-from hagent_app.turns.models import (
+from hagent_app.pipeline.turns.component import TurnsComponent, TurnsUnavailableError
+from hagent_app.pipeline.turns.config import TurnsConfig
+from hagent_app.pipeline.turns.epochs import EpochChange, EpochManager
+from hagent_app.pipeline.turns.history import HistoryIndex, TurnHistory
+from hagent_app.pipeline.turns.models import (
     CompactionRecord,
     EpochRecord,
     HistoryEntry,
@@ -21,9 +21,9 @@ from hagent_app.turns.models import (
     TurnStatus,
     TurnUsage,
 )
-from hagent_app.turns.prompt import Prompt, PromptBuilder
-from hagent_app.turns.runner import TurnRunner, model_tool_name, turn_model_ref
-from hagent_app.turns.summaries import SUMMARY_INSTRUCTIONS, summary_model_ref
+from hagent_app.pipeline.turns.prompt import Prompt, PromptBuilder
+from hagent_app.pipeline.turns.runner import TurnRunner, model_tool_name, turn_model_ref
+from hagent_app.pipeline.turns.summaries import SUMMARY_INSTRUCTIONS, summary_model_ref
 
 __all__ = [
     "SUMMARY_INSTRUCTIONS",

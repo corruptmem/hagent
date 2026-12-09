@@ -13,6 +13,7 @@ from typing import Any
 import pytest
 from hagent_app.agents import Agent
 from hagent_app.agents.definition import AgentDefinition
+from hagent_app.pipeline.turns.history import TurnHistory
 from hagent_app.providers.decisions import (
     ChoiceAnswer,
     ChoiceQuestion,
@@ -34,7 +35,6 @@ from hagent_app.rules.spec import HistoryItem
 from hagent_app.tools import ToolContext, ToolExecutor
 from hagent_app.tools.scope import ScopeDeniedError
 from hagent_app.tools.stores import StoreError
-from hagent_app.turns.history import TurnHistory
 from helpers.fake_ha import FakeCommandError
 from helpers.tools import Harness, harness, set_decision_model
 from helpers.wait import wait_until

@@ -28,10 +28,10 @@ from hagent_app.agents.prompts import (
 )
 from hagent_app.common.models import ModelFactory
 from hagent_app.harness.descriptor import Feature, has
+from hagent_app.pipeline.turns.models import EpochReason, HistoryEntry
+from hagent_app.pipeline.turns.prompt import clip
 from hagent_app.providers.meter import current_purpose
 from hagent_app.providers.retry import agent_model
-from hagent_app.turns.models import EpochReason, HistoryEntry
-from hagent_app.turns.prompt import clip
 
 __all__ = [
     "INSTRUCTIONS_CHANGED",

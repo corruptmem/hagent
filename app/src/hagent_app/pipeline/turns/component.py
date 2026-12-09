@@ -13,13 +13,13 @@ from hagent_app.agents.job_models import no_defaults
 from hagent_app.agents.models import Agent
 from hagent_app.agents.prompts import PromptSettings
 from hagent_app.common.models import ModelFactory
+from hagent_app.pipeline.turns.config import TurnsConfig
+from hagent_app.pipeline.turns.epochs import EpochChange, ReviewQueue
+from hagent_app.pipeline.turns.history import NewEntry, TurnHistory
+from hagent_app.pipeline.turns.models import TurnInput, TurnResult
+from hagent_app.pipeline.turns.prompt import KnowledgeContextSource
+from hagent_app.pipeline.turns.runner import TurnRunner
 from hagent_app.tools import StateView, ToolsComponent
-from hagent_app.turns.config import TurnsConfig
-from hagent_app.turns.epochs import EpochChange, ReviewQueue
-from hagent_app.turns.history import NewEntry, TurnHistory
-from hagent_app.turns.models import TurnInput, TurnResult
-from hagent_app.turns.prompt import KnowledgeContextSource
-from hagent_app.turns.runner import TurnRunner
 
 if TYPE_CHECKING:
     from hagent_app.app import AppContext

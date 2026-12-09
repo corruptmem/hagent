@@ -58,7 +58,11 @@ from pydantic_ai.messages import (
     ToolReturnPart,
 )
 
-from hagent_app.turns.tool_results import ReducedResult, ResultReducer, result_status
+from hagent_app.pipeline.turns.tool_results import (
+    ReducedResult,
+    ResultReducer,
+    result_status,
+)
 
 if TYPE_CHECKING:
     from pydantic_ai import RunContext

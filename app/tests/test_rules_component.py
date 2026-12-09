@@ -11,11 +11,11 @@ import pytest
 from hagent_app.agents import Agent
 from hagent_app.app import AppContext
 from hagent_app.config import Config
+from hagent_app.pipeline.turns.models import TurnInput, TurnRecord, TurnResult
 from hagent_app.router import InvocationRequest, RouterComponent
 from hagent_app.router import store as router_store
 from hagent_app.rules import RulesComponent
 from hagent_app.tools import StateView, ToolContext, ToolsComponent
-from hagent_app.turns.models import TurnInput, TurnRecord, TurnResult
 from helpers.tools import Harness, harness
 from helpers.wait import wait_until
 

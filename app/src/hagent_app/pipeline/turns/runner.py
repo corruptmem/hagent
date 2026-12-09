@@ -72,6 +72,43 @@ from hagent_app.common.attachments import ATTACHMENT_BINARY_TYPES
 from hagent_app.common.models import ModelFactory
 from hagent_app.common.reviews import review_epoch, review_reason
 from hagent_app.json_schema import SchemaRefusedError, safe_validator, schema_errors
+from hagent_app.pipeline.turns.collapse import CollapseLedger, ToolResultCollapse
+from hagent_app.pipeline.turns.config import TurnsConfig
+from hagent_app.pipeline.turns.entries import turn_entry
+from hagent_app.pipeline.turns.epochs import EpochChange, EpochManager, EpochView
+from hagent_app.pipeline.turns.history import NewEntry, TurnHistory
+from hagent_app.pipeline.turns.models import (
+    StopReason,
+    TurnInput,
+    TurnResult,
+    TurnStatus,
+    TurnUsage,
+)
+from hagent_app.pipeline.turns.prompt import (
+    KnowledgeContextSource,
+    Prompt,
+    PromptBuilder,
+    sha256,
+)
+from hagent_app.pipeline.turns.reasoning import (
+    HistoryPrompt,
+    PromptPart,
+    Replay,
+    capture,
+    first_request_parts,
+    history_messages,
+    refused_replay,
+)
+from hagent_app.pipeline.turns.tool_results import (
+    RESULT_MODE_ARG,
+    RESULT_MODES,
+    ResultPolicy,
+    ResultReducer,
+    SummaryOutcome,
+    ToolResultLimits,
+    model_summary,
+    with_result_mode,
+)
 from hagent_app.providers.breakpoints import collapse_keep, collapse_unverified
 from hagent_app.providers.errors import BudgetExceededError, ProviderError
 from hagent_app.providers.meter import current_purpose
@@ -82,43 +119,6 @@ from hagent_app.settings.model import (
 )
 from hagent_app.tools import StateView, ToolContext, ToolExecutor
 from hagent_app.tools.base import ToolSpec, ToolUnavailableError
-from hagent_app.turns.collapse import CollapseLedger, ToolResultCollapse
-from hagent_app.turns.config import TurnsConfig
-from hagent_app.turns.entries import turn_entry
-from hagent_app.turns.epochs import EpochChange, EpochManager, EpochView
-from hagent_app.turns.history import NewEntry, TurnHistory
-from hagent_app.turns.models import (
-    StopReason,
-    TurnInput,
-    TurnResult,
-    TurnStatus,
-    TurnUsage,
-)
-from hagent_app.turns.prompt import (
-    KnowledgeContextSource,
-    Prompt,
-    PromptBuilder,
-    sha256,
-)
-from hagent_app.turns.reasoning import (
-    HistoryPrompt,
-    PromptPart,
-    Replay,
-    capture,
-    first_request_parts,
-    history_messages,
-    refused_replay,
-)
-from hagent_app.turns.tool_results import (
-    RESULT_MODE_ARG,
-    RESULT_MODES,
-    ResultPolicy,
-    ResultReducer,
-    SummaryOutcome,
-    ToolResultLimits,
-    model_summary,
-    with_result_mode,
-)
 from hagent_app.workspace.files import AgentWorkspace
 
 _LOG = logging.getLogger(__name__)

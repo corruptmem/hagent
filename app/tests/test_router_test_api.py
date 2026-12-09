@@ -20,16 +20,16 @@ from hagent_app.agents import Agent
 from hagent_app.app import AppContext
 from hagent_app.config import Config
 from hagent_app.http import HttpServer
-from hagent_app.providers.cache import CacheTable, cache_lifetime_errors
-from hagent_app.router import RouterComponent
-from hagent_app.tools import StateView
-from hagent_app.turns import (
+from hagent_app.pipeline.turns import (
     TurnHistory,
     TurnInput,
     TurnResult,
     TurnRunner,
     model_tool_name,
 )
+from hagent_app.providers.cache import CacheTable, cache_lifetime_errors
+from hagent_app.router import RouterComponent
+from hagent_app.tools import StateView
 from helpers.agents import definition
 from helpers.tools import Harness, harness
 from pydantic_ai.messages import ModelResponse, ToolCallPart, ToolReturnPart

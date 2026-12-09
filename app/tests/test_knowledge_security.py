@@ -20,7 +20,7 @@ from typing import Any
 from hagent_app.agents.definition import ModelRef
 from hagent_app.knowledge.context import DATA_NOTE
 from hagent_app.knowledge.service import MAX_FILE_VERSIONS
-from hagent_app.turns import TurnHistory, TurnInput, TurnRunner, TurnsConfig
+from hagent_app.pipeline.turns import TurnHistory, TurnInput, TurnRunner, TurnsConfig
 from helpers.knowledge import MODEL, KnowledgeEnv, knowledge_env
 from pydantic_ai.messages import ModelMessage, ModelResponse, TextPart
 from pydantic_ai.models import Model

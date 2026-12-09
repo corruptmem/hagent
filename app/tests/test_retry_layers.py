@@ -26,11 +26,11 @@ from hagent_app.agents.definition import Capabilities
 from hagent_app.agents.models import Agent
 from hagent_app.code.capabilities import CapabilityParts, helper_agent
 from hagent_app.pipeline.models import ModelAccess, ModelCallError
+from hagent_app.pipeline.turns.summaries import summarize_epoch
+from hagent_app.pipeline.turns.tool_results import model_summary
 from hagent_app.providers.retry import RetryingModel, RetryPolicy
 from hagent_app.rules.spec import ModelAction
 from hagent_app.tools import ToolContext
-from hagent_app.turns.summaries import summarize_epoch
-from hagent_app.turns.tool_results import model_summary
 from helpers.code import PLAIN_CAPABILITIES
 from helpers.tools import Harness, harness
 from pydantic_ai.exceptions import ModelHTTPError

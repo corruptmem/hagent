@@ -291,7 +291,7 @@ def test_the_pipeline_fails_closed_on_a_refused_result_schema() -> None:
 def test_the_turn_runner_refuses_a_remote_result_schema() -> None:
     from types import SimpleNamespace  # noqa: PLC0415
 
-    from hagent_app.turns.runner import _schema_validator  # noqa: PLC0415
+    from hagent_app.pipeline.turns.runner import _schema_validator  # noqa: PLC0415
 
     state: Any = SimpleNamespace(invalid_result=False)
     with pytest.raises(UnexpectedModelBehavior):

@@ -30,17 +30,17 @@ from hagent_app.code.message_model import MODEL_KEY
 from hagent_app.common.reviews import SYSTEM_SOURCE, FollowUp
 from hagent_app.harness.descriptor import Feature, has
 from hagent_app.http.errors import ApiError
+from hagent_app.pipeline.turns.component import TurnsUnavailableError
 from hagent_app.providers.errors import BudgetExceededError
 from hagent_app.providers.meter import OperatorTurn, current_operator
 from hagent_app.router.errors import RouterNotRunningError
 from hagent_app.router.models import AGENT_OFF, InvocationRequest
-from hagent_app.turns.component import TurnsUnavailableError
 
 if TYPE_CHECKING:
     from hagent_app.app import AppContext
+    from hagent_app.pipeline.turns import TurnsComponent
     from hagent_app.router import RouterComponent
     from hagent_app.storage import Database
-    from hagent_app.turns import TurnsComponent
 
 _LOG = logging.getLogger(__name__)
 # How long a chat message of a code agent waits for the state of its turn

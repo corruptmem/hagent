@@ -371,8 +371,8 @@ async def test_the_router_guards_the_handlers_but_not_the_fallback_turn(
 ) -> None:
     from hagent_app.app import AppContext  # noqa: PLC0415
     from hagent_app.config import Config  # noqa: PLC0415
+    from hagent_app.pipeline.turns import TurnResult  # noqa: PLC0415
     from hagent_app.router import RouterComponent  # noqa: PLC0415
-    from hagent_app.turns import TurnResult  # noqa: PLC0415
 
     seen_in_turn: list[Any] = []
 
@@ -406,8 +406,8 @@ async def test_a_handler_stage_error_is_a_failed_step(tmp_path: Path) -> None:
     """The trace, the fallback and the automatic rollback see it."""
     from hagent_app.app import AppContext  # noqa: PLC0415
     from hagent_app.config import Config  # noqa: PLC0415
+    from hagent_app.pipeline.turns import TurnResult  # noqa: PLC0415
     from hagent_app.router import RouterComponent  # noqa: PLC0415
-    from hagent_app.turns import TurnResult  # noqa: PLC0415
 
     class Broken:
         async def try_rules(self, request: RuleRequest) -> RuleOutcome:

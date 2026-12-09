@@ -83,6 +83,8 @@ from hagent_app.providers.retry import agent_model
 if TYPE_CHECKING:
     from hagent_app.agents.models import Agent
     from hagent_app.common.models import ModelFactory
+    from hagent_app.pipeline.turns.history import TurnHistory
+    from hagent_app.pipeline.turns.models import TurnUsage
     from hagent_app.providers.decisions import (
         DecisionClient,
         DecisionRequest,
@@ -92,8 +94,6 @@ if TYPE_CHECKING:
     from hagent_app.tools.base import ToolContext, ToolSpec
     from hagent_app.tools.executor import ToolExecutor
     from hagent_app.tools.stores import SkillAccess
-    from hagent_app.turns.history import TurnHistory
-    from hagent_app.turns.models import TurnUsage
 
 _LOG = logging.getLogger(__name__)
 
@@ -481,7 +481,7 @@ class ModelAccess:
         prompt: str,
     ) -> None:
         # Imported here: turns.prompt imports the tools (import cycle).
-        from hagent_app.turns.prompt import sha256  # noqa: PLC0415
+        from hagent_app.pipeline.turns.prompt import sha256  # noqa: PLC0415
 
         assert self.history is not None  # noqa: S101 - checked by the caller
         await self.history.begin(
@@ -658,7 +658,7 @@ def _call_error(  # noqa: PLR0911 - one mapping
 
 def _usage(messages: list[ModelMessage], tool_calls: int) -> TurnUsage:
     # Imported here: the turns package imports the tools (import cycle).
-    from hagent_app.turns.models import TurnUsage  # noqa: PLC0415
+    from hagent_app.pipeline.turns.models import TurnUsage  # noqa: PLC0415
 
     responses = [m for m in messages if isinstance(m, ModelResponse)]
     return TurnUsage(

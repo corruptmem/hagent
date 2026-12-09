@@ -41,12 +41,12 @@ from hagent_app.agents.prompts import PromptSettings, effective_prompt
 from hagent_app.common.history import conversation_key, update_entry
 from hagent_app.common.models import ModelFactory
 from hagent_app.common.reviews import REVIEW_REASON, SYSTEM_SOURCE, FollowUp
-from hagent_app.turns.config import TurnsConfig
-from hagent_app.turns.entries import next_state, summary_entry, update_lines
-from hagent_app.turns.history import NewEntry, TurnHistory, now_iso
-from hagent_app.turns.models import EpochReason, EpochRecord, HistoryEntry
-from hagent_app.turns.prompt import BaseParts
-from hagent_app.turns.summaries import summarize_epoch, summary_model_ref
+from hagent_app.pipeline.turns.config import TurnsConfig
+from hagent_app.pipeline.turns.entries import next_state, summary_entry, update_lines
+from hagent_app.pipeline.turns.history import NewEntry, TurnHistory, now_iso
+from hagent_app.pipeline.turns.models import EpochReason, EpochRecord, HistoryEntry
+from hagent_app.pipeline.turns.prompt import BaseParts
+from hagent_app.pipeline.turns.summaries import summarize_epoch, summary_model_ref
 
 _LOG = logging.getLogger(__name__)
 

@@ -32,6 +32,7 @@ from typing import Any, Protocol
 from hagent_app.agents import Agent
 from hagent_app.backtest import store
 from hagent_app.backtest.evaluate import agreement
+from hagent_app.pipeline.turns.models import TurnInput, TurnResult
 from hagent_app.providers.meter import BudgetState, current_invocation
 from hagent_app.router import store as invocations
 from hagent_app.router.rules import RuleOutcome, RuleRequest
@@ -46,7 +47,6 @@ from hagent_app.rules.templates import (
 from hagent_app.storage import Database
 from hagent_app.tools.base import StateView
 from hagent_app.tools.executor import ToolExecutor
-from hagent_app.turns.models import TurnInput, TurnResult
 
 _LOG = logging.getLogger(__name__)
 

@@ -26,6 +26,7 @@ from hagent_app.inspection.queries import (
     summary_statements,
 )
 from hagent_app.link.secret import load_or_create_secret
+from hagent_app.pipeline.turns.models import TurnResult
 from hagent_app.providers import CallSpec, ConfigKeySource, Meter, PriceTable
 from hagent_app.providers import ProvidersConfig as PConfig
 from hagent_app.providers.cache import CacheUse
@@ -35,7 +36,6 @@ from hagent_app.router import InvocationRequest, RouterComponent
 from hagent_app.router.models import InvocationResult
 from hagent_app.tools import ToolContext, ToolsComponent
 from hagent_app.tools.audit import AuditCall
-from hagent_app.turns.models import TurnResult
 from helpers.tools import Harness, harness
 from helpers.wait import wait_until
 
