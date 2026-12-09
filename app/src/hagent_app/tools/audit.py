@@ -8,8 +8,9 @@ final status after the call. If the first write fails, the call does not
 run.
 
 ``origin`` is ``code`` for each call from the code of a code agent
-(design-code-first 10.2). The executor records each such call, also a read.
-Other rows have no origin.
+(design-code-first 10.2), and ``machine`` for each HA call from the
+channel of a machine (design-machine 5.2). Each such call has a row, also
+a read. Other rows have no origin.
 """
 
 from __future__ import annotations

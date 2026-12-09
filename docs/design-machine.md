@@ -255,10 +255,11 @@ Rules:
   - HA WebSocket subscription: the channel ends the subscription with a
     result message `success: false`.
   - AG-UI: a `RUN_ERROR` event.
-- **The HA REST error body** is `{"message": "<text>"}`, as HA sends it.
-  The code goes into the text and into the header `Hagent-Error`. The
-  research did not confirm the HA body shape from HA documents
-  (TASK-210.4 checks it against HA Core).
+- **The HA REST error body** is `{"message": "<text>", "code": "<code>"}`.
+  HA Core sends `{"message": ...}` and adds the optional field `code`
+  (`HomeAssistantView.json_message`, checked in HA Core 2026.10 by
+  TASK-210.4). The code also goes into the text and into the header
+  `Hagent-Error`.
 
 ## 5. Channel paths
 
@@ -337,6 +338,37 @@ and other tools read it to check a key.
   spent budget. The operator raises the budget to continue.
 
 **Error rules.** Section 4. A refusal never reaches the provider.
+
+**Implementation (TASK-210.4).**
+
+- The `model` field holds a model key: `<provider>/<model>`, the form of
+  `allowed_models`. Examples: `openai/gpt-5.2`,
+  `openrouter/anthropic/claude-sonnet-5.5`. A model ID without a provider
+  prefix of the path goes to the default provider of the path: `openai`
+  on `/llm/openai`, `anthropic` on `/llm/anthropic`. The channel sends the
+  model ID without the prefix to the provider.
+- `GET /llm/openai/v1/models` lists the model keys of the model catalogue
+  that the machine harness allows, for each provider with a key.
+- The `anthropic` provider is the direct Anthropic API of TASK-195. Until
+  the app has it, a call on `/llm/anthropic` gets `model_not_allowed`.
+- An OpenRouter call gets the session ID and the upstream route of the
+  other harnesses (design section 16) in its body. An upstream route that
+  the agent sets wins.
+- The reservation: the whole request body as input (3 characters for
+  each token, at most the context window), and the output limit of the
+  request (`max_tokens`, `max_completion_tokens` or `max_output_tokens`).
+  The price table has no output limit for each model. So a request
+  without a limit reserves the setting `chat_max_output_tokens`, and the
+  meter records the real cost after the call.
+- A direct OpenAI chat stream sends its usage only when the request sets
+  `stream_options.include_usage`. The channel does not add the field. A
+  stream without usage costs an estimate (design section 18).
+- A provider reply with HTTP 401 or 403 can hold a part of the key. The
+  machine gets `upstream_error` (502) in its place. Only the headers
+  `content-type`, `retry-after`, `retry-after-ms`, `x-request-id`,
+  `request-id` and `openai-processing-ms` of a provider reply reach the
+  machine.
+- The meter records each call with the purpose `machine`.
 
 ### 5.2 HA APIs: `/ha/api/...` and `/ha/api/websocket`
 
@@ -425,6 +457,35 @@ Out of the subset, with `not_supported` (REST) or `unknown_command`
 
 **Budget.** HA calls do not pay. The runaway limits of section 6 apply.
 
+**Implementation (TASK-210.4).**
+
+- Service calls go through the tool executor (`ha.call_service`) with the
+  origin `machine`. So a call of an agent with outputs and the level
+  `none` can still change its own outputs, as design section 8 permits.
+  Reads need the level `read`, `control` or `admin`.
+- `POST /ha/api/services/...` answers `[]`, or
+  `{"changed_states": [], "service_response": ...}` with
+  `return_response`. The channel does not collect the changed states.
+  The REST body holds the target keys (`entity_id`, `device_id`,
+  `area_id`, `floor_id`, `label_id`) and the service data together. The
+  channel splits them before the scope check.
+- `GET /ha/api/services` lists a service when the services list of the
+  scope permits it, and the domain is a domain of the control scope or
+  of an output, or the service is response-only and on the read path.
+- `subscribe_entities` sends the first states as `a` (add), then each
+  change of an entity in the scope as `a` with the full new state, or as
+  `r` (remove). It sends no `c` (diff) messages. An optional
+  `entity_ids` list narrows it.
+- The scope check of an event uses a cached scope. A definition change
+  of the agent clears the cache at once. The cache also ends after 5 s
+  and after a registry reload.
+- A machine whose reader is too slow loses events past 2000 queued
+  events on one connection. The channel logs the loss.
+- The audit log records each REST call and each WebSocket command (not
+  each event) with the origin `machine`. A permitted read gets the
+  `code_read` flag, so the retention rule of code agents
+  (`code/retention.py`) deletes it on time.
+
 ### 5.3 Outputs: `/outputs/...`
 
 The output model of ADR 2026-11-26 and design section 11, with the same
@@ -447,7 +508,9 @@ changes in 60 s, the 1 MiB bound and managed devices.
 
 ### 5.4 Facts: `/self` and `/agents/...`
 
-`GET /self` returns facts about the agent. It shows no secret.
+`GET /self` returns facts about the agent. It shows no secret. The
+budget shows the daily budget, the spend of today and the end of the
+budget day from the meter (TASK-210.4).
 
 ```json
 {
@@ -468,7 +531,9 @@ changes in 60 s, the 1 MiB bound and managed devices.
 ```
 
 - `GET /self/scope` returns the resolved read and control scope as lists
-  of entity IDs, and the allowed services.
+  of entity IDs, and the allowed services: `{"level", "read", "control",
+  "outputs", "services"}`. The lists hold only entities that HA knows.
+  `services` is the services list of the scope (empty: no list).
 - `GET /agents` lists the agents in `peers.send_to` that exist and are
   on: `agent_id`, `name`, `kind`, a short description and `a2a` (true
   when the agent accepts A2A calls, section 5.5).

@@ -20,7 +20,10 @@ It covers:
 - a host user other than root cannot reach the channel socket, and the
   machine has no ``/dev/incus`` (review S4, nit);
 - Incus takes a second instance with a pinned base that is in use, so
-  the outer shell must never hand one out (review S1).
+  the outer shell must never hand one out (review S1);
+- TASK-210.4: one model call through a fake provider and one HA read
+  through the fake HA, from inside the machine. The key of the app never
+  shows in the machine.
 """
 
 from __future__ import annotations
@@ -36,12 +39,14 @@ from pathlib import Path
 from typing import Any
 
 import aiohttp
+import httpx2
 import pytest
 import pytest_asyncio
 from hagent_app.machine.allowlist import paths_for
-from hagent_app.machine.channel import ChannelServer
+from hagent_app.machine.channel import ChannelServer, ChannelServices
 from hagent_app.machine.client_dir import write_client_dir
 from hagent_app.machine.config import MachineConfig
+from hagent_app.machine.ha_api import HAGateway, HAServices
 from hagent_app.machine.incus import IncusClient
 from hagent_app.machine.lifecycle import (
     Machine,
@@ -49,6 +54,8 @@ from hagent_app.machine.lifecycle import (
     foreign_overlaps,
     used_idmap_ranges,
 )
+from helpers.providers_env import ProvidersEnv
+from helpers.tools import Harness, harness
 
 SOCKET = os.environ.get("HAGENT_INCUS_SOCKET", "/var/lib/incus/unix.socket")
 pytestmark = [
@@ -70,6 +77,24 @@ CPU_PERCENT = 50
 DISK_GIB = 1
 
 
+# The read scope of the machine agent: the kitchen of the sample home.
+KITCHEN_IDS = ["light.kitchen", "switch.kettle"]
+CHAT_REPLY = {
+    "id": "chatcmpl-1",
+    "object": "chat.completion",
+    "created": 1,
+    "model": "gpt-4o-mini",
+    "choices": [
+        {
+            "index": 0,
+            "message": {"role": "assistant", "content": "Blue."},
+            "finish_reason": "stop",
+        }
+    ],
+    "usage": {"prompt_tokens": 20, "completion_tokens": 5, "total_tokens": 25},
+}
+
+
 @dataclass
 class Live:
     config: MachineConfig
@@ -77,6 +102,38 @@ class Live:
     machines: Machines
     channel: ChannelServer
     machine: Machine
+    providers: ProvidersEnv
+    ha: Harness
+    upstream: list[httpx2.Request]
+
+
+class _OneAgent:
+    """The agent reader of the HA gateway: the agent of the fake home has
+    another ID than the machine of the test."""
+
+    def __init__(self, agent: Any) -> None:
+        self._agent = agent
+
+    async def get(self, _agent_id: str) -> Any:
+        return self._agent
+
+
+def _upstream(seen: list[httpx2.Request]) -> httpx2.MockTransport:
+    def handle(request: httpx2.Request) -> httpx2.Response:
+        seen.append(request)
+        return httpx2.Response(200, json=CHAT_REPLY)
+
+    return httpx2.MockTransport(handle)
+
+
+def _machine_agent(conn: Any) -> None:
+    with conn:
+        conn.execute(
+            "INSERT INTO agents (id, name, enabled, current_version, created_at,"
+            " updated_at, kind) VALUES (?, 'm', 1, 1, '2026-12-09', '2026-12-09',"
+            " 'machine')",
+            (AGENT,),
+        )
 
 
 async def _exec(
@@ -149,21 +206,52 @@ async def live() -> AsyncIterator[Live]:
         async def facts(agent_id: str) -> dict[str, Any] | None:
             return {"name": "Integration", "kind": "machine", "seen": agent_id}
 
-        channel = ChannelServer(facts)
-        try:
-            machine = await machines.provision(AGENT)
-            await channel.open(
-                AGENT, Path(machine.paths.channel_socket), machine.idmap_base
+        seen: list[httpx2.Request] = []
+        (Path(root) / "ha").mkdir()
+        providers = await ProvidersEnv.start(
+            Path(root) / "providers",
+            None,
+            {"openai_api_key": CANARY},
+            http_client=httpx2.AsyncClient(transport=_upstream(seen)),
+        )
+        await providers.db.run(_machine_agent)
+        async with harness(Path(root) / "ha") as h:
+            agent = await h.agent(
+                tools__ha={"level": "control", "scope": {"areas": ["kitchen"]}}
             )
-            await machines.start(AGENT)
-            live = Live(config, incus, machines, channel, machine)
-            await _wait_running(live)
-            yield live
-        finally:
-            await channel.close_all()
-            await machines.remove(AGENT)
-            await incus.close()
-            os.environ.pop("HAGENT_HA_TOKEN", None)
+            gateway = HAGateway(
+                HAServices(
+                    reader=_OneAgent(agent),  # type: ignore[arg-type]
+                    ha=h.client,
+                    states=h.states,
+                    executor=lambda: h.executor,
+                    registry=lambda: h.registry,
+                    audit=lambda: h.audit,
+                )
+            )
+            channel = ChannelServer(
+                facts,
+                ChannelServices(
+                    relay=providers.component.relay, ha=gateway, ha_client=h.client
+                ),
+            )
+            try:
+                machine = await machines.provision(AGENT)
+                await channel.open(
+                    AGENT, Path(machine.paths.channel_socket), machine.idmap_base
+                )
+                await machines.start(AGENT)
+                live = Live(
+                    config, incus, machines, channel, machine, providers, h, seen
+                )
+                await _wait_running(live)
+                yield live
+            finally:
+                await channel.close_all()
+                await machines.remove(AGENT)
+                await incus.close()
+                await providers.close()
+                os.environ.pop("HAGENT_HA_TOKEN", None)
 
 
 async def test_a_machine_runs_the_default_image(live: Live) -> None:
@@ -191,9 +279,7 @@ async def test_the_channel_round_trip(live: Live) -> None:
         data = json.loads(out)
         assert data["agent_id"] == AGENT
         assert data["seen"] == AGENT
-    code, out, _ = await sh(
-        live, "curl -s -i -X POST http://127.0.0.1:3180/llm/openai/v1/responses"
-    )
+    code, out, _ = await sh(live, "curl -s -i -X POST http://127.0.0.1:3180/versions")
     assert "501" in out.splitlines()[0]
     assert "x-should-retry: false" in out.lower()
     # Root in the machine owns the socket, and cannot replace it.
@@ -201,6 +287,44 @@ async def test_the_channel_round_trip(live: Live) -> None:
     assert out.strip() == "root"
     code, _, _ = await sh(live, "rm /run/hagent/hagent.sock")
     assert code != 0
+
+
+async def test_a_model_call_from_the_machine(live: Live) -> None:
+    """TASK-210.4: a model call with the dummy key goes out with the key of
+    the app, and the reply holds no key."""
+    body = json.dumps(
+        {"model": "openai/gpt-4o-mini", "messages": [{"role": "user", "content": "Hi"}]}
+    )
+    code, out, err = await sh(
+        live,
+        "curl -s -i -H 'Authorization: Bearer hagent'"
+        " -H 'content-type: application/json'"
+        f" -d '{body}' http://127.0.0.1:3180/llm/openai/v1/chat/completions",
+    )
+    assert code == 0, err
+    assert " 200" in out.splitlines()[0]
+    assert "Blue." in out
+    assert CANARY not in out
+    assert live.upstream[-1].headers["authorization"] == f"Bearer {CANARY}"
+    rows = await live.providers.calls()
+    assert rows[-1]["agent_id"] == AGENT
+    assert rows[-1]["status"] == "ok"
+    state = await live.providers.component.meter.budget_state("harness:machine")
+    assert state.spent_usd > 0
+
+
+async def test_an_ha_read_from_the_machine(live: Live) -> None:
+    """TASK-210.4: the HA states hold only the read scope; an entity outside
+    it is not found."""
+    code, out, err = await sh(live, "curl -s -f http://127.0.0.1:3180/ha/api/states")
+    assert code == 0, err
+    assert sorted(s["entity_id"] for s in json.loads(out)) == KITCHEN_IDS
+    code, out, _ = await sh(
+        live,
+        "curl -s -o /dev/null -w '%{http_code}'"
+        " http://127.0.0.1:3180/ha/api/states/light.lounge",
+    )
+    assert out.strip() == "404"
 
 
 async def test_opt_hagent_is_read_only(live: Live) -> None:

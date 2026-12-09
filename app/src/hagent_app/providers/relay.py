@@ -1,0 +1,630 @@
+"""The model relay of the machine channel (design-machine section 5.1).
+
+A machine agent calls a model with a stock SDK. The channel gives the
+request to ``ModelRelay.forward``. The relay:
+
+1. reads the model key from the body (``<provider>/<model>``, as the
+   setting ``allowed_models`` names it) and finds the provider;
+2. checks the model with ``ProvidersComponent.check_allowed``: the model
+   must be known, and the list of allowed models of the harness of the
+   agent must allow it;
+3. reserves the expected cost with ``Meter.call``. The agent pays from its
+   own budget and from the budget of its harness. No operator turn skips a
+   budget (``current_operator`` is ``None``);
+4. sends the request to the provider with the key of the app, and writes
+   the reply to the channel: JSON, or the SSE events of a stream as they
+   come;
+5. records the usage and the cost of the reply.
+
+Terms:
+
+- **Family**: the API form of a path: OpenAI chat completions, OpenAI
+  responses or Anthropic messages. A refusal and an error use the error
+  shape of the family (design-machine section 4).
+- **Model key**: ``<provider>/<model>``, for example ``openai/gpt-5.2`` or
+  ``openrouter/anthropic/claude-sonnet-5.5``. A model ID with no known
+  provider prefix goes to the default provider of the family (``openai``
+  or ``anthropic``).
+
+Secrets: the relay removes the key of the agent (a dummy) and adds the key
+of the app. Only allowlisted headers of the provider reply reach the
+agent. A provider reply with HTTP 401 or 403 can echo a part of the key,
+so the agent gets a general ``upstream_error`` in its place. Each other
+error text goes through ``redact``.
+
+The ``anthropic`` provider comes with TASK-195. The relay reads its key
+and base URL at each call, so it works when that provider is set up, and
+refuses the model before (``model_not_allowed``).
+"""
+
+from __future__ import annotations
+
+import contextlib
+import json
+import logging
+from collections.abc import Awaitable, Callable, Mapping
+from dataclasses import dataclass, field
+from decimal import Decimal
+from typing import TYPE_CHECKING, Any, Literal, Protocol, cast
+
+import httpx2
+
+from hagent_app import json_text
+from hagent_app.providers.allowed_models import (
+    ModelNotAllowedError,
+    ModelUnknownError,
+    model_allowed,
+)
+from hagent_app.providers.config import (
+    PROVIDERS,
+    KeySource,
+    Provider,
+    ProvidersConfig,
+    redact,
+)
+from hagent_app.providers.errors import (
+    BudgetExceededError,
+    PriceUnknownError,
+    ProviderHTTPError,
+)
+from hagent_app.providers.meter import CallSpec, MeteredCall, current_operator
+from hagent_app.providers.prices import TokenUsage
+
+if TYPE_CHECKING:
+    from hagent_app.providers.catalogue import ModelCatalogue
+    from hagent_app.providers.meter import Meter
+
+_LOG = logging.getLogger(__name__)
+
+Family = Literal["openai_chat", "openai_responses", "anthropic_messages"]
+
+# The base URL of the Anthropic API when the options set none (TASK-195).
+ANTHROPIC_BASE = "https://api.anthropic.com"
+ANTHROPIC_VERSION = "2023-06-01"
+# The providers of each family. The first one is the default.
+FAMILY_PROVIDERS: Mapping[Family, tuple[str, ...]] = {
+    "openai_chat": ("openai", "openrouter"),
+    "openai_responses": ("openai", "openrouter"),
+    "anthropic_messages": ("anthropic",),
+}
+# The path of each family below the base URL of the provider.
+FAMILY_PATHS: Mapping[Family, str] = {
+    "openai_chat": "/chat/completions",
+    "openai_responses": "/responses",
+    "anthropic_messages": "/v1/messages",
+}
+# The reply headers of a provider that reach the agent.
+PASS_HEADERS = (
+    "content-type",
+    "retry-after",
+    "retry-after-ms",
+    "x-request-id",
+    "request-id",
+    "openai-processing-ms",
+)
+# The request headers of the agent that reach the Anthropic API.
+ANTHROPIC_PASS = ("anthropic-version", "anthropic-beta")
+CHARS_PER_TOKEN = 3
+MAX_ERROR_BYTES = 64 * 1024
+# A provider reply with one of these statuses can echo a part of the key.
+_AUTH_STATUSES = frozenset({401, 403})
+_HTTP_ERROR = 400
+
+
+class RelayRefusal(Exception):  # noqa: N818 - a refusal, not a fault
+    """The relay refused the call before any byte went to the provider.
+    ``code`` is a code of design-machine section 4.2."""
+
+    def __init__(self, code: str, message: str) -> None:
+        super().__init__(message)
+        self.code = code
+        self.message = message
+
+
+class ChannelWriter(Protocol):
+    """The reply side of one channel request (the channel server)."""
+
+    async def json(self, status: int, body: Any, headers: Mapping[str, str]) -> None:
+        """Send a whole JSON reply."""
+
+    async def start_stream(self, status: int, headers: Mapping[str, str]) -> None:
+        """Send the status and the headers of a stream."""
+
+    async def write(self, data: bytes) -> None:
+        """Send a part of the stream. Raise ``ConnectionError`` when the
+        agent closed the connection."""
+
+
+class Checks(Protocol):
+    """The model checks of the providers component."""
+
+    def check_allowed(
+        self, provider: str, model: str, agent_id: str | None, *, decision: bool = ...
+    ) -> None: ...
+
+
+# ------------------------------------------------------------ error shapes
+
+# design-machine section 4.2: (OpenAI type, Anthropic type) of each code.
+_SHAPES: Mapping[str, tuple[str, str]] = {
+    "bad_request": ("invalid_request_error", "invalid_request_error"),
+    "not_found": ("invalid_request_error", "not_found_error"),
+    "not_supported": ("invalid_request_error", "not_found_error"),
+    "scope_denied": ("permission_error", "permission_error"),
+    "model_not_allowed": ("permission_error", "permission_error"),
+    "budget_spent": ("insufficient_quota", "billing_error"),
+    "rate_limited": ("rate_limit_error", "rate_limit_error"),
+    "too_large": ("invalid_request_error", "request_too_large"),
+    "upstream_error": ("api_error", "api_error"),
+}
+
+
+def openai_error(code: str, message: str) -> dict[str, Any]:
+    """The OpenAI error body of a channel code."""
+    kind = _SHAPES.get(code, ("api_error", "api_error"))[0]
+    return {"error": {"type": kind, "code": code, "message": message, "param": None}}
+
+
+def anthropic_error(code: str, message: str) -> dict[str, Any]:
+    """The Anthropic error body of a channel code."""
+    kind = _SHAPES.get(code, ("api_error", "api_error"))[1]
+    return {"type": "error", "error": {"type": kind, "message": message}}
+
+
+def family_error(family: Family, code: str, message: str) -> dict[str, Any]:
+    """The error body of ``family`` for a channel code."""
+    if family == "anthropic_messages":
+        return anthropic_error(code, message)
+    return openai_error(code, message)
+
+
+def stream_error(family: Family, code: str, message: str) -> bytes:
+    """An error event inside an open stream (design-machine section 4.2)."""
+    if family == "anthropic_messages":
+        data = json_text.dumps(anthropic_error(code, message))
+        return f"event: error\ndata: {data}\n\n".encode()
+    if family == "openai_responses":
+        event = {"type": "error", "code": code, "message": message, "param": None}
+        return f"event: error\ndata: {json_text.dumps(event)}\n\n".encode()
+    return f"data: {json_text.dumps(openai_error(code, message))}\n\n".encode()
+
+
+def text_codes(body: Any) -> Any:
+    """Change a numeric ``error.code`` (OpenRouter) into text, so that the
+    OpenAI error shape holds (design-machine section 4.2)."""
+    if isinstance(body, dict):
+        error = body.get("error")
+        if isinstance(error, dict) and isinstance(error.get("code"), int):
+            return {**body, "error": {**error, "code": str(error["code"])}}
+    return body
+
+
+# ------------------------------------------------------------------ usage
+
+
+def _int(value: Any) -> int:
+    return value if isinstance(value, int) and not isinstance(value, bool) else 0
+
+
+def _details(usage: Mapping[str, Any], *keys: str) -> Mapping[str, Any]:
+    for key in keys:
+        value = usage.get(key)
+        if isinstance(value, Mapping):
+            return value
+    return {}
+
+
+def _cost(usage: Mapping[str, Any]) -> Decimal | None:
+    cost = usage.get("cost")
+    if isinstance(cost, int | float) and not isinstance(cost, bool):
+        return Decimal(str(cost))
+    return None
+
+
+def openai_usage(usage: Mapping[str, Any]) -> TokenUsage:
+    """The token counts of an OpenAI usage object: chat completions
+    (``prompt_tokens``) or responses (``input_tokens``). The input count
+    includes the cached tokens."""
+    prompt = _details(usage, "prompt_tokens_details", "input_tokens_details")
+    output = _details(usage, "completion_tokens_details", "output_tokens_details")
+    return TokenUsage(
+        input_tokens=_int(usage.get("prompt_tokens"))
+        or _int(usage.get("input_tokens")),
+        cache_read_tokens=_int(prompt.get("cached_tokens")),
+        cache_write_tokens=_int(prompt.get("cache_write_tokens")),
+        output_tokens=_int(usage.get("completion_tokens"))
+        or _int(usage.get("output_tokens")),
+        reasoning_tokens=_int(output.get("reasoning_tokens")),
+    )
+
+
+def anthropic_usage(usage: Mapping[str, Any]) -> TokenUsage:
+    """The token counts of an Anthropic usage object. Anthropic counts the
+    cache reads and writes outside ``input_tokens``; ``TokenUsage`` counts
+    them inside."""
+    read = _int(usage.get("cache_read_input_tokens"))
+    write = _int(usage.get("cache_creation_input_tokens"))
+    return TokenUsage(
+        input_tokens=_int(usage.get("input_tokens")) + read + write,
+        cache_read_tokens=read,
+        cache_write_tokens=write,
+        output_tokens=_int(usage.get("output_tokens")),
+    )
+
+
+@dataclass(slots=True)
+class _Seen:
+    """What the relay read from a reply: usage, cost and upstream."""
+
+    usage: TokenUsage | None = None
+    cost: Decimal | None = None
+    upstream: str | None = None
+    # Anthropic streams split the usage: message_start, then message_delta.
+    anthropic: dict[str, Any] = field(default_factory=dict)
+
+    def read(self, family: Family, body: Any) -> None:
+        """Read one JSON reply or one stream event."""
+        if not isinstance(body, Mapping):
+            return
+        provider = body.get("provider")
+        if isinstance(provider, str) and provider:
+            self.upstream = provider
+        if family == "anthropic_messages":
+            self._anthropic(body)
+            return
+        if body.get("type") == "response.completed":
+            body = body.get("response") or {}
+        usage = body.get("usage") if isinstance(body, Mapping) else None
+        if isinstance(usage, Mapping):
+            self.usage = openai_usage(usage)
+            self.cost = _cost(usage)
+
+    def _anthropic(self, body: Mapping[str, Any]) -> None:
+        message = body.get("message")
+        source = message if isinstance(message, Mapping) else body
+        usage = source.get("usage")
+        if not isinstance(usage, Mapping):
+            return
+        for key, value in usage.items():
+            if isinstance(value, int) and not isinstance(value, bool):
+                self.anthropic[key] = value
+        self.usage = anthropic_usage(self.anthropic)
+
+
+class _SSE:
+    """Reads the ``data:`` lines of an SSE stream, part by part."""
+
+    def __init__(self) -> None:
+        self._buffer = b""
+
+    def feed(self, data: bytes) -> list[Any]:
+        self._buffer += data
+        events: list[Any] = []
+        while True:
+            end = self._buffer.find(b"\n")
+            if end < 0:
+                break
+            line = self._buffer[:end].rstrip(b"\r")
+            self._buffer = self._buffer[end + 1 :]
+            if not line.startswith(b"data:"):
+                continue
+            text = line[5:].strip()
+            if not text or text == b"[DONE]":
+                continue
+            with contextlib.suppress(ValueError):
+                events.append(json.loads(text))
+        return events
+
+
+# ------------------------------------------------------------------ relay
+
+
+@dataclass(frozen=True, slots=True)
+class _Target:
+    provider: str
+    model: str
+
+
+class UpstreamError(ProviderHTTPError):
+    """The provider answered with an HTTP error. The meter records it as a
+    refusal for a 4xx status (``errors.provider_refused``)."""
+
+    def __init__(self, status: int, text: str) -> None:
+        super().__init__(f"the provider returned HTTP {status}: {text}", status)
+
+
+class ModelRelay:
+    """The relay of model calls from machines. See the module docstring.
+
+    ``config`` returns the current provider options; ``pins`` returns the
+    extra body fields of an OpenRouter call (the session and the upstream
+    route of ``service.session_settings`` and ``service.routing_settings``).
+    """
+
+    def __init__(  # noqa: PLR0913 - the services of the providers component
+        self,
+        *,
+        checks: Checks,
+        meter: Meter,
+        keys: KeySource,
+        client: httpx2.AsyncClient,
+        config: Callable[[], ProvidersConfig],
+        catalogue: ModelCatalogue,
+        allowed: Callable[[str], tuple[str, ...]],
+        pins: Callable[[str, str, str], Mapping[str, Any]],
+    ) -> None:
+        self._checks = checks
+        self._meter = meter
+        self._keys = keys
+        self._client = client
+        self._config = config
+        self._catalogue = catalogue
+        self._allowed = allowed
+        self._pins = pins
+
+    # ------------------------------------------------------------ models
+
+    def models(self, kind: str) -> list[str]:
+        """The model keys of the catalogue that the harness ``kind`` allows,
+        for providers with a key."""
+        allowed = self._allowed(kind)
+        keys: list[str] = []
+        for entry in self._catalogue.entries():
+            if self._key(entry.provider) is None:
+                continue
+            if model_allowed(allowed, entry.provider, entry.model):
+                keys.append(f"{entry.provider}/{entry.model}")
+        return keys
+
+    def models_reply(self, kind: str) -> dict[str, Any]:
+        """The OpenAI model list (``GET /v1/models``)."""
+        return {
+            "object": "list",
+            "data": [
+                {
+                    "id": key,
+                    "object": "model",
+                    "created": 0,
+                    "owned_by": key.split("/", 1)[0],
+                }
+                for key in self.models(kind)
+            ],
+        }
+
+    # ----------------------------------------------------------- forward
+
+    async def forward(
+        self,
+        family: Family,
+        agent_id: str,
+        body: Mapping[str, Any],
+        headers: Mapping[str, str],
+        writer: ChannelWriter,
+    ) -> None:
+        """Relay one call. Raise ``RelayRefusal`` before any byte goes to
+        the provider. After that, each error goes to ``writer`` in the
+        shape of ``family``."""
+        target = self._target(family, body)
+        key = self._key(target.provider)
+        if key is None:
+            msg = f"the provider {target.provider} is not set up in this installation"
+            raise RelayRefusal("model_not_allowed", msg)
+        try:
+            self._checks.check_allowed(target.provider, target.model, agent_id)
+        except (ModelUnknownError, ModelNotAllowedError) as err:
+            raise RelayRefusal("model_not_allowed", str(err)) from None
+        upstream_body = self._body(family, agent_id, target, body)
+        stream = bool(body.get("stream"))
+        spec = CallSpec(
+            agent_id,
+            target.provider,
+            "chat",
+            target.model,
+            target.provider,
+            purpose="machine",
+        )
+        estimate = self._estimate(target, upstream_body)
+        request = self._client.build_request(
+            "POST",
+            self._base(target.provider) + FAMILY_PATHS[family],
+            content=json_text.dumps(upstream_body).encode(),
+            headers=self._headers(family, key, headers),
+        )
+        # No operator turn: the app cannot tell from inside the machine if
+        # a call serves the operator (design-machine section 5.1).
+        token = current_operator.set(None)
+        try:
+            async with self._meter.call(spec, estimate) as call:
+                await self._send(family, request, stream, call, writer)
+        except BudgetExceededError as err:
+            raise RelayRefusal("budget_spent", str(err)) from None
+        except PriceUnknownError:
+            msg = f"no price is known for {spec.provider}/{spec.model}"
+            raise RelayRefusal("model_not_allowed", msg) from None
+        except UpstreamError:
+            pass  # the reply went to the agent; the meter has the record
+        finally:
+            current_operator.reset(token)
+
+    def _target(self, family: Family, body: Mapping[str, Any]) -> _Target:
+        model = body.get("model")
+        if not isinstance(model, str) or not model.strip():
+            raise RelayRefusal("bad_request", "the request has no model")
+        providers = FAMILY_PROVIDERS[family]
+        head, sep, rest = model.partition("/")
+        if sep and head in providers and rest:
+            return _Target(head, rest)
+        if sep and head in PROVIDERS:
+            msg = f"the provider {head} does not serve this API; use its own path"
+            raise RelayRefusal("model_not_allowed", msg)
+        return _Target(providers[0], model)
+
+    def _key(self, provider: str) -> str | None:
+        if provider not in PROVIDERS:
+            return None
+        secret = self._keys.key(provider)
+        return secret.reveal() if secret else None
+
+    def _base(self, provider: str) -> str:
+        config = self._config()
+        if provider == "anthropic":
+            base = config.base_urls.get(provider, ANTHROPIC_BASE)
+            return base.rstrip("/")
+        return config.base_url(cast("Provider", provider))
+
+    def _body(
+        self,
+        family: Family,
+        agent_id: str,
+        target: _Target,
+        body: Mapping[str, Any],
+    ) -> dict[str, Any]:
+        out = {**body, "model": target.model}
+        if target.provider == "openrouter" and family != "anthropic_messages":
+            for name, value in self._pins(
+                target.provider, agent_id, target.model
+            ).items():
+                # The session is the app's; an upstream route of the agent wins.
+                if name == "session_id" or name not in out:
+                    out[name] = value
+        return out
+
+    def _headers(
+        self,
+        family: Family,
+        key: str,
+        incoming: Mapping[str, str],
+    ) -> dict[str, str]:
+        headers = {"content-type": "application/json"}
+        if family == "anthropic_messages":
+            headers["x-api-key"] = key
+            headers["anthropic-version"] = ANTHROPIC_VERSION
+            for name in ANTHROPIC_PASS:
+                value = incoming.get(name)
+                if value:
+                    headers[name] = value
+        else:
+            headers["authorization"] = f"Bearer {key}"
+        return headers
+
+    def _estimate(self, target: _Target, body: Mapping[str, Any]) -> TokenUsage:
+        """The reservation (design section 17): the whole request as input
+        with a cold cache, and the output limit of the request, else the
+        output limit of the chat options."""
+        chars = len(json_text.dumps(body))
+        input_tokens = chars // CHARS_PER_TOKEN + 1
+        window = self._catalogue.context_window(target.provider, target.model)
+        if window is not None and 0 < window < input_tokens:
+            input_tokens = window
+        limit = 0
+        for name in ("max_tokens", "max_completion_tokens", "max_output_tokens"):
+            limit = max(limit, _int(body.get(name)))
+        if limit <= 0:
+            limit = self._config().chat_max_output_tokens
+        return TokenUsage(input_tokens=input_tokens, output_tokens=limit)
+
+    async def _send(
+        self,
+        family: Family,
+        request: httpx2.Request,
+        stream: bool,
+        call: MeteredCall,
+        writer: ChannelWriter,
+    ) -> None:
+        response = await self._client.send(request, stream=True)
+        try:
+            out_headers = {
+                k: v for k in PASS_HEADERS if (v := response.headers.get(k)) is not None
+            }
+            if response.status_code >= _HTTP_ERROR:
+                await self._error(family, response, out_headers, writer)
+            seen = _Seen()
+            if stream and "text/event-stream" in response.headers.get(
+                "content-type", ""
+            ):
+                await self._stream(family, response, out_headers, seen, writer, call)
+            else:
+                raw = await response.aread()
+                try:
+                    body = json.loads(raw)
+                except ValueError:
+                    call.usage_unknown()
+                    await writer.json(
+                        502,
+                        family_error(
+                            family, "upstream_error", "the provider reply is not JSON"
+                        ),
+                        {},
+                    )
+                    return
+                seen.read(family, body)
+                await writer.json(response.status_code, body, out_headers)
+            self._complete(call, seen)
+        finally:
+            await response.aclose()
+
+    async def _error(
+        self,
+        family: Family,
+        response: httpx2.Response,
+        headers: dict[str, str],
+        writer: ChannelWriter,
+    ) -> None:
+        status = response.status_code
+        raw = (await response.aread())[:MAX_ERROR_BYTES]
+        text = redact(raw.decode("utf-8", "replace"), self._keys)
+        if status in _AUTH_STATUSES:
+            # The body can hold a part of the key (for example "sk-...abcd").
+            message = f"the provider refused the key of the app (HTTP {status})"
+            body: Any = family_error(family, "upstream_error", message)
+            status = 502
+            headers.pop("content-type", None)
+        else:
+            try:
+                body = text_codes(json.loads(text))
+            except ValueError:
+                message = f"the provider returned HTTP {status}"
+                body = family_error(family, "upstream_error", message)
+        await writer.json(status, body, headers)
+        raise UpstreamError(response.status_code, text[:500])
+
+    async def _stream(  # noqa: PLR0913, PLR0917 - one stream and its parts
+        self,
+        family: Family,
+        response: httpx2.Response,
+        headers: dict[str, str],
+        seen: _Seen,
+        writer: ChannelWriter,
+        call: MeteredCall,
+    ) -> None:
+        await writer.start_stream(response.status_code, headers)
+        parser = _SSE()
+        try:
+            async for data in response.aiter_bytes():
+                for event in parser.feed(data):
+                    seen.read(family, event)
+                await writer.write(data)
+        except httpx2.HTTPError as err:
+            call.usage_unknown()
+            message = redact(
+                f"the provider stream failed: {type(err).__name__}", self._keys
+            )
+            with contextlib.suppress(ConnectionError):
+                await writer.write(stream_error(family, "upstream_error", message))
+        except ConnectionError:
+            # The agent closed the stream; the provider bills what it made.
+            call.usage_unknown()
+
+    @staticmethod
+    def _complete(call: MeteredCall, seen: _Seen) -> None:
+        call.upstream = seen.upstream
+        if seen.usage is None:
+            call.usage_unknown()
+            return
+        call.complete(seen.usage, seen.cost)
+
+
+type Forward = Callable[
+    [Family, str, Mapping[str, Any], Mapping[str, str], ChannelWriter],
+    Awaitable[None],
+]

@@ -1,10 +1,11 @@
 ---
 id: TASK-210.4
 title: 'Machine channel: metered model APIs and the scoped HA API'
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - '@claude'
 created_date: '2026-12-08 18:06'
-updated_date: '2026-12-09 05:54'
+updated_date: '2026-12-09 07:59'
 labels:
   - machine
   - providers
@@ -31,6 +32,16 @@ Serve OpenAI- and Anthropic-compatible model APIs on the channel through the sur
 - [ ] #3 HA event streaming works with the scope filter applied to each event
 <!-- AC:END -->
 
+## Implementation Plan
+
+<!-- SECTION:PLAN:BEGIN -->
+1. Model relay in providers/ (keys stay there): /llm/openai/v1 chat/completions, responses, models; /llm/anthropic/v1/messages against the provider interface (works when TASK-195 lands). check_allowed with the machine harness list, Meter.call with the machine pool, no operator exemption, usage from JSON and streams, OpenRouter session and upstream pin, error shapes of section 4, header allowlist, no key in any reply.
+2. Channel: native error shapes per path, Hagent-Request on streams, 16 model calls at once, 600 HA calls in 60 s.
+3. HA REST and WebSocket subset of section 5.2 through the scope check (read scope filter, service calls through the tool executor with origin machine, audit of each call), per-event scope filter.
+4. /self: budget spend and HA entity count. Machine status values and state records (section 13).
+5. Unit tests with fakes; integration test on the VM (one model call, one HA read); docs, changelog fragment, report.
+<!-- SECTION:PLAN:END -->
+
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
@@ -39,4 +50,8 @@ Spike TASK-210.1 (docs/research/2026-12-09-machine-runtime-spike.md): no runtime
 Spec TASK-210.2 (docs/design-machine.md, sections 5.1 and 5.2): model subset = POST /llm/openai/v1/chat/completions, /llm/openai/v1/responses, /llm/anthropic/v1/messages (ignore query string), GET /llm/openai/v1/models; accept a dummy key in Bearer or x-api-key; keep Anthropic 'event:' lines; normalise numeric OpenRouter error codes; no operator-turn exemption. HA path is /ha/api/... and /ha/api/websocket (not /ha/websocket). HA subset and the excluded commands (templates, subscribe_trigger, fire_event, state writes) are in section 5.2; get_config hides the home location and URLs. Check the HA REST error body shape against HA Core (unverified). Acceptance test with Pydantic AI 2.80, openai 3.66, anthropic 2.18, homeassistant-api, hass-client and AppDaemon.
 
 Moved from TASK-210.3 (left items): /self budget spend and HA entity count; machine status values of design-machine section 13 and machine state records (start, stop, crash, OOM; audit origin machine) for Report and the status sensor.
+
+Built (branch machine-apis): model relay providers/relay.py (OpenAI chat/responses/models, Anthropic messages via the provider interface; meter purpose machine, payer harness:machine, no operator exemption; stream usage; OpenRouter pins; error shapes, 402 + x-should-retry false; 401/403 upstream -> 502; header allowlist). HA gateway machine/ha_api.py + ha_routes.py (REST and WS subset of 5.2, read-scope filter, service calls through the executor with origin machine, per-event filter, audit per call, 600 calls/60 s). Migration 20261209072337_tool_audit_machine_origin allows origin machine. /self budget and ha facts, /self/scope.
+Evidence: test_machine_models, test_machine_ha, test_machine_harness and the cross-cutting tests pass locally; ruff and strict mypy pass. VM integration test_machine_incus 15/15 (model call and HA read from inside a real machine; no key in the machine); live install UI 200, connections 1 before and after; no test machines left.
+Left: section 13 machine status values and state records (status sensor, Report); /outputs (501); Hagent-Run grouping; stock Anthropic SDK check after TASK-195 merges; per-model output limit for the reservation; Anthropic cache-write rate in the estimate; REST changed_states always empty; subscribe_entities sends no c diffs. ACs stay unchecked until section 13 and the Anthropic SDK check are done.
 <!-- SECTION:NOTES:END -->

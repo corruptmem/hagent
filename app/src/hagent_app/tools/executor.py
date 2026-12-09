@@ -27,6 +27,8 @@ step 5, each call gets an audit row, also a read. The row of a permitted
 read (no HA change, no write, no audited tool) gets ``code_read``: the
 retention rule deletes only such rows (TASK-66.16, ``code/retention.py``).
 The executor of ``for_code`` knows only the tools of ``CODE_TOOL_NAMES``.
+A service call from the channel of a machine (origin ``machine``,
+design-machine 5.2) gets the same audit rules.
 
 The app has no approvals (TASK-159): the scope of the definition decides
 each call, and no call waits for a person.
@@ -166,6 +168,10 @@ CODE_TOOL_NAMES: frozenset[str] = frozenset(
 # The origin of a call from code (``ToolContext.origin``). ``code/calls.py``
 # keeps the same value: it cannot import this module (an import cycle).
 CODE_ORIGIN = "code"
+# The origins whose calls each get an audit row, also a read: the code of a
+# code agent and the channel of a machine (design-machine section 5.2).
+# The permitted reads of both go by the retention rule (``code_read``).
+AUDIT_EACH_CALL_ORIGINS = frozenset({CODE_ORIGIN, "machine"})
 # The refusal of arguments with NaN, Infinity or -Infinity (task-67).
 NON_FINITE_MESSAGE = (
     "the arguments hold a number that is not finite (NaN or Infinity); "
@@ -384,7 +390,7 @@ class ToolExecutor:
             return await self._deny(
                 call, "check_failed", "the check failed because of an internal error"
             )
-        from_code = ctx.origin == CODE_ORIGIN
+        from_code = ctx.origin in AUDIT_EACH_CALL_ORIGINS
         call = AuditCall(
             call.agent_id,
             call.agent_version,

@@ -1,0 +1,402 @@
+"""TASK-210.4: the HA paths of the machine channel (design-machine 5.2).
+
+Each test runs the channel on a UNIX socket against the fake HA with the
+sample home (``helpers.home``). The safety rule of AGENTS.md: an HA call
+outside the scope never reaches HA, on each path.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+from collections.abc import AsyncIterator
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+import aiohttp
+import pytest
+from hagent_app.agents.definition import AgentDefinition
+from hagent_app.agents.models import Agent
+from hagent_app.machine import ha_api
+from hagent_app.machine.channel import ChannelServer, ChannelServices
+from hagent_app.machine.ha_api import HAGateway, HAServices, event_passes
+from hagent_app.tools.scope import agent_scope
+from helpers.fake_incus import short_dir
+from helpers.tools import Harness, harness
+from helpers.wait import wait_until
+
+URL = "http://127.0.0.1:3180"
+KITCHEN = {"level": "control", "scope": {"areas": ["kitchen"]}}
+# The kitchen area: light.kitchen (through its device) and switch.kettle
+# (own area). number.kitchen_level is no indirect target, and
+# light.kitchen_spot has the area lounge of its own.
+KITCHEN_IDS = ["light.kitchen", "switch.kettle"]
+
+
+@dataclass
+class Env:
+    h: Harness
+    gateway: HAGateway
+    agent: Agent
+    sock: Path
+
+    async def call(
+        self, method: str, path: str, body: Any = None
+    ) -> tuple[int, Any, Any]:
+        connector = aiohttp.UnixConnector(path=str(self.sock))
+        async with (
+            aiohttp.ClientSession(connector=connector) as session,
+            session.request(
+                method,
+                URL + path,
+                data=None if body is None else json.dumps(body),
+                headers={"Authorization": "Bearer hagent"},
+            ) as response,
+        ):
+            return (
+                response.status,
+                await response.json(content_type=None),
+                response.headers,
+            )
+
+    async def audit(self) -> list[dict[str, Any]]:
+        def run(conn: Any) -> list[dict[str, Any]]:
+            rows = conn.execute("SELECT * FROM tool_audit ORDER BY id").fetchall()
+            return [dict(r) for r in rows]
+
+        return await self.h.db.run(run)
+
+    async def rescope(self, ha: dict[str, Any]) -> None:
+        current = await self.h.agents.get(self.agent.id)
+        data = json.loads(current.definition.model_dump_json())
+        data["tools"]["ha"] = ha
+        await self.h.agents.update(
+            self.agent.id, AgentDefinition.from_json(json.dumps(data))
+        )
+        self.gateway.invalidate(self.agent.id)
+
+
+@pytest.fixture
+async def env(tmp_path: Path) -> AsyncIterator[Env]:
+    async with harness(tmp_path) as h, short_dir() as folder:
+        agent = await h.agent(tools__ha=KITCHEN)
+        gateway = HAGateway(
+            HAServices(
+                reader=h.agents.reader,
+                ha=h.client,
+                states=h.states,
+                executor=lambda: h.executor,
+                registry=lambda: h.registry,
+                audit=lambda: h.audit,
+            )
+        )
+
+        async def facts(_agent_id: str) -> dict[str, Any] | None:
+            return {}
+
+        server = ChannelServer(facts, ChannelServices(ha=gateway, ha_client=h.client))
+        sock = folder / "hagent.sock"
+        await server.open(agent.id, sock, None)
+        try:
+            h.reset()
+            yield Env(h, gateway, agent, sock)
+        finally:
+            await server.close_all()
+
+
+def _service_calls(env: Env) -> list[dict[str, Any]]:
+    return env.h.ha.commands_of("call_service")
+
+
+# ------------------------------------------------------------------- REST
+
+
+async def test_the_api_root_answers(env: Env) -> None:
+    status, body, _ = await env.call("GET", "/ha/api/")
+    assert (status, body) == (200, {"message": "API running."})
+
+
+async def test_states_hold_only_the_read_scope(env: Env) -> None:
+    status, body, headers = await env.call("GET", "/ha/api/states")
+    assert status == 200
+    assert sorted(s["entity_id"] for s in body) == KITCHEN_IDS
+    assert headers["Hagent-Request"]
+    assert {"state", "attributes", "last_changed", "context"} <= set(body[0])
+    status, body, _ = await env.call("GET", "/ha/api/states/light.kitchen")
+    assert (status, body["entity_id"]) == (200, "light.kitchen")
+    # Outside the scope and unknown give the same answer.
+    for entity_id in ("light.lounge", "light.no_such_light", "not-an-id"):
+        status, body, headers = await env.call("GET", f"/ha/api/states/{entity_id}")
+        assert status == 404
+        assert body["code"] == "not_found"
+        assert headers["Hagent-Error"] == "not_found"
+    rows = await env.audit()
+    assert rows
+    assert {r["origin"] for r in rows} == {"machine"}
+    assert {r["code_read"] for r in rows} == {1}
+
+
+async def test_an_out_of_scope_service_call_never_reaches_ha(env: Env) -> None:
+    for path, body in (
+        ("/ha/api/services/light/turn_on", {"entity_id": "light.lounge"}),
+        ("/ha/api/services/light/turn_on", {"area_id": "lounge"}),
+        ("/ha/api/services/script/turn_on", {"entity_id": "script.morning"}),
+        ("/ha/api/services/light/turn_on", {"entity_id": "all"}),
+    ):
+        status, reply, headers = await env.call("POST", path, body)
+        assert status == 403, (path, body)
+        assert reply["code"] == "scope_denied"
+        assert headers["x-should-retry"] == "false"
+    assert _service_calls(env) == []
+    rows = await env.audit()
+    assert [r["decision"] for r in rows] == ["denied"] * 4
+    assert {r["origin"] for r in rows} == {"machine"}
+
+
+async def test_an_in_scope_service_call_runs_with_its_audit_row(env: Env) -> None:
+    status, body, _ = await env.call(
+        "POST", "/ha/api/services/light/turn_on", {"entity_id": "light.kitchen"}
+    )
+    assert (status, body) == (200, [])
+    [call] = _service_calls(env)
+    assert call["target"] == {"entity_id": ["light.kitchen"]}
+    [row] = await env.audit()
+    assert (row["tool"], row["origin"], row["status"]) == (
+        "ha.call_service",
+        "machine",
+        "ok",
+    )
+    assert row["code_read"] == 0
+
+
+async def test_history_holds_only_the_read_scope(env: Env) -> None:
+    # The fake sends the history of every entity; the channel filters.
+    status, body, _ = await env.call(
+        "GET", "/ha/api/history/period/2026-12-09T00:00:00Z"
+    )
+    assert status == 200
+    assert sorted(rows[0]["entity_id"] for rows in body) == KITCHEN_IDS
+    [command] = env.h.ha.commands_of("history/history_during_period")
+    assert command["entity_ids"] == KITCHEN_IDS
+    status, body, _ = await env.call(
+        "GET",
+        "/ha/api/history/period/2026-12-09T00:00:00Z"
+        "?filter_entity_id=light.lounge,light.kitchen",
+    )
+    assert [rows[0]["entity_id"] for rows in body] == ["light.kitchen"]
+    env.h.ha.commands.clear()
+    status, body, _ = await env.call(
+        "GET", "/ha/api/history/period/2026-12-09T00:00:00Z?filter_entity_id=lock.front"
+    )
+    assert (status, body) == (200, [])
+    assert env.h.ha.commands_of("history/history_during_period") == []
+
+
+async def test_config_hides_the_home_location_and_urls(env: Env) -> None:
+    env.h.ha.handlers["get_config"] = lambda _ha, _m: {
+        "version": "2026.12.1",
+        "time_zone": "Europe/London",
+        "latitude": 51.5,
+        "longitude": -0.1,
+        "elevation": 10,
+        "external_url": "https://home.example",
+        "internal_url": "http://192.0.2.1:8123",
+        "allowlist_external_dirs": ["/config"],
+        "config_dir": "/config",
+        "location_name": "Home",
+        "unit_system": {"temperature": "°C"},
+    }
+    status, body, _ = await env.call("GET", "/ha/api/config")
+    assert status == 200
+    assert body == {
+        "version": "2026.12.1",
+        "time_zone": "Europe/London",
+        "unit_system": {"temperature": "°C"},
+    }
+
+
+async def test_level_none_refuses_reads(env: Env) -> None:
+    await env.rescope({"level": "none"})
+    status, body, _ = await env.call("GET", "/ha/api/states")
+    assert (status, body["code"]) == (403, "scope_denied")
+    status, _, _ = await env.call("GET", "/ha/api/")
+    assert status == 200
+
+
+async def test_paths_outside_the_subset_are_not_supported(env: Env) -> None:
+    for method, path in (
+        ("POST", "/ha/api/states/light.kitchen"),
+        ("POST", "/ha/api/events/my_event"),
+        ("POST", "/ha/api/template"),
+        ("GET", "/ha/api/error_log"),
+        ("GET", "/ha/api/camera_proxy/camera.door"),
+    ):
+        status, body, _ = await env.call(method, path, {})
+        assert (status, body["code"]) == (404, "not_supported"), path
+    assert env.h.ha.ha_commands() == []
+
+
+async def test_the_registry_lists_hold_the_scope_and_its_devices(env: Env) -> None:
+    connector = aiohttp.UnixConnector(path=str(env.sock))
+    async with (
+        aiohttp.ClientSession(connector=connector) as session,
+        session.ws_connect(f"{URL}/ha/api/websocket") as ws,
+    ):
+        await _auth(ws)
+        await ws.send_json({"id": 1, "type": "config/entity_registry/list"})
+        entities = (await ws.receive_json())["result"]
+        assert sorted(e["entity_id"] for e in entities) == KITCHEN_IDS
+        await ws.send_json({"id": 2, "type": "config/area_registry/list"})
+        areas = (await ws.receive_json())["result"]
+        assert [a["area_id"] for a in areas] == ["kitchen"]
+
+
+async def test_the_runaway_limit_refuses_with_429(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(ha_api, "HA_CALLS", 2)
+    for _ in range(2):
+        status, _, _ = await env.call("GET", "/ha/api/states")
+        assert status == 200
+    status, body, headers = await env.call("GET", "/ha/api/states")
+    assert (status, body["code"]) == (429, "rate_limited")
+    assert headers["retry-after"] == "1"
+
+
+# -------------------------------------------------------------- WebSocket
+
+
+async def _auth(ws: aiohttp.ClientWebSocketResponse) -> None:
+    first = await ws.receive_json()
+    assert first["type"] == "auth_required"
+    await ws.send_json({"type": "auth", "access_token": "anything"})
+    assert (await ws.receive_json())["type"] == "auth_ok"
+
+
+async def _result(ws: aiohttp.ClientWebSocketResponse, msg_id: int) -> dict[str, Any]:
+    while True:
+        message: dict[str, Any] = await ws.receive_json()
+        if message.get("id") == msg_id and message["type"] == "result":
+            return message
+
+
+async def test_websocket_reads_and_service_calls_keep_the_scope(env: Env) -> None:
+    connector = aiohttp.UnixConnector(path=str(env.sock))
+    async with (
+        aiohttp.ClientSession(connector=connector) as session,
+        session.ws_connect(f"{URL}/ha/api/websocket") as ws,
+    ):
+        await _auth(ws)
+        await ws.send_json({"id": 1, "type": "ping"})
+        assert await ws.receive_json() == {"id": 1, "type": "pong"}
+        await ws.send_json({"id": 2, "type": "get_states"})
+        states = (await _result(ws, 2))["result"]
+        assert sorted(s["entity_id"] for s in states) == KITCHEN_IDS
+        await ws.send_json(
+            {
+                "id": 3,
+                "type": "call_service",
+                "domain": "light",
+                "service": "turn_on",
+                "target": {"entity_id": "light.lounge"},
+            }
+        )
+        denied = await _result(ws, 3)
+        assert denied["success"] is False
+        assert denied["error"]["code"] == "unauthorized"
+        assert _service_calls(env) == []
+        await ws.send_json(
+            {
+                "id": 4,
+                "type": "call_service",
+                "domain": "light",
+                "service": "turn_on",
+                "target": {"entity_id": "light.kitchen"},
+            }
+        )
+        done = await _result(ws, 4)
+        assert done["success"] is True
+        assert "id" in done["result"]["context"]
+        assert len(_service_calls(env)) == 1
+        for msg_id, kind in (
+            (5, "fire_event"),
+            (6, "render_template"),
+            (7, "subscribe_trigger"),
+        ):
+            await ws.send_json({"id": msg_id, "type": kind, "event_type": "x"})
+            reply = await _result(ws, msg_id)
+            assert reply["error"]["code"] == "unknown_command"
+    assert env.h.ha.commands_of("fire_event") == []
+    assert env.h.ha.commands_of("render_template") == []
+
+
+async def test_each_event_is_filtered_also_after_a_scope_change(env: Env) -> None:
+    connector = aiohttp.UnixConnector(path=str(env.sock))
+    async with (
+        aiohttp.ClientSession(connector=connector) as session,
+        session.ws_connect(f"{URL}/ha/api/websocket") as ws,
+    ):
+        await _auth(ws)
+        await ws.send_json(
+            {"id": 1, "type": "subscribe_events", "event_type": "state_changed"}
+        )
+        assert (await _result(ws, 1))["success"] is True
+        await wait_until(lambda: len(env.h.ha.commands_of("subscribe_events")) >= 1)
+        await env.h.ha.set_state("light.lounge", "on")
+        await env.h.ha.set_state("light.kitchen", "on")
+        event = await ws.receive_json()
+        assert event["event"]["data"]["entity_id"] == "light.kitchen"
+        # The operator moves the scope to the lounge.
+        await env.rescope({"level": "control", "scope": {"areas": ["lounge"]}})
+        await env.h.ha.set_state("light.kitchen", "off")
+        await env.h.ha.set_state("light.lounge", "off")
+        event = await ws.receive_json()
+        assert event["event"]["data"]["entity_id"] == "light.lounge"
+        # A foreign subscription cannot be removed.
+        await ws.send_json({"id": 2, "type": "unsubscribe_events", "subscription": 99})
+        assert (await _result(ws, 2))["error"]["code"] == "not_found"
+        await ws.send_json({"id": 3, "type": "unsubscribe_events", "subscription": 1})
+        assert (await _result(ws, 3))["success"] is True
+
+
+async def test_subscribe_entities_sends_the_scope_in_compressed_form(env: Env) -> None:
+    connector = aiohttp.UnixConnector(path=str(env.sock))
+    async with (
+        aiohttp.ClientSession(connector=connector) as session,
+        session.ws_connect(f"{URL}/ha/api/websocket") as ws,
+    ):
+        await _auth(ws)
+        await ws.send_json({"id": 1, "type": "subscribe_entities"})
+        assert (await _result(ws, 1))["success"] is True
+        first = await ws.receive_json()
+        assert sorted(first["event"]["a"]) == KITCHEN_IDS
+        assert "s" in first["event"]["a"]["light.kitchen"]
+        await wait_until(lambda: len(env.h.ha.commands_of("subscribe_events")) >= 1)
+        await env.h.ha.set_state("light.lounge", "on")
+        await env.h.ha.set_state("switch.kettle", "on")
+        change = await asyncio.wait_for(ws.receive_json(), 5)
+        assert change["event"] == {
+            "a": {"switch.kettle": change["event"]["a"]["switch.kettle"]}
+        }
+        assert change["event"]["a"]["switch.kettle"]["s"] == "on"
+
+
+# ---------------------------------------------------------- event filter
+
+
+async def test_the_event_filter_rules(env: Env) -> None:
+    agent = await env.h.agents.get(env.agent.id)
+    scope = agent_scope(agent.definition, env.h.registry.current())
+    inside = {"entity_id": "light.kitchen"}
+    outside = {"entity_id": "light.lounge"}
+    assert event_passes(scope, {"event_type": "state_changed", "data": inside})
+    assert not event_passes(scope, {"event_type": "state_changed", "data": outside})
+    # Each named entity must be in the scope.
+    mixed = {"entity_id": ["light.kitchen", "light.lounge"]}
+    assert not event_passes(scope, {"event_type": "call_service", "data": mixed})
+    hidden = {"entity_id": "light.kitchen", "new_state": {"entity_id": "light.lounge"}}
+    assert not event_passes(scope, {"event_type": "x", "data": hidden})
+    # An event that names no entity passes only for three types.
+    assert event_passes(scope, {"event_type": "homeassistant_started", "data": {}})
+    assert not event_passes(scope, {"event_type": "call_service", "data": {}})

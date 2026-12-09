@@ -26,10 +26,11 @@ from hagent_app import __version__
 from hagent_app.agents import AgentReader
 from hagent_app.harness.descriptor import DESCRIPTORS
 from hagent_app.harness.kinds import MACHINE
-from hagent_app.machine.channel import ChannelServer
+from hagent_app.machine.channel import ChannelServer, ChannelServices
 from hagent_app.machine.check import machine_config
 from hagent_app.machine.client_dir import write_client_dir
 from hagent_app.machine.config import MachineConfig
+from hagent_app.machine.ha_api import HAFailure, HAGateway, HAServices
 from hagent_app.machine.harness import MachineHarness
 from hagent_app.machine.incus import IncusClient, IncusError
 from hagent_app.machine.lifecycle import Machines
@@ -37,6 +38,10 @@ from hagent_app.machine.lifecycle import Machines
 if TYPE_CHECKING:
     from hagent_app.app import AppContext
     from hagent_app.harness.interface import HarnessRuntimes
+    from hagent_app.providers import ProvidersComponent
+    from hagent_app.providers.relay import ModelRelay
+    from hagent_app.tools.component import ToolsComponent
+    from hagent_app.tools.executor import ToolExecutor
 
 _LOG = logging.getLogger(__name__)
 
@@ -50,7 +55,9 @@ QGROUP_STALE_SECONDS = 3 * 3600.0
 class MachineComponent:
     """The outer shell. ``harnesses`` is the runtime registry of the router.
     ``default_budget`` and ``allowed_models`` read the settings for
-    ``GET /self``."""
+    ``GET /self``. ``providers`` serves the model paths and the budget
+    spend; ``tools`` serves the HA paths (TASK-210.4). Without them, those
+    paths answer that the service does not run."""
 
     name = "machine"
 
@@ -60,8 +67,14 @@ class MachineComponent:
         *,
         default_budget: Callable[[], float] | None = None,
         allowed_models: Callable[[], tuple[str, ...]] | None = None,
+        providers: ProvidersComponent | None = None,
+        tools: ToolsComponent | None = None,
     ) -> None:
         self._harnesses = harnesses
+        self._providers = providers
+        self._tools = tools
+        self._relay: ModelRelay | None = None
+        self.ha: HAGateway | None = None
         self._default_budget = default_budget
         self._allowed_models = allowed_models
         self._incus: IncusClient | None = None
@@ -85,7 +98,25 @@ class MachineComponent:
         self._reader = AgentReader(ctx.db)
         self._incus = IncusClient(config)
         self.machines = Machines(config, self._incus)
-        self.channel = ChannelServer(self._facts)
+        self.ha = HAGateway(
+            HAServices(
+                reader=self._reader,
+                ha=ctx.ha,
+                states=ctx.states,
+                executor=self._executor,
+                registry=lambda: None if self._tools is None else self._tools.registry,
+                audit=lambda: None if self._tools is None else self._tools.audit,
+            )
+        )
+        self.channel = ChannelServer(
+            self._facts,
+            ChannelServices(
+                relay=self._model_relay,
+                ha=self.ha if self._tools is not None else None,
+                ha_client=ctx.ha,
+                scope=self._scope,
+            ),
+        )
         try:
             await asyncio.to_thread(write_client_dir, config.opt_dir)
             managed = await self.machines.managed()
@@ -137,6 +168,9 @@ class MachineComponent:
         no agent, no machine; agent off, machine stopped; agent on, machine
         running. The step reads the agent under the lock of the agent, so a
         later change always wins (review S2, S3)."""
+        if self.ha is not None:
+            # A definition change can change the HA scope at once.
+            self.ha.invalidate(agent_id)
         async with self._agent_lock(agent_id):
             agent = None if self._reader is None else await self._reader.get(agent_id)
             if agent is None:
@@ -202,10 +236,63 @@ class MachineComponent:
             agent_id, Path(machine.paths.channel_socket), machine.idmap_base
         )
 
+    def _executor(self) -> ToolExecutor | None:
+        if self._tools is None:
+            return None
+        try:
+            return self._tools.executor()
+        except RuntimeError:
+            return None
+
+    def _model_relay(self) -> ModelRelay | None:
+        """The model relay, made at the first model call after the
+        providers started."""
+        if self._relay is None and self._providers is not None:
+            try:
+                self._relay = self._providers.relay()
+            except RuntimeError:
+                return None
+        return self._relay
+
+    async def _budget(self, agent_id: str, daily: float | None) -> dict[str, Any]:
+        """The budget part of ``GET /self``."""
+        data: dict[str, Any] = {"daily_usd": daily}
+        if self._providers is None:
+            return data
+        try:
+            meter = self._providers.meter
+        except RuntimeError:
+            return data
+        state = await meter.budget_state(agent_id)
+        data["daily_usd"] = float(state.budget_usd)
+        data["spent_today_usd"] = float(state.spent_usd)
+        data["day_ends"] = meter.resets_at().isoformat()
+        return data
+
+    async def _ha_facts(self, agent_id: str, level: str) -> dict[str, Any]:
+        data: dict[str, Any] = {"level": level}
+        if self.ha is None or self._tools is None:
+            return data
+        try:
+            scoped = await self.ha.scoped(agent_id)
+        except HAFailure:
+            return data
+        data["entities"] = self.ha.entity_count(scoped.scope)
+        return data
+
+    async def _scope(self, agent_id: str) -> dict[str, Any] | None:
+        """``GET /self/scope``: the resolved read and control scope as lists
+        of known entity IDs, and the services that the agent may call."""
+        if self.ha is None or self._tools is None:
+            return None
+        try:
+            return await self.ha.scope_lists(agent_id)
+        except HAFailure:
+            return None
+
     async def _facts(self, agent_id: str) -> dict[str, Any] | None:
         """The facts of ``GET /self`` (design-machine section 5.4). The
-        budget spend, the HA entity count, the egress list and the ports
-        come with TASK-210.4 and TASK-210.6."""
+        egress list and the ports come with TASK-210.6."""
         if self._reader is None or self._config is None:
             return None
         agent = await self._reader.get(agent_id)
@@ -222,7 +309,7 @@ class MachineComponent:
             "kind": definition.kind,
             "app_version": __version__,
             "operator_instructions": definition.operator_instructions,
-            "budget": {"daily_usd": daily},
+            "budget": await self._budget(agent_id, daily),
             "models": list(self._allowed_models()) if self._allowed_models else [],
             "limits": {
                 "memory_mib": config.memory_mib,
@@ -231,7 +318,7 @@ class MachineComponent:
                 "disk_gib": config.disk_gib,
                 "disk_full": agent_id in machines.reserve_used,
             },
-            "ha": {"level": definition.tools.ha.level},
+            "ha": await self._ha_facts(agent_id, definition.tools.ha.level),
             "egress": {"allow": []},
             "ports": [],
             "peers": {

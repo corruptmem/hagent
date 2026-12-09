@@ -1,0 +1,614 @@
+"""The HA subset of the machine channel (design-machine section 5.2).
+
+``HAGateway`` holds the rules. The routes (``ha_routes.py``) hold the HTTP
+and WebSocket forms. The gateway never trusts the machine:
+
+- **Scope.** Each call resolves the scope of the current definition of the
+  agent (``tools.scope.agent_scope``). A list or a stream holds only the
+  items in the read scope. A read of one item outside it is ``not_found``,
+  so the reply does not confirm that the entity exists.
+- **Service calls** go through the tool executor (``ha.call_service``)
+  with the origin ``machine``. So they get every rule of design section 8,
+  and the audit row of a write comes before the write.
+- **Reads** get an audit row each, with the origin ``machine`` and the
+  ``code_read`` flag, so the retention rule of the audit log applies
+  (``code/retention.py``).
+- **Events.** ``event_passes`` checks each event against the scope at the
+  time of the event, also after a scope change.
+- **Limits.** At most ``HA_CALLS`` calls in ``HA_WINDOW`` seconds for each
+  agent (design-machine section 6).
+
+Terms:
+
+- **Read scope**: the ``read`` or ``control`` scope, plus the inputs and
+  the outputs of the agent (design section 8).
+- **Gateway failure**: ``HAFailure`` with a code of design-machine section
+  4.2. The routes give it the HA REST or WebSocket error shape.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import time
+from collections import deque
+from collections.abc import Callable, Iterable, Mapping
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from typing import TYPE_CHECKING, Any
+
+from hagent_app.ha.client import HAError
+from hagent_app.tools.audit import AuditCall
+from hagent_app.tools.base import ToolContext
+from hagent_app.tools.registry import RegistryUnavailableError
+from hagent_app.tools.scope import (
+    ENTITY_ID,
+    READ_ALLOWLIST,
+    AgentScope,
+    agent_scope,
+    service_permitted,
+)
+
+if TYPE_CHECKING:
+    from hagent_app.agents import Agent, AgentReader
+    from hagent_app.ha.client import HAClient
+    from hagent_app.tools.audit import AuditLog
+    from hagent_app.tools.base import StateView, ToolResult
+    from hagent_app.tools.executor import ToolExecutor
+    from hagent_app.tools.registry import HARegistry, RegistrySnapshot
+
+_LOG = logging.getLogger(__name__)
+
+# The origin of each channel call in the audit log (design-machine 5.2).
+MACHINE_ORIGIN = "machine"
+# Runaway limit of design-machine section 6: HA calls in a window.
+HA_CALLS = 600
+HA_WINDOW = 60.0
+# A cached scope stays at most this long, also without a change event.
+SCOPE_TTL = 5.0
+# The events that name no entity and still pass (design-machine 5.2).
+NO_ENTITY_EVENTS = frozenset(
+    {"homeassistant_started", "homeassistant_stop", "core_config_updated"}
+)
+# The fields of the HA config that the machine sees (design-machine 5.2):
+# no home location, no URL, no allowlist, no paths.
+CONFIG_FIELDS = (
+    "version",
+    "unit_system",
+    "time_zone",
+    "language",
+    "currency",
+    "country",
+    "state",
+    "recovery_mode",
+    "safe_mode",
+)
+# The target keys of an HA service call in the REST body.
+TARGET_KEYS = ("entity_id", "device_id", "area_id", "floor_id", "label_id")
+# The executor codes and the channel code of each (design-machine 4.2).
+_UNAVAILABLE = frozenset({"registry_unavailable", "unavailable"})
+_UPSTREAM = frozenset({"ha_error", "audit_failed", "tool_error"})
+
+
+class HAFailure(Exception):  # noqa: N818 - a refusal, not only a fault
+    """A refused or failed HA call. ``code`` is a code of design-machine
+    section 4.2."""
+
+    def __init__(self, code: str, message: str) -> None:
+        super().__init__(message)
+        self.code = code
+        self.message = message
+
+
+@dataclass(frozen=True, slots=True)
+class HAServices:
+    """The app services that the gateway uses. Each getter returns ``None``
+    while its component does not run."""
+
+    reader: AgentReader
+    ha: HAClient
+    states: StateView
+    executor: Callable[[], ToolExecutor | None]
+    registry: Callable[[], HARegistry | None]
+    audit: Callable[[], AuditLog | None]
+
+
+@dataclass(slots=True)
+class _Scoped:
+    agent: Agent
+    scope: AgentScope
+    snapshot: RegistrySnapshot | None
+    at: float
+
+
+def iso(value: Any) -> Any:
+    """An HA time (seconds since the epoch) as ISO 8601 text."""
+    if isinstance(value, int | float) and not isinstance(value, bool):
+        return datetime.fromtimestamp(value, UTC).isoformat()
+    return value
+
+
+def epoch(value: Any) -> float | None:
+    """ISO 8601 text as seconds since the epoch."""
+    if not isinstance(value, str):
+        return None
+    try:
+        return datetime.fromisoformat(value).timestamp()
+    except ValueError:
+        return None
+
+
+def compressed(state: Mapping[str, Any]) -> dict[str, Any]:
+    """An HA state object in the compressed form of ``subscribe_entities``."""
+    out: dict[str, Any] = {
+        "s": state.get("state"),
+        "a": state.get("attributes") or {},
+    }
+    context = state.get("context")
+    if isinstance(context, Mapping) and isinstance(context.get("id"), str):
+        out["c"] = context["id"]
+    changed = epoch(state.get("last_changed"))
+    updated = epoch(state.get("last_updated"))
+    if changed is not None:
+        out["lc"] = changed
+    if updated is not None and updated != changed:
+        out["lu"] = updated
+    return out
+
+
+def event_entities(event: Mapping[str, Any]) -> set[str]:
+    """The entity IDs that an event names: ``data.entity_id``,
+    ``data.new_state`` and ``data.old_state``."""
+    data = event.get("data")
+    if not isinstance(data, Mapping):
+        return set()
+    found: set[str] = set()
+    named = data.get("entity_id")
+    if isinstance(named, str):
+        found.add(named)
+    elif isinstance(named, list | tuple):
+        found.update(v for v in named if isinstance(v, str))
+    for key in ("new_state", "old_state"):
+        state = data.get(key)
+        if isinstance(state, Mapping) and isinstance(state.get("entity_id"), str):
+            found.add(state["entity_id"])
+    return found
+
+
+def event_passes(scope: AgentScope, event: Mapping[str, Any]) -> bool:
+    """True when the event may reach the machine (design-machine 5.2)."""
+    if scope.admin:
+        return True
+    if not scope.can_read:
+        return False
+    names = event_entities(event)
+    if not names:
+        return event.get("event_type") in NO_ENTITY_EVENTS
+    return all(scope.read.contains(name) for name in names)
+
+
+def state_data(state: Any) -> dict[str, Any]:
+    """A cached state (``ha.state_cache.State``) as an HA state object."""
+    return {
+        "entity_id": state.entity_id,
+        "state": state.state,
+        "attributes": dict(state.attributes),
+        "last_changed": state.last_changed.isoformat(),
+        "last_reported": state.last_reported.isoformat(),
+        "last_updated": state.last_updated.isoformat(),
+        "context": dict(state.context),
+    }
+
+
+def split_target(data: Mapping[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Split a REST service body into the service data and the target."""
+    target = {k: data[k] for k in TARGET_KEYS if k in data}
+    rest = {k: v for k, v in data.items() if k not in TARGET_KEYS}
+    return rest, target
+
+
+class HAGateway:
+    """The HA rules of the channel. See the module docstring."""
+
+    def __init__(
+        self, services: HAServices, clock: Callable[[], float] = time.monotonic
+    ):
+        self._s = services
+        self._clock = clock
+        self._scopes: dict[str, _Scoped] = {}
+        self._calls: dict[str, deque[float]] = {}
+        self._config: dict[str, Any] | None = None
+
+    # ------------------------------------------------------------ scope
+
+    def invalidate(self, agent_id: str) -> None:
+        """Forget the cached scope of ``agent_id`` (a definition change)."""
+        self._scopes.pop(agent_id, None)
+
+    def _snapshot(self) -> RegistrySnapshot | None:
+        registry = self._s.registry()
+        if registry is None or registry.stale:
+            return None
+        return registry.current()
+
+    async def scoped(self, agent_id: str) -> _Scoped:
+        """The agent and its current scope. Raise ``HAFailure``."""
+        snapshot = self._snapshot()
+        cached = self._scopes.get(agent_id)
+        now = self._clock()
+        if (
+            cached is not None
+            and cached.snapshot is snapshot
+            and now - cached.at < SCOPE_TTL
+        ):
+            return cached
+        agent = await self._s.reader.get(agent_id)
+        if agent is None:
+            raise HAFailure("not_found", "the agent does not exist")
+        try:
+            scope = agent_scope(agent.definition, snapshot)
+        except RegistryUnavailableError as err:
+            raise HAFailure("ha_unavailable", str(err)) from None
+        found = _Scoped(agent, scope, snapshot, now)
+        self._scopes[agent_id] = found
+        return found
+
+    def count(self, agent_id: str) -> None:
+        """Count one HA call. Raise ``HAFailure`` past the runaway limit."""
+        now = self._clock()
+        calls = self._calls.setdefault(agent_id, deque())
+        while calls and now - calls[0] > HA_WINDOW:
+            calls.popleft()
+        if len(calls) >= HA_CALLS:
+            msg = f"more than {HA_CALLS} HA calls in {int(HA_WINDOW)} s"
+            raise HAFailure("rate_limited", msg)
+        calls.append(now)
+
+    def entity_count(self, scope: AgentScope) -> int:
+        """The number of known entities in the read scope."""
+        if not scope.can_read and not scope.read.entities:
+            return 0
+        return sum(1 for s in self._s.states if scope.read.contains(s.entity_id))
+
+    async def scope_lists(self, agent_id: str) -> dict[str, Any]:
+        """The resolved scope as lists of known entity IDs (``GET
+        /self/scope``, design-machine 5.4)."""
+        scope = (await self.scoped(agent_id)).scope
+        known = sorted(s.entity_id for s in self._s.states)
+        return {
+            "level": scope.level,
+            "read": [e for e in known if scope.read.contains(e)],
+            "control": [
+                e for e in known if scope.control.contains(e) or e in scope.outputs
+            ],
+            "outputs": sorted(scope.outputs),
+            "services": list(scope.services),
+        }
+
+    # ------------------------------------------------------------ audit
+
+    async def _read(
+        self, scoped: _Scoped, tool: str, request: Mapping[str, Any]
+    ) -> None:
+        """Check the read level and write the audit row of a read."""
+        audit = self._s.audit()
+        call = AuditCall(
+            scoped.agent.id,
+            scoped.agent.version,
+            None,
+            tool,
+            scoped.scope.level,
+            dict(request),
+            MACHINE_ORIGIN,
+            code_read=True,
+        )
+        if not scoped.scope.can_read:
+            if audit is not None:
+                await audit.denied(call, "level", "the agent has no HA read access")
+            raise HAFailure("scope_denied", "the agent has no HA read access")
+        if audit is None:
+            raise HAFailure("ha_unavailable", "the audit log does not run yet")
+        row = await audit.begin(call)
+        await audit.finish(row, "ok")
+
+    async def _command(self, message: Mapping[str, Any]) -> Any:
+        try:
+            return await self._s.ha.command(message)
+        except (HAError, TimeoutError) as err:
+            code = "ha_unavailable" if not self._s.ha.connected else "upstream_error"
+            raise HAFailure(code, f"HA failed: {err}") from None
+
+    # ------------------------------------------------------------ reads
+
+    async def ha_version(self) -> str:
+        """The HA version for the WebSocket handshake."""
+        if self._config is None:
+            try:
+                await self.config()
+            except HAFailure:
+                return "unknown"
+        return str((self._config or {}).get("version", "unknown"))
+
+    async def config(self) -> dict[str, Any]:
+        """The HA config with the fields of ``CONFIG_FIELDS`` only."""
+        raw = await self._command({"type": "get_config"})
+        if not isinstance(raw, Mapping):
+            raise HAFailure("upstream_error", "HA sent no config")
+        self._config = {k: raw[k] for k in CONFIG_FIELDS if k in raw}
+        return dict(self._config)
+
+    async def states(self, agent_id: str) -> list[dict[str, Any]]:
+        scoped = await self.scoped(agent_id)
+        await self._read(scoped, "ha.get_states", {"path": "states"})
+        self._ready()
+        read = scoped.scope.read
+        return [state_data(s) for s in self._s.states if read.contains(s.entity_id)]
+
+    async def state(self, agent_id: str, entity_id: str) -> dict[str, Any]:
+        scoped = await self.scoped(agent_id)
+        await self._read(scoped, "ha.get_state", {"entity_id": entity_id})
+        self._ready()
+        found = (
+            self._s.states.get(entity_id) if ENTITY_ID.fullmatch(entity_id) else None
+        )
+        if found is None or not scoped.scope.read.contains(entity_id):
+            raise HAFailure("not_found", "Entity not found.")
+        return state_data(found)
+
+    def _ready(self) -> None:
+        if not self._s.states.ready:
+            raise HAFailure("ha_unavailable", "the HA states are not loaded yet")
+
+    async def services(self, agent_id: str) -> dict[str, dict[str, Any]]:
+        """The services that the agent may call, as ``get_services`` gives
+        them: domain -> service -> description."""
+        scoped = await self.scoped(agent_id)
+        await self._read(scoped, "ha.get_services", {"path": "services"})
+        raw = await self._command({"type": "get_services"})
+        if not isinstance(raw, Mapping):
+            return {}
+        out: dict[str, dict[str, Any]] = {}
+        for domain, services in raw.items():
+            if not isinstance(services, Mapping):
+                continue
+            kept = {
+                name: info
+                for name, info in services.items()
+                if self._may_call(scoped.scope, str(domain), str(name), info)
+            }
+            if kept:
+                out[str(domain)] = kept
+        return out
+
+    @staticmethod
+    def _may_call(scope: AgentScope, domain: str, service: str, info: Any) -> bool:
+        if scope.admin:
+            return True
+        if scope.services and not service_permitted(scope.services, domain, service):
+            return False
+        name = f"{domain}.{service}"
+        control = scope.control
+        domains = set(control.domains) | {e.split(".", 1)[0] for e in control.entities}
+        domains |= {e.split(".", 1)[0] for e in scope.outputs}
+        if control.all or domain in domains:
+            return True
+        response = info.get("response") if isinstance(info, Mapping) else None
+        response_only = isinstance(response, Mapping) and not response.get(
+            "optional", True
+        )
+        named = name in READ_ALLOWLIST or name in scope.services
+        return scope.can_read and response_only and named
+
+    async def history(
+        self,
+        agent_id: str,
+        start: str,
+        end: str | None,
+        entity_ids: list[str] | None,
+        flags: Mapping[str, bool],
+    ) -> list[list[dict[str, Any]]]:
+        """The REST history: one list of states for each entity."""
+        scoped = await self.scoped(agent_id)
+        read = scoped.scope.read
+        await self._read(
+            scoped,
+            "ha.get_history",
+            {"start": start, "end": end, "entity_ids": entity_ids},
+        )
+        if entity_ids is None:
+            ids = sorted(
+                s.entity_id for s in self._s.states if read.contains(s.entity_id)
+            )
+        else:
+            ids = sorted({e for e in entity_ids if read.contains(e)})
+        if not ids:
+            return []
+        command: dict[str, Any] = {
+            "type": "history/history_during_period",
+            "start_time": start,
+            "entity_ids": ids,
+            "minimal_response": flags.get("minimal_response", False),
+            "no_attributes": flags.get("no_attributes", False),
+            "significant_changes_only": flags.get("significant_changes_only", True),
+        }
+        if end is not None:
+            command["end_time"] = end
+        raw = await self._command(command)
+        if not isinstance(raw, Mapping):
+            return []
+        asked = set(ids)
+        out: list[list[dict[str, Any]]] = []
+        for entity_id, rows in raw.items():
+            if str(entity_id) not in asked or not isinstance(rows, list):
+                continue
+            out.append([_history_row(str(entity_id), r) for r in rows])
+        return out
+
+    async def logbook(
+        self, agent_id: str, start: str, end: str | None, entity_ids: list[str] | None
+    ) -> list[dict[str, Any]]:
+        """The logbook entries of entities in the read scope."""
+        scoped = await self.scoped(agent_id)
+        read = scoped.scope.read
+        await self._read(
+            scoped,
+            "ha.get_logbook",
+            {"start": start, "end": end, "entity_ids": entity_ids},
+        )
+        command: dict[str, Any] = {"type": "logbook/get_events", "start_time": start}
+        if end is not None:
+            command["end_time"] = end
+        if entity_ids is not None:
+            ids = sorted({e for e in entity_ids if read.contains(e)})
+            if not ids:
+                return []
+            command["entity_ids"] = ids
+        raw = await self._command(command)
+        rows = raw if isinstance(raw, list) else []
+        return [
+            {**row, "when": iso(row.get("when"))}
+            for row in rows
+            if isinstance(row, Mapping)
+            and isinstance(row.get("entity_id"), str)
+            and read.contains(row["entity_id"])
+        ]
+
+    async def registry_list(self, agent_id: str, which: str) -> list[dict[str, Any]]:
+        """A registry list (``entity``, ``device`` or ``area``) with the
+        entities in the read scope, and the devices and areas of those."""
+        scoped = await self.scoped(agent_id)
+        await self._read(scoped, f"ha.{which}_registry", {"list": which})
+        read = scoped.scope.read
+        entities = await self._command({"type": "config/entity_registry/list"})
+        kept = [
+            e
+            for e in (entities if isinstance(entities, list) else [])
+            if isinstance(e, Mapping)
+            and isinstance(e.get("entity_id"), str)
+            and read.contains(e["entity_id"])
+        ]
+        if which == "entity":
+            return [dict(e) for e in kept]
+        devices_raw = await self._command({"type": "config/device_registry/list"})
+        device_ids = {e.get("device_id") for e in kept} - {None}
+        devices = [
+            d
+            for d in (devices_raw if isinstance(devices_raw, list) else [])
+            if isinstance(d, Mapping)
+            and (scoped.scope.admin or d.get("id") in device_ids)
+        ]
+        if which == "device":
+            return [dict(d) for d in devices]
+        areas_raw = await self._command({"type": "config/area_registry/list"})
+        area_ids = {e.get("area_id") for e in kept} | {
+            d.get("area_id") for d in devices
+        }
+        return [
+            dict(a)
+            for a in (areas_raw if isinstance(areas_raw, list) else [])
+            if isinstance(a, Mapping)
+            and (scoped.scope.admin or a.get("area_id") in area_ids - {None})
+        ]
+
+    # ---------------------------------------------------- service calls
+
+    async def call_service(  # noqa: PLR0913 - one HA service call
+        self,
+        agent_id: str,
+        domain: str,
+        service: str,
+        data: Mapping[str, Any] | None,
+        target: Mapping[str, Any] | None,
+        *,
+        return_response: bool,
+    ) -> dict[str, Any]:
+        """Call a service through the tool executor (the scope check and the
+        audit log). Return ``{"context_id", "response"}``."""
+        scoped = await self.scoped(agent_id)
+        executor = self._s.executor()
+        if executor is None:
+            raise HAFailure("ha_unavailable", "the tools do not run yet")
+        ctx = ToolContext(scoped.agent, origin=MACHINE_ORIGIN)
+        args: dict[str, Any] = {
+            "domain": domain,
+            "service": service,
+            "return_response": return_response,
+        }
+        if data:
+            args["data"] = dict(data)
+        if target:
+            args["target"] = dict(target)
+        result = await executor.execute(ctx, "ha.call_service", args)
+        return _result(result)
+
+    # ----------------------------------------------------------- events
+
+    async def subscribe_check(self, agent_id: str, what: str) -> None:
+        """Check and audit a subscription."""
+        scoped = await self.scoped(agent_id)
+        await self._read(scoped, f"ha.{what}", {"subscribe": what})
+
+    async def passes(self, agent_id: str, event: Mapping[str, Any]) -> bool:
+        """True when ``event`` may reach the machine now."""
+        try:
+            scoped = await self.scoped(agent_id)
+        except HAFailure:
+            return False
+        return event_passes(scoped.scope, event)
+
+    async def visible(self, agent_id: str, entity_ids: Iterable[str]) -> set[str]:
+        """The entities of ``entity_ids`` in the read scope now."""
+        try:
+            scoped = await self.scoped(agent_id)
+        except HAFailure:
+            return set()
+        if not scoped.scope.can_read:
+            return set()
+        return {e for e in entity_ids if scoped.scope.read.contains(e)}
+
+    def current_states(self) -> Iterable[Any]:
+        return iter(self._s.states)
+
+
+def _history_row(entity_id: str, row: Any) -> dict[str, Any]:
+    if not isinstance(row, Mapping):
+        return {"entity_id": entity_id}
+    updated = row.get("lu")
+    changed = row.get("lc", updated)
+    out: dict[str, Any] = {
+        "entity_id": entity_id,
+        "state": row.get("s"),
+        "last_changed": iso(changed),
+        "last_updated": iso(updated if updated is not None else changed),
+    }
+    if "a" in row:
+        out["attributes"] = row["a"]
+    return out
+
+
+def _result(result: ToolResult) -> dict[str, Any]:
+    if result.ok:
+        data = result.data if isinstance(result.data, Mapping) else {}
+        return {"context_id": data.get("context_id"), "response": data.get("response")}
+    code = result.error_code or "scope_denied"
+    message = result.error or code
+    if code == "invalid_arguments":
+        raise HAFailure("bad_request", message)
+    if code in _UNAVAILABLE:
+        raise HAFailure("ha_unavailable", message)
+    if code in _UPSTREAM:
+        raise HAFailure("upstream_error", message)
+    raise HAFailure("scope_denied", f"{code}: {message}")
+
+
+async def gather_quietly(*tasks: asyncio.Task[Any]) -> None:
+    """Cancel and wait for ``tasks``."""
+    for task in tasks:
+        task.cancel()
+    for task in tasks:
+        try:
+            await task
+        except asyncio.CancelledError:
+            pass
+        except Exception:
+            _LOG.exception("a machine HA task failed")
