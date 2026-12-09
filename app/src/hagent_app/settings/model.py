@@ -97,11 +97,12 @@ DEFAULT_CODE_RETENTION: dict[str, int] = {
     # Permitted reads from code in tool_audit.
     "audit_read_days": 14,
     "audit_reads_per_agent": 100_000,
-    # Conversation turns: code_turns, code_turn_chats and the turn rows of
-    # invocations. The cost report looks back at most 366 days: the age
-    # limit keeps that window, the cap does not (the cost of a pruned turn
-    # moves to the path 'none'). A cap below the turns of one day changes
-    # the pacing of wakes.py, which reads the turns of the last day.
+    # Conversation turns: code_turns, code_turn_chats, the turn rows of
+    # invocations and the goal outcomes of the turns. The cost report looks
+    # back at most 366 days: the age limit keeps that window, the cap does
+    # not (the cost of a pruned turn moves to the path 'none'). A cap below
+    # the turns of one day changes the pacing of wakes.py, which reads the
+    # turns of the last day.
     "turn_days": 400,
     "turns_per_agent": 20_000,
     # The tool call index of a turn (code_turn_tool_calls).

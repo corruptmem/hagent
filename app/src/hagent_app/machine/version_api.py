@@ -179,7 +179,8 @@ async def _stream(
 
     def run() -> None:
         try:
-            write_export(root, patterns, writer)  # type: ignore[arg-type]
+            # ty: _QueueWriter has the methods that write_export calls, not all of IO[bytes].
+            write_export(root, patterns, writer)  # type: ignore[arg-type]  # ty: ignore[invalid-argument-type]
         finally:
             asyncio.run_coroutine_threadsafe(queue.put(None), loop).result()
 

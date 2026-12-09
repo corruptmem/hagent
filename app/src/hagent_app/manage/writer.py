@@ -562,7 +562,8 @@ class ManageWriterComponent:
         of the write, so that no other write can come between the check and
         the write (review M1). It raises ``StoreError`` ``stale``.
         """
-        kind: ItemKind = plan.target_kind  # type: ignore[assignment]
+        # ty: the callers send only a plan with an item kind.
+        kind: ItemKind = plan.target_kind  # type: ignore[assignment]  # ty: ignore[invalid-assignment]
         owner = plan.owner_id or ""
         item_id = plan.target_id
         base = plan.base
@@ -622,7 +623,8 @@ class ManageWriterComponent:
     async def _apply_item(
         self, plan: ChangePlan
     ) -> tuple[dict[str, Any], str | None, int | None]:
-        kind: ItemKind = plan.target_kind  # type: ignore[assignment]
+        # ty: the callers send only a plan with an item kind.
+        kind: ItemKind = plan.target_kind  # type: ignore[assignment]  # ty: ignore[invalid-assignment]
         owner = plan.owner_id or ""
         store = self._store()
         payload = plan.payload

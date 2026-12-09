@@ -364,7 +364,7 @@ def fold(events: Iterable[Mapping[str, Any]]) -> list[dict[str, Any]]:  # noqa: 
                 tools[ident] = item
                 items.append(item)
             if kind != "TOOL_CALL_START":
-                item["args"] = _clip(item["args"] + str(event.get("delta") or ""))
+                item["args"] = _clip(str(item["args"]) + str(event.get("delta") or ""))
             if event.get("toolCallName"):
                 item["name"] = event["toolCallName"]
         elif kind == "TOOL_CALL_END":

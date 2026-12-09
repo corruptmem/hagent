@@ -5486,7 +5486,13 @@ The catalogue fills two gaps:
             "first": "2026-12-02",
             "last": "2026-12-09"
           }
-        ]
+        ],
+        "outcomes": {
+          "goal_verifier": {"verdicts": 24, "failed": 1,
+                            "acceptance_rate": 0.625},
+          "trajectory_judge": {"reviews": 410, "judged_turns": 96,
+                               "steers": 38, "steers_per_turn": 0.3958}
+        }
       }
     }
   ]
@@ -5573,6 +5579,34 @@ the operator tier and the mean cost of one call of the purpose
 `code_sub_agent` in the last 7 days, with the call count. The menu is part of the instructions of a
 turn, so these figures change only once a day: a note that changed with
 each turn would end the prompt cache.
+
+`outcomes` (TASK-224) rates the model as the chat model of code agent
+turns. A **goal outcome** is one verdict of the goal verifier on a claim
+of a turn, or one review of the trajectory judge in a turn. The app
+writes one row for each goal outcome, with the invocation ID of the turn
+and the provider and the model of the turn (`models.chat`). The verifier
+and the judge can run on other models (jobs `goal_verify` and
+`trajectory_judge`). Their calls are in `by_purpose` of their own models,
+but the goal outcomes count for the model of the turn. `outcomes` is
+`null` when the window has no goal outcome of the model. The `purpose`
+filter does not change it.
+
+| Field | Meaning |
+|---|---|
+| `goal_verifier.verdicts` | The claims that the verifier accepted or rejected. Always present. |
+| `goal_verifier.failed` | The claims that the verifier did not judge: the judge model failed, or the turn had no judge model. They do not count in `verdicts`. Always present. |
+| `goal_verifier.acceptance_rate` | The share of accepted claims in `verdicts`, 0 to 1. |
+| `trajectory_judge.reviews` | The reviews of the judge. Always present. |
+| `trajectory_judge.judged_turns` | The turns with one review or more. The judge reviews a turn after each 10 model requests, so a short turn is no judged turn. Always present. |
+| `trajectory_judge.steers` | The reviews that steered the turn. Always present. |
+| `trajectory_judge.steers_per_turn` | `steers` divided by `judged_turns`. |
+
+A rate is `null` below 20 verdicts or 20 judged turns. The rows hold no
+agent ID. The code retention deletes the rows of a turn with the turn
+(setting `code_retention`, `turn_days` and `turns_per_agent`). An index
+on (`model`, `at`) serves the read, in the same short steps as the meter
+rows. A judge review that is still running at the end of a turn records
+nothing.
 
 ### Refresh the catalogue
 

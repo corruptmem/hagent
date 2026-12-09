@@ -18,13 +18,16 @@ import pytest
 from aiohttp.test_utils import make_mocked_request
 from hagent_app.agents.definition import AgentDefinition, ModelRef
 from hagent_app.code import capabilities as caps
+from hagent_app.code.outcomes import write_rows
 from hagent_app.http.errors import ApiError
 from hagent_app.providers.api import CatalogueApi
 from hagent_app.providers.usage import (
     MIN_SAMPLES,
     MODEL_CHOICE_LINE,
     NEXT_MODEL_SQL,
+    NEXT_OUTCOME_MODEL_SQL,
     NEXT_PURPOSE_SQL,
+    OUTCOME_ROWS_SQL,
     ROWS_SQL,
     TOP_PURPOSES,
     ModelUsage,
@@ -293,13 +296,14 @@ async def test_the_read_is_short_steps(providers_env: StartEnv) -> None:
     # More steps for more rows, but the longest step stays the same size:
     # one page of at most 50 rows.
     # Small: 2 model seeks (luna, end), 3 purpose seeks (judge, sub_agent,
-    # end), 1 + 5 pages (30 rows; 200 rows and an empty last page).
-    assert len(small_steps) == 2 + 3 + 6
+    # end), 1 + 5 pages (30 rows; 200 rows and an empty last page), and 1
+    # model seek of the goal outcomes (end: no outcome rows).
+    assert len(small_steps) == 2 + 3 + 6 + 1
     # Big: 3 model seeks (luna, nopurpose, end), 4 + 1 purpose seeks
     # (judge, sub_agent, turn, end; end of nopurpose), and 1 + 37 + 1
     # pages (30 rows; 1,800 rows and an empty last page; no turn row in
-    # the window).
-    assert len(counting.steps) == 3 + 5 + 39
+    # the window), and 1 model seek of the goal outcomes.
+    assert len(counting.steps) == 3 + 5 + 39 + 1
     assert max(counting.steps) <= max(small_steps) * 1.25
     # The counter sees a long step: the same read in one page is much
     # longer than the longest paged step.
@@ -321,8 +325,9 @@ async def test_a_page_splits_rows_of_the_same_time(providers_env: StartEnv) -> N
     whole = await _usage(env.db, page_rows=10_000)
     assert paged.by_model == whole.by_model
     assert paged.purpose(*LUNA, "code_sub_agent")["calls"] == 25
-    # 2 model seeks, 2 purpose seeks, 4 pages (7, 7, 7, 4 rows).
-    assert len(counting.steps) == 2 + 2 + 4
+    # 2 model seeks, 2 purpose seeks, 4 pages (7, 7, 7, 4 rows), 1 model
+    # seek of the goal outcomes.
+    assert len(counting.steps) == 2 + 2 + 4 + 1
 
 
 async def test_bad_stream_stats_give_no_sample(providers_env: StartEnv) -> None:
@@ -467,3 +472,124 @@ def test_menu_note_has_the_sub_agent_cost() -> None:
         "0",
     ]
     assert MODEL_CHOICE_LINE in caps.SUB_AGENT_GUIDANCE
+
+
+# ------------------------------------------------------------ goal outcomes
+# TASK-224: the verdicts of the goal verifier and the reviews of the
+# trajectory judge, by the model of the turn.
+
+
+def _outcome(
+    kind: str,
+    turn: int,
+    *,
+    model: str = LUNA[1],
+    at: datetime = NOW - timedelta(hours=1),
+    agent: str = "agent",
+) -> tuple[str, str, str, str, str]:
+    return (f"code-{agent}-{turn}", "openai", model, kind, at.isoformat())
+
+
+async def _outcomes(db: Database, rows: list[tuple[str, str, str, str, str]]) -> None:
+    def run(conn: sqlite3.Connection) -> None:
+        write_rows(conn, rows)
+        conn.commit()
+
+    await db.run(run)
+
+
+async def test_the_block_has_the_goal_outcomes(providers_env: StartEnv) -> None:
+    """AC #2: the acceptance rate of the goal verifier and the steers per
+    judged turn, by the model of the turn; a rate is null below the minimum;
+    the block holds no invocation ID or agent ID; the purpose filter keeps
+    the outcomes."""
+    env = await providers_env()
+    small = "gpt-6-small"
+    await _insert(env.db, [_row(), _row(model=small)])
+    rows = [_outcome("accepted", i) for i in range(15)]
+    rows += [_outcome("rejected", 100 + i) for i in range(5)]
+    rows += [_outcome("failed", 200), _outcome("failed", 201)]
+    # 20 judged turns: each with one all_good review; 10 also steered, one
+    # of them twice.
+    rows += [_outcome("all_good", 300 + i) for i in range(20)]
+    rows += [_outcome("steer", 300 + i) for i in range(10)]
+    rows += [_outcome("steer", 300)]
+    # Before the window: not counted.
+    rows += [_outcome("rejected", 400, at=NOW - timedelta(days=8))]
+    # Few rows of another model: counts, no rates.
+    rows += [
+        _outcome("accepted", 500, model=small),
+        _outcome("steer", 500, model=small),
+    ]
+    await _outcomes(env.db, rows)
+
+    usage = await _usage(env.db)
+    block = usage.block(*LUNA)
+    assert block is not None
+    assert block["outcomes"] == {
+        "goal_verifier": {"verdicts": 20, "failed": 2, "acceptance_rate": 0.75},
+        "trajectory_judge": {
+            "reviews": 31,
+            "judged_turns": 20,
+            "steers": 11,
+            "steers_per_turn": 0.55,
+        },
+    }
+    assert usage.block(*LUNA, "code_sub_agent")["outcomes"] == block["outcomes"]
+    assert usage.block("openai", small)["outcomes"] == {
+        "goal_verifier": {"verdicts": 1, "failed": 0, "acceptance_rate": None},
+        "trajectory_judge": {
+            "reviews": 1,
+            "judged_turns": 1,
+            "steers": 1,
+            "steers_per_turn": None,
+        },
+    }
+    text = json.dumps(block)
+    assert "code-agent" not in text
+    assert "agent_id" not in text
+    # A model with calls and no outcome rows.
+    await _insert(env.db, [_row(model="gpt-6-bare")])
+    assert (await _usage(env.db)).block("openai", "gpt-6-bare")["outcomes"] is None
+
+
+async def test_the_outcome_read_uses_the_index(providers_env: StartEnv) -> None:
+    """Each read of the goal outcomes searches the index (model, at)."""
+    env = await providers_env()
+
+    def plans(conn: sqlite3.Connection) -> list[str]:
+        out = []
+        for sql, args in (
+            (NEXT_OUTCOME_MODEL_SQL, ("",)),
+            (OUTCOME_ROWS_SQL, ("m", NOW.isoformat(), -1, 500)),
+        ):
+            rows = conn.execute(f"EXPLAIN QUERY PLAN {sql}", args).fetchall()
+            out.append(" ".join(str(r[-1]) for r in rows))
+        return out
+
+    for plan in await env.db.run(plans):
+        assert "SEARCH code_goal_outcomes USING " in plan, plan
+        assert "code_goal_outcomes_model" in plan, plan
+        assert "SCAN" not in plan, plan
+        assert "TEMP B-TREE" not in plan, plan
+
+
+async def test_the_outcome_read_is_short_steps(providers_env: StartEnv) -> None:
+    """The goal outcomes come in pages of at most ``page_rows`` rows, as the
+    meter rows do, with the same figures as one page."""
+    env = await providers_env()
+    await _insert(env.db, [_row()])
+    # Rows with one equal time across page ends, of two models.
+    rows = [_outcome("steer" if i % 3 else "all_good", i) for i in range(23)]
+    rows += [_outcome("accepted", i, model="gpt-6-small") for i in range(4)]
+    await _outcomes(env.db, rows)
+    counting = _CountingDb(env.db)
+    paged = await _usage(counting, page_rows=5)  # type: ignore[arg-type]
+    whole = await _usage(env.db, page_rows=10_000)
+    assert paged.outcomes == whole.outcomes
+    judge = paged.outcomes[LUNA]["trajectory_judge"]
+    assert (judge["reviews"], judge["judged_turns"]) == (23, 23)
+    # Meter rows: 2 model seeks, 2 purpose seeks, 1 page. Outcomes: 3 model
+    # seeks (luna, small, end), 5 pages of luna (5, 5, 5, 5, 3 rows) and 1
+    # page of small (4 rows).
+    assert len(counting.steps) == 2 + 2 + 1 + 3 + 5 + 1

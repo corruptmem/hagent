@@ -623,9 +623,9 @@ class Worker:
         proc = self._proc
         if guard is not None and self.config.one_off and proc is not None:
             self._guarded = guard.add(proc.pid, lambda: proc.returncode is None)
-        self._reader = asyncio.StreamReader(limit=_CHUNK)
+        reader = self._reader = asyncio.StreamReader(limit=_CHUNK)
         self._read_transport, _ = await loop.connect_read_pipe(
-            lambda: asyncio.StreamReaderProtocol(self._reader),  # type: ignore[arg-type]
+            lambda: asyncio.StreamReaderProtocol(reader),
             os.fdopen(app_read, "rb", buffering=0),
         )
         write_transport, _ = await loop.connect_write_pipe(

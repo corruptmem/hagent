@@ -113,7 +113,7 @@ from pydantic_ai_harness.tool_output_limits import (
     Truncate,
     json_lines,
 )
-from pydantic_ai_harness.trajectory_judge import TrajectoryJudge
+from pydantic_ai_harness.trajectory_judge import TrajectoryJudge, TrajectoryVerdict
 
 from hagent_app.agents.definition import ModelRef
 from hagent_app.code.redaction import SecretRedactor
@@ -943,7 +943,9 @@ class CapabilityParts:
     - ``goal``: the goal text of the harness ``Goal`` capability
       (``code/goal.py``), or empty: the generic goal. ``verify``: the goal
       verifier (``GoalState.verify``), or ``None``. ``judge_focus``: the
-      review focus of the trajectory judge, or ``None``.
+      review focus of the trajectory judge, or ``None``. ``on_verdict``:
+      records each review of the trajectory judge (TASK-224,
+      ``code/outcomes.py``), or ``None``.
     - ``plan``: the plan store of the turn, or ``None`` (a new plan for each
       run). The runner loads it from the brain folder of the agent.
     - ``helper_model``: the model of the helper agent: the sub-agent
@@ -966,6 +968,7 @@ class CapabilityParts:
     goal: str = ""
     verify: GoalVerifier[None] | None = None
     judge_focus: str | None = None
+    on_verdict: Callable[[TrajectoryVerdict], None] | None = None
     plan: PlanStore | None = None
     helper_model: Model | None = None
     sub_models: Mapping[str, ModelOption] = field(
@@ -1125,7 +1128,8 @@ def _prompt_capabilities(  # noqa: PLR0912 - one branch for each flag
     out: list[AbstractCapability[None]] = []
     if flags.thinking:
         effort = thinking_effort(flags, parts.effort)
-        out.append(Thinking(effort=effort))  # type: ignore[arg-type]
+        # ty: the effort is a configured string; Pydantic AI checks the value.
+        out.append(Thinking(effort=effort))  # type: ignore[arg-type]  # ty: ignore[invalid-argument-type]
     if flags.announce_working_directory:
         out.append(AnnounceWorkingDirectory())
     if flags.report_stale_files:
@@ -1222,6 +1226,7 @@ def _model_capabilities(parts: CapabilityParts) -> list[AbstractCapability[None]
                 model=side(PURPOSE_JUDGE),
                 every=JUDGE_EVERY,
                 instructions=parts.judge_focus,
+                on_verdict=parts.on_verdict,
             )
         )
     return out

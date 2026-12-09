@@ -134,13 +134,13 @@ def _without_summary(settings: ModelSettings | None) -> ModelSettings:
     out = dict(settings or {})
     out.pop("thinking_summary", None)
     out.pop("openai_reasoning_summary", None)
-    return out  # type: ignore[return-value]
+    return cast("ModelSettings", out)
 
 
 def _without_detailed(settings: ModelSettings) -> ModelSettings:
     out = dict(settings)
     out.pop("openai_reasoning_summary", None)
-    return out  # type: ignore[return-value]
+    return cast("ModelSettings", out)
 
 
 def _request_reasons(

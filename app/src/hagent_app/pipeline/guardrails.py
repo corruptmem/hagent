@@ -16,6 +16,7 @@ meter use ``guardrails/runtime.py`` directly.
 from __future__ import annotations
 
 import asyncio
+import builtins
 import logging
 from typing import TYPE_CHECKING, Any
 
@@ -127,7 +128,9 @@ class GuardrailsComponent:
 
     # ------------------------------------------------------- fallback notice
 
-    async def pending(self, agent_id: str) -> list[dict[str, Any]]:
+    # The method `list` of this class shadows the builtin in the annotations
+    # of the class body, so they name `builtins.list`.
+    async def pending(self, agent_id: str) -> builtins.list[dict[str, Any]]:
         """The rollback notices that wait for the fallback of the agent."""
         if self._ctx is None:
             return []
@@ -135,7 +138,7 @@ class GuardrailsComponent:
         return [{k: row[k] for k in _NOTICE_FIELDS} for row in rows]
 
     async def delivered(
-        self, agent_id: str, notices: list[dict[str, Any]], invocation_id: str
+        self, agent_id: str, notices: builtins.list[dict[str, Any]], invocation_id: str
     ) -> None:
         """Record that a fallback turn got the notices."""
         if self._ctx is None:
@@ -147,7 +150,7 @@ class GuardrailsComponent:
 
     # ---------------------------------------------------------------- route
 
-    def routes(self) -> list[web.RouteDef]:
+    def routes(self) -> builtins.list[web.RouteDef]:
         """The route table. ``HttpServer.add_routes`` takes it."""
         return [web.get(f"/api/agents/{_ID}/pipeline/rollbacks", self.list)]
 

@@ -659,7 +659,7 @@ def folder_page(  # noqa: PLR0913
             files.append(entry)
             continue
         key = name.lower()
-        folder = dirs.get(key)
+        folder: dict[str, Any] | None = dirs.get(key)
         if folder is None:
             folder = {
                 "name": name,

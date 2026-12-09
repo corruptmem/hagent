@@ -71,8 +71,9 @@ Run `mise run check` before you commit. It runs:
   `test-integration`).
 - `npm run check` in `frontend/`: eslint, prettier, tsc and vitest.
 
-pre-commit runs ruff and mypy on each commit, and eslint, prettier and tsc
-when a commit changes `frontend/`.
+pre-commit runs ruff and ty on each commit, and eslint, prettier and tsc
+when a commit changes `frontend/`. ty is a fast type checker. Strict mypy
+runs only in `mise run check`. `docs/tooling.md` gives the reason.
 
 ## CHANGELOG, migrations and releases
 

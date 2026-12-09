@@ -56,6 +56,22 @@ mypy_path = ["app/src", "app/tests", "client/src"]
 module = ["apscheduler.*"]
 ignore_missing_imports = true
 
+# ty runs in the pre-commit hook (TASK-212); strict mypy stays in
+# `mise run check`. docs/tooling.md gives the reason.
+[tool.ty.environment]
+python = ".venv"
+python-version = "3.14"
+
+[tool.ty.src]
+include = ["app/src", "client/src"]
+
+[tool.ty.rules]
+# Off until the follow-up task moves the code from RetryPromptPart
+# (deprecated in Pydantic AI, removed in v3) and changes the
+# Iterator/AsyncIterator returns of the context managers to
+# Generator/AsyncGenerator. mypy does not check deprecation either.
+deprecated = "ignore"
+
 [tool.pytest.ini_options]
 testpaths = ["app/tests"]
 addopts = "-ra"

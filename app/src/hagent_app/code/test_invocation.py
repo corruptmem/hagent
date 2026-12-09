@@ -158,7 +158,8 @@ async def run_test(  # noqa: PLR0913 - one argument for each part of the run
         turn_id=invocation_id,
         invocation_id=invocation_id,
         invocation=invocation,
-        calls=capture,  # type: ignore[arg-type]
+        # ty: the capture has the methods of CodeCalls that the runner calls.
+        calls=capture,  # type: ignore[arg-type]  # ty: ignore[invalid-argument-type]
         kind="call",
     )
     return CodeTestRun(outcome, capture.planned, capture.denied, capture.calls)

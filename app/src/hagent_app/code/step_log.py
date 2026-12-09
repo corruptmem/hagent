@@ -173,16 +173,23 @@ def _entry(data: object) -> Entry:
     if not (isinstance(keys, list) and all(isinstance(k, str) for k in keys)):
         msg = "index line has bad keys"
         raise ValueError(msg)
-    if not all(type(v) is int and v >= 0 for v in [*ints, step]):
-        msg = "index line has bad numbers"
-        raise ValueError(msg)
     if state not in ("complete", "interrupted") or not (
         key is None or isinstance(key, str)
     ):
         msg = "index line has a bad state or key"
         raise ValueError(msg)
-    seq, offset, length, keep, count = ints
-    return Entry(seq, offset, length, keep, count, state, step, key, tuple(keys))  # type: ignore[arg-type]
+    seq, offset, length, keep, count = (_count(v) for v in ints)
+    return Entry(
+        seq, offset, length, keep, count, state, _count(step), key, tuple(keys)
+    )
+
+
+def _count(value: object) -> int:
+    """``value`` as a count: an int of 0 or more. Else raise ``ValueError``."""
+    if type(value) is not int or value < 0:
+        msg = "index line has bad numbers"
+        raise ValueError(msg)
+    return value
 
 
 @dataclass(slots=True)

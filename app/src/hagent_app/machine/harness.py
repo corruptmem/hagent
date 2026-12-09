@@ -152,7 +152,8 @@ class MachineHarness(BaseHarness):
         self._runtime = runtime
 
     @property
-    def descriptor(self) -> HarnessDescriptor:  # type: ignore[override]
+    # ty: the base has a writable attribute; this harness has a fixed descriptor.
+    def descriptor(self) -> HarnessDescriptor:  # type: ignore[override]  # ty: ignore[incompatible-property-override]
         return MACHINE
 
     def refusal(

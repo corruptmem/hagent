@@ -34,11 +34,34 @@ present: below ``MIN_SAMPLES`` calls, also ``first`` and ``last`` are
 Privacy: the figures are an aggregate over all agents of the installation.
 The query reads no agent ID, so no agent sees the work rhythm of another.
 
+The **goal outcomes** of a model (TASK-224, ``code/outcomes.py``) are the
+verdicts of the goal verifier and the reviews of the trajectory judge in
+the turns that ran on the model (``models.chat`` of the turn). The block
+holds them in ``outcomes``, apart from ``by_purpose``: the rows of
+``by_purpose`` are the calls of a model, and the goal outcomes rate the
+model of the turn, not the model of the verifier or the judge.
+
+- ``goal_verifier.verdicts``: the accepted and the rejected claims.
+  ``failed`` counts apart the claims that the judge model did not judge.
+  ``acceptance_rate``: the share of accepted claims among ``verdicts``.
+- ``trajectory_judge.reviews``: the reviews; ``steers``: the reviews that
+  steered the turn. A **judged turn** is a turn with one review or more.
+  The judge reviews a turn after each 10 model requests, so a short turn
+  is no judged turn. ``steers_per_turn``: ``steers`` divided by the
+  judged turns.
+
+The counts are always present. A rate is ``null`` below ``MIN_SAMPLES``
+verdicts or judged turns. The read counts the judged turns by their
+invocation IDs in memory, and gives only the count. ``purpose`` does not
+filter ``outcomes``.
+
 ``ModelUsage`` caches the figures of each window for ``CACHE_SECONDS``.
 ``read_usage`` reads the index ``provider_calls_model_usage`` (model,
 purpose, started_at) in short steps: one index seek for each model and
 each purpose, then pages of at most ``PAGE_ROWS`` rows for each pair. No
-step returns more than ``PAGE_ROWS`` meter rows (see ``read_usage``).
+step returns more than ``PAGE_ROWS`` meter rows (see ``read_usage``). It
+reads ``code_goal_outcomes`` in the same way: one index seek for each
+model, then pages of at most ``PAGE_ROWS`` rows of the index (model, at).
 """
 
 from __future__ import annotations
@@ -117,6 +140,63 @@ ROWS_SQL = (
     " WHERE model = ? AND purpose = ? AND (started_at, id) > (?, ?)"
     " ORDER BY started_at, id LIMIT ?"
 )
+
+
+# The next model of the goal outcomes after ``?``: one index seek.
+NEXT_OUTCOME_MODEL_SQL = (
+    "SELECT model FROM code_goal_outcomes WHERE model > ? ORDER BY model LIMIT 1"
+)
+# One page of the goal outcomes of one model, in index order after the key
+# (at, id). No agent ID: the figures are an aggregate.
+OUTCOME_ROWS_SQL = (
+    "SELECT id, provider, invocation_id, kind, at FROM code_goal_outcomes"
+    " WHERE model = ? AND (at, id) > (?, ?) ORDER BY at, id LIMIT ?"
+)
+
+
+@dataclass(slots=True)
+class _Outcomes:
+    """The goal outcomes of one provider and model."""
+
+    accepted: int = 0
+    rejected: int = 0
+    failed: int = 0
+    reviews: int = 0
+    steers: int = 0
+    judged: set[str] = field(default_factory=set[str])
+
+    def add(self, invocation_id: str, kind: str) -> None:
+        if kind == "accepted":
+            self.accepted += 1
+        elif kind == "rejected":
+            self.rejected += 1
+        elif kind == "failed":
+            self.failed += 1
+        elif kind in ("steer", "all_good"):
+            self.reviews += 1
+            self.steers += kind == "steer"
+            self.judged.add(invocation_id)
+
+    def data(self) -> dict[str, Any]:
+        verdicts = self.accepted + self.rejected
+        turns = len(self.judged)
+        return {
+            "goal_verifier": {
+                "verdicts": verdicts,
+                "failed": self.failed,
+                "acceptance_rate": round(self.accepted / verdicts, 4)
+                if verdicts >= MIN_SAMPLES
+                else None,
+            },
+            "trajectory_judge": {
+                "reviews": self.reviews,
+                "judged_turns": turns,
+                "steers": self.steers,
+                "steers_per_turn": round(self.steers / turns, 4)
+                if turns >= MIN_SAMPLES
+                else None,
+            },
+        }
 
 
 @dataclass(slots=True)
@@ -222,21 +302,29 @@ class UsageSnapshot:
 
     window_days: int
     by_model: Mapping[tuple[str, str], Sequence[Mapping[str, Any]]]
+    # The goal outcomes of each (provider, model) (TASK-224).
+    outcomes: Mapping[tuple[str, str], Mapping[str, Any]] = field(
+        default_factory=dict[tuple[str, str], Mapping[str, Any]]
+    )
 
     def block(
         self, provider: str, model: str, purpose: str | None = None
     ) -> dict[str, Any] | None:
         """The ``usage`` block of one model, or ``None`` when the window has
         no call of it (of ``purpose``, when given). Without ``purpose``, it
-        holds the ``TOP_PURPOSES`` purposes with the most calls."""
+        holds the ``TOP_PURPOSES`` purposes with the most calls.
+        ``outcomes``: the goal outcomes of the turns on the model, or
+        ``None`` when the window has none (TASK-224)."""
         rows = self.by_model.get((provider, model), ())
         if purpose is not None:
             rows = [r for r in rows if r["purpose"] == purpose]
         if not rows:
             return None
+        outcomes = self.outcomes.get((provider, model))
         return {
             "window_days": self.window_days,
             "by_purpose": [dict(r) for r in rows[:TOP_PURPOSES]],
+            "outcomes": None if outcomes is None else dict(outcomes),
         }
 
     def purpose(
@@ -260,6 +348,9 @@ class _Reader:
     page_rows: int = PAGE_ROWS
     groups: dict[tuple[str, str, str], _Group] = field(
         default_factory=dict[tuple[str, str, str], _Group]
+    )
+    outcomes: dict[tuple[str, str], _Outcomes] = field(
+        default_factory=dict[tuple[str, str], _Outcomes]
     )
 
     def next_model(self, conn: sqlite3.Connection, after: str) -> str | None:
@@ -292,6 +383,28 @@ class _Reader:
             group.add(row)
         if rows:
             key = (str(rows[-1][2]), int(rows[-1][0]))
+        return len(rows), key
+
+    def next_outcome_model(self, conn: sqlite3.Connection, after: str) -> str | None:
+        row = conn.execute(NEXT_OUTCOME_MODEL_SQL, (after,)).fetchone()
+        return None if row is None else str(row[0])
+
+    def outcome_page(
+        self, conn: sqlite3.Connection, model: str, key: tuple[str, int]
+    ) -> tuple[int, tuple[str, int]]:
+        """Add one page of goal outcomes after ``key``; give the row count
+        and the key of the last row."""
+        rows = conn.execute(
+            OUTCOME_ROWS_SQL, (model, key[0], key[1], self.page_rows)
+        ).fetchall()
+        for _id, provider, invocation_id, kind, _at in rows:
+            group_key = (str(provider), model)
+            group = self.outcomes.get(group_key)
+            if group is None:
+                group = self.outcomes[group_key] = _Outcomes()
+            group.add(str(invocation_id), str(kind))
+        if rows:
+            key = (str(rows[-1][4]), int(rows[-1][0]))
         return len(rows), key
 
 
@@ -328,12 +441,29 @@ async def read_usage(
                 partial(reader.next_purpose, model=model, after=purpose)
             )
         model = await db.run(partial(reader.next_model, after=model))
+    await _read_outcomes(db, reader, since)
     by_model: dict[tuple[str, str], list[dict[str, Any]]] = {}
     for (provider, model_name, purpose_name), group in reader.groups.items():
         by_model.setdefault((provider, model_name), []).append(group.data(purpose_name))
     for rows in by_model.values():
         rows.sort(key=lambda r: (-r["calls"], r["purpose"]))
-    return UsageSnapshot(window_days, by_model)
+    outcomes = {key: group.data() for key, group in reader.outcomes.items()}
+    return UsageSnapshot(window_days, by_model, outcomes)
+
+
+async def _read_outcomes(db: Database, reader: _Reader, since: str) -> None:
+    """The goal outcomes since ``since`` (TASK-224), in the same short
+    steps as the meter rows: one index seek for each model, then pages of at
+    most ``page_rows`` rows."""
+    model = await db.run(partial(reader.next_outcome_model, after=""))
+    while model is not None:
+        key: tuple[str, int] = (since, -1)
+        count = reader.page_rows
+        while count >= reader.page_rows:
+            count, key = await db.run(
+                partial(reader.outcome_page, model=model, key=key)
+            )
+        model = await db.run(partial(reader.next_outcome_model, after=model))
 
 
 class ModelUsage:

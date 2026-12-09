@@ -906,7 +906,8 @@ class _Sandbox(ImmutableSandboxedEnvironment):
     intercepted_binops = frozenset({"*", "**", "%", "+"})
     code_generator_class = _CodeGenerator
     checked_concat = staticmethod(_checked_concat)
-    concat = staticmethod(_bounded_concat)
+    # ty: Jinja calls concat with str parts only; the LiteralString overload does not apply.
+    concat = staticmethod(_bounded_concat)  # ty: ignore[incompatible-attribute-override]
 
     def call_binop(self, context: Context, operator: str, left: Any, right: Any) -> Any:
         if operator == "**":
@@ -1057,7 +1058,9 @@ def _make_env() -> _Sandbox:
             "sum": _sum,
         }
     )
-    env.tests.update(
+    # ty: Jinja does not annotate globals and tests; ty infers the narrow
+    # type of their default dicts.
+    env.tests.update(  # ty: ignore[no-matching-overload]
         {
             "is_number": _is_number,
             "match": _regex_match,
@@ -1502,10 +1505,12 @@ def render_sync(
     check_template(source, variables.keys() | VARIABLES)
     env = _make_env()
     funcs, filters, tests = _bound(view, clock)
-    env.globals.update({k: _guard(v) for k, v in _PLAIN_GLOBALS.items()})
-    env.globals.update({k: v if k == "states" else _guard(v) for k, v in funcs.items()})
+    # ty: Jinja does not annotate globals and tests; ty infers the narrow
+    # type of their default dicts.
+    env.globals.update({k: _guard(v) for k, v in _PLAIN_GLOBALS.items()})  # ty: ignore[no-matching-overload]
+    env.globals.update({k: v if k == "states" else _guard(v) for k, v in funcs.items()})  # ty: ignore[no-matching-overload]
     env.filters.update({k: _guard(v) for k, v in filters.items()})
-    env.tests.update({k: _guard(v) for k, v in tests.items()})
+    env.tests.update({k: _guard(v) for k, v in tests.items()})  # ty: ignore[no-matching-overload]
     template = env.from_string(source)
     deadline = time.monotonic() + seconds
     late = f"the template took longer than {seconds} s"

@@ -256,7 +256,7 @@ def build_catalog(ctx: AppContext, registries: Mapping[str, Any]) -> dict[str, A
                 for a in _items(registries.get("areas"))
                 if a.get("area_id")
             ),
-            key=lambda a: a["name"],
+            key=lambda a: str(a["name"]),
         ),
         "floors": sorted(
             (
