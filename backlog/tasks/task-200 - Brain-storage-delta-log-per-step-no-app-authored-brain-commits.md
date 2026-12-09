@@ -4,7 +4,7 @@ title: 'Brain storage: delta log per step, no app-authored brain commits'
 status: To Do
 assignee: []
 created_date: '2026-12-07 16:00'
-updated_date: '2026-12-09 13:45'
+updated_date: '2026-12-09 15:58'
 labels:
   - performance
   - app
@@ -34,4 +34,6 @@ Each step of a code turn rewrites the full conversation snapshot (.hagent/histor
 
 <!-- SECTION:NOTES:BEGIN -->
 2026-12-09 from TASK-220 (dev PC, 8.5 MB history of 297 messages, tool results as JSON text). TASK-220 moved the snapshot dump and validation into a worker thread, one message at a time. Save lag dropped from 56-71 ms to 16-25 ms, and ConversationSearch runs in a thread (lag 136 ms over 20 runs). Remaining cost that a delta log can remove: (1) the step persistence capability deepcopies the whole message list twice for each save, on the loop: 9 ms (string history), 134 ms (dict-heavy tool results); (2) json.dumps of the whole snapshot payload and the parse of the whole file, each one C call that holds the GIL for about 40-50 ms at 8 MB; (3) ConversationSearch parses one full snapshot for each kept run (1.6 s of work across 20 runs) and hashes each message on the loop; (4) the write volume of one full snapshot at each step.
+
+Lead decision for part 2 (2026-12-09, from the part 1 review): the app commits .hagent to its own brain ref in a separate bare repository that only the app writes (the agent repository as an alternate object store), with git plumbing at the end of each run and no checkout; the agent's main gets no app commits; the prune drops runs that main or the brain ref holds; code_turns.history_commit points at the brain ref commit; the brain ref can be squashed if it grows. Not chosen: pruning by age and size independent of git (breaks the brain-is-the-repository decision) and an app commit on main per run (the noise part 2 removes). Fix the rewrite gap (review S2) before part 2.
 <!-- SECTION:NOTES:END -->
