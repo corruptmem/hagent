@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-07 02:33'
-updated_date: '2026-12-09 08:20'
+updated_date: '2026-12-09 08:51'
 labels:
   - performance
   - app
@@ -67,4 +67,6 @@ Live check after 0.5.60 (2026-12-07): app RSS 242 MB at 03:11, 382 MB at 04:12, 
 Live 2026-12-09 08:16 UTC (0.5.65, up since 2026-12-07 19:13, about 37 h): hagent container memory_usage 1.19 GB (Supervisor stats; was RSS 623 MB + 229 MB swap on 2026-12-08). HA host: 67 MB free, swap 1,406 of 1,888 MB used; the operator saw hagent semi-frozen; GET api/diagnostics/memory timed out after 30 s. The lead restarted the app for relief at about 08:18 UTC.
 
 08:18 UTC restart done (via the MCP restart; outcome reported unknown, but logs show a clean start): memory_usage 334 MB after start; host swap 1,020 MB. Until the fix is deployed, the lead watches memory and restarts before swap pressure.
+
+2026-12-09 08:30-08:49: root cause of the I/O saturation and the UI timeouts: hagent.db was 12 GB, 9.2 GB of it pipeline turns of two deleted agents. Removed by hand and VACUUMed to 2.3 GB; after the start, HA host I/O pressure under 1%, /api/agents answers at once. Follow-up TASK-219 makes the cleanup automatic.
 <!-- SECTION:NOTES:END -->
