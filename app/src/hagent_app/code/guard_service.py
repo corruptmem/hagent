@@ -79,7 +79,13 @@ from hagent_app.repos.render import (
     definition_data,
     operator_section,
 )
-from hagent_app.repos.tree import Refusal, read_file, remove_path, write_file
+from hagent_app.repos.tree import (
+    Refusal,
+    read_code_file,
+    read_file,
+    remove_path,
+    write_file,
+)
 from hagent_app.skills_library import shadowed_name
 
 if TYPE_CHECKING:
@@ -214,10 +220,19 @@ def operator_problem(change: Change, operator: str) -> str | None:
     return None
 
 
-def restore(tree: Path, path: str, data: bytes | None, owner: int | None) -> None:
+def restore(
+    tree: Path,
+    path: str,
+    data: bytes | None,
+    owner: int | None,
+    *,
+    executable: bool = False,
+) -> None:
     """Write ``data`` to ``path`` of ``tree`` (``None``: remove the path).
     An entry in the way (a symlink or a file at a folder of the path, a
-    folder at the path) goes first. Nothing follows a symlink."""
+    folder at the path) goes first. Nothing follows a symlink. With
+    ``executable`` the owner can run the file, so a later commit keeps the
+    git mode 100755 (TASK-218)."""
     parts = path.split("/")
     for index in range(1, len(parts)):
         prefix = "/".join(parts[:index])
@@ -238,7 +253,7 @@ def restore(tree: Path, path: str, data: bytes | None, owner: int | None) -> Non
     else:
         if stat.S_ISDIR(info.st_mode):
             remove_path(tree, path)
-    write_file(tree, path, data, owner)
+    write_file(tree, path, data, owner, executable=executable)
 
 
 def _toml_problem(data: bytes) -> str | None:
@@ -639,10 +654,22 @@ class GuardChecker:
 
     async def _restore(self, agent: Agent, path: str, data: bytes | None) -> None:
         """Write ``data`` to ``path`` (``None``: remove it). The caller
-        holds the repository lock."""
+        holds the repository lock.
+
+        The check compares bytes only, so the write-back keeps the mode:
+        the executable bit of the file in the tree, or of ``main`` when the
+        tree has no such file (TASK-218)."""
         tree = self.repos.paths(agent.id).tree
         owner = await self.repos.owner_of(agent.id)
-        await asyncio.to_thread(restore, tree, path, data, owner)
+        executable = False
+        if data is not None:
+            current = await asyncio.to_thread(read_code_file, tree, path, MAX_READ)
+            if isinstance(current, Refusal):
+                git = self.repos.git(agent.id)
+                executable = path in await git.main_executable({path})
+            else:
+                executable = current[1]
+        await asyncio.to_thread(restore, tree, path, data, owner, executable=executable)
 
     async def store(
         self, agent_id: str, records: Sequence[GuardRecord], turn_id: int | None

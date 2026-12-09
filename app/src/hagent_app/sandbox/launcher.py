@@ -541,6 +541,21 @@ def _hint_from(code: int, stderr: bytes) -> LimitName | None:
     return "processes" if _SPAWN_TEXT.search(stderr) else None
 
 
+def _result_hint(limit: LimitName | None, code: int, stderr: bytes) -> LimitName | None:
+    """The ``limit_hint`` of a run that ``limit`` stopped, or of a run that
+    no limit stopped (``limit`` ``None``).
+
+    A limit that stopped the run names the cause, so the hint goes. The
+    quota watch (``workspace_quota``) is the exception (TASK-217): it counts
+    disk blocks, and RLIMIT_FSIZE counts bytes. A write can fail at the file
+    size limit first, and a metadata block can then push the blocks over the
+    quota before the code exits. The hint keeps the file size cause.
+    """
+    if limit is not None and limit != "workspace_quota":
+        return None
+    return _hint_from(code, stderr)
+
+
 @dataclass(slots=True)
 class TreeUse:
     """The peak use of the process tree of one run (``tree_use``)."""
@@ -879,7 +894,7 @@ async def run(  # noqa: PLR0912, PLR0913, PLR0915 - one linear launch sequence
         clean = strip_keyring_line(stderr)
         stderr_total -= len(stderr) - len(clean)
         stderr = clean
-    hint = None if limit is not None else _hint_from(code_exit, stderr)
+    hint = _result_hint(limit, code_exit, stderr)
     return RunResult(
         exit_code=code_exit,
         stdout=bytes(out.data),

@@ -18,6 +18,11 @@ gets a repack, one repository at a time. The quiet hour is the local hour
 for the next tick. A failed repack is logged, and the pass goes on with the
 next agent. Above the git size warning (setting ``repo_git_warning_mb``),
 the pass at the quiet hour logs a warning, once a day.
+
+**Size warning** (TASK-66.21): each pass, and one pass at start, measure
+the git directory of each code agent (``size_warning``). A change of the
+warning calls ``on_size_change`` with the agent ID: the link sends the
+snapshot, and the integration raises or clears an HA repair issue.
 """
 
 from __future__ import annotations
@@ -27,7 +32,7 @@ import contextlib
 import logging
 import os
 from datetime import datetime
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any, Literal
 
 from hagent_app.agents.service import AgentReader
 from hagent_app.harness.descriptor import Feature, has
@@ -76,6 +81,10 @@ class ReposComponent:
         self._maintainer: asyncio.Task[None] | None = None
         # The time between two maintenance passes. Tests make it short.
         self.tick_seconds = TICK_SECONDS
+        # The git size warning of each code agent (TASK-66.21): the last
+        # measure, and the callback for a change.
+        self._warnings: dict[str, dict[str, Any] | None] = {}
+        self.on_size_change: Callable[[str], None] | None = None
 
     def routes(self) -> list[web.RouteDef]:
         """The read-only repository routes of code agents."""
@@ -157,13 +166,62 @@ class ReposComponent:
             _LOG.exception("cannot sync the repository of agent %s", agent_id)
 
     async def _maintain(self) -> None:
-        """Run one maintenance pass each ``tick_seconds``."""
+        """Measure the sizes, then run one maintenance pass each
+        ``tick_seconds``."""
+        try:
+            await self.measure()
+        except Exception:
+            _LOG.exception("the size measure of the repositories failed")
         while True:
             await asyncio.sleep(self.tick_seconds)
             try:
                 await self.maintain()
             except Exception:
                 _LOG.exception("the maintenance pass of the repositories failed")
+
+    def size_warning(self, agent_id: str) -> dict[str, Any] | Literal["unknown"] | None:
+        """The git size warning of ``agent_id`` (TASK-66.21): ``git_mb`` and
+        ``warning_mb`` above ``repo_git_warning_mb``, ``None`` at or below
+        it, ``"unknown"`` before the first measure."""
+        return self._warnings.get(agent_id, "unknown")
+
+    async def measure(self) -> None:
+        """Measure the git directory of each code agent, and report each
+        change of its size warning (``on_size_change``)."""
+        service = self._service
+        if service is None or not self._code_agents():
+            return
+        limit = self._git_warning_mb() * MIB
+        found: dict[str, dict[str, Any] | None] = {}
+        for agent in await AgentReader(service.database).list_agents():
+            if has(agent.definition, Feature.REPOSITORY):
+                await self._measure_one(service, agent.id, limit, found)
+        old, self._warnings = self._warnings, found
+        if self.on_size_change is None:
+            return
+        for agent_id in sorted(set(old) | set(found)):
+            if old.get(agent_id, "unknown") != found.get(agent_id, "unknown"):
+                self.on_size_change(agent_id)
+
+    @staticmethod
+    async def _measure_one(
+        service: RepoService,
+        agent_id: str,
+        limit: int,
+        found: dict[str, dict[str, Any] | None],
+    ) -> None:
+        if not service.paths(agent_id).git_dir.exists():
+            return
+        try:
+            size = await service.git_size(agent_id)
+        except OSError:
+            _LOG.warning("code agent %s: cannot measure the git directory", agent_id)
+            return
+        found[agent_id] = (
+            {"git_mb": size // MIB, "warning_mb": limit // MIB}
+            if size > limit
+            else None
+        )
 
     async def maintain(self) -> list[str]:
         """One maintenance pass over the code agents. Return the IDs of the
@@ -173,7 +231,6 @@ class ReposComponent:
             return []
         now = self._clock()
         quiet = now.hour == REPACK_HOUR
-        limit = self._git_warning_mb() * MIB
         done: list[str] = []
         for agent in await AgentReader(service.database).list_agents():
             if not has(agent.definition, Feature.REPOSITORY):
@@ -185,17 +242,18 @@ class ReposComponent:
                 _LOG.exception(
                     "code agent %s: the repack of the git directory failed", agent.id
                 )
-            if not quiet:
-                continue
-            size = await service.git_size(agent.id)
-            if size > limit:
-                _LOG.warning(
-                    "code agent %s: the git directory holds %d MiB, above the "
-                    "warning limit of %d MiB (repo_git_warning_mb)",
-                    agent.id,
-                    size // MIB,
-                    limit // MIB,
-                )
+        # After the repacks: a repack can bring a size below the limit.
+        await self.measure()
+        if quiet:
+            for agent_id, warning in sorted(self._warnings.items()):
+                if warning is not None:
+                    _LOG.warning(
+                        "code agent %s: the git directory holds %d MiB, above "
+                        "the warning limit of %d MiB (repo_git_warning_mb)",
+                        agent_id,
+                        warning["git_mb"],
+                        warning["warning_mb"],
+                    )
         return done
 
     async def _maintain_one(

@@ -233,9 +233,10 @@ class BudgetState:
 class SpentBudget:
     """A spent daily budget (TASK-131).
 
-    ``scope`` is ``agent`` (the budget of ``agent_id``) or ``installation``
+    ``scope`` is ``agent`` (the budget of ``agent_id``), ``installation``
     (the budget of the harness ``harness``, TASK-208.4; ``agent_id`` is
-    ``None``). ``payer`` is the payer of the budget (see the module
+    ``None``) or ``no_agent`` (the budget of the calls of no agent,
+    TASK-208.6). ``payer`` is the payer of the budget (see the module
     docstring). ``needed_usd`` is the reservation that the budget refused
     today, or ``None`` when its rest is 0 or less with no refusal.
     ``resets_at`` is the start of the next budget day.
@@ -634,8 +635,26 @@ class Meter:
         (``budget_holds``) needed more than the rest, until a budget check
         deletes the hold (``settle_hold``, TASK-164). Empty when every
         budget is free."""
+        return await self._spent(await self.payers(agent_id))
+
+    async def installation_spent(self) -> list[SpentBudget]:
+        """The spent budgets that are not the budget of one agent
+        (TASK-208.6): the budget of each harness that has an agent and of
+        the default harness (a call of an agent ID with no agents row counts
+        there), then the budget of the calls of no agent (scope
+        ``no_agent``). Empty when each of these budgets is free."""
+        kinds = await self._db.run(
+            lambda c: {
+                str(row[0]) for row in c.execute("SELECT DISTINCT kind FROM agents")
+            }
+        )
+        payers = [harness_payer(k) for k in sorted(kinds | {DEFAULT_KIND})]
+        return await self._spent([*payers, None])
+
+    async def _spent(self, payers: Sequence[str | None]) -> list[SpentBudget]:
+        """The spent budgets of ``payers``, in their order."""
         day = self.today()
-        budgets = [(p, await self._budget_of(p)) for p in await self.payers(agent_id)]
+        budgets = [(p, await self._budget_of(p)) for p in payers]
         resets_at = self.resets_at()
 
         def run(conn: sqlite3.Connection) -> list[SpentBudget]:
@@ -652,10 +671,16 @@ class Meter:
                 if rest > 0 and (needed is None or rest >= needed):
                     continue
                 kind = harness_kind(payer)
+                if payer is None:
+                    scope = "no_agent"
+                elif kind is not None:
+                    scope = "installation"
+                else:
+                    scope = "agent"
                 found.append(
                     SpentBudget(
-                        scope="installation" if kind is not None else "agent",
-                        agent_id=None if kind is not None else payer,
+                        scope=scope,
+                        agent_id=payer if scope == "agent" else None,
                         day=day,
                         budget_usd=from_pusd(budget),
                         spent_usd=from_pusd(spent),

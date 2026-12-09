@@ -110,6 +110,44 @@ async def test_the_harness_budget_covers_its_agents_and_none_pays_its_own(
     assert (await meter.budget_state(None)).spent_usd == Decimal("0.15")
 
 
+async def test_the_installation_list_names_each_spent_harness_and_no_agent(
+    providers_env: StartEnv,
+) -> None:
+    """TASK-208.6: ``installation_spent`` lists the spent budget of each
+    harness and of the calls of no agent, for the link and the HA repair
+    issues. A free budget is not in the list."""
+    env = await providers_env(
+        agent_daily_budget_usd=5.0, installation_daily_budget_usd=0.20
+    )
+    meter = env.component.meter
+    assert await meter.installation_spent() == []
+    # USD 0.15 each: the harness budget of USD 0.20 has room for one call.
+    # The refusal of the second call makes the budget spent.
+    await _parallel_calls(env, ["a1"])
+    assert await meter.installation_spent() == []
+    assert await _parallel_calls(env, ["a1"]) == (0, 1, 0)
+    [harness] = await meter.installation_spent()
+    assert (harness.scope, harness.harness, harness.agent_id) == (
+        "installation",
+        "pipeline",
+        None,
+    )
+    assert harness.spent_usd == Decimal("0.15")
+    assert harness.to_data()["harness"] == "pipeline"
+    await _parallel_calls(env, [None, None])
+    spent = await meter.installation_spent()
+    assert [(b.scope, b.harness) for b in spent] == [
+        ("installation", "pipeline"),
+        ("no_agent", None),
+    ]
+    assert spent[1].to_data() == {
+        "scope": "no_agent",
+        "budget_usd": 0.2,
+        "spent_usd": 0.15,
+        "resets_at": spent[1].resets_at.isoformat(),
+    }
+
+
 async def test_per_agent_budget_override(providers_env: StartEnv) -> None:
     env = await providers_env(agent_budgets_usd={"big": 2.0})
     meter = env.component.meter

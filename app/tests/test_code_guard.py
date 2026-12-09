@@ -1062,6 +1062,42 @@ async def test_the_guard_checks_bytes_not_the_executable_bit(env: Env) -> None:
     assert await git.blob(AGENTS_MD) == accepted
 
 
+@pytest.mark.parametrize("delete", [False, True])
+async def test_a_rejected_change_keeps_the_executable_bit(
+    env: Env, *, delete: bool
+) -> None:
+    """TASK-218: the write-back of the accepted bytes keeps the mode 100755.
+    It takes the bit of the tree file, or of ``main`` when the change
+    deleted the file."""
+    agent = await env.agent()
+    tree = env.service.paths(agent.id).tree
+    env.service.accepted = env.checker().view
+    git = env.service.git(agent.id)
+    path = tree / AGENTS_MD
+    accepted = path.read_bytes()
+
+    async def mode() -> str:
+        return (await git.text("ls-tree", "main", "--", AGENTS_MD)).split(" ", 1)[0]
+
+    path.chmod(0o700)
+    assert (await agent_git.commit(env.service, agent, "mode only")).sha
+    assert await mode() == "100755"
+    if delete:
+        path.unlink()
+    else:
+        path.write_bytes(
+            accepted.replace(b"Keep the heating on.", b"Turn the heating off.")
+        )
+    checker = GuardChecker(env.ctx.db, env.service)
+    records = await checker.check(agent, source="command")
+    assert [r.accepted for r in records] == [False]
+    assert path.read_bytes() == accepted
+    assert path.stat().st_mode & 0o777 == 0o700
+    (tree / "src/agent/extra.py").write_text("X = 1\n")
+    assert (await agent_git.commit(env.service, agent, "work")).sha
+    assert await mode() == "100755"
+
+
 async def test_a_commit_of_only_unchecked_guarded_bytes_is_empty(env: Env) -> None:
     agent = await env.agent()
     tree = env.service.paths(agent.id).tree

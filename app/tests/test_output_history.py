@@ -41,6 +41,8 @@ from hagent_app.outputs.overview import freshness
 from hagent_app.outputs.overview import overview as output_overview
 from hagent_app.outputs.staleness import stale_outputs
 from hagent_app.outputs.store import list_for
+from hagent_app.pipeline.retention import Policy
+from hagent_app.pipeline.retention import prune as pipeline_prune
 from hagent_app.tools import ToolContext, ToolResult
 from hagent_app.tools.audit import AuditCall, AuditLog
 from hagent_app.tools.executor import HA_CHANGE_TOOLS
@@ -489,6 +491,10 @@ async def test_a_deleted_output_or_agent_loses_its_history(env: Env) -> None:
 
     assert await env.h.db.run(keys) == ["flow"]
     await env.h.db.run(lambda c: delete_agent(c, agent.id, "delete"))
+    # TASK-219: the background prune of the pipeline rows deletes the write
+    # history of a deleted agent, in batches.
+    assert await env.h.db.run(keys) == ["flow"]
+    await pipeline_prune(env.h.db, Policy.from_values({}), datetime.now(UTC), pause=0)
     assert await env.h.db.run(keys) == []
 
 

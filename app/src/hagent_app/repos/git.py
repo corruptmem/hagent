@@ -763,7 +763,7 @@ class Git:
             )
         return new
 
-    async def _main_executable(self, paths: Collection[str]) -> set[str]:
+    async def main_executable(self, paths: Collection[str]) -> set[str]:
         """The paths of ``paths`` that have the mode 100755 in ``main``."""
         if not paths:
             return set()
@@ -805,7 +805,7 @@ class Git:
             for path, data in files.items()
         }
         if executable is None:
-            executable = await self._main_executable(files.keys())
+            executable = await self.main_executable(files.keys())
         cacheinfo = [
             arg
             for path, sha in blobs.items()

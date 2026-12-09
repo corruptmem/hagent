@@ -9,6 +9,7 @@
 
 from __future__ import annotations
 
+import sqlite3
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -231,6 +232,13 @@ async def test_knowledge_search_charges_the_query_to_the_agent(tmp_path: Path) -
 # ------------------------------------ task-24: history kinds and read_turn
 
 
+def _drop_turn(conn: sqlite3.Connection, turn_id: str) -> None:
+    """Delete one turn with its rows, as the retention does (TASK-219)."""
+    conn.execute("DELETE FROM turn_tool_calls WHERE turn_id = ?", (turn_id,))
+    conn.execute("DELETE FROM turn_compactions WHERE turn_id = ?", (turn_id,))
+    conn.execute("DELETE FROM turns WHERE id = ?", (turn_id,))
+
+
 class SpyHistory(TurnHistory):
     """A turn history that counts full record reads."""
 
@@ -327,3 +335,9 @@ async def test_memory_search_finds_tool_calls_summaries_and_updates(
         denied = await k.call(a, "memory.read_turn", {"turn_id": other.turn_id})
         assert not denied.ok and denied.error_code == "not_owner"
         assert history.reads == []
+
+        # A turn that the retention deleted (TASK-219): the history entry
+        # still names the owner, and the model gets the code turn_pruned.
+        await k.h.db.run(lambda c: _drop_turn(c, first.turn_id))
+        pruned = await k.call(a, "memory.read_turn", {"turn_id": first.turn_id})
+        assert not pruned.ok and pruned.error_code == "turn_pruned"

@@ -150,6 +150,9 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
     from hagent_app.pipeline.harness import (  # noqa: PLC0415 - import cycle
         PipelineHarness,
     )
+    from hagent_app.pipeline.retention import (  # noqa: PLC0415 - import cycle
+        PipelineRetentionComponent,
+    )
     from hagent_app.pipeline.rules import RulesComponent  # noqa: PLC0415 - import cycle
     from hagent_app.pipeline.rules.checks import (  # noqa: PLC0415 - import cycle
         PipelineRuleChecks,
@@ -312,6 +315,11 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
     # The background prune of the audit and trace rows of code agents
     # (TASK-66.16).
     code_retention = CodeRetentionComponent(code_settings.code_retention)
+    # The background prune of the pipeline rows: the rows of deleted agents,
+    # and the old turns of live pipeline agents (TASK-219).
+    pipeline_retention = PipelineRetentionComponent(
+        pipeline_settings.pipeline_retention, events=http.events
+    )
     knowledge = KnowledgeComponent(
         http.events, providers=providers, registry=tools.registry_handle
     )
@@ -510,6 +518,17 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
     )
     providers.on_credit_change = link.credit_changed
 
+    async def installation_budgets() -> list[dict[str, Any]]:
+        # TASK-208.6: the spent budgets of the harnesses and of the calls of
+        # no agent go to HA as repair issues.
+        return [b.to_data() for b in await providers.meter.installation_spent()]
+
+    link.installation_budgets = installation_budgets
+    # TASK-66.21: the git size warning of a code agent goes to HA as a
+    # repair issue.
+    link.repo_size = repos.size_warning
+    repos.on_size_change = link.repo_size_changed
+
     def output_entity(unique_id: str) -> str | None:
         # The HA entity of a managed output, from the last registry snapshot
         # (best effort: the Outputs tab only shows it).
@@ -594,7 +613,13 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
     # The stall watch and the memory report (TASK-180). It starts first and
     # stops last, so that the watch sees the start and the stop of the
     # other components.
-    diagnostics = DiagnosticsComponent(runtime=lambda: code.runtime)
+    diagnostics = DiagnosticsComponent(
+        runtime=lambda: code.runtime,
+        database_warning_mb=settings.database_warning_mb,
+    )
+    # TASK-219: a large database goes to HA as a repair issue.
+    link.database = diagnostics.database_state
+    diagnostics.on_database_change = link.database_changed
     http.add_routes(diagnostics.routes())
     return [
         diagnostics,
@@ -612,6 +637,7 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
         envs,
         code,
         code_retention,
+        pipeline_retention,
         tools,
         knowledge,
         skills,

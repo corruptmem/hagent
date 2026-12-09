@@ -85,12 +85,33 @@ MAX_PROBLEM_CHARS: Final = 500
 CREDIT_REVISION: Final = 12
 CREDIT: Final = "credit"
 ISSUE_LOW_CREDIT: Final = "low_credit"
+# The link revision that added the database size (TASK-219): the ``hello``
+# field and the message ``database``. ``large`` raises one repair issue (the
+# translation key and the issue ID prefix ``database_size``). An app before
+# it sends no field: the issue then does not change.
+DATABASE_REVISION: Final = 13
+DATABASE: Final = "database"
+ISSUE_DATABASE_SIZE: Final = "database_size"
 # The model text of a managed device that sets none.
 DEVICE_MODEL: Final = "Agent device"
 # The translation keys and the issue ID prefixes of the repair issues of a
 # spent agent budget and of the spent installation budget (TASK-131).
 ISSUE_AGENT_BUDGET: Final = "agent_budget_spent"
 ISSUE_INSTALLATION_BUDGET: Final = "installation_budget_spent"
+# The link revision that added the spent budgets of the harnesses and of the
+# calls of no agent (TASK-208.6): the ``hello`` field and the message
+# ``installation_budgets``. Each item raises one repair issue (the
+# translation keys and the issue ID prefixes below). With the field, the
+# installation items of the snapshots raise no issue.
+INSTALLATION_BUDGETS_REVISION: Final = 14
+INSTALLATION_BUDGETS: Final = "installation_budgets"
+ISSUE_HARNESS_BUDGET: Final = "harness_budget_spent"
+ISSUE_NO_AGENT_BUDGET: Final = "no_agent_budget_spent"
+# The snapshot field of the git size warning of a code agent (link revision
+# 14, TASK-66.21), and the translation key and the issue ID prefix of its
+# repair issue.
+REPO_SIZE: Final = "repo_size"
+ISSUE_REPO_SIZE: Final = "repo_too_large"
 # An agent snapshot field (review R2): the app left out the outputs for their
 # size. The output entities then show unavailable.
 OUTPUTS_WITHHELD: Final = "outputs_withheld"

@@ -4595,7 +4595,11 @@ unavailable", "failed to spawn thread", "can't spawn ... thread",
 with exit code 0, because a shell or a test runner goes on after a failed
 fork. The general EAGAIN texts (`BlockingIOError`, "os error 11",
 `WouldBlock`) count only for a failed run: non-blocking I/O writes them
-in a run that works.
+in a run that works. A `limit` that stopped the run names the cause, so
+`limit_hint` is then null. The exception is `workspace_quota` (TASK-217).
+The quota watch counts disk blocks, but the file size limit counts bytes.
+So a write can fail at the file size limit first, and the watch can then
+stop the run. `limit_hint` then keeps `file_size`.
 
 **Limit notes** (TASK-187). A run that hit a limit has one note in `notes`
 for it. The wording of each note is constant; only the values change. The
@@ -5455,11 +5459,12 @@ settings hold no key: `environment`, `options` or `null`. A key with
 The general settings are `low_credit_threshold_usd`, `price_overrides`,
 `genai_prices_auto_update`, `openrouter_anthropic_first_party`,
 `anthropic_max_output_tokens`, `compaction_max_output_tokens`,
-`cache_lifetime_overrides`, `no_agent_daily_budget_usd` and `pin_notify`.
-Each other setting is a harness setting. A harness has a harness setting
-only when its descriptor lists it. For example, only the pipeline harness
-has `review_prompt`, and only the code harness has `job_models`,
-`refusal_fallback_model` and `code_retention`. Each harness reads only
+`cache_lifetime_overrides`, `no_agent_daily_budget_usd`, `pin_notify` and
+`database_warning_mb`. Each other setting is a harness setting. A harness
+has a harness setting only when its descriptor lists it. For example, only
+the pipeline harness has `review_prompt` and `pipeline_retention`, and only
+the code harness has `job_models`, `refusal_fallback_model` and
+`code_retention`. Each harness reads only
 its own settings. The turn runner also compacts code agents (`/compact`),
 so it reads the job models and the summary instructions of the harness
 of the agent.
@@ -5507,12 +5512,14 @@ The settings (the plain names):
 | `rule_backtest_cases` | The default `limit` of a backtest of a python rule, 1 to 1000. Each case starts one sandbox run. The default is 50. |
 | `rule_backtest_seconds` | The time budget of one backtest of a python rule in seconds, 10 to 3600. At the budget the backtest stops the running case and ends with the status `time_limit`. The default is 120. |
 | `commit_reminder_hours` | Harness setting of the code harness. The hours after which a code agent with uncommitted changes gets a reminder to commit, 1 to 168. `turns.commit_reminder_hours` of a definition replaces it for one agent. The default is 6. |
-| `repo_git_warning_mb` | The git size warning of an agent repository in MiB, 1 to 1,000,000. Above it, `GET api/agents/{id}/code/storage` gives `warning: true`, and the maintenance pass at 03:00 local time logs a warning once a day (see "Repository of a code agent"). The default is 8192. |
+| `repo_git_warning_mb` | The git size warning of an agent repository in MiB, 1 to 1,000,000. Above it, `GET api/agents/{id}/code/storage` gives `warning: true`, the maintenance pass at 03:00 local time logs a warning once a day (see "Repository of a code agent"), and HA shows a repair issue for the agent (link revision 14, `docs/link.md`). The default is 8192. |
 | `refusal_fallback_model` | The refusal fallback model of code agents: `{"provider", "model"}` (`openai` or `openrouter`), or `"off"`. A conversation request that the chat model refuses goes to it after the automatic recovery (see "Refusal recovery"). `models.refusal_fallback` of a definition replaces it for one agent. The default is `{"provider": "openrouter", "model": "anthropic/claude-opus-5.5"}`. It costs more per token than the usual models; the budgets still apply. A change to a model that the app does not know fails with 422 `model_unknown` (TASK-157). When a turn cannot build the fallback model (the app does not know it, or `allowed_models` does not allow it), the turn runs with no fallback, and the app logs one warning. |
 | `job_models` | The default model of each job of a code agent (TASK-168). A **job** is a part of a code turn that makes model calls of its own (see `models.jobs` in "Agent definition"). The value is an object. Each key is a job: `chat_compaction`, `advisor`, `trajectory_judge`, `smart_search`, `file_understanding` or `goal_verify`, or `sub_agent`. `sub_agent` is the model of a sub-agent of `delegate_task` and of a helper of `run_workflow` when the agent names no model; a definition has no such job. Each value is `{"provider", "model", "reasoning_effort"}` (`openai`, `openrouter` or `anthropic`; `reasoning_effort` is optional) or `"chat"`. `"chat"` uses the chat model of the agent (`models.chat`). A job that the object does not name keeps its built-in default. A change replaces the whole stored object, so send each job that must differ from its built-in default. `null` removes the object. The built-in defaults: `{"provider": "openai", "model": "gpt-6-luna", "reasoning_effort": "low"}` for `chat_compaction`, `trajectory_judge`, `smart_search`, `file_understanding` and `sub_agent`; `{"provider": "openrouter", "model": "anthropic/claude-opus-5.5", "reasoning_effort": "high"}` for `advisor`; and `"chat"` for `goal_verify`. The goal verifier judges if the work of the agent is correct, so it keeps the chat model. The advisor is the stronger model that the agent asks before a risky change, so its default is above the chat model. A job model in `models.jobs` of a definition replaces the setting for that agent. A change to a model that the app does not know fails with 422 `model_unknown` at `["code.job_models", "<job>"]`. When the app does not know the default model, `allowed_models` does not allow it, or its provider has no API key, the job uses the chat model, and the app logs one warning for each job and model. No job model counts in the context limit of the turns (TASK-167). A save drops the key `compaction` (TASK-174): the job does not exist now. |
 | `allowed_models` | The models that agents may use (TASK-109): a list of 1 to 200 patterns `"<provider>/<model>"`, for example `"openai/*"` or `"openrouter/anthropic/claude-*"`. `*` matches any text, also `/`; `?` matches one character; the match is case sensitive. The list has no price limits: the installation daily budget limits cost. A save of a definition whose chat, summary, job or refusal fallback model is not in the list fails with the error type `model_not_allowed` (for a job model at `["models", "jobs", "<job>"]`). A model call that the app charges to an agent with a model out of the list fails before it reaches the provider. `null` allows each model (the default `["*"]`). When the list does not allow the model of the setting `refusal_fallback_model`, that setting counts as `"off"`, so a narrowed list does not stop each turn. The default allows the free variants of OpenRouter (model IDs that end in `:free`). Their providers can log the prompts or train on them, so the operator can narrow the list to keep home data from them. |
 | `pin_notify` | Who gets a notice of a new pin (TASK-158, see "Pin notice settings"). Only the operator changes it. The default is `{"users": [], "services": []}`: no notice. |
 | `code_retention` | Harness setting of the code harness. The retention of the audit and trace rows of code agents (TASK-66.16, see "Retention of code agent rows"). An object with 6 fields; each field can be `null` for its default. `audit_read_days` (1 to 3,660, default 14) and `audit_reads_per_agent` (1,000 to 100,000,000, default 100,000): the permitted reads from code in the audit log. `turn_days` (2 to 3,660, default 400) and `turns_per_agent` (100 to 10,000,000, default 20,000): the conversation turns. The cap can delete turns inside the 366 days of the cost report, and a cap below the turns of one day changes the pacing of turns (see "Retention of code agent rows"). `trace_days` (1 to 3,660, default 30): the tool call index of a turn. `shadow_write_days` (2 to 3,660, default 30): the would-be writes of shadow mode. Only the operator changes it, so that an agent cannot shorten its own audit trail. A change applies at the next prune. |
+| `pipeline_retention` | Harness setting of the pipeline harness. The retention of the turns of live pipeline agents (TASK-219, see "Retention of pipeline rows"). An object with 2 fields; each field can be `null` for its default. `turn_days` (1 to 3,660, default 30): a turn goes, with its tool calls and compactions, when it started more than this many days ago. `turns_per_agent` (10 to 10,000,000, default 500): the most turns of one agent; the cap never deletes a turn of the last day. A low cap makes older backtest cases read their context live. Only the operator changes it. A change applies at the next prune. |
+| `database_warning_mb` | General setting (TASK-219). The used size of the database in MiB above which HA shows the repair issue `database_size`, 0 to 10,000,000. 0 turns the warning off. The default is 4,096. Only the operator changes it. See "Read the database size" and `docs/link.md`, "Database size". |
 | `library_skills_default` | The library skills of a new code agent (TASK-115): a list of at most 50 skill names of the skill library (see "Library skills"), each once. A create of a code agent with `library_skills` `null` gets this list. A change applies only to new agents. `[]`: no library skill. A name that the library does not have, or a name twice, fails with `settings_invalid`. Only the operator changes it. The default is each skill of the library at TASK-115. |
 
 A change takes effect for the next call. It needs no restart.
@@ -5525,8 +5532,10 @@ operator changes `pin_notify` (TASK-158) and
 `library_skills_default` (TASK-115) too: it is not a backstop, but it
 sets the skills of each new agent. Only the operator changes
 `low_credit_threshold_usd` (TASK-186), so that an agent cannot turn off
-the low credit warning, and `code_retention` (TASK-66.16), so that an agent
-cannot shorten its own audit trail. The settings service refuses a change by an agent actor,
+the low credit warning, `code_retention` (TASK-66.16), so that an agent
+cannot shorten its own audit trail, and `pipeline_retention` and
+`database_warning_mb` (TASK-219), so that an agent cannot shorten its own
+turns or turn off the database size warning. The settings service refuses a change by an agent actor,
 and `manage.change_settings` refuses it with `operator_only_setting`.
 
 ### Change settings
@@ -6826,6 +6835,49 @@ shows the cost of the turn under the path `none`.
 The trace of the cache run of a deleted turn (`code-<agent>-<turn>-cache`)
 still answers 200. The app builds it from the provider calls, which stay.
 
+### Retention of pipeline rows
+
+TASK-219. A background task of the app deletes the pipeline rows of
+deleted agents, and the old turns of live pipeline agents. It runs one time
+each hour, 5 minutes after the start, and 5 seconds after the delete of an
+agent. Terms:
+
+- **Pipeline turn**: one row of the turn runtime of a pipeline agent, with
+  its model messages, its tool calls with their results and its
+  compactions. One turn can hold about 1 MB.
+- **Batch**: one short write transaction. The batch size adapts: it gets
+  smaller after a batch of more than 100 ms, and larger after a batch of
+  less than 25 ms. The task then waits for at least the time of the batch
+  (at least 50 ms). So other database work waits for at most one batch,
+  and the disk is idle for at least half of the time.
+
+| Rows | The rows go when |
+|---|---|
+| Turns of a live agent, with their tool calls and compactions | older than `turn_days`, or past the newest `turns_per_agent` turns of the agent (see the setting `pipeline_retention`) |
+| Turns, tool calls, compactions, history entries and epochs, invocation records, backtests with their cases, trials, output writes and the history passages of the search index | the agent is deleted |
+
+The rule never deletes a running turn, the newest turn of a live agent, or
+(by the cap) a turn of the last day. These rows stay, also for a deleted
+agent:
+
+- the agent and its versions;
+- the runs in "Invocations" and the provider calls: the Report and the
+  budgets read them;
+- the audit log;
+- the scheduler runs and events: the scheduler has its own retention;
+- the rules and their versions and statistics, and the pipeline versions;
+- the knowledge stores: the person chose at the delete to keep or delete
+  the private store.
+
+The history entries and the epochs of a live agent stay. An entry can name
+a pruned turn: `memory.read_turn` then fails with `turn_pruned`, and the
+trace of the run shows no turn. A backtest case whose turn is gone reads
+its context live, as for a case without a record.
+
+The file of the database does not get smaller when the task deletes rows.
+SQLite uses the free pages again for new rows. See "Read the database
+size".
+
 ### Audit log
 
 `GET api/inspect/audit?agent_id=&decision=&tool=&before=&limit=&view=`
@@ -7121,7 +7173,10 @@ tracemalloc. It reads no file and is cheap:
   },
   "tracemalloc": {"enabled": false, "frames": null, "since": null,
                   "traced_bytes": null, "traced_peak_bytes": null,
-                  "overhead_bytes": null}
+                  "overhead_bytes": null},
+  "database": {"file_bytes": 2516582400, "wal_bytes": 12582912,
+               "used_bytes": 1887436800, "free_bytes": 629145600,
+               "page_size": 4096, "large": false, "warning_mb": 4096}
 }
 ```
 
@@ -7137,6 +7192,29 @@ tracemalloc. It reads no file and is cheap:
   holds at most 40 frames, innermost last.
 - `tracemalloc` is the state of the allocation trace (see "Change the
   diagnostics").
+- `database` is the size of the database (TASK-219, see "Read the database
+  size"). The route reads it again on each call.
+
+### Read the database size
+
+TASK-219. The app keeps its data in one SQLite database file. The
+`database` object of `GET api/diagnostics` holds:
+
+- `file_bytes`: the size of the database file, or `null` when unknown.
+- `wal_bytes`: the size of the WAL file (`<file>-wal`). SQLite writes each
+  change to it first, and copies it into the file at a checkpoint.
+- `free_bytes`: the pages of the file that hold no data. A delete frees
+  pages. The file keeps its size: SQLite uses the free pages again for
+  new rows.
+- `used_bytes`: `file_bytes` less `free_bytes`.
+- `large` and `warning_mb`: `large` is true while `used_bytes` is above the
+  setting `database_warning_mb` (in MiB). HA then shows the repair issue
+  `database_size` (`docs/link.md`, "Database size"). `warning_mb` 0 turns
+  the warning off.
+
+The app also reads the size every 15 minutes, and sends a change of
+`large` to HA. The read takes three values from the file header and two
+`stat` calls. It reads no table.
 
 ### Read the memory report
 

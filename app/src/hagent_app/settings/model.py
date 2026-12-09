@@ -99,6 +99,19 @@ DEFAULT_CODE_RETENTION: dict[str, int] = {
     # The would-be writes of shadow mode (code_shadow_writes).
     "shadow_write_days": 30,
 }
+# The retention of the turns of live pipeline agents (TASK-219,
+# ``pipeline/retention.py``). Each value is a default of a field of the
+# ``pipeline_retention`` setting. One turn can hold about 1 MB (its model
+# messages and tool results). The age limit equals the default window of
+# the invocation records and the backtests (30 days). The cap bounds the
+# turns of an agent that runs often.
+DEFAULT_PIPELINE_RETENTION: dict[str, int] = {
+    "turn_days": 30,
+    "turns_per_agent": 500,
+}
+# The used size of the database (MiB) above which HA shows a repair issue
+# (TASK-219, setting ``database_warning_mb``). 0 turns the warning off.
+DEFAULT_DATABASE_WARNING_MB = 4096
 # The default limits of a backtest of a python rule (design section 10.8):
 # the most matched cases, and the most clock time of the whole backtest.
 DEFAULT_RULE_BACKTEST_CASES = 50
@@ -161,6 +174,7 @@ GENERAL_SETTINGS = (
     "cache_lifetime_overrides",
     "no_agent_daily_budget_usd",
     "pin_notify",
+    "database_warning_mb",
 )
 # The settings that an agent cannot change, also with the manage group
 # (TASK-109): the backstops of the operator. A harness setting is named
@@ -178,6 +192,10 @@ OPERATOR_ONLY_SETTINGS = frozenset(
         "low_credit_threshold_usd",
         # TASK-66.16: an agent must not shorten its own audit trail.
         "code_retention",
+        # TASK-219: an agent must not shorten its own turns, nor turn off
+        # the database size warning.
+        "pipeline_retention",
+        "database_warning_mb",
     }
 )
 # The settings before TASK-208.4, and the scoped names that took their
@@ -398,6 +416,21 @@ class CodeRetention(_Strict):
     shadow_write_days: Annotated[int, Field(ge=2, le=3660)] | None = None
 
 
+class PipelineRetention(_Strict):
+    """The retention of the turns of live pipeline agents (TASK-219,
+    ``pipeline/retention.py``). Each field can be null: the built-in
+    default (``DEFAULT_PIPELINE_RETENTION``) applies. A turn goes when it is
+    older than ``turn_days``, or past the newest ``turns_per_agent`` turns
+    of its agent. The cap never deletes a turn of the last day.
+
+    It is a setting of the pipeline harness: its stored name is
+    ``pipeline.pipeline_retention``.
+    """
+
+    turn_days: Annotated[int, Field(ge=1, le=3660)] | None = None
+    turns_per_agent: Annotated[int, Field(ge=10, le=10_000_000)] | None = None
+
+
 class GeneralPatch(_Strict):
     """A change to the general settings. ``null`` returns to the default."""
 
@@ -418,6 +451,9 @@ class GeneralPatch(_Strict):
     no_agent_daily_budget_usd: Usd | None = None
     # TASK-158: the targets of the pin notices. ``None``: no notice.
     pin_notify: PinNotifySettings | None = None
+    # TASK-219: the used size of the database (MiB) above which HA shows a
+    # repair issue. 0 turns the warning off.
+    database_warning_mb: Annotated[int, Field(ge=0, le=10_000_000)] | None = None
 
     @model_validator(mode="after")
     def _check(self) -> GeneralPatch:
@@ -489,6 +525,8 @@ class HarnessPatch(_Strict):
     ) = None
     # TASK-66.16: the retention of the audit and trace rows of code agents.
     code_retention: CodeRetention | None = None
+    # TASK-219: the retention of the turns of live pipeline agents.
+    pipeline_retention: PipelineRetention | None = None
 
     @field_validator("job_models", mode="before")
     @classmethod
