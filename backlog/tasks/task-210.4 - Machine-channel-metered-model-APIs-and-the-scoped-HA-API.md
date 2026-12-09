@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-08 18:06'
-updated_date: '2026-12-09 08:01'
+updated_date: '2026-12-09 09:00'
 labels:
   - machine
   - providers
@@ -56,4 +56,6 @@ Evidence: test_machine_models, test_machine_ha, test_machine_harness and the cro
 Left: section 13 machine status values and state records (status sensor, Report); /outputs (501); Hagent-Run grouping; stock Anthropic SDK check after TASK-195 merges; per-model output limit for the reservation; Anthropic cache-write rate in the estimate; REST changed_states always empty; subscribe_entities sends no c diffs. ACs stay unchecked until section 13 and the Anthropic SDK check are done.
 
 AC #2 and #3 checked: test_machine_models (budget 402 and unknown model never reach the provider), test_machine_ha (4 out-of-scope service calls never reach HA; per-event filter after a scope change). AC #1 stays open for the stock Anthropic SDK check after TASK-195. Deploy note: migration 20261209072337 reads tool_audit three times at start; the start time grows with the table size.
+
+Fix round (ad20978d, after a merge of main with TASK-195): B1 audit migration is now one flag column tool_audit.machine (no rebuild, no UPDATE; origin CHECK unchanged; API still shows origin machine). B2 relay counts streamed output bytes for estimated_output_tokens; an Anthropic stream with only message_start usage is an estimate. S1 provider 5xx pass with own retry headers; S2 OpenRouter models/route refused; S3 logbook context_* of out-of-scope causes dropped; S4 disconnect test; S5 overflow ends subscriptions with an error result and one warning; S6 HA failure in subscribe is an error result; N1-N6 done. Anthropic path re-tested with the real TASK-195 provider and the stock anthropic SDK (fake network), so AC #1 has its evidence. Tests: 1302 passed, 16 skipped; VM Incus module 15/15 (one flaky full-disk stderr check passed on rerun).
 <!-- SECTION:NOTES:END -->
