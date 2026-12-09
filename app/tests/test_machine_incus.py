@@ -24,11 +24,16 @@ It covers:
 - TASK-210.4: one model call through a fake provider and one HA read
   through the fake HA, from inside the machine. The key of the app never
   shows in the machine.
+- TASK-210.5: one AG-UI round trip. A small agent in the machine (Python
+  standard library only: the machine has no network) declares its
+  ``agui`` port through the channel. The app runs one chat over the
+  forwarded port, and records the run.
 """
 
 from __future__ import annotations
 
 import asyncio
+import base64
 import json
 import os
 import subprocess
@@ -42,10 +47,14 @@ import aiohttp
 import httpx2
 import pytest
 import pytest_asyncio
-from hagent_app.machine.allowlist import paths_for
+from hagent_app.agui_runs import store as agui_runs
+from hagent_app.agui_runs.store import Runs
+from hagent_app.machine import agui
+from hagent_app.machine.allowlist import PORT_DEVICES, paths_for
 from hagent_app.machine.channel import ChannelServer, ChannelServices
 from hagent_app.machine.client_dir import write_client_dir
 from hagent_app.machine.config import MachineConfig
+from hagent_app.machine.endpoint import Endpoints
 from hagent_app.machine.ha_api import HAGateway, HAServices
 from hagent_app.machine.incus import IncusClient
 from hagent_app.machine.lifecycle import (
@@ -54,6 +63,7 @@ from hagent_app.machine.lifecycle import (
     foreign_overlaps,
     used_idmap_ranges,
 )
+from hagent_app.machine.ui import MachineUi
 from helpers.providers_env import ProvidersEnv
 from helpers.tools import Harness, harness
 
@@ -105,6 +115,7 @@ class Live:
     providers: ProvidersEnv
     ha: Harness
     upstream: list[httpx2.Request]
+    endpoints: Endpoints
 
 
 class _OneAgent:
@@ -155,7 +166,11 @@ async def _exec(
             data = await response.json()
         op = data["operation"]
         async with session.get(f"http://incus{op}/wait?timeout=300") as response:
-            meta = (await response.json())["metadata"]
+            answer = await response.json()
+            meta = answer["metadata"]
+        if meta is None or meta.get("metadata") is None:
+            msg = f"the exec of {command!r} failed: {answer!r}"
+            raise AssertionError(msg)
         output = meta["metadata"].get("output", {})
         texts = []
         for key in ("1", "2"):
@@ -229,10 +244,15 @@ async def live() -> AsyncIterator[Live]:
                     audit=lambda: h.audit,
                 )
             )
+            runs = Runs(providers.db)
+            endpoints = Endpoints(providers.db, runs, machines.port_path)
             channel = ChannelServer(
                 facts,
                 ChannelServices(
-                    relay=providers.component.relay, ha=gateway, ha_client=h.client
+                    relay=providers.component.relay,
+                    ha=gateway,
+                    ha_client=h.client,
+                    ui=MachineUi(providers.db, runs, machines.forward_port),
                 ),
             )
             try:
@@ -242,7 +262,15 @@ async def live() -> AsyncIterator[Live]:
                 )
                 await machines.start(AGENT)
                 live = Live(
-                    config, incus, machines, channel, machine, providers, h, seen
+                    config,
+                    incus,
+                    machines,
+                    channel,
+                    machine,
+                    providers,
+                    h,
+                    seen,
+                    endpoints,
                 )
                 await _wait_running(live)
                 yield live
@@ -325,6 +353,97 @@ async def test_an_ha_read_from_the_machine(live: Live) -> None:
         " http://127.0.0.1:3180/ha/api/states/light.lounge",
     )
     assert out.strip() == "404"
+
+
+# A minimal AG-UI agent in Perl: the image has perl-base (Essential in
+# Debian), but no Python. It answers each run with "Echo: <text>" and
+# the result event of hagent. It reads the request with regular
+# expressions: enough for the one request of the test.
+AGUI_AGENT = r"""
+use strict;
+use IO::Socket::INET;
+my $s = IO::Socket::INET->new(
+    LocalAddr => "127.0.0.1", LocalPort => 8123, Listen => 5, ReuseAddr => 1
+) or die "listen: $!";
+while (my $c = $s->accept) {
+    my $req = <$c>;
+    my $len = 0;
+    while (defined(my $line = <$c>)) {
+        $line =~ s/\r?\n$//;
+        last if $line eq "";
+        $len = $1 if $line =~ /^content-length:\s*(\d+)/i;
+    }
+    my $body = "";
+    read($c, $body, $len) if $len;
+    if ($req !~ /^POST /) {
+        print $c "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n"
+            . "Connection: close\r\n\r\n";
+        close $c;
+        next;
+    }
+    my ($thread) = $body =~ /"threadId":\s*"([^"]*)"/;
+    my ($run) = $body =~ /"runId":\s*"([^"]*)"/;
+    my @texts = $body =~ /"content":\s*"([^"]*)"/g;
+    my $text = $texts[-1];
+    my ($source) = $body =~ /"source":\s*"([^"]*)"/;
+    my $ids = qq("threadId": "$thread", "runId": "$run");
+    print $c "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n"
+        . "Connection: close\r\n\r\n";
+    for my $e (
+        qq({"type": "RUN_STARTED", $ids}),
+        qq({"type": "TEXT_MESSAGE_START", "messageId": "m1", "role": "assistant"}),
+        qq({"type": "TEXT_MESSAGE_CONTENT", "messageId": "m1", "delta": "Echo: $text"}),
+        qq({"type": "TEXT_MESSAGE_END", "messageId": "m1"}),
+        qq({"type": "CUSTOM", "name": "hagent.result",)
+            . qq( "value": {"echo": "$text", "source": "$source"}}),
+        qq({"type": "RUN_FINISHED", $ids}),
+    ) {
+        print $c "data: $e\n\n";
+    }
+    close $c;
+}
+"""
+
+
+async def test_an_agui_round_trip(live: Live) -> None:
+    """TASK-210.5: the app runs one chat on the agui port of the machine."""
+    code, _, err = await sh(live, "command -v perl")
+    assert code == 0, err
+    script = base64.b64encode(AGUI_AGENT.encode()).decode()
+    code, _, err = await sh(
+        live,
+        f"echo {script} | base64 -d > /root/agui.pl && "
+        "systemd-run --unit=agui-test perl /root/agui.pl",
+    )
+    assert code == 0, err
+    code, out, err = await sh(
+        live,
+        "for i in $(seq 1 50); do"
+        " curl -s -o /dev/null http://127.0.0.1:8123/ && break;"
+        " sleep 0.2; done; curl -s -f -X PUT -H 'content-type: application/json'"
+        ' -d \'{"mode": "agui", "port": 8123}\''
+        " http://127.0.0.1:3180/ports/chat",
+    )
+    assert code == 0, (out, err)
+    # The outer shell forwarded the port into the host directory.
+    assert Path(live.machines.port_path(AGENT, "agui")).exists()  # noqa: ASYNC240
+    state = await live.endpoints.run(
+        AGENT,
+        thread=agui.thread_id(AGENT),
+        text="hello machine",
+        hagent={"source": "chat"},
+        invocation_id=None,
+        source="chat",
+    )
+    assert state.status == "finished", state.error
+    assert state.last_text() == "Echo: hello machine"
+    assert state.outcome() == {"echo": "hello machine", "source": "chat"}
+
+    def runs(conn: Any) -> list[dict[str, Any]]:
+        return agui_runs.agent_runs(conn, AGENT, None, None)
+
+    recorded = await live.providers.db.run(runs)
+    assert any(r["run_id"] == state.run_id for r in recorded)
 
 
 async def test_opt_hagent_is_read_only(live: Live) -> None:
@@ -414,14 +533,20 @@ async def test_a_full_disk_stops_writes_and_gets_the_reserve(live: Live) -> None
         "status=none",
     )
     assert code != 0
-    assert "quota" in err.lower() or "space" in err.lower()
+    # Incus writes the exec output log into the volume of the instance
+    # (containers/<name>/exec-output), so a full volume can cut the
+    # message of dd after its first bytes.
+    assert "quota" in err.lower() or "space" in err.lower() or err.startswith("dd:")
     await live.machines.stop(AGENT)
     result = await live.machines.start(AGENT)
     assert await live.machines.state(AGENT) == "running"
     await _wait_running(live)
     data = await live.incus.instance(live.machine.name)
-    # The patch kept each device of the outer shell.
-    assert set(data["devices"]) == {"root", "hagent-opt", "hagent-channel"}
+    # The patch kept each device of the outer shell, and the forwarded
+    # port of the AG-UI test (TASK-210.5).
+    devices = set(data["devices"])
+    assert {"root", "hagent-opt", "hagent-channel"} <= devices
+    assert devices - {"root", "hagent-opt", "hagent-channel"} <= set(PORT_DEVICES)
     # A full btrfs volume cannot start: Incus writes backup.yaml into it.
     assert result.grew
     reserve = live.config.root_size_bytes(reserve=True)

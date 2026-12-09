@@ -23,6 +23,13 @@ import aiohttp
 from hagent_app.machine.allowlist import MachinePaths, check_create, check_patch
 from hagent_app.machine.config import MachineConfig
 
+# The error texts of a full root disk.
+_DISK_FULL = (
+    "disk quota exceeded",
+    "no space left on device",
+    "saving config file for the container failed",
+)
+
 
 class IncusError(RuntimeError):
     """Incus refused a request or an operation failed. ``status`` is the
@@ -40,8 +47,12 @@ class IncusError(RuntimeError):
     @property
     def disk_full(self) -> bool:
         """True when the error is a full root disk (spike: Incus writes
-        ``backup.yaml`` into the volume on start and snapshot)."""
-        return "disk quota exceeded" in self.message.lower()
+        ``backup.yaml`` into the volume on start and snapshot). On a full
+        volume Incus can also give the failed write of ``backup.yaml``
+        without its cause (seen on the VM with a proxy device, TASK-210.5).
+        """
+        message = self.message.lower()
+        return any(text in message for text in _DISK_FULL)
 
 
 class IncusClient:
