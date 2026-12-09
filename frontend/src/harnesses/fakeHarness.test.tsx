@@ -5,7 +5,7 @@
  * registers its creation screen. The New agent button lists it, and its
  * route opens its own screen. A fake harness that this install cannot run
  * shows disabled with its reason, the main part of the button falls back
- * to the first available harness, and an agent of the harness shows as
+ * to the next available harness in the order of `new_agent_order`, and an agent of the harness shows as
  * unavailable.
  */
 import { screen, waitFor, within } from "@testing-library/react";
@@ -35,7 +35,7 @@ function fake(change: Partial<HarnessDescriptor> = {}): HarnessDescriptor {
     hidden_fields: [],
     tabs: [],
     commands: [],
-    new_agent_default: false,
+    new_agent_order: 100,
     available: true,
     unavailable_reason: null,
     ...change,
@@ -112,25 +112,32 @@ describe("a new harness (TASK-208.3)", () => {
   it("shows an unavailable default harness disabled and falls back", async () => {
     withHarness(
       fake({
-        new_agent_default: true,
+        new_agent_order: 0,
         available: false,
         unavailable_reason: REASON,
       }),
       "fake",
     );
     renderApp("/agents");
-    // The default harness is unavailable: the main part opens the first
-    // available harness.
+    // The default harness (order 0) is unavailable: the main part opens
+    // the next available harness in the order, code (order 1), not the
+    // first registered one.
     const main = await screen.findByRole("link", { name: "New agent" });
     await waitFor(() => {
-      expect(main).toHaveAttribute("href", "/agents/new/pipeline");
+      expect(main).toHaveAttribute("href", "/agents/new/code");
     });
     await userEvent.click(
       screen.getByRole("button", { name: "Other agent kinds" }),
     );
     const menu = screen.getByRole("menu", { name: "Other agent kinds" });
+    // The menu follows the order too.
     expect(
-      within(menu).getByRole("menuitem", { name: "New Code agent" }),
+      within(menu)
+        .getAllByRole("menuitem")
+        .map((m) => m.querySelector(".menu-item-name")?.textContent),
+    ).toEqual(["New Fake agent", "New Pipeline agent"]);
+    expect(
+      within(menu).getByRole("menuitem", { name: "New Pipeline agent" }),
     ).not.toHaveAttribute("aria-disabled");
     const off = within(menu).getByRole("menuitem", {
       name: /New Fake agent/,
@@ -147,10 +154,28 @@ describe("a new harness (TASK-208.3)", () => {
     renderApp(`/agents/${AGENT_ID}/chat`);
     const note = await screen.findByText(/Fake agents are unavailable/);
     expect(note.closest("[role=status]")).toHaveTextContent(REASON);
+    // The mode pill of the header says so too, not "Live".
+    const pill = document.querySelector(".mode-pill");
+    expect(pill).toHaveTextContent("Unavailable");
     // The chat of the agent still shows: no empty screen.
     expect(
       await screen.findByPlaceholderText(/Message|commands/),
     ).toBeInTheDocument();
+  });
+
+  it("shows the error when the descriptors fail to load", async () => {
+    fakeApi((call) =>
+      call.method === "GET" && call.path === "/api/harnesses"
+        ? {
+            status: 500,
+            body: { error: { code: "internal", message: "Harnesses down" } },
+          }
+        : undefined,
+    );
+    renderApp(`/agents/${AGENT_ID}/chat`);
+    // No stored copy of the descriptors: the chat cannot pick its view, so
+    // it shows the error and not an empty screen.
+    expect(await screen.findByText(/Harnesses down/)).toBeInTheDocument();
   });
 
   it("refuses the creation screen of an unavailable harness", async () => {

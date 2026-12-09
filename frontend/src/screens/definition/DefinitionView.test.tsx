@@ -399,4 +399,40 @@ describe("new agent", () => {
       operator_instructions: "Keep it warm.",
     });
   });
+
+  it("creates a pipeline agent with a name and instructions", async () => {
+    const created = makeAgent({ version: 1 });
+    const api = fakeApi((call) =>
+      call.method === "POST" && call.path === "/api/agents"
+        ? { status: 201, body: created }
+        : undefined,
+    );
+    const { router, container } = renderApp("/agents/new/pipeline");
+    const form = await waitFor(() => {
+      const el = container.querySelector<HTMLElement>("form.new-agent");
+      if (!el) throw new Error("no form");
+      return el;
+    });
+    const create = within(form).getByRole("button", { name: "Create agent" });
+    await userEvent.type(within(form).getByLabelText("Name"), "Lights");
+    const instructions = form.querySelector<HTMLTextAreaElement>(
+      'textarea[data-path="instructions"]',
+    );
+    if (!instructions) throw new Error("no instructions field");
+    await userEvent.type(instructions, "Dim at night.");
+    await userEvent.click(create);
+    await waitFor(() => {
+      expect(router.state.location.pathname).toBe(`/agents/${AGENT_ID}/chat`);
+    });
+    const post = api.calls.find((c) => c.method === "POST")?.body as {
+      definition: AgentDefinition;
+    };
+    expect(post.definition).toEqual({
+      ...DEFAULTS,
+      name: "Lights",
+      kind: "pipeline",
+      instructions: "Dim at night.",
+      operator_instructions: null,
+    });
+  });
 });

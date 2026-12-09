@@ -218,7 +218,7 @@ describe("/plan view", () => {
     const { calls } = planApi(makeAgent());
     renderApp(`/agents/${AGENT_ID}/chat?view=plan`);
     expect(
-      await screen.findByText("Only a code agent has a plan."),
+      await screen.findByText("This agent has no plan."),
     ).toBeInTheDocument();
     expect(calls.some((c) => c.path.includes("/conversation/plan"))).toBe(
       false,

@@ -65,7 +65,7 @@ export function ChatViewPanel({
         return hasCommand(harness, "goal") ? (
           <GoalTab agentId={agentId} />
         ) : (
-          <p className="meta">Only a code agent has a goal.</p>
+          <p className="meta">This agent has no goal.</p>
         );
       case "plan":
         // Only a harness with the command has a plan (TASK-166).
@@ -73,7 +73,7 @@ export function ChatViewPanel({
         return hasCommand(harness, "plan") ? (
           <PlanTab agentId={agentId} />
         ) : (
-          <p className="meta">Only a code agent has a plan.</p>
+          <p className="meta">This agent has no plan.</p>
         );
       case "outputs":
         return (

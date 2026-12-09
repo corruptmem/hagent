@@ -6989,7 +6989,7 @@ button.status-button[aria-expanded="true"] {
 }
 
 .split-button .split-main:only-child {
-  border-radius: inherit;
+  border-radius: var(--hg-radius-m);
 }
 
 .split-button .split-toggle {
@@ -7003,7 +7003,15 @@ button.status-button[aria-expanded="true"] {
 .split-button .split-menu {
   right: 0;
   left: auto;
-  width: 320px;
+  /* A narrow phone keeps the menu inside the viewport. */
+  width: min(320px, calc(100vw - 24px));
+}
+
+/* At phone width the toggle is a touch target of 44 px (TASK-106). */
+@media (max-width: 720px) {
+  .split-button .split-toggle {
+    min-width: 44px;
+  }
 }
 
 .menu-item.disabled {

@@ -241,7 +241,9 @@ as before the change.
 **UI data.** The descriptor also holds the data of the UI: the common
 fields that the harness does not read (`hidden_fields`), the screens below
 the Code tab (`tabs`), the chat commands of the harness (`commands`) and
-the default of the New agent button (`new_agent_default`).
+the order of the New agent button (`new_agent_order`). The available
+harness with the lowest order is the default. Code has 1 and pipeline has
+2. The machine harness (TASK-210) takes 0.
 `GET api/harnesses` serves the descriptors with a definition schema for
 each kind. The frontend builds the agent screens, the New agent button
 and the definition view from them. Each harness has its own folder in
@@ -252,7 +254,11 @@ fails on a kind check outside these folders.
 runs each check once at start, with its configuration. A harness with a
 failed check is **unavailable**: the route reports it with a reason, the
 UI shows it disabled, and the router refuses each invocation of its agents
-with `harness_unavailable`.
+with `harness_unavailable`. The check is the only way for a harness to
+report "this install cannot run it". The app binds a runtime for each
+registered harness, and a harness must not leave its runtime unbound
+instead. A check that raises an exception makes only its own harness
+unavailable. The app logs the exception.
 
 **Runtime protocol.** The router is the part of the surface that runs
 invocations. It holds one runtime registry (`router.harnesses`). It binds

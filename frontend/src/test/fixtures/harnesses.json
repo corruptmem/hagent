@@ -19,7 +19,7 @@
       "hidden_fields": [],
       "tabs": ["pipeline", "rules", "versions", "workspace"],
       "commands": ["review"],
-      "new_agent_default": false,
+      "new_agent_order": 2,
       "available": true,
       "unavailable_reason": null
     },
@@ -62,7 +62,7 @@
       ],
       "tabs": ["repository"],
       "commands": ["goal", "plan", "shadow", "live"],
-      "new_agent_default": true,
+      "new_agent_order": 1,
       "available": true,
       "unavailable_reason": null
     }

@@ -103,9 +103,10 @@ To test the build with the app, run `npm run build`. The app serves
   of the New agent button. A new harness adds its folder and one import
   in `src/harnesses/index.ts`; no shared component changes.
 - The New agent button is a split button (`NewAgentButton`). The main part
-  makes an agent of the default harness (`new_agent_default`), or of the
-  first available harness when the default one is unavailable. The menu
-  lists the other harnesses. An unavailable harness shows disabled, with
+  makes an agent of the available harness with the lowest
+  `new_agent_order`. So when the default harness is unavailable, the main
+  part falls back to the next one in that order. The menu lists the other
+  harnesses in the same order. An unavailable harness shows disabled, with
   its reason.
 - An agent of an unavailable harness shows the chip "Unavailable" in the
   agents list, and a note with the reason above each of its screens.
@@ -120,8 +121,8 @@ To test the build with the app, run `npm run build`. The app serves
   definition field.
 - Each row of the definition view has a `data-path` attribute: the path of
   its `DEFINITION_FIELDS` entry. The view shows the operator instructions
-  and the library skills controls when the kind takes the field. A test checks that a row shows each field
-  of `src/test/fixtures/defaults.json`. A Python test keeps that fixture
+  and the library skills controls when the kind takes the field. A test
+  checks that a row shows each field of `src/test/fixtures/defaults.json`. A Python test keeps that fixture
   equal to `GET api/agents/defaults`, except `budget.daily_usd`, which the
   app takes from the settings.
 - Show raw JSON only behind the "Show raw" toggle (`ShowRaw` in
@@ -681,8 +682,9 @@ An agent has three tabs in the top bar: Chat, Code and Report
 "Slash commands").
 
 - The Code tab of a pipeline agent shows its pipeline.
-- The Code tab shows the first screen of the harness (`tabs`): the
-  repository, or the pipeline. Each other screen below the Code tab
+- The Code tab shows the repository when the harness has the tab
+  `repository`, else the pipeline when it has the tab `pipeline`. Else it
+  opens the definition. Each other screen below the Code tab
   (Pipeline, Rules, Versions, Workspace) shows only when the descriptor
   names it (`HarnessTab`, TASK-66.13.2, TASK-208.3). For another agent,
   these routes open the definition and send no request of the screen.

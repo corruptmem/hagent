@@ -1,13 +1,20 @@
 /**
  * TASK-208.3: the shared UI never checks the kind of an agent.
  *
- * The test parses each source file outside `src/harnesses/` and fails on a
+ * The test parses each source file outside the harness folders
+ * (`src/harnesses/<kind>/`) and the test helpers (`src/test/`). It fails on a
  * kind check: a comparison or a `switch` of something named `kind` with
  * the kind of a harness, a `kind` property or JSX attribute with that
  * value. A shared component asks the harness descriptor instead (a
  * feature, a tab, a command or a definition field). The components of one
  * harness live in `src/harnesses/<kind>/` and may name their own kind.
  * It is the frontend form of `app/tests/test_no_kind_checks.py`.
+ *
+ * Limits: the test reads the syntax, not the types. It does not find these
+ * forms: `x["kind"] === "code"`, `["code"].includes(kind)`, a map keyed by
+ * a kind name, or a kind in a variable with another name (`k`). It keys on
+ * each property named `kind`, so a harness with a kind name such as "file"
+ * or "agent" would also match unrelated values (`entry.kind === "file"`).
  */
 import { readdirSync, readFileSync } from "node:fs";
 import { join, relative } from "node:path";
@@ -18,8 +25,13 @@ import harnesses from "./test/fixtures/harnesses.json";
 const SRC = import.meta.dirname;
 /** The kinds of the harnesses: the fixture is equal to `GET api/harnesses`. */
 const KINDS = new Set(harnesses.harnesses.map((h) => h.kind));
-/** Folders where a kind name is allowed: the harnesses and the tests. */
-const ALLOWED = ["harnesses/", "test/"];
+/**
+ * Paths where a kind name is allowed: the folder of one harness
+ * (`harnesses/<kind>/`) and the test helpers. The shared files at the top
+ * of `harnesses/` (the split button, the creation frame, the registry and
+ * the helpers) are not allowed.
+ */
+const ALLOWED = [/^harnesses\/[^/]+\//, /^test\//];
 
 const COMPARE = new Set([
   ts.SyntaxKind.EqualsEqualsEqualsToken,
@@ -127,7 +139,7 @@ describe("kind checks (TASK-208.3)", () => {
   it("the shared UI has no kind check outside the harness folders", () => {
     const found = sources(SRC).flatMap((path) => {
       const rel = relative(SRC, path).split("\\").join("/");
-      if (ALLOWED.some((prefix) => rel.startsWith(prefix))) return [];
+      if (ALLOWED.some((allowed) => allowed.test(rel))) return [];
       return kindChecks(readFileSync(path, "utf8"), rel).map(
         (line) => `${rel}:${String(line)}`,
       );

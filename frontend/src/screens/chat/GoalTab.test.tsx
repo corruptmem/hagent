@@ -86,7 +86,7 @@ describe("Goal tab", () => {
     const { calls } = goalApi(makeAgent());
     renderApp(`/agents/${AGENT_ID}/chat?view=goal`);
     expect(
-      await screen.findByText("Only a code agent has a goal."),
+      await screen.findByText("This agent has no goal."),
     ).toBeInTheDocument();
     expect(calls.some((c) => c.path.includes("/conversation/goal"))).toBe(
       false,

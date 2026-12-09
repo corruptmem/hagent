@@ -3,6 +3,7 @@ import { Link, Navigate, useParams } from "@tanstack/react-router";
 import type { ReactNode } from "react";
 import { agentQuery } from "../api/queries";
 import type { HarnessDescriptor } from "../api/types";
+import { ErrorMessage } from "../components/ErrorMessage";
 import { Loading } from "../components/ui";
 import { hasTab, useHarness, useHarnesses } from "../harnesses/descriptors";
 
@@ -39,6 +40,9 @@ export function HarnessTab({
   const harness = useHarness(agent.data?.definition.kind);
   if (agent.isPending || (agent.data && !harness && harnesses.isPending))
     return <Loading />;
+  // With no descriptors, the screen cannot know the tabs of the harness.
+  if (agent.data && !harness && !harnesses.data && harnesses.error)
+    return <ErrorMessage error={harnesses.error} />;
   if (agent.data && !hasTab(harness, tab)) {
     return (
       <Navigate

@@ -1,6 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { hasFeature, useAgentHarness } from "../harnesses/descriptors";
 import { agentQuery } from "../api/queries";
+import { ErrorMessage } from "../components/ErrorMessage";
 import { useMediaQuery } from "../components/ui";
 import { Thread } from "./chat/Thread";
 import { Transcript } from "./chat/Transcript";
@@ -45,7 +46,7 @@ export function Chat({
   // A known kind shows the view before the agent request ends (TASK-185).
   // The harness of the agent picks the view (TASK-208.3): an agent with
   // one persistent conversation shows its conversation turns.
-  const { harness } = useAgentHarness(agentId);
+  const { harness, error } = useAgentHarness(agentId);
   const conversation = hasFeature(harness, "conversation");
   const action = useChatAction(agentId);
   const docked = useMediaQuery(SIDE_PANEL_QUERY);
@@ -96,8 +97,13 @@ export function Chat({
             ? `${VIEW_TITLE[view]} is open in the side panel.`
             : ""}
         </span>
-        {/* Wait for the harness: it picks the view. */}
-        {!harness ? null : conversation ? (
+        {/* Wait for the harness: it picks the view. With no descriptors,
+            show the error of their request. */}
+        {!harness ? (
+          error ? (
+            <ErrorMessage error={error} />
+          ) : null
+        ) : conversation ? (
           <Transcript
             key={agentId}
             agentId={agentId}

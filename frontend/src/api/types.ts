@@ -174,8 +174,9 @@ export interface HarnessDescriptor {
   tabs: string[];
   /** The chat commands that only this harness has. */
   commands: string[];
-  /** The New agent button makes an agent of this harness. */
-  new_agent_default: boolean;
+  /** The order of the harness for the New agent button: the available
+   * harness with the lowest number is the default. */
+  new_agent_order: number;
   /** False when this install cannot run the harness. */
   available: boolean;
   /** One sentence: why the install cannot run the harness. */

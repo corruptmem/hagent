@@ -420,7 +420,7 @@ def descriptor_json(descriptor: HarnessDescriptor) -> dict[str, Any]:
         "hidden_fields": list(descriptor.hidden_fields),
         "tabs": list(descriptor.tabs),
         "commands": list(descriptor.commands),
-        "new_agent_default": descriptor.new_agent_default,
+        "new_agent_order": descriptor.new_agent_order,
         "available": reason is None,
         "unavailable_reason": reason,
         "schema": kind_schema(descriptor),

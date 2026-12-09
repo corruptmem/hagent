@@ -18,6 +18,7 @@ import "./harnesses";
 import { NewAgentScreen, NewDefaultAgent } from "./harnesses/NewAgentScreen";
 import { prefetchChat } from "./api/prefetch";
 import { hasTab, useAgentHarness } from "./harnesses/descriptors";
+import { ErrorMessage } from "./components/ErrorMessage";
 import { Loading, PagePending } from "./components/ui";
 import { isInvocationId } from "./api/invocationId";
 import {
@@ -217,11 +218,12 @@ const agentWorkspaceRoute = createRoute({
     const { agentId } = agentWorkspaceRoute.useParams();
     const search = agentWorkspaceRoute.useSearch();
     const navigate = agentWorkspaceRoute.useNavigate();
-    const { harness, settled } = useAgentHarness(agentId);
+    const { harness, settled, error } = useAgentHarness(agentId);
     // An agent with a repository has no analysis workspace: its
     // repository replaces it (TASK-66.13.1). Wait for the harness, so that
     // no workspace request runs.
     if (!harness && !settled) return <Loading />;
+    if (!harness && error) return <ErrorMessage error={error} />;
     if (hasTab(harness, "repository")) {
       return (
         <Navigate to="/agents/$agentId/code" params={{ agentId }} replace />
@@ -284,10 +286,11 @@ const agentCodeRoute = createRoute({
     const { agentId } = agentCodeRoute.useParams();
     const search = agentCodeRoute.useSearch();
     const navigate = agentCodeRoute.useNavigate();
-    const { harness, settled } = useAgentHarness(agentId);
-    // The Code tab shows the first screen of the harness (TASK-208.3): the
-    // repository, or the pipeline.
+    const { harness, settled, error } = useAgentHarness(agentId);
+    // The Code tab shows the repository when the harness has it, else the
+    // pipeline (TASK-208.3).
     if (!harness && !settled) return <Loading />;
+    if (!harness && error) return <ErrorMessage error={error} />;
     if (harness && !hasTab(harness, "repository"))
       return (
         <HarnessTab tab="pipeline">

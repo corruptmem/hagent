@@ -1,8 +1,11 @@
 """The descriptors of the built-in harnesses: ``pipeline`` and ``code``.
 
 The descriptors stay in this leaf module, so that the agent definition can
-read them with no import of the harness packages. TASK-208.2 moves the
-harness code into the harness packages.
+read them with no import of the harness packages (``pipeline/`` and
+``code/``), which hold the harness code.
+
+``new_agent_order`` puts code before pipeline. The machine harness
+(TASK-210) takes 0 when it exists.
 """
 
 from __future__ import annotations
@@ -25,6 +28,7 @@ PIPELINE = HarnessDescriptor(
     definition_fields=frozenset({"models.summary"}),
     tabs=("pipeline", "rules", "versions", "workspace"),
     commands=("review",),
+    new_agent_order=2,
 )
 
 # The code harness (ADR 2026-11-28): a Python entry function in a git
@@ -72,7 +76,7 @@ CODE = HarnessDescriptor(
     ),
     tabs=("repository",),
     commands=("goal", "plan", "shadow", "live"),
-    new_agent_default=True,
+    new_agent_order=1,
 )
 
 # The kind of a definition with no ``kind`` field.

@@ -1,13 +1,12 @@
 import { Link } from "@tanstack/react-router";
 import { useEffect, useId, useRef, useState, type KeyboardEvent } from "react";
 import { Icon } from "../components/ui/Icon";
-import { newAgentHarness, useHarnesses } from "./descriptors";
+import { newAgentHarness, newAgentOrder, useHarnesses } from "./descriptors";
 
 /**
  * The New agent split button (TASK-208.3). The main part opens the
- * creation screen of the default harness, or of the first available
- * harness when the default one is unavailable. The menu lists the other
- * harnesses. An unavailable harness shows disabled, with its reason.
+ * creation screen of the available harness with the lowest
+ * `new_agent_order`. The menu lists the other harnesses in that order. An unavailable harness shows disabled, with its reason.
  */
 export function NewAgentButton() {
   const list = useHarnesses();
@@ -16,7 +15,7 @@ export function NewAgentButton() {
   const toggle = useRef<HTMLButtonElement>(null);
   const menuId = useId();
   const main = newAgentHarness(list.data);
-  const others = (list.data?.harnesses ?? []).filter((h) => h !== main);
+  const others = newAgentOrder(list.data).filter((h) => h !== main);
 
   useEffect(() => {
     if (!open) return;

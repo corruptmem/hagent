@@ -53,7 +53,8 @@ export function takesField(
   return harness?.definition_fields.includes(path) ?? false;
 }
 
-function under(path: string, prefix: string): boolean {
+/** True when `path` is `prefix` or a field below it. */
+export function under(path: string, prefix: string): boolean {
   return path === prefix || path.startsWith(`${prefix}.`);
 }
 
@@ -74,17 +75,27 @@ export function showsField(
 }
 
 /**
+ * The harnesses in the order of the New agent button: the lowest
+ * `new_agent_order` first. A tie keeps the order of the list.
+ */
+export function newAgentOrder(
+  list: HarnessList | undefined,
+): HarnessDescriptor[] {
+  return [...(list?.harnesses ?? [])].sort(
+    (a, b) => a.new_agent_order - b.new_agent_order,
+  );
+}
+
+/**
  * The harness that the main part of the New agent button makes: the
- * default harness, else the first available harness. Undefined when no
- * harness is available.
+ * available harness with the lowest `new_agent_order`. So when the default
+ * harness is unavailable, the button falls back to the next one in that
+ * order. Undefined when no harness is available.
  */
 export function newAgentHarness(
   list: HarnessList | undefined,
 ): HarnessDescriptor | undefined {
-  if (!list) return undefined;
-  const preferred = findHarness(list, list.default_kind ?? undefined);
-  if (preferred?.available) return preferred;
-  return list.harnesses.find((h) => h.available);
+  return newAgentOrder(list).find((h) => h.available);
 }
 
 /** The harness descriptors of the app. */
@@ -104,12 +115,15 @@ export function useHarness(
  * The descriptor of the harness of an agent. It uses the known kind
  * (`useAgentKind`), so a screen can show its view before the agent
  * request ends. `settled` is true when the screen knows all that it can:
- * the agent request and the descriptors request ended.
+ * the agent request and the descriptors request ended. `error` is the
+ * error of the descriptors request when no copy of the descriptors exists:
+ * the screen cannot pick its view, so it shows the error.
  */
 export function useAgentHarness(agentId: string): {
   harness: HarnessDescriptor | undefined;
   kind: AgentKind | undefined;
   settled: boolean;
+  error: Error | null;
 } {
   const { kind, settled } = useAgentKind(agentId);
   const list = useHarnesses();
@@ -118,5 +132,6 @@ export function useAgentHarness(agentId: string): {
     harness,
     kind,
     settled: harness !== undefined || (settled && !list.isPending),
+    error: list.data ? null : list.error,
   };
 }

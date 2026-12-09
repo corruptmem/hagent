@@ -126,6 +126,13 @@ function AgentMenu({ agentId }: { agentId: string | null }) {
     : summary
       ? agentMode(summary)
       : null;
+  // An agent of an unavailable harness cannot run: the pill says so, the
+  // same as its line in the menu (TASK-208.3).
+  const currentHarness = findHarness(
+    harnesses.data,
+    current.data?.definition.kind ?? summary?.kind,
+  );
+  const unavailable = currentHarness ? !currentHarness.available : false;
 
   useEffect(() => {
     if (!open) return;
@@ -189,7 +196,9 @@ function AgentMenu({ agentId }: { agentId: string | null }) {
         ) : null}
         <span className="agent-menu-name">{agentId ? name : "Agents"}</span>
         {agentId && mode ? (
-          <span className={`mode-pill mode-${mode}`}>{MODE_WORD[mode]}</span>
+          <span className={`mode-pill mode-${unavailable ? "off" : mode}`}>
+            {unavailable ? "Unavailable" : MODE_WORD[mode]}
+          </span>
         ) : null}
         <Icon name="updown" size={14} />
       </button>
@@ -233,7 +242,7 @@ function AgentMenu({ agentId }: { agentId: string | null }) {
                 <span className="menu-item-main">
                   <span className="menu-item-name">{a.name}</span>
                   <span className="menu-item-sub">
-                    {kind} ·{" "}
+                    {kind ? `${kind} · ` : ""}
                     {harness && !harness.available
                       ? "Unavailable"
                       : MODE_WORD[m]}

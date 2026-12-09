@@ -12,10 +12,16 @@ definition can validate its ``kind`` field against the registry.
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import Any, Protocol
+
+_LOG = logging.getLogger(__name__)
+
+# The reason of a harness whose prerequisite check raised an exception.
+CHECK_FAILED = "The prerequisite check failed. See the app log."
 
 
 class Feature(StrEnum):
@@ -75,14 +81,17 @@ class HarnessDescriptor:
     path prefixes) of common fields that the harness does not read: the
     definition view hides them. ``tabs`` names the screens of the harness
     below the Code tab, the first one first. ``commands`` names the chat
-    commands that only this harness has. ``new_agent_default`` marks the
-    harness that the New agent button makes.
+    commands that only this harness has. ``new_agent_order`` sets the
+    order of the harnesses for the New agent button: the available harness
+    with the lowest number is the default (``DescriptorRegistry.default_kind``).
 
     ``prerequisite`` is the check of an install for the harness. The app
     calls it once at start with its configuration
     (``DescriptorRegistry.check``). It returns ``None`` when the install
     can run the harness, else one short sentence for the operator. With no
-    check, the harness is always available.
+    check, the harness is always available. The check is the only way for a
+    harness to say "this install cannot run it": the app binds a runtime
+    for each registered harness.
     """
 
     kind: str
@@ -92,7 +101,7 @@ class HarnessDescriptor:
     hidden_fields: tuple[str, ...] = ()
     tabs: tuple[str, ...] = ()
     commands: tuple[str, ...] = ()
-    new_agent_default: bool = False
+    new_agent_order: int = 100
     prerequisite: Callable[[Any], str | None] | None = field(
         default=None, compare=False, repr=False
     )
@@ -166,7 +175,13 @@ class DescriptorRegistry:
         for descriptor in self._by_kind.values():
             if descriptor.prerequisite is None:
                 continue
-            reason = descriptor.prerequisite(config)
+            try:
+                reason = descriptor.prerequisite(config)
+            except Exception:
+                _LOG.exception(
+                    "the prerequisite check of the harness %r failed", descriptor.kind
+                )
+                reason = CHECK_FAILED
             if reason is not None:
                 self._unavailable[descriptor.kind] = reason
 
@@ -210,13 +225,13 @@ class DescriptorRegistry:
         return found is not None and found.takes(path)
 
     def default_kind(self) -> str | None:
-        """The kind of the default harness: the first harness with
-        ``new_agent_default``, else the first harness. The UI falls back to
-        an available harness when this one is unavailable."""
-        for descriptor in self._by_kind.values():
-            if descriptor.new_agent_default:
-                return descriptor.kind
-        return next(iter(self._by_kind), None)
+        """The kind of the default harness: the harness with the lowest
+        ``new_agent_order``. A tie goes to the first registered. The UI falls
+        back to the next available harness in the same order when this one
+        is unavailable."""
+        if not self._by_kind:
+            return None
+        return min(self._by_kind.values(), key=lambda d: d.new_agent_order).kind
 
 
 # The descriptor registry of the app. The built-in harnesses register in

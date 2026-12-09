@@ -2577,7 +2577,7 @@ kind name.
    "hidden_fields": ["history", "retrieval", "..."],
    "tabs": ["repository"],
    "commands": ["goal", "plan", "shadow", "live"],
-   "new_agent_default": true,
+   "new_agent_order": 1,
    "available": true, "unavailable_reason": null,
    "schema": {"...": "..."}}]}
 ```
@@ -2592,20 +2592,28 @@ kind name.
 | `hidden_fields` | The common fields (paths or path prefixes) that the harness does not read. The definition view hides them. |
 | `tabs` | The screens of the harness below the Code tab, the first one first: `repository`, or `pipeline`, `rules`, `versions` and `workspace`. |
 | `commands` | The chat commands that only this harness has. |
-| `new_agent_default` | The main part of the New agent button makes an agent of this harness. |
+| `new_agent_order` | The order of the harness for the New agent button. A lower number comes first. |
 | `available` | `false` when this install cannot run the harness. |
 | `unavailable_reason` | One sentence for the operator when `available` is `false`, else `null`. |
 | `schema` | The JSON schema of a definition of the kind: the schema of `GET api/agents/schema` with `kind` fixed to the kind and with no harness field of another harness. |
 
 The list keeps the order of registration. `default_kind` is the kind of
-the first harness with `new_agent_default`. When that harness is not
-available, the UI uses the first available harness.
+the harness with the lowest `new_agent_order`. A tie goes to the harness
+that registered first. The main part of the New agent button makes an
+agent of the available harness with the lowest `new_agent_order`. The
+menu lists the other harnesses in the same order.
 
 The app runs the **prerequisite check** of each harness once at start. A
 harness with a failed check stays in the list with `available: false`. The
 router refuses each invocation of an agent of that harness with the error
 `harness_unavailable` and the reason. The agents of the harness stay in
 the agent list.
+
+The prerequisite check is the only way for a harness to report that this
+install cannot run it. The app binds a runtime for each registered
+harness, so `available` comes only from the check. A check that raises an
+exception makes its harness unavailable with the reason "The prerequisite
+check failed. See the app log.". The other harnesses do not change.
 
 ### Reset to default
 

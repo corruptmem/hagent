@@ -3,7 +3,7 @@
  * entry of `DEFINITION_FIELDS`: a definition path with a label and a help
  * text. A row covers each field below its path.
  */
-import { showsField } from "../../harnesses/descriptors";
+import { showsField, under } from "../../harnesses/descriptors";
 import type { HarnessDescriptor } from "../../api/types";
 import type { AgentDefinition, DefaultJob, ModelRef } from "../../api/types";
 import { getPath } from "../../definition";
@@ -77,16 +77,11 @@ export const SECTIONS: Section[] = [
  */
 const OWN_CONTROL = new Set(["operator_instructions", "library_skills"]);
 
-function under(path: string, prefix: string): boolean {
-  return path === prefix || path.startsWith(`${prefix}.`);
-}
-
 /** The section of a row path. */
 export function sectionOf(path: string): string | undefined {
   return SECTIONS.find((s) => s.prefixes.some((p) => under(path, p)))?.id;
 }
 
-/** The row paths of a section, for an agent of the definition `d`. */
 /** The row paths of a section, for an agent of the harness `harness`: the
  * descriptor hides the fields that the harness does not read and the
  * harness fields of other harnesses (TASK-208.3). */
