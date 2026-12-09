@@ -5,10 +5,11 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-09 08:51'
-updated_date: '2026-12-09 10:02'
+updated_date: '2026-12-09 10:09'
 labels:
   - app
   - storage
+  - observing
 dependencies: []
 priority: high
 ordinal: 281000
@@ -51,4 +52,6 @@ Tests: app/tests/test_pipeline_retention.py (19), cross-cutting app set 1116 pas
 Review fix: invocation_records windows have their own pace (100-4000 rows read, start 1000), one shared pass for all deleted agents of a prune. Checked chat/queries.py: epoch anchors fall back to the epoch time and runs show no tool calls when a turn is gone. New test: cost report and chat epochs equal before and after a prune.
 
 Fix round (review 219): merged main (clean). S1: the turn query of a live agent has the bound started_at <= max(before, through), so SQLite reads a range of turns_agent_started, not every turn of the agent; a test checks the query plan. S2: default turns_per_agent 500 (settings, docs, help, seed, changelog fragment); the texts say that the cap deletes turns before the age rule and that a backtest case of a pruned turn reads its context live. turn_pruned is now a StoreError: before, run raised ScopeDeniedError, which the executor does not catch in run, so the model got tool_error; a tool test now checks the code turn_pruned. The protocol docstring names revision 13. Not done: N2 (threshold change applies at the next read), N4 (unused DATABASE_REVISION, same pattern as CREDIT_REVISION), N5 (out of scope). Private-store cascade: follow-up TASK-221.
+
+2026-12-09: merged into main (full check passed). Waits for the release; live check: the prune runs, the database size in diagnostics, no repair issue below the threshold.
 <!-- SECTION:NOTES:END -->
