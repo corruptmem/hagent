@@ -1,11 +1,11 @@
 ---
 id: TASK-190
 title: 'Sandbox: limit notes for one-off workers'
-status: In Progress
+status: Done
 assignee:
   - '@claude'
 created_date: '2026-12-07 02:25'
-updated_date: '2026-12-09 10:11'
+updated_date: '2026-12-09 11:21'
 labels:
   - sandbox
 dependencies: []

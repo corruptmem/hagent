@@ -1,11 +1,11 @@
 ---
 id: TASK-189
 title: 'Sandbox: host memory guard stops the largest run under memory pressure'
-status: In Progress
+status: Done
 assignee:
   - '@claude'
 created_date: '2026-12-07 02:25'
-updated_date: '2026-12-09 11:07'
+updated_date: '2026-12-09 11:21'
 labels:
   - sandbox
 dependencies: []

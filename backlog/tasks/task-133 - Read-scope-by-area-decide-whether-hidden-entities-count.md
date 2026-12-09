@@ -1,11 +1,11 @@
 ---
 id: TASK-133
 title: 'Read scope by area: decide whether hidden entities count'
-status: In Progress
+status: Done
 assignee:
   - '@claude'
 created_date: '2026-12-02 20:45'
-updated_date: '2026-12-09 11:07'
+updated_date: '2026-12-09 11:21'
 labels: []
 dependencies: []
 priority: low
