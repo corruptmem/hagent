@@ -28,15 +28,22 @@ It covers:
   standard library only: the machine has no network) declares its
   ``agui`` port through the channel. The app runs one chat over the
   forwarded port, and records the run.
+- TASK-210.7: the agent saves a version through the channel. The
+  operator reverts to it with the broken version at ``/mnt/broken``: the
+  agent reads its old files there with their owners, root cannot write
+  or remount it, and a restart keeps it. The export of the broken
+  version from its real snapshot path leaves out the backup exclusions.
 """
 
 from __future__ import annotations
 
 import asyncio
 import base64
+import io
 import json
 import os
 import subprocess
+import tarfile
 import tempfile
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
@@ -55,6 +62,7 @@ from hagent_app.machine.channel import ChannelServer, ChannelServices
 from hagent_app.machine.client_dir import write_client_dir
 from hagent_app.machine.config import MachineConfig
 from hagent_app.machine.endpoint import Endpoints
+from hagent_app.machine.export import write_export
 from hagent_app.machine.ha_api import HAGateway, HAServices
 from hagent_app.machine.incus import IncusClient
 from hagent_app.machine.lifecycle import (
@@ -64,6 +72,7 @@ from hagent_app.machine.lifecycle import (
     used_idmap_ranges,
 )
 from hagent_app.machine.ui import MachineUi
+from hagent_app.machine.versions import MachineVersions
 from helpers.providers_env import ProvidersEnv
 from helpers.tools import Harness, harness
 
@@ -116,6 +125,8 @@ class Live:
     ha: Harness
     upstream: list[httpx2.Request]
     endpoints: Endpoints
+    versions: MachineVersions
+    wakes: list[dict[str, Any]]
 
 
 class _OneAgent:
@@ -202,9 +213,11 @@ async def live() -> AsyncIterator[Live]:
     os.environ["HAGENT_HA_TOKEN"] = CANARY
     with tempfile.TemporaryDirectory(prefix="h210t-", dir="/tmp") as root:
         os.chmod(root, 0o755)  # noqa: PTH101, S103 - Incus reads it
+        pool = os.environ.get("HAGENT_INCUS_POOL", "machines")
         config = MachineConfig(
             incus_socket=SOCKET,
-            pool=os.environ.get("HAGENT_INCUS_POOL", "machines"),
+            pool=pool,
+            pool_dir=f"/var/lib/incus/storage-pools/{pool}",
             image=os.environ.get("HAGENT_INCUS_IMAGE", "debian13"),
             root_dir=root,
             name_prefix="h210t-",
@@ -246,6 +259,23 @@ async def live() -> AsyncIterator[Live]:
             )
             runs = Runs(providers.db)
             endpoints = Endpoints(providers.db, runs, machines.port_path)
+            locks: dict[str, asyncio.Lock] = {}
+            wakes: list[dict[str, Any]] = []
+
+            async def agent_on(_agent_id: str) -> bool:
+                return True
+
+            async def wake(_agent_id: str, event: dict[str, Any]) -> None:
+                wakes.append(event)
+
+            versions = MachineVersions(
+                providers.db,
+                config,
+                machines,
+                lambda a: locks.setdefault(a, asyncio.Lock()),
+                agent_on=agent_on,
+                wake=wake,
+            )
             channel = ChannelServer(
                 facts,
                 ChannelServices(
@@ -253,6 +283,7 @@ async def live() -> AsyncIterator[Live]:
                     ha=gateway,
                     ha_client=h.client,
                     ui=MachineUi(providers.db, runs, machines.forward_port),
+                    versions=versions,
                 ),
             )
             try:
@@ -271,10 +302,13 @@ async def live() -> AsyncIterator[Live]:
                     h,
                     seen,
                     endpoints,
+                    versions,
+                    wakes,
                 )
                 await _wait_running(live)
                 yield live
             finally:
+                await versions.close()
                 await channel.close_all()
                 await machines.remove(AGENT)
                 await incus.close()
@@ -307,7 +341,7 @@ async def test_the_channel_round_trip(live: Live) -> None:
         data = json.loads(out)
         assert data["agent_id"] == AGENT
         assert data["seen"] == AGENT
-    code, out, _ = await sh(live, "curl -s -i -X POST http://127.0.0.1:3180/versions")
+    code, out, _ = await sh(live, "curl -s -i -X POST http://127.0.0.1:3180/a2a/x")
     assert "501" in out.splitlines()[0]
     assert "x-should-retry: false" in out.lower()
     # Root in the machine owns the socket, and cannot replace it.
@@ -444,6 +478,101 @@ async def test_an_agui_round_trip(live: Live) -> None:
 
     recorded = await live.providers.db.run(runs)
     assert any(r["run_id"] == state.run_id for r in recorded)
+
+
+async def test_a_revert_shows_the_broken_version_at_mnt_broken(  # noqa: PLR0915 - one scenario
+    live: Live,
+) -> None:
+    """TASK-210.7, AC #1: the operator reverts the machine, and the agent
+    reads its old files at /mnt/broken."""
+    url = "http://127.0.0.1:3180"
+    code, _, err = await sh(
+        live,
+        "printf good > /root/state.txt && printf key > /root/secret.txt"
+        " && chmod 600 /root/secret.txt",
+    )
+    assert code == 0, err
+    code, out, err = await sh(
+        live,
+        "curl -s -f -H 'content-type: application/json'"
+        f' -d \'{{"label": "good"}}\' {url}/versions',
+    )
+    assert code == 0, err
+    good = json.loads(out)
+    assert good["reason"] == "agent"
+    code, out, _ = await sh(live, f"curl -s -f {url}/versions")
+    listing = json.loads(out)
+    assert [v["id"] for v in listing["versions"]] == [good["id"]]
+    assert listing["disk_cap_bytes"] == live.config.version_cap_bytes
+    code, _, err = await sh(
+        live,
+        "curl -s -f -X PUT -H 'content-type: application/json'"
+        f' -d \'{{"exclude": ["/root/junk/**"]}}\' {url}/backup',
+    )
+    assert code == 0, err
+    # The agent cannot revert or delete.
+    code, out, _ = await sh(
+        live, f"curl -s -o /dev/null -w '%{{http_code}}' -X DELETE {url}/versions/x"
+    )
+    assert out.strip() == "405"
+    # The agent breaks its state.
+    code, _, err = await sh(
+        live,
+        "printf broken > /root/state.txt && mkdir -p /root/junk"
+        " && printf junk > /root/junk/big",
+    )
+    assert code == 0, err
+
+    result = await live.versions.revert(AGENT, good["id"], mount_broken=True)
+    assert result.started and result.mounted
+    await _wait_running(live)
+
+    _, out, _ = await sh(live, "cat /root/state.txt")
+    assert out == "good"
+    _, out, _ = await sh(live, "cat /mnt/broken/root/state.txt")
+    assert out == "broken"
+    # Correct owners (shift=true): root reads a file with mode 0600.
+    _, out, _ = await sh(live, "stat -c '%U %a' /mnt/broken/root/secret.txt")
+    assert out.strip() == "root 600"
+    _, out, _ = await sh(live, "cat /mnt/broken/root/secret.txt")
+    assert out == "key"
+    code, _, _ = await sh(live, "touch /mnt/broken/x")
+    assert code != 0
+    code, _, _ = await sh(live, "mount -o remount,rw /mnt/broken")
+    assert code != 0
+    # A restart keeps /mnt/broken.
+    await live.machines.stop(AGENT)
+    await live.machines.start(AGENT)
+    await _wait_running(live)
+    _, out, _ = await sh(live, "cat /mnt/broken/root/state.txt")
+    assert out == "broken"
+    await asyncio.sleep(0.1)
+    assert live.wakes and live.wakes[-1]["broken_version"] == result.broken
+
+    # AC #3: the export of the broken version from its real snapshot path
+    # leaves out the backup exclusions.
+    root = Path(live.versions.snapshot_root(AGENT, result.broken))
+    out_file = io.BytesIO()
+    patterns = await live.versions.exclude(AGENT)
+    await asyncio.to_thread(write_export, root, patterns, out_file)
+    out_file.seek(0)
+    with tarfile.open(fileobj=out_file, mode="r:gz") as tar:
+        names = set(tar.getnames())
+        state = tar.extractfile("root/state.txt")
+        assert state is not None
+        assert state.read() == b"broken"
+        assert tar.getmember("root/secret.txt").uid == 0
+    assert "root/junk" in names
+    assert "root/junk/big" not in names
+    assert "etc/os-release" in names
+
+    # The operator removes /mnt/broken and the broken version.
+    assert await live.versions.unmount(AGENT)
+    code, _, _ = await sh(live, "test -e /mnt/broken/root/state.txt")
+    assert code != 0
+    await live.versions.delete(AGENT, result.broken)
+    names_left = {s["name"] for s in await live.machines.snapshots(AGENT)}
+    assert names_left == {good["id"]}
 
 
 async def test_opt_hagent_is_read_only(live: Live) -> None:

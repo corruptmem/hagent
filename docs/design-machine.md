@@ -1002,6 +1002,56 @@ from the rules above, or add to them:
   so the app does not use it.
 - **Delete.** Only the operator deletes a version.
 
+### 11.1 As built in TASK-210.7
+
+- **Version names.** The name of a snapshot holds the reason, the UTC
+  time and a random part, for example `agent-20261209t120000z-a1b2c3`.
+  The prefixes are `agent`, `schedule`, `definition` and `broken`. So
+  retention works also without a record in the database. The table
+  `machine_versions` holds the label and the time of each agent save.
+  Retention ignores a snapshot with another name.
+- **Schedule.** An app task saves the daily version, not
+  `snapshots.schedule`. Reason: a save past the cap must first run
+  retention and can fail with `too_large` (section 5.8). Incus cannot do
+  that, and its names hold no reason. The task runs each hour. It saves a
+  version when the machine runs and its newest daily version is older
+  than `version_schedule_hours`. A stopped machine gets no daily version.
+- **Expiry.** The app removes each version itself. It never sets an
+  Incus expiry: Incus would then remove the source of `/mnt/broken`, and
+  the next start of the machine fails. Each removal takes `/mnt/broken`
+  away first when it shows that version.
+- **Cap.** A new snapshot holds almost no exclusive data. Its size grows
+  when the machine changes its files. So the cap check runs before each
+  save and in the hourly task. A save needs room below the cap; the
+  hourly task brings the use down to the cap. The broken version of a
+  revert skips the cap. A full root disk gets the reserve, and the save
+  runs again.
+- **Definition change.** The save runs when the change event of the
+  agent arrives: after the store saved the new definition, but before
+  the outer shell applies it to the machine and before the next run.
+  Only a higher definition version saves. A turn on or off saves
+  nothing.
+- **Revert.** A restore brings back the config and the devices of the
+  version. So after the restore the outer shell sets its limits and the
+  root disk again, removes a `/mnt/broken` device of the version, and
+  forwards the declared ports again. A revert of an agent that is off
+  restores the version, but does not start the machine and sends no
+  wake run.
+- **Wake run.** The `reverted` event is in
+  `forwardedProps.hagent.event` and in the data frame of the user
+  message: `version`, `broken_version`, `broken_mounted` and
+  `broken_path`. The app tries again after 10 s, 30 s, 60 s and 300 s
+  when the `agui` port does not answer yet.
+- **Device removal.** Incus removes a device only with a PUT of the
+  whole instance. The client reads the instance, drops only
+  `/mnt/broken` (or a port device), checks the other devices against the
+  allowlist, and sends it back with its `ETag`.
+- **Export.** `GET api/agents/<id>/machine/versions/<version>/export`
+  reads the snapshot path of the version. The walk never follows a
+  symbolic link. A pattern that matches a directory removes the
+  directory and everything below it. `/var/cache/**` keeps the empty
+  directory `/var/cache`.
+
 ## 12. Protocol versions and the view format
 
 The research of 2026-12-09 checked these versions on their primary
