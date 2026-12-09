@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-07 16:00'
-updated_date: '2026-12-09 16:58'
+updated_date: '2026-12-09 17:08'
 labels:
   - performance
   - app
@@ -43,6 +43,16 @@ Part 1 (branch brain-delta): delta log per step, reader for both formats.
 6. Tests: byte-identical rebuild (thinking, tool pairs, in-place edit, reset, compaction, redaction), crash resume from the log, torn tail, old-format runs; update tests that build snapshots/ paths.
 7. Measure after; design 11.3 and redaction text in ASD-STE100; changelog fragment.
 Part 2 (later branch): no app-authored brain commits (AC3), commit ownership in ADR/design (AC7), commit count (AC6). Open operator question: the prune drops only runs that main holds, so without app commits an agent that never commits grows .hagent/ with no bound.
+
+Part 2 (branch brain-ref), as built:
+1. Brain repository: <agent base>/brain/, a bare git repository that only the app writes, with the branch brain. objects/info/alternates names ../../git/objects (relative: a restore to another path works). Direction: the brain repository borrows from the agent repository, because the agent repository never removes an object (repack --keep-unreachable, gc.auto=0). The reverse would make main depend on a store that the squash prunes.
+2. RepoService.commit_brain commits .hagent to the brain branch with plumbing (hash-object, temporary index, commit-tree, update-ref; no checkout, no index update, no push hook). The first commit starts from the .hagent tree of main (no new blobs).
+3. The agent commit (git.commit) carries the brain folder of the tree; a brain read failure leaves the brain out and records brain_commit_failed. Only brain paths: no commit.
+4. Prune: a run leaves the tree when main or the brain branch holds it whole (each source compared on its own).
+5. code_turns.history_commit is the brain commit; the Inspect text names the brain repository.
+6. Maintenance: repack of the brain repository (-l, keep-unreachable) after 100 brain commits or at the quiet hour; squash (one root commit with the current tree, repack without keep-unreachable, prune) when the brain repository is above 2 GiB or 50,000 commits; event brain_squashed.
+7. Backup: the export and restore carry <base>/brain/ (test with an object read through the alternates after the restore).
+8. AC6 commit count; ADR in docs/decisions and design 5.1, 5.3, 11.3; api.md; changelog fragment.
 <!-- SECTION:PLAN:END -->
 
 ## Implementation Notes
