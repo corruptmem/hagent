@@ -15,7 +15,7 @@ import hagent_app
 ROOT = Path(hagent_app.__file__).parent
 
 # Packages that belong to one harness, or define the harnesses.
-ALLOWED_DIRS = ("harness", "code", "pipeline", "rules", "backtest", "storage")
+ALLOWED_DIRS = ("harness", "code", "pipeline", "storage")
 # Sites that are not dispatch: they reject a kind change or write the kind
 # into stored and API data.
 ALLOWED_FILES = {"agents/store.py", "agents/definition.py"}
