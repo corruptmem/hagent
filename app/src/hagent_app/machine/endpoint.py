@@ -15,6 +15,7 @@ import json
 import logging
 import os
 from collections.abc import Callable, Mapping
+from contextlib import AsyncExitStack
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
@@ -34,6 +35,8 @@ PORT_WAIT_SECONDS = 60.0
 _POLL_SECONDS = 0.5
 # The time limit to connect to an endpoint and to wait for its first byte.
 CONNECT_SECONDS = 10.0
+# The time limit for the response headers of a run, after the connect.
+HEADERS_SECONDS = 30.0
 MCP_SECONDS = 60.0
 MAX_MCP_BYTES = 8 * 1024 * 1024
 MCP_PROTOCOL = "2025-06-18"
@@ -92,20 +95,6 @@ class Endpoints:
             return None
         return Target(sock, port.path)
 
-    async def wait(self, agent_id: str, mode: str) -> Target:
-        """Wait at most ``wait_seconds`` for the endpoint. Raise
-        ``EndpointBusyError``."""
-        loop = asyncio.get_running_loop()
-        deadline = loop.time() + self.wait_seconds
-        while True:
-            found = await self.target(agent_id, mode)
-            if found is not None:
-                return found
-            if loop.time() >= deadline:
-                msg = f"the agent has no {mode} port that answers"
-                raise EndpointBusyError(msg)
-            await asyncio.sleep(_POLL_SECONDS)
-
     # ------------------------------------------------------------ AG-UI
 
     async def run(  # noqa: PLR0913
@@ -122,21 +111,25 @@ class Endpoints:
         end. Record each event. Raise ``EndpointBusyError`` when the port
         does not answer; every later fault ends the run state with an
         error."""
-        target = await self.wait(agent_id, "agui")
         run_id = agui.new_run_id()
         sent = agui.run_input(thread=thread, run_id=run_id, text=text, hagent=hagent)
-        record = await self._runs.start(
-            run_id=run_id,
-            agent_id=agent_id,
-            thread=thread,
-            source=source,
-            invocation_id=invocation_id,
-            sent=sent,
-        )
+        stack, response = await self._connect(agent_id, sent)
+        try:
+            record = await self._runs.start(
+                run_id=run_id,
+                agent_id=agent_id,
+                thread=thread,
+                source=source,
+                invocation_id=invocation_id,
+                sent=sent,
+            )
+        except BaseException:
+            await stack.aclose()
+            raise
         state = agui.RunState(thread=thread, run_id=run_id)
         try:
-            async with asyncio.timeout(agui.MAX_RUN_SECONDS):
-                await self._stream(target, sent, state, record)
+            async with stack, asyncio.timeout(agui.MAX_RUN_SECONDS):
+                await self._stream(response, state, record)
         except TimeoutError:
             await self._fail(
                 state, record, "the run took longer than 1 hour", "timeout"
@@ -160,35 +153,91 @@ class Endpoints:
             await record.end(state.status, error=state.error, result=state.outcome())
         return state
 
-    async def _stream(
-        self,
-        target: Target,
-        sent: Mapping[str, Any],
-        state: agui.RunState,
-        record: RunRecord,
-    ) -> None:
+    async def _connect(
+        self, agent_id: str, sent: Mapping[str, Any]
+    ) -> tuple[AsyncExitStack, aiohttp.ClientResponse]:
+        """Send the run to the ``agui`` port and wait for the response
+        headers. Return the open response and the stack that closes it.
+
+        A machine that starts keeps its port row and its proxy device, so
+        the socket exists before the agent listens. A connect fault or a
+        close before the response headers thus means "not ready yet": the
+        app tries again until ``wait_seconds`` ends, then raises
+        ``EndpointBusyError`` (section 7.2). The same run ID goes in each
+        attempt.
+        """
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + self.wait_seconds
+        fault = "the agent has no agui port that answers"
+        while True:
+            target = await self.target(agent_id, "agui")
+            if target is not None:
+                stack = AsyncExitStack()
+                try:
+                    async with asyncio.timeout(HEADERS_SECONDS):
+                        response = await self._open(stack, target, sent)
+                except TimeoutError as err:
+                    await stack.aclose()
+                    if not isinstance(err, aiohttp.ClientConnectionError):
+                        # The header limit (TimeoutError is an OSError, so
+                        # this comes first): the agent took the connection
+                        # and can have taken the run. No second send.
+                        msg = f"the agui port sent no answer in {HEADERS_SECONDS:g} s"
+                        raise EndpointBusyError(msg) from err
+                    fault = f"the agui port does not answer: {type(err).__name__}"
+                except (aiohttp.ClientConnectionError, OSError) as err:
+                    # Not connected, or closed before the headers: the
+                    # agent did not take the run.
+                    await stack.aclose()
+                    fault = (
+                        f"the agui port does not answer: {err or type(err).__name__}"
+                    )
+                except BaseException:
+                    await stack.aclose()
+                    raise
+                else:
+                    return stack, response
+            if loop.time() >= deadline:
+                raise EndpointBusyError(fault)
+            await asyncio.sleep(_POLL_SECONDS)
+
+    @staticmethod
+    async def _open(
+        stack: AsyncExitStack, target: Target, sent: Mapping[str, Any]
+    ) -> aiohttp.ClientResponse:
         timeout = aiohttp.ClientTimeout(
             total=None, connect=CONNECT_SECONDS, sock_connect=CONNECT_SECONDS
         )
         connector = aiohttp.UnixConnector(path=target.socket)
-        async with (
-            aiohttp.ClientSession(connector=connector, timeout=timeout) as session,
+        session = await stack.enter_async_context(
+            aiohttp.ClientSession(connector=connector, timeout=timeout)
+        )
+        return await stack.enter_async_context(
             session.post(
                 f"http://machine{target.path}",
                 json=sent,
                 headers={"Accept": "text/event-stream"},
-            ) as response,
-        ):
-            if response.status != 200:  # noqa: PLR2004
-                body = (await response.content.read(2000)).decode(errors="replace")
-                msg = f"the agui port answered HTTP {response.status}: {body}"
-                raise EndpointError(msg)
-            async for data in agui.read_sse(agui.stream_lines(response.content)):
-                event = agui.check_event(data)
-                state.feed(event)
-                await record.add(event)
-                if state.ended:
-                    break
+            )
+        )
+
+    async def _stream(
+        self,
+        response: aiohttp.ClientResponse,
+        state: agui.RunState,
+        record: RunRecord,
+    ) -> None:
+        # No idle read limit: a hung agent holds the run up to
+        # MAX_RUN_SECONDS. The limits catch runaways only.
+        if response.status != 200:  # noqa: PLR2004
+            body = (await response.content.read(2000)).decode(errors="replace")
+            msg = f"the agui port answered HTTP {response.status}: {body}"
+            raise EndpointError(msg)
+        async for data in agui.read_sse(agui.stream_lines(response.content)):
+            event = agui.check_event(data)
+            state.feed(event)
+            await record.add(event)
+            if state.ended:
+                break
 
     async def _fail(
         self, state: agui.RunState, record: RunRecord, message: str, code: str

@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import socket
 import sqlite3
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
@@ -35,7 +36,7 @@ from hagent_app.chat import queries as chat_queries
 from hagent_app.config import SUPERVISOR_WS_URL, Config
 from hagent_app.harness.descriptor import DESCRIPTORS
 from hagent_app.inspection import queries as inspect_queries
-from hagent_app.machine import agui
+from hagent_app.machine import agui, endpoint
 from hagent_app.machine.allowlist import (
     ForbiddenConfigError,
     check_create,
@@ -325,6 +326,104 @@ async def test_a_missing_port_gives_machine_busy(env: Env) -> None:
     assert result.fallback_reason == "runtime_unavailable"
     assert result.error is not None
     assert "machine_busy: the agent has no agui port" in result.error
+
+
+async def _pipe(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+    try:
+        while data := await reader.read(65536):
+            writer.write(data)
+            await writer.drain()
+    finally:
+        writer.close()
+
+
+async def test_a_socket_without_a_listener_waits_then_gives_machine_busy(
+    env: Env,
+) -> None:
+    # A machine that starts keeps its port row and its proxy device, so the
+    # socket exists before the agent listens (B2). The app waits for the
+    # agent; it does not fail at once with upstream_error.
+
+    agent = await env.machine_agent()
+    dead = str(env.root / "dead.sock")
+    holder = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    holder.bind(dead)  # bound, not listening: a connect is refused
+    assert env.machine.endpoints is not None
+    env.machine.endpoints._socket_of = lambda *_: dead
+    try:
+        loop = asyncio.get_running_loop()
+        start = loop.time()
+        result = await env.invoke(_chat(agent.id, "anyone?"))
+        assert loop.time() - start >= env.machine.endpoints.wait_seconds
+        assert result.fallback_reason == "runtime_unavailable"
+        assert result.error is not None
+        assert "machine_busy" in result.error
+        assert "upstream_error" not in result.error
+        # No run starts before the agent answers.
+        assert await env.db("SELECT id FROM machine_runs") == []
+
+        # The agent starts to listen during the wait: the run goes through.
+        holder.close()
+        await asyncio.to_thread(Path(dead).unlink)
+        env.machine.endpoints.wait_seconds = 10
+
+        async def forward(
+            reader: asyncio.StreamReader, writer: asyncio.StreamWriter
+        ) -> None:
+            up_reader, up_writer = await asyncio.open_connection(
+                "127.0.0.1", env.agent.port
+            )
+            await asyncio.gather(_pipe(reader, up_writer), _pipe(up_reader, writer))
+
+        async def listen_late() -> asyncio.Server:
+            # First a socket that accepts and closes, as the Incus
+            # forkproxy does while the agent is down.
+            async def close(_: asyncio.StreamReader, w: asyncio.StreamWriter) -> None:
+                w.close()
+
+            closing = await asyncio.start_unix_server(close, dead)
+            await asyncio.sleep(1.2)
+            closing.close()
+            await closing.wait_closed()
+            await asyncio.to_thread(Path(dead).unlink, missing_ok=True)
+            return await asyncio.start_unix_server(forward, dead)
+
+        late = asyncio.create_task(listen_late())
+        env.agent.script = lambda body: run_events(body, *text_events("m1", "Up."))
+        result = await env.invoke(_chat(agent.id, "now?"))
+        server = await late
+        server.close()
+        assert (result.status, result.error) == ("ok", None)
+        assert len(await env.db("SELECT id FROM machine_runs")) == 1
+    finally:
+        holder.close()
+
+
+async def test_no_headers_after_the_connect_is_not_sent_again(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The agent took the connection but sends no headers. It can have
+    # taken the run, so the app does not send the run again.
+    monkeypatch.setattr(endpoint, "HEADERS_SECONDS", 0.3)
+    agent = await env.machine_agent()
+    path = str(env.root / "mute.sock")
+    seen: list[int] = []
+
+    async def mute(reader: asyncio.StreamReader, _: asyncio.StreamWriter) -> None:
+        seen.append(1)
+        await reader.read()
+
+    server = await asyncio.start_unix_server(mute, path)
+    assert env.machine.endpoints is not None
+    env.machine.endpoints._socket_of = lambda *_: path
+    env.machine.endpoints.wait_seconds = 5
+    try:
+        result = await env.invoke(_chat(agent.id, "hello?"))
+    finally:
+        server.close()
+    assert result.error is not None
+    assert "machine_busy: the agui port sent no answer" in result.error
+    assert seen == [1]
 
 
 async def test_the_agent_records_a_run_of_its_own(env: Env) -> None:
