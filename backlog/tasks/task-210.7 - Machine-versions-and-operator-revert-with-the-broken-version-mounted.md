@@ -1,11 +1,11 @@
 ---
 id: TASK-210.7
 title: Machine versions and operator revert with the broken version mounted
-status: In Progress
+status: Done
 assignee:
   - '@claude'
 created_date: '2026-12-08 18:07'
-updated_date: '2026-12-09 16:17'
+updated_date: '2026-12-09 16:25'
 labels:
   - machine
   - backup
