@@ -3522,6 +3522,8 @@ Core):
   (see above), so the pin names the same host as the URL. A clone has at
   most 50 MiB on disk and 90 seconds. The import lists at most 500 files
   and reads at most 20 MiB of file data into memory.
+- The import makes the temporary clone folder and removes it in a worker
+  thread, not on the event loop (TASK-220).
 
 **Tools.** The `skill` tool group (section 8) has `skill.list`,
 `skill.load` and `skill.write`. It is off by default. The scope is the

@@ -36,6 +36,7 @@ import pytest
 from pydantic_ai.models.openai import OpenAIResponsesModel
 from pydantic_ai.models.openrouter import OpenRouterModel
 from pydantic_ai_harness.repo_context import ContextFile, RepoContext
+from pydantic_ai_harness.step_persistence import FileStepStore
 
 SRC = Path(__file__).resolve().parents[1] / "src" / "hagent_app"
 
@@ -48,6 +49,10 @@ PRIVATE_IMPORTS: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
     "pydantic_ai.models.anthropic._request_params": (
         ("_MIN_TOKENS_AFTER_THINKING_BUDGET", "default_max_tokens"),
         ("providers/anthropic_model.py",),
+    ),
+    "pydantic_ai_harness._history": (
+        ("STORED_HISTORY_CONTEXT",),
+        ("code/history.py",),
     ),
     "pydantic_ai_harness.bubblewrap_sandbox._seccomp": (
         ("NETWORK_FILTER_BASE64",),
@@ -88,6 +93,7 @@ PRIVATE_IMPORTS: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
 # The kind of each private harness name: the parameters of a function, the
 # fields of a dataclass, or the type of a constant.
 HARNESS_SHAPES: dict[tuple[str, str], list[str] | type] = {
+    ("pydantic_ai_harness._history", "STORED_HISTORY_CONTEXT"): dict,
     ("pydantic_ai_harness.bubblewrap_sandbox._seccomp", "NETWORK_FILTER_BASE64"): str,
     ("pydantic_ai_harness.compaction._reset_compaction", "is_reset_part"): ["part"],
     ("pydantic_ai_harness.compaction._reset_compaction", "responses_past_kept"): [
@@ -152,6 +158,22 @@ PRIVATE_METHODS = [
     (OpenAIResponsesModel, "_process_provider_details", "providers/chat.py"),
     (OpenAIResponsesModel, "_process_streamed_response", "providers/chat.py"),
 ]
+
+
+def test_the_file_store_parts_that_the_app_store_uses(tmp_path: Path) -> None:
+    """TASK-220: ``LockedFileStepStore`` (``code/history.py``) reads the
+    snapshot files with these private methods of ``FileStepStore`` and
+    checks its media store. ``test_loop_blocking.py`` checks that the app
+    store reads and writes the same files as the harness store."""
+    store = FileStepStore(tmp_path, media_store=None)
+    assert store._media_store is None
+    for name, params in (
+        ("_sync_load_latest_snapshot", ["run_id", "include_interrupted"]),
+        ("_sync_read_snapshot_texts", ["run_id"]),
+        ("_sync_save_snapshot", ["snapshot", "messages_json"]),
+    ):
+        found = list(inspect.signature(getattr(store, name)).parameters)
+        assert found == params, f"FileStepStore.{name}: check code/history.py"
 
 
 def test_private_prompt_cache_constant() -> None:

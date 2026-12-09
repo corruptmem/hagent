@@ -16,13 +16,21 @@ file with the rules of design-code-first 5.4 (``tree.read_file``): no
 symlink, regular files only, one link, at most ``MAX_FILE_BYTES``. A file
 that the rules refuse is a refused change: the app writes the accepted
 bytes back.
+
+The record file is small, but a disk under load can make each read or
+write slow. So the async consumers read and write it in a worker thread
+(``load_record``, ``save_record``), never on the event loop (TASK-220).
+Each write takes the lock of its record file: two writes in two threads
+then never share the temporary file.
 """
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import stat
+import threading
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -35,6 +43,16 @@ MAX_FILE_BYTES = 4 * 1024 * 1024
 # The most guarded files of one scan. Past it, the scan stops.
 MAX_FILES = 2000
 _GLOB = frozenset("*?[")
+# The count of record file locks. A record file maps to one lock by its
+# path, so the locks take a fixed amount of memory. Two repositories on the
+# same lock only wait for each other.
+RECORD_LOCKS = 64
+_RECORD_LOCKS = tuple(threading.Lock() for _ in range(RECORD_LOCKS))
+
+
+def _record_lock(git_dir: Path) -> threading.Lock:
+    """The lock of the record file of ``git_dir``."""
+    return _RECORD_LOCKS[hash(git_dir.absolute()) % RECORD_LOCKS]
 
 
 class AcceptedUnavailableError(OSError):
@@ -87,12 +105,26 @@ def read_record(git_dir: Path) -> dict[str, str] | None:
 
 
 def store_record(git_dir: Path, record: dict[str, str]) -> None:
-    """Store the record atomically (mode 0600)."""
+    """Store the record atomically (mode 0600), under the lock of the
+    record file."""
     target = git_dir / ACCEPTED_FILE
     temp = git_dir / f"{ACCEPTED_FILE}.tmp"
-    temp.write_text(json.dumps(record, sort_keys=True), encoding="utf-8")
-    temp.chmod(0o600)
-    temp.replace(target)
+    text = json.dumps(record, sort_keys=True)
+    with _record_lock(git_dir):
+        temp.write_text(text, encoding="utf-8")
+        temp.chmod(0o600)
+        temp.replace(target)
+
+
+async def load_record(git_dir: Path) -> dict[str, str] | None:
+    """``read_record`` in a worker thread."""
+    return await asyncio.to_thread(read_record, git_dir)
+
+
+async def save_record(git_dir: Path, record: dict[str, str]) -> None:
+    """``store_record`` in a worker thread. The thread gets a copy of
+    ``record``: a change of the caller after the call never reaches it."""
+    await asyncio.to_thread(store_record, git_dir, dict(record))
 
 
 def _roots(patterns: tuple[str, ...]) -> set[str]:
@@ -188,7 +220,7 @@ async def update(
     new bytes, ``None``: no file). The app calls it for its own writes,
     under the repository lock. A repository with no record stays without
     one: the first load takes ``main``."""
-    record = read_record(git_dir)
+    record = await load_record(git_dir)
     if record is None:
         return
     for path, edit in edits.items():
@@ -199,7 +231,7 @@ async def update(
             record.pop(path, None)
         else:
             record[path] = await git.store_blob(new)
-    store_record(git_dir, record)
+    await save_record(git_dir, record)
 
 
 @dataclass
@@ -215,7 +247,7 @@ class Snapshot:
         cls, git: Git, git_dir: Path, guarded: Callable[[str], bool]
     ) -> Snapshot:
         """The snapshot of the record, or of ``main`` when there is none."""
-        record = read_record(git_dir)
+        record = await load_record(git_dir)
         if record is None:
             record = {}
             if await git.head() is not None:
@@ -228,7 +260,7 @@ class Snapshot:
                     fields = meta.split()
                     if len(fields) == 3 and fields[1] == b"blob" and guarded(path):  # noqa: PLR2004 - mode, type, ID
                         record[path] = fields[2].decode()
-            store_record(git_dir, record)
+            await save_record(git_dir, record)
         return cls(git, git_dir, record)
 
     async def read(self, path: str) -> bytes | None:
@@ -236,19 +268,19 @@ class Snapshot:
         sha = self.record.get(path)
         return None if sha is None else await self.git.read_blob(sha)
 
-    def sha(self, path: str) -> str | None:
+    async def sha(self, path: str) -> str | None:
         """The blob ID of ``path`` in the stored record now, or ``None``."""
-        record = read_record(self.git_dir)
+        record = await load_record(self.git_dir)
         return None if record is None else record.get(path)
 
     async def accept(self, path: str, data: bytes | None) -> None:
         """Make ``data`` the accepted bytes of ``path`` (``None``: the path
         has no accepted file). It reads the stored record again, so that a
         write of the app since the load stays."""
-        record = read_record(self.git_dir) or dict(self.record)
+        record = await load_record(self.git_dir) or dict(self.record)
         if data is None:
             record.pop(path, None)
         else:
             record[path] = await self.git.store_blob(data)
-        store_record(self.git_dir, record)
+        await save_record(self.git_dir, record)
         self.record = record

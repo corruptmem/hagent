@@ -69,7 +69,7 @@ from hagent_app.repos.accepted import (
     MAX_FILES,
     AcceptedView,
     Snapshot,
-    read_record,
+    load_record,
     scan,
 )
 from hagent_app.repos.render import (
@@ -546,7 +546,9 @@ class GuardChecker:
         ``None`` when the tree already holds the accepted bytes (for example
         after a write of the app)."""
         async with self.repos.lock(agent.id):
-            sha = (read_record(self.repos.paths(agent.id).git_dir) or {}).get(path)
+            sha = (await load_record(self.repos.paths(agent.id).git_dir) or {}).get(
+                path
+            )
             git = self.repos.git(agent.id)
             accepted = None if sha is None else await git.read_blob(sha)
             tree = self.repos.paths(agent.id).tree
@@ -624,7 +626,7 @@ class GuardChecker:
         ``None`` for a refused file, which is always written back)."""
         sha = snap.record.get(change.path)
         async with self.repos.lock(agent.id):
-            if snap.sha(change.path) != sha:
+            if await snap.sha(change.path) != sha:
                 return False
             if seen is not None and not await self._still(
                 agent, snap, Change(change.path, change.old, seen), sha
@@ -642,7 +644,7 @@ class GuardChecker:
         self, agent: Agent, snap: Snapshot, change: Change, sha: str | None
     ) -> bool:
         """True when the record holds ``sha`` and the tree ``change.new``."""
-        if snap.sha(change.path) != sha:
+        if await snap.sha(change.path) != sha:
             return False
         tree = self.repos.paths(agent.id).tree
         current = await asyncio.to_thread(

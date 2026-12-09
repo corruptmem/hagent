@@ -14,6 +14,7 @@ same surface services as before.
 
 from __future__ import annotations
 
+import sqlite3
 from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Protocol
@@ -150,6 +151,11 @@ class Harness(Protocol):
       ``changed``, after each create, change and delete of an agent
       (TASK-210.3).
 
+    The surface also reads harness data through it:
+
+    - the required outputs of an agent for the output overview:
+      ``required_outputs`` (TASK-220).
+
     Agent status, list versions and revert have no surface caller yet.
     """
 
@@ -195,10 +201,18 @@ class Harness(Protocol):
         fork that the last app run lost. Never raises."""
         ...
 
+    def required_outputs(
+        self, conn: sqlite3.Connection, agent: Agent
+    ) -> Mapping[str, int]:
+        """The required outputs of ``agent``: output key to staleness
+        duration in seconds (TASK-126). The output overview calls it in its
+        database transaction (``conn``), on the database thread."""
+        ...
+
 
 class BaseHarness:
     """Defaults for a harness: no refusal, nothing kept over a stop, nothing
-    to drop, no resume."""
+    to drop, no resume, no required outputs."""
 
     descriptor: HarnessDescriptor
 
@@ -226,6 +240,12 @@ class BaseHarness:
         self, request: InvocationRequest, result: InvocationResult
     ) -> None:
         del request, result
+
+    def required_outputs(
+        self, conn: sqlite3.Connection, agent: Agent
+    ) -> Mapping[str, int]:
+        del conn, agent
+        return {}
 
 
 class UnknownHarnessError(LookupError):

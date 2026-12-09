@@ -10,7 +10,8 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Callable
+import sqlite3
+from collections.abc import Callable, Mapping
 from typing import TYPE_CHECKING, Any, Protocol
 
 from hagent_app.code.contract import invocation_kind
@@ -162,6 +163,18 @@ class CodeHarness(BaseHarness):
             msg = f"code agents do not run {source} invocations in this version"
             return CODE_SOURCE_UNSUPPORTED, msg
         return None
+
+    def required_outputs(
+        self, conn: sqlite3.Connection, agent: Agent
+    ) -> Mapping[str, int]:
+        """The required outputs of the last valid declarations of
+        ``agent`` (TASK-126)."""
+        # Imported here: the declarations import the tools, and the tools
+        # import the outputs package (import cycle).
+        from hagent_app.code.declarations import get_last_valid  # noqa: PLC0415
+
+        last = get_last_valid(conn, agent.id)
+        return {} if last is None else last.required_outputs
 
     def keeps_on_stop(self, run: HarnessRun) -> bool:
         # The message waits in the pending wake of the code agent (TASK-68).

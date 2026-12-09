@@ -34,7 +34,7 @@ from hagent_app.agents.models import AgentError, DefinitionInvalidError
 from hagent_app.agents.service import AgentReader
 from hagent_app.agents.store import parse_definition
 from hagent_app.code.guard_service import Applied
-from hagent_app.repos.accepted import read_record
+from hagent_app.repos.accepted import load_record
 from hagent_app.repos.render import (
     AGENT_TOML,
     core_of,
@@ -89,7 +89,7 @@ class AcceptedDefinitionWriter:
     @staticmethod
     async def _accepted(repos: RepoService, agent_id: str, path: str) -> bytes | None:
         """The accepted bytes of ``path``: the blob that the record names."""
-        record = read_record(repos.paths(agent_id).git_dir) or {}
+        record = await load_record(repos.paths(agent_id).git_dir) or {}
         sha = record.get(path)
         if sha is None:
             return None

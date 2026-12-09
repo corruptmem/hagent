@@ -1284,16 +1284,16 @@ async def test_a_poll_parses_only_the_running_turn(
     worker thread, not on the event loop (review S2)."""
     import threading  # noqa: PLC0415
 
-    from pydantic_ai_harness.step_persistence import FileStepStore  # noqa: PLC0415
+    from hagent_app.code.history import LockedFileStepStore  # noqa: PLC0415
 
     calls: list[tuple[str, int]] = []
-    real = FileStepStore.latest_snapshot
+    real = LockedFileStepStore.latest_snapshot
 
-    async def counted(self: FileStepStore, **kwargs: Any) -> Any:
+    async def counted(self: LockedFileStepStore, **kwargs: Any) -> Any:
         calls.append((kwargs["run_id"], threading.get_ident()))
         return await real(self, **kwargs)
 
-    monkeypatch.setattr(FileStepStore, "latest_snapshot", counted)
+    monkeypatch.setattr(LockedFileStepStore, "latest_snapshot", counted)
     agent = await api.rig.agent()
     step: list[ModelMessage] = [
         ModelRequest(parts=[UserPromptPart("ENDED")], run_id="m1"),
