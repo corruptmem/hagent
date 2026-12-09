@@ -929,10 +929,25 @@ from the rules above, or add to them:
   each second. The pipeline retention deletes the runs of a deleted
   agent. At each start, the app ends each run that an earlier process
   left in `running`.
-- **Browser check.** In Chrome, a hostile view could not read the
-  document, the location or the storage of its parents, could not read
-  its own storage or cookies, and could not fetch the API of the UI or
-  the sandbox origin.
+- **Browser check.** `scripts/view-isolation/` is a manual check in
+  Chrome (`serve.py` and `check.mjs`; the head of each file gives the
+  steps). It puts a hostile view in the frames of two agents, on the real
+  sandbox origins. The view could not read the document, the location or
+  the storage of its parents, or its own storage or cookies. It could not
+  fetch the API of the UI or the sandbox origin. A form post, a
+  navigation of the view itself, a top navigation and `window.open` did
+  not reach the UI either. A forged JSON-RPC request of a view reaches the
+  UI from the view window, not from the proxy window, so the UI drops it
+  (`McpAppView.tsx` checks `event.source`). A view can post a message to
+  the view of another agent; the MCP Apps SDK of the receiver checks
+  `event.source`, so this is defence in depth only. The check is not part
+  of `mise run check`.
+- **WebRTC.** The CSP does not cover WebRTC, so a view can open an
+  `RTCPeerConnection`. A view can send only data that the agent already
+  has, so the design accepts this.
+- **Pydantic AI version.** The `ACTIVITY_SNAPSHOT` shape is from Pydantic
+  AI 2.80, and the app pins an older version. That is correct: the agent
+  runs its own Pydantic AI in the machine, not the version of the app.
 
 ## 10. Egress
 
