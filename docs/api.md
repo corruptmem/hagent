@@ -4581,8 +4581,9 @@ The guard never stops a live worker, a rule run, an environment check or
 the probe: a stop there is the fault of the host, not of the code, but
 would count as a failed invocation or rule. A run with less than 64 MiB
 of private memory does not stop. After a stop, the guard waits at least
-5 s. A second stop for pressure also needs one reading below the
-threshold, because the 10 s average stays high for some seconds after a
+5 s. A second stop for pressure also needs one pressure reading below
+the threshold since the last stop (also after a stop for low available
+memory), because the 10 s average stays high for some seconds after a
 stop.
 
 **One run at a time for each outer UID** (TASK-187). RLIMIT_NPROC counts

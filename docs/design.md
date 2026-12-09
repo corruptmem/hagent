@@ -1143,7 +1143,10 @@ A narrowed `admin` would therefore be a false limit.
   sees what HA shows for it. Area membership (as `ha.find_entities` uses
   it) would silently add these entities to each existing area scope at
   the update. A denial of such an entity names the rule and the route: the
-  operator adds the entity by its entity ID.
+  operator adds the entity by its entity ID. Only an entity that a scoped
+  device, area, floor or label holds by membership gets this text. Other
+  denials stay plain, so an agent cannot probe which entities outside its
+  scope exist or are hidden.
 - **Service data.** The runtime also checks entity IDs inside the service
   data, not only in the target. A call that names an entity outside the
   scope fails.
