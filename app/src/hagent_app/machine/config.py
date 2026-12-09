@@ -53,6 +53,11 @@ class MachineConfig:
     - ``disk_reserve_mib``: the reserve that the outer shell adds to the
       root disk of a full machine, so that it can start.
     - ``timeout_seconds``: the time limit of one Incus operation.
+    - ``origin_host``: the address that the sandbox origins listen on
+      (design-machine section 9). The default listens on each address.
+    - ``origin_port_first``, ``origin_port_last``: the range of the
+      listener ports of the sandbox origins, one port for each machine
+      agent (TASK-210.5).
     """
 
     incus_socket: str = "/var/lib/incus/unix.socket"
@@ -71,6 +76,9 @@ class MachineConfig:
     disk_gib: int = 10
     disk_reserve_mib: int = 64
     timeout_seconds: float = 120.0
+    origin_host: str = "0.0.0.0"  # noqa: S104 - the address guard applies
+    origin_port_first: int = 18000
+    origin_port_last: int = 18999
 
     def __post_init__(self) -> None:
         if self.idmap_end > 2**32 - 1:
@@ -81,6 +89,9 @@ class MachineConfig:
             raise ValueError(msg)
         if not re.fullmatch(r"[a-z][a-z0-9-]{0,15}", self.name_prefix):
             msg = "machine.name_prefix must match [a-z][a-z0-9-]{0,15}"
+            raise ValueError(msg)
+        if not 1024 <= self.origin_port_first <= self.origin_port_last <= 65535:  # noqa: PLR2004
+            msg = "machine.origin_port_first and origin_port_last: 1024 to 65535"
             raise ValueError(msg)
         for name in (
             "image_size_mib",

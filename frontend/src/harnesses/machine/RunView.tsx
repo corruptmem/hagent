@@ -14,6 +14,7 @@ import { CodeBlock, LazyDetails, StatusChip } from "../../components/ui";
 import type { RunViewProps } from "../registry";
 import { toolName } from "../../toolNames";
 import { blocks, groupLine, viewUri, type ToolItem } from "./runItems";
+import { McpAppView } from "./McpAppView";
 
 const RESULT_CUT: [number, number] = [40, 4000];
 
@@ -70,7 +71,7 @@ function ToolRow({ tool }: { tool: ToolItem }) {
   );
 }
 
-function ItemView({ item }: { item: AguiItem }) {
+function ItemView({ item, agentId }: { item: AguiItem; agentId: string }) {
   switch (item.kind) {
     case "text":
       return <Markdown text={item.text} />;
@@ -86,11 +87,14 @@ function ItemView({ item }: { item: AguiItem }) {
     case "activity": {
       const uri = viewUri(item.content);
       if (item.activity_type === "mcp-apps" && uri) {
+        const content = item.content as Record<string, unknown>;
         return (
-          <div className="agui-view-card" role="note">
-            <span className="muted">View </span>
-            <code>{uri}</code>
-          </div>
+          <McpAppView
+            agentId={agentId}
+            uri={uri}
+            toolInput={content.toolInput}
+            toolResult={content.result}
+          />
         );
       }
       return null;
@@ -114,7 +118,7 @@ function ItemView({ item }: { item: AguiItem }) {
   }
 }
 
-function RunBody({ run }: { run: AguiRun }) {
+function RunBody({ run, agentId }: { run: AguiRun; agentId: string }) {
   const parts = blocks(run.items);
   return (
     <div className={`agui-run run-${run.status}`} data-run={run.run_id}>
@@ -122,7 +126,7 @@ function RunBody({ run }: { run: AguiRun }) {
         b.kind === "tools" ? (
           <ToolGroupView key={b.key} tools={b.tools} />
         ) : (
-          <ItemView key={b.key} item={b.item} />
+          <ItemView key={b.key} item={b.item} agentId={agentId} />
         ),
       )}
       {run.status === "running" && parts.length === 0 ? (
@@ -142,11 +146,11 @@ function hasError(items: AguiItem[]): boolean {
 }
 
 /** The runs of one chat entry, oldest first. */
-export default function RunView({ runs }: RunViewProps) {
+export default function RunView({ agentId, runs }: RunViewProps) {
   return (
     <div className="agui-runs">
       {runs.map((run) => (
-        <RunBody key={run.run_id} run={run} />
+        <RunBody key={run.run_id} run={run} agentId={agentId} />
       ))}
     </div>
   );

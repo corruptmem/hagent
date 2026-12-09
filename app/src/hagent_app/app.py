@@ -410,6 +410,10 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
         tools=tools,
         events=http.events,
     )
+    # The MCP Apps views of a machine agent, and the Origin check of the
+    # API while sandbox origins exist (TASK-210.5).
+    http.add_routes(machine.routes())
+    http.add_middleware(machine.origin_middleware())
     rules.forks = pipeline_harness.forks
     sub_agents.peers.use_router(router)
     sub_agents.service.history = turns.history

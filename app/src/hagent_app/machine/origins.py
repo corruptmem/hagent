@@ -1,0 +1,308 @@
+"""The sandbox origins of the machine agents (design-machine section 9,
+TASK-210.5).
+
+Each machine agent has a listener port of its own, from the range of the
+machine settings (``origin_port_first`` to ``origin_port_last``). The
+browser sees each port as an origin of its own, so the content of one
+agent can never read the UI of hagent or the content of another agent.
+
+The listener serves one page now: the MCP Apps sandbox proxy (the outer
+frame of the double frame). The proxy page runs on the origin of the
+agent with ``allow-same-origin``, as MCP Apps requires. It puts the HTML
+of a view into an inner frame with ``sandbox="allow-scripts"`` and no
+``allow-same-origin``: the view has an opaque origin. The inner frame
+gets the Content-Security-Policy of the proxy page (a ``srcdoc`` frame
+inherits the policy of its parent), and the proxy also puts the policy
+into the view as a ``meta`` element. The policy allows no network
+request: a view gets its data from the host through ``tools/call``.
+
+The proxy page needs a token that the management API gives
+(``GET /api/agents/<id>/machine/view``). The token names the agent, the
+origin of the UI and an expiry, with an HMAC of a key of the process. So
+a foreign page cannot frame the proxy, and the proxy accepts messages only
+from the UI origin of the token (``frame-ancestors`` and a check of
+``event.origin``).
+
+The listener serves nothing else: no API, no file. The Ingress guard does
+not apply to it, so it must never serve data of the app.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import base64
+import hashlib
+import hmac
+import json
+import logging
+import re
+import secrets
+import sqlite3
+import time
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
+from typing import TYPE_CHECKING
+
+from aiohttp import web
+
+if TYPE_CHECKING:
+    from hagent_app.machine.config import MachineConfig
+    from hagent_app.storage import Database
+
+_LOG = logging.getLogger(__name__)
+
+PROXY_PATH = "/view-proxy"
+TOKEN_SECONDS = 3600
+# A UI origin: a scheme, a host and an optional port. Nothing else, so that
+# it can go into a header and a script.
+_ORIGIN = re.compile(r"^https?://[A-Za-z0-9.\-\[\]:]{1,255}$")
+
+# The policy of the proxy page and of each view. A view runs its own
+# scripts and styles (inline), and shows images from data URLs. It makes no
+# network request and frames nothing.
+VIEW_CSP = (
+    "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; "
+    "img-src data: blob:; font-src data:; media-src data: blob:; "
+    "base-uri 'none'; form-action 'none'"
+)
+
+# The proxy page. ``__UI_ORIGIN__`` and ``__VIEW_CSP__`` are JSON strings.
+PROXY_PAGE = """<!doctype html>
+<html><head><meta charset="utf-8"><title>view</title>
+<style>html,body{margin:0;padding:0;background:transparent}
+iframe{border:0;width:100%;display:block}</style></head>
+<body><script>
+"use strict";
+const UI = __UI_ORIGIN__;
+const CSP = __VIEW_CSP__;
+let inner = null;
+function toUi(message) { window.parent.postMessage(message, UI); }
+function withPolicy(html) {
+  const meta = '<meta http-equiv="Content-Security-Policy" content="' +
+    CSP.replace(/"/g, "&quot;") + '">';
+  const at = html.search(/<head[^>]*>/i);
+  if (at < 0) return meta + html;
+  const end = html.indexOf(">", at) + 1;
+  return html.slice(0, end) + meta + html.slice(end);
+}
+window.addEventListener("message", (event) => {
+  const data = event.data;
+  if (!data || data.jsonrpc !== "2.0") return;
+  if (event.source === window.parent) {
+    if (event.origin !== UI) return;
+    if (data.method === "ui/notifications/sandbox-resource-ready") {
+      if (inner) inner.remove();
+      inner = document.createElement("iframe");
+      // Only allow-scripts: the view has an opaque origin.
+      inner.setAttribute("sandbox", "allow-scripts");
+      inner.setAttribute("referrerpolicy", "no-referrer");
+      inner.srcdoc = withPolicy(String(data.params && data.params.html || ""));
+      document.body.appendChild(inner);
+      return;
+    }
+    if (inner && inner.contentWindow) inner.contentWindow.postMessage(data, "*");
+    return;
+  }
+  if (inner && event.source === inner.contentWindow) {
+    if (data.method === "ui/notifications/size-changed" && data.params) {
+      const h = Number(data.params.height);
+      if (h > 0 && h < 100000) inner.style.height = h + "px";
+    }
+    toUi(data);
+  }
+});
+toUi({ jsonrpc: "2.0", method: "ui/notifications/sandbox-proxy-ready", params: {} });
+</script></body></html>
+"""
+
+
+class OriginError(Exception):
+    """No sandbox origin: the range is full, or the listener did not start."""
+
+
+@dataclass(frozen=True, slots=True)
+class Token:
+    agent_id: str
+    ui_origin: str
+    expires: int
+
+
+class Tokens:
+    """The tokens of the proxy page: ``<expiry>.<agent>.<origin>.<mac>``,
+    each part in URL-safe base64 without padding."""
+
+    def __init__(self, key: bytes | None = None) -> None:
+        self._key = key or secrets.token_bytes(32)
+
+    def make(self, agent_id: str, ui_origin: str, now: float | None = None) -> str:
+        expires = int((time.time() if now is None else now) + TOKEN_SECONDS)
+        parts = [str(expires), _b64(agent_id), _b64(ui_origin)]
+        body = ".".join(parts)
+        return f"{body}.{self._mac(body)}"
+
+    def check(self, token: str, now: float | None = None) -> Token | None:
+        parts = token.split(".")
+        if len(parts) != 4:  # noqa: PLR2004
+            return None
+        body = ".".join(parts[:3])
+        if not hmac.compare_digest(parts[3], self._mac(body)):
+            return None
+        try:
+            expires = int(parts[0])
+            agent_id = _unb64(parts[1])
+            ui_origin = _unb64(parts[2])
+        except ValueError:
+            return None
+        if expires < (time.time() if now is None else now):
+            return None
+        if not _ORIGIN.match(ui_origin):
+            return None
+        return Token(agent_id, ui_origin, expires)
+
+    def _mac(self, body: str) -> str:
+        digest = hmac.new(self._key, body.encode(), hashlib.sha256).digest()
+        return base64.urlsafe_b64encode(digest).decode().rstrip("=")
+
+
+def _b64(text: str) -> str:
+    return base64.urlsafe_b64encode(text.encode()).decode().rstrip("=")
+
+
+def _unb64(text: str) -> str:
+    try:
+        return base64.urlsafe_b64decode(text + "=" * (-len(text) % 4)).decode()
+    except (ValueError, UnicodeDecodeError) as err:
+        raise ValueError(str(err)) from err
+
+
+def valid_ui_origin(origin: str) -> bool:
+    return bool(_ORIGIN.match(origin))
+
+
+def proxy_page(ui_origin: str) -> str:
+    return PROXY_PAGE.replace("__UI_ORIGIN__", json.dumps(ui_origin)).replace(
+        "__VIEW_CSP__", json.dumps(VIEW_CSP)
+    )
+
+
+def _headers(ui_origin: str) -> dict[str, str]:
+    return {
+        "Content-Type": "text/html; charset=utf-8",
+        "Content-Security-Policy": f"{VIEW_CSP}; frame-ancestors {ui_origin}",
+        "X-Content-Type-Options": "nosniff",
+        "Referrer-Policy": "no-referrer",
+        "Cache-Control": "no-store",
+        "Cross-Origin-Resource-Policy": "same-origin",
+    }
+
+
+_NOT_FOUND = {
+    "Content-Type": "text/plain; charset=utf-8",
+    "X-Content-Type-Options": "nosniff",
+    "Cache-Control": "no-store",
+}
+
+
+class SandboxOrigins:
+    """The listeners of the sandbox origins, one for each machine agent."""
+
+    def __init__(
+        self, db: Database, config: MachineConfig, tokens: Tokens | None = None
+    ) -> None:
+        self._db = db
+        self._config = config
+        self.tokens = tokens or Tokens()
+        self._runners: dict[str, web.AppRunner] = {}
+        self._lock = asyncio.Lock()
+
+    async def start(self) -> None:
+        """Open the listener of each agent that has a port."""
+        rows = await self._db.run(
+            lambda c: c.execute("SELECT agent_id, port FROM machine_origins").fetchall()
+        )
+        for row in rows:
+            try:
+                await self._listen(str(row["agent_id"]), int(row["port"]))
+            except OriginError:
+                _LOG.exception("no sandbox origin for agent %s", row["agent_id"])
+
+    async def stop(self) -> None:
+        for runner in self._runners.values():
+            await runner.cleanup()
+        self._runners.clear()
+
+    async def port(self, agent_id: str) -> int:
+        """The port of the sandbox origin of the agent. The first call
+        takes a free port of the range and opens its listener."""
+        async with self._lock:
+            port: int = await self._db.run(
+                lambda c: _allocate(c, agent_id, self._config)
+            )
+            if agent_id not in self._runners:
+                await self._listen(agent_id, port)
+            return port
+
+    async def close(self, agent_id: str) -> None:
+        """Close the listener of a deleted agent."""
+        runner = self._runners.pop(agent_id, None)
+        if runner is not None:
+            await runner.cleanup()
+
+    def ports(self) -> dict[str, int]:
+        """The open listeners: port by agent ID (for tests)."""
+        out: dict[str, int] = {}
+        for agent_id, runner in self._runners.items():
+            for site in runner.sites:
+                server = getattr(site, "_server", None)
+                for sock in getattr(server, "sockets", None) or ():
+                    out[agent_id] = int(sock.getsockname()[1])
+        return out
+
+    async def _listen(self, agent_id: str, port: int) -> None:
+        app = web.Application()
+        app.router.add_route("*", "/{tail:.*}", self._handler(agent_id))
+        runner = web.AppRunner(app, access_log=None)
+        await runner.setup()
+        site = web.TCPSite(runner, self._config.origin_host, port)
+        try:
+            await site.start()
+        except OSError as err:
+            await runner.cleanup()
+            msg = f"the sandbox origin port {port} did not open: {err}"
+            raise OriginError(msg) from err
+        self._runners[agent_id] = runner
+
+    def _handler(
+        self, agent_id: str
+    ) -> Callable[[web.Request], Awaitable[web.StreamResponse]]:
+        async def handle(request: web.Request) -> web.StreamResponse:
+            if request.method != "GET" or request.path != PROXY_PATH:
+                return web.Response(status=404, text="not found", headers=_NOT_FOUND)
+            token = self.tokens.check(request.query.get("t", ""))
+            if token is None or token.agent_id != agent_id:
+                return web.Response(status=403, text="forbidden", headers=_NOT_FOUND)
+            return web.Response(
+                text=proxy_page(token.ui_origin), headers=_headers(token.ui_origin)
+            )
+
+        return handle
+
+
+def _allocate(conn: sqlite3.Connection, agent_id: str, config: MachineConfig) -> int:
+    row = conn.execute(
+        "SELECT port FROM machine_origins WHERE agent_id = ?", (agent_id,)
+    ).fetchone()
+    if row is not None:
+        return int(row["port"])
+    used = {int(r["port"]) for r in conn.execute("SELECT port FROM machine_origins")}
+    for port in range(config.origin_port_first, config.origin_port_last + 1):
+        if port not in used:
+            with conn:
+                conn.execute(
+                    "INSERT INTO machine_origins (agent_id, port, created_at)"
+                    " VALUES (?, ?, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))",
+                    (agent_id, port),
+                )
+            return port
+    msg = "each port of the sandbox origin range is in use"
+    raise OriginError(msg)

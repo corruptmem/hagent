@@ -21,6 +21,8 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 import aiohttp
+from aiohttp import web
+from aiohttp.typedefs import Middleware
 
 from hagent_app import __version__
 from hagent_app.agents import AgentReader
@@ -37,7 +39,10 @@ from hagent_app.machine.ha_api import HAFailure, HAGateway, HAServices
 from hagent_app.machine.harness import MachineHarness
 from hagent_app.machine.incus import IncusClient, IncusError
 from hagent_app.machine.lifecycle import Machines
+from hagent_app.machine.origin_check import origin_middleware
+from hagent_app.machine.origins import SandboxOrigins
 from hagent_app.machine.ui import MachineUi
+from hagent_app.machine.view_routes import ViewRoutes
 
 if TYPE_CHECKING:
     from hagent_app.app import AppContext
@@ -81,6 +86,7 @@ class MachineComponent:
         self.runs: Runs | None = None
         self.endpoints: Endpoints | None = None
         self.ui: MachineUi | None = None
+        self.origins: SandboxOrigins | None = None
         self._providers = providers
         self._tools = tools
         self._relay: ModelRelay | None = None
@@ -122,6 +128,7 @@ class MachineComponent:
         machines = self.machines
         self.endpoints = Endpoints(ctx.db, self.runs, machines.port_path)
         self.ui = MachineUi(ctx.db, self.runs, machines.forward_port)
+        self.origins = SandboxOrigins(ctx.db, config)
         self.channel = ChannelServer(
             self._facts,
             ChannelServices(
@@ -145,8 +152,9 @@ class MachineComponent:
             )
             await self._incus.close()
             self._incus = self.machines = self.channel = None
-            self.runs = self.endpoints = self.ui = None
+            self.runs = self.endpoints = self.ui = self.origins = None
             return
+        await self.origins.start()
         self._harnesses.bind(MachineHarness(self))
         self._tasks = [
             asyncio.create_task(self._reconcile(managed), name="machine-reconcile"),
@@ -164,8 +172,27 @@ class MachineComponent:
         self._tasks = []
         if self.channel is not None:
             await self.channel.close_all()
+        if self.origins is not None:
+            await self.origins.stop()
         if self._incus is not None:
             await self._incus.close()
+
+    def origin_middleware(self) -> Middleware:
+        """The Origin check of the management API: active while the
+        harness runs (TASK-210.5)."""
+        return origin_middleware(lambda: self.origins is not None)
+
+    def routes(self) -> list[web.RouteDef]:
+        """The management routes of the MCP Apps views (TASK-210.5)."""
+        return ViewRoutes(
+            self._view_parts,
+            lambda: None if self._tools is None else self._tools.audit,
+        ).routes()
+
+    def _view_parts(self) -> tuple[AgentReader, SandboxOrigins, Endpoints] | None:
+        if self._reader is None or self.origins is None or self.endpoints is None:
+            return None
+        return self._reader, self.origins, self.endpoints
 
     # ------------------------------------------------- MachineRuntime
 

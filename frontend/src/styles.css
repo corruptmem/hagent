@@ -7097,3 +7097,10 @@ button.status-button[aria-expanded="true"] {
   font-size: 0.85em;
   margin-bottom: 0.25rem;
 }
+.agui-view-frame {
+  display: block;
+  width: 100%;
+  border: 1px solid var(--hg-color-border);
+  border-radius: 6px;
+  background: var(--hg-color-surface);
+}
