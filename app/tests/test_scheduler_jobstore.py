@@ -23,6 +23,7 @@ from apscheduler.jobstores.base import BaseJobStore
 from apscheduler.jobstores.sqlalchemy import SQLAlchemyJobStore
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from apscheduler.triggers.interval import IntervalTrigger
+from hagent_app.diagnostics.loop_watch import LoopWatch
 from hagent_app.scheduler import jobstore
 from hagent_app.scheduler.jobstore import Batch, WriteBehindJobStore, load_rows
 from sqlalchemy import event
@@ -57,6 +58,17 @@ async def lag_meter() -> AsyncIterator[list[float]]:
     finally:
         stop.set()
         await task
+
+
+def _watch() -> LoopWatch:
+    """The app loop watchdog, with its shortest stall threshold (0.5 s)."""
+    watch = LoopWatch(stall_seconds=0.5, beat_seconds=0.05, fallback_seconds=None)
+    watch.start()
+    return watch
+
+
+def _stall_stacks(watch: LoopWatch) -> list[str]:
+    return ["".join(s["stack"]) for s in watch.snapshot()["stalls"]]
 
 
 def _scheduler(store: BaseJobStore) -> AsyncIOScheduler:
@@ -105,29 +117,46 @@ async def test_a_slow_commit_never_holds_the_loop(tmp_path: Path) -> None:
         path, await asyncio.to_thread(load_rows, path), write=_slow_write(calls)
     )
     scheduler = _scheduler(store)
-    async with lag_meter() as lags:
-        scheduler.start()
-        await _drive(scheduler)
-        scheduler.shutdown(wait=False)
-        assert await asyncio.to_thread(store.close, 30.0)
+    watch = _watch()
+    try:
+        async with lag_meter() as lags:
+            scheduler.start()
+            await _drive(scheduler)
+            scheduler.shutdown(wait=False)
+            assert await asyncio.to_thread(store.close, 30.0)
+    finally:
+        watch.stop()
     assert {"item:0", "item:1", "item:2"} <= set(FIRED)
     assert calls  # the slow write ran, in the writer thread
     assert max(lags) < MAX_LAG
+    assert _stall_stacks(watch) == []
     # The file holds the last state of each job.
     rows = dict(await asyncio.to_thread(load_rows, path))
     assert set(rows) == {"item:0", "item:1", "item:2"}
 
 
 async def test_the_control_store_holds_the_loop(tmp_path: Path) -> None:
-    """The lag meter catches the stall of the APScheduler SQLAlchemy store."""
+    """The lag meter and the loop watchdog catch the stall of the APScheduler
+    SQLAlchemy store, and the watchdog stack names the job store commit."""
     store = SQLAlchemyJobStore(url=f"sqlite:///{tmp_path / 'jobs.sqlite'}")
-    event.listen(store.engine, "commit", lambda _conn: time.sleep(0.5))
+    event.listen(store.engine, "commit", lambda _conn: time.sleep(1.0))
     scheduler = _scheduler(store)
-    async with lag_meter() as lags:
-        scheduler.start()
-        await _drive(scheduler)
-        scheduler.shutdown(wait=False)
-    assert max(lags) > 0.4
+    watch = _watch()
+    try:
+        async with lag_meter() as lags:
+            scheduler.start()
+            await _drive(scheduler)
+            scheduler.shutdown(wait=False)
+    finally:
+        watch.stop()
+    assert max(lags) > 0.8
+    stacks = _stall_stacks(watch)
+    assert stacks
+    # Back-to-back commits make one long stall; its stack is the first
+    # commit of the job store.
+    assert any(
+        "apscheduler/jobstores/sqlalchemy.py" in s and "commit" in s for s in stacks
+    )
 
 
 async def test_jobs_of_the_sqlalchemy_store_survive_the_upgrade(
