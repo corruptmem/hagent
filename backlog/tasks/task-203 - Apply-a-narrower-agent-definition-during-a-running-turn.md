@@ -1,11 +1,11 @@
 ---
 id: TASK-203
 title: Apply a narrower agent definition during a running turn
-status: In Progress
+status: Done
 assignee:
   - '@claude'
 created_date: '2026-12-07 16:33'
-updated_date: '2026-12-09 13:44'
+updated_date: '2026-12-09 14:08'
 labels: []
 dependencies: []
 priority: medium

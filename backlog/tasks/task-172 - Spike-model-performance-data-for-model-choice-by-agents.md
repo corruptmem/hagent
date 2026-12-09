@@ -1,11 +1,11 @@
 ---
 id: TASK-172
 title: 'Spike: model performance data for model choice by agents'
-status: In Progress
+status: Done
 assignee:
   - '@claude'
 created_date: '2026-12-06 02:54'
-updated_date: '2026-12-09 14:06'
+updated_date: '2026-12-09 14:08'
 labels:
   - research
   - code-agents
