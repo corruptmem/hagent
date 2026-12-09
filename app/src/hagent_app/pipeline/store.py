@@ -6,7 +6,7 @@ current version. A version never changes. A rollback adds a new version
 with the content of an older one.
 
 The rule tables are the working copy of the rule handlers. Each write to
-them (``rules/store.py``) calls ``record`` in the same transaction, so the
+them (``pipeline/rules/store.py``) calls ``record`` in the same transaction, so the
 history never misses a change. ``record`` adds no version when nothing
 changed. ``rollback`` is the only other writer of the rule tables: it sets
 the order, the current version, the state and the delete marker of each
@@ -82,7 +82,7 @@ def live_handlers(conn: sqlite3.Connection, agent_id: str) -> tuple[RuleHandler,
 def handler_views(conn: sqlite3.Connection, agent_id: str) -> list[dict[str, Any]]:
     """The handlers of the working copy, in order, with type, name and model.
 
-    ``type`` is the handler type of the current version (``rules/spec.py``):
+    ``type`` is the handler type of the current version (``pipeline/rules/spec.py``):
     ``rule``, ``decision`` or ``model``. ``model`` is the model of a
     decision-model or model-call handler, if it names one.
     """

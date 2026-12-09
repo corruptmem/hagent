@@ -1,7 +1,7 @@
 """The rule spec: the strict model of one rule version (design section 10.1).
 
 An agent writes a rule spec with ``self.create`` or ``self.update``. The
-model rejects unknown keys. ``rules/checks.py`` checks the spec against the
+model rejects unknown keys. ``pipeline/rules/checks.py`` checks the spec against the
 agent's scope when the agent writes it, and the rule stage checks each part
 again when the rule runs.
 

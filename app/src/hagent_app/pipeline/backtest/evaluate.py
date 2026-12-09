@@ -3,7 +3,7 @@
 A backtest (design section 10.7) runs the rule against recorded history. It
 must not write, and it must use the values of the past invocation, not the
 values of today. ``DryRunEvaluator.evaluate`` runs the same steps as the
-live rule stage (``rules/stage.py``), with these differences:
+live rule stage (``pipeline/rules/stage.py``), with these differences:
 
 - **Clock**: ``now()`` returns the time of the past invocation.
 - **States**: the input entities have their recorded states. The other

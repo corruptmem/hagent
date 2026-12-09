@@ -9,7 +9,7 @@
    do not count. Since task-59, the other reviews (sources ``system`` and
    ``schedule``) pass the handlers and count. The newest come first.
 2. For each one, run the rule with the dry-run evaluator
-   (``backtest/evaluate.py``). It writes nothing.
+   (``pipeline/backtest/evaluate.py``). It writes nothing.
 3. Compare the rule result with the agent result with the agreement
    template.
 4. Store the counters, the agreement rate, the cost and each case.

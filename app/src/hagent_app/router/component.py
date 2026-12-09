@@ -1138,7 +1138,7 @@ class RouterComponent:
         A handler fork adds no marker (task-58 review M4): a handler on a
         frequent event would fill the main history. Its outcome goes to the
         rule statistics and the handler chain of the invocation that started
-        it (``rules/stage.py``).
+        it (``pipeline/rules/stage.py``).
         """
         add = getattr(self._turns, "add_fork_marker", None)
         if add is None or fork_block(request).get("origin") == "handler":

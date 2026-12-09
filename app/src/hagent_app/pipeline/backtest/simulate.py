@@ -2,7 +2,7 @@
 
 An agent tests one rule template (match, action, result or agreement)
 before it changes a rule. ``TemplateTester.run`` renders the template in
-the rule template sandbox (``rules/templates.py``) and returns the rendered
+the rule template sandbox (``pipeline/rules/templates.py``) and returns the rendered
 value or the error. It writes nothing:
 
 - It never calls the tool executor. It reads no HA action, history or
@@ -17,7 +17,7 @@ Two kinds of input:
 - **Current state**: the states in the state cache now, the current values
   of the input entities, and ``now()`` at the current time.
 - **Past invocation**: one recorded invocation of the agent, as a backtest
-  replays it (``backtest/evaluate.py``): the recorded input states over
+  replays it (``pipeline/backtest/evaluate.py``): the recorded input states over
   the current states, the recorded caller data and ``now()`` at the time of
   the invocation. ``agent_result`` is the recorded agent result.
 

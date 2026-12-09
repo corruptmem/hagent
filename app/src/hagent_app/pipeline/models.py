@@ -3,7 +3,7 @@
 ``ModelAccess`` is the one path from the pipeline to a model:
 
 - ``run_handler`` runs a **model-call handler** (``ModelAction`` in
-  ``rules/spec.py``): one Pydantic AI run with the model, the instructions,
+  ``pipeline/rules/spec.py``): one Pydantic AI run with the model, the instructions,
   the skills and the tools of the handler. The run has no agent history.
   The invocation values go to the model as data. The model ends the run
   with the output tool ``answer`` or ``decline``.
@@ -28,7 +28,7 @@ Guardrails:
   ``handler`` or ``ask``.
 
 A handler run does not use the early collapse of tool results of the
-fallback turn (``turns/collapse.py``, task-48): it has no history, at most
+fallback turn (``pipeline/turns/collapse.py``, task-48): it has no history, at most
 ``max_tool_calls`` tool calls, and each tool result is cut to
 ``MAX_TOOL_RESULT_CHARS``, so its input stays small; and the compact forms
 need the workspace result files of the reducer, which a handler run does

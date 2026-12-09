@@ -11,11 +11,11 @@
    outcome records each step of the chain.
 4. If the rule has a cache and a fresh entry for the same key values, return
    the cached result. The action and the writes do not run.
-5. Collect the context items (``rules/context.py``).
+5. Collect the context items (``pipeline/rules/context.py``).
 6. Run the action: render the template, send one decision request, run
-   the script in the code sandbox (``rules/python.py``), or run the model
+   the script in the code sandbox (``pipeline/rules/python.py``), or run the model
    call of a model-call handler (``pipeline/models.py``). The action type
-   is the handler type (``rules/spec.py``, ``handler_type``).
+   is the handler type (``pipeline/rules/spec.py``, ``handler_type``).
 7. Render the result template. ``decline`` passes the invocation to the
    next handler, and at the end to the fallback (an agent turn).
 8. Check every write again, then make each write through the tool

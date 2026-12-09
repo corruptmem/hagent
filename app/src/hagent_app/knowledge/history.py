@@ -1,7 +1,7 @@
 """The history and conversation index (design section 13.3).
 
 Task-10 writes history. ``HistoryIndex`` implements the ``HistoryIndex``
-protocol of ``turns/history.py``: the turn history calls ``index_history``
+protocol of ``pipeline/turns/history.py``: the turn history calls ``index_history``
 or ``index_conversation`` after each finished turn, and its
 ``HistoryStore.search`` calls ``search_history``. ``memory.search`` then
 finds records with hybrid ranking. The agent ID comes from the tool

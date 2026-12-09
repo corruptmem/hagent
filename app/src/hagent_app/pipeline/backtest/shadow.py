@@ -25,7 +25,7 @@ Steps:
 2. ``start``: the agent turn answered. The runner starts one task for each
    shadow rule. The caller of the invocation never waits for it.
 3. Each task runs the rule with the dry-run evaluator
-   (``backtest/evaluate.py``) on the captured view, the input values, the
+   (``pipeline/backtest/evaluate.py``) on the captured view, the input values, the
    caller data, and the context and decision answers in the invocation
    record. ``now()`` is the time of the invocation. The evaluator never
    sends a write: it checks and records each write.

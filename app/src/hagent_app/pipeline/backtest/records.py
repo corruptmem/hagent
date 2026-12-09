@@ -3,7 +3,7 @@
 Design section 10.7 says that history keeps the inputs and the context of
 each invocation for the retention period. The rule stage of the router
 produces these values, so this module records them around it, without a
-change to ``rules/stage.py``:
+change to ``pipeline/rules/stage.py``:
 
 - ``Recorder.begin`` and ``Recorder.finish`` run around each call of the
   rule stage (``BacktestComponent.try_rules``). ``finish`` writes one row

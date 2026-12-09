@@ -34,7 +34,7 @@ from hagent_app.tools.stores import ForkAccess, StoreError
 # The longest task text. It matches ``router.forks.MAX_TASK_CHARS``.
 MAX_TASK_CHARS = 8000
 FORK_SOURCE = "fork"
-# The tool context source of the handler stage (``rules/stage.py``).
+# The tool context source of the handler stage (``pipeline/rules/stage.py``).
 HANDLER_SOURCE = "handler"
 
 Task = Annotated[

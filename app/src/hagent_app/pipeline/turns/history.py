@@ -62,7 +62,7 @@ class NewEntry:
     turn_id: str | None = None
     source: str | None = None
     conversation_id: str | None = None
-    # The carried reasoning of a turn entry (``turns/reasoning.py``).
+    # The carried reasoning of a turn entry (``pipeline/turns/reasoning.py``).
     reasoning: str | None = None
 
 

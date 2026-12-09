@@ -12,7 +12,7 @@ Terms:
 
 Pydantic AI puts the moving breakpoint on the last message of the request
 (``openrouter_cache_messages``). In a turn with the early collapse of tool
-results (``turns/collapse.py``), that message is the newest tool result in
+results (``pipeline/turns/collapse.py``), that message is the newest tool result in
 full. The next request carries the compact form of that result, so no
 cache entry matches it, and each request writes the whole turn again.
 

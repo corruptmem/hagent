@@ -18,7 +18,7 @@ Scope rules:
   service data of every call, also of the notifications of the app. A time
   trigger is a cron expression, an interval or a one-off time; the
   scheduler store also checks the definition limits (task-15, TASK-160).
-  Rule specs have a strict model and scope checks (``rules/checks.py``,
+  Rule specs have a strict model and scope checks (``pipeline/rules/checks.py``,
   task-13).
   The pipeline tools are in ``tools/pipeline_tools.py`` (task-51.1).
 """

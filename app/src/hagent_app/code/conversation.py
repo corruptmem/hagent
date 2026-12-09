@@ -65,7 +65,8 @@ merged wake reasons. The runner runs one Pydantic AI agent run:
 - **Update entries.** The change lines of each ``agent_toml_applied`` and
   ``agent_toml_apply_failed`` event (``code/declarations.py``) go into the
   next turn prompt as update entries, in the form of the history of
-  pipeline agents (``turns/entries.py``). The metadata of each run keeps the
+  pipeline agents (``common/history.py``, ``update_entry``). The metadata
+  of each run keeps the
   ID of the last event that its prompt shows. The next turn reads the cursor
   of the run that it continues from, so a turn that left no snapshot does
   not use up an event.
