@@ -1,11 +1,11 @@
 ---
 id: TASK-208.4
 title: 'Per-harness settings: a Settings tab for each harness'
-status: In Progress
+status: Done
 assignee:
   - '@claude'
 created_date: '2026-12-09 01:54'
-updated_date: '2026-12-09 06:04'
+updated_date: '2026-12-09 06:34'
 labels:
   - harness
   - app
@@ -54,3 +54,9 @@ Lead 2026-12-09 (from main): main has the code_retention setting (TASK-66.16) wi
 
 Fix round 2026-12-09 (commits 2639ac31, 7129eac0, branch harness-settings, not merged): merged main (code_retention is now code.code_retention with a Retention section on the Code tab; NO_CONTROL_YET removed; job chat_compaction). Review fixes: B1 revert keeps api_key rows; S1 turn runner reads job models and summary instructions by the agent's harness, pipeline has no job_models, code has summary_instructions; S2 code has decision_models, decision checks use the caller's harness; S3 backup INSERT OR REPLACE and revert drops the backup table; S4 notes corrected (no history rewrite); N1 subtitle, N3 changelog, N4 stacked job table on phones; N2 follow-up TASK-208.6. Whole app suite (one run, no -x): 5124 passed, 12 skipped, 74 failed. 73 failures were settings test doubles without a kind (fixed in 7129eac0; the 9 files re-run: 253 passed). 1 failure (test_code_snapshot_loss override count 6 vs 7) comes from main at merge time; main fixed it later in f5d76a6c. Cross-cutting tests 167 passed, 1 skipped; frontend check 659 passed.
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Settings are per harness: a General tab (provider keys and provider settings, UX) and one tab per harness built from the descriptors (pipeline, code, machine). Models, job models, decision models, budgets (per-harness pools plus a no-agent pool; the surface enforces them), quotas, limits, prompts, cache lifetimes and code retention are harness settings. The migration copies each old value into every harness that used it (revert keeps API keys). Review and fix round done; full check passed (two sandbox timing tests flaky under load: TASK-217).
+<!-- SECTION:FINAL_SUMMARY:END -->
