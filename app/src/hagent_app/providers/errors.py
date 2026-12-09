@@ -6,15 +6,18 @@ retries and backoff (design section 18).
 
 from __future__ import annotations
 
+import asyncio
 from typing import Any
 
 from openai import APIStatusError
 from pydantic_ai.exceptions import (
     ModelAPIError,
+    ModelConnectionError,
     ModelHTTPError,
     ModelQuotaExceededError,
     ModelRateLimitError,
     ModelRequestRejectedError,
+    ModelRequestTimeout,
 )
 
 # The response header with the request ID of OpenAI and of OpenRouter.
@@ -42,15 +45,22 @@ class MissingKeyError(ProviderError):
 class ProviderHTTPError(ProviderError):
     """The provider returned an HTTP error, or the connection failed.
 
-    ``status`` is ``None`` for a connection error. The message never holds
-    an API key.
+    ``status`` is ``None`` for a connection error. ``sent`` is True for a
+    connection error after the request left the app (TASK-175): the
+    provider can have read it. The message never holds an API key.
     """
 
     def __init__(
-        self, message: str, status: int | None = None, request_id: str | None = None
+        self,
+        message: str,
+        status: int | None = None,
+        request_id: str | None = None,
+        *,
+        sent: bool = False,
     ) -> None:
         super().__init__(message)
         self.status = status
+        self.sent = sent
         # The provider request ID of the response (``x-request-id``).
         self.request_id = request_id
 
@@ -183,6 +193,38 @@ def provider_refused(err: BaseException) -> bool:
         and status in _HTTP_CLIENT_ERROR
         and status != _HTTP_REQUEST_TIMEOUT
     )
+
+
+# The transport phases of a ``ModelConnectionError`` after which the
+# request reached the provider, in part or in full (TASK-175).
+_SENT_PHASES = frozenset({"write", "read"})
+
+
+def billed_unknown(err: BaseException) -> bool:
+    """True when a call that ended with ``err`` and with no usage can have
+    cost money (TASK-175), so the meter records an estimate
+    (``MeteredCall.usage_unknown``):
+
+    - a cancel or a timeout (``asyncio.CancelledError``, ``TimeoutError``,
+      ``ModelRequestTimeout``). The request can be at the provider, and the
+      app cannot tell if it is. The provider can bill the input.
+    - a transport error after the request left the app
+      (``ModelConnectionError`` in the phase ``write`` or ``read``, for
+      example a read timeout, or a ``ProviderHTTPError`` with ``sent``). A
+      failure in the phase ``pool`` or ``connect`` sent nothing, so it
+      costs nothing.
+    - an error event inside an open stream (``in_stream``): the provider
+      read the input, and it can have reasoned before the error with no
+      visible output.
+
+    Only ``err`` itself counts, as for ``provider_refused``."""
+    if isinstance(err, asyncio.CancelledError | TimeoutError | ModelRequestTimeout):
+        return True
+    if isinstance(err, ModelConnectionError):
+        return err.phase in _SENT_PHASES
+    if isinstance(err, ProviderHTTPError):
+        return err.sent
+    return isinstance(err, ModelAPIError) and getattr(err, "in_stream", False) is True
 
 
 def provider_unavailable(

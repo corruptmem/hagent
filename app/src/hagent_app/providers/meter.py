@@ -47,15 +47,18 @@ The next reservation then sees the higher spend.
   bills nothing.
 - ``estimated``: the call ran, but its usage is not known
   (``MeteredCall.usage_unknown``: a stream that a cancel, a timeout or a
-  cut connection ended after it opened, or a stream with no usage event).
+  cut connection ended, an error event inside an open stream, a stream
+  with no usage event, or a request that a cancel, a timeout or a
+  transport error after the send ended; ``errors.billed_unknown``,
+  TASK-175).
   The cost is an estimate: the input tokens of the reservation at the
   uncached input rate, plus the streamed output estimate
   (``estimated_output_tokens`` of the stream statistics), at most the
   reservation. The stream statistics keep the token counts of the
   estimate (``estimate``). The token columns stay 0: they hold reported
   usage only. With no price, the reservation counts (``reserved``).
-- ``none``: any other failure, for example a call that failed before the
-  provider answered. Cost 0.
+- ``none``: any other failure, for example an HTTP error or a connection
+  that never sent the request. Cost 0.
 
 **Holds** (TASK-131, TASK-164). A refused reservation stores a hold
 (``budget_holds``): the payer, the amount that did not fit and the time.
@@ -92,6 +95,7 @@ from hagent_app.providers.config import KeySource, ProvidersConfig, redact
 from hagent_app.providers.errors import (
     BudgetExceededError,
     PriceUnknownError,
+    billed_unknown,
     payment_required,
     provider_refused,
     provider_request_id,
@@ -725,6 +729,9 @@ class Meter:
             error = redact(f"{type(err).__name__}: {err}", self._keys)
             request_id = provider_request_id(err)
             call.refused = provider_refused(err)
+            if call.usage is None and billed_unknown(err):
+                # The provider can have read the request (TASK-175).
+                call.usage_unknown()
             if self.on_payment_required is not None and payment_required(err):
                 self.on_payment_required(spec.provider)
             # Shield the record, so a cancelled call still frees its

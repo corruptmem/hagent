@@ -37,6 +37,22 @@ OPENROUTER = ("openrouter", "openai/gpt-4o-mini", "/chat/completions")
 VOLATILE = {"id", "started_at", "finished_at", "stream_stats"}
 
 
+# gpt-4o-mini: USD 0.15 per million input tokens, in pico-USD per token.
+INPUT_PUSD = 150_000
+
+
+def _input_estimate(row: dict[str, Any]) -> None:
+    """A call that ended with no usage and no output (TASK-175): the cost
+    is the input of the reservation at the uncached input rate, at most the
+    reservation, with no output part."""
+    assert row["cost_source"] == "estimated"
+    estimate = _stream(row)["estimate"]
+    assert estimate["output_tokens"] == 0
+    assert estimate["input_tokens"] > 0
+    cost = min(int(estimate["input_tokens"]) * INPUT_PUSD, int(row["reserved_pusd"]))
+    assert row["cost_pusd"] == cost > 0
+
+
 def _stream(row: dict[str, Any]) -> dict[str, Any]:
     """The stream statistics of a call record (TASK-110)."""
     stats: dict[str, Any] = json.loads(row["stream_stats"])
@@ -207,7 +223,9 @@ async def test_compaction_runs_under_the_request_deadline(
     [row] = await env.calls()
     assert row["status"] == "error"
     # The trace shows that the hung call did not stream (TASK-110).
-    assert _stream(row) == {"streamed": False}
+    assert _stream(row)["streamed"] is False
+    # The provider can have read the request (TASK-175).
+    _input_estimate(row)
     assert await env.reservations() == 0
 
 
@@ -336,9 +354,10 @@ def _first_chunk(provider: str) -> str:
 async def test_stalled_stream_fails_with_a_timeout(
     providers_env: StartEnv, case: tuple[str, str, str], opened: bool
 ) -> None:
-    """The stream stalls before or after its first chunk. Before it, the
-    stream is not open and the call costs nothing, as an unstreamed call
-    that times out. After it, the meter records an estimate (TASK-169)."""
+    """The stream stalls before or after its first chunk. The read timeout
+    comes after the send, so the meter records an estimate either way
+    (TASK-169, TASK-175). Before the first chunk, the estimate has no
+    output part."""
     provider, model, _path = case
     first = _first_chunk(provider) if opened else ""
     async with SSEServer([stall(first)]) as server, httpx2.AsyncClient() as client:
@@ -358,7 +377,7 @@ async def test_stalled_stream_fails_with_a_timeout(
             assert row["cost_source"] == "estimated"
             assert 0 < row["cost_pusd"] < row["reserved_pusd"]
         else:
-            assert (row["cost_source"], row["cost_pusd"]) == ("none", 0)
+            _input_estimate(row)
         assert await env.reservations() == 0
         # The trace tells a stream that never gave output from one that
         # stopped after its output (TASK-110).
@@ -475,7 +494,7 @@ async def test_request_timeout_before_the_first_chunk_records_no_output(
         assert await env.reservations() == 0
 
 
-async def test_cancel_before_the_first_chunk_costs_nothing(
+async def test_cancel_before_the_first_chunk_records_an_estimate(
     providers_env: StartEnv,
 ) -> None:
     script = keep_alive("OPENROUTER PROCESSING", every=0.05, for_seconds=None)
@@ -495,8 +514,9 @@ async def test_cancel_before_the_first_chunk_costs_nothing(
         [row] = await env.calls()
         assert row["status"] == "error"
         assert "CancelledError" in row["error"]
-        # The stream did not open: no cost, as for an unstreamed call.
-        assert (row["cost_source"], row["cost_pusd"]) == ("none", 0)
+        # The stream did not open, but the provider got the request
+        # (TASK-175): the input at the uncached rate, with no output part.
+        _input_estimate(row)
         assert await env.reservations() == 0
 
 
@@ -585,9 +605,9 @@ async def test_stream_is_retried_before_its_first_event(
         assert await run.get_output() == "Blue."
     failed, ok = await env.calls()
     assert failed["status"] == "error"
-    # A provider error before any output, with no usage: no cost, as for an
-    # unstreamed request that fails with HTTP 500.
-    assert (failed["cost_source"], failed["cost_pusd"]) == ("none", 0)
+    # An error event inside the open stream, with no usage and no output:
+    # the provider read the input and can have reasoned (TASK-175).
+    _input_estimate(failed)
     assert ok["status"] == "ok"
     assert ok["cost_source"] == "price_table"
     assert await env.reservations() == 0
@@ -631,8 +651,8 @@ async def test_request_is_retried_when_the_stream_fails(
     assert run.output == "Blue."
     rows = await env.calls()
     assert [row["status"] for row in rows] == ["error", "ok"]
-    assert [row["cost_source"] for row in rows] == ["none", "price_table"]
-    assert rows[0]["cost_pusd"] == 0
+    assert [row["cost_source"] for row in rows] == ["estimated", "price_table"]
+    _input_estimate(rows[0])
 
 
 @pytest.mark.parametrize("form", RETRY_FORMS)

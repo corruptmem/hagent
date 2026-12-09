@@ -7,6 +7,10 @@
   opened, or a stream with no usage event: ``cost_source`` ``estimated``.
   The estimate is the input of the reservation at the uncached input rate,
   plus the streamed output estimate, at most the reservation.
+- TASK-175: a cancel, a timeout or a transport error after the send of an
+  unstreamed request or before the first chunk of a stream, and an error
+  event inside an open stream, record the same estimate
+  (``errors.billed_unknown``).
 """
 
 from __future__ import annotations
@@ -20,20 +24,29 @@ from typing import Any
 import httpx2
 import pytest
 from hagent_app.providers.cache import CacheUse
-from hagent_app.providers.errors import ProviderHTTPError, provider_refused
+from hagent_app.providers.config import ConfigKeySource, ProvidersConfig
+from hagent_app.providers.errors import (
+    ProviderHTTPError,
+    billed_unknown,
+    provider_refused,
+)
+from hagent_app.providers.http import ProviderHTTP
 from hagent_app.providers.meter import CallSpec
 from hagent_app.providers.prices import TokenUsage
 from helpers.fake_providers import Reply, fixture, route
 from helpers.providers_env import ProvidersEnv
 from helpers.sse_server import SSEServer, keep_alive, reset
+from helpers.wait import wait_until
 from pydantic_ai import Agent
 from pydantic_ai.exceptions import (
     ModelAPIError,
     ModelAuthenticationError,
+    ModelConnectionError,
     ModelHTTPError,
     ModelQuotaExceededError,
     ModelRateLimitError,
     ModelRequestRejectedError,
+    ModelRequestTimeout,
     ModelServerError,
 )
 from pydantic_ai.messages import ModelRequest
@@ -333,3 +346,124 @@ async def test_meter_refusal_with_usage_keeps_the_usage(
             raise ModelRateLimitError("gpt-4o-mini", "rate")
     [row] = await env.calls()
     assert (row["cost_source"], row["cost_pusd"]) == ("price_table", 10 * INPUT_PUSD)
+
+
+# ------------------------------------- billable calls with no usage (TASK-175)
+
+
+@pytest.mark.parametrize(
+    ("err", "billed"),
+    [
+        (asyncio.CancelledError(), True),
+        (TimeoutError(), True),
+        (ModelRequestTimeout("m", 30.0), True),
+        (ModelConnectionError("m", "lost", phase="read"), True),
+        (ModelConnectionError("m", "lost", phase="write"), True),
+        # The request did not leave the app.
+        (ModelConnectionError("m", "refused", phase="connect"), False),
+        (ModelConnectionError("m", "busy", phase="pool"), False),
+        (ModelConnectionError("m", "unknown"), False),
+        # An error event inside an open stream: the provider read the input
+        # and can have reasoned with no visible output.
+        (
+            ModelHTTPError.for_category(
+                ModelServerError, status_code=500, model_name="m", in_stream=True
+            ),
+            True,
+        ),
+        (ModelHTTPError(500, "m"), False),
+        (ModelHTTPError(400, "m"), False),
+        (ProviderHTTPError("read timeout", sent=True), True),
+        (ProviderHTTPError("connect failed"), False),
+        (ProviderHTTPError("down", status=502), False),
+        (ValueError("bad"), False),
+    ],
+)
+def test_billed_unknown(err: BaseException, billed: bool) -> None:
+    assert billed_unknown(err) is billed
+
+
+@pytest.mark.parametrize("stream", [False, True])
+async def test_cancel_before_any_answer_records_an_input_estimate(
+    providers_env: StartEnv, stream: bool
+) -> None:
+    """An unstreamed request, or a stream before its first chunk, that a
+    cancel ends: the provider can have the request. The estimate is the
+    input of the reservation at the uncached input rate, with no output."""
+    env = await providers_env()
+    never = asyncio.Event()
+    env.fake.reply(route("openai", "/responses"), Reply("chat-openai", gate=never))
+    metered = env.component.chat_model("openai", "gpt-4o-mini", agent_id="a1")
+    metered.stream = stream
+    task = asyncio.create_task(_ask(metered))
+    await wait_until(lambda: bool(env.fake.seen))
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    [row] = await env.calls()
+    assert "CancelledError" in row["error"]
+    assert row["cost_source"] == "estimated"
+    estimate = _stream(row)["estimate"]
+    assert estimate["output_tokens"] == 0
+    assert row["cost_pusd"] == min(
+        int(estimate["input_tokens"]) * INPUT_PUSD, int(row["reserved_pusd"])
+    )
+    assert 0 < row["cost_pusd"] < row["reserved_pusd"]
+    assert (row["input_tokens"], row["output_tokens"]) == (0, 0)
+    spent = await env.component.meter.budget_state("a1")
+    assert spent.spent_usd == Decimal(row["cost_pusd"]) / 10**12
+
+
+@pytest.mark.parametrize(
+    ("err", "source"),
+    [
+        (ProviderHTTPError("read timeout", sent=True), "estimated"),
+        (ProviderHTTPError("connect failed"), "none"),
+    ],
+)
+async def test_direct_call_records_an_estimate_after_the_send(
+    providers_env: StartEnv, err: ProviderHTTPError, source: str
+) -> None:
+    """A decision or an embedding call (``ProviderHTTP``) that a transport
+    error ends after the send records an input estimate. A connection that
+    never sent the request costs nothing."""
+    env = await providers_env()
+    meter = env.component.meter
+    spec = CallSpec("a1", "openai", "decision", "gpt-4o-mini", "openai")
+    with pytest.raises(ProviderHTTPError):
+        async with meter.call(spec, TokenUsage(input_tokens=1000)):
+            raise err
+    [row] = await env.calls()
+    assert row["cost_source"] == source
+    if source == "estimated":
+        assert row["cost_pusd"] == min(1000 * INPUT_PUSD, int(row["reserved_pusd"]))
+    else:
+        assert row["cost_pusd"] == 0
+
+
+@pytest.mark.parametrize(
+    ("failure", "sent"),
+    [
+        (httpx2.ReadTimeout("slow"), True),
+        (httpx2.ReadError("reset"), True),
+        (httpx2.WriteError("broken pipe"), True),
+        (httpx2.RemoteProtocolError("closed"), True),
+        (httpx2.ConnectError("refused"), False),
+        (httpx2.ConnectTimeout("slow"), False),
+        (httpx2.PoolTimeout("busy"), False),
+    ],
+)
+async def test_provider_http_marks_an_error_after_the_send(
+    failure: Exception, sent: bool
+) -> None:
+    def fail(_request: httpx2.Request) -> httpx2.Response:
+        raise failure
+
+    config = ProvidersConfig(openai_api_key="sk-test")
+    keys = ConfigKeySource(config, env={})
+    async with httpx2.AsyncClient(transport=httpx2.MockTransport(fail)) as client:
+        http = ProviderHTTP(config, keys, client)
+        with pytest.raises(ProviderHTTPError) as info:
+            await http.post("openai", "https://api.openai.com/v1/embeddings", {})
+    assert info.value.sent is sent
+    assert info.value.status is None

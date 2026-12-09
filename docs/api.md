@@ -5592,12 +5592,15 @@ provider sends the reply in chunks as it makes them.
 | `chat_read_timeout_seconds` | `120` | The longest wait for the next chunk of a chat request, in seconds. A stream with no chunk for this time fails with a timeout, and the runtime retries the request. The connect timeout is 10 s. A value above `chat_request_timeout_seconds` is cut to that limit, and the app logs a warning at start. |
 | `chat_request_timeout_seconds` | `900` | The longest time for one chat request, in seconds. It includes all retries and the read of the whole reply. A request past this limit fails with `ModelRequestTimeout` and is not retried. A native compaction request (`/responses/compact`) does not stream: this value is its read timeout and its deadline. |
 
-A failed stream costs an estimate when it fails after the first chunk of
-the provider and has no usage (a read timeout, a cancel, the request
-limit): the input of the reservation at the uncached input rate, plus the
-streamed output estimate, at most the reservation (`cost_source`
-`estimated`, TASK-169). A stream that fails earlier, or with a provider
-error before any output, costs nothing. A request that the provider
+A failed call with no usage costs an estimate when the provider can have
+read it: a read timeout, a cancel or the request limit, before or after
+the first chunk, a transport error after the send, or an error event
+inside an open stream (TASK-169, TASK-175). The estimate is the input of
+the reservation at the uncached input rate, plus the streamed output
+estimate, at most the reservation (`cost_source` `estimated`). The same
+rule applies to an unstreamed request, with no output part. An HTTP error
+before the stream opens, or a connection that never sent the request,
+costs nothing. A request that the provider
 refuses (an HTTP 4xx status except 408, a spent quota or a rate limit)
 costs nothing (`cost_source` `refused`). An error event inside an open
 stream is not a refusal. A failed stream with usage costs
@@ -6616,9 +6619,10 @@ conversation turn of a code agent has the differences in the list below.
   - `price_table`: the meter computed the cost from the price table.
   - `reserved`: no price was known, so the reserved amount
     (`reserved_usd`) counts.
-  - `estimated` (TASK-169): the call ran, but the provider reported no
-    usage, for example a stream that a cancel, a timeout or a cut
-    connection ended after its first chunk, or a stream with no usage
+  - `estimated` (TASK-169, TASK-175): the call ran, but the provider
+    reported no usage, for example a stream that a cancel, a timeout or a
+    cut connection ended, a request that a cancel or a timeout ended, an
+    error event inside an open stream, or a stream with no usage
     event. The cost is an estimate, not the bill: the input tokens of the
     reservation at the uncached input rate, plus the streamed output
     estimate (`stream.estimate`), at most `reserved_usd`. The token fields
@@ -6628,9 +6632,10 @@ conversation turn of a code agent has the differences in the list below.
     limit, a rate limit, a rejected request (for example HTTP 400, 401,
     403 or 404) or another HTTP 4xx status, but not HTTP 408. An error
     event inside an open stream is not a refusal: the provider read the
-    input. With no output, such a call records `none`.
+    input. Such a call records `estimated` (TASK-175).
   - `none`: no usage is known and the reservation did not count, for
-    example a call that failed before the provider answered.
+    example a call that failed with an HTTP error, or a connection that
+    never sent the request.
 
   The meter writes `cost_usd` and `cost_source` once, when the call ends.
   Calls from before TASK-169 keep their values: a failed call of that time
