@@ -512,7 +512,7 @@ _DATA = r"""{
     ]
    }
   ],
-  "description": "Ask a chat model one question and get its text answer. The model can be any model that the app knows and that the installation setting allowed_models allows. It gets no tools and no history: put what it needs in 'question'. The call counts towards your budget. To choose a model, call llm.list_models: it gives the operator tier, prices and the measured cost, speed and errors of each model for each job. Compare models only for the same job. Use the lightest tier that can do the task.",
+  "description": "Ask a chat model one question and get its text answer. The model can be any model that the app knows and that the installation setting allowed_models allows. It gets no tools and no history: put what it needs in 'question'. The call counts towards your budget. To choose the model, call llm.list_models and compare the tier, prices and measured cost of models for the same job.",
   "writes": true
  },
  "llm.decide": {
@@ -609,7 +609,7 @@ _DATA = r"""{
     ]
    }
   ],
-  "description": "List the chat models that the app knows, for self.ask_model, a model handler or a job model: provider, model ID, context window, prices in USD per million tokens (input, output, cache read, cache write, or null), 'price_known' (false: a call usually fails with provider_error PriceUnknownError), reasoning support and efforts, the first-seen time, 'allowed' (false: the installation setting allowed_models refuses calls to it), and 'tier' (light, standard or heavy) and 'note': the judgement of the operator, or null. Optional filters: provider (openai, openrouter or anthropic), text (matches the ID or the name), reasoning (true: only models that take a reasoning effort), and limit (1 to 200, default 50). 'total' counts the matches before the limit; 'sources' gives the refresh time of each source. 'usage' gives the measured use of the model by all agents of this installation in the last 7 days (argument usage: 7d, 30d, or none for no figures), for each purpose (job, for example code_sub_agent; at most 5 purposes, or only the one of the argument purpose): calls, error_rate and errors by class (refusal, timeout, other), time to first token p50 and p90 in seconds, decode rate p50 in output tokens per second, USD per call (mean and p90, without estimated_calls), and the first and last date. A figure is null below 20 samples; 'usage' is null with no call. Compare models only for the same purpose. Read only: no model call, no cost.",
+  "description": "List the chat models that the app knows: provider, model ID, context window, prices (USD per million tokens, or null), 'price_known' (false: a call usually fails), reasoning efforts, 'allowed' (false: the setting allowed_models refuses it), the operator 'tier' (light, standard, heavy) and 'note', and 'usage': the measured use by all agents for each purpose (job) in the window of the argument usage (7d, 30d or none): calls, error rate and classes, time to first token, decode rate and USD per call, null below 20 samples. Compare models only for the same purpose. Filters: provider, text (ID or name), reasoning, purpose, limit (1 to 200, default 50). Read only, no cost.",
   "writes": false
  },
  "logs.errors": {
