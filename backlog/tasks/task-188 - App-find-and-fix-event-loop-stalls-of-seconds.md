@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-07 02:03'
-updated_date: '2026-12-09 08:31'
+updated_date: '2026-12-09 08:53'
 labels:
   - performance
   - app
@@ -49,4 +49,6 @@ Live evidence 2026-12-09 (live 0.5.65, up since 2026-12-07): 3 loop stalls overn
 
 2026-12-09 fix (branch loop-stalls): new scheduler/jobstore.py WriteBehindJobStore. APScheduler reads and changes the jobs in memory; one writer thread writes a dirty map (one row or removal per job ID) to the same apscheduler_jobs table in one transaction. The start reads the file in a thread; the stop closes the writer in a thread. The pickle of each job state runs on the loop (small). A write of 1 s or more logs a warning that names the job store writer. Crash window: changes not yet written (milliseconds) are lost; the next start can repeat the last run of a job under the missed-run policy.
 Other blocking calls (search 2026-12-09): skills/fetch.py measured the clone size (os.walk) on the loop every 0.25 s during a skill import: moved to a thread. Not fixed here (CPU work in pydantic_ai_harness, not file I/O, and a thread does not help under the GIL): FileStepStore.save_snapshot dumps and re-parses the whole history on the loop at each model cycle; latest_snapshot validates the whole history on the loop at each turn start; the ConversationSearch tool parses and validates all kept snapshots on the loop; pipeline turn finish dumps one turn's messages. These match AC2 of this task and need a separate fix (process pool or a smaller parse).
+
+2026-12-09: the slow-commit tests run LoopWatch (0.5 s threshold): no stall with the write-behind store; with SQLAlchemyJobStore a stall whose stack names the job store commit. Remaining file I/O on the loop, not fixed here: repos/accepted.py read_record/store_record (per guard check or accept; small JSON) and the rmtree of the TemporaryDirectory in skills/fetch.py (per skill import). Commits f77342f4, 109bfbba on loop-stalls.
 <!-- SECTION:NOTES:END -->
