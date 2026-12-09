@@ -12,10 +12,10 @@ definition can validate its ``kind`` field against the registry.
 
 from __future__ import annotations
 
-from collections.abc import Iterator
-from dataclasses import dataclass
+from collections.abc import Callable, Iterator
+from dataclasses import dataclass, field
 from enum import StrEnum
-from typing import Protocol
+from typing import Any, Protocol
 
 
 class Feature(StrEnum):
@@ -50,17 +50,11 @@ class Feature(StrEnum):
     SUB_AGENT = "sub_agent"
     # The agent has an analysis workspace with output files.
     ANALYSIS_WORKSPACE = "analysis_workspace"
-    # The definition takes ``operator_instructions``.
-    OPERATOR_INSTRUCTIONS = "operator_instructions"
-    # The definition takes the mode ``shadow``.
+    # The definition takes the mode ``shadow``. It is a value of the field
+    # ``mode``, so it is a feature and not a definition field.
     SHADOW_MODE = "shadow_mode"
     # The definition takes the concurrency mode ``parallel``.
     PARALLEL = "parallel"
-    # The definition takes ``library_skills``.
-    LIBRARY_SKILLS = "library_skills"
-    # The definition sets a model for each job (``models.jobs``), not one
-    # summary model (``models.summary``).
-    JOB_MODELS = "job_models"
 
 
 @dataclass(frozen=True, slots=True)
@@ -70,21 +64,65 @@ class HarnessDescriptor:
     ``kind`` is the value of the field ``kind`` of an agent definition.
     ``title`` is a short name for people. ``features`` holds the features
     of the kind.
+
+    ``definition_fields`` holds the paths of the harness fields that the
+    kind takes, for example ``models.jobs``. A **harness field** is a
+    definition field that only some harnesses take: the path of a field
+    in ``HARNESS_FIELDS``. A definition of the kind cannot set a harness
+    field that the kind does not take.
+
+    The UI reads the other data. ``hidden_fields`` holds the paths (or
+    path prefixes) of common fields that the harness does not read: the
+    definition view hides them. ``tabs`` names the screens of the harness
+    below the Code tab, the first one first. ``commands`` names the chat
+    commands that only this harness has. ``new_agent_default`` marks the
+    harness that the New agent button makes.
+
+    ``prerequisite`` is the check of an install for the harness. The app
+    calls it once at start with its configuration
+    (``DescriptorRegistry.check``). It returns ``None`` when the install
+    can run the harness, else one short sentence for the operator. With no
+    check, the harness is always available.
     """
 
     kind: str
     title: str
     features: frozenset[Feature] = frozenset()
+    definition_fields: frozenset[str] = frozenset()
+    hidden_fields: tuple[str, ...] = ()
+    tabs: tuple[str, ...] = ()
+    commands: tuple[str, ...] = ()
+    new_agent_default: bool = False
+    prerequisite: Callable[[Any], str | None] | None = field(
+        default=None, compare=False, repr=False
+    )
+
+    def __post_init__(self) -> None:
+        unknown = self.definition_fields - HARNESS_FIELDS
+        if unknown:
+            msg = f"not a harness field: {', '.join(sorted(unknown))}"
+            raise ValueError(msg)
 
     def has(self, feature: Feature) -> bool:
         """True if the harness has ``feature``."""
         return feature in self.features
+
+    def takes(self, path: str) -> bool:
+        """True if the kind takes the harness field ``path``."""
+        return path in self.definition_fields
 
     def owns(self, item: HasKind) -> bool:
         """True if ``item`` is of the kind of this harness. Only the
         components of the harness itself ask this; the surface asks for a
         feature."""
         return item.kind == self.kind
+
+
+# The harness fields: the definition fields that only some harnesses take.
+# ``HarnessDescriptor.definition_fields`` names the ones of a harness.
+HARNESS_FIELDS = frozenset(
+    {"operator_instructions", "library_skills", "models.jobs", "models.summary"}
+)
 
 
 class HasKind(Protocol):
@@ -106,6 +144,8 @@ class DescriptorRegistry:
 
     def __init__(self) -> None:
         self._by_kind: dict[str, HarnessDescriptor] = {}
+        # The reason of each unavailable harness, from the last ``check``.
+        self._unavailable: dict[str, str] = {}
 
     def register(self, descriptor: HarnessDescriptor) -> None:
         """Add ``descriptor``. Raise ``ValueError`` if its kind is taken."""
@@ -117,6 +157,23 @@ class DescriptorRegistry:
     def unregister(self, kind: str) -> None:
         """Remove the descriptor of ``kind``, if there is one."""
         self._by_kind.pop(kind, None)
+        self._unavailable.pop(kind, None)
+
+    def check(self, config: Any) -> None:
+        """Run the prerequisite check of each harness with the app
+        configuration, and keep the result. The app calls it at start."""
+        self._unavailable = {}
+        for descriptor in self._by_kind.values():
+            if descriptor.prerequisite is None:
+                continue
+            reason = descriptor.prerequisite(config)
+            if reason is not None:
+                self._unavailable[descriptor.kind] = reason
+
+    def unavailable_reason(self, kind: str) -> str | None:
+        """Why this install cannot run the harness of ``kind``, or ``None``
+        when it can. A harness is available until a check says no."""
+        return self._unavailable.get(kind)
 
     def get(self, kind: str) -> HarnessDescriptor:
         """The descriptor of ``kind``. Raise ``UnknownKindError``."""
@@ -146,6 +203,21 @@ class DescriptorRegistry:
         found = self._by_kind.get(item.kind)
         return found is not None and feature in found.features
 
+    def takes(self, item: HasKind, path: str) -> bool:
+        """True if the harness of ``item`` takes the harness field
+        ``path``. An unknown kind takes no harness field."""
+        found = self._by_kind.get(item.kind)
+        return found is not None and found.takes(path)
+
+    def default_kind(self) -> str | None:
+        """The kind of the default harness: the first harness with
+        ``new_agent_default``, else the first harness. The UI falls back to
+        an available harness when this one is unavailable."""
+        for descriptor in self._by_kind.values():
+            if descriptor.new_agent_default:
+                return descriptor.kind
+        return next(iter(self._by_kind), None)
+
 
 # The descriptor registry of the app. The built-in harnesses register in
 # ``hagent_app.harness.kinds``.
@@ -155,3 +227,8 @@ DESCRIPTORS = DescriptorRegistry()
 def has(item: HasKind, feature: Feature) -> bool:
     """True if the harness of ``item`` has ``feature``."""
     return DESCRIPTORS.has(item, feature)
+
+
+def takes(item: HasKind, path: str) -> bool:
+    """True if the harness of ``item`` takes the harness field ``path``."""
+    return DESCRIPTORS.takes(item, path)

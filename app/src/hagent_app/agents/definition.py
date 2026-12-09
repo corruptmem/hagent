@@ -1120,7 +1120,7 @@ class AgentDefinition(_Model):
     @model_validator(mode="after")
     def _check_library(self) -> Self:
         names = self.library_skills or ()
-        if names and not DESCRIPTORS.has(self, Feature.LIBRARY_SKILLS):
+        if names and not DESCRIPTORS.takes(self, "library_skills"):
             msg = "library_skills is only for agents of the kind 'code'"
             raise ValueError(msg)
         if len(set(names)) != len(names):
@@ -1132,11 +1132,11 @@ class AgentDefinition(_Model):
     def _check_models(self) -> Self:
         """The job models are for code agents, the summary model is for
         pipeline agents (TASK-143)."""
-        if self.models.jobs.items() and not DESCRIPTORS.has(self, Feature.JOB_MODELS):
+        if self.models.jobs.items() and not DESCRIPTORS.takes(self, "models.jobs"):
             msg = "models.jobs is only for agents of the kind 'code'"
             raise ValueError(msg)
-        if self.models.summary is not None and DESCRIPTORS.has(
-            self, Feature.JOB_MODELS
+        if self.models.summary is not None and not DESCRIPTORS.takes(
+            self, "models.summary"
         ):
             msg = (
                 "models.summary is only for pipeline agents: a code agent "
@@ -1147,8 +1147,8 @@ class AgentDefinition(_Model):
 
     @model_validator(mode="after")
     def _check(self) -> Self:
-        if self.operator_instructions is not None and not DESCRIPTORS.has(
-            self, Feature.OPERATOR_INSTRUCTIONS
+        if self.operator_instructions is not None and not DESCRIPTORS.takes(
+            self, "operator_instructions"
         ):
             msg = "operator_instructions is only for agents of the kind 'code'"
             raise ValueError(msg)

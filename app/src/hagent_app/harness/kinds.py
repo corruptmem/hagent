@@ -22,6 +22,9 @@ PIPELINE = HarnessDescriptor(
             Feature.PARALLEL,
         }
     ),
+    definition_fields=frozenset({"models.summary"}),
+    tabs=("pipeline", "rules", "versions", "workspace"),
+    commands=("review",),
 )
 
 # The code harness (ADR 2026-11-28): a Python entry function in a git
@@ -39,12 +42,37 @@ CODE = HarnessDescriptor(
             Feature.CLIENT_LIBRARY,
             Feature.DECLARATIONS,
             Feature.PINS,
-            Feature.OPERATOR_INSTRUCTIONS,
             Feature.SHADOW_MODE,
-            Feature.LIBRARY_SKILLS,
-            Feature.JOB_MODELS,
         }
     ),
+    definition_fields=frozenset(
+        {"operator_instructions", "library_skills", "models.jobs"}
+    ),
+    # The common fields that the code runtime does not read
+    # (design-code-first section 18): pipeline parts, sub-agents, the
+    # private memory, the analysis workspace and retrieval into the prompt.
+    # ``sandbox.runs_per_turn`` stays: each test run of a code turn counts.
+    hidden_fields=(
+        "guardrails.max_pipeline_changes_per_day",
+        "guardrails.sub_agent_depth",
+        "guardrails.rollback",
+        "tools.memory",
+        "tools.manage",
+        "tools.skill",
+        "tools.workspace",
+        "tools.sandbox",
+        "workspace.eviction",
+        "tool_results",
+        "history",
+        "skills",
+        "retrieval",
+        "knowledge.inject_main",
+        "budget.max_tokens",
+        "summary",
+    ),
+    tabs=("repository",),
+    commands=("goal", "plan", "shadow", "live"),
+    new_agent_default=True,
 )
 
 # The kind of a definition with no ``kind`` field.
