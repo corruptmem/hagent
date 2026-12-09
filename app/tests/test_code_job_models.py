@@ -133,6 +133,8 @@ def test_the_chat_compaction_job_writes_the_epoch_summary() -> None:
     class _Agent:
         def __init__(self, d: AgentDefinition) -> None:
             self.definition = d
+            # TASK-82.2: no runtime settings, so the definition.
+            self.effective = d
 
     code = _code(jobs={"chat_compaction": NANO})
     assert summary_model_ref(_Agent(code)).model == "gpt-5-nano"  # type: ignore[arg-type]

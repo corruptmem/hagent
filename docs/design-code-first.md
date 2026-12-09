@@ -591,6 +591,95 @@ new file hash carries the note `note: the [goal] table is ignored ...`.
 `[tools].llm_hidden` and `[index].exclude` are checked and stored only.
 The conversation (TASK-66.8) and the index (TASK-66.10) use them.
 
+**Runtime settings (TASK-82.2).** The `[runtime]` table holds the
+**runtime settings**: the settings that say how the agent does its work
+inside the limits of the operator.
+
+```toml
+[runtime.models]
+chat = { provider = "anthropic", model = "claude-sonnet-5-5", reasoning_effort = "medium" }
+cache_lifetime = "1h"
+
+[runtime.concurrency]
+mode = "queued"                 # queued | single | restart
+queue_size = 10
+coalesce = true
+coalesce_sources = ["event", "schedule"]
+coalesce_max_changes = 100
+
+[runtime.on_failure]
+mode = "last_result"            # last_result | fixed (with value) | no_change | error
+
+[runtime.scheduling]
+min_interval_seconds = 60
+max_schedules = 20
+debounce_seconds = 5
+
+[runtime.tool_results]
+threshold_chars = 8000          # a tool result above it goes to the spill store
+```
+
+Each key is one **field**, for example `concurrency.queue_size`.
+`on_failure` is one field: its mode and its value depend on each other.
+The field models of the definition check each value
+(`agents/runtime.py`). A field that the file does not set takes the
+default of the app. A new agent takes its chat model from the definition
+until its file sets `runtime.models.chat`.
+
+The app checks each field apart. A field that is not valid never makes
+the file invalid:
+
+- The field keeps its last valid value. With no last valid value, the
+  default of the app applies.
+- The rest of the file applies.
+- The app records the repository event `agent_toml_runtime_invalid` once
+  for each file hash, and starts one error turn. The fingerprint is
+  `agent_toml:runtime`. The message names each field.
+- When all fields are valid again, the app records
+  `agent_toml_runtime_valid`. A file that breaks again later starts a new
+  error turn, also when it has the hash of the earlier bad file.
+
+At a reload point, the app checks each field against the same rules as an
+operator save of a definition, and against fixed ceilings of the app
+(`agents/runtime.py`):
+
+- The chat model passes the installation list of allowed models and the
+  known models of the app (TASK-157). The cache lifetime passes the
+  lifetime table of the chat model.
+- `concurrency.mode = "parallel"` needs a harness with parallel runs. The
+  code harness has none.
+- `scheduling.min_interval_seconds` is at least 10.
+  `scheduling.max_schedules` is at most 500.
+- `tool_results.threshold_chars` is at most 200,000.
+
+The ceilings only catch a runaway value. The daily budget stays with the
+operator, so a costly model is still bounded.
+
+The trigger checks of the same reload use the scheduling limits of the
+file under check, not of the definition. The apply of the triggers uses
+the same limits: the app stores the new runtime only after the triggers.
+
+A file from before TASK-82.2 holds the old values in `[core]` and has no
+`[runtime]` table. The repository sync moves them into `[runtime]` once.
+A reload before that sync (for example the prestart of the app) reads the
+old values of `[core]` as the runtime. So the agent keeps its old values
+from the first reload on, and the reload after the sync changes no
+setting.
+
+The last valid version stores the value of each valid field
+(`runtime` in `code_declarations`). Each agent read of the app
+(`agents/store.py`) adds these values to the agent as `Agent.runtime`.
+The readers of the moved settings read `Agent.effective`: the definition
+with the values of the agent in place. A change of a runtime field adds a
+change line (`- setting changed: runtime.concurrency.queue_size (4)`) to
+`agent_toml_applied`. The app then publishes the change event
+`agents`/`runtime`, so that the scheduler reads the agent again. This
+action starts no repository sync, no build and no reload.
+
+The conversation turn takes the threshold of the spill store from
+`tool_results.threshold_chars`. A spilled result lives until the end of the
+turn, so a code agent has no retention setting.
+
 ## 7. Operator settings and protected files
 
 TASK-109 replaces the protected files of this section. `core.toml` is
@@ -607,16 +696,17 @@ short form. Sections 7.1 and 7.2 describe the earlier design.
 
 | Setting | Owner | Where |
 |---|---|---|
-| Models: conversation model, job models (TASK-143, before: summary model). LLM and decision calls from Python take any model that the app knows and that the installation setting `allowed_models` allows (TASK-157) | Operator | `core.toml` |
+| Models: job models (TASK-143, before: summary model). TASK-82.2 moved the conversation model to the agent. LLM and decision calls from Python take any model that the app knows and that the installation setting `allowed_models` allows (TASK-157) | Operator | `core.toml` |
 | Budgets: daily cost, cost of one turn, cost of the LLM calls of one invocation | Operator | `core.toml` |
 | Limits: invocation wall time, CPU time and memory of the worker (TASK-82.1: the other worker limits, such as tool calls per invocation, are fixed internal limits) | Operator | `core.toml` |
 | Scopes: HA scope, tool groups, knowledge store attachments, peers | Operator | `core.toml` |
 | Outputs allowlist: the maximum number of outputs, and optional allowed key patterns and platforms | Operator | `core.toml` |
 | Approval rules (removed by TASK-159) | Operator | `core.toml` |
-| Concurrency mode, queue size, coalescing | Operator | `core.toml` |
-| On-failure result | Operator | `core.toml` |
+| Concurrency mode, queue size, coalescing (TASK-82.2) | Agent | `[runtime]` of `agent.toml` |
+| On-failure result (TASK-82.2) | Agent | `[runtime]` of `agent.toml` |
 | Mode: `live` or `shadow` | Operator | the app database only (TASK-147): not in the agent repository |
-| Scheduling limits: minimum interval, maximum schedules and subscriptions | Operator | `core.toml` |
+| Scheduling limits: minimum interval, maximum triggers, debounce, inside fixed ceilings of the app (TASK-82.2) | Agent | `[runtime]` of `agent.toml` |
+| Chat model, cache lifetime and tool-result threshold (TASK-82.2). The chat model of the definition is the first chat model of a new agent | Agent | `[runtime]` of `agent.toml` |
 | Remote URL and push on or off | Operator | `core.toml` (the secret stays in the secret store) |
 | Python environment | Operator | `env/pyproject.toml`, `env/uv.lock` |
 | Entry function name | Agent | `agent.toml` |

@@ -58,9 +58,19 @@ from pydantic import (
 )
 
 from hagent_app.agents.definition import Cron
+from hagent_app.agents.runtime import (
+    FIELDS as RUNTIME_FIELDS,
+)
+from hagent_app.agents.runtime import (
+    RUNTIME_KEY,
+    TABLES,
+    check_field,
+    field_error,
+)
 from hagent_app.inputs.spec import parse_spec as parse_input_spec
 from hagent_app.outputs.spec import MAX_DEVICES, DeviceSpec, OutputSpec
 from hagent_app.repos.render import CORE_KEY, JUDGE_KEY
+from hagent_app.repos.runtime_rewrite import old_core, runtime_values
 from hagent_app.repos.trigger_rewrite import (
     OLD_NAMES,
     WAKE_EVERY_SECONDS,
@@ -382,6 +392,13 @@ class Declarations:
     # Notes for the agent about a valid file, for example an ignored table.
     # The stored form leaves them out.
     notes: tuple[str, ...] = field(default=(), compare=False)
+    # The runtime settings of ``[runtime]`` (TASK-82.2): the JSON value of
+    # each valid field (``agents/runtime.py``). ``runtime_errors`` holds a
+    # message for each field that is not valid: the field keeps its last
+    # valid value (``code/declarations.py``). The stored form leaves the
+    # messages out.
+    runtime: Mapping[str, Any] = field(default_factory=dict)
+    runtime_errors: tuple[Message, ...] = field(default=(), compare=False)
 
     @property
     def required_outputs(self) -> dict[str, int]:
@@ -408,6 +425,7 @@ class Declarations:
             "freshness": {STALE_FIELD: self.stale_after_seconds},
             "output_stale_after": dict(self.output_stale_after),
             "devices": {k: dict(v) for k, v in self.devices.items()},
+            RUNTIME_KEY: dict(self.runtime),
         }
 
     @classmethod
@@ -438,6 +456,7 @@ class Declarations:
                 for k, v in (data.get("output_stale_after") or {}).items()
             },
             devices=dict(data.get("devices") or {}),
+            runtime=dict(data.get(RUNTIME_KEY) or {}),
         )
 
 
@@ -653,7 +672,20 @@ def parse(data: bytes) -> Declarations | Invalid:  # noqa: PLR0911, PLR0912 - on
         # A file before TASK-160 (its core holds wake_up) keeps the default
         # wake of 24 hours, also with no old name.
         before = before_triggers(raw)
+        core = raw.get(CORE_KEY)
         raw = {k: v for k, v in raw.items() if k not in (CORE_KEY, JUDGE_KEY)}
+        # TASK-82.2: each field of [runtime] is checked apart. A field that
+        # is not valid never makes the file invalid.
+        table = raw.pop(RUNTIME_KEY, None)
+        runtime: dict[str, Any]
+        runtime_errors: tuple[Message, ...]
+        if table is None and isinstance(core, dict) and old_core(core):
+            # A file before TASK-82.2 that the repository sync did not move
+            # yet: its [core] holds the old values. They apply until the
+            # sync moves them into [runtime] (repos/runtime_rewrite.py).
+            runtime, runtime_errors = runtime_values(core), ()
+        else:
+            runtime, runtime_errors = runtime_of(table)
         named = any(name in raw for name in OLD_NAMES)
         raw, old = old_names(raw, before)
         if old:
@@ -665,9 +697,60 @@ def parse(data: bytes) -> Declarations | Invalid:  # noqa: PLR0911, PLR0912 - on
         checked = _checked(digest, model)
     except RecursionError:
         return Invalid(digest, (Message(FILE_NAME, _DEEP),))
-    if notes and isinstance(checked, Declarations):
-        return replace(checked, notes=(*notes, *checked.notes))
+    if isinstance(checked, Declarations):
+        checked = replace(
+            checked,
+            notes=(*notes, *checked.notes),
+            runtime=runtime,
+            runtime_errors=runtime_errors,
+        )
     return checked
+
+
+_NOT_A_TABLE = "takes a table"
+
+
+def runtime_of(table: Any) -> tuple[dict[str, Any], tuple[Message, ...]]:
+    """The valid fields of the ``[runtime]`` table and a message for each
+    field that is not valid (TASK-82.2). ``None`` (no table) gives no field
+    and no message."""
+    values: dict[str, Any] = {}
+    found: list[Message] = []
+    if table is None:
+        return values, ()
+    if not isinstance(table, dict):
+        return values, (Message(RUNTIME_KEY, _NOT_A_TABLE),)
+    for name, part in table.items():
+        loc = f"{RUNTIME_KEY}.{name}"
+        if name not in TABLES:
+            found.append(Message(loc, "not a runtime setting"))
+            continue
+        keys = TABLES[name]
+        if not keys:
+            # The table is one field (on_failure).
+            _runtime_field(name, part, values, found)
+            continue
+        if not isinstance(part, dict):
+            found.append(Message(loc, _NOT_A_TABLE))
+            continue
+        for key, value in part.items():
+            if key not in keys:
+                found.append(Message(f"{loc}.{key}", "not a runtime setting"))
+                continue
+            _runtime_field(f"{name}.{key}", value, values, found)
+    ordered = {p: values[p] for p in RUNTIME_FIELDS if p in values}
+    return ordered, tuple(found[:MAX_MESSAGES])
+
+
+def _runtime_field(
+    path: str, value: Any, values: dict[str, Any], found: list[Message]
+) -> None:
+    """Check one runtime field: its value into ``values``, or a message
+    into ``found``."""
+    try:
+        values[path] = check_field(path, value)
+    except ValidationError as err:
+        found.append(Message(f"{RUNTIME_KEY}.{path}", field_error(err)))
 
 
 def _checked(digest: str, model: AgentToml) -> Declarations | Invalid:

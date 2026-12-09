@@ -950,7 +950,7 @@ class SchedulerComponent:
         last = await self._db.run(lambda c: store.last_scheduled_run(c, agent.id))
         if last is None:
             return None
-        minimum = agent.definition.scheduling.min_interval_seconds
+        minimum = agent.effective.scheduling.min_interval_seconds
         left = minimum - (self._clock() - _parse(last)).total_seconds()
         return left if left > 0 else None
 
@@ -1255,7 +1255,7 @@ class SchedulerComponent:
     def _check_schedule(self, agent: Agent, spec: Mapping[str, Any]) -> str | None:
         """Check the time limits of a schedule. Return the timer due time."""
         now = self._clock()
-        minimum = agent.definition.scheduling.min_interval_seconds
+        minimum = agent.effective.scheduling.min_interval_seconds
         kind = time_kind(spec)
         if kind == "timer":
             if "delay_seconds" in spec:
@@ -1295,7 +1295,7 @@ class SchedulerComponent:
             )
         return None
 
-    async def create_item(
+    async def create_item(  # noqa: PLR0913 - keyword-only options
         self,
         agent_id: str,
         kind: str,
@@ -1303,15 +1303,19 @@ class SchedulerComponent:
         *,
         guard: Guard | None = None,
         declared_id: str | None = None,
+        limits: Agent | None = None,
     ) -> dict[str, Any]:
         """Create a trigger, within the definition limits.
 
         ``guard`` runs in the same database call as the insert.
         ``declared_id`` is the ID of the item in agent.toml (task-66.6).
+        ``limits`` is the agent whose scheduling limits apply, for the
+        sync of a new agent.toml whose runtime is not stored yet
+        (TASK-82.2). Else the stored agent applies.
         """
-        agent = await self._agent(agent_id)
+        agent = limits if limits is not None else await self._agent(agent_id)
         run_at = self._check_spec(agent, spec)
-        limit = agent.definition.scheduling.max_schedules
+        limit = agent.effective.scheduling.max_schedules
         now = _iso(self._clock())
 
         def insert(conn: Any) -> store.Item:
@@ -1338,7 +1342,7 @@ class SchedulerComponent:
         await self._activate(item)
         return self._public(item)
 
-    async def update_item(
+    async def update_item(  # noqa: PLR0913 - keyword-only options
         self,
         agent_id: str,
         kind: str,
@@ -1346,10 +1350,12 @@ class SchedulerComponent:
         spec: Mapping[str, Any],
         *,
         guard: Guard | None = None,
+        limits: Agent | None = None,
     ) -> dict[str, Any]:
         """Replace the spec of an item that the agent owns.
 
-        ``guard`` runs in the same transaction as the update.
+        ``guard`` runs in the same transaction as the update. ``limits``
+        is as for ``create_item``.
 
         A **protected** item (``spec.protected``, set by the review handover
         of task-51.3) keeps its cadence: the agent itself (the ``self``
@@ -1365,7 +1371,7 @@ class SchedulerComponent:
                 "from your old review loop; only the user can change its "
                 "cadence. You can turn it off or delete it.",
             )
-        agent = await self._agent(agent_id)
+        agent = limits if limits is not None else await self._agent(agent_id)
         run_at = self._check_spec(agent, spec)
         now = _iso(self._clock())
 
@@ -1451,7 +1457,7 @@ class SchedulerComponent:
     def _debounce(self, agent_id: str, spec: Mapping[str, Any]) -> float:
         """The debounce of an event trigger: the definition value is a floor."""
         agent = self._agents.get(agent_id)
-        floor = 0.0 if agent is None else agent.definition.scheduling.debounce_seconds
+        floor = 0.0 if agent is None else agent.effective.scheduling.debounce_seconds
         return max(float(spec.get("debounce_seconds") or 0.0), floor)
 
     def _index(self, item: store.Item) -> None:

@@ -716,6 +716,41 @@ describe("model picker", () => {
     ).toMatchObject({ model: "gpt-6.2-sol", reasoning_effort: "high" });
   });
 
+  it("shows the chat model of the runtime, not the definition seed", async () => {
+    // TASK-82.2: agent.toml sets the chat model; the definition holds only
+    // the seed of a new agent.
+    chatApi({
+      agent: {
+        ...codeAgent(),
+        runtime: {
+          values: {
+            "models.chat": { provider: "openai", model: "gpt-6.2-sol" },
+          },
+          effective: {
+            "models.chat": {
+              provider: "openai",
+              model: "gpt-6.2-sol",
+              reasoning_effort: "low",
+            },
+          },
+        },
+      },
+    });
+    renderApp(`/agents/${AGENT_ID}/chat`);
+    const chip = await screen.findByRole("button", { name: /Model:/ });
+    await waitFor(() => {
+      expect(chip).toHaveTextContent("gpt-6.2-sol");
+    });
+    expect(chip).not.toHaveTextContent("gpt-5-mini");
+    await userEvent.click(chip);
+    const picker = screen.getByRole("dialog", {
+      name: "Model of your messages",
+    });
+    expect(
+      within(picker).getByRole("button", { name: /Agent default/ }),
+    ).toHaveTextContent("gpt-6.2-sol · low");
+  });
+
   it("sends no model field after a reset to the agent default", async () => {
     window.localStorage.setItem(
       `hagent.model.${AGENT_ID}`,

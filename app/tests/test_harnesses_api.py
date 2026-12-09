@@ -48,16 +48,20 @@ async def test_the_route_lists_each_harness(api: Api) -> None:  # noqa: F811
         "models.jobs",
         "operator_instructions",
     ]
-    assert code["other_fields"] == [
-        "budget.max_tokens",
-        "budget.max_tool_calls",
-        "models.summary",
+    # TASK-82.2: a code agent sets the runtime settings in agent.toml.
+    runtime = [
+        "concurrency",
+        "models.cache_lifetime",
+        "on_failure",
+        "scheduling",
+        "tool_results",
     ]
-    assert pipeline["definition_fields"] == [
-        "budget.max_tokens",
-        "budget.max_tool_calls",
-        "models.summary",
-    ]
+    assert code["other_fields"] == sorted(
+        ["budget.max_tokens", "budget.max_tool_calls", "models.summary", *runtime]
+    )
+    assert pipeline["definition_fields"] == sorted(
+        ["budget.max_tokens", "budget.max_tool_calls", "models.summary", *runtime]
+    )
     assert "conversation" in code["features"]
     assert code["tabs"] == ["repository"]
     assert pipeline["tabs"][0] == "pipeline"
@@ -66,7 +70,8 @@ async def test_the_route_lists_each_harness(api: Api) -> None:  # noqa: F811
     assert code["unavailable_reason"] is None
     machine = by_kind["machine"]
     assert machine["new_agent_order"] < code["new_agent_order"]
-    assert machine["definition_fields"] == ["operator_instructions"]
+    # The machine has no agent.toml: it keeps the runtime settings.
+    assert machine["definition_fields"] == sorted(["operator_instructions", *runtime])
     assert "conversation" not in machine["features"]
 
 

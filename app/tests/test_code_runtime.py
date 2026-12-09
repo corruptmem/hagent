@@ -55,6 +55,7 @@ from hagent_app.sandbox.seccomp import seccomp_filter, userns_prefix
 from hagent_app.sandbox.service import SandboxUids, effective_limits
 from helpers.code import Rig, make_rig
 from helpers.router import make_router
+from helpers.runtime import seed_runtime
 from helpers.wait import wait_until
 
 MIB = 1024 * 1024
@@ -1142,7 +1143,12 @@ def _router_ctx(rig: Rig) -> AppContext:
 async def test_the_router_runs_a_code_agent_and_applies_on_failure(
     rig: Rig,
 ) -> None:
-    agent = await rig.add_agent(on_failure={"mode": "fixed", "value": "safe"})
+    # TASK-82.2: the agent sets its on-failure result in [runtime]. The rig
+    # has no declaration sync: the seed is the last valid version.
+    agent = await rig.add_agent()
+    agent = await seed_runtime(
+        rig.db, agent, {"on_failure": {"mode": "fixed", "value": "safe"}}
+    )
     rig.handler(
         agent,
         code("""

@@ -158,7 +158,7 @@ def _set_merge(
     Only the agent lane in mode ``queued`` merges. A conversation lane and
     the other modes never merge.
     """
-    concurrency = agent.definition.concurrency
+    concurrency = agent.effective.concurrency
     lane.max_changes = concurrency.coalesce_max_changes
     if (
         request.conversation_id
@@ -1097,7 +1097,7 @@ class RouterComponent:
             # message of a code agent that the budget holds frees the
             # queue (TASK-151, ``_release``).
             return "queued", self._config.assist_queue_size
-        concurrency = agent.definition.concurrency
+        concurrency = agent.effective.concurrency
         if request.source == PEER_SOURCE and concurrency.mode == "restart":
             # A peer message never cancels the work of another agent
             # (task-55): it waits as in mode queued.
@@ -1502,7 +1502,7 @@ class RouterComponent:
             agent = await self._agents().get(job.request.agent_id)
         # No caller waits for a fork (task-58), so ``on_failure`` does not
         # apply: a failed fork never shows the result of another one.
-        definition = None if agent is None or job.fork else agent.definition
+        definition = None if agent is None or job.fork else agent.effective
         result = await fallback_result(
             self._db(),
             self._result(job, "fallback", **fields),
@@ -1565,12 +1565,15 @@ class RouterComponent:
                     dry_run=row.dry_run,
                     source=row.request.source,
                 )
+                definition = None if version is None or fork else version.definition
+                if definition is not None:
+                    # The runtime settings of the agent (TASK-82.2) hold the
+                    # on-failure result of a code agent.
+                    current = await reader.get(row.request.agent_id)
+                    if current is not None and current.runtime is not None:
+                        definition = current.runtime.apply(definition)
                 result = await fallback_result(
-                    db,
-                    base,
-                    row.request,
-                    None if version is None or fork else version.definition,
-                    "app_restart",
+                    db, base, row.request, definition, "app_restart"
                 )
                 result = await self._finish(result)
                 if fork:

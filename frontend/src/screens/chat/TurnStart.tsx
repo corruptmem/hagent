@@ -584,6 +584,8 @@ function ResumeSection({
 
 const OP_TONE: Record<string, Tone> = {
   added: "success",
+  // A runtime setting that the agent set for the first time (TASK-82.2).
+  set: "success",
   changed: "warning",
   removed: "error",
 };

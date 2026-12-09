@@ -505,6 +505,8 @@ class CodeComponent:
             tool_names=tool_names,
             time_zone=lambda: self._time_zone,
             inputs=lambda: inputs,
+            definition_check=lambda: self.definition_check,
+            events=self._events,
         )
 
         return RuntimeParts(

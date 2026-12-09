@@ -35,6 +35,7 @@ from hagent_app.tools import registry as registry_module
 from hagent_app.tools.registry import HARegistry
 from helpers.code import Rig, make_rig
 from helpers.router import make_router
+from helpers.runtime import seed_runtime
 from helpers.tools import harness
 from test_code_wakes import Env, _make_env
 from test_router import FakeTurns, context
@@ -293,7 +294,12 @@ async def test_an_event_waits_for_ha_and_ends_with_the_outage_code(
 ) -> None:
     rig, outage = outage_rig
     monkeypatch.setattr(router_outage, "HA_WAIT_SECONDS", 0.2)
-    agent = await rig.add_agent(on_failure={"mode": "fixed", "value": "safe"})
+    # TASK-82.2: the agent sets its on-failure result in [runtime]. HA is
+    # down, so no reload applies the file: the seed is the last valid one.
+    agent = await rig.add_agent()
+    agent = await seed_runtime(
+        rig.db, agent, {"on_failure": {"mode": "fixed", "value": "safe"}}
+    )
     rig.handler(agent, FAILING)
     outage.down = True
     router = make_router(turns=None)

@@ -149,9 +149,13 @@ def core_data(definition: AgentDefinition) -> dict[str, Any]:
     for name in NOT_IN_CORE:
         data.pop(name, None)
     for section, field in JSON_FIELDS:
-        value = data[section].get(field)
+        # A kind can leave a section out (TASK-82.2: on_failure).
+        part = data.get(section)
+        if not isinstance(part, dict):
+            continue
+        value = part.get(field)
         if value is not None:
-            data[section][field] = json.dumps(value, sort_keys=True, ensure_ascii=False)
+            part[field] = json.dumps(value, sort_keys=True, ensure_ascii=False)
     return data
 
 

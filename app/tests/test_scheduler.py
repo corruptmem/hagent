@@ -35,6 +35,7 @@ from helpers.agents import definition
 from helpers.fake_ha import FakeHA
 from helpers.home import populate
 from helpers.router import with_pipeline_tools
+from helpers.runtime import seed_runtime
 from helpers.wait import wait_until
 
 HEX = "0123456789abcdef" * 2
@@ -1285,8 +1286,10 @@ async def test_a_failed_conversation_wake_records_its_real_status(
 
     async with scheduler_env(home, tmp_path) as env:
         env.scheduler.conversation = sink
-        agent = await env.agent(
-            kind="code", scheduling__debounce_seconds=0, **READ_HALL
+        agent = await env.agent(kind="code", **READ_HALL)
+        # TASK-82.2: a code agent sets its debounce floor in [runtime].
+        agent = await seed_runtime(
+            env.ctx.db, agent, {"scheduling.debounce_seconds": 0.0}
         )
         await env.scheduler.create_item(
             agent.id,

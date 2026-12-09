@@ -175,7 +175,7 @@ def _check_agent(conn: sqlite3.Connection, agent_id: str) -> Any:
             "sub_agent",
             "a sub-agent has no HA entities, so it has no managed outputs",
         )
-    if agent.definition.concurrency.mode == "parallel":
+    if agent.effective.concurrency.mode == "parallel":
         raise StoreError(
             "parallel_agent",
             "concurrency 'parallel' is only for agents with no outputs",

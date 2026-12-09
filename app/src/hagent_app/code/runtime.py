@@ -51,6 +51,7 @@ from hagent_app.code.calls import CodeCalls
 from hagent_app.code.channel import ErrorFrame, ResultFrame
 from hagent_app.code.contract import (
     AGENT_TOML_FINGERPRINT,
+    AGENT_TOML_RUNTIME_FINGERPRINT,
     NON_FINITE,
     Checked,
     InvocationKind,
@@ -796,7 +797,41 @@ class CodeRuntime:
                     case=f"agent.toml is not valid: {text}",
                 ),
             )
+        await self._report_runtime(agent, sync, plan, run_tree)
         return plan
+
+    async def _report_runtime(
+        self, agent: Agent, sync: DeclarationSync, plan: Plan, run_tree: RunTree
+    ) -> None:
+        """Start one error turn for the ``[runtime]`` fields of a new file
+        that are not valid (TASK-82.2). Each such field keeps its last
+        valid value; the message names each field."""
+        try:
+            new = await sync.record_runtime(agent, plan, run_tree)
+        except Exception:
+            _LOG.exception(
+                "code agent %s: the runtime events of agent.toml cannot be recorded",
+                agent.id,
+            )
+            return
+        if not new or plan.declarations is None:
+            return
+        text = "; ".join(f"{m.loc}: {m.msg}" for m in plan.declarations.runtime_errors)
+        await self._report(
+            agent.id,
+            Failure(
+                fingerprint=AGENT_TOML_RUNTIME_FINGERPRINT,
+                kind="error",
+                at=_now(),
+                source="agent_toml",
+                commit=run_tree.commit,
+                dirty=run_tree.dirty,
+                case=(
+                    "agent.toml [runtime]: these fields are not valid, and each "
+                    f"keeps its last valid value: {text}"
+                ),
+            ),
+        )
 
     async def _apply(self, agent: Agent, plan: Plan | None, run_tree: RunTree) -> None:
         """Apply the declarations of a plan. A failure keeps the worker: the

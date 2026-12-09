@@ -1102,6 +1102,23 @@ export interface IntroText {
   agent?: string;
 }
 
+/** The title of the runtime settings on the definition tab (TASK-82.2). */
+export const RUNTIME_TITLE = "Runtime (set by the agent in agent.toml)";
+
+/**
+ * Runtime rows whose label differs from the definition field of the same
+ * path: a code agent has no pipeline, so its chat model is no fallback.
+ */
+export const RUNTIME_FIELDS: Record<string, FieldText> = {
+  "models.chat": {
+    label: "Chat model",
+    help: "The model of each turn of the code agent. Until agent.toml names a model, the agent uses the model of its definition.",
+  },
+};
+
+/** A runtime setting that takes the default of the installation. */
+export const INSTALLATION_DEFAULT = "Installation default";
+
 export const INTROS = {
   agents: {
     all: "Open an agent to see its chat, activity and definition.",

@@ -13,7 +13,12 @@
       "definition_fields": [
         "budget.max_tokens",
         "budget.max_tool_calls",
-        "models.summary"
+        "concurrency",
+        "models.cache_lifetime",
+        "models.summary",
+        "on_failure",
+        "scheduling",
+        "tool_results"
       ],
       "other_fields": [
         "library_skills",
@@ -66,7 +71,12 @@
       "other_fields": [
         "budget.max_tokens",
         "budget.max_tool_calls",
-        "models.summary"
+        "concurrency",
+        "models.cache_lifetime",
+        "models.summary",
+        "on_failure",
+        "scheduling",
+        "tool_results"
       ],
       "hidden_fields": [
         "guardrails.max_pipeline_changes_per_day",
@@ -113,7 +123,14 @@
       "kind": "machine",
       "title": "Machine",
       "features": [],
-      "definition_fields": ["operator_instructions"],
+      "definition_fields": [
+        "concurrency",
+        "models.cache_lifetime",
+        "on_failure",
+        "operator_instructions",
+        "scheduling",
+        "tool_results"
+      ],
       "other_fields": [
         "budget.max_tokens",
         "budget.max_tool_calls",

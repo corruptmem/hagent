@@ -119,6 +119,12 @@ To test the build with the app, run `npm run build`. The app serves
   The save of the operator instructions sends the current definition with
   only that field changed. Do not add an edit control for another
   definition field.
+- A code agent sets its runtime settings in `[runtime]` of its
+  `agent.toml` (TASK-82.2). The definition view does not show these
+  fields from the definition (the harness lists them in `other_fields`).
+  It shows the `runtime.effective` values of the agent object below the
+  definition, read-only. Each such row has a `data-runtime-path`
+  attribute.
 - Each row of the definition view has a `data-path` attribute: the path of
   its `DEFINITION_FIELDS` entry. The view shows the operator instructions
   and the library skills controls when the kind takes the field. A test

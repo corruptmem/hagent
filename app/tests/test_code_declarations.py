@@ -123,7 +123,6 @@ class Sync:
 
     async def agent(self, **changes: Any) -> Agent:
         changes.setdefault("tools__ha", SCOPE)
-        changes.setdefault("scheduling__debounce_seconds", 0)
         return await self.env.agent(kind="code", **changes)
 
     def run_tree(
@@ -191,6 +190,8 @@ def _sync(
         outputs=lambda: outputs,
         tool_names=tool_names,
         inputs=lambda: inputs,
+        # TASK-82.2: a new runtime makes the scheduler read the agent again.
+        events=env.scheduler._events,
     )
 
 
@@ -372,7 +373,8 @@ async def test_a_declared_schedule_and_subscription_reach_the_code_by_their_ids(
     s: Sync, home: FakeHA
 ) -> None:
     agent = await s.agent()
-    await s.apply(agent, FIRST)
+    # TASK-82.2: no debounce floor, so the event reaches the code at once.
+    await s.apply(agent, FIRST + "\n[runtime.scheduling]\ndebounce_seconds = 0\n")
     items = await s.items(agent)
     tick = items["trigger", "tick"]
     job = s.env.job(f"item:{tick.id}")
@@ -485,19 +487,21 @@ async def _refused(s: Sync, agent: Agent, text: str) -> list[tuple[str, str]]:
 @pytest.mark.parametrize(
     ("changes", "text", "loc", "part"),
     [
-        ({"scheduling__max_schedules": 2},
+        # TASK-82.2: the scheduling limits are the ones of [runtime].
+        ({},
+         "[runtime.scheduling]\nmax_schedules=2\n"
          "[[triggers]]\nid='a'\ntype='time'\nevery_seconds=600\n"
          "[[triggers]]\nid='b'\ntype='time'\nevery_seconds=600\n"
          "[[triggers]]\nid='c'\ntype='event'\nentities=['sensor.lounge_temp']",
          "triggers", "at most 2 (scheduling.max_schedules)"),
-        ({"scheduling__min_interval_seconds": 120},
+        ({}, "[runtime.scheduling]\nmin_interval_seconds=120\n"
          "[[triggers]]\nid='a'\ntype='time'\nevery_seconds=60", "triggers.a",
          "min_interval"),
-        ({"scheduling__min_interval_seconds": 120},
+        ({}, "[runtime.scheduling]\nmin_interval_seconds=120\n"
          "[[triggers]]\nid='a'\ntype='time'\ncron='* * * * *'", "triggers.a",
          "min_interval"),
         # The minimum interval holds for a conversation trigger too.
-        ({"scheduling__min_interval_seconds": 120},
+        ({}, "[runtime.scheduling]\nmin_interval_seconds=120\n"
          "[[triggers]]\nid='a'\ntype='time'\ncron='* * * * *'\n"
          "deliver='conversation'", "triggers.a", "min_interval"),
         # Scope: an out-of-scope event trigger is refused, so it never
