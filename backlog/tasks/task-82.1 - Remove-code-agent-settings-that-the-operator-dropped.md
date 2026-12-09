@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-01 00:24'
-updated_date: '2026-12-09 03:21'
+updated_date: '2026-12-09 05:08'
 labels:
   - code-first
   - settings
@@ -42,4 +42,6 @@ Remove for code agents: guardrails.models (D8), budget.max_tool_calls and budget
 
 <!-- SECTION:NOTES:BEGIN -->
 Also remove the installation setting max_workers (I8): workers stop when idle (fixed internal idle time); no installation-wide count.
+
+Branch harness-settings (cc1b710b): plan items 1-3 and the installation part of 5 are done. Removed the settings code_agents and max_workers (4 workers prestart, idle workers stop), the option chat_request_timeout_seconds (fixed 900 s request limit), added code.commit_reminder_hours (default 6), raised repo_git_warning_mb default to 8192. Not done: item 4 (drop budget.max_tool_calls, budget.max_tokens, capabilities.*, worker.* from code definitions). An after-validator on AgentDefinition broke about 140 code tests that toggle capabilities and worker limits per agent; it needs a test seam first. Note that all capabilities on includes refine_output (more model calls). AC3 can cite the runaway-worker tests in test_code_calls.py. No AC checked.
 <!-- SECTION:NOTES:END -->

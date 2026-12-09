@@ -4,7 +4,7 @@ title: Agent-owned runtime settings in agent.toml
 status: To Do
 assignee: []
 created_date: '2026-12-01 00:24'
-updated_date: '2026-12-01 00:31'
+updated_date: '2026-12-09 05:08'
 labels:
   - code-first
   - settings
@@ -30,4 +30,6 @@ Move to agent.toml, owned by the agent: models.chat and models.summary (provider
 
 <!-- SECTION:NOTES:BEGIN -->
 Also make tool-result handling (threshold and retention, I10) agent-controlled for code agents; the installation defaults remain only for pipeline agents.
+
+Not done in TASK-208.4 (branch harness-settings): moving runtime settings into agent.toml needs an agent.toml reader and reload points, which the settings scopes change does not give. No work started, so the task stays To Do.
 <!-- SECTION:NOTES:END -->
