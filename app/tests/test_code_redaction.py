@@ -112,6 +112,27 @@ def test_the_redactor_reads_the_secrets_at_each_call() -> None:
     assert redactor.value(clean) is clean
 
 
+def test_the_redactor_finds_a_form_escaped_twice_inside_a_string() -> None:
+    """A string that holds a JSON text that holds a JSON text with the
+    secret holds the double escape. The JSON text of the value escapes it
+    a third time, and the redactor still finds it (review S1)."""
+    redactor = SecretRedactor(lambda: [SECRET])
+    value = {"args": json.dumps({"body": json.dumps({"token": SECRET})})}
+    out = redactor.value(value)
+    assert out is not value
+    assert not _leaks(json.dumps(out).encode(), SECRET)
+    assert not _leaks(json.dumps(out, ensure_ascii=False).encode(), SECRET)
+    assert REDACTED in out["args"]
+
+
+def test_the_redactor_replaces_a_secret_in_a_dict_key() -> None:
+    redactor = SecretRedactor(lambda: [SECRET])
+    assert redactor.value({SECRET: 1, "a": {f"k {SECRET}": 2}}) == {
+        REDACTED: 1,
+        "a": {f"k {REDACTED}": 2},
+    }
+
+
 # ------------------------------------------------------------ the stores
 
 

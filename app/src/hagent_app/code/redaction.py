@@ -14,7 +14,7 @@ Terms:
 
 - **Secret value**: a value that the app knows and that a response must
   never show: the link secret, the HA access token and each API key
-  (``SettingsComponent.secret_values``). The app binds the list once at
+  (``inspect_secrets`` in ``app.py``). The app binds the list once at
   start (``CodeComponent.secrets``). A writer calls it for each write, so
   a key that the operator adds during a run is replaced from the next
   write on.
@@ -31,9 +31,10 @@ Rules:
   makes its JSON. It replaces longer forms first. A writer that cuts a
   text cuts it after the redaction, so a cut never keeps the start of a
   secret.
-- ``SecretRedactor.value`` first looks for each form in the JSON text of
-  the value: a value with no form (the usual case) is returned with no
-  walk.
+- The redaction replaces a form in a dict key too.
+- ``SecretRedactor.value`` first looks for the JSON escape of each form in
+  the JSON text of the value: a value with no form (the usual case) is
+  returned with no walk.
 """
 
 from __future__ import annotations
@@ -74,7 +75,10 @@ def redact(value: Any, forms: Sequence[str]) -> Any:
                 value = value.replace(form, REDACTED)
         return value
     if isinstance(value, Mapping):
-        return {k: redact(v, forms) for k, v in value.items()}
+        return {
+            (redact(k, forms) if isinstance(k, str) else k): redact(v, forms)
+            for k, v in value.items()
+        }
     if isinstance(value, list | tuple):
         return [redact(v, forms) for v in value]
     return value
@@ -85,40 +89,58 @@ def has_form(text: str, forms: Sequence[str]) -> bool:
     return any(form in text for form in forms)
 
 
+def _probes(forms: Iterable[str]) -> tuple[str, ...]:
+    """The texts that the JSON text of a value holds when a string of the
+    value holds a form: the JSON escape of each form. JSON escapes each
+    character on its own, so the escape of a form is in the escape of each
+    string that holds it."""
+    return tuple({json.dumps(f, ensure_ascii=False)[1:-1] for f in forms})
+
+
 class SecretRedactor:
     """The redaction of one writer. ``secrets`` gives the secret values at
     the time of each call. The forms are made again only when the values
-    change."""
+    change. Writers in more than one thread can share a redactor: the cache
+    is one tuple, which a thread reads and replaces in one step."""
 
     def __init__(self, secrets: Callable[[], Iterable[str]] = tuple) -> None:
         self._secrets = secrets
-        self._key: tuple[str, ...] = ()
-        self._forms: tuple[str, ...] = ()
+        # The secret values, their forms and the probes of the forms.
+        self._cache: tuple[tuple[str, ...], tuple[str, ...], tuple[str, ...]] = (
+            (),
+            (),
+            (),
+        )
+
+    def _now(self) -> tuple[tuple[str, ...], tuple[str, ...]]:
+        """The forms and the probes of the secret values now."""
+        key = tuple(self._secrets())
+        cache = self._cache
+        if key != cache[0]:
+            forms = secret_forms(key)
+            cache = (key, forms, _probes(forms))
+            self._cache = cache
+        return cache[1], cache[2]
 
     def forms(self) -> tuple[str, ...]:
         """The forms of the secret values now."""
-        key = tuple(self._secrets())
-        if key != self._key:
-            self._key, self._forms = key, secret_forms(key)
-        return self._forms
+        return self._now()[0]
 
     def text(self, text: str) -> str:
         """``text`` with each form replaced."""
         return redact(text, self.forms())  # type: ignore[no-any-return]
 
     def value(self, value: Any) -> Any:
-        """``value`` with each form replaced in each text. A value whose
-        JSON text holds no form is returned as it is. A value that is not
-        JSON is walked."""
-        forms = self.forms()
+        """``value`` with each form replaced in each text and each dict key.
+        A value whose JSON text holds no probe is returned as it is. A value
+        that is not JSON is walked."""
+        forms, probes = self._now()
         if not forms:
             return value
         try:
             text = json.dumps(value, ensure_ascii=False)
         except TypeError, ValueError:
             return redact(value, forms)
-        # JSON escapes each character on its own, so a text that holds a
-        # value holds its escaped form in the JSON text.
-        if not has_form(text, forms):
+        if not has_form(text, probes):
             return value
         return redact(value, forms)

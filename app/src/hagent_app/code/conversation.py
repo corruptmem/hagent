@@ -1691,6 +1691,9 @@ class ConversationRunner:
 
     def __init__(self, parts: ConversationParts) -> None:
         self.parts = parts
+        # The redaction of the chat file (TASK-176). It reads the parts at
+        # each call, so a test can replace ``parts.secrets``.
+        self._redactor = SecretRedactor(lambda: self.parts.secrets())  # noqa: PLW0108
         self._stores: dict[str, ConversationStore] = {}
         self._ready: set[str] = set()
         self._locks: dict[str, asyncio.Lock] = {}
@@ -2945,7 +2948,7 @@ class ConversationRunner:
                     "message_id": reply_to.get("message_id"),
                     "title": reply_to.get("title"),
                 }
-        brain.append_chat(tree, SecretRedactor(self.parts.secrets).value(entries))
+        brain.append_chat(tree, self._redactor.value(entries))
 
     async def _needs_reload(
         self, agent_id: str, repos: RepoService, wake: Wake, before: str | None

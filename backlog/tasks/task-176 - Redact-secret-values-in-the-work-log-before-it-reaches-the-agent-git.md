@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-06 03:28'
-updated_date: '2026-12-09 04:03'
+updated_date: '2026-12-09 04:17'
 labels:
   - security
   - code-agents
@@ -42,4 +42,6 @@ Follow-up of TASK-167. The work log keeps up to 256 Ki characters of each tool r
 
 <!-- SECTION:NOTES:BEGIN -->
 Implemented on branch worklog-redact (commit 5df68eac). Shared code/redaction.py (moved secret_forms/redact from transcript; added the double-escaped form and SecretRedactor with a fast path). Redaction before write in LockedFileStepStore (snapshot messages, event error/metadata, tool effect summary, run metadata), BrainWorkLogStore (whole record before the 256 Ki cut; chars = redacted length), CompactionSteps (parsed messages), chat.jsonl. Secrets: ConversationParts.secrets = CodeComponent.secrets (link secret, HA token, API keys), read at each write (key rotation). Tests: app/tests/test_code_redaction.py (8 tests, incl. git object scan). Cost: 256 KiB result about 1.5 ms; 4 MiB snapshot about 22 ms per save, in the worker thread. Open: secret across the 8,000-char model cut leaves a fragment in the snapshot; agent-written files not redacted; old commits keep secrets; no agent-declared secret mechanism exists.
+
+Fix round after review: the redactor probes the JSON text for the JSON escape of each form, so a secret escaped twice inside a string is found (S1). A component test checks the runner parts against CodeComponent.secrets bound after the build (S2). Dict keys are redacted (N1). The redactor cache is one tuple (N2). The runner and CompactionSteps keep one redactor each (N3). The docstring names inspect_secrets (N4). The design doc records the limits: event loop cost, forms not covered, prompt cache miss (N5 to N7).
 <!-- SECTION:NOTES:END -->

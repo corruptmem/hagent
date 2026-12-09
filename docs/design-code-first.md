@@ -2243,6 +2243,19 @@ holds the runner. The app binds it to the wake service at start.
     The next turn continues from the redacted snapshot. A value of less
     than 8 characters is not replaced. A file that the agent writes itself
     (memory, knowledge, the plan, the goal) gets no redaction.
+
+    Limits of the redaction:
+    - Cost: each write makes one JSON text of the value to look for the
+      values. The store makes it in its worker thread, but the JSON
+      encoder holds the Python lock (GIL). So a save still stops the event
+      loop for about 22 ms for a 4 MiB snapshot and 94 ms for 16 MiB.
+    - Forms not covered: base64, URL encoding of a value with characters
+      to escape, and a value split across two fields. A value with a
+      prefix (`Bearer `) and a URL-safe value match as they are.
+    - Prompt cache: a redacted snapshot changes the history that the next
+      turn sends. The prompt cache misses from the first redacted message.
+      This occurs only when a tool result or a message holds a secret
+      value.
   - A **reset** (harness `ResetCompaction`, TASK-167) clears the history
     down to the user prompts of the current run and the newest 2 messages. It adds a notice: the
     history before this point was cleared, and the earlier work is in the

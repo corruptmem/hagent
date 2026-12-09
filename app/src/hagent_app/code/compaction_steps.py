@@ -115,6 +115,10 @@ class CompactionSteps(AbstractCapability[None]):
     # The newest line: a compaction that Pydantic AI discarded and made
     # again summarizes the same messages, and the file keeps them once.
     _last: bytes | None = field(default=None, repr=False)
+    _redactor: SecretRedactor = field(init=False, repr=False)
+
+    def __post_init__(self) -> None:
+        self._redactor = SecretRedactor(self.secrets)
 
     async def on_event(self, ctx: RunContext[None], *, event: AgentStreamEvent) -> None:
         if isinstance(event, CompactionEndEvent) and event.record.summarized:
@@ -130,7 +134,7 @@ class CompactionSteps(AbstractCapability[None]):
         # arguments as a JSON text, so the line would escape a secret in it
         # twice.
         data = ModelMessagesTypeAdapter.dump_python(own, mode="json")
-        data = SecretRedactor(self.secrets).value(data)
+        data = self._redactor.value(data)
         line = json.dumps(data, ensure_ascii=False).encode()
         if line == self._last:
             return
