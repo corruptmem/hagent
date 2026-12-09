@@ -44,6 +44,10 @@ The repository events:
 - ``agent_toml_invalid``: the file is not valid. ``errors`` holds the
   validation messages. The last valid version stays in force. The app
   records one event for each new file hash.
+- ``agent_toml_runtime_invalid`` (TASK-82.2): a field of ``[runtime]`` is
+  not valid. ``errors`` holds a message for each such field. The field
+  keeps its last valid value, and the rest of the file applies. The app
+  records one event for each new file hash, and starts one error turn.
 - ``agent_toml_apply_failed``: a store refused a change after the check
   (for example a parallel change). ``changes`` holds the changes before
   the failure. The next reload point tries again.
@@ -57,11 +61,13 @@ import json
 import logging
 import sqlite3
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime, tzinfo
 from typing import TYPE_CHECKING, Any, Protocol
 
-from hagent_app.code import records
+from hagent_app.agents.runtime import FIELDS as RUNTIME_FIELDS
+from hagent_app.agents.runtime import RUNTIME_KEY, AgentRuntime
+from hagent_app.code import fixed, records
 from hagent_app.code.agent_toml import (
     DEFAULT_ENTRY,
     FILE_NAME,
@@ -74,6 +80,7 @@ from hagent_app.code.agent_toml import (
     parse,
 )
 from hagent_app.code.contract import AGENT_TOML_FINGERPRINT
+from hagent_app.harness.descriptor import Feature, has
 from hagent_app.inputs.component import link_size
 from hagent_app.tools.base import ToolContext
 from hagent_app.tools.scope import ScopeDeniedError
@@ -81,9 +88,10 @@ from hagent_app.tools.store_tools import SPEC_CHECKS
 from hagent_app.tools.stores import StoreError
 
 if TYPE_CHECKING:
-    from hagent_app.agents.definition import Guardrails
+    from hagent_app.agents.definition import AgentDefinition, Guardrails
     from hagent_app.agents.models import Agent
     from hagent_app.code.runtree import RunTree
+    from hagent_app.http.events import ChangeEvents
     from hagent_app.outputs.store import DeviceRow, OutputRow
     from hagent_app.scheduler.store import Item
     from hagent_app.storage import Database
@@ -94,10 +102,15 @@ _LOG = logging.getLogger(__name__)
 APPLIED = "agent_toml_applied"
 INVALID = "agent_toml_invalid"
 APPLY_FAILED = "agent_toml_apply_failed"
+RUNTIME_INVALID = "agent_toml_runtime_invalid"
 SHADOWED = "library_shadowed"
 FINGERPRINT = AGENT_TOML_FINGERPRINT
 # The scheduler kind of each declared trigger (TASK-160).
 TRIGGER = "trigger"
+# The change kind of a runtime setting (TASK-82.2).
+SETTING = "setting"
+# The action of the ``agents`` change event of a new runtime (TASK-82.2).
+RUNTIME_ACTION = "runtime"
 # A failed scope read is no verdict on the file: the check waits.
 # The most characters of the messages of one event.
 MAX_ERROR_CHARS = 4000
@@ -157,6 +170,11 @@ class Inputs(Protocol):
     """The parts of ``InputsComponent`` that the sync uses."""
 
     async def synced(self, agent_id: str) -> None: ...
+
+
+# The checks of a definition against outside data (the allowed and known
+# models, the cache lifetime table): ``agents.component.DefinitionChecker``.
+type DefinitionCheck = Callable[[AgentDefinition], list[dict[str, Any]]]
 
 
 @dataclass(frozen=True, slots=True)
@@ -298,6 +316,8 @@ def _capped(messages: tuple[Message, ...]) -> list[dict[str, str]]:
 
 
 def _describe(kind: str, spec: Mapping[str, Any]) -> str:
+    if kind == SETTING:
+        return json.dumps(spec.get("value"), sort_keys=True, ensure_ascii=False)[:200]
     if kind in {"output", "input"}:
         return f"{spec.get('platform')} {spec.get('name')!r}"
     if kind == "device":
@@ -387,6 +407,8 @@ class DeclarationSync:
         tool_names: Callable[[Agent], frozenset[str] | None],
         time_zone: Callable[[], tzinfo] = lambda: UTC,
         inputs: Callable[[], Inputs | None] = lambda: None,
+        definition_check: Callable[[], DefinitionCheck | None] = lambda: None,
+        events: ChangeEvents | None = None,
     ) -> None:
         self._db = db
         self._scheduler = scheduler
@@ -394,6 +416,8 @@ class DeclarationSync:
         self._tool_names = tool_names
         self._time_zone = time_zone
         self._inputs = inputs
+        self._definition_check = definition_check
+        self._events = events
 
     async def last_valid(self, agent_id: str) -> Declarations | None:
         """The last valid version of an agent, or ``None``."""
@@ -411,6 +435,7 @@ class DeclarationSync:
         parsed = data if isinstance(data, Invalid) else parse(data)
         if isinstance(parsed, Invalid):
             return Plan(entry, form, invalid=parsed, shadowed=shadowed)
+        parsed = self._with_runtime(agent, parsed, last)
         checked = await self._check_core(agent, parsed)
         if checked is None:
             # The form check passed. With no last valid version, the entry
@@ -442,18 +467,55 @@ class DeclarationSync:
             shadowed=(),
         )
 
-    async def _check_core(  # noqa: PLR0912 - one check for each core limit
+    def _with_runtime(
+        self, agent: Agent, decl: Declarations, last: Declarations | None
+    ) -> Declarations:
+        """``decl`` with the checked runtime settings (TASK-82.2).
+
+        The fixed ceilings, the harness features and the definition checks
+        of the app (the allowed and known models, the cache lifetime table)
+        check each field of ``[runtime]``. A field that is not valid keeps
+        its last valid value, or has no value (the definition value
+        applies). Its message goes into ``runtime_errors``."""
+        values = dict(decl.runtime)
+        found = list(decl.runtime_errors)
+        found += _runtime_limits(agent.definition, values)
+        check = self._definition_check()
+        if check is not None and any(p.startswith("models.") for p in values):
+            effective = AgentRuntime(values).apply(agent.definition)
+            for err in check(effective):
+                path = ".".join(str(p) for p in err.get("loc") or ())
+                field = _field_of(path)
+                if field is not None and field in values:
+                    del values[field]
+                    found.append(_msg(f"{RUNTIME_KEY}.{path}", str(err.get("msg"))))
+        kept = {} if last is None else last.runtime
+        for message in found:
+            for field in _fields_of(message.loc):
+                if field not in values and field in kept:
+                    values[field] = kept[field]
+        ordered = {p: values[p] for p in RUNTIME_FIELDS if p in values}
+        return replace(
+            decl, runtime=ordered, runtime_errors=tuple(found[:MAX_MESSAGES])
+        )
+
+    async def _check_core(  # noqa: PLR0912, PLR0915 - one check for each core limit
         self, agent: Agent, decl: Declarations
     ) -> tuple[Message, ...] | None:
         """A message for each core limit that the file breaks. An empty
         tuple: the file stays inside the core. ``None``: the check cannot
-        run yet."""
+        run yet.
+
+        The scheduling limits are the ones of the file under check
+        (TASK-82.2): the agent sets them in ``[runtime]``."""
         scheduler = self._scheduler()
         outputs = self._outputs()
         env = None if scheduler is None else scheduler.tool_env()
         if scheduler is None or outputs is None or env is None:
             return None
-        definition = agent.definition
+        if has(agent.definition, Feature.DECLARATIONS):
+            agent = replace(agent, runtime=AgentRuntime(decl.runtime))
+        definition = agent.effective
         ctx = ToolContext(agent)
         found: list[Message] = []
         total = len(decl.triggers)
@@ -574,6 +636,41 @@ class DeclarationSync:
                 "; ".join(f"{m.loc}: {m.msg}" for m in invalid.messages[:3])[:500],
             )
 
+    async def record_runtime(self, agent: Agent, plan: Plan, run_tree: RunTree) -> bool:
+        """Record the runtime fields of a plan that are not valid
+        (TASK-82.2), once for each file hash and set of messages. Return
+        True when the event is new: the caller then starts one error
+        turn."""
+        decl = plan.declarations
+        if decl is None or not decl.runtime_errors:
+            return False
+        errors = _capped(decl.runtime_errors)
+        detail = {
+            "sha256": decl.sha256,
+            "errors": errors,
+            "commit": run_tree.commit,
+            "dirty": run_tree.dirty,
+        }
+
+        def insert(conn: sqlite3.Connection) -> bool:
+            previous = _last_event(conn, agent.id, (RUNTIME_INVALID,))
+            if previous is not None:
+                old = previous[1]
+                if old.get("sha256") == decl.sha256 and old.get("errors") == errors:
+                    return False
+            records.insert_event(conn, agent.id, RUNTIME_INVALID, FILE_NAME, detail)
+            return True
+
+        new: bool = await self._db.run(insert)
+        if new:
+            _LOG.warning(
+                "code agent %s: a [runtime] field of agent.toml is not valid; "
+                "it keeps its last valid value: %s",
+                agent.id,
+                "; ".join(f"{m.loc}: {m.msg}" for m in decl.runtime_errors[:3])[:500],
+            )
+        return new
+
     async def _record_shadowed(self, agent: Agent, paths: tuple[str, ...]) -> None:
         detail = {
             "paths": list(paths),
@@ -651,6 +748,7 @@ class DeclarationSync:
                 and last.sha256 == decl.sha256
                 and not lines
                 and _same_outputs_rule(last, decl)
+                and dict(last.runtime) == dict(decl.runtime)
             ):
                 return False
             _put_last_valid(conn, agent.id, decl)
@@ -661,6 +759,13 @@ class DeclarationSync:
             _LOG.info(
                 "code agent %s: agent.toml applied: %d changes", agent.id, len(lines)
             )
+            if self._events is not None and any(
+                item["kind"] == SETTING for item in lines.items
+            ):
+                # The readers that keep an agent (the scheduler) read it
+                # again. The action is not a definition change: no
+                # repository sync, no build and no reload follows.
+                self._events.publish("agents", RUNTIME_ACTION, agent.id)
         inputs = self._inputs()
         if inputs is not None and any(x.startswith("- input ") for x in lines):
             await inputs.synced(agent.id)
@@ -713,6 +818,7 @@ class DeclarationSync:
             lines.add("device", "removed", dev_key)
         last = await self.last_valid(agent.id)
         _input_lines({} if last is None else last.inputs, decl.inputs, lines)
+        _runtime_lines({} if last is None else last.runtime, decl.runtime, lines)
 
     @staticmethod
     async def _changes(
@@ -870,3 +976,85 @@ class _Diff:
             else:
                 current[key] = item
         return cls(wanted, current, stray)
+
+
+def _field_of(path: str) -> str | None:
+    """The runtime field of a location below ``[runtime]``, or ``None``."""
+    for field in RUNTIME_FIELDS:
+        if path == field or path.startswith(f"{field}."):
+            return field
+    return None
+
+
+def _fields_of(loc: str) -> list[str]:
+    """The runtime fields that a message location names: the field of a
+    location in a field, or each field of a table that is not a table."""
+    if loc == RUNTIME_KEY:
+        return list(RUNTIME_FIELDS)
+    path = loc.removeprefix(f"{RUNTIME_KEY}.")
+    field = _field_of(path)
+    if field is not None:
+        return [field]
+    return [f for f in RUNTIME_FIELDS if f.startswith(f"{path}.")]
+
+
+def _runtime_limits(
+    definition: AgentDefinition, values: dict[str, Any]
+) -> list[Message]:
+    """A message for each runtime field that breaks a fixed ceiling of the
+    app (``code/fixed.py``) or needs a feature that the harness does not
+    have. Each such field leaves ``values``."""
+    found: list[Message] = []
+
+    def refuse(field: str, text: str) -> None:
+        del values[field]
+        found.append(_msg(f"{RUNTIME_KEY}.{field}", text))
+
+    mode = values.get("concurrency.mode")
+    if mode == "parallel" and not has(definition, Feature.PARALLEL):
+        refuse(
+            "concurrency.mode",
+            "parallel needs a harness with parallel runs; this harness runs "
+            "one invocation at a time",
+        )
+    interval = values.get("scheduling.min_interval_seconds")
+    if interval is not None and interval < fixed.MIN_INTERVAL_FLOOR_SECONDS:
+        refuse(
+            "scheduling.min_interval_seconds",
+            f"the app permits at least {fixed.MIN_INTERVAL_FLOOR_SECONDS} seconds",
+        )
+    count = values.get("scheduling.max_schedules")
+    if count is not None and count > fixed.MAX_SCHEDULES_CEILING:
+        refuse(
+            "scheduling.max_schedules",
+            f"the app permits at most {fixed.MAX_SCHEDULES_CEILING} triggers",
+        )
+    debounce = values.get("scheduling.debounce_seconds")
+    if debounce is not None and debounce < fixed.DEBOUNCE_FLOOR_SECONDS:
+        refuse(
+            "scheduling.debounce_seconds",
+            f"the app permits at least {fixed.DEBOUNCE_FLOOR_SECONDS} seconds",
+        )
+    chars = values.get("tool_results.threshold_chars")
+    if chars is not None and chars > fixed.TOOL_RESULT_CHARS_CEILING:
+        refuse(
+            "tool_results.threshold_chars",
+            f"the app permits at most {fixed.TOOL_RESULT_CHARS_CEILING} characters",
+        )
+    return found
+
+
+def _runtime_lines(
+    old: Mapping[str, Any], new: Mapping[str, Any], lines: ChangeLines
+) -> None:
+    """The changes of the runtime settings (TASK-82.2): set, changed, or
+    removed (the definition value applies again)."""
+    for field in RUNTIME_FIELDS:
+        before = old.get(field)
+        after = new.get(field)
+        name = f"{RUNTIME_KEY}.{field}"
+        if field in old and field not in new:
+            lines.add(SETTING, "removed", name)
+        elif field in new and before != after:
+            op = "changed" if field in old else "set"
+            lines.add(SETTING, op, name, {"value": after})

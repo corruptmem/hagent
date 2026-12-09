@@ -1,10 +1,11 @@
 ---
 id: TASK-82.2
 title: Agent-owned runtime settings in agent.toml
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - '@claude'
 created_date: '2026-12-01 00:24'
-updated_date: '2026-12-09 11:50'
+updated_date: '2026-12-09 14:25'
 labels:
   - code-first
   - settings
@@ -25,6 +26,16 @@ Move to agent.toml, owned by the agent: models.chat and models.summary (provider
 - [ ] #2 An invalid value keeps the last valid one and starts an error turn that names the field
 - [ ] #3 The operator definition no longer holds these fields for code agents; an old definition migrates them into agent.toml once
 <!-- AC:END -->
+
+## Implementation Plan
+
+<!-- SECTION:PLAN:BEGIN -->
+1. (a) [runtime] in agent.toml: parse each field apart (models.chat, models.cache_lifetime, concurrency.*, on_failure, scheduling.*, tool_results threshold/retention). A bad field gives a message and keeps the last valid value of that field; the rest of the file stays valid. Reload check runs the operator save checks (allowed and known models, cache lifetime table, no parallel without the feature, on_failure rules, fixed scheduling ceilings). Store in code_declarations (JSON, no SQL migration); change lines; an own error-turn fingerprint that names the field.
+2. (b) Readers: one resolution point (the Agent snapshot carries the agent-owned runtime of the last valid version, for agents with Feature.DECLARATIONS); router, outputs, scheduler, store tools, conversation, message model, chat, agents checks read the effective values. Trigger checks use the scheduling of the file under check. Tool-result handling for code turns from [runtime].tool_results.
+3. (c) Definition: concurrency, on_failure, scheduling, tool_results and models.cache_lifetime become harness fields that pipeline and machine take; a code definition drops them on load and the next save leaves them out. models.chat stays as the seed of a new agent. Once-only migration: the core render adds [runtime] from the old [core] values while [core] still holds them (TASK-160 pattern), through the guard and the accepted snapshot.
+4. (d) UI: the definition view hides the moved fields for code agents and shows the agent values (API field, docs/api.md, fixtures).
+Each part: docs (design-code-first 6 and 7.1, hagent-definition skill), changes/TASK-82.2.md, touched tests, a separate commit.
+<!-- SECTION:PLAN:END -->
 
 ## Implementation Notes
 

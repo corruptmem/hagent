@@ -845,7 +845,7 @@ def _trigger_spec(ctx: ToolContext, env: ToolEnv, spec: Spec) -> dict[str, Any]:
     if isinstance(checked, EventTriggerSpec) and checked.entity_ids is not None:
         check_read(scope_of(ctx, env), checked.entity_ids)
     if isinstance(checked, TimeTriggerSpec) and checked.delay_seconds is not None:
-        minimum = ctx.definition.scheduling.min_interval_seconds
+        minimum = ctx.agent.effective.scheduling.min_interval_seconds
         if checked.delay_seconds < minimum:
             raise ScopeDeniedError(
                 "min_interval",

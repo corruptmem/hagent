@@ -361,6 +361,10 @@ def _size(value: Any) -> int:
 
 # The fingerprint of an agent.toml that is not valid.
 AGENT_TOML_FINGERPRINT = "agent_toml:invalid"
+# The fingerprint of a [runtime] field of agent.toml that is not valid
+# (TASK-82.2). It differs from the one of an invalid file, so the two error
+# turns never merge.
+AGENT_TOML_RUNTIME_FINGERPRINT = "agent_toml:runtime"
 
 # The most characters of one part of a fingerprint. Agent code controls the
 # parts (a class name, a file name, a function name, a result key), so a

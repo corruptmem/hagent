@@ -41,6 +41,7 @@ from hagent_app.agents.models import (
     VersionNotFoundError,
 )
 from hagent_app.agents.pipeline import EMPTY_PIPELINE, PipelineConfig
+from hagent_app.agents.runtime import RUNTIME_KEY, AgentRuntime
 from hagent_app.harness.descriptor import Feature, has
 from hagent_app.json_schema import SchemaRefusedError, safe_validator
 from hagent_app.storage import transaction
@@ -49,13 +50,15 @@ _AGENT_SELECT = """
 SELECT a.id, a.name, a.enabled, a.current_version, a.created_at, a.updated_at,
        a.parent_agent_id, a.code_commit_at, a.code_commit_sha,
        v.definition, s.id AS store_id, s.name AS store_name,
-       p.version AS pipeline_version, p.config AS pipeline_config
+       p.version AS pipeline_version, p.config AS pipeline_config,
+       d.data AS declarations
 FROM agents a
 JOIN agent_versions v ON v.agent_id = a.id AND v.version = a.current_version
 LEFT JOIN knowledge_stores s ON s.owner_agent_id = a.id AND s.private = 1
 LEFT JOIN pipeline_versions p ON p.agent_id = a.id AND p.version = (
     SELECT MAX(version) FROM pipeline_versions WHERE agent_id = a.id
 )
+LEFT JOIN code_declarations d ON d.agent_id = a.id
 """
 
 _VERSION_SELECT = """
@@ -93,7 +96,21 @@ def parse_definition(text: str | bytes) -> AgentDefinition:
 # ----------------------------------------------------------------- reads
 
 
+def _runtime(definition: AgentDefinition, data: str | None) -> AgentRuntime | None:
+    """The runtime settings of the last valid ``agent.toml`` (TASK-82.2),
+    for an agent with declarations. ``None`` for another agent."""
+    if not has(definition, Feature.DECLARATIONS):
+        return None
+    try:
+        stored = json.loads(data) if data is not None else {}
+    except ValueError:
+        stored = {}
+    found = stored.get(RUNTIME_KEY) if isinstance(stored, dict) else None
+    return AgentRuntime.from_data(found)
+
+
 def _agent(row: sqlite3.Row) -> Agent:
+    definition = AgentDefinition.from_json(row["definition"])
     store = (
         StoreRef(row["store_id"], row["store_name"])
         if row["store_id"] is not None
@@ -104,7 +121,7 @@ def _agent(row: sqlite3.Row) -> Agent:
         name=row["name"],
         enabled=bool(row["enabled"]),
         version=row["current_version"],
-        definition=AgentDefinition.from_json(row["definition"]),
+        definition=definition,
         private_store=store,
         created_at=row["created_at"],
         updated_at=row["updated_at"],
@@ -117,6 +134,7 @@ def _agent(row: sqlite3.Row) -> Agent:
         parent_agent_id=row["parent_agent_id"],
         code_commit_at=row["code_commit_at"],
         code_commit_sha=row["code_commit_sha"],
+        runtime=_runtime(definition, row["declarations"]),
     )
 
 

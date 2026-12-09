@@ -950,7 +950,7 @@ class SchedulerComponent:
         last = await self._db.run(lambda c: store.last_scheduled_run(c, agent.id))
         if last is None:
             return None
-        minimum = agent.definition.scheduling.min_interval_seconds
+        minimum = agent.effective.scheduling.min_interval_seconds
         left = minimum - (self._clock() - _parse(last)).total_seconds()
         return left if left > 0 else None
 
@@ -1255,7 +1255,7 @@ class SchedulerComponent:
     def _check_schedule(self, agent: Agent, spec: Mapping[str, Any]) -> str | None:
         """Check the time limits of a schedule. Return the timer due time."""
         now = self._clock()
-        minimum = agent.definition.scheduling.min_interval_seconds
+        minimum = agent.effective.scheduling.min_interval_seconds
         kind = time_kind(spec)
         if kind == "timer":
             if "delay_seconds" in spec:
@@ -1311,7 +1311,7 @@ class SchedulerComponent:
         """
         agent = await self._agent(agent_id)
         run_at = self._check_spec(agent, spec)
-        limit = agent.definition.scheduling.max_schedules
+        limit = agent.effective.scheduling.max_schedules
         now = _iso(self._clock())
 
         def insert(conn: Any) -> store.Item:
@@ -1451,7 +1451,7 @@ class SchedulerComponent:
     def _debounce(self, agent_id: str, spec: Mapping[str, Any]) -> float:
         """The debounce of an event trigger: the definition value is a floor."""
         agent = self._agents.get(agent_id)
-        floor = 0.0 if agent is None else agent.definition.scheduling.debounce_seconds
+        floor = 0.0 if agent is None else agent.effective.scheduling.debounce_seconds
         return max(float(spec.get("debounce_seconds") or 0.0), floor)
 
     def _index(self, item: store.Item) -> None:

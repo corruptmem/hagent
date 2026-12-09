@@ -1,4 +1,5 @@
-"""The fixed capabilities and worker limits of code agents (TASK-82.1).
+"""The fixed capabilities, worker limits and runtime ceilings of code
+agents (TASK-82.1, TASK-82.2).
 
 Before TASK-82.1, the definition of a code agent held the capability flags
 (``capabilities.*``) and the worker limits (``worker.*``). The operator
@@ -103,6 +104,15 @@ class WorkerLimits(_Model):
     tool_calls: int = Field(default=100_000, ge=1, le=10_000_000)
     model_calls: int = Field(default=1000, ge=0, le=100_000)
 
+
+# TASK-82.2: the fixed ceilings of the runtime settings that a code agent
+# sets in the ``[runtime]`` table of its ``agent.toml``. They only catch a
+# runaway value: the daily budget of the operator is the real guardrail.
+# The fields of the definition bound each value too.
+MIN_INTERVAL_FLOOR_SECONDS = 10
+MAX_SCHEDULES_CEILING = 500
+DEBOUNCE_FLOOR_SECONDS = 1.0
+TOOL_RESULT_CHARS_CEILING = 200_000
 
 # The fixed capabilities of each code turn.
 CAPABILITIES = Capabilities()

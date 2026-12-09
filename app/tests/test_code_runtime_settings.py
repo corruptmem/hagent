@@ -1,0 +1,396 @@
+"""Tests of the agent-owned runtime settings (TASK-82.2).
+
+A code agent sets its chat model, cache lifetime, concurrency, on-failure
+result, scheduling limits and tool-result threshold in the ``[runtime]``
+table of ``agent.toml``. The app checks each field apart at each reload
+point. A field that is not valid keeps its last valid value and starts an
+error turn that names the field. The rest of the file applies.
+
+The sync tests reuse the real scheduler and outputs of
+``test_code_declarations``. No test needs a live HA instance or a provider.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+from typing import Any
+
+import pytest
+from hagent_app.agents.definition import AgentDefinition
+from hagent_app.agents.runtime import FIELDS, AgentRuntime
+from hagent_app.code import fixed
+from hagent_app.code.agent_toml import Declarations, Message, parse
+from hagent_app.code.declarations import (
+    APPLIED,
+    RUNTIME_INVALID,
+    DeclarationSync,
+)
+from helpers.code import Rig
+from test_code_declarations import Sync, home, s  # noqa: F401 - fixtures
+from test_code_wakes import Env, rig_env  # noqa: F401 - fixtures
+
+RUNTIME = """
+entry = "agent:handle"
+
+[runtime.models]
+chat = { provider = "anthropic", model = "claude-sonnet-5-5", reasoning_effort = "low" }
+cache_lifetime = "1h"
+
+[runtime.concurrency]
+mode = "single"
+queue_size = 3
+coalesce = false
+
+[runtime.on_failure]
+mode = "fixed"
+value = 21.5
+
+[runtime.scheduling]
+min_interval_seconds = 30
+max_schedules = 5
+debounce_seconds = 2
+
+[runtime.tool_results]
+threshold_chars = 12000
+"""
+
+
+def _parsed(text: str) -> Declarations:
+    found = parse(text.encode())
+    assert isinstance(found, Declarations), found
+    return found
+
+
+# ---------------------------------------------------------------- the parser
+
+
+def test_each_runtime_field_is_read_from_the_file() -> None:
+    decl = _parsed(RUNTIME)
+    assert decl.runtime == {
+        "models.chat": {
+            "provider": "anthropic",
+            "model": "claude-sonnet-5-5",
+            "reasoning_effort": "low",
+        },
+        "models.cache_lifetime": "1h",
+        "concurrency.mode": "single",
+        "concurrency.queue_size": 3,
+        "concurrency.coalesce": False,
+        "on_failure": {"mode": "fixed", "value": 21.5},
+        "scheduling.min_interval_seconds": 30,
+        "scheduling.max_schedules": 5,
+        "scheduling.debounce_seconds": 2.0,
+        "tool_results.threshold_chars": 12000,
+    }
+    assert decl.runtime_errors == ()
+    # The stored form holds the runtime, and reads back the same.
+    again = Declarations.from_data(decl.sha256, decl.to_data())
+    assert again.runtime == decl.runtime
+
+
+def test_a_bad_field_never_makes_the_file_invalid() -> None:
+    """AC2: a field that is not valid gives a message that names it. The
+    other fields and the rest of the file stay valid."""
+    text = RUNTIME.replace("queue_size = 3", "queue_size = 0").replace(
+        'mode = "fixed"\nvalue = 21.5', 'mode = "fixed"'
+    )
+    text += "\n[runtime.models.extra]\nx = 1\n[runtime.wake]\nx = 1\n"
+    decl = _parsed(text)
+    assert "concurrency.queue_size" not in decl.runtime
+    assert "on_failure" not in decl.runtime
+    assert decl.runtime["concurrency.mode"] == "single"
+    locs = [m.loc for m in decl.runtime_errors]
+    assert locs == [
+        "runtime.models.extra",
+        "runtime.concurrency.queue_size",
+        "runtime.on_failure",
+        "runtime.wake",
+    ]
+    assert decl.entry == "agent:handle"
+
+
+def test_a_runtime_table_that_is_not_a_table_gives_one_message() -> None:
+    decl = _parsed("runtime = 3\n")
+    assert decl.runtime == {}
+    assert decl.runtime_errors == (Message("runtime", "takes a table"),)
+
+
+def test_the_overlay_gives_the_agent_values_and_keeps_the_rest() -> None:
+    definition = AgentDefinition.from_json(
+        json.dumps(
+            {
+                "name": "Coder",
+                "kind": "code",
+                "instructions": "x",
+                "models": {"chat": {"provider": "openai", "model": "gpt-5-mini"}},
+            }
+        )
+    )
+    runtime = AgentRuntime(_parsed(RUNTIME).runtime)
+    effective = runtime.apply(definition)
+    assert effective.models.chat.model == "claude-sonnet-5-5"
+    assert effective.models.cache_lifetime == "1h"
+    assert effective.concurrency.mode == "single"
+    assert effective.concurrency.queue_size == 3
+    # A field that the agent does not set keeps the definition value.
+    assert effective.concurrency.coalesce_max_changes == 100
+    assert effective.on_failure.value == 21.5
+    assert effective.scheduling.max_schedules == 5
+    assert effective.tool_results.threshold_chars == 12000
+    assert AgentRuntime().apply(definition) is definition
+
+
+def test_a_stored_value_that_no_longer_passes_is_left_out() -> None:
+    runtime = AgentRuntime.from_data(
+        {"concurrency.queue_size": 0, "concurrency.mode": "single", "other": 1}
+    )
+    assert runtime.values == {"concurrency.mode": "single"}
+    assert AgentRuntime.from_data(None).values == {}
+    assert set(runtime.to_data()) <= set(FIELDS)
+
+
+# ------------------------------------------------------------------ the sync
+
+
+async def test_the_runtime_applies_and_the_agent_reads_it(s: Sync) -> None:  # noqa: F811
+    """AC1: the file sets the runtime. After the apply, the agent of the
+    store reads the values of the file, with no operator change."""
+    agent = await s.agent()
+    lines = await s.apply(agent, RUNTIME)
+    assert "- setting set: runtime.concurrency.queue_size (3)" in lines
+    current = await s.env.agents.get(agent.id)
+    assert current.runtime is not None
+    assert current.effective.concurrency.queue_size == 3
+    assert current.effective.models.chat.model == "claude-sonnet-5-5"
+    # The operator definition is the same.
+    assert current.definition == agent.definition
+    # A change of one field gives one change line.
+    lines = await s.apply(agent, RUNTIME.replace("queue_size = 3", "queue_size = 4"))
+    assert lines == ["- setting changed: runtime.concurrency.queue_size (4)"]
+    # A removed field gives the definition value again.
+    lines = await s.apply(agent, RUNTIME.replace("queue_size = 3\n", ""))
+    assert lines == ["- setting removed: runtime.concurrency.queue_size"]
+    current = await s.env.agents.get(agent.id)
+    assert current.effective.concurrency.queue_size == 10
+    applied = await s.events(agent, APPLIED)
+    assert applied[-1]["detail"]["items"] == [
+        {"op": "removed", "kind": "setting", "name": "runtime.concurrency.queue_size"}
+    ]
+
+
+async def test_a_bad_field_keeps_its_last_valid_value(s: Sync) -> None:  # noqa: F811
+    """AC2: a field that is not valid keeps the last valid value of that
+    field. The other fields of the file apply. The event names the field,
+    once for each file."""
+    agent = await s.agent()
+    await s.apply(agent, RUNTIME)
+    bad = RUNTIME.replace("queue_size = 3", "queue_size = 0").replace(
+        'mode = "single"', 'mode = "restart"'
+    )
+    plan, tree = await s.prepare(agent, bad)
+    assert plan.declarations is not None
+    assert plan.declarations.runtime["concurrency.queue_size"] == 3
+    assert plan.declarations.runtime["concurrency.mode"] == "restart"
+    assert [m.loc for m in plan.declarations.runtime_errors] == [
+        "runtime.concurrency.queue_size"
+    ]
+    current = await s.env.agents.get(agent.id)
+    assert await s.sync.record_runtime(current, plan, tree)
+    assert not await s.sync.record_runtime(current, plan, tree)
+    [event] = await s.events(agent, RUNTIME_INVALID)
+    assert event["detail"]["errors"][0]["loc"] == "runtime.concurrency.queue_size"
+    await s.sync.apply(current, plan.declarations, tree)
+    current = await s.env.agents.get(agent.id)
+    assert current.effective.concurrency.queue_size == 3
+    assert current.effective.concurrency.mode == "restart"
+
+
+async def test_a_bad_field_with_no_last_value_takes_the_definition_value(
+    s: Sync,  # noqa: F811
+) -> None:
+    agent = await s.agent()
+    plan, _ = await s.prepare(
+        agent, RUNTIME.replace("queue_size = 3", "queue_size = 0")
+    )
+    assert plan.declarations is not None
+    assert "concurrency.queue_size" not in plan.declarations.runtime
+
+
+@pytest.mark.parametrize(
+    ("line", "field"),
+    [
+        ('mode = "single"', ("concurrency.mode", 'mode = "parallel"')),
+        ("min_interval_seconds = 30", ("scheduling.min_interval_seconds", None)),
+        ("max_schedules = 5", ("scheduling.max_schedules", None)),
+        ("debounce_seconds = 2", ("scheduling.debounce_seconds", None)),
+        ("threshold_chars = 12000", ("tool_results.threshold_chars", None)),
+    ],
+)
+async def test_the_fixed_ceilings_and_the_features_of_the_harness_hold(
+    s: Sync,  # noqa: F811
+    line: str,
+    field: tuple[str, str | None],
+) -> None:
+    """A value past a fixed ceiling of the app, or one that needs a
+    feature that the code harness does not have, is refused."""
+    name, new = field
+    past = {
+        "scheduling.min_interval_seconds": (
+            f"min_interval_seconds = {fixed.MIN_INTERVAL_FLOOR_SECONDS - 1}"
+        ),
+        "scheduling.max_schedules": (
+            f"max_schedules = {fixed.MAX_SCHEDULES_CEILING + 1}"
+        ),
+        "scheduling.debounce_seconds": "debounce_seconds = 0.5",
+        "tool_results.threshold_chars": (
+            f"threshold_chars = {fixed.TOOL_RESULT_CHARS_CEILING + 1}"
+        ),
+    }
+    agent = await s.agent()
+    plan, _ = await s.prepare(agent, RUNTIME.replace(line, new or past[name]))
+    assert plan.declarations is not None
+    assert name not in plan.declarations.runtime
+    assert [m.loc for m in plan.declarations.runtime_errors] == [f"runtime.{name}"]
+
+
+async def test_the_model_checks_of_the_operator_save_hold(s: Sync) -> None:  # noqa: F811
+    """The checks of a definition save (the allowed and known models, the
+    cache lifetime table) check the runtime models too."""
+
+    def check(definition: AgentDefinition) -> list[dict[str, Any]]:
+        if definition.models.chat.model == "claude-sonnet-5-5":
+            return [
+                {"loc": ["models", "chat"], "msg": "not allowed", "type": "x"},
+                {"loc": ["budget"], "msg": "other", "type": "y"},
+            ]
+        return []
+
+    sync = DeclarationSync(
+        s.db,
+        scheduler=lambda: s.env.scheduler,
+        outputs=lambda: s.outputs,
+        tool_names=lambda a: frozenset(
+            t.name for t in s.env.tools.executor().tools_for(a.definition)
+        ),
+        definition_check=lambda: check,
+    )
+    agent = await s.env.agents.get((await s.agent()).id)
+    plan = await sync.prepare(agent, s.run_tree(RUNTIME))
+    assert plan.declarations is not None
+    assert "models.chat" not in plan.declarations.runtime
+    assert plan.declarations.runtime_errors == (
+        Message("runtime.models.chat", "not allowed"),
+    )
+
+
+async def test_the_trigger_checks_use_the_scheduling_of_the_file(
+    s: Sync,  # noqa: F811
+) -> None:
+    """The count and the interval of the triggers are checked against the
+    scheduling of the file under check, not of the definition."""
+    agent = await s.agent()
+    many = RUNTIME.replace("max_schedules = 5", "max_schedules = 1") + (
+        '\n[[triggers]]\nid = "a"\ntype = "time"\nevery_seconds = 300\n'
+        '\n[[triggers]]\nid = "b"\ntype = "time"\nevery_seconds = 300\n'
+    )
+    plan, _ = await s.prepare(agent, many)
+    assert plan.invalid is not None
+    assert "scheduling.max_schedules" in plan.invalid.messages[0].msg
+    fast = RUNTIME.replace(
+        "min_interval_seconds = 30", "min_interval_seconds = 600"
+    ) + ('\n[[triggers]]\nid = "a"\ntype = "time"\nevery_seconds = 300\n')
+    plan, _ = await s.prepare(agent, fast)
+    assert plan.invalid is not None
+    assert plan.invalid.messages[0].loc == "triggers.a"
+
+
+# ------------------------------------------------------------ the error turn
+
+
+class _Scheduler:
+    def tool_env(self) -> object:
+        return object()
+
+    async def agent_items(self, agent_id: str) -> list[Any]:
+        return []
+
+
+class _Outputs:
+    async def specs(self, agent_id: str) -> dict[str, Any]:
+        return {}
+
+    async def device_specs(self, agent_id: str) -> dict[str, Any]:
+        return {}
+
+
+async def test_a_bad_field_starts_one_error_turn_that_names_it(
+    rig_env: tuple[Rig, Env],  # noqa: F811
+) -> None:
+    """AC2: the error turn names the field and says that it keeps its last
+    valid value. It has its own fingerprint."""
+    rig, env = rig_env
+    sync = DeclarationSync(
+        rig.db,
+        scheduler=_Scheduler,  # type: ignore[arg-type]
+        outputs=_Outputs,  # type: ignore[arg-type]
+        tool_names=lambda _agent: frozenset(),
+    )
+    rig.runtime.parts = type(rig.runtime.parts)(
+        **{
+            name: getattr(rig.runtime.parts, name)
+            for name in rig.runtime.parts.__dataclass_fields__
+        }
+        | {"declarations": lambda: sync}
+    )
+    agent = await rig.add_agent()
+    rig.handler(agent, "def handle(inv):\n    return {}\n")
+    rig.write(agent, "agent.toml", "[runtime.concurrency]\nqueue_size = 500\n")
+    assert (await rig.invoke(agent, "a")).ok
+    last = await sync.last_valid(agent.id)
+    assert last is not None
+    assert "concurrency.queue_size" not in last.runtime
+    [(_, wake, _)] = await env.turn()
+    entry = wake.failures["agent_toml:runtime"]
+    assert entry.source == "agent_toml"
+    assert entry.case is not None
+    assert "runtime.concurrency.queue_size" in entry.case
+    assert "last valid value" in entry.case
+    assert "agent_toml:invalid" not in wake.failures
+
+
+# ------------------------------------------------------------- the readers
+
+
+async def test_the_scheduler_reads_the_runtime_after_the_apply(
+    s: Sync,  # noqa: F811
+) -> None:
+    """AC1: the apply publishes a runtime change, and the scheduler reads
+    the agent again: the debounce floor of the file applies with no
+    operator change and no reload."""
+    sync = DeclarationSync(
+        s.db,
+        scheduler=lambda: s.env.scheduler,
+        outputs=lambda: s.outputs,
+        tool_names=lambda a: frozenset(
+            t.name for t in s.env.tools.executor().tools_for(a.definition)
+        ),
+        events=s.env.scheduler._events,
+    )
+    agent = await s.env.agents.get((await s.agent()).id)
+    text = RUNTIME + (
+        '\n[[triggers]]\nid = "rooms"\ntype = "event"\n'
+        'entities = ["sensor.lounge_temp"]\ndebounce_seconds = 0\n'
+    )
+    tree = s.run_tree(text)
+    plan = await sync.prepare(agent, tree)
+    assert plan.declarations is not None
+    await sync.apply(agent, plan.declarations, tree)
+
+    async def floor() -> float:
+        [item] = await s.env.scheduler.list_public(agent.id, "trigger")
+        return float(item["debounce_seconds"])
+
+    async with asyncio.timeout(10):
+        while await floor() != 2.0:  # noqa: ASYNC110 - polls test state
+            await asyncio.sleep(0.005)

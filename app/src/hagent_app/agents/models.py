@@ -8,6 +8,7 @@ from typing import Any, Literal
 
 from hagent_app.agents.definition import AgentDefinition
 from hagent_app.agents.pipeline import EMPTY_PIPELINE, PipelineConfig
+from hagent_app.agents.runtime import AgentRuntime
 
 type Change = Literal["create", "edit", "copy", "restore"]
 type StoreChoice = Literal["keep", "delete"]
@@ -40,6 +41,13 @@ class Agent:
     ``code_commit_at`` and ``code_commit_sha`` give the time and the SHA of
     the last commit by a code agent to its repository (TASK-85), or are
     ``None``. Commits of the app and of the operator do not set them.
+
+    ``runtime`` holds the runtime settings that the agent set in its last
+    valid ``agent.toml`` (TASK-82.2), or is ``None`` for an agent with no
+    declarations. Read the moved settings (the chat model, the cache
+    lifetime, the concurrency, the on-failure result, the scheduling limits
+    and the tool-result threshold) from ``effective``, not from
+    ``definition``.
     """
 
     id: str
@@ -55,6 +63,15 @@ class Agent:
     parent_agent_id: str | None = None
     code_commit_at: str | None = None
     code_commit_sha: str | None = None
+    runtime: AgentRuntime | None = None
+
+    @property
+    def effective(self) -> AgentDefinition:
+        """The definition with the runtime settings of the agent in place
+        (TASK-82.2). Without them, the definition."""
+        if self.runtime is None:
+            return self.definition
+        return self.runtime.apply(self.definition)
 
     @property
     def changed_at(self) -> str:
