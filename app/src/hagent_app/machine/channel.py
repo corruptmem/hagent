@@ -23,6 +23,8 @@ from typing import Any
 
 from aiohttp import web
 
+from hagent_app.http.errors import json_response
+
 _LOG = logging.getLogger(__name__)
 
 CHANNEL_VERSION = 1
@@ -84,7 +86,7 @@ def channel_error(
     retry_after: float | None = None,
 ) -> web.Response:
     """A hagent error response (section 4.1)."""
-    response = web.json_response(
+    response = json_response(
         {"error": {"code": code, "message": message, "retry_after": retry_after}},
         status=status or STATUS.get(code, 400),
     )
@@ -210,7 +212,7 @@ class ChannelServer:
         facts = await self._facts(agent_id)
         if facts is None:
             return channel_error("not_found", "the agent does not exist")
-        return web.json_response(
+        return json_response(
             {"agent_id": agent_id, "channel_version": CHANNEL_VERSION, **facts}
         )
 
