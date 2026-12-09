@@ -190,7 +190,6 @@ async def _search_rig(
         pytest.skip("needs git")
     sandbox = await _sandbox(tmp_path)
     async with harness(tmp_path) as h:
-        h.agents._code_agents = lambda: True
         repos = RepoService(h.db, tmp_path / "agents")
         build = tmp_path / "build"
         build.mkdir()
@@ -414,7 +413,6 @@ async def _host_runner(
     # The command as it is: the stand-in has no /repo and no /env.
     monkeypatch.setattr(test_runs, "script_of_test_run", lambda c, _i: c)
     async with harness(tmp_path) as h:
-        h.agents._code_agents = lambda: True
         repos = RepoService(h.db, tmp_path / "agents")
         agent = await h.agent(
             kind="code", operator_instructions=OPERATOR, capabilities=PLAIN_CAPABILITIES

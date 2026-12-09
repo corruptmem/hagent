@@ -81,7 +81,6 @@ ADMIN_UPDATE = {
 @pytest.fixture
 async def h(tmp_path: Path) -> AsyncIterator[Harness]:
     async with harness(tmp_path) as value:
-        value.agents._code_agents = lambda: True
         yield value
 
 
@@ -91,7 +90,6 @@ async def hr(tmp_path: Path) -> AsyncIterator[tuple[Harness, Rig]]:
     (tmp_path / "h").mkdir()
     (tmp_path / "rig").mkdir()
     async with harness(tmp_path / "h") as value:
-        value.agents._code_agents = lambda: True
         rig = await make_rig(
             tmp_path / "rig", db=value.db, client=True, executor=lambda: value.executor
         )
@@ -555,7 +553,6 @@ async def test_a_shadow_write_gives_the_result_of_a_live_write(
     for mode in ("live", "shadow"):
         (tmp_path / mode).mkdir()
         async with harness(tmp_path / mode) as h:
-            h.agents._code_agents = lambda: True
             agent, args = await case.setup(h)
             if mode == "live":
                 agent = await _set_definition(h, agent, mode="live")

@@ -94,7 +94,6 @@ class Rig:
     # When set, the next output write raises it.
     outputs_error: Exception | None = None
     flag: list[bool] = field(default_factory=lambda: [True])
-    max_workers: list[int] = field(default_factory=lambda: [4])
     agents: list[Agent] = field(default_factory=list)
     # True: each build gets the client library (``install_client``).
     client: bool = False
@@ -255,14 +254,12 @@ async def make_rig(
     builds: dict[str, Path] = {}
     settings: dict[str, Any] = {}
     flag = [True]
-    max_workers = [4]
     parts = RuntimeParts(
         db=db,
         runtime=lambda: sandbox_runtime,
         repos=lambda: repos,
         build=builds.get,
         enabled=lambda: flag[0],
-        max_workers=lambda: max_workers[0],
         settings_limits=lambda: settings,
         quota=lambda definition: quota_of(definition, 100, 10_000),
         min_free_disk_bytes=lambda: 1 * MIB,
@@ -283,7 +280,6 @@ async def make_rig(
         clock=clock,
         settings=settings,
         flag=flag,
-        max_workers=max_workers,
         client=client,
         owns_db=owns_db,
     )

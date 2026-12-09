@@ -145,7 +145,9 @@ class ManageComponent:
         agent = await self._reader().get(agent_id)
         if agent is None:
             raise StoreError("agent_not_found", "the agent does not exist")
-        return agent_json(agent, self._settings.prompt_text)
+        return agent_json(
+            agent, self._settings.harness(agent.definition.kind).prompt_text
+        )
 
     async def list_versions(self, agent_id: str) -> list[dict[str, Any]]:
         try:

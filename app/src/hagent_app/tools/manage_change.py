@@ -29,9 +29,9 @@ Terms:
 Limits: an agent cannot change its own core (``_own_core``). In another
 agent, it cannot change the fields of ``PERSON_ONLY_FIELDS``
 (``operator_instructions`` and ``tools.manage``). Only a person can change
-the settings of ``PERSON_ONLY_SETTINGS`` and ``OPERATOR_ONLY_SETTINGS``. A
-change tool can change the other fields of any other agent and the other
-installation settings.
+the settings of ``OPERATOR_ONLY_SETTINGS``, for each harness (TASK-208.4).
+A change tool can change the other fields of any other agent and the other
+settings.
 
 Remaining risk (TASK-159): no person checks a change before it takes
 effect. The audit log records each change. The automatic rollback does not
@@ -48,7 +48,7 @@ from typing import TYPE_CHECKING, Annotated, Any, ClassVar, Literal, Protocol
 
 from pydantic import Field, JsonValue, StringConstraints, model_validator
 
-from hagent_app.settings.model import OPERATOR_ONLY_SETTINGS, PERSON_ONLY_SETTINGS
+from hagent_app.settings.model import operator_only, scoped
 from hagent_app.tools.base import (
     Args,
     Prepared,
@@ -376,19 +376,21 @@ def inherited_core_settings(definition: AgentDefinition) -> frozenset[str]:
     """The settings that would widen a guardrail of the agent's own core.
 
     The ADR rule is that the agent cannot widen a guardrail. The settings
-    that set a limit of the agent are the installation budget, the sandbox
-    ceiling, the price overrides (the cost that budgets count), and the
-    default agent budget when the definition sets no budget of its own.
+    that set a limit of the agent are the budget of its harness, the sandbox
+    ceiling of its harness, the price overrides (the cost that budgets
+    count), and the default agent budget of its harness when the definition
+    sets no budget of its own (TASK-208.4).
     Other settings (prompts, cache, quotas) widen no limit.
     """
+    kind = definition.kind
     names = {
-        "installation_daily_budget_usd",
-        "sandbox_limits",
+        scoped(kind, "daily_budget_usd"),
+        scoped(kind, "sandbox_limits"),
         # Lower prices let every budget buy more.
         "price_overrides",
     }
     if definition.budget.daily_usd is None:
-        names.add("agent_daily_budget_usd")
+        names.add(scoped(kind, "agent_daily_budget_usd"))
     return frozenset(names)
 
 
@@ -773,25 +775,21 @@ class ChangeSettings(ManageChangeTool):
 
     name = "manage.change_settings"
     description = (
-        "Change the installation settings, as PATCH api/settings does. Name "
-        "only the settings to change; null returns a setting to its "
-        "default. API keys are not settings: only a person can set them in "
-        "the management UI. Only a person can change code_agents, "
-        "installation_daily_budget_usd, sandbox_limits and allowed_models."
+        "Change the settings, as PATCH api/settings does. Name only the "
+        "settings to change; null returns a setting to its default. A "
+        "harness setting has the name <kind>.<setting>, for example "
+        "pipeline.workspace_quota_mb. API keys are not settings: only a "
+        "person can set them in the management UI. Only a person can change "
+        "the daily budget, sandbox_limits, allowed_models and "
+        "library_skills_default of each harness, no_agent_daily_budget_usd, "
+        "pin_notify and low_credit_threshold_usd."
     )
     args_model = ChangeSettingsArgs
 
     async def plan(
         self, writer: ManageWriter, ctx: ToolContext, env: ToolEnv, args: Any
     ) -> ChangePlan:
-        person_only = sorted(set(args.changes) & PERSON_ONLY_SETTINGS)
-        if person_only:
-            raise ScopeDeniedError(
-                "person_only_setting",
-                f"only a person can change these settings: {', '.join(person_only)}; "
-                "a person changes them in the management UI",
-            )
-        backstop = sorted(set(args.changes) & OPERATOR_ONLY_SETTINGS)
+        backstop = sorted(n for n in set(args.changes) if operator_only(n))
         if backstop:
             raise ScopeDeniedError(
                 "operator_only_setting",

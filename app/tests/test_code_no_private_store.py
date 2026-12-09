@@ -21,7 +21,7 @@ from hagent_app.agents import Agent
 from hagent_app.agents import store as agent_store
 from hagent_app.agents.component import AgentsComponent
 from hagent_app.agents.definition import AgentDefinition
-from hagent_app.agents.models import CodeAgentsOffError, DefinitionInvalidError
+from hagent_app.agents.models import DefinitionInvalidError
 from hagent_app.agents.store import get_agent, retire_code_private_stores
 from hagent_app.code.calls import CodeCalls
 from hagent_app.code.conversation import allowed_tools
@@ -44,7 +44,6 @@ START = "2026-11-01T00:00:00Z"
 @pytest.fixture
 async def h(tmp_path: Path) -> AsyncIterator[Harness]:
     async with harness(tmp_path) as value:
-        value.agents._code_agents = lambda: True
         yield value
 
 
@@ -79,40 +78,6 @@ async def test_a_new_pipeline_agent_keeps_its_private_store(h: Harness) -> None:
     assert attachment.access == "read_write"
     [row] = await h.db.run(lambda c: _stores_of(c, agent.id))
     assert row["private"] == 1
-
-
-async def test_with_code_agents_off_a_pipeline_agent_is_unchanged(
-    tmp_path: Path,
-) -> None:
-    async with harness(tmp_path) as off:
-        off.agents._code_agents = lambda: False
-        with pytest.raises(CodeAgentsOffError):
-            await off.agent(kind="code")
-        agent = await off.agent()
-        assert agent.private_store is not None
-        assert [a.store_id for a in agent.definition.knowledge] == [
-            agent.private_store.id
-        ]
-        # The start-up migration does nothing with the setting off.
-        assert await off.agents.retire_code_private_stores() == []
-
-
-async def test_with_code_agents_off_the_migration_keeps_a_legacy_store(
-    tmp_path: Path,
-) -> None:
-    async with harness(tmp_path) as off:
-        off.agents._code_agents = lambda: True
-        legacy = await with_legacy_private_store(off.db, await off.agent(kind="code"))
-        assert legacy.private_store is not None
-        store_id = legacy.private_store.id
-        off.agents._code_agents = lambda: False
-        assert await off.agents.retire_code_private_stores() == []
-        after = await off.agents.get(legacy.id)
-        assert after.version == legacy.version
-        assert after.private_store == legacy.private_store
-        row = await off.db.run(lambda c: _store_row(c, store_id))
-        assert row is not None
-        assert (row["private"], row["owner_agent_id"]) == (1, legacy.id)
 
 
 async def test_a_code_agent_attaches_shared_stores_under_the_store_checks(
@@ -382,7 +347,7 @@ async def test_a_failure_of_the_migration_does_not_stop_the_start(
         raise ValueError(msg)
 
     monkeypatch.setattr(agent_store, "retire_code_private_stores", fail)
-    component = AgentsComponent(ChangeEvents(), code_agents=lambda: True)
+    component = AgentsComponent(ChangeEvents())
     with caplog.at_level(logging.ERROR, logger="hagent_app.agents.component"):
         await component.start(cast("AppContext", SimpleNamespace(db=h.db)))
     assert "migration of the private stores" in caplog.text

@@ -21,13 +21,13 @@ from hagent_app.agents.definition import AgentDefinition
 from hagent_app.agents.models import (
     Agent,
     AgentVersion,
-    CodeAgentsOffError,
     DefinitionInvalidError,
     FieldChange,
     ResetKeep,
     StoreChoice,
 )
-from hagent_app.harness.descriptor import Feature, has, takes
+from hagent_app.harness.descriptor import takes
+from hagent_app.harness.kinds import DEFAULT_KIND
 from hagent_app.http.events import ChangeEvents
 from hagent_app.skills_library import known_names
 from hagent_app.storage import Database
@@ -39,10 +39,6 @@ TOPIC = "agents"
 # ``type``), or an empty list.
 type DefinitionCheck = Callable[[AgentDefinition], list[dict[str, Any]]]
 _LOG = logging.getLogger(__name__)
-
-# The installation setting ``code_agents``: True when the app may make code
-# agents (design-code-first section 17).
-type CodeAgentsFlag = Callable[[], bool]
 
 
 class AgentReader:
@@ -149,6 +145,28 @@ class AgentSwitch:
         return agent
 
 
+class AgentKinds:
+    """The kind of each agent in memory (TASK-208.4), for the sync readers
+    of the harness settings (the providers). The kind of an agent is fixed
+    when the agent is made. ``load`` reads every agent, and the service
+    adds each new agent. An unknown agent reads as the default kind."""
+
+    def __init__(self) -> None:
+        self._kinds: dict[str, str] = {}
+
+    async def load(self, db: Database) -> None:
+        """Read the kind of every agent."""
+        self._kinds = await db.run(store.agent_kinds)
+
+    def note(self, agent: Agent) -> None:
+        """Keep the kind of ``agent``."""
+        self._kinds[agent.id] = agent.definition.kind
+
+    def __call__(self, agent_id: str) -> str:
+        """The kind of ``agent_id``."""
+        return self._kinds.get(agent_id, DEFAULT_KIND)
+
+
 class AgentService:
     """Create, change and delete agents. For the management API only."""
 
@@ -157,24 +175,16 @@ class AgentService:
         db: Database,
         events: ChangeEvents,
         check: DefinitionCheck | None = None,
-        code_agents: CodeAgentsFlag | None = None,
         *,
-        library_default: Callable[[], tuple[str, ...]] | None = None,
+        library_default: Callable[[str], tuple[str, ...]] | None = None,
+        kinds: AgentKinds | None = None,
     ) -> None:
         self._db = db
         self._events = events
+        self._kinds = kinds
         self._check = check
-        self._code_agents = code_agents
         self._library_default = library_default
         self.reader = AgentReader(db)
-
-    def _require_kind(self, definition: AgentDefinition) -> None:
-        """Raise ``CodeAgentsOffError`` for a new code agent with the flag off."""
-        if has(definition, Feature.OPT_IN) and not (
-            self._code_agents is not None and self._code_agents()
-        ):
-            msg = "the setting code_agents is off, so the app makes no code agents"
-            raise CodeAgentsOffError(msg)
 
     def check(self, definition: AgentDefinition) -> None:
         """Run the outside check. Raise ``DefinitionInvalidError``."""
@@ -184,6 +194,8 @@ class AgentService:
             raise DefinitionInvalidError(msg, errors)
 
     def _publish(self, action: str, agent: Agent) -> None:
+        if action == "created" and self._kinds is not None:
+            self._kinds.note(agent)
         self._events.publish(
             TOPIC,
             action,
@@ -194,11 +206,8 @@ class AgentService:
     async def retire_code_private_stores(self) -> list[store.RetiredStore]:
         """Remove the private store of each live code agent (TASK-66.17).
 
-        With the setting ``code_agents`` off, it does nothing. It logs each
-        store and publishes each changed agent.
+        It logs each store and publishes each changed agent.
         """
-        if not (self._code_agents is not None and self._code_agents()):
-            return []
         done = await self._db.run(store.retire_code_private_stores)
         for item in done:
             _LOG.warning(
@@ -228,7 +237,6 @@ class AgentService:
 
         ``parent_agent_id`` creates a sub-agent of that agent (task-51.5).
         """
-        self._require_kind(definition)
         definition = self._with_library(definition)
         self.check(definition)
         agent = await self._db.run(
@@ -246,7 +254,7 @@ class AgentService:
             or definition.library_skills is not None
         ):
             return definition
-        names = self._library_default() if self._library_default else ()
+        names = self._library_default(definition.kind) if self._library_default else ()
         # A stored default set can name a skill that a later release
         # removed: leave it out, so the create does not fail on a field
         # that the operator did not set.
@@ -273,7 +281,6 @@ class AgentService:
         self, agent_id: str, name: str | None = None, base_version: int | None = None
     ) -> Agent:
         """Copy an agent. A pipeline copy gets its own private store."""
-        self._require_kind((await self.get(agent_id)).definition)
         agent = await self._db.run(
             lambda c: store.copy_agent(c, agent_id, name, base_version=base_version)
         )

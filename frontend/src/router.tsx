@@ -457,9 +457,17 @@ const storeRoute = createRoute({
   },
 });
 
+/** The tab of the Settings screen (TASK-208.4): "general" or the kind of
+ * a harness. The screen opens the first tab for any other value. */
+function settingsSearch(search: Record<string, unknown>): { tab?: string } {
+  const tab = searchText(search.tab);
+  return tab ? { tab } : {};
+}
+
 const settingsRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: "/settings",
+  validateSearch: settingsSearch,
   component: Settings,
 });
 

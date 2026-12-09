@@ -39,7 +39,6 @@ UNKNOWN = {"provider": "openai", "model": "gpt-no-such-model"}
 @pytest.fixture
 async def env(fake_ha: FakeHA, tmp_path: Path) -> AsyncIterator[Env]:
     async with app_env(fake_ha, tmp_path) as value:
-        value.agents._code_agents = lambda: True
         # A plain text answer: one model request for each question.
         value.scripts[STRONG["model"]].final = None
         yield value

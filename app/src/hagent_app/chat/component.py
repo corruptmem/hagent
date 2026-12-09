@@ -157,6 +157,7 @@ class ChatComponent:
                 choice,
                 (chat.provider, chat.model),
                 code=has(agent.definition, Feature.CONVERSATION),
+                kind=agent.definition.kind,
             )
             if stored is not None:
                 caller[MODEL_KEY] = stored

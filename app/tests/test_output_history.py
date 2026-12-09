@@ -411,7 +411,6 @@ async def test_an_old_shadow_write_stays_in_the_history(env: Env) -> None:
 async def test_a_shadow_agent_writes_live_rows(env: Env) -> None:
     """TASK-150 AC4: output.set of a shadow agent is a real write: a live
     row, the current write of the tab, and fresh."""
-    env.h.agents._code_agents = lambda: True
     agent = await env.agent(kind="code", mode="shadow")
     await env.outputs.create(agent.id, "output", ROOM)
     await _set(env, agent, {"room": "Hall"}, "inv-1")

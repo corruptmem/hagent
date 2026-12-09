@@ -40,7 +40,7 @@ from hagent_app.sandbox import service as sandbox_service
 from hagent_app.sandbox.component import SandboxComponent
 from hagent_app.sandbox.service import SCRATCH_MAX_AGE_SECONDS, EffectiveLimits, Sandbox
 from hagent_app.settings import SettingsComponent
-from hagent_app.settings.model import SettingsPatch
+from hagent_app.settings.model import SettingsPatchError, parse_patch
 from hagent_app.tools import ToolContext, ToolExecutor
 from helpers.sandbox import SandboxSource, probe_or_skip
 from helpers.tools import harness
@@ -624,22 +624,20 @@ async def test_l2_a_locked_folder_does_not_stay_in_same_uid_mode(
 
 
 def test_m1_the_backtest_limits_are_settings_with_bounds() -> None:
-    assert (
-        SettingsPatch.model_validate(
-            {"rule_backtest_cases": 10, "rule_backtest_seconds": 60}
-        ).rule_backtest_cases
-        == 10
+    patch = parse_patch(
+        {"pipeline.rule_backtest_cases": 10, "pipeline.rule_backtest_seconds": 60}
     )
+    assert patch.changes()["pipeline.rule_backtest_cases"] == 10
     for bad in (
-        {"rule_backtest_cases": 0},
-        {"rule_backtest_cases": 1001},
-        {"rule_backtest_seconds": 5},
-        {"rule_backtest_seconds": 3601},
+        {"pipeline.rule_backtest_cases": 0},
+        {"pipeline.rule_backtest_cases": 1001},
+        {"pipeline.rule_backtest_seconds": 5},
+        {"pipeline.rule_backtest_seconds": 3601},
     ):
-        with pytest.raises(ValidationError):
-            SettingsPatch.model_validate(bad)
+        with pytest.raises(SettingsPatchError):
+            parse_patch(bad)
     # Before start, the built-in defaults apply.
-    assert SettingsComponent().rule_backtest_limits() == (50, 120)
+    assert SettingsComponent().harness("pipeline").rule_backtest_limits() == (50, 120)
 
 
 def test_new1_unlock_does_not_follow_a_symlink(tmp_path: Path) -> None:

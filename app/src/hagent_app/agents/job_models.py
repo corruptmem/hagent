@@ -70,3 +70,8 @@ class JobDefaults:
 def no_defaults(_job: DefaultJob) -> ModelRef | None:
     """No installation default: each unset job uses the chat model."""
     return None
+
+
+def no_harness_defaults(_kind: str, _job: DefaultJob) -> ModelRef | None:
+    """No harness default (TASK-208.4): each unset job uses the chat model."""
+    return None

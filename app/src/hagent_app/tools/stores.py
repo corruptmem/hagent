@@ -349,8 +349,16 @@ class ModelCaller(Protocol):
         """The catalogue models that match (``catalogue_listing``)."""
         ...
 
-    def model_known(self, provider: str, model: str, *, decision: bool = False) -> bool:
-        """True when the app knows the model (TASK-157)."""
+    def model_known(
+        self,
+        provider: str,
+        model: str,
+        *,
+        decision: bool = False,
+        kind: str | None = None,
+    ) -> bool:
+        """True when the app knows the model (TASK-157). ``kind`` names the
+        harness of the caller for a decision model (TASK-208.4)."""
         ...
 
 

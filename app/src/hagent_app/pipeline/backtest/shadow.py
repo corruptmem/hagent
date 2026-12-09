@@ -323,8 +323,8 @@ class ShadowRunner:
             return None
         if (await meter.budget_state(agent_id)).remaining_usd <= 0:
             return "the daily budget of the agent is spent"
-        if (await meter.budget_state(None)).remaining_usd <= 0:
-            return "the daily budget of the installation is spent"
+        if (await meter.harness_state(agent_id)).remaining_usd <= 0:
+            return "the daily budget of the harness is spent"
         return None
 
     async def _record(

@@ -189,7 +189,6 @@ async def turn(tmp_path: Path) -> AsyncIterator[Turn]:
     if shutil.which("git") is None:
         pytest.skip("needs git")
     async with harness(tmp_path) as h:
-        h.agents._code_agents = lambda: True
         yield Turn(h, RepoService(h.db, tmp_path / "agents"), FakeRuntime())
 
 
@@ -245,52 +244,6 @@ async def test_a_call_outside_a_turn_is_unavailable(turn: Turn) -> None:
     ctx = ToolContext(agent, invocation_id=TURN)
     result = await executor.execute(ctx, "git.status", {})
     assert result.error_code == "unavailable"
-
-
-async def test_with_the_flag_off_no_turn_tool_runs(tmp_path: Path) -> None:
-    """AC1: the component gives the runner the one-off runner, but with
-    code_agents off no turn runs, so no git command and no one-off run."""
-    from hagent_app.agents import store as agent_store  # noqa: PLC0415
-    from hagent_app.code import CodeComponent  # noqa: PLC0415
-    from hagent_app.storage import Database  # noqa: PLC0415
-    from helpers.code import CODE_DEFINITION  # noqa: PLC0415
-    from test_code_conversation import _HA, _Config, _Ctx  # noqa: PLC0415
-
-    db_path = tmp_path / "hagent.db"
-    db = await Database.open(db_path)
-    script = Script()
-    script.reply = _turn_calls(("git__commit", {"message": "x"}))
-    code = CodeComponent(
-        None,
-        code_agents=lambda: False,
-        max_workers=lambda: 4,
-        sandbox_limits=dict,
-        workspace_quota_mb=lambda: None,
-        workspace_max_entries=lambda: None,
-        idle_check_seconds=3600,
-        wake_seconds=(0.01, 0.01, 0.01),
-    )
-    code.models = script.model_for
-    agent = await db.run(
-        lambda c: agent_store.create_agent(
-            c, agent_store.parse_definition(json.dumps(CODE_DEFINITION))
-        )
-    )
-    await code.start(_Ctx(db, _HA(), _Config(db_path)))  # type: ignore[arg-type]
-    try:
-        waker = code.waker
-        assert waker is not None
-        assert isinstance(waker.starter, ConversationRunner)
-        assert isinstance(waker.starter.parts.oneoff(), OneOffRunner)
-        await waker.chat(agent.id, {"text": "commit"})
-        await code.idle()
-        assert script.requests == []
-        assert not (tmp_path / "agents").exists() or not any(
-            (tmp_path / "agents").glob("*/git")
-        )
-    finally:
-        await code.stop()
-        await db.close()
 
 
 # ------------------------------------------------------------ git: allowlist
@@ -929,7 +882,6 @@ async def test_a_shadow_turn_records_the_core_writes(
     shadow agent calls records a would-be write and does not leave the
     app."""
     async with harness(tmp_path) as h:
-        h.agents._code_agents = lambda: True
         agent, args = await case.setup(h)
         assert agent.definition.mode == "shadow"
         h.reset()
@@ -970,7 +922,6 @@ async def test_a_turn_commits_through_the_model_tool(tmp_path: Path) -> None:
     if shutil.which("git") is None:
         pytest.skip("needs git")
     async with harness(tmp_path) as h:
-        h.agents._code_agents = lambda: True
         repos = RepoService(h.db, tmp_path / "agents")
         script = Script()
         runtime = FakeRuntime()
@@ -1036,7 +987,6 @@ async def real(tmp_path: Path) -> AsyncIterator[Real]:
     (tmp_path / "h").mkdir()
     (tmp_path / "rig").mkdir()
     async with harness(tmp_path / "h") as h:
-        h.agents._code_agents = lambda: True
         rig = await make_rig(
             tmp_path / "rig", db=h.db, client=True, executor=lambda: h.executor
         )

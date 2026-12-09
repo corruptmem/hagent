@@ -113,7 +113,7 @@ async def _app(
     http = HttpServer(host="127.0.0.1", port=0)
     settings = SettingsComponent(http.events)
     http.add_routes(settings.routes())
-    agents = AgentsComponent(http.events, code_agents=settings.code_agents)
+    agents = AgentsComponent(http.events)
     http.add_routes(agents.routes())
     repos = ReposComponent(http.events)
     events: list[ChangeEvent] = []
@@ -185,7 +185,9 @@ class Before:
 async def _fill(old: Running, data: Path) -> Before:
     """A code agent with two commits and three versions, a pipeline agent
     with two versions, a setting, a provider key and left-out files."""
-    status, _ = await old.call("PATCH", "/api/settings", {"code_agents": True})
+    status, _ = await old.call(
+        "PATCH", "/api/settings", {"code.workspace_quota_mb": 300}
+    )
     assert status == 200
     status, _ = await old.call("PUT", "/api/settings/keys/openai", {"key": API_KEY})
     assert status == 200
@@ -269,7 +271,7 @@ async def _check_back(back: Running, before: Before) -> None:
     assert not [e for e in back.events if e.action == "protected_file_restored"]
     _, settings = await back.call("GET", "/api/settings")
     assert settings["settings"] == before.settings["settings"]
-    assert settings["settings"]["code_agents"] is True
+    assert settings["settings"]["code.workspace_quota_mb"] == 300
     # The provider key stays behind.
     assert settings["keys"]["openai"]["source"] != "settings"
 

@@ -35,7 +35,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from hagent_app.agents.definition import DefaultJob, ModelRef
-from hagent_app.agents.job_models import no_defaults
+from hagent_app.agents.job_models import no_harness_defaults
 from hagent_app.agents.models import Agent
 from hagent_app.agents.prompts import PromptSettings, effective_prompt
 from hagent_app.common.history import conversation_key, update_entry
@@ -119,10 +119,13 @@ class EpochManager:
         self._model_for = model_for
         self._config = config
         self._locks: dict[str, asyncio.Lock] = {}
-        # The stored prompt texts of the settings (task-26), or None.
-        self.prompt_settings: PromptSettings | None = None
-        # The installation default of each job model (TASK-168).
-        self.job_default: Callable[[DefaultJob], ModelRef | None] = no_defaults
+        # The stored prompt texts of the settings of a harness (task-26,
+        # TASK-208.4), by kind, or None.
+        self.prompt_settings: Callable[[str], PromptSettings | None] | None = None
+        # The harness default of each job model (TASK-168), by kind and job.
+        self.job_default: Callable[[str, DefaultJob], ModelRef | None] = (
+            no_harness_defaults
+        )
 
     def _lock(self, agent_id: str) -> asyncio.Lock:
         return self._locks.setdefault(agent_id, asyncio.Lock())
@@ -243,7 +246,10 @@ class EpochManager:
         error: str | None = None
         model: str | None = None
         if old:
-            ref = summary_model_ref(agent, self.job_default("chat_compaction"))
+            kind = agent.definition.kind
+            ref = summary_model_ref(agent, self.job_default(kind, "chat_compaction"))
+            settings = self.prompt_settings
+            prompts = None if settings is None else settings(kind)
             model = f"{ref.provider}/{ref.model}"
             try:
                 summary = await summarize_epoch(
@@ -255,7 +261,7 @@ class EpochManager:
                     limit=self._config.summary_max_chars,
                     previous_version=current.agent_version if current else None,
                     instructions=effective_prompt(
-                        agent.definition, "summary_instructions", self.prompt_settings
+                        agent.definition, "summary_instructions", prompts
                     ).text,
                 )
             except asyncio.CancelledError:

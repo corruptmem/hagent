@@ -261,6 +261,20 @@ class _AllowedModels:
     def allowed_models(self) -> tuple[str, ...]:
         return tuple(self._allowed)
 
+    def for_agent(self, _agent_id: str) -> _AllowedModels:
+        # One test list for each harness.
+        return self
+
+    def harness(self, _kind: str) -> _AllowedModels:
+        return self
+
+    # The harness of each agent: the decision models of the real settings
+    # of the pipeline harness.
+    kind = "pipeline"
+
+    def decision_models(self, base: Any = None) -> list[Any]:
+        return list(self._settings.harness("pipeline").decision_models(base))
+
     def __getattr__(self, name: str) -> Any:
         return getattr(self._settings, name)
 
@@ -311,7 +325,7 @@ async def app_env(fake_ha: FakeHA, tmp_path: Path) -> AsyncIterator[Env]:
     providers._prices.set_overrides(KNOWN_PRICES)
     holder["providers"] = providers
     assert providers._settings is not None
-    allowed = list(providers._settings.allowed_models())
+    allowed = list(providers._settings.harness("pipeline").allowed_models())
     providers._settings = _AllowedModels(providers._settings, allowed)  # type: ignore[assignment]
     try:
         yield Env(

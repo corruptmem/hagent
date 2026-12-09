@@ -330,8 +330,6 @@ class Rig:
             return resp.status, await resp.json()
 
     async def create(self) -> Agent:
-        status, data = await self.call("PATCH", "/api/settings", {"code_agents": True})
-        assert status == 200, data
         status, data = await self.call(
             "POST", "/api/agents", {"definition": definition(kind="code")}
         )
@@ -357,12 +355,10 @@ async def rig(fake_ha: FakeHA, tmp_path: Path) -> AsyncIterator[Rig]:
     http = HttpServer(host="127.0.0.1", port=0)
     settings = SettingsComponent(http.events)
     http.add_routes(settings.routes())
-    agents = AgentsComponent(http.events, code_agents=settings.code_agents)
+    agents = AgentsComponent(http.events)
     http.add_routes(agents.routes())
     repos = ReposComponent(http.events)
-    envs = EnvsComponent(
-        http.events, code_agents=settings.code_agents, builder=lambda _ctx: builder
-    )
+    envs = EnvsComponent(http.events, builder=lambda _ctx: builder)
 
     async def sync(agent_id: str) -> object:
         service = repos.service

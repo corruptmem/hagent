@@ -30,10 +30,10 @@ from hagent_app.providers.service import ProvidersComponent
 from hagent_app.settings import SettingsComponent
 from hagent_app.settings.model import (
     DEFAULT_REFUSAL_FALLBACK_MODEL,
+    SettingsPatchError,
     parse_patch,
 )
 from helpers.code import CODE_DEFINITION
-from pydantic import ValidationError
 
 
 def _definition(**changes: Any) -> AgentDefinition:
@@ -64,12 +64,14 @@ def test_model_allowed(
 
 
 def test_the_setting_takes_patterns_with_no_price_limit() -> None:
-    patch = parse_patch({"allowed_models": ["openai/*", "openrouter/anthropic/*"]})
-    assert patch.changes() == {"allowed_models": ["openai/*", "openrouter/anthropic/*"]}
-    assert parse_patch({"allowed_models": None}).changes() == {"allowed_models": None}
+    patterns = ["openai/*", "openrouter/anthropic/*"]
+    patch = parse_patch({"code.allowed_models": patterns})
+    assert patch.changes() == {"code.allowed_models": patterns}
+    none = parse_patch({"pipeline.allowed_models": None})
+    assert none.changes() == {"pipeline.allowed_models": None}
     for bad in (["gpt-6"], ["openai/ gpt"], [""], [], [{"provider": "openai"}]):
-        with pytest.raises(ValidationError):
-            parse_patch({"allowed_models": bad})
+        with pytest.raises(SettingsPatchError):
+            parse_patch({"code.allowed_models": bad})
 
 
 def test_definition_errors_name_each_model_out_of_the_list() -> None:
@@ -103,7 +105,7 @@ def test_definition_errors_name_each_model_out_of_the_list() -> None:
 
 def test_the_definition_check_uses_the_current_list() -> None:
     patterns: list[str] = ["*"]
-    check = DefinitionChecker(None, lambda: patterns)
+    check = DefinitionChecker(None, lambda _kind: patterns)
     definition = _definition()
     assert check(definition) == []
     patterns[:] = ["openrouter/*"]
@@ -116,6 +118,18 @@ class _Settings:
 
     def allowed_models(self) -> tuple[str, ...]:
         return self.patterns
+
+    def for_agent(self, _agent_id: str) -> _Settings:
+        return self
+
+    def harness(self, _kind: str) -> _Settings:
+        return self
+
+    # The harness of each agent, and its extra decision models (none).
+    kind = "pipeline"
+
+    def decision_models(self, _base: object = None) -> list[dict[str, str]]:
+        return []
 
 
 def _providers(patterns: tuple[str, ...]) -> ProvidersComponent:
@@ -195,20 +209,24 @@ class _StoredSettings:
 def test_a_narrowed_list_turns_the_default_fallback_off() -> None:
     """The default refusal fallback model is an OpenRouter model. A list
     with only OpenAI models turns it off, so that each turn still starts."""
-    component = SettingsComponent.__new__(SettingsComponent)
+    component = SettingsComponent()
+    code = component.harness("code")
     component._service = _StoredSettings({})  # type: ignore[assignment]
-    assert component.allowed_models() == DEFAULT_ALLOWED_MODELS
-    assert component.refusal_fallback_model() is not None
-    component._service = _StoredSettings({"allowed_models": ["openai/*"]})  # type: ignore[assignment]
-    assert component.allowed_models() == ("openai/*",)
-    assert component.refusal_fallback_model() is None
+    assert code.allowed_models() == DEFAULT_ALLOWED_MODELS
+    assert code.refusal_fallback_model() is not None
+    component._service = _StoredSettings({"code.allowed_models": ["openai/*"]})  # type: ignore[assignment]
+    assert code.allowed_models() == ("openai/*",)
+    assert code.refusal_fallback_model() is None
+    # The list of another harness does not narrow this one.
+    component._service = _StoredSettings({"pipeline.allowed_models": ["openai/*"]})  # type: ignore[assignment]
+    assert code.allowed_models() == DEFAULT_ALLOWED_MODELS
     component._service = _StoredSettings(  # type: ignore[assignment]
         {
-            "allowed_models": ["openai/*"],
-            "refusal_fallback_model": {"provider": "openai", "model": "gpt-6"},
+            "code.allowed_models": ["openai/*"],
+            "code.refusal_fallback_model": {"provider": "openai", "model": "gpt-6"},
         }
     )
-    fallback = component.refusal_fallback_model()
+    fallback = code.refusal_fallback_model()
     assert fallback is not None
     assert fallback.model == "gpt-6"
 

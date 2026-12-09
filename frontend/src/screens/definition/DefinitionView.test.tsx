@@ -12,6 +12,7 @@ import {
   makeAgent,
 } from "../../test/fakeApi";
 import { renderApp } from "../../test/render";
+import { settingsBody } from "../../test/settings";
 
 // The fields that a code agent does not show, and the fields that only a
 // code agent shows: from the harness descriptors (TASK-208.3).
@@ -151,16 +152,19 @@ describe("definition view", () => {
       reasoning_effort: "low" as const,
     };
     // Only the job models of the settings response matter here.
-    const settings = {
-      settings: { job_models: { smart_search: "chat" } },
+    // The agent is a code agent: only the code settings count.
+    const settings: SettingsResponse = settingsBody({
+      settings: {
+        "code.job_models": { smart_search: "chat" },
+      },
       defaults: {
-        job_models: {
+        "code.job_models": {
           chat_compaction: luna,
           smart_search: luna,
           goal_verify: "chat",
         },
       },
-    } as unknown as SettingsResponse;
+    });
     fakeApi((call) => {
       if (call.method !== "GET") return undefined;
       if (call.path === `/api/agents/${AGENT_ID}`)

@@ -70,8 +70,8 @@ class Api:
             return resp.status, await resp.json()
 
     async def flag(self, on: bool) -> None:
-        status, data = await self.call("PATCH", "/api/settings", {"code_agents": on})
-        assert status == 200, data
+        """Code agents are always on (TASK-82.1): nothing to do."""
+        del on
 
     async def create(self, **changes: Any) -> str:
         status, data = await self.call(
@@ -101,9 +101,9 @@ async def api(fake_ha: FakeHA, tmp_path: Path) -> AsyncIterator[Api]:
     http = HttpServer(host="127.0.0.1", port=0)
     settings = SettingsComponent(http.events)
     http.add_routes(settings.routes())
-    agents = AgentsComponent(http.events, code_agents=settings.code_agents)
+    agents = AgentsComponent(http.events)
     http.add_routes(agents.routes())
-    repos = ReposComponent(http.events, code_agents=settings.code_agents)
+    repos = ReposComponent(http.events)
     http.add_routes(repos.routes())
     app = App(config, [settings, agents, repos, http])
     ctx = await app.start()
@@ -133,30 +133,6 @@ def _count_git(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, ...]]:
 
 
 # ---------------------------------------------------------- AC4: the flag
-
-
-async def test_flag_off_routes_refuse_and_read_nothing(
-    api: Api, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    pipeline = await api.create()
-    for route in ROUTES:
-        status, data = await api.code(pipeline, route)
-        assert status == 409, route
-        assert data["error"]["code"] == "code_agents_off"
-    assert not api.root.exists()
-    # A code agent that exists from before: still no read and no git.
-    await api.flag(True)
-    code = await api.create(kind="code", name="Coder")
-    await api.flag(False)
-    calls = _count_git(monkeypatch)
-    for route in ROUTES:
-        status, data = await api.code(code, route)
-        assert status == 409, route
-        assert data["error"]["code"] == "code_agents_off"
-    sha = "0" * 40
-    status, data = await api.code(code, f"commits/{sha}")
-    assert data["error"]["code"] == "code_agents_off"
-    assert calls == []
 
 
 async def test_pipeline_agent_is_refused_and_gets_no_repository(

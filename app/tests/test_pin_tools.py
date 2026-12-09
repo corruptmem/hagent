@@ -22,7 +22,6 @@ from helpers.tools import Harness, harness
 @asynccontextmanager
 async def _harness(tmp_path: Path) -> AsyncIterator[Harness]:
     async with harness(tmp_path) as h:
-        h.agents._code_agents = lambda: True
         yield h
 
 
