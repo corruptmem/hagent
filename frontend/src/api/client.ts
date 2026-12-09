@@ -269,7 +269,8 @@ export const api = {
   modelCatalogue: (provider: Provider) =>
     request<ModelCatalogue>(
       "GET",
-      `api/models/catalogue?provider=${encodeURIComponent(provider)}`,
+      // The picker shows no usage figures: usage=none skips their read.
+      `api/models/catalogue?provider=${encodeURIComponent(provider)}&usage=none`,
     ),
   librarySkills: () =>
     request<{ skills: LibrarySkill[] }>(

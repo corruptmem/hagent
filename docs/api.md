@@ -5430,18 +5430,21 @@ one purpose than for another.
 |---|---|
 | `calls` | The count of calls in the window. Always present. |
 | `error_rate` | The share of calls that failed, 0 to 1. |
-| `errors` | The count of failed calls of each class. `refusal`: the provider refused the request before it read it. `timeout`: the error names a timeout. `other`: each other error. |
+| `errors` | The count of failed calls of each class. `refusal`: the provider refused the request before it read it. `timeout`: the error names a timeout. `other`: each other error, also a call that completed without a usage report from the provider. |
 | `ttft_p50_s`, `ttft_p90_s` | The time to first token (TTFT) in seconds: the time from the send of a request to the first streamed event. p50 is the median; p90 is the value below which 90 % of the calls fall. Only streamed calls count. |
 | `decode_tps_p50` | The median decode rate: output tokens per second after the first event. A call with fewer than 50 output tokens does not count. Hidden reasoning can make the rate low. |
-| `usd_per_call_mean`, `usd_per_call_p90` | The cost of one call in USD. A call with an estimated cost (`cost_source` `estimated` or `reserved`) does not count. |
+| `usd_per_call_mean`, `usd_per_call_p90` | The cost of one call in USD. A call with an estimated cost (`cost_source` `estimated` or `reserved`) does not count. A refusal does not count: it did no work. |
 | `estimated_calls` | The count of calls with an estimated cost. |
 | `first`, `last` | The dates of the first and the last call in the window. |
 
-Each field except `calls`, `estimated_calls`, `first` and `last` is
-`null` when the purpose has fewer than 20 calls, or when the field has
-fewer than 20 samples. The app caches the figures of each window for 10
-minutes. An index on `provider_calls` (`model`, `purpose`, `started_at`)
-serves the query.
+Each field except `calls` and `estimated_calls` is `null` when the
+purpose has fewer than 20 calls. A percentile or a mean is also `null`
+when it has fewer than 20 samples. So `first` and `last` do not show the
+dates of a few calls of one agent. The app caches the figures of each
+window for 10 minutes. An index on `provider_calls` (`model`, `purpose`,
+`started_at`) serves the query. The app reads the index in short steps:
+one seek for each model and each purpose, and pages of at most 500 rows.
+Other database work runs between the steps.
 
 The model menu of `delegate_task` (code agents) shows, for each model,
 the operator tier and the mean cost of one call of the purpose

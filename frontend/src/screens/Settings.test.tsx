@@ -439,7 +439,7 @@ describe("settings", () => {
     expect(api.calls).toContainEqual(
       expect.objectContaining({
         method: "GET",
-        path: `/api/models/catalogue?provider=${provider}`,
+        path: `/api/models/catalogue?provider=${provider}&usage=none`,
       }),
     );
     // Free text stays allowed.
@@ -548,6 +548,25 @@ describe("settings", () => {
     // A row with a key needs a tier or a note.
     expect(screen.getByRole("button", { name: "Save labels" })).toBeDisabled();
     await userEvent.type(screen.getByLabelText("Note 2"), "slow, careful");
+    // Two rows with the same model block the save.
+    await userEvent.click(screen.getByRole("button", { name: "Add label" }));
+    await userEvent.type(
+      screen.getByLabelText("Model key 3"),
+      "openai:gpt-6-luna",
+    );
+    await userEvent.type(screen.getByLabelText("Note 3"), "again");
+    expect(
+      screen.getByText(
+        "Two rows have the model openai:gpt-6-luna. Remove one.",
+      ),
+    ).toHaveAttribute("role", "alert");
+    expect(screen.getByRole("button", { name: "Save labels" })).toBeDisabled();
+    await userEvent.click(
+      must(screen.getAllByRole("button", { name: "Remove" })[2]),
+    );
+    expect(
+      screen.queryByText(/Two rows have the model/),
+    ).not.toBeInTheDocument();
     await userEvent.click(screen.getByRole("button", { name: "Save labels" }));
     await waitFor(() => {
       expect(api.calls).toContainEqual({

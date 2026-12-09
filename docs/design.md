@@ -580,9 +580,10 @@ The General tab holds:
 - The HA users and notify services that get a notice of a new pin
   (TASK-158).
 - The operator label of each model (setting `model_labels`, TASK-223): a
-  tier (light, standard or heavy) and a note. The model list of an agent
-  and the model menu of `delegate_task` show it. The job model defaults
-  (TASK-168) appear as suggestions, not as stored values.
+  tier (light, standard or heavy) and a note. The model list of the
+  agents shows both. The model menu of `delegate_task` shows the tier.
+  The job model defaults (TASK-168) appear as suggestions, not as stored
+  values.
 - The theme of this browser: Light, Dark or System. The browser keeps it.
 - The diagnostics and the settings history.
 

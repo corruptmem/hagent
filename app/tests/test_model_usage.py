@@ -23,7 +23,8 @@ from hagent_app.providers.api import CatalogueApi
 from hagent_app.providers.usage import (
     MIN_SAMPLES,
     MODEL_CHOICE_LINE,
-    PAIRS_SQL,
+    NEXT_MODEL_SQL,
+    NEXT_PURPOSE_SQL,
     ROWS_SQL,
     TOP_PURPOSES,
     ModelUsage,
@@ -95,9 +96,9 @@ def _streamed(i: int) -> dict[str, float]:
     return {"first_event_s": first, "last_event_s": first + 1.0}
 
 
-async def _usage(db: Database, days: int = 7) -> Any:
+async def _usage(db: Database, days: int = 7, **kwargs: Any) -> Any:
     since = (NOW - timedelta(days=days)).isoformat()
-    return await db.run(lambda conn: read_usage(conn, since, days))
+    return await read_usage(db, since, days, **kwargs)
 
 
 async def test_figures_of_one_purpose(providers_env: StartEnv) -> None:
@@ -127,9 +128,9 @@ async def test_figures_of_one_purpose(providers_env: StartEnv) -> None:
     assert fig["ttft_p90_s"] == 1.8
     assert fig["decode_tps_p50"] == 100.0
     assert fig["estimated_calls"] == 1
-    # The estimated USD 5 does not count; 20 calls of 0.001 .. 0.020 and
-    # four of USD 0.0003 or 0.
-    costs = sorted([0.001 * (i + 1) for i in range(20)] + [0.0003, 0.0003, 0.0, 0.0003])
+    # The estimated USD 5 and the refusal do not count; 20 calls of
+    # 0.001 .. 0.020 and three of USD 0.0003 or 0.
+    costs = sorted([0.001 * (i + 1) for i in range(20)] + [0.0003, 0.0, 0.0003])
     assert fig["usd_per_call_mean"] == round(sum(costs) / len(costs), 6)
     assert fig["first"] == fig["last"] == "2026-12-09"
     assert "agent_id" not in json.dumps(block)
@@ -153,8 +154,11 @@ async def test_a_metric_is_null_below_the_minimum(providers_env: StartEnv) -> No
         "decode_tps_p50",
         "usd_per_call_mean",
         "usd_per_call_p90",
+        "first",
+        "last",
     ):
         assert few[key] is None, key
+    assert few["estimated_calls"] == 0
     judge = usage.purpose(*LUNA, "code_judge")
     assert judge["usd_per_call_mean"] == 0.0003
     assert judge["error_rate"] == 0.0
@@ -189,23 +193,166 @@ async def test_window_purpose_filter_and_top_purposes(providers_env: StartEnv) -
 
 
 async def test_the_query_uses_the_index(providers_env: StartEnv) -> None:
-    """AC #2: both reads search the index (model, purpose, started_at)."""
+    """AC #2: each read searches the index (model, purpose, started_at);
+    none scans the table or the index."""
     env = await providers_env()
 
     def plans(conn: sqlite3.Connection) -> list[str]:
         out = []
         for sql, args in (
-            (PAIRS_SQL, ()),
-            (ROWS_SQL, ("m", "p", NOW.isoformat())),
+            (NEXT_MODEL_SQL, ("",)),
+            (NEXT_PURPOSE_SQL, ("m", "")),
+            (ROWS_SQL, ("m", "p", NOW.isoformat(), -1, 500)),
         ):
             rows = conn.execute(f"EXPLAIN QUERY PLAN {sql}", args).fetchall()
             out.append(" ".join(str(r[-1]) for r in rows))
         return out
 
-    pairs, rows = await env.db.run(plans)
-    assert INDEX in pairs
-    assert f"SEARCH provider_calls USING INDEX {INDEX}" in rows
+    models, purposes, rows = await env.db.run(plans)
+    for plan in (models, purposes, rows):
+        assert "SEARCH provider_calls USING " in plan, plan
+        assert INDEX in plan, plan
+        assert "SCAN" not in plan, plan
+        assert "TEMP B-TREE" not in plan, plan
+    assert "model>?" in models
+    assert "purpose>?" in purposes
     assert "started_at>?" in rows
+
+
+class _CountingDb:
+    """A database that counts the steps of a read: the ``run`` calls and
+    the SQLite virtual machine instructions of each call (progress handler
+    with period 1)."""
+
+    def __init__(self, db: Database) -> None:
+        self.db = db
+        self.steps: list[int] = []
+
+    async def run(self, fn: Callable[[sqlite3.Connection], Any]) -> Any:
+        def counted(conn: sqlite3.Connection) -> Any:
+            ops = [0]
+
+            def tick() -> int:
+                ops[0] += 1
+                return 0
+
+            conn.set_progress_handler(tick, 1)
+            try:
+                return fn(conn)
+            finally:
+                conn.set_progress_handler(None, 1)
+                self.steps.append(ops[0])
+
+        return await self.db.run(counted)
+
+
+async def test_the_read_is_short_steps(providers_env: StartEnv) -> None:
+    """S1 of the batch 8 review: no single database step of the read grows
+    with the table. Each step reads at most one page of rows. The proof is
+    the instruction count of the longest step, not a wall time."""
+    env = await providers_env()
+    page = 50
+
+    def rows(count: int, **kwargs: Any) -> list[tuple[Any, ...]]:
+        return [
+            _row(
+                started=NOW - timedelta(hours=1, microseconds=i),
+                stream=_streamed(i % 20),
+                **kwargs,
+            )
+            for i in range(count)
+        ]
+
+    await _insert(env.db, rows(200) + rows(30, purpose="code_judge"))
+    counting = _CountingDb(env.db)
+    small = await _usage(counting, page_rows=page)  # type: ignore[arg-type]
+    small_steps = list(counting.steps)
+    # Same figures as one page for all rows.
+    whole = await _usage(env.db, page_rows=10_000)
+    assert small.by_model == whole.by_model
+    assert small.purpose(*LUNA, "code_sub_agent")["calls"] == 200
+    assert small.purpose(*LUNA, "code_judge")["calls"] == 30
+
+    # Grow the table in three ways: (a) 8 times the rows of one pair in the
+    # window, (b) rows of one model with no purpose, (c) rows before the
+    # window.
+    await _insert(env.db, rows(1600, agent_id="b" * 32))
+    await _insert(env.db, rows(2000, purpose=None, model="gpt-6-nopurpose"))
+    await _insert(
+        env.db,
+        [
+            _row(started=NOW - timedelta(days=20, microseconds=i), purpose="code_turn")
+            for i in range(2000)
+        ],
+    )
+    counting.steps.clear()
+    big = await _usage(counting, page_rows=page)  # type: ignore[arg-type]
+    assert big.purpose(*LUNA, "code_sub_agent")["calls"] == 1800
+    assert big.purpose(*LUNA, "code_turn") is None
+    assert big.block("openai", "gpt-6-nopurpose") is None
+    # More steps for more rows, but the longest step stays the same size:
+    # one page of at most 50 rows.
+    # Small: 2 model seeks (luna, end), 3 purpose seeks (judge, sub_agent,
+    # end), 1 + 5 pages (30 rows; 200 rows and an empty last page).
+    assert len(small_steps) == 2 + 3 + 6
+    # Big: 3 model seeks (luna, nopurpose, end), 4 + 1 purpose seeks
+    # (judge, sub_agent, turn, end; end of nopurpose), and 1 + 37 + 1
+    # pages (30 rows; 1,800 rows and an empty last page; no turn row in
+    # the window).
+    assert len(counting.steps) == 3 + 5 + 39
+    assert max(counting.steps) <= max(small_steps) * 1.25
+    # The counter sees a long step: the same read in one page is much
+    # longer than the longest paged step.
+    counting.steps.clear()
+    await _usage(counting, page_rows=10_000)  # type: ignore[arg-type]
+    assert max(counting.steps) > 20 * max(small_steps)
+
+
+async def test_a_page_splits_rows_of_the_same_time(providers_env: StartEnv) -> None:
+    """Rows with one equal started_at across page ends: each row counts
+    once (the key is (started_at, id))."""
+    env = await providers_env()
+    await _insert(
+        env.db,
+        [_row(stream=_streamed(i), cost_usd=0.001 * (i + 1)) for i in range(25)],
+    )
+    counting = _CountingDb(env.db)
+    paged = await _usage(counting, page_rows=7)  # type: ignore[arg-type]
+    whole = await _usage(env.db, page_rows=10_000)
+    assert paged.by_model == whole.by_model
+    assert paged.purpose(*LUNA, "code_sub_agent")["calls"] == 25
+    # 2 model seeks, 2 purpose seeks, 4 pages (7, 7, 7, 4 rows).
+    assert len(counting.steps) == 2 + 2 + 4
+
+
+async def test_bad_stream_stats_give_no_sample(providers_env: StartEnv) -> None:
+    """A malformed or odd stream_stats text gives no TTFT sample and does
+    not fail the read."""
+    env = await providers_env()
+
+    def raw(text: str) -> tuple[Any, ...]:
+        row = list(_row())
+        row[-1] = text
+        return tuple(row)
+
+    await _insert(
+        env.db,
+        [
+            raw("{not json"),
+            raw("[1, 2]"),
+            raw('{"first_event_s": true, "last_event_s": 2}'),
+            raw('{"first_event_s": "0.5"}'),
+            raw('{"first_event_s": -1}'),
+        ]
+        + [_row(stream=_streamed(i)) for i in range(MIN_SAMPLES - 5)],
+    )
+    fig = (await _usage(env.db)).purpose(*LUNA, "code_sub_agent")
+    assert fig["calls"] == MIN_SAMPLES
+    # Only the 15 good samples: fewer than MIN_SAMPLES, so null.
+    assert fig["ttft_p50_s"] is None
+    await _insert(env.db, [_row(stream=_streamed(i)) for i in range(5)])
+    fig = (await _usage(env.db)).purpose(*LUNA, "code_sub_agent")
+    assert fig["ttft_p50_s"] is not None
 
 
 async def test_the_figures_are_cached_for_ten_minutes(
@@ -307,4 +454,16 @@ def test_menu_note_has_the_sub_agent_cost() -> None:
         "light — ~USD 0.0003 per sub-agent call, 7 d, 1,882 calls"
     )
     assert caps.menu_fact("heavy", None, 7) == "heavy"
+    # N4: a very cheap model gets fixed notation, not an exponent.
+    cheap = {"purpose": "code_sub_agent", "calls": 25, "usd_per_call_mean": 1.2e-05}
+    assert caps.menu_fact(None, cheap, 7) == (
+        "~USD 0.000012 per sub-agent call, 7 d, 25 calls"
+    )
+    assert [caps.usd_text(x) for x in (0.0031, 0.25, 3.4, 12.0, 0.0)] == [
+        "0.0031",
+        "0.25",
+        "3.4",
+        "12",
+        "0",
+    ]
     assert MODEL_CHOICE_LINE in caps.SUB_AGENT_GUIDANCE

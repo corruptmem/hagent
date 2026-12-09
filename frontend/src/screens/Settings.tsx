@@ -1900,6 +1900,9 @@ function ModelLabels({ data }: { data: ScopedSettings }) {
   const incomplete = rows.some(
     (r) => r.key.trim() && !r.tier && !r.note.trim(),
   );
+  // Each model has one label: a second row with the same key blocks Save.
+  const keys = rows.map((r) => r.key.trim()).filter(Boolean);
+  const duplicate = keys.find((key, i) => keys.indexOf(key) !== i);
   const describedBy = helpId("model_labels");
   return (
     <FormSection
@@ -2001,6 +2004,11 @@ function ModelLabels({ data }: { data: ScopedSettings }) {
           ))}
         </div>
       ) : null}
+      {duplicate ? (
+        <p className="error-box" role="alert">
+          Two rows have the model {duplicate}. Remove one.
+        </p>
+      ) : null}
       <button
         type="button"
         onClick={() => {
@@ -2012,7 +2020,7 @@ function ModelLabels({ data }: { data: ScopedSettings }) {
       <button
         type="button"
         className="primary"
-        disabled={patch.isPending || incomplete}
+        disabled={patch.isPending || incomplete || duplicate !== undefined}
         aria-busy={patch.isPending}
         onClick={() => {
           patch.mutate({ model_labels: labelsValue(rows) });

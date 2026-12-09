@@ -42,6 +42,7 @@ Safety rules:
 from __future__ import annotations
 
 import json
+import math
 from collections.abc import (
     AsyncIterator,
     Awaitable,
@@ -1012,6 +1013,16 @@ def helper_agent(parts: CapabilityParts) -> ModelAgent[None, str]:
     )
 
 
+def usd_text(cost: float) -> str:
+    """A cost in USD with two significant digits, in fixed notation (no
+    exponent): ``0.000012``, ``0.0031``, ``0.25``, ``3.4``, ``12``."""
+    if cost <= 0 or not math.isfinite(cost):
+        return "0"
+    decimals = max(0, 1 - math.floor(math.log10(cost)))
+    text = f"{cost:.{decimals}f}"
+    return text.rstrip("0").rstrip(".") if "." in text else text
+
+
 def menu_fact(
     tier: str | None, sub_agent: Mapping[str, Any] | None, days: int
 ) -> str | None:
@@ -1026,7 +1037,7 @@ def menu_fact(
     cost = None if sub_agent is None else sub_agent.get("usd_per_call_mean")
     if sub_agent is not None and isinstance(cost, int | float):
         parts.append(
-            f"~USD {cost:.2g} per sub-agent call, {days} d, "
+            f"~USD {usd_text(cost)} per sub-agent call, {days} d, "
             f"{int(sub_agent['calls']):,} calls"
         )
     return " — ".join(parts) or None

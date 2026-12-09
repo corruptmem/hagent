@@ -20,29 +20,36 @@ each purpose, the figures that help an agent choose a model:
   ``reserved``) do not count; ``estimated_calls`` counts them apart.
 - ``first`` and ``last``: the dates of the first and the last call.
 
+A refusal does not count for the cost of a call: it did no work. The meter
+writes the error "the provider did not report usage" for a call that
+completed without a usage report. That row counts as an **other** error.
+
 A **percentile** is the value below which a given share of the samples
 falls; p50 is the median. Each metric is ``null`` when the purpose has
 fewer than ``MIN_SAMPLES`` calls, or when the metric has fewer than
-``MIN_SAMPLES`` samples.
+``MIN_SAMPLES`` samples. Only ``calls`` and ``estimated_calls`` are always
+present: below ``MIN_SAMPLES`` calls, also ``first`` and ``last`` are
+``null``, so that the dates of a few calls of one agent do not show.
 
 Privacy: the figures are an aggregate over all agents of the installation.
 The query reads no agent ID, so no agent sees the work rhythm of another.
 
-``ModelUsage`` caches the figures of each window for ``CACHE_SECONDS``. The
-query reads the index ``provider_calls_model_usage`` (model, purpose,
-started_at): first the model and purpose pairs, then one index range for
-each pair.
+``ModelUsage`` caches the figures of each window for ``CACHE_SECONDS``.
+``read_usage`` reads the index ``provider_calls_model_usage`` (model,
+purpose, started_at) in short steps: one index seek for each model and
+each purpose, then pages of at most ``PAGE_ROWS`` rows for each pair. No
+step returns more than ``PAGE_ROWS`` meter rows (see ``read_usage``).
 """
 
 from __future__ import annotations
 
 import asyncio
-import json
 import math
 import re
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
+from functools import partial
 from typing import TYPE_CHECKING, Any, Literal
 
 if TYPE_CHECKING:
@@ -75,13 +82,40 @@ MODEL_CHOICE_LINE = (
 )
 _TIMEOUT = re.compile(r"timeout|timed out", re.IGNORECASE)
 
-PAIRS_SQL = (
-    "SELECT DISTINCT model, purpose FROM provider_calls WHERE purpose IS NOT NULL"
+# The longest single database step of a read: at most this many meter rows
+# (S1 of the batch 8 review). Each page is its own ``Database.run``, so a
+# meter write or a reservation waits for one page at most, not for the
+# whole window.
+PAGE_ROWS = 500
+# The next model after ``?``: one index seek.
+NEXT_MODEL_SQL = (
+    "SELECT model FROM provider_calls WHERE model > ? ORDER BY model LIMIT 1"
 )
+# The next purpose of a model after ``?``: one index seek. ``> ''`` (no
+# ``IS NOT NULL``) skips the rows with no purpose inside the seek.
+NEXT_PURPOSE_SQL = (
+    "SELECT purpose FROM provider_calls WHERE model = ? AND purpose > ?"
+    " ORDER BY purpose LIMIT 1"
+)
+
+
+# One page of the rows of one model and purpose, in index order after the
+# key (started_at, id). The first page starts at (since, -1). For each
+# stream time: a number from stream_stats, else NULL. The nested
+# CASE keeps json_type and json_extract off a malformed text (they raise on
+# it) and gives NULL for a JSON true (json_extract makes it 1).
 ROWS_SQL = (
-    "SELECT provider, started_at, status, error, cost_source, cost_pusd,"
-    " output_tokens, stream_stats FROM provider_calls"
-    " WHERE model = ? AND purpose = ? AND started_at >= ?"
+    "SELECT id, provider, started_at, status, error, cost_source, cost_pusd,"
+    " output_tokens,"
+    " CASE WHEN json_valid(stream_stats) THEN"
+    " CASE WHEN json_type(stream_stats, '$.first_event_s') IN ('integer', 'real')"
+    " THEN json_extract(stream_stats, '$.first_event_s') END END,"
+    " CASE WHEN json_valid(stream_stats) THEN"
+    " CASE WHEN json_type(stream_stats, '$.last_event_s') IN ('integer', 'real')"
+    " THEN json_extract(stream_stats, '$.last_event_s') END END"
+    " FROM provider_calls"
+    " WHERE model = ? AND purpose = ? AND (started_at, id) > (?, ?)"
+    " ORDER BY started_at, id LIMIT ?"
 )
 
 
@@ -101,7 +135,8 @@ class _Group:
     last: str = ""
 
     def add(self, row: Sequence[Any]) -> None:
-        _provider, started_at, status, error, source, cost, output, stream = row
+        (_id, _provider, started_at, status, error, source, cost, output) = row[:8]
+        first, last = _seconds(row[8]), _seconds(row[9])
         self.calls += 1
         day = str(started_at)[:10]
         self.first = day if not self.first else min(self.first, day)
@@ -115,9 +150,9 @@ class _Group:
                 self.other_errors += 1
         if source in ESTIMATED_SOURCES:
             self.estimated += 1
-        elif cost is not None:
+        elif source != "refused" and cost is not None:
+            # A refusal did no work, so it does not lower the cost of a call.
             self.costs.append(int(cost) / PICO)
-        first, last = _stream_times(stream)
         if first is not None:
             self.ttft.append(first)
             if (
@@ -149,21 +184,9 @@ class _Group:
             "usd_per_call_mean": _rounded(_mean(self.costs, enough), 6),
             "usd_per_call_p90": _rounded(_pct(self.costs, 0.9, enough), 6),
             "estimated_calls": self.estimated,
-            "first": self.first,
-            "last": self.last,
+            "first": self.first if enough else None,
+            "last": self.last if enough else None,
         }
-
-
-def _stream_times(raw: Any) -> tuple[float | None, float | None]:
-    if not raw:
-        return None, None
-    try:
-        stats = json.loads(raw)
-    except ValueError:
-        return None, None
-    if not isinstance(stats, dict):
-        return None, None
-    return _seconds(stats.get("first_event_s")), _seconds(stats.get("last_event_s"))
 
 
 def _seconds(value: Any) -> float | None:
@@ -226,21 +249,88 @@ class UsageSnapshot:
         return None
 
 
-def read_usage(conn: sqlite3.Connection, since: str, window_days: int) -> UsageSnapshot:
-    """The figures of the meter rows that started at ``since`` or later
-    (ISO text in the clock of the meter). It runs in the database thread."""
-    pairs = conn.execute(PAIRS_SQL).fetchall()
-    groups: dict[tuple[str, str, str], _Group] = {}
-    for model, purpose in pairs:
-        for row in conn.execute(ROWS_SQL, (model, purpose, since)):
-            key = (str(row[0]), str(model), str(purpose))
-            group = groups.get(key)
+@dataclass(slots=True)
+class _Reader:
+    """One read of the figures, in short database steps. Each step is one
+    ``Database.run``: one index seek for the next model or purpose, or one
+    page of at most ``page_rows`` meter rows. Other database work runs
+    between the steps."""
+
+    since: str
+    page_rows: int = PAGE_ROWS
+    groups: dict[tuple[str, str, str], _Group] = field(
+        default_factory=dict[tuple[str, str, str], _Group]
+    )
+
+    def next_model(self, conn: sqlite3.Connection, after: str) -> str | None:
+        row = conn.execute(NEXT_MODEL_SQL, (after,)).fetchone()
+        return None if row is None else str(row[0])
+
+    def next_purpose(
+        self, conn: sqlite3.Connection, model: str, after: str
+    ) -> str | None:
+        row = conn.execute(NEXT_PURPOSE_SQL, (model, after)).fetchone()
+        return None if row is None else str(row[0])
+
+    def page(
+        self,
+        conn: sqlite3.Connection,
+        model: str,
+        purpose: str,
+        key: tuple[str, int],
+    ) -> tuple[int, tuple[str, int]]:
+        """Add one page of rows after ``key``; give the row count and the
+        key of the last row."""
+        rows = conn.execute(
+            ROWS_SQL, (model, purpose, key[0], key[1], self.page_rows)
+        ).fetchall()
+        for row in rows:
+            group_key = (str(row[1]), model, purpose)
+            group = self.groups.get(group_key)
             if group is None:
-                group = groups[key] = _Group()
+                group = self.groups[group_key] = _Group()
             group.add(row)
+        if rows:
+            key = (str(rows[-1][2]), int(rows[-1][0]))
+        return len(rows), key
+
+
+async def read_usage(
+    db: Database, since: str, window_days: int, *, page_rows: int = PAGE_ROWS
+) -> UsageSnapshot:
+    """The figures of the meter rows that started at ``since`` or later
+    (ISO text in the clock of the meter).
+
+    The read never holds the database thread for the whole window. Each
+    ``db.run`` is one index seek or one page of at most ``page_rows`` rows
+    (S1 of the batch 8 review). The count of steps is the count of models,
+    plus the count of (model, purpose) pairs, plus one page for each
+    ``page_rows`` rows in the window and one last page for each pair.
+    Each page returns at most ``page_rows`` rows. The index seek of a page
+    is on ``started_at`` alone, so a page can also pass over the earlier
+    rows with the ``started_at`` of the page key. The meter writes times
+    in microseconds, so such rows are few.
+
+    A row that the meter writes during the read, behind the page key, can
+    be missing. The figures are an aggregate, so that is acceptable."""
+    reader = _Reader(since, page_rows)
+    model = await db.run(partial(reader.next_model, after=""))
+    while model is not None:
+        purpose = await db.run(partial(reader.next_purpose, model=model, after=""))
+        while purpose is not None:
+            key: tuple[str, int] = (since, -1)
+            count = page_rows
+            while count >= page_rows:
+                count, key = await db.run(
+                    partial(reader.page, model=model, purpose=purpose, key=key)
+                )
+            purpose = await db.run(
+                partial(reader.next_purpose, model=model, after=purpose)
+            )
+        model = await db.run(partial(reader.next_model, after=model))
     by_model: dict[tuple[str, str], list[dict[str, Any]]] = {}
-    for (provider, model, purpose), group in groups.items():
-        by_model.setdefault((provider, model), []).append(group.data(purpose))
+    for (provider, model_name, purpose_name), group in reader.groups.items():
+        by_model.setdefault((provider, model_name), []).append(group.data(purpose_name))
     for rows in by_model.values():
         rows.sort(key=lambda r: (-r["calls"], r["purpose"]))
     return UsageSnapshot(window_days, by_model)
@@ -295,6 +385,6 @@ class ModelUsage:
             ):
                 return cached[1]
             since = (now - timedelta(days=days)).isoformat()
-            found = await self._db.run(lambda conn: read_usage(conn, since, days))
+            found = await read_usage(self._db, since, days)
             self._cache[days] = (now, found)
             return found

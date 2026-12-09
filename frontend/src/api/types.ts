@@ -99,8 +99,9 @@ export interface ModelUsage {
     usd_per_call_mean: number | null;
     usd_per_call_p90: number | null;
     estimated_calls: number;
-    first: string;
-    last: string;
+    /** null below 20 calls. */
+    first: string | null;
+    last: string | null;
   }[];
 }
 

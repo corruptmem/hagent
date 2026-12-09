@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-09 14:08'
-updated_date: '2026-12-09 14:54'
+updated_date: '2026-12-09 16:14'
 labels:
   - providers
   - settings
@@ -41,4 +41,6 @@ From the TASK-172 finding (docs/research/2026-12-09-model-performance-data.md, f
 
 <!-- SECTION:NOTES:BEGIN -->
 model_labels is operator-only (OPERATOR_ONLY_SETTINGS): an agent must not rate the models that it chooses from. The suggestions come from GET api/settings (model_label_suggestions), never from stored values. No separate catalogue screen exists, so the chat model picker shows the tier (and the note as its title). The tier in the delegate_task menu note reads the setting at each turn; only the cost figures are a daily snapshot.
+
+Fix round (batch 8 review). S3: help text and design.md say that the model list shows tier and note, and the delegate_task menu shows the tier. N5: the labels editor blocks Save and shows an alert when two rows have the same model key.
 <!-- SECTION:NOTES:END -->

@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-09 14:08'
-updated_date: '2026-12-09 14:54'
+updated_date: '2026-12-09 16:14'
 labels:
   - providers
   - code-agents
@@ -44,4 +44,6 @@ From the TASK-172 finding (docs/research/2026-12-09-model-performance-data.md, f
 Usage block, index, cache, route and tool arguments, menu note and instruction line built. The menu figures are a daily snapshot (ModelUsage.daily): the menu is part of the turn instructions, so figures that changed each turn would end the prompt cache. The tier in the menu note lands with TASK-223. No sort argument: neither task names it, and a default sort by price would change the current order.
 
 TASK-223 wired the tier into the menu note (app.py menu_facts).
+
+Fix round (batch 8 review). S1: read_usage reads in short database steps. Each Database.run is one index seek (next model, next purpose) or one keyset page of at most PAGE_ROWS = 500 rows. stream_stats times come from json_extract in SQL, guarded by json_valid and json_type. test_the_read_is_short_steps counts SQLite VM instructions per step: the longest step stays one page when the table grows 8 times in the window, with rows of no purpose and with rows before the window. S2: the chat picker asks usage=none. N1: first and last are null below 20 calls. N2: a refusal does not count for the cost of a call. N3: docs say that a call with no usage report counts as other. N4: the menu cost uses fixed notation (usd_text). N7: follow-up TASK-226 (sort argument).
 <!-- SECTION:NOTES:END -->
