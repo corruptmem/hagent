@@ -4,7 +4,7 @@ title: Harden the load-sensitive sandbox tests
 status: In Progress
 assignee: []
 created_date: '2026-12-09 06:34'
-updated_date: '2026-12-09 07:05'
+updated_date: '2026-12-09 08:11'
 labels:
   - tests
 dependencies: []
@@ -31,3 +31,13 @@ In the full check after the TASK-208.4 merge (load 6-8, tests at nice 19) two sa
 3. test_n1 (lead note): prove the overlap of two agents with a long run that is still running when a short run ends, not with wall-clock windows.
 4. Prove: 20 runs in a row of the three tests under a busy loop on each core.
 <!-- SECTION:PLAN:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+2026-12-09 batch 4. Lead note: test_rules_python.py::test_n1_scratch_runs_of_one_agent_do_not_overlap added to the scope.
+- CPU test: the wall-clock bound goes; limit cpu_time (SIGXCPU only from the kernel) proves the stop. Before the fix it failed 2 of 5 loaded runs (6.0 s and 10.3 s wall for 1 s CPU).
+- n1: the overlap of two agents is proven by a short run of agent b that ends while a long run of agent a still runs (then cancel, wait for the folder). No time windows.
+- Free-quota hint: not reproduced. In 40 loaded runs the quota run took 0.25-1.1 s and used_bytes was exactly the quota (1048576), limit None, hint file_size. Candidate cause, not proven: only a limit that stopped the run clears the hint (launcher: hint = None when limit is set). The quota watch counts disk blocks (disk_size) but RLIMIT_FSIZE bounds bytes, so a metadata block that ext4 writeback adds during the run (for example an extent block on a fragmented disk under heavy I/O) can push the walk over the quota and stop the run with workspace_quota. The test now asserts limit is None first and prints limit, seconds, used_bytes, exit code, notes and stderr, so the next failure names its cause. Product options for the lead: (1) RLIMIT_FSIZE = free quota minus a margin (for example 64 KiB) for metadata blocks; (2) keep the hint also when the watch stops the run.
+- Proof: the three tests 20 runs in a row, each run a separate pytest process at nice 19 (heavy lock), with 2 busy loops per core (12 on 6 cores) at nice 0: 20/20 passed, load 10-15, on commit 91338ee2 (test code of ff0e4574). An earlier run on the uncommitted change: 20/20, load 11-16.
+<!-- SECTION:NOTES:END -->
