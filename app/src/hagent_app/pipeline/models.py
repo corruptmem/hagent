@@ -66,6 +66,7 @@ from pydantic_ai.messages import ModelMessage, ModelMessagesTypeAdapter, ModelRe
 from pydantic_ai.usage import UsageLimits
 
 from hagent_app.agents.definition import ModelRef
+from hagent_app.common.errors import ModelCallError
 from hagent_app.guardrails.runtime import GuardrailError
 from hagent_app.json_schema import SchemaRefusedError, safe_validator, schema_errors
 from hagent_app.providers.allowed_models import (
@@ -119,27 +120,6 @@ HANDLER_NOTE = (
 SCHEMA_NOTE = (
     "The 'result' of an answer must be valid against this JSON schema:\n{schema}"
 )
-
-
-class ModelCallError(Exception):
-    """A model call that failed or that the guardrails refused.
-
-    ``code`` is stable: ``model_unknown`` and ``model_not_allowed``
-    (TASK-157: the app does not know the model, or the installation setting
-    ``allowed_models`` does not allow it), ``tool_off``, ``limit``,
-    ``budget``, ``guardrail`` (task-51.4), ``provider_error``,
-    ``invalid_output``, ``invalid_schema``, ``check_too_large``, ``timeout``
-    or ``unavailable``.
-    """
-
-    def __init__(self, code: str, message: str, written: tuple[str, ...] = ()) -> None:
-        super().__init__(f"{code}: {message}")
-        self.code = code
-        self.message = message
-        # The writing tool calls that succeeded before the failure.
-        self.written = written
-        # The turn row of the handler run, if it has one.
-        self.turn_id: str | None = None
 
 
 class HandlerAnswer(BaseModel):

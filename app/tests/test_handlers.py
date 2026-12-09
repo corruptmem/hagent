@@ -817,7 +817,7 @@ async def test_a_handler_that_wrote_and_hit_a_limit_stops_the_chain(env: Env) ->
 
 async def _added(env: Env, agent: Agent, spec: dict[str, Any]) -> str:
     """Add a draft handler as the user."""
-    from hagent_app.pipeline.author import authored  # noqa: PLC0415
+    from hagent_app.common.author import authored  # noqa: PLC0415
 
     rules = env.tools.agent_state
     assert rules is not None

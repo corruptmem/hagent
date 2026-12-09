@@ -18,11 +18,12 @@ from hagent_app.agents import Agent
 from hagent_app.agents.definition import Concurrency
 from hagent_app.common.reviews import FollowUp
 from hagent_app.inspection import queries as inspect_queries
+from hagent_app.pipeline.stage import RuleOutcome, RuleRequest
 from hagent_app.pipeline.turns import TurnHistory
-from hagent_app.router import InvocationRequest, InvocationResult, RouterComponent
+from hagent_app.router import InvocationRequest, InvocationResult
 from hagent_app.router import store as router_store
 from hagent_app.router.coalesce import COALESCED_KEY, MAX_SCHEDULES, merge, merge_key
-from hagent_app.router.rules import RuleOutcome, RuleRequest
+from helpers.router import make_router
 from helpers.wait import wait_until
 from pydantic import ValidationError
 from test_router import Env, env, req, started
@@ -468,7 +469,7 @@ async def test_a_stop_while_the_head_runs_keeps_its_parts(env: Env) -> None:
     # The next start runs the parts again, merged into one invocation.
     env.turns.gated = False
     seen: list[InvocationResult] = []
-    env.router = RouterComponent(env.turns)
+    env.router = make_router(env.turns)
     env.router.add_result_listener(seen.append)
     await env.router.start(env.ctx)
     await wait_until(lambda: len(seen) == 1)
@@ -557,7 +558,7 @@ async def test_recovery_merges_the_waiting_rows(env: Env) -> None:
             )
         )
     seen: list[InvocationResult] = []
-    env.router = RouterComponent(env.turns)
+    env.router = make_router(env.turns)
     env.router.add_result_listener(seen.append)
     await env.router.start(env.ctx)
     await wait_until(lambda: len(seen) == 1)

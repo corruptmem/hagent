@@ -48,13 +48,16 @@ from pydantic import ValidationError
 from hagent_app import json_text
 from hagent_app.agents import Agent
 from hagent_app.agents.pipeline import PipelineSettings
+from hagent_app.common.decisions import answer_data
+from hagent_app.common.decisions import question_of as _question
+from hagent_app.common.errors import ModelCallError
 from hagent_app.guardrails.runtime import GuardrailError, InvocationGuard, current_guard
-from hagent_app.pipeline.models import HandlerRun, ModelAccess, ModelCallError
+from hagent_app.pipeline.forks import ForkBody, ForkOrigin, ForkOutcome
+from hagent_app.pipeline.models import HandlerRun, ModelAccess
 from hagent_app.pipeline.rules.checks import check_writes
 from hagent_app.pipeline.rules.context import ContextCollector, RuleFailure
 from hagent_app.pipeline.rules.python import ScriptDeclined, run_script, script_input
 from hagent_app.pipeline.rules.spec import (
-    ChoiceSpec,
     DecisionAction,
     HandlerType,
     Include,
@@ -62,10 +65,8 @@ from hagent_app.pipeline.rules.spec import (
     OutputWriteSpec,
     PythonAction,
     RuleSpec,
-    ScoreSpec,
     SubAgentAction,
     TemplateAction,
-    YesNoSpec,
     handler_type,
     handler_type_of,
 )
@@ -79,35 +80,25 @@ from hagent_app.pipeline.rules.templates import (
     is_true,
     parse_result,
 )
-from hagent_app.providers.allowed_models import (
-    ModelNotAllowedError,
-    ModelUnknownError,
-)
-from hagent_app.providers.decisions import (
-    ChoiceAnswer,
-    ChoiceQuestion,
-    DecisionClient,
-    DecisionModel,
-    DecisionRequest,
-    Level,
-    Question,
-    Refusal,
-    ScoreAnswer,
-    ScoreQuestion,
-    YesNoAnswer,
-    YesNoQuestion,
-)
-from hagent_app.providers.retry import RetryPolicy, retryable
-from hagent_app.router import store as invocations
-from hagent_app.router.forks import ForkBody, ForkOrigin, ForkOutcome
-from hagent_app.router.models import InvocationResult
-from hagent_app.router.rules import (
+from hagent_app.pipeline.stage import (
     NO_RULE_MATCHED,
     HandlerStep,
     RuleOutcome,
     RuleRequest,
     StepOutcome,
 )
+from hagent_app.providers.allowed_models import (
+    ModelNotAllowedError,
+    ModelUnknownError,
+)
+from hagent_app.providers.decisions import (
+    DecisionClient,
+    DecisionModel,
+    DecisionRequest,
+)
+from hagent_app.providers.retry import RetryPolicy, retryable
+from hagent_app.router import store as invocations
+from hagent_app.router.models import InvocationResult
 from hagent_app.storage import Database, transaction
 from hagent_app.tools.base import StateView, ToolContext
 from hagent_app.tools.executor import ToolExecutor
@@ -168,39 +159,6 @@ def _select(values: Mapping[str, Any], selection: bool | list[str]) -> dict[str,
     if selection is False:
         return {}
     return {k: values[k] for k in selection if k in values}
-
-
-def _question(spec: YesNoSpec | ChoiceSpec | ScoreSpec) -> Question:
-    if isinstance(spec, YesNoSpec):
-        return YesNoQuestion(spec.name, spec.text, spec.yes, spec.no)
-    if isinstance(spec, ChoiceSpec):
-        return ChoiceQuestion(spec.name, spec.text, dict(spec.options))
-    return ScoreQuestion(
-        spec.name, spec.text, [Level(lv.label, lv.description) for lv in spec.levels]
-    )
-
-
-def answer_data(answer: Any) -> dict[str, Any]:
-    """The template form of one decision answer."""
-    if isinstance(answer, Refusal):
-        return {"refused": True}
-    if isinstance(answer, YesNoAnswer):
-        return {"refused": False, "probability": answer.probability}
-    if isinstance(answer, ChoiceAnswer):
-        return {
-            "refused": False,
-            "choice": answer.choice,
-            "probabilities": dict(answer.probabilities),
-            "confidence": answer.confidence,
-        }
-    if isinstance(answer, ScoreAnswer):
-        return {
-            "refused": False,
-            "score": answer.score,
-            "probabilities": dict(answer.probabilities),
-            "confidence": answer.confidence,
-        }
-    return {"refused": True}
 
 
 def decision_values(

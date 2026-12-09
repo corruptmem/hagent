@@ -16,6 +16,8 @@ from hagent_app.agents.definition import AgentDefinition
 from hagent_app.pipeline.rules import AgentStateStores, RuleEngine, RuleStore
 from hagent_app.pipeline.rules.context import RuleFailure
 from hagent_app.pipeline.rules.spec import HistoryItem
+from hagent_app.pipeline.stage import RuleOutcome, RuleRequest
+from hagent_app.pipeline.tools import ALL_TOOLS
 from hagent_app.pipeline.turns.history import TurnHistory
 from hagent_app.providers.decisions import (
     ChoiceAnswer,
@@ -31,7 +33,6 @@ from hagent_app.providers.prices import TokenUsage
 from hagent_app.providers.retry import RetryPolicy
 from hagent_app.router import store as router_store
 from hagent_app.router.models import InvocationRequest, InvocationResult
-from hagent_app.router.rules import RuleOutcome, RuleRequest
 from hagent_app.tools import ToolContext, ToolExecutor
 from hagent_app.tools.scope import ScopeDeniedError
 from hagent_app.tools.stores import StoreError
@@ -150,6 +151,7 @@ async def env(tmp_path: Path) -> AsyncIterator[Env]:
         executor = ToolExecutor(
             replace(h.executor.env, agent_state=AgentStateStores({"rule": store})),
             h.audit,
+            tools=ALL_TOOLS,
         )
         decisions = FakeDecisions()
         clock = Clock()
@@ -1000,7 +1002,9 @@ async def test_rule_writes_reach_the_own_write_observer(env: Env) -> None:
     """Rule writes use the same path as agent calls: ToolEnv.calls sees them,
     so the scheduler can filter the agent's own writes (task-15)."""
     observer = RecordingObserver()
-    env.executor = ToolExecutor(replace(env.executor.env, calls=observer), env.h.audit)
+    env.executor = ToolExecutor(
+        replace(env.executor.env, calls=observer), env.h.audit, tools=ALL_TOOLS
+    )
     engine = RuleEngine(
         env.store, env.h.db, lambda: env.executor, lambda: env.decisions
     )

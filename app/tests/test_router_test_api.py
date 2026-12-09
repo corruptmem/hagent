@@ -31,6 +31,7 @@ from hagent_app.providers.cache import CacheTable, cache_lifetime_errors
 from hagent_app.router import RouterComponent
 from hagent_app.tools import StateView
 from helpers.agents import definition
+from helpers.router import make_router
 from helpers.tools import Harness, harness
 from pydantic_ai.messages import ModelResponse, ToolCallPart, ToolReturnPart
 from test_turns import Models, Script, text, tool
@@ -74,7 +75,7 @@ async def env(tmp_path: Path) -> AsyncIterator[Env]:
         chat = Script()
         history = TurnHistory(h.db)
         runner = TurnRunner(lambda: h.executor, history, Models(chat))
-        router = RouterComponent(RealTurns(runner, history))
+        router = make_router(RealTurns(runner, history))
         table = CacheTable()
         # As app.py wires it: the check of the agents component.
         router.definition_check = lambda d: cache_lifetime_errors(

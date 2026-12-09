@@ -18,7 +18,7 @@ thread. The caller supplies the transaction where a function says so.
 **Authors.** ``author`` names who made a change: ``agent`` (the agent
 itself, through the ``self`` tools), ``agent:<ID>`` (another agent, through
 the ``manage`` tools), ``user`` (the management UI), ``migration`` or
-``app`` (the default). ``pipeline/author.py`` holds the context variable
+``app`` (the default). ``common/author.py`` holds the context variable
 that carries it to the rule store.
 """
 

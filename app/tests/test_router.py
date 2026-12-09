@@ -22,9 +22,10 @@ from hagent_app.agents import Agent, AgentDefinition
 from hagent_app.agents import store as agents_store
 from hagent_app.agents.models import DefinitionInvalidError
 from hagent_app.app import AppContext
-from hagent_app.code.wakes import MAX_TRIGGER_CHANGES
 from hagent_app.common.reviews import FollowUp
+from hagent_app.common.triggers import MAX_TRIGGER_CHANGES
 from hagent_app.config import Config
+from hagent_app.pipeline.stage import HandlerStep, RuleOutcome, RuleRequest
 from hagent_app.pipeline.turns import TurnHistory, TurnInput, TurnResult, TurnRunner
 from hagent_app.pipeline.turns.models import TurnRecord
 from hagent_app.providers import (
@@ -43,13 +44,11 @@ from hagent_app.router import (
     RetryPolicy,
     RouterComponent,
     RouterNotRunningError,
-    RuleOutcome,
-    RuleRequest,
     retryable,
 )
 from hagent_app.router import store as router_store
-from hagent_app.router.rules import HandlerStep
 from hagent_app.tools import StateView
+from helpers.router import make_router, pipeline_of
 from helpers.tools import Harness, harness
 from helpers.wait import wait_until
 from pydantic_ai.exceptions import ModelHTTPError
@@ -158,7 +157,7 @@ class Env:
         return row
 
     async def restart_router(self, rules: Any = None) -> RouterComponent:
-        self.router = RouterComponent(self.turns, rules=rules)
+        self.router = make_router(self.turns, rules=rules)
         await self.router.start(self.ctx)
         return self.router
 
@@ -173,7 +172,7 @@ async def env(tmp_path: Path) -> AsyncIterator[Env]:
     async with harness(tmp_path) as h:
         ctx = context(h, tmp_path)
         turns = FakeTurns()
-        router = RouterComponent(turns)
+        router = make_router(turns)
         await router.start(ctx)
         value = Env(h, ctx, turns, router)
         try:
@@ -568,7 +567,7 @@ async def test_a_job_that_ends_during_submit_keeps_the_lane(env: Env) -> None:
     await env.router.stop()
     db = PausingDb(env.h.db)
     ctx = AppContext(env.ctx.config, db, env.ctx.ha, env.ctx.states, "x")  # type: ignore[arg-type]
-    env.router = RouterComponent(env.turns)
+    env.router = make_router(env.turns)
     await env.router.start(ctx)
     env.turns.gated = True
 
@@ -909,7 +908,7 @@ async def test_crash_resumes_queued_and_fails_running(env: Env) -> None:
     await _insert(env, agent, "c" * 32, "queued 2")
 
     seen: list[InvocationResult] = []
-    router = RouterComponent(env.turns)
+    router = make_router(env.turns)
     router.add_result_listener(seen.append)
     env.router = router
     await router.start(env.ctx)
@@ -945,7 +944,7 @@ async def test_stop_fails_running_and_keeps_queued(env: Env) -> None:
 
     env.turns.gated = False
     seen: list[InvocationResult] = []
-    router = RouterComponent(env.turns)
+    router = make_router(env.turns)
     router.add_result_listener(seen.append)
     env.router = router
     await router.start(env.ctx)
@@ -1040,7 +1039,7 @@ async def test_cost_links_provider_calls_and_chat_retries(env: Env) -> None:
             return await runner.run_turn(agent, turn, states=states)
 
     await env.router.stop()
-    env.router = RouterComponent(RealTurns())
+    env.router = make_router(RealTurns())
     await env.router.start(env.ctx)
     agent = await env.agent(result={"type": "text"})
     result = await env.router.invoke(req(agent, "warm?"))
@@ -1080,7 +1079,7 @@ async def test_chat_retry_gives_up_and_returns_the_fallback(env: Env) -> None:
             return await runner.run_turn(agent, turn, states=states)
 
     await env.router.stop()
-    env.router = RouterComponent(RealTurns())
+    env.router = make_router(RealTurns())
     await env.router.start(env.ctx)
     agent = await env.agent(on_failure={"mode": "fixed", "value": "offline"})
     result = await env.router.invoke(req(agent))
@@ -1103,7 +1102,7 @@ def test_retryable_errors() -> None:
 
 
 async def test_router_refuses_before_start(tmp_path: Path) -> None:
-    router = RouterComponent(FakeTurns())
+    router = make_router(FakeTurns())
     with pytest.raises(RouterNotRunningError):
         await router.submit(InvocationRequest("a" * 32, "invoke"))
 
@@ -1168,7 +1167,7 @@ async def test_the_review_prompt_follows_the_two_levels(env: Env) -> None:
     from hagent_app.agents.prompts import DEFAULT_REVIEW_PROMPT  # noqa: PLC0415
 
     stored: dict[str, str] = {}
-    env.router.prompt_settings = stored.get
+    pipeline_of(env.router).prompt_settings = stored.get
     agent = await env.agent()
 
     async def review_text() -> str:
@@ -1189,7 +1188,7 @@ async def test_the_review_prompt_follows_the_two_levels(env: Env) -> None:
 
 async def test_a_review_follow_up_gets_the_review_prompt(env: Env) -> None:
     """Task-26: the review after a change of instructions uses the prompt."""
-    env.router.prompt_settings = {"review_prompt": "Settings review."}.get
+    pipeline_of(env.router).prompt_settings = {"review_prompt": "Settings review."}.get
     agent = await env.agent()
     env.turns.behaviour = with_follow_up()
     await env.router.invoke(req(agent, "trigger"))

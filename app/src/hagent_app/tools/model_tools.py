@@ -1,23 +1,19 @@
-"""The ``self`` tools for the agent's own pipeline (ADR 2026-11-22).
-
-The pipeline is the agent-owned configuration: the ordered handlers and
-their settings, in versions with history and rollback. These tools read the
-pipeline, compare versions, roll back, change the settings, and change the
-handlers (``self.change_pipeline``: several changes as one version). The
-rule tools in ``tools/store_tools.py`` change one handler at a time, and
-each such change records a pipeline version too.
+"""The model tools: calls of other models (task-51.3, TASK-157).
 
 ``self.ask_model`` and ``self.decide`` let the fallback use other models:
-one question to a chat model, or one decision request. The providers
+one question to a chat model, or one decision request. ``llm.ask`` and
+``llm.decide`` are the same calls for code agents. The providers
 component checks the model before any request (TASK-157): the app must
-know it, and the setting ``allowed_models`` must allow it. Both tools
+know it, and the setting ``allowed_models`` must allow it. These tools
 spend budget, so they count as writes: a dry run stops them.
-``self.list_models`` lists the models that the app knows. It reads only.
+``self.list_models`` and ``llm.list_models`` list the models that the app
+knows. They read only. ``self.get_next_review`` and
+``self.set_next_review`` are removed: each call fails.
 
-Scope: each tool takes the agent ID from the invocation, never from the
-model arguments, so an agent can only read and change its own pipeline. No
-tool here changes the core (the definition). The core has no model
-allowlist (TASK-157): the providers component checks each model call.
+The pipeline tools are in ``pipeline/tools.py`` (TASK-208.5). Scope: each
+tool takes the agent ID from the invocation, never from the model
+arguments. The core has no model allowlist (TASK-157): the providers
+component checks each model call.
 """
 
 from __future__ import annotations
@@ -28,11 +24,15 @@ from typing import Annotated, Any, Literal
 from pydantic import ConfigDict, Field, JsonValue, StringConstraints, model_validator
 
 from hagent_app.agents.definition import AgentDefinition, DecisionModelRef, ModelRef
+from hagent_app.common.decisions import (
+    MAX_QUESTIONS,
+    QuestionSpec,
+    answer_data,
+    question_of,
+)
+from hagent_app.common.errors import ModelCallError
 from hagent_app.guardrails.runtime import GuardrailError, guarded
 from hagent_app.harness.descriptor import Feature, has
-from hagent_app.pipeline.models import ModelCallError
-from hagent_app.pipeline.rules.spec import MAX_QUESTIONS, QuestionSpec
-from hagent_app.pipeline.store import MAX_REASON
 from hagent_app.providers.allowed_models import (
     ModelNotAllowedError,
     ModelUnknownError,
@@ -47,319 +47,8 @@ from hagent_app.tools.base import (
     ToolEnv,
     ToolUnavailableError,
 )
-from hagent_app.tools.model_check import check_known_model
 from hagent_app.tools.scope import ScopeDeniedError
-from hagent_app.tools.store_tools import (
-    ItemId,
-    Spec,
-    _agent_state,
-    _check_owner,
-    _require_supported,
-    check_spec_skills,
-)
-from hagent_app.tools.stores import ModelCaller, PipelineStore, StoreError
-
-Reason = Annotated[str, StringConstraints(min_length=1, max_length=MAX_REASON)]
-Version = Annotated[int, Field(ge=0, le=10**9)]
-
-
-def _pipeline(env: ToolEnv) -> PipelineStore:
-    if env.pipeline is None:
-        msg = "the pipeline is not available yet"
-        raise ToolUnavailableError(msg)
-    return env.pipeline
-
-
-class NoArgs(Args):
-    """No arguments."""
-
-
-class SelfGetPipeline(Tool):
-    """Read the agent's current pipeline."""
-
-    name = "self.get_pipeline"
-    group = "self"
-    description = (
-        "Read your pipeline: the current version, its handlers in order "
-        "(each with its version and state; 'handlers' adds the type: rule, "
-        "decision or model, the name and the model), the settings (the decision "
-        "model of your decision rules) and your triggers. 'core' "
-        "shows the parts of your core that "
-        "limit the pipeline (read only): the guardrails. An invocation "
-        "passes the handlers in order; the first that answers ends it; the "
-        "rest goes to you. The app enforces the guardrails: it refuses a "
-        "handler model call past the call limit, a model that the app does "
-        "not know or allow, and pipeline changes past your daily limit. It rolls "
-        "back a change that raises failures, cost or fallback invocations; "
-        "your next turn then gets the reason in _pipeline.rollbacks."
-    )
-    args_model = NoArgs
-
-    async def authorize(self, ctx: ToolContext, env: ToolEnv, args: NoArgs) -> Prepared:
-        return Prepared({}, None)
-
-    async def run(self, ctx: ToolContext, env: ToolEnv, prepared: Prepared) -> Any:
-        data = await _pipeline(env).get(ctx.agent.id)
-        core = ctx.definition
-        data["core"] = {
-            "guardrails": core.guardrails.model_dump(mode="json"),
-            "skills": [s.model_dump(mode="json") for s in core.skills],
-        }
-        return data
-
-
-class HistoryArgs(Args):
-    """Arguments of ``self.pipeline_history``."""
-
-    limit: Annotated[int, Field(ge=1, le=200)] = 20
-
-
-class SelfPipelineHistory(Tool):
-    """List the versions of the agent's pipeline."""
-
-    name = "self.pipeline_history"
-    group = "self"
-    description = (
-        "List the versions of your pipeline, newest first, with the reason "
-        "and the author of each change. Compare two versions with "
-        "self.diff_pipeline."
-    )
-    args_model = HistoryArgs
-
-    async def authorize(
-        self, ctx: ToolContext, env: ToolEnv, args: HistoryArgs
-    ) -> Prepared:
-        return Prepared(args.model_dump(), args)
-
-    async def run(self, ctx: ToolContext, env: ToolEnv, prepared: Prepared) -> Any:
-        args: HistoryArgs = prepared.payload
-        return {"versions": await _pipeline(env).history(ctx.agent.id, args.limit)}
-
-
-class DiffArgs(Args):
-    """Arguments of ``self.diff_pipeline``."""
-
-    from_version: Version
-    to_version: Version | None = None
-
-
-class SelfDiffPipeline(Tool):
-    """Compare two versions of the agent's pipeline."""
-
-    name = "self.diff_pipeline"
-    group = "self"
-    description = (
-        "Compare two versions of your pipeline: the handlers that were "
-        "added, removed or changed, the order, and the settings. Without "
-        "to_version, compare with the current version."
-    )
-    args_model = DiffArgs
-
-    async def authorize(
-        self, ctx: ToolContext, env: ToolEnv, args: DiffArgs
-    ) -> Prepared:
-        return Prepared(args.model_dump(), args)
-
-    async def run(self, ctx: ToolContext, env: ToolEnv, prepared: Prepared) -> Any:
-        args: DiffArgs = prepared.payload
-        return await _pipeline(env).diff(
-            ctx.agent.id, args.from_version, args.to_version
-        )
-
-
-class RollbackArgs(Args):
-    """Arguments of ``self.rollback_pipeline``."""
-
-    version: Annotated[int, Field(ge=1, le=10**9)]
-    reason: Reason
-
-
-class SelfRollbackPipeline(Tool):
-    """Roll the agent's pipeline back to an older version."""
-
-    name = "self.rollback_pipeline"
-    group = "self"
-    description = (
-        "Roll your pipeline back to an older version: each rule gets back "
-        "its order, version and state, and the settings come back. A rule "
-        "that the old version did not have is deleted (a later rollback can "
-        "bring it back). The rollback is a new version with your reason."
-    )
-    args_model = RollbackArgs
-    writes = True
-
-    async def authorize(
-        self, ctx: ToolContext, env: ToolEnv, args: RollbackArgs
-    ) -> Prepared:
-        return Prepared(args.model_dump(), args)
-
-    async def run(self, ctx: ToolContext, env: ToolEnv, prepared: Prepared) -> Any:
-        args: RollbackArgs = prepared.payload
-        return await _pipeline(env).rollback(
-            ctx.agent.id, args.version, reason=args.reason, author="agent"
-        )
-
-
-class SettingsArgs(Args):
-    """Arguments of ``self.set_pipeline_settings``.
-
-    ``decision_model`` null clears the decision model.
-    """
-
-    decision_model: DecisionModelRef | None
-    reason: Reason
-
-
-class SelfSetPipelineSettings(Tool):
-    """Change the settings of the agent's pipeline."""
-
-    name = "self.set_pipeline_settings"
-    group = "self"
-    description = (
-        "Set the settings of your pipeline: decision_model is the decision "
-        "model (provider and model) of your decision rules, or null. The "
-        "change is a new pipeline version with your reason. It takes effect "
-        "from the next invocation. A model that the app does not know fails "
-        "with model_unknown (self.list_models lists the known models)."
-    )
-    args_model = SettingsArgs
-    writes = True
-
-    async def authorize(
-        self, ctx: ToolContext, env: ToolEnv, args: SettingsArgs
-    ) -> Prepared:
-        ref = args.decision_model
-        if ref is not None:
-            check_known_model(
-                env,
-                ref.provider,
-                ref.model,
-                decision=True,
-                kind=ctx.agent.definition.kind,
-            )
-        return Prepared(args.model_dump(mode="json"), args)
-
-    async def run(self, ctx: ToolContext, env: ToolEnv, prepared: Prepared) -> Any:
-        args: SettingsArgs = prepared.payload
-        changes = {
-            "decision_model": None
-            if args.decision_model is None
-            else args.decision_model.model_dump(mode="json")
-        }
-        return await _pipeline(env).set_settings(
-            ctx.agent.id, changes, reason=args.reason, author="agent"
-        )
-
-
-# ------------------------------------------------------------ handler changes
-
-MAX_CHANGES = 20
-Position = Annotated[int, Field(ge=0, le=500)]
-
-
-class AddChange(Args):
-    """Add a handler. It starts as a draft (never runs)."""
-
-    op: Literal["add"]
-    spec: Spec
-    position: Position | None = None
-
-
-class EditChange(Args):
-    """Give a handler a new version. It returns to draft."""
-
-    op: Literal["edit"]
-    handler_id: ItemId
-    spec: Spec
-
-
-class StateChange(Args):
-    """Set the state of a handler."""
-
-    op: Literal["set_state"]
-    handler_id: ItemId
-    state: Literal["active", "shadow", "off"]
-
-
-class RemoveChange(Args):
-    """Remove a handler. A pipeline rollback can bring it back."""
-
-    op: Literal["remove"]
-    handler_id: ItemId
-
-
-class ReorderChange(Args):
-    """Set the order of the handlers. Name each handler exactly once."""
-
-    op: Literal["reorder"]
-    handler_ids: Annotated[list[ItemId], Field(min_length=1, max_length=500)]
-
-
-Change = Annotated[
-    AddChange | EditChange | StateChange | RemoveChange | ReorderChange,
-    Field(discriminator="op"),
-]
-
-
-class ChangePipelineArgs(Args):
-    """Arguments of ``self.change_pipeline``."""
-
-    changes: Annotated[list[Change], Field(min_length=1, max_length=MAX_CHANGES)]
-    reason: Reason
-
-
-class SelfChangePipeline(Tool):
-    """Change the handlers of the agent's pipeline as one version.
-
-    Each ``add`` and ``edit`` spec passes the same checks as ``self.create``
-    (scope, tools, skills). Each named handler must belong
-    to the agent. The store applies all changes in one transaction: if one
-    fails, none applies.
-    """
-
-    name = "self.change_pipeline"
-    group = "self"
-    description = (
-        "Change the handlers of your pipeline in one step, as one new "
-        "pipeline version with your reason. 'changes' is a list of: add "
-        "(spec, optional position; 0 is first), edit (handler_id, spec: a "
-        "new version), set_state (handler_id, state: active, shadow or off), "
-        "remove (handler_id) and reorder (handler_ids, each handler once). A "
-        "spec is a rule spec as in self.create. Its action type sets the "
-        "handler type: template or python (rule), decision (decision-model "
-        "handler, optional action.model), or model (model-call handler: "
-        "action.model (self.list_models lists the models), instructions, "
-        "skills, tools; the "
-        "model answers or declines). An added or edited handler is a draft: "
-        "backtest it (self.backtest_rule), set it to shadow, then active. "
-        "All changes apply, or none."
-    )
-    args_model = ChangePipelineArgs
-    writes = True
-
-    async def authorize(
-        self, ctx: ToolContext, env: ToolEnv, args: ChangePipelineArgs
-    ) -> Prepared:
-        check = _require_supported("rule")
-        changes: list[dict[str, Any]] = []
-        for change in args.changes:
-            data = change.model_dump(mode="json", exclude_none=True)
-            if isinstance(change, (EditChange, StateChange, RemoveChange)):
-                await _check_owner(ctx, env, "rule", change.handler_id)
-            if isinstance(change, ReorderChange):
-                for handler_id in dict.fromkeys(change.handler_ids):
-                    await _check_owner(ctx, env, "rule", handler_id)
-            if isinstance(change, (AddChange, EditChange)):
-                data["spec"] = check(ctx, env, change.spec)
-                await check_spec_skills(ctx, env, "rule", data["spec"])
-            changes.append(data)
-        return Prepared({"changes": changes, "reason": args.reason}, changes)
-
-    async def run(self, ctx: ToolContext, env: ToolEnv, prepared: Prepared) -> Any:
-        return await _agent_state(env).apply_changes(
-            ctx.agent.id, prepared.payload, reason=str(prepared.request["reason"])
-        )
-
+from hagent_app.tools.stores import ModelCaller, StoreError
 
 # ------------------------------------------------------------ model tools
 
@@ -486,9 +175,6 @@ class SelfDecide(Tool):
     async def authorize(
         self, ctx: ToolContext, env: ToolEnv, args: DecideArgs
     ) -> Prepared:
-        # Imported here: the rule stage imports the tools (import cycle).
-        from hagent_app.pipeline.rules.stage import _question  # noqa: PLC0415
-
         ref = args.model or ctx.agent.pipeline.settings.decision_model
         if ref is None:
             raise ScopeDeniedError(
@@ -500,7 +186,7 @@ class SelfDecide(Tool):
         request = DecisionRequest(
             model=DecisionModel(ref.provider, ref.model),
             values=dict(args.values),
-            questions=[_question(q) for q in args.questions],
+            questions=[question_of(q) for q in args.questions],
         )
         try:
             request.validate()
@@ -513,9 +199,6 @@ class SelfDecide(Tool):
         return Prepared(audit, (request, [q.name for q in args.questions]))
 
     async def run(self, ctx: ToolContext, env: ToolEnv, prepared: Prepared) -> Any:
-        # Imported here: the rule stage imports the tools (import cycle).
-        from hagent_app.pipeline.rules.stage import answer_data  # noqa: PLC0415
-
         request, names = prepared.payload
         try:
             with guarded(ctx.agent.id, ctx.definition):
@@ -689,13 +372,7 @@ class LlmListModels(SelfListModels):
         return has(definition, Feature.CLIENT_LIBRARY)
 
 
-PIPELINE_TOOLS: tuple[Tool, ...] = (
-    SelfGetPipeline(),
-    SelfPipelineHistory(),
-    SelfDiffPipeline(),
-    SelfRollbackPipeline(),
-    SelfSetPipelineSettings(),
-    SelfChangePipeline(),
+MODEL_TOOLS: tuple[Tool, ...] = (
     SelfAskModel(),
     SelfDecide(),
     LlmAsk(),

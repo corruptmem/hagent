@@ -62,8 +62,8 @@ from pydantic import ValidationError
 
 from hagent_app import json_text
 from hagent_app.agents.definition import AgentDefinition
+from hagent_app.common.author import authored
 from hagent_app.ha.client import HAError
-from hagent_app.pipeline.author import authored
 from hagent_app.tools.audit import AuditCall, AuditLog
 from hagent_app.tools.base import (
     Prepared,
@@ -82,11 +82,11 @@ from hagent_app.tools.fork_tools import FORK_TOOLS
 from hagent_app.tools.ha_tools import HA_TOOLS
 from hagent_app.tools.manage import MANAGE_TOOLS
 from hagent_app.tools.manage_change import MANAGE_CHANGE_TOOLS
+from hagent_app.tools.model_tools import MODEL_TOOLS
 from hagent_app.tools.operator_tools import OPERATOR_TOOLS
 from hagent_app.tools.output_tools import OUTPUT_TOOLS
 from hagent_app.tools.peer_tools import PEER_TOOLS
 from hagent_app.tools.pin_tools import PIN_TOOLS
-from hagent_app.tools.pipeline_tools import PIPELINE_TOOLS
 from hagent_app.tools.registry import RegistryUnavailableError
 from hagent_app.tools.sandbox_tools import SANDBOX_TOOLS
 from hagent_app.tools.scope import ScopeDeniedError
@@ -115,10 +115,15 @@ def _author_of(tool: Tool) -> contextlib.AbstractContextManager[None]:
     return authored("agent") if tool.group == "self" else contextlib.nullcontext()
 
 
-ALL_TOOLS: tuple[Tool, ...] = (
-    HA_TOOLS
-    + STORE_TOOLS
-    + PIPELINE_TOOLS
+def tools_with(harness_tools: Iterable[Tool] = ()) -> tuple[Tool, ...]:
+    """The tools of the surface with the tools of the harnesses
+    (TASK-208.5: ``app.py`` gives the pipeline tools). The harness tools go
+    after the store tools, so the model tool list keeps its order."""
+    return HA_TOOLS + STORE_TOOLS + tuple(harness_tools) + _AFTER_HARNESS
+
+
+_AFTER_HARNESS: tuple[Tool, ...] = (
+    MODEL_TOOLS
     + SUB_AGENT_TOOLS
     + WORKSPACE_TOOLS
     + SANDBOX_TOOLS
@@ -131,6 +136,9 @@ ALL_TOOLS: tuple[Tool, ...] = (
     + OPERATOR_TOOLS
     + PIN_TOOLS
 )
+# The tools of the surface: each executor has them. The harness tools come
+# from the app (``ToolsComponent.harness_tools``).
+SURFACE_TOOLS: tuple[Tool, ...] = tools_with()
 # The tools that the code of a code agent can call through the client
 # library (design-code-first 10.3). The app enforces this set: the worker is
 # untrusted, so the library is not a boundary. Design-code-first 18 keeps the
@@ -187,7 +195,10 @@ SHADOW_UNAVAILABLE_TEXT = "the app cannot make the write now"
 
 # The tools whose permitted calls change HA. The "Changes to HA" view of
 # the audit log shows only these permitted calls (design section 7).
-HA_CHANGE_TOOLS: frozenset[str] = frozenset(t.name for t in ALL_TOOLS if t.changes_ha)
+# No harness tool changes HA (``tests/test_tool_executor.py`` checks it).
+HA_CHANGE_TOOLS: frozenset[str] = frozenset(
+    t.name for t in SURFACE_TOOLS if t.changes_ha
+)
 
 
 def _validation_message(err: ValidationError) -> str:
@@ -229,7 +240,7 @@ class ToolExecutor:
         env: ToolEnv,
         audit: AuditLog,
         *,
-        tools: Iterable[Tool] = ALL_TOOLS,
+        tools: Iterable[Tool] = SURFACE_TOOLS,
     ) -> None:
         self._env = env
         self._audit = audit

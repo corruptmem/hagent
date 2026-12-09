@@ -25,10 +25,11 @@ from hagent_app.agents.bounds import bound_errors, child_definition_data
 from hagent_app.agents.definition import AgentDefinition
 from hagent_app.agents.models import DefinitionInvalidError
 from hagent_app.chat import queries as chat_queries
+from hagent_app.pipeline.forks import fork_request
 from hagent_app.router import store as router_store
-from hagent_app.router.forks import fork_request
 from hagent_app.router.models import InvocationRequest, InvocationResult
 from helpers.fake_ha import FakeHA
+from helpers.router import make_router
 from helpers.tools import Harness, harness
 from test_handlers import FALLBACK, STRONG, Env, Script, app_env
 
@@ -415,10 +416,9 @@ async def test_a_dry_run_sends_nothing(h: Harness, router: DbRouter) -> None:
 async def test_a_message_never_cancels_the_work_of_a_restart_agent(
     h: Harness,
 ) -> None:
-    from hagent_app.router import RouterComponent  # noqa: PLC0415
 
     agent = await h.agent(name="R", concurrency={"mode": "restart", "queue_size": 3})
-    router = RouterComponent(None)  # type: ignore[arg-type]
+    router = make_router(None)
     peer = InvocationRequest(agent.id, "peer", text="x")
     invoke = InvocationRequest(agent.id, "invoke", text="x")
     assert router._mode(agent, peer) == ("queued", 3)
@@ -628,12 +628,11 @@ async def test_two_agents_that_always_answer_stop_at_the_depth_limit(
 @pytest.fixture
 async def rt(h: Harness, tmp_path: Path) -> AsyncIterator[Any]:
     """A running router with gated fake turns (as in test_router.py)."""
-    from hagent_app.router import RouterComponent  # noqa: PLC0415
     from test_router import FakeTurns, context  # noqa: PLC0415
 
     turns = FakeTurns()
     turns.gated = True
-    router = RouterComponent(turns)
+    router = make_router(turns)
     await router.start(context(h, tmp_path))
     try:
         yield router, turns

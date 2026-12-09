@@ -53,6 +53,10 @@ from datetime import datetime, timedelta
 from typing import Any, Literal
 
 from hagent_app.code.contract import fingerprint_part
+from hagent_app.common.triggers import (
+    clip_changes,
+    merge_trigger,
+)
 
 type ReasonKind = Literal[
     "trigger",
@@ -92,9 +96,6 @@ MAX_ENTRIES = 50
 # The most chat messages and triggers in one pending
 # wake.
 MAX_ITEMS = 50
-# The most changes or events that the entry of one event trigger keeps: the
-# newest ones (TASK-160).
-MAX_TRIGGER_CHANGES = 10
 DAY = timedelta(hours=24)
 # The fixed pacing of the issues turns (TASK-82.4).
 ISSUE_INTERVAL = timedelta(minutes=10)
@@ -465,7 +466,7 @@ class Wake:
             if len(self.triggers) >= MAX_ITEMS:
                 self.dropped += 1
                 return
-            self.triggers[key] = _clip_changes(dict(data))
+            self.triggers[key] = clip_changes(dict(data))
             return
         self.triggers[key] = merge_trigger(mine, data)
 
@@ -672,33 +673,6 @@ class Wake:
             resume=data.get("resume"),
             dropped=int(data.get("dropped", 0)),
         )
-
-
-def merge_trigger(mine: Mapping[str, Any], data: Mapping[str, Any]) -> dict[str, Any]:
-    """Merge a further fire ``data`` of one conversation trigger into the
-    block ``mine``: the first due time stays, the counts add up, and the
-    newest ``MAX_TRIGGER_CHANGES`` changes or events stay. The code wake
-    and the router (a waiting review of a pipeline agent) use it."""
-    merged = {**mine, **{k: v for k, v in data.items() if k != "due_at"}}
-    merged["due_at"] = mine.get("due_at", data.get("due_at"))
-    merged["missed_count"] = int(mine.get("missed_count", 1)) + int(
-        data.get("missed_count", 1)
-    )
-    for name in ("changes", "events"):
-        if name in mine or name in data:
-            merged[name] = [*(mine.get(name) or ()), *(data.get(name) or ())]
-    if "count" in mine or "count" in data:
-        merged["count"] = int(mine.get("count", 0)) + int(data.get("count", 0))
-    return _clip_changes(merged)
-
-
-def _clip_changes(data: dict[str, Any]) -> dict[str, Any]:
-    """Keep the newest ``MAX_TRIGGER_CHANGES`` changes or events."""
-    for name in ("changes", "events"):
-        items = data.get(name)
-        if isinstance(items, list) and len(items) > MAX_TRIGGER_CHANGES:
-            data[name] = items[-MAX_TRIGGER_CHANGES:]
-    return data
 
 
 # --------------------------------------------------------------- policy

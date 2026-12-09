@@ -20,14 +20,14 @@ from hagent_app.tools.base import (
 )
 from hagent_app.tools.component import ToolsComponent
 from hagent_app.tools.executor import (
-    ALL_TOOLS,
+    SURFACE_TOOLS,
     ToolExecutor,
 )
 from hagent_app.tools.registry import HARegistry, RegistrySnapshot
 from hagent_app.tools.scope import ScopeDeniedError
 
 __all__ = [
-    "ALL_TOOLS",
+    "SURFACE_TOOLS",
     "AuditEntry",
     "AuditLog",
     "HARegistry",

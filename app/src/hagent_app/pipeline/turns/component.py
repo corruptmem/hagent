@@ -12,6 +12,7 @@ from hagent_app.agents.definition import DefaultJob, ModelRef
 from hagent_app.agents.job_models import no_harness_defaults
 from hagent_app.agents.models import Agent
 from hagent_app.agents.prompts import PromptSettings
+from hagent_app.common.errors import TurnsUnavailableError
 from hagent_app.common.models import ModelFactory
 from hagent_app.pipeline.turns.config import TurnsConfig
 from hagent_app.pipeline.turns.epochs import EpochChange, ReviewQueue
@@ -48,10 +49,6 @@ def provider_chat_model(
         cache_lifetime=cache_lifetime,
         reasoning_effort=ref.reasoning_effort,
     )
-
-
-class TurnsUnavailableError(RuntimeError):
-    """The turns component has not started."""
 
 
 class TurnsComponent:

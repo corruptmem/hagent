@@ -48,11 +48,14 @@ from typing import Any
 from pydantic import ValidationError
 
 from hagent_app.agents import Agent, AgentReader
+from hagent_app.common.decisions import answer_data
+from hagent_app.common.decisions import question_of as _question
+from hagent_app.common.errors import ModelCallError
 from hagent_app.guardrails.runtime import GuardrailError, ancestor_guards, guarded
 from hagent_app.ha import State
 from hagent_app.pipeline.backtest.records import item_key, request_key
 from hagent_app.pipeline.backtest.store import Case
-from hagent_app.pipeline.models import ModelAccess, ModelCallError
+from hagent_app.pipeline.models import ModelAccess
 from hagent_app.pipeline.rules.checks import (
     _check_store,
     check_action_response,
@@ -75,8 +78,6 @@ from hagent_app.pipeline.rules.spec import (
     TemplateAction,
 )
 from hagent_app.pipeline.rules.stage import (
-    _question,
-    answer_data,
     decision_model_of,
     decision_values,
     internal_error,

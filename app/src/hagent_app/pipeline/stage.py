@@ -1,14 +1,15 @@
-"""The handler stage of the router (design sections 9.4 and 10).
+"""The types of the handler stage (design sections 9.4 and 10).
 
-The router asks a ``RuleStage`` before it starts an agent turn. The stage
+The pipeline harness asks a ``RuleStage`` before it starts an agent turn
+(TASK-208.5 moved these types from the router). The stage
 runs the handler chain of the agent's pipeline (ADR 2026-11-22): the
 handlers in order, until one answers. A handler that does not match,
 declines or fails passes the invocation on. ``RuleOutcome.chain`` records
 each step, so that the fallback and the trace see why each handler did not
 answer.
 ``RulesComponent`` (task-13, ``hagent_app.pipeline.rules``) is the real stage.
-``NoRules`` answers "no rule matched" for every invocation. The router uses
-it when no stage is set, for example in tests.
+``NoRules`` answers "no rule matched" for every invocation. The pipeline
+harness uses it when no stage is set, for example in tests.
 """
 
 from __future__ import annotations

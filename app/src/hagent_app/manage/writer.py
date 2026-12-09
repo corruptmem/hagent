@@ -38,7 +38,7 @@ from typing import TYPE_CHECKING, Any, Literal
 
 from hagent_app.agents.models import Agent, AgentError
 from hagent_app.agents.store import diff_definitions, flatten_paths, parse_definition
-from hagent_app.pipeline.author import authored
+from hagent_app.common.author import authored
 from hagent_app.scheduler import store as scheduler_store
 from hagent_app.settings.api import SettingsModelUnknownError, apply_settings_change
 from hagent_app.settings.model import Actor, SettingsPatchError, parse_patch
