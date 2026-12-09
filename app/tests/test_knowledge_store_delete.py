@@ -222,7 +222,13 @@ async def test_the_prune_removes_every_row_of_a_marked_store(db: Database) -> No
     assert await _left(db, gone) == dict.fromkeys(await _left(db, gone), 0)
     assert await _count(db, "SELECT COUNT(*) FROM knowledge_document_sections") == 10
     # The full-text index lost the passages of the store, and kept the rest.
-    assert await _count(db, "SELECT COUNT(*) FROM search_fts") == 20
+    await db.run(
+        lambda c: c.execute(
+            "INSERT INTO search_fts (search_fts) VALUES ('integrity-check')"
+        )
+    )
+    hits = "SELECT COUNT(*) FROM search_fts WHERE search_fts MATCH 'radiator'"
+    assert await _count(db, hits) == 20
     assert (await _left(db, kept))["search_passages"] == 20
     # A second prune finds nothing.
     assert (await prune_stores(db, pause=0.0)).stores == []

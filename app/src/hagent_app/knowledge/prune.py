@@ -62,6 +62,8 @@ _LOG = logging.getLogger(__name__)
 # the prune of a restart), and the wait after a delete event.
 FIRST_DELAY_SECONDS = 30.0
 DELETE_DELAY_SECONDS = 2.0
+# The time between two prunes with no delete event.
+CYCLE_SECONDS = 3600.0
 
 
 @dataclass(slots=True)
@@ -189,9 +191,10 @@ class StorePrune:
     """The background prune of the marked stores.
 
     It runs ``first_delay`` after the start, so that a prune that a restart
-    cut short goes on. The delete of a store (a ``knowledge`` event
-    ``deleted``) or of an agent (an ``agents`` event ``deleted``, which can
-    mark its private store) starts a prune after ``delete_delay``.
+    cut short goes on, and then each ``cycle``. The delete of a store (a
+    ``knowledge`` event ``deleted``) or of an agent (an ``agents`` event
+    ``deleted``, which can mark its private store) starts a prune after
+    ``delete_delay``.
     """
 
     def __init__(
@@ -200,11 +203,13 @@ class StorePrune:
         *,
         first_delay: float = FIRST_DELAY_SECONDS,
         delete_delay: float = DELETE_DELAY_SECONDS,
+        cycle: float = CYCLE_SECONDS,
         pause: float = PAUSE_SECONDS,
     ) -> None:
         self._events = events
         self._first_delay = first_delay
         self._delete_delay = delete_delay
+        self._cycle = cycle
         self._pause = pause
         self._db: Database | None = None
         self._task: asyncio.Task[None] | None = None
@@ -262,4 +267,6 @@ class StorePrune:
                 await self.run_once()
             except Exception:
                 _LOG.exception("knowledge: the store prune failed")
-            await self._wake.wait()
+            # A failed prune tries again after ``cycle``.
+            with contextlib.suppress(TimeoutError):
+                await asyncio.wait_for(self._wake.wait(), self._cycle)

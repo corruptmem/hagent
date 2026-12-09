@@ -1009,7 +1009,7 @@ class KnowledgeService:
         installation, for a search from the management API).
         """
         # A marked store keeps its passages until the prune removes them.
-        live = [s.id for s in await self._db.run(lambda c: list_stores(c, store_ids))]
+        live = await self._db.run(lambda c: _live_store_ids(c, store_ids))
         scope = Scope(("knowledge",), store_ids=tuple(live))
         return await self.index.search(scope, query, limit, charge_agent_id=agent_id)
 
@@ -1314,6 +1314,18 @@ class KnowledgeService:
             }
 
         return await self._db.run(rows)
+
+
+def _live_store_ids(conn: sqlite3.Connection, store_ids: Sequence[str]) -> list[str]:
+    """The IDs of ``store_ids`` that are not marked as deleted."""
+    return [
+        str(r[0])
+        for r in conn.execute(
+            "SELECT id FROM knowledge_stores WHERE id IN"
+            " (SELECT value FROM json_each(?)) AND deleted_at IS NULL",
+            (json.dumps(list(store_ids)),),
+        )
+    ]
 
 
 def _mark_store(conn: sqlite3.Connection, store_id: str) -> None:
