@@ -18,18 +18,21 @@ Terms:
   history when it ends. The turns of the fork never go into the main
   history.
 
-The router owns the forks (``RouterComponent.fork``). This module holds
-the parts that do not need the router: the slots per agent, the request
-and the marker text.
+The router runs the forks outside the lanes and limits them for each
+agent (``RouterComponent.submit_fork``, ``router/slots.py``). The pipeline
+harness owns the rest: ``PipelineForks`` builds the fork request and
+starts the fork, ``PipelineHarness`` runs the body of a handler fork and
+adds the marker when a fork ends (TASK-208.5).
 """
 
 from __future__ import annotations
 
 import json
-from collections.abc import Awaitable, Callable, Iterator, Mapping
+from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, Literal
+from typing import TYPE_CHECKING, Any, Literal, Protocol
 
+from hagent_app.router.errors import ForkError
 from hagent_app.router.models import (
     FORK_KEY,
     FORK_SOURCE,
@@ -39,6 +42,7 @@ from hagent_app.router.models import (
 
 if TYPE_CHECKING:
     from hagent_app.agents import Agent
+    from hagent_app.router.component import InvocationHandle
 
 type ForkOrigin = Literal["tool", "handler"]
 
@@ -47,20 +51,6 @@ type ForkOrigin = Literal["tool", "handler"]
 MARKER_TASK_CHARS = 200
 MARKER_RESULT_CHARS = 300
 MAX_TASK_CHARS = 8000
-
-
-class ForkError(Exception):
-    """A fork that cannot start. ``code`` is stable.
-
-    ``fork_limit``: the agent runs ``router.max_forks_per_agent`` forks.
-    ``fork_nested``: a fork tried to start a fork. ``agent_not_found``,
-    ``agent_off``: the agent cannot run. ``not_running``: the router stops.
-    """
-
-    def __init__(self, code: str, message: str) -> None:
-        super().__init__(f"{code}: {message}")
-        self.code = code
-        self.message = message
 
 
 @dataclass(frozen=True, slots=True)
@@ -156,42 +146,80 @@ def marker_text(
     return "\n".join(lines)
 
 
-class ForkSlots[T]:
-    """The running forks of each agent, with the limit per agent."""
+class ForkRouter(Protocol):
+    """What ``PipelineForks`` needs from the router."""
 
-    def __init__(self, limit: int = 2) -> None:
-        self.limit = limit
-        self._jobs: dict[str, set[T]] = {}
+    async def submit_fork(
+        self, request: InvocationRequest, *, body: Any = None
+    ) -> InvocationHandle: ...
 
-    def count(self, agent_id: str) -> int:
-        """The number of forks of the agent that run now."""
-        return len(self._jobs.get(agent_id, ()))
+    def fork_count(self, agent_id: str) -> int: ...
 
-    def take(self, agent_id: str, job: T) -> bool:
-        """Add the job if the agent has a free slot. Return false if not."""
-        jobs = self._jobs.setdefault(agent_id, set())
-        if len(jobs) >= self.limit:
-            if not jobs:
-                del self._jobs[agent_id]
-            return False
-        jobs.add(job)
-        return True
+    def fork_room(self, agent_id: str) -> tuple[int, int]: ...
 
-    def release(self, agent_id: str, job: T) -> None:
-        """Remove the job. Never raises."""
-        jobs = self._jobs.get(agent_id)
-        if jobs is None:
-            return
-        jobs.discard(job)
-        if not jobs:
-            del self._jobs[agent_id]
 
-    def __iter__(self) -> Iterator[T]:
-        return iter([job for jobs in self._jobs.values() for job in jobs])
+class PipelineForks:
+    """Starts the forks of the ``self.fork`` tool and of fork handlers
+    (task-58). It is the ``ForkAccess`` of the tools and the
+    ``ForkStarter`` of the rule stage."""
 
-    def clear(self) -> None:
-        """Forget every job."""
-        self._jobs.clear()
+    def __init__(self, router: ForkRouter) -> None:
+        self._router = router
+
+    def fork_count(self, agent_id: str) -> int:
+        """The number of forks of ``agent_id`` that run now (task-58)."""
+        return self._router.fork_count(agent_id)
+
+    def fork_room(self, agent_id: str) -> tuple[int, int]:
+        """The running forks of the agent and the limit (``ForkAccess``)."""
+        return self._router.fork_room(agent_id)
+
+    async def start_fork(
+        self, agent_id: str, task: str, *, started_by: str | None
+    ) -> dict[str, Any]:
+        """Start a fork for ``self.fork`` (``ForkAccess``). Raise ``ForkError``."""
+        handle = await self.fork(agent_id, task, origin="tool", started_by=started_by)
+        return {
+            "fork_id": handle.invocation_id,
+            "status": "started",
+            "note": (
+                "The fork runs off your main thread. Its full result does not "
+                "come back to you; your history gets a short marker with the "
+                "start of the result when it ends."
+            ),
+        }
+
+    async def fork(  # noqa: PLR0913 - one fork, described by its parts
+        self,
+        agent_id: str,
+        task: str,
+        *,
+        origin: ForkOrigin = "tool",
+        started_by: str | None = None,
+        handler: Mapping[str, Any] | None = None,
+        source: str | None = None,
+        body: ForkBody | None = None,
+    ) -> InvocationHandle:
+        """Start a fork of the agent and return its handle at once (task-58).
+
+        The fork runs outside the lanes of the agent: it never waits for,
+        blocks or cancels a main invocation, and mode ``restart`` never
+        cancels it. Each agent runs at most ``router.max_forks_per_agent``
+        forks. ``body`` runs a handler fork; without it the fork is an
+        agent turn that starts from a snapshot of the main history. When the
+        fork ends, the harness adds one short marker to the main history.
+        Raise ``ForkError`` if the fork cannot start. The fork ID is the
+        invocation ID of the handle.
+        """
+        request = fork_request(
+            agent_id,
+            task,
+            origin=origin,
+            started_by=started_by,
+            handler=handler,
+            source=source,
+        )
+        return await self._router.submit_fork(request, body=body)
 
 
 __all__ = [
@@ -200,7 +228,7 @@ __all__ = [
     "ForkError",
     "ForkOrigin",
     "ForkOutcome",
-    "ForkSlots",
+    "PipelineForks",
     "fork_block",
     "fork_request",
     "marker_text",

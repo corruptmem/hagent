@@ -24,7 +24,7 @@ Versions (design section 10.6):
 Each rule is a rule handler of the agent's pipeline (ADR 2026-11-22). Each
 write records a new pipeline version in the same transaction
 (``pipeline/store.py``), with a reason and the author from
-``pipeline/author.py``.
+``common/author.py``.
 """
 
 from __future__ import annotations
@@ -38,8 +38,8 @@ from datetime import UTC, datetime, timedelta
 from typing import Any, Literal
 
 from hagent_app.agents.pipeline import PipelineSettings
+from hagent_app.common.author import change_author
 from hagent_app.pipeline import store as pipeline
-from hagent_app.pipeline.author import change_author
 from hagent_app.providers.prices import from_pusd
 from hagent_app.storage import Database, transaction
 from hagent_app.tools.base import ToolUnavailableError

@@ -1,7 +1,14 @@
 // Types of the management API. docs/api.md is the contract.
 
-export type Provider = "openai" | "openrouter";
-export const PROVIDERS: readonly Provider[] = ["openai", "openrouter"];
+export type Provider = "openai" | "openrouter" | "anthropic";
+export const PROVIDERS: readonly Provider[] = [
+  "openai",
+  "openrouter",
+  "anthropic",
+];
+/** The providers of decision models, of the refusal fallback model and of
+ * embeddings: Anthropic serves chat models only (TASK-195). */
+export const DECISION_PROVIDERS: readonly Provider[] = ["openai", "openrouter"];
 
 export interface ModelRef {
   provider: Provider;
@@ -526,11 +533,27 @@ export interface AllocationStatus {
   growth?: AllocationSite[];
 }
 
+/** The database size in GET api/diagnostics (TASK-219). `used_bytes` is
+ * the file less its free pages. The file does not get smaller when rows go. */
+export interface DatabaseSize {
+  file_bytes: number | null;
+  wal_bytes: number | null;
+  used_bytes: number;
+  free_bytes: number;
+  page_size: number;
+  /** True while the used size is above `warning_mb` (an HA repair issue). */
+  large: boolean | null;
+  /** The setting `database_warning_mb`; 0 is off. */
+  warning_mb: number | null;
+}
+
 /** GET api/diagnostics. */
 export interface DiagnosticsStatus {
   now: string;
   loop: LoopFigures;
   tracemalloc: AllocationStatus;
+  /** TASK-219: null before the first read. An older app has no field. */
+  database?: DatabaseSize | null;
 }
 
 /** PATCH api/diagnostics. */
@@ -961,6 +984,10 @@ export interface SettingValues {
   genai_prices_auto_update: boolean | null;
   /** Send OpenRouter calls of anthropic/* models to Anthropic only (TASK-198). */
   openrouter_anthropic_first_party: boolean | null;
+  /** The max_tokens of each Anthropic chat request (TASK-195). */
+  anthropic_max_output_tokens?: number | null;
+  /** The max_tokens of each Anthropic compaction request (TASK-195). */
+  compaction_max_output_tokens?: number | null;
   decision_models: ModelRef[] | null;
   review_prompt: string | null;
   summary_instructions: string | null;
@@ -997,6 +1024,18 @@ export interface SettingValues {
    * (TASK-66.16). Each null: the built-in default. An older app has no
    * field. */
   code_retention?: CodeRetention<number | null> | null;
+  /** The retention of the turns of pipeline agents (TASK-219). Each null:
+   * the built-in default. An older app has no field. */
+  pipeline_retention?: PipelineRetention<number | null> | null;
+  /** General: the used database size in MiB above which HA shows a repair
+   * issue (TASK-219); 0 is off. An older app has no field. */
+  database_warning_mb?: number | null;
+}
+
+/** The fields of the `pipeline_retention` setting (TASK-219). */
+export interface PipelineRetention<T = number> {
+  turn_days: T;
+  turns_per_agent: T;
 }
 
 /** The fields of the `code_retention` setting (TASK-66.16). */
@@ -1817,13 +1856,16 @@ export interface CodeTurnState {
 
 /**
  * A spent daily budget that blocks a waiting chat message (TASK-199). An
- * agent budget can be the budget of an ancestor (`agent_id`).
- * `needed_usd` is the amount that the next call needs, when the app knows
- * it.
+ * agent budget can be the budget of an ancestor (`agent_id`). The
+ * `installation` scope is the budget of the harness of the agent: `harness`
+ * names its kind (TASK-208.4). `needed_usd` is the amount that the next
+ * call needs, when the app knows it.
  */
 export interface BudgetWait {
   scope: "agent" | "installation";
   agent_id?: string;
+  /** The kind of the harness whose budget blocks the message. */
+  harness?: string;
   budget_usd: number;
   spent_usd: number;
   needed_usd?: number;

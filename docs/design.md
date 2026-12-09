@@ -89,7 +89,8 @@ rules that the agent writes itself.
   full administration, including changes to automations.
 - R11. The definition can expose the agent to Assist. This is optional and
   off by default.
-- R12. hagent supports OpenAI and OpenRouter.
+- R12. hagent supports OpenAI and OpenRouter, and Anthropic directly for
+  chat models (TASK-195).
 - R13. hagent runs as an HA app.
 - R14. Cost is a primary design goal.
 - R15. The design is generic. No feature exists for one use case only.
@@ -274,8 +275,9 @@ components start. A harness with a failed check is **unavailable**: the
 route reports it with a reason, the UI shows it disabled, and the router
 refuses each invocation of its agents with `harness_unavailable` and the
 reason of the check. A check that raises an exception makes only its own
-harness unavailable. The app logs the exception. The pipeline and code
-harnesses bind their runtimes in the router. The machine harness binds
+harness unavailable. The app logs the exception. The app binds the
+pipeline and code harnesses to the router in `default_components`
+(TASK-208.5). The router imports no harness module. The machine harness binds
 its runtime only when its check passed (`MachineComponent`), because
 without Incus it has nothing to run. The router reads the reason of the
 check before it looks for a runtime, so an unbound machine agent gets the
@@ -295,9 +297,20 @@ invocation only through it: `finish`, `fallback` or `refuse`. It can also
 wait for the end of an HA outage (`wait_for_ha`), and free or hold the
 lane (`release`, `take_lane`). It reads the input values of the agent
 (`inputs`) and the guard of the ancestors of a sub-agent (`parent_guard`).
-It records the handler chain and the agent turn (`record_chain`,
-`record_turn`), so that a stop or a cancel keeps them in the result. The
-harness never writes the invocation row, the result or the trace itself.
+It records the handler chain and the turn (`record_chain`,
+`record_turn`), so that a stop or a cancel keeps them in the result.
+`record_turn` takes neutral data: the turn ID and the follow-ups that the
+router submits when the invocation ends. A test invocation keeps the parts
+of its harness for the test API (`keep_test`). The harness never writes the
+invocation row, the result or the trace itself.
+
+A **fork** runs outside the lanes of its agent. The router owns the fork
+slots, the cancel and the recovery (`submit_fork`, `router/slots.py`). The
+harness of the agent runs the fork. It gets the object that it gave at the
+start (`HarnessRun.fork_body`). The router tells the harness when a fork
+ends, also for a fork that the last app run lost (`fork_ended`). The
+pipeline harness starts the forks (`pipeline/forks.py`) and adds the
+marker of an ended fork to the main history.
 
 A stop reaches the harness in two ways:
 
@@ -343,22 +356,40 @@ kind:
   `pipeline/turns/` (the agent turn and the history in epochs),
   `pipeline/rules/` (the handlers) and `pipeline/backtest/` (backtests,
   trials and shadow runs) hold the rest of the pipeline code (TASK-208.2).
+  The harness also holds the forks (`pipeline/forks.py`), the types of the
+  handler stage (`pipeline/stage.py`), the pipeline tools and the rule
+  tools (`pipeline/tools.py`), the rule checks of the `self` state tools
+  (`PipelineRuleChecks`) and the automatic rollback (`pipeline/rollback.py`
+  and `pipeline/guardrails.py`) (TASK-208.5). The app gives the pipeline
+  tools and the rule checks to the tools component. The tool order of the
+  model tool list stays the same (`tools_with`).
 
 The **common package** `hagent_app/common/` holds the helpers that the
 surface and the harnesses share: the review convention, the attachments, the
-conversation key, the update entry and the chat model factory. The
-surface and each harness can import it.
+conversation key, the update entry, the chat model factory, the merge of
+trigger fires, the author of a pipeline change, the questions and answers
+of a decision request, and the shared errors. The surface and each harness
+can import it.
 
 **Import rule.** No harness package imports another harness package. A
 harness imports the surface and the common package only. A test
 (`tests/test_harness_imports.py`) reads every import of the harness
-packages and fails on a cross import.
+packages and fails on a cross import. A second test
+(`tests/test_harness_reach.py`) follows the imports that run when a module
+loads. It starts at each harness module and goes on through the surface
+modules. It stops at `app.py` and skips the imports under `TYPE_CHECKING`.
+It fails when a harness reaches another harness through the surface. Its
+list `RECORDED` holds the edges that stay, each with a reason. An edge that
+is gone must leave the list.
 
-**Current state.** Some surface packages still import parts of the
-harnesses. Outputs, pins, environments, inspection and diagnostics import
-parts of the code harness. Other surface packages import parts of the
-pipeline harness: for example the pipeline tools, the forks and the test
-invocation of the router, the chat and the inspect reader. A test
+**Current state.** Some surface modules still import parts of one
+harness. No other harness reaches them, so the reach test passes. The
+chat, pins, inspection, diagnostics, the conversation tools and the tree
+tools import parts of the code harness. The manage reader and the
+sub-agent service import parts of the pipeline harness. Two recorded edges
+remain: `harness/kinds.py` imports the availability check of the machine
+harness, and the output overview reads the declarations of a code agent.
+A test
 (`tests/test_harness_fake.py`) registers a fake third harness and runs an
 agent of it through the surface: wake, chat and stop.
 
@@ -562,7 +593,9 @@ The tab of a harness holds the settings that its descriptor names:
 - The default limits of the code sandbox, and the result of its start-up
   probe (section 19.1).
 - The default library skills of a new agent.
-- The retention settings (TASK-66.16) go on this tab too.
+- The retention settings (TASK-66.16 for code agents, TASK-219 for
+  pipeline agents) go on this tab too. The database size warning
+  (TASK-219) is a general setting.
 
 ### 7.3 Built-in reference store
 
@@ -1554,7 +1587,7 @@ Rules:
   `self.fork`; the tool refuses the handler stage (`fork_not_allowed`).
   The limit is 1 to 10.
 - **History.** A fork reads the main history and writes nothing into it
-  (section 13.1). When a `self.fork` fork ends, the router adds one short
+  (section 13.1). When a `self.fork` fork ends, the pipeline harness adds one short
   **marker** to the main history: the fork ID, the origin, the start of
   the task, the status, the cost, the fork turn ID and the start of the
   result. A handler fork adds no marker (section 10.10). The fork turn
@@ -2279,10 +2312,22 @@ normally. Event deliveries to a turned-off agent drop with
 `agent_unavailable`.
 
 APScheduler runs the time triggers. APScheduler is a Python library for
-scheduled jobs. It keeps jobs in SQLite through its SQLAlchemy job store,
-and restores them when the app starts. hagent runs the event triggers
-itself, from the HA WebSocket event stream, because APScheduler has no HA
-event source.
+scheduled jobs. The job store is the APScheduler object that keeps the
+jobs. The hagent job store keeps them in memory, and one writer thread
+writes each change to a SQLite file. The file has the table format of the
+APScheduler SQLAlchemy job store. APScheduler calls the job store on the
+event loop, so a SQLite commit there can stop the whole app for seconds.
+The writer thread prevents that. It logs a write that takes 1 s or more.
+After a failed write, the writer tries again each second with a new
+connection. It logs the first failure with its traceback, then one warning
+at most each 5 minutes. The app reads the file in a thread when it starts
+and restores the jobs. When the app stops, it waits 4 s at most for the
+writer. A crash, or a stop that does not finish in that time, loses the
+changes that the writer did not write yet. The next start can then run the
+last due time of a job again, under the missed-run policy.
+
+hagent runs the event triggers itself, from the HA WebSocket event stream,
+because APScheduler has no HA event source.
 
 **Migration.** Migration `20261205122555_triggers` changes each stored
 schedule and subscription into a trigger. A schedule with `review: true`
@@ -2306,6 +2351,29 @@ An agent remembers through two kinds of data:
   turn with the `memory.read_turn` tool. A daily task summarises old history
   and deletes raw records after a retention period, 30 days by default.
   Retention does not apply to knowledge stores.
+
+**Retention of pipeline rows (TASK-219).** A pipeline turn holds its model
+messages and its tool results: about 1 MB for a turn with many tool calls.
+A background task deletes these rows in short batches (`docs/api.md`,
+"Retention of pipeline rows"):
+
+- A turn of a live agent goes, with its tool calls and compactions, when
+  it is older than `turn_days` (default 30) or past the newest
+  `turns_per_agent` turns of the agent (default 500). At 300 turns a day,
+  the cap deletes turns after less than 2 days, long before the age rule.
+  A backtest case of a pruned turn then reads its context live. The
+  harness setting `pipeline_retention` holds both values. The rule keeps a
+  running turn, the newest turn, and (by the cap) each turn of the last
+  day. The history entries and epochs stay: they are the memory of the
+  agent. `memory.read_turn` answers `turn_pruned` for a pruned turn.
+- The delete of an agent starts the prune of all its pipeline rows: turns,
+  history, invocation records, backtests, trials, output writes and the
+  history passages of the search index. The runs and the provider calls
+  stay for the Report and the budgets, and the audit log stays.
+
+The app reports the database size in the diagnostics. Above the setting
+`database_warning_mb` (default 4,096 MiB of used pages), HA shows a repair
+issue through the link (`docs/link.md`, "Database size").
 
 ### 13.1 Context compaction
 
@@ -3686,9 +3754,15 @@ to an agent through Assist. `docs/link.md` describes the rule.
   embeddings.
 - **OpenRouter**: chat models through the OpenAI-compatible API, the
   decisions endpoint, which provides Jev, and embeddings.
+- **Anthropic** (provider `anthropic`, TASK-195): Claude chat models
+  through the Anthropic Messages API, with the key of the settings
+  (`api_key.anthropic`), the environment (`HAGENT_ANTHROPIC_API_KEY`) or
+  the options (`anthropic_api_key`). It has no decision models and no
+  embeddings.
 
-Pydantic AI supplies the chat model adapters for both providers:
-`OpenAIResponsesModel` for OpenAI and `OpenRouterModel` for OpenRouter.
+Pydantic AI supplies the chat model adapters: `OpenAIResponsesModel` for
+OpenAI, `OpenRouterModel` for OpenRouter and `AnthropicModel` for
+Anthropic.
 hagent calls the embeddings endpoints of both providers through their
 OpenAI-compatible interface. Each adapter reports token use, cache-read and
 cache-write tokens, and cost for each call. Pydantic AI reports a cost for
@@ -3755,7 +3829,33 @@ stays safe.
 Decision and embedding requests do not stream. They keep the 60 s read
 timeout of the shared HTTP client. A native compaction request
 (`/responses/compact`) does not stream either. Its read timeout is the
-request limit, and the request limit is also its deadline.
+request limit, and the request limit is also its deadline. An Anthropic
+compaction request (the `compaction` parameter of the Messages API) has
+the same read timeout. Pydantic AI can stream it when the default output
+limit is large, but the caller still gets one response.
+
+Direct Anthropic provider (TASK-195). OpenRouter sends a Claude model the
+OpenAI-style chat API, which cannot carry the Anthropic **on-demand
+compaction** (beta `compact-2026-09-04`). In an on-demand compaction, the
+model writes a summary of the conversation in place of a reply. The
+request is a request of the conversation, so it can read the prompt cache.
+Later requests send the summary in place of the messages before it.
+Pydantic AI sets the profile flag `supports_compaction_on_demand` for the
+Claude models that take it (Claude Opus, Sonnet and Haiku 5.5, among
+others). So `NativeCompaction` and the cache expiry compaction (TASK-99)
+apply to these models on the `anthropic` provider. The same models through
+OpenRouter keep the reset. The live check of the cached price of a
+compaction request, and the comparison of reset and summary on recorded
+histories (`scripts/compaction_compare.py`), are TASK-213. Until then, no
+default changes. The provider has no balance endpoint, so the low credit
+warning (TASK-186) stays an OpenRouter warning: an Anthropic key and a
+failed Anthropic call start no balance read. The meter records an
+Anthropic call as any other call. Pydantic AI gives the input as the sum
+of the uncached input, the cache reads and the cache writes, as the price
+table expects. The early collapse of tool results is not verified on the
+direct provider: its moving cache breakpoint is on the newest full result
+(automatic caching), so a pipeline turn collapses only with
+`tool_results.collapse_unverified_providers`.
 
 Pydantic AI also has decision model classes. `OpenAIDecisionsModel` calls
 the OpenAI Decisions API. `SystemOneModel` calls Jev through a second
@@ -3793,7 +3893,7 @@ calculated costs with `usage.cost` and records a difference.
 Model catalogue (TASK-156). The **model catalogue** lists the chat models
 that the app knows for each provider, with their facts: name, context
 window, prices, reasoning support and first-seen time. It has no store of
-its own. It joins genai-prices (the OpenAI and OpenRouter models), the
+its own. It joins genai-prices (the OpenAI, OpenRouter and Anthropic Claude models), the
 daily OpenRouter model list (the models that genai-prices does not list
 yet, and the context length, reasoning support and first-seen time) and
 the Pydantic AI model profiles (reasoning support and efforts). The app
@@ -3845,6 +3945,7 @@ OpenRouter prompt caching guides):
 | OpenAI before GPT-5.6 | `prompt_cache_retention` | `in_memory`, `24h` (GPT-5.5: `24h` only) | no cache-write charge |
 | OpenRouter, OpenAI GPT-5.6 and later | `prompt_cache_options.ttl` | as OpenAI | as OpenAI |
 | OpenRouter, Anthropic models | `cache_control` with `ttl` | `5m`, `1h` | 1.25x input (5m), 2x (1h) |
+| Anthropic, Claude 3 and later (TASK-195) | `cache_control` with `ttl` | `5m`, `1h` | 1.25x input (5m), 2x (1h) |
 
 A cache read costs 0.1x input (0.05x on some GPT-6.x models). The OpenRouter
 guide does not mention `prompt_cache_retention`, so the app never sends it
@@ -3872,8 +3973,13 @@ unsupported is not sent: the call uses the provider default.
 
 The chat adapter sends the lifetime through the provider-specific Pydantic
 AI model settings: `openai_prompt_cache_options`,
-`openai_prompt_cache_retention`, or the three `openrouter_cache_*`
-settings. It does not use the unified `cache` setting, because that setting
+`openai_prompt_cache_retention`, the three `openrouter_cache_*`
+settings, or (on the direct Anthropic provider)
+`anthropic_cache_tool_definitions`, `anthropic_cache_instructions` and
+`anthropic_cache`. The last one is automatic caching: one top-level
+`cache_control` that caches the messages up to the last block, as the
+unified `cache` setting of Pydantic AI maps it. The request then has 3 of
+the 4 breakpoints that Anthropic allows. It does not use the unified `cache` setting, because that setting
 moves an unsupported value to a near lifetime. A provider-specific setting
 turns off the unified setting of the `Caching` capability for the request.
 On OpenAI, the adapter therefore also sets `openai_cache_instructions`, so
@@ -4117,7 +4223,8 @@ keys to HA and never writes them to logs.
 | A decision call fails. | The runtime retries with backoff. If it still fails, the rule declines, and the router starts an agent turn. |
 | A chat model call fails. | The runtime retries the request with backoff. It never repeats the whole turn. An agent run retries with the Pydantic AI capability `RetryOnModelErrors`. A model that a Pydantic AI capability gives to an agent of its own retries in `RetryingModel`. The wait doubles after each attempt. In an agent run, the wait has jitter. When the provider sends `retry_after`, an agent run waits that long. It does not retry when that wait is longer than `retry_max_delay`. `RetryingModel` adds no jitter to this wait. It reads `retry_after` only for an in-flight 402 (next row). In an agent run, one `chat_request_timeout_seconds` deadline covers all attempts and waits. If the request still fails, the router returns the fallback. |
 | OpenRouter refuses a chat model call with HTTP 402 for the cost of the other open requests (`in_flight_budget_exhausted`, TASK-186). | A second `RetryOnModelErrors` retries only this error. It waits for the `Retry-After` of the error plus a random part of up to half of it, else for a backoff from 5 s with jitter. The random part spreads the retries of agents that got the error at the same moment. It has its own limits: `retry_in_flight_attempts` (default 8) and `retry_in_flight_max_delay` (default 120 s). In an agent run, the `chat_request_timeout_seconds` deadline limits the total wait. `RetryingModel` follows the same rule, with the same jitter, but it has no deadline: the attempt limit and the longest wait limit it. The two capabilities count the attempts of one step together. For example, after 3 in-flight 402s, a 503 is not retried, because the transient retry allows 3 attempts in all. The attempts do not multiply. Every other HTTP 402 fails at once. The turn error and the log name the reason of the 402. |
-| The OpenRouter credit balance is low (TASK-186). | The app reads the balance every 15 minutes, and soon after an HTTP 402. Below the setting `low_credit_threshold_usd` (default 5 USD), HA shows the repair issue `low_credit` through the link. A balance at or above the threshold clears it. |
+| The OpenRouter credit balance is low (TASK-186). | The app reads the balance every 15 minutes, and soon after an OpenRouter HTTP 402. OpenAI and Anthropic have no balance endpoint, so they give no warning (TASK-195). Below the setting `low_credit_threshold_usd` (default 5 USD), HA shows the repair issue `low_credit` through the link. A balance at or above the threshold clears it. |
+| The database is large (TASK-219). | The app reads the size of the database every 15 minutes. Above the setting `database_warning_mb` (default 4,096 MiB of used pages), HA shows the repair issue `database_size` through the link. A prune of old turns, or a higher threshold, clears it. The file keeps its size after a prune; SQLite uses the free pages again. |
 | A chat model stream stops. | No chunk for `chat_read_timeout_seconds`: the call fails with a timeout and the runtime retries it. A request that runs longer than `chat_request_timeout_seconds` fails with `ModelRequestTimeout`, with no retry. After the first chunk, a stopped stream with no usage costs an estimate from the input and the streamed output, at most the reservation (section 16). |
 | The embedding provider fails. | Search falls back to keyword search. The runtime embeds the queued texts later. |
 | A rule fails. | The runtime records the error against the rule, and starts an agent turn. |
@@ -4438,7 +4545,7 @@ primitives. None of this logic is part of hagent.
 | Question | Decision |
 |---|---|
 | Runtime location | An HA app. |
-| Providers | OpenAI and OpenRouter. |
+| Providers | OpenAI and OpenRouter; Anthropic directly for chat models (TASK-195). |
 | Installation | By hand for the first version. |
 | Where agents are defined | In the app, through its own management UI. The integration creates one HA device per agent automatically. |
 | AI Task entity | Each agent exposes one, with the `GENERATE_DATA`, `SUPPORT_ATTACHMENTS` and `EVALUATE` features. |
@@ -4461,7 +4568,7 @@ primitives. None of this logic is part of hagent.
 | HA user for the app | The app uses the Supervisor proxy, which acts as an administrator. The runtime scope check enforces agent scopes. A separate non-admin HA user is a possible later option. |
 | Python version | Python 3.14 for the app and the integration. HA Core requires 3.14 and loads the integration with its own interpreter. The app uses the same version for consistency. |
 | Agent framework | Pydantic AI runs agent turns: tool loop, structured results, compaction and prompt caching, for both providers. hagent keeps history storage, scopes, rules, knowledge stores and decision models. |
-| Scheduler | APScheduler, with its SQLAlchemy job store in SQLite. |
+| Scheduler | APScheduler, with an in-memory job store that a writer thread saves to SQLite. |
 | Knowledge | Knowledge stores: several per agent, shareable between agents, each with a description, with agent-written files and user-uploaded documents. |
 | Retrieval | Hybrid search (SQLite FTS5 plus sqlite-vec, merged with RRF) over stores, history, conversations and the HA entity catalogue, in the first version. Agent-driven by default. Automatic recall is optional and off by default. |
 | Embedding model | A low-cost model available through both providers, for example OpenAI `text-embedding-3-small`. Check the current models before release. |

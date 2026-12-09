@@ -46,10 +46,15 @@ from hagent_app.agents.definition import (
     ModelRef,
     SkillRef,
 )
+from hagent_app.common.decisions import (
+    MAX_QUESTIONS,
+    Label,
+    Name,
+    QuestionSpec,
+)
 from hagent_app.pipeline.rules.templates import MAX_TEMPLATE
 
 Template = Annotated[str, StringConstraints(min_length=1, max_length=MAX_TEMPLATE)]
-Name = Annotated[str, StringConstraints(pattern=r"^[a-z][a-z0-9_]{0,63}$")]
 EntityId = Annotated[
     str, StringConstraints(pattern=r"^[a-z0-9_]+\.[a-z0-9_]+$", max_length=255)
 ]
@@ -58,13 +63,10 @@ Service = Annotated[
     str, StringConstraints(pattern=r"^[a-z0-9_]{1,100}\.[a-z0-9_]{1,100}$")
 ]
 StoreId = Annotated[str, StringConstraints(pattern=r"^[a-f0-9]{32}$")]
-Text = Annotated[str, StringConstraints(min_length=1, max_length=4000)]
-Label = Annotated[str, StringConstraints(min_length=1, max_length=200)]
 CacheSeconds = Annotated[int, Field(ge=0, le=86_400)]
 
 MAX_CONTEXT = 10
 MAX_WRITES = 10
-MAX_QUESTIONS = 50
 
 
 class _Spec(BaseModel):
@@ -132,44 +134,6 @@ class TemplateAction(_Spec):
     template: Template
 
 
-class YesNoSpec(_Spec):
-    """A yes/no question. The answer is the probability of yes."""
-
-    type: Literal["yes_no"]
-    name: Name
-    text: Text
-    yes: Label | None = None
-    no: Label | None = None
-
-
-class ChoiceSpec(_Spec):
-    """A choice question with 2 to 255 named options."""
-
-    type: Literal["choice"]
-    name: Name
-    text: Text
-    options: Annotated[dict[Label, Label], Field(min_length=2, max_length=255)]
-
-
-class LevelSpec(_Spec):
-    """One level of a score question."""
-
-    label: Label
-    description: Annotated[str, StringConstraints(max_length=200)] = ""
-
-
-class ScoreSpec(_Spec):
-    """A score question with 2 to 10 ordered levels (low first)."""
-
-    type: Literal["score"]
-    name: Name
-    text: Text
-    levels: Annotated[list[LevelSpec], Field(min_length=2, max_length=10)]
-
-
-QuestionSpec = Annotated[
-    YesNoSpec | ChoiceSpec | ScoreSpec, Field(discriminator="type")
-]
 Selection = bool | Annotated[list[Label], Field(max_length=100)]
 
 

@@ -31,7 +31,7 @@ from pathlib import Path
 from typing import Any
 
 from hagent_app.tools.base import Tool
-from hagent_app.tools.executor import ALL_TOOLS, CODE_TOOL_NAMES
+from hagent_app.tools.executor import CODE_TOOL_NAMES, SURFACE_TOOLS
 
 PACKAGE = Path(__file__).resolve().parents[4] / "client" / "src" / "hagent"
 _NOTE = "The app generates this file from its tool registry. Do not edit it."
@@ -50,7 +50,7 @@ _SIMPLE = {
 def code_tools() -> list[Tool]:
     """The tools of ``CODE_TOOL_NAMES``, by name."""
     return sorted(
-        (t for t in ALL_TOOLS if t.name in CODE_TOOL_NAMES), key=lambda t: t.name
+        (t for t in SURFACE_TOOLS if t.name in CODE_TOOL_NAMES), key=lambda t: t.name
     )
 
 

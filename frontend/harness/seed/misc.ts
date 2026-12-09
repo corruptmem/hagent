@@ -763,6 +763,8 @@ const SETTING_DEFAULTS: SettingValues = {
   price_overrides: {},
   genai_prices_auto_update: true,
   openrouter_anthropic_first_party: true,
+  anthropic_max_output_tokens: 32000,
+  compaction_max_output_tokens: 16000,
   decision_models: [],
   review_prompt:
     "Review the last day. Improve the rules where the agent answered the same question many times.",
@@ -805,6 +807,8 @@ const SETTING_DEFAULTS: SettingValues = {
     trace_days: 30,
     shadow_write_days: 30,
   },
+  pipeline_retention: { turn_days: 30, turns_per_agent: 500 },
+  database_warning_mb: 4096,
 };
 
 /** The general settings (TASK-208.4); each other setting belongs to the
@@ -814,9 +818,12 @@ const GENERAL_SETTINGS = [
   "price_overrides",
   "genai_prices_auto_update",
   "openrouter_anthropic_first_party",
+  "anthropic_max_output_tokens",
+  "compaction_max_output_tokens",
   "cache_lifetime_overrides",
   "no_agent_daily_budget_usd",
   "pin_notify",
+  "database_warning_mb",
 ];
 
 /** The scopes of the settings, as `GET api/settings` gives them. */
@@ -856,6 +863,7 @@ export const SETTINGS: SettingsResponse = {
       source: "environment",
       default_source: "environment",
     },
+    anthropic: { set: false, hint: null, source: null, default_source: null },
   },
   settings: {
     ...stored({}),
@@ -878,8 +886,8 @@ export const SETTINGS_HISTORY: SettingsHistoryEntry[] = [
     names: ["code.daily_budget_usd"],
     before: { ...SETTINGS.settings, "code.daily_budget_usd": null },
     after: SETTINGS.settings,
-    keys_before: { openai: true, openrouter: true },
-    keys_after: { openai: true, openrouter: true },
+    keys_before: { openai: true, openrouter: true, anthropic: false },
+    keys_after: { openai: true, openrouter: true, anthropic: false },
     restored_from: null,
   },
   {
@@ -890,8 +898,8 @@ export const SETTINGS_HISTORY: SettingsHistoryEntry[] = [
     names: ["pipeline.decision_models"],
     before: { ...SETTINGS.settings, "pipeline.decision_models": null },
     after: SETTINGS.settings,
-    keys_before: { openai: true, openrouter: true },
-    keys_after: { openai: true, openrouter: true },
+    keys_before: { openai: true, openrouter: true, anthropic: false },
+    keys_after: { openai: true, openrouter: true, anthropic: false },
     restored_from: null,
   },
   {
@@ -902,8 +910,8 @@ export const SETTINGS_HISTORY: SettingsHistoryEntry[] = [
     names: [],
     before: SETTINGS.settings,
     after: SETTINGS.settings,
-    keys_before: { openai: false, openrouter: true },
-    keys_after: { openai: true, openrouter: true },
+    keys_before: { openai: false, openrouter: true, anthropic: false },
+    keys_after: { openai: true, openrouter: true, anthropic: false },
     restored_from: null,
   },
 ];
@@ -961,6 +969,15 @@ export const DIAGNOSTICS: DiagnosticsStatus = {
     traced_bytes: null,
     traced_peak_bytes: null,
     overhead_bytes: null,
+  },
+  database: {
+    file_bytes: 2400 * MIB,
+    wal_bytes: 12 * MIB,
+    used_bytes: 1800 * MIB,
+    free_bytes: 600 * MIB,
+    page_size: 4096,
+    large: false,
+    warning_mb: 4096,
   },
 };
 

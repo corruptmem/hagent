@@ -1,7 +1,7 @@
 # hagent integration link
 
 This document is the contract between the hagent app and the hagent
-integration. It describes the link protocol, version 1, revision 13.
+integration. It describes the link protocol, version 1, revision 14.
 Design sections 6, 9.2, 9.3, 11 and 15 set the behaviour that the link
 carries.
 
@@ -70,9 +70,11 @@ secret in one of two ways:
 After the upgrade, the app sends one `hello` message:
 
 ```json
-{"type": "hello", "protocol": 1, "revision": 13, "installation_id": "<ID>",
+{"type": "hello", "protocol": 1, "revision": 14, "installation_id": "<ID>",
  "agents": [<agent snapshot>, ...], "approval_delivery": ["<problem>", ...],
  "credit": {"low": false, "balance_usd": 42.5, "threshold_usd": 5.0},
+ "database": {"large": false, "used_mb": 1800.0, "file_mb": 2400.0,
+              "threshold_mb": 4096},
  "installation_budgets": [<budget item>, ...]}
 ```
 
@@ -93,7 +95,9 @@ After the upgrade, the app sends one `hello` message:
   list.
 - `credit` (revision 12) is the state of the OpenRouter credit balance
   (see "Credit balance").
-- `installation_budgets` (revision 13) lists the spent budgets of the
+- `database` (revision 13) is the size of the app database (see "Database
+  size").
+- `installation_budgets` (revision 14) lists the spent budgets of the
   harnesses and of the calls of no agent (see "Installation budgets").
   The app leaves the field out when it cannot read the budgets.
 
@@ -124,7 +128,7 @@ user deleted while the link was down.
 | `last_invocation` | Revision 10. The duration of the last finished invocation of the agent, or `null` before the first one (see "Run durations"). The app leaves the field out when it cannot read it. |
 | `last_turn` | Revision 10. Code agents only. The duration of the last finished conversation turn of the agent, or `null` before the first one (see "Run durations"). The app leaves the field out when it cannot read it. A pipeline agent has no `last_turn`. |
 | `pins` | Revision 11. Code agents only. The open pins of the agent: `{"open": <count>, "titles": [...]}`, the titles oldest first (see "Open pins"). The app leaves the field out when it cannot read it. A pipeline agent has no `pins`. |
-| `repo_size` | Revision 13. Code agents only. The git size warning of the agent repository: `{"git_mb": <size>, "warning_mb": <limit>}` while the git directory holds more than the setting `repo_git_warning_mb`, else `null` (see "Repository size"). The app leaves the field out before its first measure after a start. A pipeline agent has no `repo_size`. |
+| `repo_size` | Revision 14. Code agents only. The git size warning of the agent repository: `{"git_mb": <size>, "warning_mb": <limit>}` while the git directory holds more than the setting `repo_git_warning_mb`, else `null` (see "Repository size"). The app leaves the field out before its first measure after a start. A pipeline agent has no `repo_size`. |
 | `blocked` | Revision 3. Code agents only. The blocked fingerprints of the agent: the failure classes that three issues turns did not fix (TASK-82.4, `docs/api.md`, "Wake reasons of a code agent"). The reserved fingerprint `churn:issues_turns` stands for fingerprint churn: three issues turns with a reload that did not reduce the failures (TASK-202). The agent still works on them. An empty list when none is blocked. A pipeline agent has no `blocked`. |
 
 The app sets `status` in this order:
@@ -233,7 +237,7 @@ settings can change a budget, and at the full status refresh.
 
 ## Installation budgets
 
-Revision 13 (TASK-208.6). The snapshots name the budget of the harness of
+Revision 14 (TASK-208.6). The snapshots name the budget of the harness of
 each agent only. The calls of no agent pay from their own budget, the
 setting `no_agent_daily_budget_usd`. An example of such a call is the
 index of a knowledge store that a person changes. No snapshot holds that
@@ -253,15 +257,16 @@ default harness. An empty list means that each of these budgets is free.
 The app reads the list again after each invocation, after each change of
 the settings and at each full status refresh (`link.refresh_seconds`,
 default 300 seconds). It sends the message only when the list changed
-since its last send. The calls of no agent send no event, so the app
+since its last send. After a `hello` without the field, the app
+sends the next list that it reads. The calls of no agent send no event, so the app
 finds their spent budget at the next refresh.
 
 The snapshots still hold the `installation` items in `budgets`, for an
-integration before revision 13.
+integration before revision 14.
 
 ## Repository size
 
-Revision 13 (TASK-66.21). The **git directory** of a code agent is the
+Revision 14 (TASK-66.21). The **git directory** of a code agent is the
 folder that holds the history of its repository. The app measures it at
 start and every hour. The snapshot field `repo_size` is an object while
 the size is above the setting `repo_git_warning_mb`, and `null` at or
@@ -529,6 +534,28 @@ time `low` changes. The first good read after a start always sends a
 `credit` message. A failed read keeps the last good balance, so one
 failure does not change `low`.
 
+## Database size
+
+Revision 13 (TASK-219). The app keeps its data in one SQLite database file.
+The **used size** is the size of the file less its free pages. When the app
+deletes rows, the pages become free: the used size falls, but the file
+keeps its size until a `VACUUM`. SQLite uses the free pages again for new
+rows. The app reads the size every 15 minutes, and the first time 30
+seconds after its start.
+
+The `database` object has these fields:
+
+| Field | Meaning |
+|---|---|
+| `large` | True while the used size is above the threshold (the setting `database_warning_mb`). False when the used size is at or below the threshold, and when the threshold is 0. `null` before the first read after an app start. |
+| `used_mb` | The used size in MiB, or `null` before the first read. |
+| `file_mb` | The size of the database file in MiB, or `null` when it is unknown. |
+| `threshold_mb` | The threshold in MiB, or `null` before the first read. |
+
+The app sends the object in the `hello` and in a `database` message each
+time `large` changes. The first read after a start always sends a
+`database` message.
+
 ## Messages from the app
 
 | Type | When | Fields |
@@ -538,7 +565,8 @@ failure does not change `low`.
 | `agent_removed` | The user deleted the agent. | `agent_id`. |
 | `approval_delivery` | Revision 7. The approval delivery problems changed. | `problems`: the list of problems (see "Approval delivery"). |
 | `credit` | Revision 12. The low state of the credit balance changed. | `credit`: the credit object (see "Credit balance"). |
-| `installation_budgets` | Revision 13. The list of spent installation budgets changed. | `installation_budgets`: the list (see "Installation budgets"). |
+| `database` | Revision 13. The large state of the database size changed. | `database`: the database object (see "Database size"). |
+| `installation_budgets` | Revision 14. The list of spent installation budgets changed. | `installation_budgets`: the list (see "Installation budgets"). |
 | `result` | Each invocation ends, also one that no command waits for. | `delivered`, `result`. |
 | `response` | The answer to one command. | See "Responses". |
 
@@ -748,10 +776,11 @@ Error codes of the link:
   reports it. An `agent_removed` message, a `hello` without the agent and
   the removal of the config entry remove the issues too. A snapshot
   without the field changes no issue. After a `hello` with the field
-  `installation_budgets` (revision 13), the `installation` items of the
+  `installation_budgets` (revision 14), the `installation` items of the
   snapshots raise no issue, and the integration removes the single
-  installation issue.
-- Installation budgets (revision 13, TASK-208.6). Each item of
+  installation issue. An `installation_budgets` message has the same
+  effect, also after a `hello` without the field.
+- Installation budgets (revision 14, TASK-208.6). Each item of
   `installation_budgets` (in the `hello` or an `installation_budgets`
   message) raises one HA repair issue with severity warning. An
   `installation` item raises one issue for its harness
@@ -763,7 +792,7 @@ Error codes of the link:
   numbers. An item that leaves the list removes its issue. The removal of
   the config entry removes the issues. A `hello` without the field changes
   no such issue.
-- Repository size (revision 13, TASK-66.21). A snapshot with a
+- Repository size (revision 14, TASK-66.21). A snapshot with a
   `repo_size` object raises one HA repair issue for the agent
   (`repo_too_large`, severity warning: a notification only). The issue
   names the size and the limit in MiB. `null`, an `agent_removed` message,
@@ -782,6 +811,13 @@ Error codes of the link:
   example after a top-up) and the removal of the config entry remove it.
   `low` null and a `hello` without the field change no issue, so that an
   app restart does not remove the issue before the first read.
+- Database size (revision 13, TASK-219). A `database` object with `large`
+  true (in the `hello` or a `database` message) raises one HA repair issue
+  for the installation (`database_size`, severity warning). The issue
+  names the used size, the file size and the threshold. A `database`
+  object with `large` false (for example after a prune) and the removal of
+  the config entry remove it. `large` null and a `hello` without the field
+  change no issue.
 
 ## HA features
 
@@ -887,3 +923,5 @@ knows. A new protocol number therefore stops every older integration.
 | 10 | Run durations: the snapshot fields `last_invocation` and `last_turn`, and at most one read of the durations for each agent in each 10 seconds (TASK-153). |
 | 11 | Open pins of code agents: the snapshot field `pins` (TASK-158). |
 | 12 | Credit balance: the `hello` field and the message `credit`, and the repair issue `low_credit` (TASK-186). |
+| 13 | Database size: the `hello` field and the message `database`, and the repair issue `database_size` (TASK-219). |
+| 14 | Installation budgets and repository size: the `hello` field and the message `installation_budgets`, the snapshot field `repo_size`, and the repair issues `harness_budget_spent`, `no_agent_budget_spent` and `repo_too_large` (TASK-208.6, TASK-66.21). |

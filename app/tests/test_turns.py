@@ -36,6 +36,7 @@ from hagent_app.pipeline.turns.runner import PLACEHOLDER
 from hagent_app.providers.errors import BudgetExceededError
 from hagent_app.providers.meter import current_purpose
 from helpers.providers_env import ProvidersEnv
+from helpers.router import with_pipeline_tools
 from helpers.tools import Harness, harness
 from pydantic_ai.messages import (
     CachePoint,
@@ -1350,7 +1351,7 @@ async def test_component_plugs_history_into_the_tools() -> None:
     from hagent_app.providers import ProvidersComponent  # noqa: PLC0415
     from hagent_app.tools import ToolsComponent  # noqa: PLC0415
 
-    tools = ToolsComponent()
+    tools = with_pipeline_tools(ToolsComponent())
     turns = TurnsComponent(ProvidersComponent(), tools)
     assert tools.history is turns.history
     with pytest.raises(TurnsUnavailableError):
@@ -1414,7 +1415,7 @@ async def test_component_start_fails_turns_from_the_last_run(
 
     from hagent_app.config import Config  # noqa: PLC0415
 
-    turns = TurnsComponent(ProvidersComponent(), ToolsComponent())
+    turns = TurnsComponent(ProvidersComponent(), with_pipeline_tools(ToolsComponent()))
     config = Config(ha_url="ws://unused", ha_token="", data_dir=tmp_path)
     await turns.start(Ctx(h.db, config))  # type: ignore[arg-type]
     record = await history.get("stale")
@@ -1539,7 +1540,7 @@ async def test_component_start_epoch_is_the_manual_compaction(
     from hagent_app.tools import ToolsComponent  # noqa: PLC0415
 
     agent = await make_agent(h)
-    tools = ToolsComponent()
+    tools = with_pipeline_tools(ToolsComponent())
     tools._executor = h.executor
     turns = TurnsComponent(
         ProvidersComponent(), tools, model_for=Models(Script(default=text("S")))

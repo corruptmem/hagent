@@ -51,6 +51,7 @@ from openai.types import chat
 from pydantic_ai.messages import ModelMessage
 from pydantic_ai.models import Model, ModelRequestParameters
 from pydantic_ai.models._prompt_cache import LOOKBACK_SAFE_BLOCKS
+from pydantic_ai.models.anthropic import AnthropicModel
 from pydantic_ai.models.openai import OpenAIChatModelSettings, OpenAIStreamedResponse
 from pydantic_ai.models.openrouter import OpenRouterModel
 from pydantic_ai.models.wrapper import WrapperModel
@@ -84,6 +85,9 @@ def collapse_unverified(model: Model) -> str | None:
     - An OpenRouter route with breakpoints but without trailing breakpoints
       (Gemini) keeps the Pydantic AI placement, so its moving breakpoint is
       on the newest full result.
+    - The direct Anthropic provider (``AnthropicModel``, TASK-195) caches
+      the messages with automatic caching: the moving breakpoint is on the
+      last block, the newest full result. No model moves it.
     """
     form = getattr(model, "cache_form", None)
     inner = model
@@ -97,6 +101,11 @@ def collapse_unverified(model: Model) -> str | None:
         return (
             "the openai_ttl prompt cache form (implicit and explicit "
             "breakpoints) is not verified with collapsed tool results"
+        )
+    if isinstance(inner, AnthropicModel):
+        return (
+            "the direct Anthropic provider keeps the moving cache breakpoint "
+            "on the newest full result"
         )
     if (
         isinstance(inner, OpenRouterModel)

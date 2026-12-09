@@ -40,6 +40,7 @@ from hagent_app.providers.allowed_models import (
     ModelUnknownError,
     model_allowed,
 )
+from hagent_app.providers.anthropic_model import output_limit
 from hagent_app.providers.cache import NO_CACHE, CacheTable, no_cache_settings
 from hagent_app.providers.catalogue import ModelCatalogue
 from hagent_app.providers.chat import MeteredModel, build_chat_model
@@ -72,6 +73,7 @@ from hagent_app.providers.reasoning import (
     reasoning_settings,
 )
 from hagent_app.providers.refresh import FIRST_CHECK_DELAY, ModelListRefresher
+from hagent_app.providers.relay import ModelRelay
 
 if TYPE_CHECKING:
     from hagent_app.app import AppContext
@@ -243,6 +245,9 @@ class ProvidersComponent:
         watcher.start()
 
     def _payment_required(self, provider: str) -> None:
+        """Read the OpenRouter balance soon after a payment failure there.
+        A provider with no balance endpoint (``openai``, ``anthropic``)
+        changes nothing: its failure shows only in the call record."""
         if provider == "openrouter" and self.credits is not None:
             self.credits.kick()
 
@@ -266,11 +271,13 @@ class ProvidersComponent:
 
     def _credits_on_settings(self, names: frozenset[str]) -> None:
         """Check the low credit state again with the new threshold. A change
-        of an API key reads the balance soon, not after 15 minutes."""
+        of the OpenRouter key reads the balance soon, not after 15 minutes.
+        The key of another provider does not: only OpenRouter has a balance
+        endpoint (TASK-195)."""
         if self.credits is None:
             return
         self.credits.recheck()
-        if any(name.startswith(_KEY_SETTING_PREFIX) for name in names):
+        if f"{_KEY_SETTING_PREFIX}openrouter" in names:
             self.credits.kick()
 
     def _set_cache(self, config: ProvidersConfig) -> None:
@@ -470,6 +477,36 @@ class ProvidersComponent:
         """``check_allowed`` for a decision model."""
         self.check_allowed(provider, model, agent_id, decision=True)
 
+    def relay(self) -> ModelRelay:
+        """The model relay of the machine channel (``relay.py``). It reads
+        the options, the keys and the meter of this component at each call."""
+        if self._keys is None or self._client is None:
+            raise NotStartedError(self.name)
+        settings = self._settings
+
+        def allowed(kind: str) -> tuple[str, ...]:
+            if settings is None:
+                return ("*",)
+            return tuple(settings.harness(kind).allowed_models())
+
+        def config() -> ProvidersConfig:
+            if self._config is None:
+                raise NotStartedError(self.name)
+            return self._config
+
+        return ModelRelay(
+            checks=self,
+            meter=self.meter,
+            keys=self._keys,
+            client=self._client,
+            config=config,
+            catalogue=self.catalogue,
+            allowed=allowed,
+            pins=lambda provider, agent_id, model: openrouter_pins(
+                provider, agent_id, model, config()
+            ),
+        )
+
     def chat_model(
         self,
         provider: Provider,
@@ -519,7 +556,7 @@ class ProvidersComponent:
                 model,
                 cache_lifetime,
             )
-        settings = {
+        settings: dict[str, Any] = {
             **cache_settings,
             **reasoning_settings(reasoning_effort),
             # Pydantic AI enforces ``request_timeout`` around the whole
@@ -530,6 +567,19 @@ class ProvidersComponent:
                 provider, model, enabled=self._config.openrouter_anthropic_first_party
             ),
         }
+        # TASK-195: an Anthropic request sends ``max_tokens``, and the meter
+        # reserves the same value. Without it, Pydantic AI sends the model
+        # maximum (128,000 for Claude 5.5), far above the reservation.
+        max_output_tokens = self._config.chat_max_output_tokens
+        compaction_max_output_tokens: int | None = None
+        if provider == "anthropic":
+            max_output_tokens = output_limit(
+                model, self._config.anthropic_max_output_tokens, reasoning_effort
+            )
+            settings["max_tokens"] = max_output_tokens
+            compaction_max_output_tokens = output_limit(
+                model, self._config.compaction_max_output_tokens, reasoning_effort
+            )
         inner = build_chat_model(
             provider,
             model,
@@ -547,7 +597,8 @@ class ProvidersComponent:
             self.meter,
             provider=provider,
             agent_id=agent_id,
-            max_output_tokens=self._config.chat_max_output_tokens,
+            max_output_tokens=max_output_tokens,
+            compaction_max_output_tokens=compaction_max_output_tokens,
             cache=use,
             cache_form=entry.form if entry is not None else None,
             reasoning_effort=reasoning_effort,
@@ -580,6 +631,25 @@ def session_settings(
     if provider != "openrouter" or not agent_id:
         return {}
     return {"extra_body": {"session_id": f"hagent-{agent_id}-{model}"}}
+
+
+def openrouter_pins(
+    provider: str, agent_id: str, model: str, config: ProvidersConfig
+) -> dict[str, Any]:
+    """The body fields of a relayed OpenRouter call (design-machine section
+    5.1): the session of ``session_settings`` and the upstream route of
+    ``routing_settings``, as the request body names them."""
+    if provider != "openrouter":
+        return {}
+    pins: dict[str, Any] = dict(
+        session_settings("openrouter", agent_id, model).get("extra_body", {})
+    )
+    route = routing_settings(
+        "openrouter", model, enabled=config.openrouter_anthropic_first_party
+    ).get("openrouter_provider")
+    if route is not None:
+        pins["provider"] = route
+    return pins
 
 
 # TASK-198: the OpenRouter slug of the first-party Anthropic API.

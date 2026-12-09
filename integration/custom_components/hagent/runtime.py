@@ -80,15 +80,21 @@ sends. It keeps HA in step with the app:
   (severity warning). ``low`` false removes it, for example after a
   top-up. ``low`` null (no read yet) and a ``hello`` without the field
   change no issue.
-- Installation budgets (link revision 13, TASK-208.6): the ``hello`` field
+- Database size (link revision 13, TASK-219): the ``hello`` field and the
+  message ``database`` hold the used size of the app database. ``large``
+  true raises one repair issue for the installation (severity warning).
+  ``large`` false removes it. ``large`` null (no read yet) and a ``hello``
+  without the field change no issue.
+- Installation budgets (link revision 14, TASK-208.6): the ``hello`` field
   and the message ``installation_budgets`` list the spent budgets of the
   harnesses (scope ``installation``, with ``harness``) and of the calls of
   no agent (scope ``no_agent``). Each item raises one repair issue
   (severity warning). An item that leaves the list removes its issue. With
-  the field, the runtime ignores the installation items of the snapshots,
-  and removes the single installation issue of an older app. A ``hello``
-  without the field keeps the behaviour of revision 5.
-- Repository size (link revision 13, TASK-66.21): the snapshot field
+  the list (in the ``hello`` or a message), the runtime ignores the
+  installation items of the snapshots, and removes the single installation
+  issue of an older app. A ``hello`` without the field keeps the behaviour
+  of revision 5 until the next message.
+- Repository size (link revision 14, TASK-66.21): the snapshot field
   ``repo_size`` of a code agent is an object while its git directory is
   above the warning limit, else null. An object raises one repair issue
   for the agent (severity warning), null removes it. A snapshot without
@@ -123,6 +129,7 @@ from homeassistant.util import slugify
 from .const import (
     COMMAND_TIMEOUT,
     CREDIT,
+    DATABASE,
     DEVICE_MODEL,
     DOMAIN,
     EVENT_RESULT,
@@ -131,6 +138,7 @@ from .const import (
     ISSUE_AGENT_BUDGET,
     ISSUE_APPROVAL_DELIVERY,
     ISSUE_BLOCKED,
+    ISSUE_DATABASE_SIZE,
     ISSUE_HARNESS_BUDGET,
     ISSUE_INSTALLATION_BUDGET,
     ISSUE_LOW_CREDIT,
@@ -303,6 +311,11 @@ def credit_issue_id(entry_id: str) -> str:
     return f"{ISSUE_LOW_CREDIT}_{entry_id}"
 
 
+def database_issue_id(entry_id: str) -> str:
+    """The ID of the repair issue of a large database (TASK-219)."""
+    return f"{ISSUE_DATABASE_SIZE}_{entry_id}"
+
+
 def issue_prefixes(entry_id: str) -> tuple[str, ...]:
     """The ID prefixes of all repair issues of a config entry."""
     return (
@@ -314,6 +327,7 @@ def issue_prefixes(entry_id: str) -> tuple[str, ...]:
         repo_issue_id(entry_id, ""),
         delivery_issue_id(entry_id),
         credit_issue_id(entry_id),
+        database_issue_id(entry_id),
     )
 
 
@@ -352,7 +366,10 @@ def _usd(value: Any) -> str:
 
 def _mib(value: Any) -> str:
     """A size in MiB for the issue text."""
-    return str(value) if isinstance(value, int) and not isinstance(value, bool) else "?"
+    try:
+        return f"{float(value):.0f}"
+    except TypeError, ValueError:
+        return "?"
 
 
 def _reset_time(value: Any) -> str:
@@ -416,7 +433,7 @@ class HagentRuntime:
         self.installation_id: str | None = entry.unique_id
         self.revision = 1
         # True after a ``hello`` with the field ``installation_budgets``
-        # (revision 13, TASK-208.6): that list, not the snapshots, gives the
+        # (revision 14, TASK-208.6): that list, not the snapshots, gives the
         # installation budget issues.
         self.installation_list = False
         # Agent IDs that each platform added entities for.
@@ -509,6 +526,9 @@ class HagentRuntime:
         credit = hello.get(CREDIT)
         if isinstance(credit, Mapping):
             self._sync_credit_issue(credit)
+        database = hello.get(DATABASE)
+        if isinstance(database, Mapping):
+            self._sync_database_issue(database)
         async_dispatcher_send(self.hass, signal_agents(self.entry.entry_id))
         for agent_id in agents:
             self._signal_agent(agent_id)
@@ -518,8 +538,8 @@ class HagentRuntime:
     @callback
     def on_message(self, msg: Mapping[str, Any]) -> None:
         """Handle an ``agent``, ``agent_removed``, ``result``,
-        ``approval_delivery``, ``credit`` or ``installation_budgets``
-        message."""
+        ``approval_delivery``, ``credit``, ``database`` or
+        ``installation_budgets`` message."""
         kind = msg.get("type")
         if kind == "agent":
             agent = dict(msg["agent"])
@@ -555,9 +575,16 @@ class HagentRuntime:
             self._sync_delivery_issue(msg["problems"])
         elif kind == CREDIT and isinstance(msg.get(CREDIT), Mapping):
             self._sync_credit_issue(msg[CREDIT])
+        elif kind == DATABASE and isinstance(msg.get(DATABASE), Mapping):
+            self._sync_database_issue(msg[DATABASE])
         elif kind == INSTALLATION_BUDGETS and isinstance(
             msg.get(INSTALLATION_BUDGETS), list
         ):
+            # The app gives the list now, also after a hello without it
+            # (review S2): the single installation issue of the snapshots
+            # goes.
+            self.installation_list = True
+            self._sync_installation_issue()
             self._sync_installation_budgets(msg[INSTALLATION_BUDGETS])
 
     def _keep_outputs(self, old: Agent | None, new: dict[str, Any]) -> None:
@@ -825,6 +852,33 @@ class HagentRuntime:
             translation_placeholders={
                 "balance": _usd(credit.get("balance_usd")),
                 "threshold": _usd(credit.get("threshold_usd")),
+            },
+        )
+
+    def _sync_database_issue(self, database: Mapping[str, Any]) -> None:
+        """Raise the repair issue of a large database while the app reports
+        ``large`` true, and remove it on ``large`` false (TASK-219). Another
+        value (``null``: the app has not read the size yet) changes no
+        issue."""
+        ident = database_issue_id(self.entry.entry_id)
+        large = database.get("large")
+        if large is False:
+            ir.async_delete_issue(self.hass, DOMAIN, ident)
+            return
+        if large is not True:
+            return
+        ir.async_create_issue(
+            self.hass,
+            DOMAIN,
+            ident,
+            is_fixable=False,
+            is_persistent=False,
+            severity=ir.IssueSeverity.WARNING,
+            translation_key=ISSUE_DATABASE_SIZE,
+            translation_placeholders={
+                "used": _mib(database.get("used_mb")),
+                "file": _mib(database.get("file_mb")),
+                "threshold": _mib(database.get("threshold_mb")),
             },
         )
 

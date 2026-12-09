@@ -6,36 +6,53 @@ agent, ``pipeline/rules``) and, when no handler answers, the fallback turn
 (``pipeline/turns``). It ends the invocation only through the
 ``HarnessRun`` of the router.
 
-The harness reads the rule stage, the turns, the fallback notices, the
-prompt settings and the HA outage view from the router (``PipelineHost``).
-The app sets them on the router, so a test can replace each one.
+The harness holds the rule stage, the turns, the fallback notices, the
+prompt settings and the review clear. The app sets them on the harness, so
+a test can replace each one. It reads the HA outage view and the
+invocation rows from the router (``PipelineHost``). It also owns the forks
+(``pipeline/forks.py``, TASK-208.5): it runs the body of a handler fork,
+ends the review that a handler fork answered, and adds the marker of an
+ended fork to the main history.
 """
 
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable, Mapping
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, Protocol
 
 from hagent_app.agents.prompts import effective_prompt
+from hagent_app.common.reviews import review_epoch
 from hagent_app.guardrails.runtime import guarded, under
 from hagent_app.ha.state_cache import OUTAGE_CAUSES
 from hagent_app.harness.interface import BaseHarness, HarnessRun
 from hagent_app.harness.kinds import PIPELINE
+from hagent_app.pipeline.forks import (
+    ForkBody,
+    ForkRouter,
+    PipelineForks,
+    fork_block,
+    marker_text,
+)
+from hagent_app.pipeline.stage import HandlerStep, NoRules, RuleOutcome, RuleRequest
 from hagent_app.pipeline.turns.models import TurnInput
-from hagent_app.router.models import NO_RULE_SOURCES, FallbackReason
-from hagent_app.router.rules import HandlerStep, RuleOutcome, RuleRequest
+from hagent_app.router.models import (
+    NO_RULE_SOURCES,
+    FallbackReason,
+    InvocationRequest,
+)
 
 if TYPE_CHECKING:
     from hagent_app.agents import Agent
     from hagent_app.agents.prompts import PromptSettings
     from hagent_app.ha.state_cache import OutageView
-    from hagent_app.pipeline.turns.models import TurnResult
-    from hagent_app.router.component import FallbackNotices, TurnsLike
-    from hagent_app.router.models import InvocationRequest, InvocationResult
-    from hagent_app.router.rules import RuleStage
+    from hagent_app.pipeline.stage import RuleStage
+    from hagent_app.pipeline.turns.models import TurnRecord, TurnResult
+    from hagent_app.router.models import InvocationResult
+    from hagent_app.tools import StateView
 
 _LOG = logging.getLogger(__name__)
 
@@ -54,43 +71,95 @@ _REASONS: dict[str, FallbackReason] = {
 }
 
 
-class PipelineHost(Protocol):
+class FallbackNotices(Protocol):
+    """Notices that the app gives the next fallback turn of an agent.
+
+    The harness puts ``pending`` into the turn data under ``_pipeline.<key>``
+    (a reserved key that a caller cannot set). After a
+    turn that ran (not a dry run, not failed), it calls ``delivered``.
+    """
+
+    key: str
+
+    async def pending(self, agent_id: str) -> list[dict[str, Any]]:
+        """The notices that wait for the agent."""
+        ...
+
+    async def delivered(
+        self, agent_id: str, notices: list[dict[str, Any]], invocation_id: str
+    ) -> None:
+        """Record that the fallback turn of ``invocation_id`` got them."""
+        ...
+
+
+class _History(Protocol):
+    async def get(self, turn_id: str) -> TurnRecord | None: ...
+
+
+class TurnsLike(Protocol):
+    """What the pipeline harness needs from ``TurnsComponent``."""
+
+    @property
+    def history(self) -> _History: ...
+
+    async def run_turn(
+        self, agent: Agent, turn: TurnInput, *, states: StateView | None = None
+    ) -> TurnResult: ...
+
+
+class PipelineHost(ForkRouter, Protocol):
     """What the pipeline harness reads from the router."""
-
-    @property
-    def rules(self) -> RuleStage: ...
-
-    @property
-    def turns(self) -> TurnsLike: ...
-
-    @property
-    def fallback_notices(self) -> FallbackNotices | None: ...
-
-    @property
-    def prompt_settings(self) -> PromptSettings | None: ...
 
     def outages(self) -> OutageView | None:
         """The HA outage view of the state cache, or ``None``."""
         ...
 
-    async def end_review(self, agent_id: str, request: InvocationRequest) -> None:
-        """End the pending instruction-change review of ``request``, if any."""
+    async def get(self, invocation_id: str) -> dict[str, Any] | None:
+        """One invocation record, or ``None``."""
         ...
 
 
 class PipelineHarness(BaseHarness):
     """The pipeline harness (ADR 2026-11-22): the handler stage, then the
-    fallback turn."""
+    fallback turn.
+
+    The app binds it to the router (TASK-208.5). ``turns`` runs the agent
+    turns, ``rules`` the handler stage (``NoRules`` when none is set).
+    """
 
     descriptor = PIPELINE
 
-    def __init__(self, host: Callable[[], PipelineHost]) -> None:
-        self._host = host
+    def __init__(
+        self,
+        router: PipelineHost,
+        turns: TurnsLike,
+        *,
+        rules: RuleStage | None = None,
+    ) -> None:
+        self._router = router
+        self.turns = turns
+        self.rules: RuleStage = rules or NoRules()
+        # The stored prompt texts of the settings (task-26), or None.
+        self.prompt_settings: PromptSettings | None = None
+        # The notices for the next fallback turn (task-51.4: the automatic
+        # pipeline rollback), or None.
+        self.fallback_notices: FallbackNotices | None = None
+        # Ends the pending review of a history epoch (task-59): a handler
+        # can answer the review after a change of instructions. Set by the
+        # app (``TurnHistory.clear_review``), or None.
+        self.clear_review: Callable[[str, int], Awaitable[None]] | None = None
+        # Starts the forks of the self.fork tool and of fork handlers.
+        self.forks = PipelineForks(router)
+
+    def outages(self) -> OutageView | None:
+        """The HA outage view of the state cache, or ``None``."""
+        return self._router.outages()
 
     async def run(self, run: HarnessRun) -> InvocationResult:
         """Run an invocation of a pipeline agent: the handler stage, then
-        the fallback turn."""
-        host = self._host()
+        the fallback turn. A handler fork runs its body."""
+        if run.fork_body is not None:
+            return await self._run_fork_body(run, run.fork_body)
         agent = run.agent
         request = run.request
         parent_guard = run.parent_guard
@@ -101,11 +170,11 @@ class PipelineHarness(BaseHarness):
         if request.source not in NO_RULE_SOURCES:
             # The stage start, for the HA outage check (TASK-136).
             stage_start = datetime.now(UTC)
-            outcome = await self._handler_stage(host, run, agent, inputs)
+            outcome = await self._handler_stage(run, agent, inputs)
             chain = tuple(step.to_data() for step in outcome.chain)
             # The pipeline version that the stage read with the rules.
             run.record_chain(chain, outcome.rules_version)
-            ended = await self._handler_end(host, run, outcome, stage_start)
+            ended = await self._handler_end(run, outcome, stage_start)
             if ended is not None:
                 return ended
 
@@ -113,7 +182,7 @@ class PipelineHarness(BaseHarness):
         rule_version = outcome.rule_version if outcome else None
         # Why the rule declined or failed, for the trace (design 10.4).
         rule_detail = outcome.detail if outcome else None
-        data = self._turn_data(host, agent, request)
+        data = self._turn_data(agent, request)
         # The fallback receives the reason of each handler that declined or
         # failed (ADR 2026-11-22), under the reserved key ``_pipeline``. A
         # caller cannot supply that key. A reason can quote rule output, so
@@ -130,9 +199,9 @@ class PipelineHarness(BaseHarness):
         if unanswered:
             pipeline["handlers"] = unanswered
         # Pending automatic rollbacks of the pipeline (task-51.4).
-        notices = await self._notices(host, agent.id, run)
-        if notices and host.fallback_notices is not None:
-            pipeline[host.fallback_notices.key] = notices
+        notices = await self._notices(agent.id, run)
+        if notices and self.fallback_notices is not None:
+            pipeline[self.fallback_notices.key] = notices
         if pipeline:
             data[PIPELINE_KEY] = pipeline
         # The fallback turn of a sub-agent runs under the guards of its
@@ -140,7 +209,7 @@ class PipelineHarness(BaseHarness):
         ancestors = None if parent_guard is None else parent_guard.checks_only()
         try:
             with under(ancestors):
-                turn = await host.turns.run_turn(
+                turn = await self.turns.run_turn(
                     agent,
                     TurnInput(
                         source=request.source,
@@ -162,7 +231,7 @@ class PipelineHarness(BaseHarness):
             _LOG.exception(
                 "cannot run an agent turn for invocation %s", run.invocation_id
             )
-            self._turn_finished(host, run, None)
+            self._turn_finished(run, None)
             return await run.fallback(
                 "runtime_unavailable",
                 error=f"{type(err).__name__}: {err}",
@@ -170,10 +239,13 @@ class PipelineHarness(BaseHarness):
                 rule_version=rule_version,
                 rule_detail=rule_detail,
             )
-        run.record_turn(turn)
-        self._turn_finished(host, run, turn)
+        run.record_turn(turn.turn_id, turn.follow_ups)
+        if run.dry_run:
+            record = await self.turns.history.get(turn.turn_id)
+            run.keep_test(turn=turn, record=record)
+        self._turn_finished(run, turn)
         if turn.ok and notices:
-            await self._notices_delivered(host, agent.id, notices, run.invocation_id)
+            await self._notices_delivered(agent.id, notices, run.invocation_id)
         if turn.ok:
             return await run.finish(
                 "ok",
@@ -196,7 +268,6 @@ class PipelineHarness(BaseHarness):
 
     async def _handler_stage(
         self,
-        host: PipelineHost,
         run: HarnessRun,
         agent: Agent,
         inputs: dict[str, Any],
@@ -206,7 +277,7 @@ class PipelineHarness(BaseHarness):
             # The guardrails of the core check each model call of the
             # handlers (task-51.4). The fallback turn runs without them.
             with guarded(agent.id, agent.definition):
-                return await host.rules.try_rules(
+                return await self.rules.try_rules(
                     RuleRequest(run.invocation_id, agent, run.request, inputs)
                 )
         except Exception as err:
@@ -229,7 +300,6 @@ class PipelineHarness(BaseHarness):
 
     async def _handler_end(
         self,
-        host: PipelineHost,
         run: HarnessRun,
         outcome: RuleOutcome,
         stage_start: datetime,
@@ -246,8 +316,8 @@ class PipelineHarness(BaseHarness):
         failure for another cause still gets the fallback turn.
         """
         if outcome.answered or outcome.final:
-            return await self._handler_answered(host, run, outcome)
-        states = host.outages()
+            return await self._handler_answered(run, outcome)
+        states = self.outages()
         failed = [step for step in outcome.chain if step.outcome == "failed"]
         if (
             states is not None
@@ -269,7 +339,7 @@ class PipelineHarness(BaseHarness):
         return None
 
     async def _handler_answered(
-        self, host: PipelineHost, run: HarnessRun, outcome: RuleOutcome
+        self, run: HarnessRun, outcome: RuleOutcome
     ) -> InvocationResult:
         """Finish an invocation that a handler answered.
 
@@ -286,7 +356,7 @@ class PipelineHarness(BaseHarness):
         if not outcome.answered:
             return await self._handler_final(run, outcome)
         if not run.dry_run and not outcome.forked:
-            await host.end_review(run.agent.id, run.request)
+            await self.end_review(run.agent.id, run.request)
         return await run.finish(
             "ok",
             path="rule",
@@ -314,15 +384,13 @@ class PipelineHarness(BaseHarness):
             rule_version=outcome.rule_version,
         )
 
-    async def _notices(
-        self, host: PipelineHost, agent_id: str, run: HarnessRun
-    ) -> list[dict[str, Any]]:
+    async def _notices(self, agent_id: str, run: HarnessRun) -> list[dict[str, Any]]:
         """The pending notices for the fallback turn.
 
         None for a dry run, and none for a fork (task-58): the fork turn
         never enters the main history, so the main thread must get them.
         """
-        notices = host.fallback_notices
+        notices = self.fallback_notices
         if notices is None or run.dry_run or run.fork:
             return []
         try:
@@ -333,28 +401,25 @@ class PipelineHarness(BaseHarness):
 
     async def _notices_delivered(
         self,
-        host: PipelineHost,
         agent_id: str,
         notices: list[dict[str, Any]],
         invocation_id: str,
     ) -> None:
-        source = host.fallback_notices
+        source = self.fallback_notices
         assert source is not None  # noqa: S101 - notices came from it
         try:
             await source.delivered(agent_id, notices, invocation_id)
         except Exception:
             _LOG.exception("cannot mark the fallback notices of %s", agent_id)
 
-    def _turn_finished(
-        self, host: PipelineHost, run: HarnessRun, turn: TurnResult | None
-    ) -> None:
+    def _turn_finished(self, run: HarnessRun, turn: TurnResult | None) -> None:
         """Tell the rule stage that the agent turn ended (design 10.9).
 
         A stage with shadow rules starts them in its own tasks, so the
         delivery of the result never waits. A dry run and a failed turn
         start no shadow run.
         """
-        hook = getattr(host.rules, "turn_finished", None)
+        hook = getattr(self.rules, "turn_finished", None)
         if hook is None:
             return
         ok = turn is not None and turn.ok and not run.dry_run
@@ -370,9 +435,7 @@ class PipelineHarness(BaseHarness):
                 "the rule stage failed after the turn of %s", run.invocation_id
             )
 
-    def _turn_data(
-        self, host: PipelineHost, agent: Agent, request: InvocationRequest
-    ) -> dict[str, Any]:
+    def _turn_data(self, agent: Agent, request: InvocationRequest) -> dict[str, Any]:
         """The caller data of the turn.
 
         A review invocation (``InvocationRequest.review``) with no text gets
@@ -384,6 +447,101 @@ class PipelineHarness(BaseHarness):
         data = request.turn_data
         if request.review is not None and request.text is None:
             data["text"] = effective_prompt(
-                agent.definition, "review_prompt", host.prompt_settings
+                agent.definition, "review_prompt", self.prompt_settings
             ).text
         return data
+
+    # ------------------------------------------------------------ reviews
+
+    async def end_review(self, agent_id: str, request: InvocationRequest) -> None:
+        """End the pending instruction-change review of ``request``, if any."""
+        epoch = None if request.review is None else review_epoch(request.data)
+        if epoch is None or self.clear_review is None:
+            return
+        try:
+            await self.clear_review(agent_id, epoch)
+        except Exception:
+            _LOG.exception("cannot end the pending review of %s", agent_id)
+
+    # ------------------------------------------------------------ forks
+
+    async def _run_fork_body(self, run: HarnessRun, body: ForkBody) -> InvocationResult:
+        """Run the body of a handler fork under the guardrails of the core."""
+        agent = run.agent
+        handler = fork_block(run.request).get("handler") or {}
+        rule_id = handler.get("id") if isinstance(handler, Mapping) else None
+        rule_version = handler.get("version") if isinstance(handler, Mapping) else None
+        parent_guard = run.parent_guard
+        ancestors = None if parent_guard is None else parent_guard.checks_only()
+        try:
+            with under(ancestors), guarded(agent.id, agent.definition):
+                outcome = await body(agent, run.invocation_id)
+        except asyncio.CancelledError:
+            raise
+        except Exception as err:
+            code = getattr(err, "code", None) or type(err).__name__
+            message = getattr(err, "message", None) or str(err)
+            return await run.finish(
+                "error",
+                error_code="fork_failed",
+                error=f"{code}: {message}",
+                turn_id=getattr(err, "turn_id", None),
+                rule_id=rule_id,
+                rule_version=rule_version,
+            )
+        if not outcome.answered:
+            return await run.finish(
+                "error",
+                error_code="fork_declined",
+                error=outcome.reason,
+                turn_id=outcome.turn_id,
+                rule_id=rule_id,
+                rule_version=rule_version,
+            )
+        await self._fork_answered(agent.id, run.request)
+        return await run.finish(
+            "ok",
+            path="rule",
+            result=outcome.result,
+            turn_id=outcome.turn_id,
+            rule_id=rule_id,
+            rule_version=rule_version,
+        )
+
+    async def _fork_answered(self, agent_id: str, request: InvocationRequest) -> None:
+        """End the review that a handler fork answered (task-59 L1).
+
+        A fork that fails, declines or is lost leaves the review pending,
+        so a later turn queues it again.
+        """
+        started_by = fork_block(request).get("started_by")
+        if not isinstance(started_by, str):
+            return
+        row = await self._router.get(started_by)
+        if row is None or row.get("dry_run"):
+            return
+        try:
+            started = InvocationRequest.from_json(json.dumps(row["request"]))
+        except KeyError, TypeError, ValueError:
+            return
+        await self.end_review(agent_id, started)
+
+    async def fork_ended(
+        self, request: InvocationRequest, result: InvocationResult
+    ) -> None:
+        """Add the marker of an ended fork to the main history. Never raises.
+
+        A handler fork adds no marker (task-58 review M4): a handler on a
+        frequent event would fill the main history. Its outcome goes to the
+        rule statistics and the handler chain of the invocation that started
+        it (``pipeline/rules/stage.py``).
+        """
+        add = getattr(self.turns, "add_fork_marker", None)
+        if add is None or fork_block(request).get("origin") == "handler":
+            return
+        fork_id = result.invocation_id
+        try:
+            text = marker_text(fork_id, fork_block(request), result)
+            await add(request.agent_id, text, result.turn_id)
+        except Exception:
+            _LOG.exception("cannot add the marker of fork %s", fork_id)

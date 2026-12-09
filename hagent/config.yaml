@@ -82,6 +82,7 @@ schema:
   providers:
     openai_api_key: password?
     openrouter_api_key: password?
+    anthropic_api_key: password?
     agent_daily_budget_usd: float(0,)?
     installation_daily_budget_usd: float(0,)?
     chat_read_timeout_seconds: float(1,)?

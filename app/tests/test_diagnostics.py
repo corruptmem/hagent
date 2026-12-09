@@ -40,7 +40,7 @@ from hagent_app.diagnostics.memory import (
 )
 from hagent_app.http import HttpServer
 from hagent_app.ingress import IngressGuard
-from hagent_app.tools.executor import ALL_TOOLS
+from hagent_app.pipeline.tools import ALL_TOOLS
 
 SRC = Path(__file__).resolve().parents[1] / "src" / "hagent_app"
 APP_PID = 100
@@ -497,7 +497,7 @@ async def test_the_routes_give_the_documented_shape(tmp_path: Path) -> None:
     client = await _client(component)
     try:
         status = await (await client.get("/api/diagnostics")).json()
-        assert set(status) == {"now", "loop", "tracemalloc"}
+        assert set(status) == {"now", "loop", "tracemalloc", "database"}
         loop = status["loop"]
         assert loop["running"] is True
         assert loop["stall_seconds"] == 2.0

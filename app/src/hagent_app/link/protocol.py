@@ -1,4 +1,4 @@
-"""Messages of the integration link, version 1, revision 11. See ``docs/link.md``.
+"""Messages of the integration link, version 1, revision 14. See ``docs/link.md``.
 
 Each message is one JSON object in one WebSocket text frame. ``type`` names
 the message. A command from the integration has an integer ``id``. The app
@@ -36,16 +36,23 @@ from hagent_app.router.models import InvocationRequest, InvocationResult
 # the approvals: the app sends an empty approval delivery list in each
 # ``hello``, so that an integration clears its delivery repair issue; the
 # revision stays); TASK-186: revision 12 adds the credit balance ``credit``
-# in the ``hello`` and the message ``credit``; TASK-208.6 and TASK-66.21:
-# revision 13 adds the spent installation budgets ``installation_budgets``
-# in the ``hello`` and the message of the same name, and the git size
-# warning ``repo_size`` of a code agent.
+# in the ``hello`` and the message ``credit``; TASK-219: revision 13 adds
+# the database size ``database`` in the ``hello`` and the message
+# ``database``; TASK-208.6 and TASK-66.21: revision 14 adds the spent
+# installation budgets ``installation_budgets`` in the ``hello`` and the
+# message of the same name, and the git size warning ``repo_size`` of a code
+# agent.
 PROTOCOL_VERSION = 1
-PROTOCOL_REVISION = 13
+PROTOCOL_REVISION = 14
+# The ``hello`` field and the message type of the database size (revision
+# 13, TASK-219). The object is ``diagnostics.database.database_state``:
+# ``large`` true raises one repair issue, false clears it, ``None`` (no read
+# yet) changes no issue.
+DATABASE = "database"
 # The ``hello`` field and the message type of the spent budgets of the
-# harnesses and of the calls of no agent (revision 13, TASK-208.6).
+# harnesses and of the calls of no agent (revision 14, TASK-208.6).
 INSTALLATION_BUDGETS = "installation_budgets"
-# The snapshot field of the git size warning of a code agent (revision 13,
+# The snapshot field of the git size warning of a code agent (revision 14,
 # TASK-66.21).
 REPO_SIZE = "repo_size"
 # The ``hello`` field and the message type of the credit balance of the
@@ -314,7 +321,7 @@ def agent_snapshot(  # noqa: PLR0913
     ``open`` (the count) and ``titles``. ``None`` leaves the field out: the
     agent is not a code agent, or the app could not read the pins.
 
-    ``repo_size`` is the git size warning of a code agent (revision 13,
+    ``repo_size`` is the git size warning of a code agent (revision 14,
     TASK-66.21): ``git_mb`` and ``warning_mb`` while the git directory of
     the agent is above ``repo_git_warning_mb``, else ``None``. The
     integration shows one repair issue while it is an object. ``"unknown"``

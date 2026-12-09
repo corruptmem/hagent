@@ -5,8 +5,9 @@
 --    origin 'code' that changes no HA state, writes nothing and is not of
 --    an audited tool. The executor sets it when it writes the row. Only
 --    these rows go by the retention rule. Rows of HA changes, of audited
---    tools and of denied calls keep 0 and stay. The column has no CHECK:
---    with a CHECK, SQLite reads each row of the table to add the column.
+--    tools and of denied calls keep 0 and stay. tool_audit is STRICT:
+--    SQLite runs a quick check of a STRICT table after each ADD COLUMN,
+--    so the statement reads each row once. It writes no row.
 --    This migration does not set the flag on earlier rows: an UPDATE of a
 --    large table would hold the start of the app. The background prune
 --    deletes the earlier read rows by tool name instead (code_retention_

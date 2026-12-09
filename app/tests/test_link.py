@@ -53,6 +53,7 @@ from hagent_app.pipeline.turns.runner import user_prompt
 from hagent_app.router import InvocationRequest, RouterComponent
 from hagent_app.tools.stores import StoreError
 from helpers.agents import definition
+from helpers.router import make_router
 from helpers.tools import Harness, harness
 from helpers.wait import wait_until
 from pydantic_ai.messages import BinaryContent
@@ -148,7 +149,7 @@ async def env(tmp_path: Path) -> AsyncIterator[Env]:
         events = http.events
         agents = AgentService(h.db, events)
         turns = ScriptedTurns()
-        router = RouterComponent(turns)
+        router = make_router(turns)
         costs: dict[str, tuple[Decimal, Decimal]] = {}
 
         async def cost(agent_id: str) -> tuple[Decimal, Decimal]:
@@ -367,7 +368,7 @@ async def test_info_route_is_served_through_ingress(tmp_path: Path) -> None:
         )
         ctx = AppContext(config, h.db, h.client, h.states, "i")
         events = ChangeEvents()
-        router = RouterComponent(ScriptedTurns())
+        router = make_router(ScriptedTurns())
         http = HttpServer(port=0)
         guard = IngressGuard(exempt_paths=LinkComponent.exempt_paths)
         http.add_middleware(guard.middleware)
@@ -907,14 +908,14 @@ async def test_assist_is_refused_for_an_agent_without_assist(env: Env) -> None:
 ROOM_SPEC = {"key": "room", "name": "Room", "platform": "sensor"}
 
 
-async def test_hello_keeps_protocol_1_and_adds_revision_13(env: Env) -> None:
+async def test_hello_keeps_protocol_1_and_adds_revision_14(env: Env) -> None:
     """An integration of revision 1 checks ``protocol == 1`` only, and
     ignores the new fields: it still connects."""
     agent = await env.agent(name="Heating")
     await env.outputs.create(agent.id, "output", ROOM_SPEC)
     ws = await env.connect()
     hello = await receive_type(ws, "hello")
-    assert (hello["protocol"], hello["revision"]) == (1, 13)
+    assert (hello["protocol"], hello["revision"]) == (1, 14)
     [snapshot] = hello["agents"]
     [output] = snapshot["outputs"]
     assert (output["key"], output["platform"], output["value"]) == (
@@ -1191,7 +1192,7 @@ async def test_the_hello_and_a_message_send_the_credit_balance(env: Env) -> None
 async def test_the_hello_and_a_message_send_the_installation_budgets(
     env: Env,
 ) -> None:
-    """TASK-208.6 (revision 13): each ``hello`` lists the spent budgets of
+    """TASK-208.6 (revision 14): each ``hello`` lists the spent budgets of
     the harnesses and of the calls of no agent. A change of the list sends
     the message ``installation_budgets`` after a run, a settings change or
     a tick. The same list sends no message again. A read failure leaves
@@ -1243,11 +1244,17 @@ async def test_the_hello_and_a_message_send_the_installation_budgets(
     ws = await env.connect()
     hello = await receive_type(ws, "hello")
     assert "installation_budgets" not in hello
+    # Review S2: after a hello without the field, the next good read sends
+    # the list, also when it equals the list of the last connection.
+    fail[0] = False
+    env.events.publish("settings", "updated", "settings")
+    message = await receive_type(ws, "installation_budgets")
+    assert message["installation_budgets"] == []
     await ws.close()
 
 
 async def test_the_snapshot_has_the_git_size_warning(env: Env) -> None:
-    """TASK-66.21 (revision 13): the snapshot of a code agent has
+    """TASK-66.21 (revision 14): the snapshot of a code agent has
     ``repo_size``, an object above the warning limit and null at or below
     it. ``repo_size_changed`` sends the snapshot. Before the first measure
     and for a pipeline agent, the field is not there."""
@@ -1271,6 +1278,27 @@ async def test_the_snapshot_has_the_git_size_warning(env: Env) -> None:
     while snap["agent"]["id"] != agent.id:
         snap = await receive_type(ws, "agent")
     assert "repo_size" not in snap["agent"]
+    await ws.close()
+
+
+async def test_the_hello_and_a_message_send_the_database_size(env: Env) -> None:
+    """TASK-219 (revision 13): each ``hello`` holds the database size, and a
+    change of its large state sends the message ``database``. The
+    integration raises one repair issue while ``large`` is true."""
+    ws = await env.connect()
+    hello = await receive_type(ws, "hello")
+    # No reader: no read yet, so the integration changes no issue.
+    assert hello["database"]["large"] is None
+    await ws.close()
+    state = {"large": True, "used_mb": 5000.0, "file_mb": 12000.0, "threshold_mb": 4096}
+    env.link.database = lambda: state
+    ws = await env.connect()
+    hello = await receive_type(ws, "hello")
+    assert hello["database"] == state
+    state = {**state, "large": False, "used_mb": 2000.0}
+    env.link.database_changed()
+    message = await receive_type(ws, "database")
+    assert message["database"] == state
     await ws.close()
 
 
@@ -1424,7 +1452,7 @@ async def _input_agent(env: Env, **changes: Any) -> tuple[Agent, InputCode]:
     assert isinstance(decl, Declarations), decl
     await env.ctx.db.run(lambda c: _put_last_valid(c, agent.id, decl))
     code = InputCode()
-    env.router.code = code  # type: ignore[assignment]
+    env.router.code = code
     return agent, code
 
 

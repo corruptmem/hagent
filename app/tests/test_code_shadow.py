@@ -30,9 +30,10 @@ from hagent_app.code.api import CodeApi
 from hagent_app.code.calls import CodeCalls
 from hagent_app.code.contract import invocation_data
 from hagent_app.outputs.spec import OutputSpec
+from hagent_app.pipeline.tools import ALL_TOOLS
 from hagent_app.repos.render import core_block
 from hagent_app.tools.base import ShadowEntry, ToolContext
-from hagent_app.tools.executor import ALL_TOOLS, CODE_TOOL_NAMES, ToolExecutor
+from hagent_app.tools.executor import CODE_TOOL_NAMES, ToolExecutor
 from hagent_app.tools.shadow import (
     MAX_ARGUMENT_CHARS,
     ShadowLog,
@@ -41,6 +42,7 @@ from hagent_app.tools.shadow import (
 from helpers.agents import definition
 from helpers.code import Rig, make_rig
 from helpers.legacy import with_legacy_private_store
+from helpers.router import make_router
 from helpers.tools import Harness, harness
 from pydantic import ValidationError
 from test_code_calls import CODE_CASES, TURN_ON
@@ -1141,7 +1143,6 @@ async def test_with_code_agents_off_a_shadow_agent_does_not_run(
     an agent in shadow mode, and the app records no would-be write."""
     from hagent_app.app import AppContext  # noqa: PLC0415 - local to the test
     from hagent_app.config import Config  # noqa: PLC0415
-    from hagent_app.router.component import RouterComponent  # noqa: PLC0415
     from hagent_app.router.models import InvocationRequest  # noqa: PLC0415
 
     h, rig = hr
@@ -1150,8 +1151,8 @@ async def test_with_code_agents_off_a_shadow_agent_does_not_run(
     rig.handler(agent, RETURNS_OUTPUTS)
     rig.flag[0] = False
     config = Config(ha_url="http://127.0.0.1:1", ha_token="t", data_dir=rig.base)  # noqa: S106
-    router = RouterComponent(turns=None)  # type: ignore[arg-type]
-    router.code = rig.runtime  # type: ignore[assignment]  # no chat or test here
+    router = make_router(turns=None)
+    router.code = rig.runtime  # no chat or test here
     await router.start(AppContext(config, rig.db, None, None, "test"))  # type: ignore[arg-type]
     try:
         result = await router.invoke(InvocationRequest(agent.id, "event"))

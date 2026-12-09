@@ -132,6 +132,10 @@
     "repo_too_large": {
       "title": "The repository of hagent agent {agent} is large",
       "description": "The git directory of the code agent {agent} holds {size} MiB. The warning limit is {limit} MiB. A large repository makes backups larger and git commands slower. Remove large files from the history of the agent, or raise the limit in the hagent settings (repo_git_warning_mb). This is a notification only. The issue clears when the size falls to the limit or below. hagent measures the size every hour."
+    },
+    "database_size": {
+      "title": "The hagent database is large",
+      "description": "The hagent database uses {used} MiB. The warning threshold is {threshold} MiB. The database file has {file} MiB. A large database makes each query slower, puts load on the disk of the HA host, and makes each HA backup larger. hagent deletes the turns of deleted agents, and the turns of each pipeline agent past the age and count of the pipeline_retention setting. Check the database size in the hagent diagnostics (GET api/diagnostics). You can shorten the retention in the hagent settings. The issue clears when the used size is at or below the threshold. hagent reads the size every 15 minutes. The file does not get smaller when hagent deletes rows: hagent uses the free space again for new rows. You can change the threshold in the hagent settings (database_warning_mb). The value 0 turns the warning off."
     }
   }
 }

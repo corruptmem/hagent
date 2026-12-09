@@ -825,7 +825,8 @@ it (see `docs/api.md`). The sample states go to the turn through
 
 ### Forks
 
-A **fork** (task-58, `router/forks.py`) is an invocation with the source
+A **fork** (task-58, `pipeline/forks.py`, with the lane slots in
+`router/slots.py`) is an invocation with the source
 `fork` that runs outside the lanes. `router.fork(agent_id, task, ...)`
 starts one and returns its handle at once; it raises `ForkError`
 (`fork_limit`, `agent_off`, `agent_not_found`, `not_running`) when the
@@ -1163,9 +1164,10 @@ so an invocation keeps it to the end.
   routes of `PipelineComponent` (`api/agents/{id}/pipeline`). It checks
   the pipeline settings against the model allowlist of the live core in
   the write transaction.
-- `tools/pipeline_tools.py`: the `self` pipeline tools, with
+- `pipeline/tools.py`: the `self` pipeline tools, with
   `self.change_pipeline` (several handler changes in one transaction,
-  `RuleStore.apply_changes`), `self.ask_model` and `self.decide`.
+  `RuleStore.apply_changes`). `tools/model_tools.py` holds
+  `self.ask_model` and `self.decide`.
 - `pipeline/models.py`: `ModelAccess`, the one path from the pipeline to a
   model (task-51.3). `run_handler` runs a model-call handler: a Pydantic
   AI run with the model, instructions, skills and tools of the handler,
@@ -1204,12 +1206,12 @@ design section 7.5).
   slot of `max_model_calls` (when it is null, the default, no limit
   applies). Else it raises `GuardrailError`, which the retry policy never
   retries.
-- `rollback.py`: the detection on the `invocations` table, the revert
+- `pipeline/rollback.py`: the detection on the `invocations` table, the revert
   through `pipeline/store.rollback` (author `app`) and the audit rows of
   `pipeline_rollbacks` (migration `1330`), which are also the notices.
-- `component.py`: `GuardrailsComponent`. A router result listener runs the
-  detection in a background task. It is the `fallback_notices` hook of
-  the router, and it serves `GET api/agents/{id}/pipeline/rollbacks`.
+- `pipeline/guardrails.py`: `GuardrailsComponent`. A router result listener
+  runs the detection in a background task. It is the `fallback_notices`
+  hook of the pipeline harness, and it serves `GET api/agents/{id}/pipeline/rollbacks`.
 
 ## Triggers
 
@@ -1660,9 +1662,11 @@ Rules:
   `providers/chat.py`.
 - Code reads the keys through a `KeySource`. In the app it is the
   `SettingsKeySource` of the settings area: the key from the UI, then
-  `HAGENT_OPENAI_API_KEY` and `HAGENT_OPENROUTER_API_KEY`, then the
+  `HAGENT_OPENAI_API_KEY`, `HAGENT_OPENROUTER_API_KEY` and
+  `HAGENT_ANTHROPIC_API_KEY`, then the
   `providers` section of `options.json`. A key goes only into the
-  `Authorization` header of a provider request. Error texts pass through
+  `Authorization` header (Anthropic: as the SDK sends it) of a provider
+  request. Error texts pass through
   `redact`.
 - With a `SettingsComponent`, the budgets, the price overrides, the
   decision models and `genai_prices_auto_update` come from the settings,
@@ -1710,5 +1714,6 @@ Outside an app container, set these environment variables:
 | `HAGENT_LOG_LEVEL` | The log level. | `INFO` |
 | `HAGENT_OPENAI_API_KEY` | The OpenAI API key. | the `providers` option |
 | `HAGENT_OPENROUTER_API_KEY` | The OpenRouter API key. | the `providers` option |
+| `HAGENT_ANTHROPIC_API_KEY` | The Anthropic API key (TASK-195). | the `providers` option |
 
 Never commit a token or an `.env` file.

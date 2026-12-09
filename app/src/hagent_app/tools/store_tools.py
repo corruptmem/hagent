@@ -20,7 +20,7 @@ Scope rules:
   scheduler store also checks the definition limits (task-15, TASK-160).
   Rule specs have a strict model and scope checks (``pipeline/rules/checks.py``,
   task-13).
-  The pipeline tools are in ``tools/pipeline_tools.py`` (task-51.1).
+  The pipeline tools are in ``pipeline/tools.py`` (task-51.1, TASK-208.5).
 """
 
 from __future__ import annotations
@@ -61,6 +61,7 @@ from hagent_app.tools.stores import (
     HistoryStore,
     KnowledgeStore,
     StateKind,
+    StoreError,
 )
 from hagent_app.workspace.files import check_path
 from hagent_app.workspace.output import (
@@ -499,7 +500,13 @@ class MemoryReadTurn(Tool):
         full = output_file is not None
         record = await _history(env).read_turn(ctx.agent.id, turn_id, full=full)
         if record is None:
-            raise ScopeDeniedError("not_owner", "the turn does not belong to the agent")
+            # The owner check passed by the history entry: the retention
+            # deleted the turn (TASK-219). Not a denial: the executor returns
+            # the code to the model and records an error in the audit.
+            raise StoreError(
+                "turn_pruned",
+                "the retention deleted this turn; its history entry holds its summary",
+            )
         if output_file is None:
             return record
         record = redacted(env, record)
@@ -856,10 +863,14 @@ def _spec_message(err: ValidationError) -> str:
 
 
 def _rule_spec(ctx: ToolContext, env: ToolEnv, spec: Spec) -> dict[str, Any]:
-    # Imported here: the rules package imports the tools (import cycle).
-    from hagent_app.pipeline.rules.checks import check_rule_spec  # noqa: PLC0415
-
-    return check_rule_spec(ctx, env, spec)
+    """Check a rule spec with the rule checks of the pipeline harness
+    (``ToolEnv.rule_checks``, TASK-208.5)."""
+    if env.rule_checks is None:
+        raise ScopeDeniedError(
+            "not_supported",
+            "rule specs are not supported yet; the runtime cannot check them",
+        )
+    return env.rule_checks.check(ctx, env, spec)
 
 
 def _output_spec(ctx: ToolContext, env: ToolEnv, spec: Spec) -> dict[str, Any]:
@@ -891,7 +902,8 @@ def _device_spec(ctx: ToolContext, env: ToolEnv, spec: Spec) -> dict[str, Any]:
 
 
 # The seam for the spec kinds. A kind without an entry is not supported yet.
-# Rules (task-13): rules/checks.py, checked again before each rule run.
+# Rules (task-13): the rule checks of the pipeline harness
+# (``ToolEnv.rule_checks``), checked again before each rule run.
 # The scheduler runs the trigger check again before each event delivery.
 SPEC_CHECKS: dict[StateKind, SpecCheck] = {
     "trigger": _trigger_spec,
@@ -906,18 +918,9 @@ async def check_spec_skills(
 ) -> None:
     """Check the skill references of a model-call handler and the target of
     a sub-agent handler (async part)."""
-    if kind != "rule":
+    if kind != "rule" or env.rule_checks is None:
         return
-    # Imported here: the rules package imports the tools (import cycle).
-    from hagent_app.pipeline.rules.checks import (  # noqa: PLC0415
-        check_handler_skills,
-        check_handler_sub_agent,
-        check_output_keys,
-    )
-
-    await check_handler_skills(ctx, env, spec)
-    await check_handler_sub_agent(ctx, env, spec)
-    await check_output_keys(ctx, env, spec)
+    await env.rule_checks.check_refs(ctx, env, spec)
 
 
 def require_current_kind(kind: str) -> None:
@@ -1162,300 +1165,6 @@ class SelfDelete(Tool):
         return {"deleted": args.item_id}
 
 
-class ReorderRulesArgs(Args):
-    """Arguments of ``self.reorder_rules``."""
-
-    rule_ids: Annotated[list[ItemId], Field(min_length=1, max_length=500)]
-
-
-class SelfReorderRules(Tool):
-    """Set the order in which the router tests the agent's rules."""
-
-    name = "self.reorder_rules"
-    group = "self"
-    description = (
-        "Set the order of your rules. Name each of your rules exactly once. "
-        "The router tests rules in this order."
-    )
-    args_model = ReorderRulesArgs
-    writes = True
-
-    async def authorize(
-        self, ctx: ToolContext, env: ToolEnv, args: ReorderRulesArgs
-    ) -> Prepared:
-        for rule_id in dict.fromkeys(args.rule_ids):
-            await _check_owner(ctx, env, "rule", rule_id)
-        return Prepared(args.model_dump(), tuple(args.rule_ids))
-
-    async def run(self, ctx: ToolContext, env: ToolEnv, prepared: Prepared) -> Any:
-        order = await _agent_state(env).reorder_rules(ctx.agent.id, prepared.payload)
-        return {"rule_ids": order}
-
-
-class RollbackRuleArgs(Args):
-    """Arguments of ``self.rollback_rule``."""
-
-    rule_id: ItemId
-    version: Annotated[int, Field(ge=1)]
-
-
-class SelfRollbackRule(Tool):
-    """Make an older version of one of the agent's rules the current one."""
-
-    name = "self.rollback_rule"
-    group = "self"
-    description = (
-        "Roll one of your rules back to an older version. The state of the "
-        "rule does not change. Read the versions with memory.rule_stats."
-    )
-    args_model = RollbackRuleArgs
-    writes = True
-
-    async def authorize(
-        self, ctx: ToolContext, env: ToolEnv, args: RollbackRuleArgs
-    ) -> Prepared:
-        await _check_owner(ctx, env, "rule", args.rule_id)
-        return Prepared(args.model_dump(), args)
-
-    async def run(self, ctx: ToolContext, env: ToolEnv, prepared: Prepared) -> Any:
-        args: RollbackRuleArgs = prepared.payload
-        return await _agent_state(env).rollback_rule(
-            ctx.agent.id, args.rule_id, args.version
-        )
-
-
-class BacktestRuleArgs(Args):
-    """Arguments of ``self.backtest_rule``."""
-
-    rule_id: ItemId
-    version: Annotated[int, Field(ge=1)] | None = None
-    days: Annotated[int, Field(ge=1, le=30)] | None = None
-    limit: Annotated[int, Field(ge=1, le=1000)] | None = None
-    live: bool = True
-
-
-class SelfBacktestRule(Tool):
-    """Test one version of one of the agent's rules against its history.
-
-    The backtest writes nothing (design section 10.7). It replays the past
-    invocations that an agent turn answered, and compares the rule result
-    with the turn result through the agreement template of the rule. A rule
-    with a decision action can cost one decision request for each matched
-    invocation: ``limit`` sets the most matched invocations. The tool is
-    marked as a write, because it costs money and changes the statistics:
-    a test invocation records it but does not run it.
-    """
-
-    name = "self.backtest_rule"
-    group = "self"
-    description = (
-        "Backtest one of your rules: run a rule version (default: the "
-        "current one) against your past invocations of the last 'days' "
-        "days (default 7), without writes, and compare each rule result "
-        "with your past result through the rule's agreement template. "
-        "Returns the agreement rate, the cost, the coverage (cases "
-        "considered, matched, answered, declined, and matched/considered), "
-        "notable cases, and up to 5 unmatched_samples with the values the "
-        "match template saw. A decision "
-        "rule can cost one decision request per matched invocation; set "
-        "'limit' to cap them, or live=false to replay recorded answers only. "
-        "A model-call handler makes one live model run per matched "
-        "invocation: it samples at most 'limit' of them (default 20, at most "
-        "50), refuses with budget_too_low when your remaining budget cannot "
-        "pay them, and reports 'sampled' and 'case_limit'."
-    )
-    args_model = BacktestRuleArgs
-    writes = True
-
-    async def authorize(
-        self, ctx: ToolContext, env: ToolEnv, args: BacktestRuleArgs
-    ) -> Prepared:
-        await _check_owner(ctx, env, "rule", args.rule_id)
-        return Prepared(args.model_dump(), args)
-
-    async def run(self, ctx: ToolContext, env: ToolEnv, prepared: Prepared) -> Any:
-        args: BacktestRuleArgs = prepared.payload
-        result = await _agent_state(env).backtest_rule(
-            ctx.agent,
-            args.rule_id,
-            args.model_dump(exclude={"rule_id"}, exclude_none=True),
-        )
-        return _backtest_summary(result)
-
-
-class SetRuleStateArgs(Args):
-    """Arguments of ``self.set_rule_state``."""
-
-    rule_id: ItemId
-    state: Literal["active", "shadow", "off"]
-
-
-class SelfSetRuleState(Tool):
-    """Set the state of one of the agent's rules (design section 10.9).
-
-    ``shadow`` runs the rule on live invocations next to the agent turn,
-    with no effect: it never answers and never writes. ``active`` promotes
-    the rule: it answers invocations. ``off`` stops it.
-    """
-
-    name = "self.set_rule_state"
-    group = "self"
-    description = (
-        "Set the state of one of your rules. 'shadow': the rule runs on "
-        "each live invocation that an agent turn answers, but never answers "
-        "and never writes; the runtime compares its result with your turn "
-        "result through the agreement template (read the figures with "
-        "memory.rule_stats). Decision, python and model-call shadow runs count "
-        "towards your budget (a model-call handler runs in shadow on the trial "
-        "sample rate only); template runs cost nothing. 'active': the rule "
-        "answers invocations (promote a shadow rule when it agrees). "
-        "'off': the rule stops. self.update returns the rule to draft: "
-        "set the new version to shadow again to keep the comparison."
-    )
-    args_model = SetRuleStateArgs
-    writes = True
-
-    async def authorize(
-        self, ctx: ToolContext, env: ToolEnv, args: SetRuleStateArgs
-    ) -> Prepared:
-        await _check_owner(ctx, env, "rule", args.rule_id)
-        return Prepared(args.model_dump(), args)
-
-    async def run(self, ctx: ToolContext, env: ToolEnv, prepared: Prepared) -> Any:
-        args: SetRuleStateArgs = prepared.payload
-        return await _agent_state(env).set_rule_state(
-            ctx.agent.id, args.rule_id, args.state
-        )
-
-
-TemplateKind = Literal["match", "action", "result", "agreement"]
-# The length limit of a rule template (``rules.templates.MAX_TEMPLATE``).
-TemplateText = Annotated[str, StringConstraints(min_length=1, max_length=10_000)]
-_TEMPLATE_VARIABLES = frozenset(
-    {"source", "inputs", "data", "context", "output", "answers", "result"}
-    | {"rule_result", "agent_result"}
-)
-
-
-def _known_variables(value: dict[str, JsonValue] | None) -> dict[str, JsonValue] | None:
-    if value is None:
-        return None
-    unknown = sorted(set(value) - _TEMPLATE_VARIABLES)
-    if unknown:
-        msg = f"unknown variables: {', '.join(unknown)}"
-        raise ValueError(msg)
-    return value
-
-
-class TestTemplateArgs(Args):
-    """Arguments of ``self.test_template``."""
-
-    kind: TemplateKind = "match"
-    template: TemplateText | None = None
-    rule_id: ItemId | None = None
-    version: Annotated[int, Field(ge=1)] | None = None
-    invocation_id: ItemId | None = None
-    variables: Annotated[
-        dict[str, JsonValue] | None, AfterValidator(_known_variables)
-    ] = None
-
-    @model_validator(mode="after")
-    def _check_source(self) -> TestTemplateArgs:
-        if self.template is None and self.rule_id is None:
-            msg = "give a template, or a rule_id to test one of its templates"
-            raise ValueError(msg)
-        return self
-
-
-class SelfTestTemplate(Tool):
-    """Render one rule template in the rule template sandbox (design 10.9).
-
-    It writes nothing and calls no other tool. It reads states through the
-    agent's scope, as a live rule does, and is bounded in size and time.
-    """
-
-    __test__ = False  # not a pytest test class
-
-    name = "self.test_template"
-    group = "self"
-    description = (
-        "Test a rule template (kind: match, action, result or agreement) in "
-        "the rule template sandbox, without any effect. Give 'template', or "
-        "'rule_id' (and 'version') to test that part of one of your rules. "
-        "By default it renders against the current states and input values; "
-        "give 'invocation_id' to render against one of your past invocations "
-        "as a backtest replays it (recorded inputs, data, context and "
-        "agent_result, now() at that time). 'variables' sets or replaces "
-        "variables such as output or rule_result. Returns the rendered text "
-        "and value (or the error), the variables used and the states of the "
-        "entities that the template names."
-    )
-    args_model = TestTemplateArgs
-
-    async def authorize(
-        self, ctx: ToolContext, env: ToolEnv, args: TestTemplateArgs
-    ) -> Prepared:
-        state = _agent_state(env)
-        if args.rule_id is not None:
-            await _check_owner(ctx, env, "rule", args.rule_id)
-        if args.invocation_id is not None:
-            owner = await state.invocation_owner(args.invocation_id)
-            if owner != ctx.agent.id:
-                raise ScopeDeniedError(
-                    "not_owner", "the invocation does not belong to the agent"
-                )
-        return Prepared(args.model_dump(), args)
-
-    async def run(self, ctx: ToolContext, env: ToolEnv, prepared: Prepared) -> Any:
-        args: TestTemplateArgs = prepared.payload
-        return await _agent_state(env).test_template(
-            ctx.agent, args.model_dump(exclude_none=True)
-        )
-
-
-def _backtest_summary(result: Mapping[str, Any]) -> dict[str, Any]:
-    """The backtest for the model: totals, coverage and notable cases.
-
-    - ``coverage``: the cases considered, matched, answered and declined,
-      and ``rate`` (matched / considered).
-    - ``notable_cases``: at most 20 disagreed, error and skipped cases.
-    - ``unmatched_samples``: at most 5 cases with no match, with the values
-      that the match template saw (``seen``: source, inputs, data, context
-      and the states of the entities that the template names).
-    """
-    summary = {k: v for k, v in result.items() if k != "cases"}
-    all_cases = result.get("cases") or []
-    summary["coverage"] = {
-        "considered": result.get("candidates", 0),
-        "matched": result.get("matched", 0),
-        "answered": result.get("answered", 0),
-        "declined": result.get("declined", 0),
-        "rate": result.get("coverage"),
-    }
-    cases = [
-        {k: v for k, v in c.items() if k != "seen"}
-        for c in all_cases
-        if c.get("outcome") in {"disagreed", "error", "skipped"}
-    ]
-    summary["notable_cases"] = cases[:20]
-    unmatched = [
-        {
-            "invocation_id": c.get("invocation_id"),
-            "invocation_at": c.get("invocation_at"),
-            "seen": c.get("seen"),
-        }
-        for c in all_cases
-        if c.get("outcome") == "no_match" and c.get("seen") is not None
-    ]
-    summary["unmatched_samples"] = unmatched[:5]
-    if result.get("candidates") and not result.get("matched"):
-        summary["note"] = (
-            "the match template matched no case; read unmatched_samples to "
-            "see the values it saw, and test it with self.test_template"
-        )
-    return summary
-
-
 STORE_TOOLS: tuple[Tool, ...] = (
     KnowledgeList(),
     KnowledgeRead(),
@@ -1471,9 +1180,4 @@ STORE_TOOLS: tuple[Tool, ...] = (
     SelfUpdate(),
     SelfEnable(),
     SelfDelete(),
-    SelfReorderRules(),
-    SelfRollbackRule(),
-    SelfBacktestRule(),
-    SelfSetRuleState(),
-    SelfTestTemplate(),
 )

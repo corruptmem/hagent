@@ -20,6 +20,8 @@ from hagent_app.outputs import OutputsComponent
 from hagent_app.peers.service import PeerService
 from hagent_app.pins.component import PinsComponent
 from hagent_app.pipeline import store as pipeline_store
+from hagent_app.pipeline.rules.checks import PipelineRuleChecks
+from hagent_app.pipeline.tools import ALL_TOOLS
 from hagent_app.router.models import InvocationRequest, InvocationResult
 from hagent_app.sandbox.service import (
     EffectiveLimits,
@@ -860,13 +862,16 @@ async def harness(tmp_path: Path, **executor_options: Any) -> AsyncIterator[Harn
                 sub_agents=sub_agents,
                 peers=peers,
                 forks=forks,
+                rule_checks=PipelineRuleChecks(),
                 outputs=outputs,
                 pins=pins,
                 shadow=ShadowLog(db),
                 shadow_overlay=ShadowLog(db),
             )
             audit = AuditLog(db)
-            executor = ToolExecutor(env, audit, **executor_options)
+            executor = ToolExecutor(
+                env, audit, **{"tools": ALL_TOOLS, **executor_options}
+            )
             yield Harness(
                 ha,
                 client,

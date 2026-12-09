@@ -13,8 +13,10 @@ import json
 import subprocess
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
+from datetime import UTC, datetime
+from decimal import Decimal
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import aiohttp
 import pytest
@@ -29,6 +31,7 @@ from hagent_app.pipeline.turns.models import TurnRecord
 from hagent_app.router import InvocationRequest, RouterComponent
 from hagent_app.router.models import HARNESS_UNAVAILABLE
 from helpers.fake_incus import FakeIncus, fake_incus, short_dir
+from helpers.router import make_router
 from helpers.tools import Harness, harness
 from helpers.wait import wait_until
 
@@ -67,6 +70,41 @@ class Env:
         await self.machine.start(self.ctx)
 
 
+class _Tools:
+    """The tools component as the outer shell reads it (TASK-210.4)."""
+
+    def __init__(self, h: Harness) -> None:
+        self.registry = h.registry
+        self.audit = h.audit
+        self._executor = h.executor
+
+    def executor(self) -> Any:
+        return self._executor
+
+
+@dataclass(frozen=True)
+class _Budget:
+    budget_usd: Decimal
+    spent_usd: Decimal
+
+
+class _Meter:
+    async def budget_state(self, payer: str | None) -> _Budget:
+        del payer
+        return _Budget(Decimal("0.5"), Decimal("0.125"))
+
+    def resets_at(self) -> datetime:
+        return datetime(2026, 12, 10, tzinfo=UTC)
+
+
+class _Providers:
+    meter = _Meter()
+
+    def relay(self) -> Any:
+        msg = "no relay in this test"
+        raise RuntimeError(msg)
+
+
 async def _env(tmp_path: Path, *, available: bool) -> AsyncIterator[Env]:
     async with (
         short_dir() as folder,
@@ -83,9 +121,13 @@ async def _env(tmp_path: Path, *, available: bool) -> AsyncIterator[Env]:
         )
         await asyncio.to_thread(DESCRIPTORS.check, config if available else SUPERVISOR)
         ctx = AppContext(config, h.db, h.client, h.states, "test-installation")
-        router = RouterComponent(NoTurns())
+        router = make_router(NoTurns())
         router.agent_events = h.agents._events
-        machine = MachineComponent(router.harnesses)
+        machine = MachineComponent(
+            router.harnesses,
+            providers=cast("Any", _Providers()),
+            tools=cast("Any", _Tools(h)),
+        )
         await machine.start(ctx)
         await router.start(ctx)
         try:
@@ -156,6 +198,53 @@ async def test_the_lifecycle_follows_the_agent(env: Env) -> None:
 
 def _channel_dir(env: Env, agent_id: str) -> Path:
     return env.root / "channels" / f"hagent-{agent_id}"
+
+
+async def _get(sock: Path, path: str) -> tuple[int, Any]:
+    connector = aiohttp.UnixConnector(path=str(sock))
+    async with (
+        aiohttp.ClientSession(connector=connector) as session,
+        session.get(f"http://127.0.0.1:3180{path}") as response,
+    ):
+        return response.status, await response.json(content_type=None)
+
+
+async def test_self_shows_the_spend_and_the_ha_scope(env: Env) -> None:
+    """TASK-210.4: ``GET /self`` shows the spend of today and the number of
+    HA entities in the read scope; ``/self/scope`` lists them; the HA path
+    serves the same scope."""
+    agent = await env.h.agent(
+        kind="machine",
+        tools__ha={"level": "control", "scope": {"areas": ["kitchen"]}},
+    )
+    await wait_until(lambda: _status(env, agent.id) == "Running")
+    sock = env.root / "channels" / f"hagent-{agent.id}" / "hagent.sock"
+    facts = await _self(sock)
+    assert facts["budget"] == {
+        "daily_usd": 0.5,
+        "spent_today_usd": 0.125,
+        "day_ends": "2026-12-10T00:00:00+00:00",
+    }
+    assert facts["ha"] == {"level": "control", "entities": 2}
+    status, scope = await _get(sock, "/self/scope")
+    assert status == 200
+    kitchen = ["light.kitchen", "switch.kettle"]
+    assert (scope["read"], scope["control"]) == (kitchen, kitchen)
+    status, states = await _get(sock, "/ha/api/states")
+    assert status == 200
+    assert sorted(s["entity_id"] for s in states) == kitchen
+    # A definition change takes effect at once (the scope cache is cleared).
+    data = json.loads(agent.definition.model_dump_json())
+    data["tools"]["ha"] = {"level": "read", "scope": {"areas": ["lounge"]}}
+    await env.h.agents.update(
+        agent.id, type(agent.definition).from_json(json.dumps(data))
+    )
+    for _ in range(100):
+        status, _body = await _get(sock, "/ha/api/states/light.kitchen")
+        if status == 404:
+            break
+        await asyncio.sleep(0.02)
+    assert status == 404
 
 
 async def test_a_delete_during_a_slow_create_leaves_no_machine(env: Env) -> None:

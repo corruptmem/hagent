@@ -30,18 +30,20 @@ from aiohttp.test_utils import TestClient, TestServer
 from hagent_app.agents import Agent, AgentDefinition, AgentsComponent
 from hagent_app.app import App, AppContext, default_components
 from hagent_app.config import Config
-from hagent_app.guardrails import rollback
-from hagent_app.guardrails.component import GuardrailsComponent
 from hagent_app.http import HttpServer
+from hagent_app.pipeline import rollback
 from hagent_app.pipeline import store as pipeline_store
+from hagent_app.pipeline.guardrails import GuardrailsComponent
 from hagent_app.pipeline.rules import AgentStateStores, RuleStore
 from hagent_app.pipeline.service import PipelineService
+from hagent_app.pipeline.tools import ALL_TOOLS
 from hagent_app.pipeline.turns import TurnInput, TurnResult
 from hagent_app.router import InvocationRequest, RouterComponent
 from hagent_app.router import store as router_store
 from hagent_app.tools import ToolContext, ToolExecutor, ToolsComponent
 from helpers.fake_ha import FakeHA
 from helpers.home import populate
+from helpers.router import make_router
 from helpers.tools import Harness, harness
 from helpers.wait import wait_until
 
@@ -170,6 +172,7 @@ async def env(tmp_path: Path) -> AsyncIterator[Env]:
         executor = ToolExecutor(
             replace(h.executor.env, agent_state=AgentStateStores({"rule": store})),
             h.audit,
+            tools=ALL_TOOLS,
         )
         yield Env(h, executor, datetime.now(UTC))
 
@@ -647,7 +650,7 @@ async def running(env: Env, tmp_path: Path) -> AsyncIterator[Running]:
     config = Config(ha_url=h.ha.url, ha_token=h.ha.token, data_dir=tmp_path)
     ctx = AppContext(config, h.db, h.client, h.states, "test")
     turns = Turns()
-    router = RouterComponent(turns)
+    router = make_router(turns)
     pipeline = PipelineService()
     pipeline.bind(h.db)
     changes: list[tuple[str, int]] = []

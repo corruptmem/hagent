@@ -377,7 +377,7 @@ export const DEFINITION_FIELDS: Record<string, FieldText> = {
   },
   "capabilities.native_compaction": {
     label: "Provider compaction",
-    help: "Code agents only. When the context is above its target, the provider compacts the history where the model supports it (OpenAI Responses). Other models use the compaction of the app. The compaction call counts against the agent budget. On by default.",
+    help: "Code agents only. When the context is above its target, the provider compacts the history where the model supports it (OpenAI Responses, and Claude models on the direct Anthropic provider). Other models, also Claude models through OpenRouter, use the compaction of the app. The compaction call counts against the agent budget. On by default.",
   },
   "capabilities.cache_expiry_compaction": {
     label: "Compaction before the cache expires",
@@ -754,6 +754,18 @@ export const SETTINGS_FIELDS: Record<string, FieldText> = {
     label: "Shadow writes (days)",
     help: "How long the app keeps the would-be writes of an agent in shadow mode, 2 to 3,660 days. Empty: 30.",
   },
+  "pipeline_retention.turn_days": {
+    label: "Turns (days)",
+    help: "How long the app keeps the turns of a pipeline agent, with their model messages, tool calls and compactions, 1 to 3,660 days. The history entries, the runs and their cost stay. Backtests read the tool calls of a turn: a backtest case of a pruned turn reads its context live. The cap of turns per agent often deletes turns first. Empty: 30.",
+  },
+  "pipeline_retention.turns_per_agent": {
+    label: "Turns per agent",
+    help: "The most turns of one pipeline agent, 10 to 10,000,000. The oldest turns go first. Turns of the last day always stay. One turn can hold about 1 MB. A low cap makes older backtest cases read their context live. Empty: 500.",
+  },
+  database_warning_mb: {
+    label: "Database warning (MiB)",
+    help: "HA shows a repair issue when the database uses more than this size. The used size is the file less its free space: it falls when the app deletes rows, but the file keeps its size. The app reads the size every 15 minutes. 0 turns the warning off. Empty: 4,096.",
+  },
   "pin_notify.users": {
     label: "",
     name: "Pin notices to users",
@@ -806,6 +818,14 @@ export const SETTINGS_FIELDS: Record<string, FieldText> = {
     label: "Send Claude models on OpenRouter to Anthropic only",
     help: "On: each OpenRouter call of an anthropic/* model goes to the first-party Anthropic API, with no fallback to another upstream provider such as Amazon Bedrock or Google Vertex. Each upstream has its own prompt cache, so one upstream keeps the cache of an agent in one place. When Anthropic is not available, the call fails. Off: OpenRouter selects the upstream. A change applies from the next turn of each agent, without a restart. A turn in progress keeps the old routing. The trace of each call shows the upstream. The default is on.",
   },
+  anthropic_max_output_tokens: {
+    label: "Anthropic output limit (tokens)",
+    help: "The output token limit (max_tokens) of each request of a chat model of the provider Anthropic. The app reserves the cost of this many output tokens before each request, so the daily budget limits a long reply. Thinking tokens count against the limit: a low value can stop a reply after a long thought. A value above the maximum of the model uses that maximum. Other providers do not use this setting. 1,024 to 128,000.",
+  },
+  compaction_max_output_tokens: {
+    label: "Anthropic compaction output limit (tokens)",
+    help: "The output token limit (max_tokens) of each compaction request of an Anthropic chat model. In a compaction, the model writes a summary of the conversation in place of the old messages. The summary and the thinking of the model must fit in the limit, else the compaction fails. The app reserves the cost of this many output tokens. 1,024 to 128,000.",
+  },
   decision_models: {
     label: "",
     name: "Decision models",
@@ -837,6 +857,10 @@ export const SETTINGS_FIELDS: Record<string, FieldText> = {
   "api_key.openrouter": {
     label: "OpenRouter",
     help: "The key for chat, decision and embedding calls through OpenRouter.",
+  },
+  "api_key.anthropic": {
+    label: "Anthropic",
+    help: "The key for chat calls to Claude models through the Anthropic API. Claude models there compact the history at the provider, where the agent allows it. Anthropic has no decision models and no embeddings, and the app reads no credit balance for it.",
   },
   "embedding.provider": {
     label: "Provider",
@@ -910,6 +934,11 @@ export const SETTINGS_SECTIONS = {
     intro:
       "The cache lifetime is how long the provider keeps the prompt cache of an agent. A longer lifetime keeps the cache warm for agents that run less often, but a cache write can cost more.",
   },
+  outputLimits: {
+    title: "Output limits",
+    intro:
+      "The most output tokens of one request. The app reserves the cost of the full limit before the request, and the daily budget must hold that reservation.",
+  },
   workspace: {
     title: "Workspaces",
     intro:
@@ -918,7 +947,17 @@ export const SETTINGS_SECTIONS = {
   retention: {
     title: "Retention",
     intro:
-      "The app deletes old audit rows, call traces and turn records of code agents once a day. A row goes when it is older than the days or past the count of its agent. Only you can change these values, so that an agent cannot shorten its own audit trail.",
+      "The app deletes old audit rows, call traces and turn records of code agents every hour. A row goes when it is older than the days or past the count of its agent. Only you can change these values, so that an agent cannot shorten its own audit trail.",
+  },
+  pipelineRetention: {
+    title: "Retention",
+    intro:
+      "The app deletes old turns of pipeline agents every hour, in small batches. A turn goes when it is older than the days or past the count of its agent. The app also deletes the turns, history and records of a deleted agent soon after the delete. Only you can change these values.",
+  },
+  database: {
+    title: "Database",
+    intro:
+      "The app keeps its data in one SQLite database file. A large file makes each query slower and each HA backup larger. HA shows a repair issue above the warning size.",
   },
   sandbox: {
     title: "Code sandbox",
@@ -950,6 +989,8 @@ export const DIAGNOSTICS_TEXT = {
     "RSS is the memory of a process in RAM. PSS divides each shared page between its processes, so PSS values add up. A + marks a sum with unknown PSS.",
   growth:
     "The Python lines whose memory grew most since the previous report. A leak grows in each report.",
+  database:
+    "The used size is the database file less its free pages. When the app deletes rows, the free pages grow and the used size falls, but the file keeps its size. SQLite uses the free pages again for new rows. The WAL file holds the recent writes until a checkpoint.",
 } as const;
 
 // ---------------------------------------------------------- store settings
@@ -1690,11 +1731,11 @@ export const BUDGET_TEXT = {
 /** The status of a chat message that a daily budget blocks (TASK-199). */
 export const BUDGET_WAIT_TEXT = {
   agent: "Waiting for more agent budget",
-  installation: "Waiting for more installation budget",
+  installation: "Waiting for more harness budget",
   needs: (amount: string) => `The next call needs ${amount}.`,
   spent: (spent: string, limit: string) => `Spent today: ${spent} of ${limit}.`,
   changeAgent: "Change the agent budget",
-  changeInstallation: "Change the installation budget",
+  changeInstallation: "Change the harness budget",
 } as const;
 
 /** Built-in items: the reference store (task-31.3). */

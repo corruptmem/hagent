@@ -45,7 +45,9 @@ from hagent_app.settings.keys import SettingsKeySource
 from hagent_app.settings.model import (
     DEFAULT_CODE_RETENTION,
     DEFAULT_COMMIT_REMINDER_HOURS,
+    DEFAULT_DATABASE_WARNING_MB,
     DEFAULT_JOB_MODELS,
+    DEFAULT_PIPELINE_RETENTION,
     DEFAULT_REFUSAL_FALLBACK_MODEL,
     DEFAULT_REPO_GIT_WARNING_MB,
     DEFAULT_RULE_BACKTEST_CASES,
@@ -170,6 +172,12 @@ class SettingsComponent:
             return float(value)
         return DEFAULT_LOW_CREDIT_THRESHOLD_USD
 
+    def database_warning_mb(self) -> int:
+        """The ``database_warning_mb`` setting (TASK-219), else the default
+        (also before start). 0 turns the warning off."""
+        value = _int(self.stored("database_warning_mb"))
+        return DEFAULT_DATABASE_WARNING_MB if value is None else value
+
     def no_agent_daily_budget_usd(self) -> float:
         """The daily budget of the model calls of no agent (TASK-208.4):
         the stored value, else the option ``installation_daily_budget_usd``."""
@@ -205,6 +213,8 @@ class SettingsComponent:
             "price_overrides",
             "genai_prices_auto_update",
             "openrouter_anthropic_first_party",
+            "anthropic_max_output_tokens",
+            "compaction_max_output_tokens",
             "cache_lifetime_overrides",
         ):
             value = service.stored(name)
@@ -356,6 +366,17 @@ class HarnessSettings:
         stored object, else its built-in default (also before start)."""
         values = dict(DEFAULT_CODE_RETENTION)
         stored = self.stored("code_retention")
+        if isinstance(stored, dict):
+            for name, value in stored.items():
+                if name in values and isinstance(value, int):
+                    values[name] = value
+        return values
+
+    def pipeline_retention(self) -> dict[str, int]:
+        """The ``pipeline_retention`` setting (TASK-219): each field of the
+        stored object, else its built-in default (also before start)."""
+        values = dict(DEFAULT_PIPELINE_RETENTION)
+        stored = self.stored("pipeline_retention")
         if isinstance(stored, dict):
             for name, value in stored.items():
                 if name in values and isinstance(value, int):

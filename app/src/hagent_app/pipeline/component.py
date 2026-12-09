@@ -2,7 +2,7 @@
 
 ``docs/api.md`` describes the routes. The user reads the pipeline, its
 history and diffs, and rolls it back. The agent changes its own pipeline
-through the ``self`` tools (``tools/pipeline_tools.py``).
+through the ``self`` tools (``pipeline/tools.py``).
 """
 
 from __future__ import annotations

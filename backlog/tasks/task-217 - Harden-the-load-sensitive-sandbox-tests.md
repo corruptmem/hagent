@@ -4,7 +4,7 @@ title: Harden the load-sensitive sandbox tests
 status: In Progress
 assignee: []
 created_date: '2026-12-09 06:34'
-updated_date: '2026-12-09 08:11'
+updated_date: '2026-12-09 10:21'
 labels:
   - tests
 dependencies: []
@@ -35,6 +35,8 @@ In the full check after the TASK-208.4 merge (load 6-8, tests at nice 19) two sa
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
+Also flaky under load (full check 2026-12-09, passes alone): test_rules_python.py::test_n1_scratch_runs_of_one_agent_do_not_overlap.
+
 2026-12-09 batch 4. Lead note: test_rules_python.py::test_n1_scratch_runs_of_one_agent_do_not_overlap added to the scope.
 - CPU test: the wall-clock bound goes; limit cpu_time (SIGXCPU only from the kernel) proves the stop. Before the fix it failed 2 of 5 loaded runs (6.0 s and 10.3 s wall for 1 s CPU).
 - n1: the overlap of two agents is proven by a short run of agent b that ends while a long run of agent a still runs (then cancel, wait for the folder). No time windows.

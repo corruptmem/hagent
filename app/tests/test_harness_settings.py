@@ -141,9 +141,13 @@ def test_only_provider_and_ux_settings_are_general() -> None:
         "price_overrides",
         "genai_prices_auto_update",
         "openrouter_anthropic_first_party",
+        "anthropic_max_output_tokens",
+        "compaction_max_output_tokens",
         "cache_lifetime_overrides",
         "no_agent_daily_budget_usd",
         "pin_notify",
+        # TASK-219: the database size warning applies to the installation.
+        "database_warning_mb",
     }
     scopes = setting_scopes()
     assert [s["scope"] for s in scopes] == ["general", *DESCRIPTORS.kinds()]

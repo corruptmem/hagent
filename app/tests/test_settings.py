@@ -416,6 +416,43 @@ async def test_anthropic_first_party_toggle(env: Env) -> None:
     assert routing() == {"order": ["anthropic"], "allow_fallbacks": False}
 
 
+async def test_anthropic_output_limits(env: Env) -> None:
+    """TASK-195: the two general settings set the ``max_tokens`` of a
+    new direct Anthropic chat model and of its compaction requests."""
+    status, _ = await env.request(
+        "PUT", "/api/settings/keys/anthropic", {"key": "sk-ant-test-0005-abcd"}
+    )
+    assert status == 200
+
+    def limits() -> tuple[object, object]:
+        model = env.providers.chat_model("anthropic", "claude-opus-5-5", agent_id=None)
+        return (
+            (model.settings or {}).get("max_tokens"),
+            model._compaction_max_output_tokens,
+        )
+
+    assert limits() == (32_000, 16_000)
+    status, body = await env.request(
+        "PATCH",
+        "/api/settings",
+        {"anthropic_max_output_tokens": 20_000, "compaction_max_output_tokens": 8_000},
+    )
+    assert status == 200
+    assert body["defaults"]["anthropic_max_output_tokens"] == 32_000
+    assert body["defaults"]["compaction_max_output_tokens"] == 16_000
+    assert limits() == (20_000, 8_000)
+    status, _ = await env.request(
+        "PATCH", "/api/settings", {"anthropic_max_output_tokens": 100}
+    )
+    assert status == 422
+    await env.request(
+        "PATCH",
+        "/api/settings",
+        {"anthropic_max_output_tokens": None, "compaction_max_output_tokens": None},
+    )
+    assert limits() == (32_000, 16_000)
+
+
 @pytest.mark.parametrize(
     "body",
     [

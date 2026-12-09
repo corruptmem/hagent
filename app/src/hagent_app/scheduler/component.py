@@ -31,11 +31,13 @@ The limits of the core apply to each trigger and each delivery: the
 minimum interval, the maximum count and the debounce. A turned-off agent
 gets no delivery: the scheduler records the skip.
 
-APScheduler 3 runs the jobs. Its SQLAlchemy job store keeps the jobs in a
-separate SQLite file. The table ``scheduler_items`` is the source of truth:
-on each start, the component makes the job store match it. The component
-applies the missed-run policy itself before APScheduler starts, because
-APScheduler reads the wall clock directly and a test cannot replace it.
+APScheduler 3 runs the jobs. The job store (``jobstore.py``) keeps the jobs
+in memory. A writer thread writes them to a separate SQLite file, so no
+SQLite commit runs on the event loop (TASK-188). The table
+``scheduler_items`` is the source of truth: on each start, the component
+makes the job store match it. The component applies the missed-run policy
+itself before APScheduler starts, because APScheduler reads the wall clock
+directly and a test cannot replace it.
 """
 
 from __future__ import annotations
@@ -54,22 +56,22 @@ import tzlocal
 from apscheduler.events import EVENT_JOB_MISSED, JobExecutionEvent
 from apscheduler.executors.asyncio import AsyncIOExecutor
 from apscheduler.job import Job
-from apscheduler.jobstores.sqlalchemy import SQLAlchemyJobStore
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from apscheduler.triggers.base import BaseTrigger
 from apscheduler.triggers.date import DateTrigger
 from apscheduler.triggers.interval import IntervalTrigger
 
 from hagent_app.agents import Agent, AgentReader
+from hagent_app.common.author import change_author
 from hagent_app.common.reviews import REVIEW_KEY, TRIGGER_REVIEW, WAKE_UP_SOURCE
 from hagent_app.harness.descriptor import Feature, has
 from hagent_app.http.events import ChangeEvent, ChangeEvents
 from hagent_app.own_writes import Classified, OwnWriteTracker
-from hagent_app.pipeline.author import change_author
 from hagent_app.router.models import InvocationRequest, InvocationResult
 from hagent_app.scheduler import store
 from hagent_app.scheduler.config import SchedulerConfig
 from hagent_app.scheduler.cron import cron_trigger, min_gap_seconds
+from hagent_app.scheduler.jobstore import WriteBehindJobStore, load_rows
 from hagent_app.scheduler.redact import redact
 from hagent_app.storage import transaction
 from hagent_app.tools.base import ToolContext, ToolEnv
@@ -107,6 +109,9 @@ JOB_FUNC = "hagent_app.scheduler.component:fire_job"
 TICK_SECONDS = 0.5
 PRUNE_SECONDS = 3600.0
 _CATCH_UP_LIMIT = 100_000
+# The wait for the job store writer at the stop. It must stay below the
+# stop budget of a component (``app.COMPONENT_STOP_SECONDS``, 5 s).
+_CLOSE_SECONDS = 4.0
 
 # Running components by installation ID. APScheduler stores each job with a
 # text reference to ``fire_job`` and plain keyword arguments, so a job finds
@@ -524,6 +529,7 @@ class SchedulerComponent:
         self._tz: tzinfo = UTC
         self._key = ""
         self._scheduler: AsyncIOScheduler | None = None
+        self._store: WriteBehindJobStore | None = None
         self._agents: dict[str, Agent] = {}
         # The conversation delivery of a code agent (TASK-160). Without it,
         # such a delivery records ``skipped_unavailable``.
@@ -560,9 +566,13 @@ class SchedulerComponent:
             ttl=self._config.own_write_ttl_seconds,
             clock=self._monotonic,
         )
-        url = f"sqlite:///{ctx.config.data_dir / self._config.job_store}"
+        # The job store keeps the jobs in memory. A writer thread writes
+        # them to the file (TASK-188): no SQLite commit runs on the loop.
+        path = ctx.config.data_dir / self._config.job_store
+        rows = await asyncio.to_thread(load_rows, path)
+        self._store = WriteBehindJobStore(path, rows)
         self._scheduler = AsyncIOScheduler(
-            jobstores={"default": SQLAlchemyJobStore(url=url)},
+            jobstores={"default": self._store},
             executors={"default": AsyncIOExecutor()},
             job_defaults={
                 "coalesce": True,
@@ -619,10 +629,27 @@ class SchedulerComponent:
         if self._scheduler is not None:
             self._scheduler.shutdown(wait=False)
             self._scheduler = None
+        # Clear the state before the wait for the writer: the app can cancel
+        # the stop at its time limit.
         if _RUNNING.get(self._key) is self:
             del _RUNNING[self._key]
         self.tracker = None
         self._ctx = None
+        if self._store is not None:
+            store_, self._store = self._store, None
+            await self._close_store(store_)
+
+    async def _close_store(self, store_: WriteBehindJobStore) -> None:
+        stopped = False
+        try:
+            stopped = await asyncio.to_thread(store_.close, _CLOSE_SECONDS)
+        finally:
+            if not stopped:
+                _LOG.warning(
+                    "scheduler job store: the writer did not stop in time; "
+                    "%d changes are not written",
+                    store_.pending(),
+                )
 
     @property
     def _db(self) -> Database:

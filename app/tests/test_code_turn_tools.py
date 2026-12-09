@@ -50,6 +50,7 @@ from hagent_app.code.oneoff import OneOffParts, OneOffRunner
 from hagent_app.code.records import CodeRecord
 from hagent_app.code.test_runs import uid_key_of_test_runs
 from hagent_app.code.waker import TURN_RELOADS
+from hagent_app.pipeline.tools import ALL_TOOLS
 from hagent_app.repos import agent_git
 from hagent_app.repos.git import OPERATOR as GIT_OPERATOR
 from hagent_app.repos.git import GitError, Identity, refused_option
@@ -67,7 +68,7 @@ from hagent_app.tools.conversation_tools import (
     TurnServices,
     fit,
 )
-from hagent_app.tools.executor import ALL_TOOLS, CODE_TOOL_NAMES
+from hagent_app.tools.executor import CODE_TOOL_NAMES
 from hagent_app.tools.tree_tools import TREE_TOOLS
 from helpers.code import PLAIN_CAPABILITIES, make_rig
 from helpers.code import Rig as CodeRig

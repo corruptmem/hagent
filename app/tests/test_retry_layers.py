@@ -25,7 +25,8 @@ import pytest
 from hagent_app.agents.definition import Capabilities
 from hagent_app.agents.models import Agent
 from hagent_app.code.capabilities import CapabilityParts, helper_agent
-from hagent_app.pipeline.models import ModelAccess, ModelCallError
+from hagent_app.common.errors import ModelCallError
+from hagent_app.pipeline.models import ModelAccess
 from hagent_app.pipeline.rules.spec import ModelAction
 from hagent_app.pipeline.turns.summaries import summarize_epoch
 from hagent_app.pipeline.turns.tool_results import model_summary

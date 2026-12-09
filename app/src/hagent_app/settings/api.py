@@ -24,7 +24,9 @@ from hagent_app.settings.keys import KeyFormatError, check_key, hint
 from hagent_app.settings.model import (
     DEFAULT_CODE_RETENTION,
     DEFAULT_COMMIT_REMINDER_HOURS,
+    DEFAULT_DATABASE_WARNING_MB,
     DEFAULT_JOB_MODELS,
+    DEFAULT_PIPELINE_RETENTION,
     DEFAULT_REFUSAL_FALLBACK_MODEL,
     DEFAULT_REPO_GIT_WARNING_MB,
     DEFAULT_RULE_BACKTEST_CASES,
@@ -51,7 +53,8 @@ if TYPE_CHECKING:
     from hagent_app.settings.component import SettingsComponent
 
 _BASE = "/api/settings"
-_KEY = _BASE + "/keys/{provider:openai|openrouter}"
+# Each provider of ``PROVIDERS`` (TASK-195: also ``anthropic``).
+_KEY = _BASE + "/keys/{provider:" + "|".join(PROVIDERS) + "}"
 _ENTRY = _BASE + "/history/{entry_id:[0-9]{1,12}}"
 _MAX_HISTORY = 200
 
@@ -157,6 +160,7 @@ def _harness_defaults(base: ProvidersConfig) -> dict[str, Any]:
         "repo_git_warning_mb": DEFAULT_REPO_GIT_WARNING_MB,
         "commit_reminder_hours": DEFAULT_COMMIT_REMINDER_HOURS,
         "code_retention": dict(DEFAULT_CODE_RETENTION),
+        "pipeline_retention": dict(DEFAULT_PIPELINE_RETENTION),
         "refusal_fallback_model": dict(DEFAULT_REFUSAL_FALLBACK_MODEL),
         "job_models": {
             job: dict(value) if isinstance(value, dict) else value
@@ -175,9 +179,12 @@ def setting_defaults(base: ProvidersConfig) -> dict[str, Any]:
         "price_overrides": dict(base.price_overrides),
         "genai_prices_auto_update": base.genai_prices_auto_update,
         "openrouter_anthropic_first_party": base.openrouter_anthropic_first_party,
+        "anthropic_max_output_tokens": base.anthropic_max_output_tokens,
+        "compaction_max_output_tokens": base.compaction_max_output_tokens,
         "cache_lifetime_overrides": dict(base.cache_lifetime_overrides),
         "no_agent_daily_budget_usd": base.installation_daily_budget_usd,
         "pin_notify": {"users": [], "services": []},
+        "database_warning_mb": DEFAULT_DATABASE_WARNING_MB,
     }
     harness = _harness_defaults(base)
     for descriptor in DESCRIPTORS:

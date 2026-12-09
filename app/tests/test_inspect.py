@@ -32,10 +32,11 @@ from hagent_app.providers import ProvidersConfig as PConfig
 from hagent_app.providers.cache import CacheUse
 from hagent_app.providers.meter import current_invocation, current_purpose, local_now
 from hagent_app.providers.prices import TokenUsage
-from hagent_app.router import InvocationRequest, RouterComponent
+from hagent_app.router import InvocationRequest
 from hagent_app.router.models import InvocationResult
 from hagent_app.tools import ToolContext, ToolsComponent
 from hagent_app.tools.audit import AuditCall
+from helpers.router import make_router, with_pipeline_tools
 from helpers.tools import Harness, harness
 from helpers.wait import wait_until
 
@@ -138,7 +139,7 @@ async def env(tmp_path: Path) -> AsyncIterator[Env]:
         events = ChangeEvents()
         seen: list[ChangeEvent] = []
         events.subscribe(seen.append)
-        tools = ToolsComponent()
+        tools = with_pipeline_tools(ToolsComponent())
         link_secret = load_or_create_secret(tmp_path)
         inspect = InspectComponent(
             events,
@@ -1429,7 +1430,7 @@ async def test_the_real_router_publishes_invocation_events(env: Env) -> None:
     events = ChangeEvents()
     seen: list[ChangeEvent] = []
     events.subscribe(seen.append)
-    router = RouterComponent(Turns(), tools=env.tools)
+    router = make_router(Turns(), tools=env.tools)
     InspectComponent(events, router=router)
     config = Config(ha_url=env.h.ha.url, ha_token=env.h.ha.token, data_dir=env.data_dir)
     await router.start(AppContext(config, env.h.db, env.h.client, env.h.states, "i"))

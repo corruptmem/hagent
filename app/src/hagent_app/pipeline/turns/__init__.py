@@ -4,7 +4,8 @@ See ``app/README.md`` (section "How to run an agent turn") and design
 sections 9.5, 11, 13.1 and 13.2.
 """
 
-from hagent_app.pipeline.turns.component import TurnsComponent, TurnsUnavailableError
+from hagent_app.common.errors import TurnsUnavailableError
+from hagent_app.pipeline.turns.component import TurnsComponent
 from hagent_app.pipeline.turns.config import TurnsConfig
 from hagent_app.pipeline.turns.epochs import EpochChange, EpochManager
 from hagent_app.pipeline.turns.history import HistoryIndex, TurnHistory

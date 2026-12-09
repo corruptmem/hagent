@@ -5,25 +5,43 @@ Each machine has one host endpoint: a UNIX socket in its own host
 directory. The server knows the agent from the socket that accepted the
 connection. No header, token, path or body field names the agent.
 
-This module holds the skeleton: the routing, the error model of section
-4, the runaway limits of the channel and ``GET /self``. The other paths
-belong to later tasks. They answer 501 in the hagent error shape.
+This module holds the routing, the error model of section 4, the runaway
+limits of the channel, ``GET /self`` and ``GET /self/scope``, the model
+paths (``/llm/...``, through ``providers.relay``) and the HA paths
+(``/ha/api/...``, through ``ha_routes``). The paths of later tasks answer
+501 in the hagent error shape.
 """
 
 from __future__ import annotations
 
 import asyncio
+import contextlib
+import json
 import logging
 import os
 import uuid
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from aiohttp import web
 
+from hagent_app.harness.kinds import MACHINE
 from hagent_app.http.errors import json_response
+from hagent_app.machine.ha_routes import HARoutes
+from hagent_app.providers.relay import (
+    ChannelWriter,
+    Family,
+    ModelRelay,
+    RelayRefusal,
+    family_error,
+    stream_error,
+)
+
+if TYPE_CHECKING:
+    from hagent_app.ha.client import HAClient
+    from hagent_app.machine.ha_api import HAGateway
 
 _LOG = logging.getLogger(__name__)
 
@@ -31,13 +49,11 @@ CHANNEL_VERSION = 1
 # Runaway limits of section 6.
 MAX_BODY_BYTES = 32 * 1024 * 1024
 MAX_OPEN_REQUESTS = 256
+MAX_MODEL_CALLS = 16
 
 # The paths of later tasks, by prefix.
 LATER_PATHS: tuple[tuple[str, str], ...] = (
-    ("/llm/", "TASK-210.4"),
-    ("/ha/", "TASK-210.4"),
     ("/outputs", "TASK-210.4"),
-    ("/self/scope", "TASK-210.4"),
     ("/ui/", "TASK-210.5"),
     ("/agents", "TASK-210.6"),
     ("/a2a/", "TASK-210.6"),
@@ -74,8 +90,83 @@ class _Count:
 
 AGENT = web.AppKey("agent_id", str)
 OPEN = web.AppKey("open", _Count)
+MODEL_SLOTS = web.AppKey("model_slots", asyncio.Semaphore)
+# The ID of the record of one request (header ``Hagent-Request``).
+RECORD = web.RequestKey("hagent_request", str)
+# The family of each model path.
+LLM_PATHS: Mapping[str, Family] = {
+    "/llm/openai/v1/chat/completions": "openai_chat",
+    "/llm/openai/v1/responses": "openai_responses",
+    "/llm/anthropic/v1/messages": "anthropic_messages",
+}
+_SERVER_ERROR = 500
 
 type Facts = Callable[[str], Awaitable[dict[str, Any] | None]]
+type Scope = Callable[[str], Awaitable[dict[str, Any] | None]]
+
+
+@dataclass(frozen=True, slots=True)
+class ChannelServices:
+    """The app services of the channel paths. ``relay`` returns ``None``
+    while the providers do not run. ``ha`` is ``None`` without the HA
+    paths (the tests of the skeleton)."""
+
+    relay: Callable[[], ModelRelay | None] = lambda: None
+    ha: HAGateway | None = None
+    ha_client: HAClient | None = None
+    scope: Scope | None = None
+
+
+def _no_retry(response: web.StreamResponse, code: str | None) -> None:
+    if (code is not None and code in NO_RETRY) or response.status >= _SERVER_ERROR:
+        response.headers["x-should-retry"] = "false"
+    if code == "rate_limited":
+        response.headers["retry-after"] = "1"
+        response.headers["retry-after-ms"] = "1000"
+
+
+def family_refusal(family: Family, code: str, message: str) -> web.Response:
+    """A refusal of a model path in the error shape of its family."""
+    response = json_response(
+        family_error(family, code, message), status=STATUS.get(code, 400)
+    )
+    _no_retry(response, code)
+    return response
+
+
+class _Writer(ChannelWriter):
+    """The reply of one model call (``providers.relay.ChannelWriter``)."""
+
+    def __init__(self, request: web.Request) -> None:
+        self._request = request
+        self.response: web.StreamResponse | None = None
+
+    def _common(self, response: web.StreamResponse, headers: Mapping[str, str]) -> None:
+        # A provider status passes with its own retry headers (section 4.2):
+        # a short 5xx fault must not stop the retry of the SDK. The relay
+        # adds ``x-should-retry: false`` to its own errors.
+        response.headers.update(headers)
+        response.headers["Hagent-Request"] = self._request[RECORD]
+
+    async def json(self, status: int, body: Any, headers: Mapping[str, str]) -> None:
+        response = json_response(body, status=status)
+        self._common(
+            response, {k: v for k, v in headers.items() if k != "content-type"}
+        )
+        self.response = response
+
+    async def start_stream(self, status: int, headers: Mapping[str, str]) -> None:
+        response = web.StreamResponse(status=status)
+        self._common(response, headers)
+        response.headers["Cache-Control"] = "no-cache"
+        await response.prepare(self._request)
+        self.response = response
+
+    async def write(self, data: bytes) -> None:
+        if self.response is None:
+            msg = "the stream did not start"
+            raise ConnectionError(msg)
+        await self.response.write(data)
 
 
 def channel_error(
@@ -115,8 +206,9 @@ class ChannelServer:
     ``None`` when the agent does not exist.
     """
 
-    def __init__(self, facts: Facts) -> None:
+    def __init__(self, facts: Facts, services: ChannelServices | None = None) -> None:
         self._facts = facts
+        self._services = services or ChannelServices()
         self._sites: dict[str, _Site] = {}
         # Two opens for one agent must not both pass the check: the second
         # would unlink the socket of the first and leak its runner.
@@ -141,7 +233,16 @@ class ChannelServer:
         )
         app[AGENT] = agent_id
         app[OPEN] = _Count()
+        app[MODEL_SLOTS] = asyncio.Semaphore(MAX_MODEL_CALLS)
         app.router.add_get("/self", self._self)
+        app.router.add_get("/self/scope", self._self_scope)
+        app.router.add_get("/llm/openai/v1/models", self._models)
+        for llm_path in LLM_PATHS:
+            app.router.add_post(llm_path, self._llm)
+        app.router.add_route("*", "/llm/{tail:.*}", self._llm_other)
+        services = self._services
+        if services.ha is not None and services.ha_client is not None:
+            HARoutes(services.ha, services.ha_client, lambda r: r.app[AGENT]).add(app)
         app.router.add_route("*", "/{tail:.*}", self._other)
         runner = web.AppRunner(app, access_log=None, handle_signals=False)
         await runner.setup()
@@ -183,6 +284,7 @@ class ChannelServer:
     ) -> web.StreamResponse:
         app = request.app
         record = uuid.uuid4().hex
+        request[RECORD] = record
         count = app[OPEN]
         if count.value >= MAX_OPEN_REQUESTS:
             response: web.StreamResponse = channel_error(
@@ -216,6 +318,77 @@ class ChannelServer:
             {"agent_id": agent_id, "channel_version": CHANNEL_VERSION, **facts}
         )
 
+    async def _self_scope(self, request: web.Request) -> web.Response:
+        scope = self._services.scope
+        found = None if scope is None else await scope(request.app[AGENT])
+        if found is None:
+            return channel_error("not_found", "the agent has no scope")
+        return json_response(found)
+
+    # ------------------------------------------------------------ models
+
+    async def _models(self, request: web.Request) -> web.Response:
+        relay = self._services.relay()
+        if relay is None:
+            return family_refusal(
+                "openai_chat", "upstream_error", "the providers do not run yet"
+            )
+        del request
+        return json_response(relay.models_reply(MACHINE.kind))
+
+    async def _llm_other(self, request: web.Request) -> web.Response:
+        path = request.path
+        message = f"{path} is not in the model subset"
+        if path.startswith("/llm/anthropic/"):
+            return family_refusal("anthropic_messages", "not_supported", message)
+        if path.startswith("/llm/openai/"):
+            return family_refusal("openai_chat", "not_supported", message)
+        return channel_error("not_supported", message)
+
+    async def _llm(self, request: web.Request) -> web.StreamResponse:  # noqa: PLR0911
+        family = LLM_PATHS[request.path]
+        relay = self._services.relay()
+        if relay is None:
+            return family_refusal(
+                family, "upstream_error", "the providers do not run yet"
+            )
+        try:
+            raw = await request.read()
+        except web.HTTPRequestEntityTooLarge:
+            return family_refusal(family, "too_large", "the request body is too large")
+        try:
+            body = json.loads(raw, parse_constant=_refuse_constant)
+        except ValueError, UnicodeDecodeError:
+            return family_refusal(family, "bad_request", "the body is not JSON")
+        if not isinstance(body, dict):
+            return family_refusal(family, "bad_request", "the body is not an object")
+        slots = request.app[MODEL_SLOTS]
+        if slots.locked():
+            msg = f"more than {MAX_MODEL_CALLS} model calls at the same time"
+            return family_refusal(family, "rate_limited", msg)
+        writer = _Writer(request)
+        async with slots:
+            try:
+                await relay.forward(
+                    family, request.app[AGENT], body, request.headers, writer
+                )
+            except RelayRefusal as err:
+                return family_refusal(family, err.code, err.message)
+            except Exception:
+                _LOG.exception("model call of agent %s failed", request.app[AGENT])
+                if writer.response is None:
+                    return family_refusal(
+                        family, "upstream_error", "the model call failed"
+                    )
+                if writer.response.prepared:
+                    with contextlib.suppress(ConnectionError):
+                        await writer.write(
+                            stream_error(family, "upstream_error", "the call failed")
+                        )
+        if writer.response is None:
+            return family_refusal(family, "upstream_error", "the provider sent nothing")
+        return writer.response
+
     async def _other(self, request: web.Request) -> web.Response:
         path = request.path
         for prefix, task in LATER_PATHS:
@@ -226,3 +399,8 @@ class ChannelServer:
                     status=501,
                 )
         return channel_error("not_supported", f"{path} is not a channel path")
+
+
+def _refuse_constant(token: str) -> Any:
+    msg = f"{token} is not JSON"
+    raise ValueError(msg)
