@@ -98,8 +98,16 @@ class _OnlyOpenAI:
     def allowed_models(self) -> tuple[str, ...]:
         return ("openai/*",)
 
+    kind = "pipeline"
+
     def for_agent(self, _agent_id: str) -> _OnlyOpenAI:
         return self
+
+    def harness(self, _kind: str) -> _OnlyOpenAI:
+        return self
+
+    def decision_models(self, _base: object = None) -> list[dict[str, str]]:
+        return []
 
 
 @pytest.mark.parametrize(

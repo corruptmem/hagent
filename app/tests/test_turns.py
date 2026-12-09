@@ -20,7 +20,8 @@ from typing import Any
 
 import pytest
 from hagent_app.agents import Agent
-from hagent_app.agents.definition import AgentDefinition, ModelRef
+from hagent_app.agents.definition import AgentDefinition, DefaultJob, ModelRef
+from hagent_app.agents.prompts import PromptSettings
 from hagent_app.common.reviews import FollowUp
 from hagent_app.pipeline.turns import (
     TurnHistory,
@@ -30,6 +31,7 @@ from hagent_app.pipeline.turns import (
     model_tool_name,
     turn_model_ref,
 )
+from hagent_app.pipeline.turns.history import NewEntry
 from hagent_app.pipeline.turns.runner import PLACEHOLDER
 from hagent_app.providers.errors import BudgetExceededError
 from hagent_app.providers.meter import current_purpose
@@ -855,7 +857,6 @@ async def test_a_turn_that_finishes_during_compaction_is_not_lost(
     assert epoch is not None
     entries = await history.entries(agent.id, 1)
     # The summary covers only the first entry; the second arrived later.
-    from hagent_app.pipeline.turns.history import NewEntry  # noqa: PLC0415
 
     new = EpochRecordFactory.next(epoch)
     written = await history.create_epoch(
@@ -1845,6 +1846,48 @@ async def test_the_epoch_summary_uses_the_effective_instructions(h: Harness) -> 
     entries = await TurnHistory(h.db).entries(agent.id, 4)
     assert entries[0].kind == "summary"
     assert "[cut: 600 more characters]" in entries[0].text
+
+
+async def test_a_manual_compaction_of_a_code_agent_reads_the_code_harness(
+    h: Harness,
+) -> None:
+    """TASK-208.4 review S1: ``/compact`` of a code agent runs in this
+    runner. The summary takes the ``chat_compaction`` job model and the
+    summary instructions of the code harness, not of the pipeline harness."""
+    agent = await make_agent(
+        h, kind="code", models={"chat": {"provider": "openai", "model": "chat-model"}}
+    )
+    summary = Script(default=text("Code summary."))
+    run = runner(h, Models(Script(default=text("ok")), summary))
+    jobs: list[tuple[str, str]] = []
+    prompt_kinds: list[str] = []
+
+    def job_default(kind: str, job: DefaultJob) -> ModelRef | None:
+        jobs.append((kind, job))
+        if kind != "code":
+            return None
+        return ModelRef.model_validate({"provider": "openai", "model": "summary-model"})
+
+    def prompt_settings(kind: str) -> PromptSettings:
+        prompt_kinds.append(kind)
+        texts = {
+            "code": "Code harness summary.",
+            "pipeline": "Pipeline harness summary.",
+        }
+        return {"summary_instructions": texts[kind]}.get
+
+    run.epochs.job_default = job_default
+    run.epochs.prompt_settings = prompt_settings
+    await run.start_epoch(agent)  # epoch 1: no old entries, no summary
+    history = TurnHistory(h.db)
+    await history.append_entry(agent.id, NewEntry("message", "Turn on the lamp."))
+    change = await run.start_epoch(agent)
+    assert change.summary == "Code summary."
+    assert change.summary_model == "openai/summary-model"
+    assert jobs == [("code", "chat_compaction")]
+    assert prompt_kinds == ["code"]
+    used = summary.calls[-1].info.instructions or ""
+    assert used.startswith("Code harness summary.")
 
 
 async def test_a_review_prompt_is_the_request_text_of_the_turn(h: Harness) -> None:

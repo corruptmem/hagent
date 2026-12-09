@@ -125,6 +125,12 @@ class _Settings:
     def harness(self, _kind: str) -> _Settings:
         return self
 
+    # The harness of each agent, and its extra decision models (none).
+    kind = "pipeline"
+
+    def decision_models(self, _base: object = None) -> list[dict[str, str]]:
+        return []
+
 
 def _providers(patterns: tuple[str, ...]) -> ProvidersComponent:
     """A providers component that knows ``vendor/model`` and

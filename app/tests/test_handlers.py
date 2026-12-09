@@ -268,6 +268,13 @@ class _AllowedModels:
     def harness(self, _kind: str) -> _AllowedModels:
         return self
 
+    # The harness of each agent: the decision models of the real settings
+    # of the pipeline harness.
+    kind = "pipeline"
+
+    def decision_models(self, base: Any = None) -> list[Any]:
+        return list(self._settings.harness("pipeline").decision_models(base))
+
     def __getattr__(self, name: str) -> Any:
         return getattr(self._settings, name)
 

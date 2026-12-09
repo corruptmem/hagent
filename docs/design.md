@@ -252,7 +252,10 @@ each kind.
 of one harness, for example the job models or the daily budget of the
 harness. The store keeps it under the scoped name `<kind>.<name>`. Each
 harness reads only its own scoped names, through
-`SettingsService.harness(kind)`. The other settings are **general
+`SettingsService.harness(kind)`. A part that serves agents of more than
+one harness reads the settings of the harness of the agent. Examples are
+the turn runner of a manual compaction (`/compact`) and the check of a
+decision model. The other settings are **general
 settings**: the provider keys, prices and routing, the low credit warning,
 the budget of calls of no agent and the pin notices. Each harness has a
 daily budget: the meter charges each call of an agent to the agent, to
@@ -392,7 +395,7 @@ API keys. An agent with the `manage` group can change the other settings.
 | Field | Content |
 |---|---|
 | Name and instructions | What the agent is for, in plain text. The instructions are the fallback instructions. |
-| Models | The fallback model (`models.chat`), and an optional low-cost model for compaction summaries. The summary model defaults to the fallback model. Only a pipeline agent has a summary model. A code agent has an optional model for each **job** instead (`models.jobs`, TASK-143). A job is a part of a code turn that makes model calls of its own: the chat compaction, the advisor, the trajectory judge, the smart search, the file understanding and the goal verifier. TASK-174 removed the job `compaction`: since TASK-167 the turn compaction makes no model call. The app drops the key from old data. A job with no model uses the installation setting `job_models` (TASK-168), else the fallback model (design-code-first section 19). Each model has a provider and an optional reasoning effort (section 16). The decision model of rule handlers is a pipeline setting (section 7.4). |
+| Models | The fallback model (`models.chat`), and an optional low-cost model for compaction summaries. The summary model defaults to the fallback model. Only a pipeline agent has a summary model. A code agent has an optional model for each **job** instead (`models.jobs`, TASK-143). A job is a part of a code turn that makes model calls of its own: the chat compaction, the advisor, the trajectory judge, the smart search, the file understanding and the goal verifier. TASK-174 removed the job `compaction`: since TASK-167 the turn compaction makes no model call. The app drops the key from old data. A job with no model uses the setting `job_models` of the code harness (TASK-168, TASK-208.4), else the fallback model (design-code-first section 19). Each model has a provider and an optional reasoning effort (section 16). The decision model of rule handlers is a pipeline setting (section 7.4). |
 | Guardrails | The recursion limits: the handler chain depth (default 10), the model calls of handlers in one invocation (default: no limit, because the daily budget limits the cost), the pipeline changes in one day (default 50), and the nesting depth of sub-agents (default 0), and the number of managed outputs (default 100, section 11). The limits of the automatic pipeline rollback. The app enforces them outside the agent (section 7.5). The budget and scopes are guardrails too. |
 | Inputs | Entities or devices whose current values go into every invocation. |
 | Outputs | Entities that the agent may set. |
