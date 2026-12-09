@@ -35,7 +35,6 @@ import uuid
 from collections import deque
 from collections.abc import Awaitable, Callable, Iterable, Mapping
 from dataclasses import dataclass, field, replace
-from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, Literal, Protocol
 
 from aiohttp import web
@@ -43,7 +42,7 @@ from aiohttp import web
 from hagent_app.agents import Agent, AgentDefinition, AgentReader
 from hagent_app.agents.bounds import ancestor_errors
 from hagent_app.agents.models import AgentNotFoundError, DefinitionInvalidError
-from hagent_app.agents.prompts import PromptSettings, effective_prompt
+from hagent_app.agents.prompts import PromptSettings
 from hagent_app.agents.service import DefinitionCheck
 from hagent_app.code.wakes import merge_trigger
 from hagent_app.common.reviews import (
@@ -61,14 +60,10 @@ from hagent_app.guardrails.runtime import (
     start_invocation,
     under,
 )
-from hagent_app.ha.state_cache import OUTAGE_CAUSES
 from hagent_app.harness.interface import (
-    BaseHarness,
     Harness,
-    HarnessRun,
     HarnessRuntimes,
 )
-from hagent_app.harness.kinds import PIPELINE
 from hagent_app.http.errors import ApiError
 from hagent_app.peers.rules import link_refusal, sender_refusal
 from hagent_app.pipeline.turns.models import TurnInput, TurnRecord, TurnResult
@@ -106,7 +101,6 @@ from hagent_app.router.models import (
     FORK_SOURCE,
     HARNESS_UNAVAILABLE,
     NO_LAST_RESULT,
-    NO_RULE_SOURCES,
     NOT_RUNNING,
     PARENT_NOT_FOUND,
     PARENT_OFF,
@@ -119,10 +113,7 @@ from hagent_app.router.models import (
 )
 from hagent_app.router.overlay import StateOverlay, sample_state
 from hagent_app.router.rules import (
-    HandlerStep,
     NoRules,
-    RuleOutcome,
-    RuleRequest,
     RuleStage,
 )
 
@@ -141,9 +132,6 @@ _LOG = logging.getLogger(__name__)
 # The default limit of merged changes (task-57). The lane field ``coalesce``
 # hides the module name inside the class body.
 _MAX_CHANGES = coalesce.MAX_CHANGES
-
-# The reserved key of the turn data for the handler chain (task-51.1).
-PIPELINE_KEY = "_pipeline"
 
 
 def _router_config(config: Config) -> RouterConfig:
@@ -258,17 +246,6 @@ class FallbackNotices(Protocol):
 
 type ActivityListener = Callable[[str, int], None]
 
-# Stop reasons of an agent turn -> fallback reasons (design section 9.7).
-_REASONS: dict[str, FallbackReason] = {
-    "budget": "budget",
-    "provider_error": "provider_unreachable",
-    "tool_call_limit": "tool_call_limit",
-    "token_limit": "token_limit",
-    "request_limit": "request_limit",
-    "invalid_result": "invalid_result",
-    "error": "turn_failed",
-}
-
 
 class _History(Protocol):
     async def get(self, turn_id: str) -> TurnRecord | None: ...
@@ -297,9 +274,6 @@ class _Job:
     cancel_reason: str | None = None
     agent: Agent | None = None
     dry_run: bool = False
-    # The start of the handler stage of a pipeline agent, for the HA
-    # outage check (TASK-136).
-    stage_start: datetime | None = None
     # A test invocation: the snapshot to use, and the sample states.
     agent_override: Agent | None = None
     samples: Mapping[str, State] = field(default_factory=dict)
@@ -371,14 +345,30 @@ class _JobRun:
     def states(self) -> StateView | None:
         return self.job.states
 
+    @property
+    def parent_guard(self) -> InvocationGuard | None:
+        return self.job.parent_guard_run
+
+    async def inputs(self) -> tuple[dict[str, Any], dict[str, dict[str, str]]]:
+        return await self.router._inputs(self.agent, self.job.samples)
+
+    def record_chain(
+        self, chain: tuple[dict[str, Any], ...], pipeline_version: int | None
+    ) -> None:
+        self.job.chain = chain
+        self.job.pipeline_version = pipeline_version
+
+    def record_turn(self, turn: TurnResult) -> None:
+        self.job.turn = turn
+
     async def finish(self, status: str, **fields: Any) -> InvocationResult:
         router = self.router
         return await router._finish(router._result(self.job, status, **fields))
 
     async def fallback(
-        self, reason: FallbackReason, *, error: str | None = None
+        self, reason: FallbackReason, *, error: str | None = None, **fields: Any
     ) -> InvocationResult:
-        return await self.router._fallback(self.job, reason, error=error)
+        return await self.router._fallback(self.job, reason, error=error, **fields)
 
     async def refuse(self, code: str, message: str) -> InvocationResult:
         router = self.router
@@ -395,22 +385,6 @@ class _JobRun:
 
     def keep_test(self, test: Any) -> None:
         self.job.code_test = test
-
-
-class PipelineHarness(BaseHarness):
-    """The pipeline harness (ADR 2026-11-22). Its run is the handler
-    stage and the fallback turn of the router (``_run_pipeline``) until
-    TASK-208.2 moves them into the pipeline harness."""
-
-    descriptor = PIPELINE
-
-    def __init__(
-        self, run: Callable[[HarnessRun], Awaitable[InvocationResult]]
-    ) -> None:
-        self._run = run
-
-    async def run(self, run: HarnessRun) -> InvocationResult:
-        return await self._run(run)
 
 
 @dataclass(eq=False, slots=True)
@@ -555,7 +529,11 @@ class RouterComponent:
         # The harness runtimes by kind (TASK-208.1). The router hands each
         # invocation to the harness of its agent and never checks the kind.
         self.harnesses = HarnessRuntimes()
-        self.harnesses.bind(PipelineHarness(self._run_pipeline))
+        from hagent_app.pipeline.harness import (  # noqa: PLC0415 - cycle
+            PipelineHarness,
+        )
+
+        self.harnesses.bind(PipelineHarness(lambda: self))
         # The code runtime of code agents (task-66.4), or None. With the
         # setting code_agents off it is not enabled, and the router refuses
         # each invocation of a code agent as before.
@@ -578,6 +556,11 @@ class RouterComponent:
         self.agent_events: ChangeEvents | None = None
         self._unsubscribe: Callable[[], None] | None = None
         self._stopping = False
+
+    @property
+    def turns(self) -> TurnsLike:
+        """The agent turns that the pipeline harness runs."""
+        return self._turns
 
     @property
     def code(self) -> CodeRunner | None:
@@ -1488,7 +1471,7 @@ class RouterComponent:
         (``OUTAGE_BOUND``), nothing waits: the handler runs, and a failure
         counts as an agent error.
         """
-        states = self._outages()
+        states = self.outages()
         if states is None or job.request.source not in outage.HA_WAIT_SOURCES:
             return True
         if outage.no_wait(states):
@@ -1506,81 +1489,11 @@ class RouterComponent:
             return False
         return True
 
-    def _outages(self) -> OutageView | None:
+    def outages(self) -> OutageView | None:
         """The HA outage view of the state cache, or ``None``."""
         ctx = self._ctx
         states: OutageView | None = None if ctx is None else ctx.states
         return states
-
-    async def _handler_end(
-        self, agent_id: str, job: _Job, outcome: RuleOutcome
-    ) -> InvocationResult | None:
-        """The result of the handler stage of a pipeline agent, or ``None``
-        when the fallback turn runs.
-
-        A handler that failed because of an HA outage (TASK-136) ends the
-        invocation with the fallback reason ``ha_unavailable``: the outage
-        is no cause for a paid fallback turn. That is so when a step failed
-        and the handler stage touched an outage (``outage_overlaps``), and
-        either the cache is not current now or a failed step names an
-        outage cause (``OUTAGE_CAUSES``). In the grace time, with HA up, a
-        failure for another cause still gets the fallback turn.
-        """
-        if outcome.answered or outcome.final:
-            return await self._handler_answered(agent_id, job, outcome)
-        states = self._outages()
-        failed = [step for step in outcome.chain if step.outcome == "failed"]
-        if (
-            states is not None
-            and not job.dry_run
-            and failed
-            and states.outage_overlaps(
-                job.stage_start or datetime.now(UTC), datetime.now(UTC)
-            )
-            and (
-                not states.current
-                or any(
-                    part in (step.reason or "")
-                    for step in failed
-                    for part in OUTAGE_CAUSES
-                )
-            )
-        ):
-            return await self._fallback(
-                job, "ha_unavailable", error="a handler failed during an HA outage"
-            )
-        return None
-
-    async def _handler_stage(
-        self, job: _Job, agent: Agent, inputs: dict[str, Any]
-    ) -> RuleOutcome:
-        """Run the handler stage of a pipeline agent."""
-        # The stage start, for the HA outage check (TASK-136).
-        job.stage_start = datetime.now(UTC)
-        try:
-            # The guardrails of the core check each model call of the
-            # handlers (task-51.4). The fallback turn runs without them.
-            with guarded(agent.id, agent.definition):
-                return await self.rules.try_rules(
-                    RuleRequest(job.id, agent, job.request, inputs)
-                )
-        except Exception as err:
-            _LOG.exception("the rule stage failed for invocation %s", job.id)
-            # One failed step, so that the trace, the fallback and the
-            # automatic rollback (task-51.4) see the handler-stage error.
-            return RuleOutcome(
-                answered=False,
-                reason="rule_error",
-                chain=(
-                    HandlerStep(
-                        "handler_stage",
-                        None,
-                        "failed",
-                        f"the handler stage failed ({type(err).__name__})",
-                        type="stage",
-                    ),
-                ),
-            )
 
     async def _execute(self, job: _Job) -> InvocationResult:
         agent, refusal, parent_guard = await self._admit(job)
@@ -1595,114 +1508,6 @@ class RouterComponent:
             return await self._run_fork_body(job, agent, parent_guard)
         job.parent_guard_run = parent_guard
         return await self.harnesses.of(agent).run(_JobRun(self, job))
-
-    async def _run_pipeline(self, run: HarnessRun) -> InvocationResult:
-        """Run an invocation of a pipeline agent: the handler stage, then
-        the fallback turn. The pipeline harness calls it (TASK-208.1).
-        TASK-208.2 moves it into the pipeline harness."""
-        assert isinstance(run, _JobRun)  # noqa: S101 - the router made it
-        job = run.job
-        agent = run.agent
-        request = job.request
-        parent_guard = job.parent_guard_run
-        inputs, input_times = await self._inputs(agent, job.samples)
-
-        outcome: RuleOutcome | None = None
-        if request.source not in NO_RULE_SOURCES:
-            outcome = await self._handler_stage(job, agent, inputs)
-            job.chain = tuple(step.to_data() for step in outcome.chain)
-            # The pipeline version that the stage read with the rules.
-            job.pipeline_version = outcome.rules_version
-            if (ended := await self._handler_end(agent.id, job, outcome)) is not None:
-                return ended
-
-        rule_id = outcome.rule_id if outcome else None
-        rule_version = outcome.rule_version if outcome else None
-        # Why the rule declined or failed, for the trace (design 10.4).
-        rule_detail = outcome.detail if outcome else None
-        data = self._turn_data(agent, request)
-        # The fallback receives the reason of each handler that declined or
-        # failed (ADR 2026-11-22), under the reserved key ``_pipeline``. A
-        # caller cannot supply that key. A reason can quote rule output, so
-        # it passes the approval-secret redaction first.
-        from hagent_app.scheduler.redact import redact  # noqa: PLC0415 - cycle
-
-        data.pop(PIPELINE_KEY, None)
-        unanswered = [
-            redact(step)
-            for step in job.chain
-            if step["outcome"] in {"declined", "failed", "skipped"}
-        ]
-        pipeline: dict[str, Any] = {}
-        if unanswered:
-            pipeline["handlers"] = unanswered
-        # Pending automatic rollbacks of the pipeline (task-51.4).
-        notices = await self._notices(agent.id, job)
-        if notices and self.fallback_notices is not None:
-            pipeline[self.fallback_notices.key] = notices
-        if pipeline:
-            data[PIPELINE_KEY] = pipeline
-        # The fallback turn of a sub-agent runs under the guards of its
-        # ancestors, with no count.
-        ancestors = None if parent_guard is None else parent_guard.checks_only()
-        try:
-            with under(ancestors):
-                turn = await self._turns.run_turn(
-                    agent,
-                    TurnInput(
-                        source=request.source,
-                        inputs=inputs,
-                        input_times=input_times,
-                        data=data,
-                        invocation_id=job.id,
-                        conversation_id=request.conversation_id,
-                        result_schema=request.result_schema,
-                        dry_run=job.dry_run,
-                        attachments=request.attachments,
-                        fork=job.fork,
-                    ),
-                    states=job.states,
-                )
-        except asyncio.CancelledError:
-            raise
-        except Exception as err:
-            _LOG.exception("cannot run an agent turn for invocation %s", job.id)
-            self._turn_finished(job, None)
-            return await self._fallback(
-                job,
-                "runtime_unavailable",
-                error=f"{type(err).__name__}: {err}",
-                rule_id=rule_id,
-                rule_version=rule_version,
-                rule_detail=rule_detail,
-            )
-        job.turn = turn
-        self._turn_finished(job, turn)
-        if turn.ok and notices:
-            await self._notices_delivered(agent.id, notices, job.id)
-        if turn.ok:
-            return await self._finish(
-                self._result(
-                    job,
-                    "ok",
-                    path="agent_turn",
-                    result=turn.result,
-                    turn_id=turn.turn_id,
-                    rule_id=rule_id,
-                    rule_version=rule_version,
-                    rule_detail=rule_detail,
-                )
-            )
-        reason = _REASONS.get(turn.stop_reason or "error", "turn_failed")
-        return await self._fallback(
-            job,
-            reason,
-            error=turn.error,
-            turn_id=turn.turn_id,
-            rule_id=rule_id,
-            rule_version=rule_version,
-            rule_detail=rule_detail,
-        )
 
     async def _peer_refusal(
         self, receiver: Agent, request: InvocationRequest
@@ -1757,100 +1562,7 @@ class RouterComponent:
             return None, live
         return None, ancestor_guards([(a.id, a.definition) for a in chain])
 
-    async def _notices(self, agent_id: str, job: _Job) -> list[dict[str, Any]]:
-        """The pending notices for the fallback turn.
-
-        None for a dry run, and none for a fork (task-58): the fork turn
-        never enters the main history, so the main thread must get them.
-        """
-        if self.fallback_notices is None or job.dry_run or job.fork:
-            return []
-        try:
-            return await self.fallback_notices.pending(agent_id)
-        except Exception:
-            _LOG.exception("cannot read the fallback notices of %s", agent_id)
-            return []
-
-    async def _notices_delivered(
-        self, agent_id: str, notices: list[dict[str, Any]], invocation_id: str
-    ) -> None:
-        assert self.fallback_notices is not None  # noqa: S101 - notices came from it
-        try:
-            await self.fallback_notices.delivered(agent_id, notices, invocation_id)
-        except Exception:
-            _LOG.exception("cannot mark the fallback notices of %s", agent_id)
-
-    def _turn_finished(self, job: _Job, turn: TurnResult | None) -> None:
-        """Tell the rule stage that the agent turn ended (design 10.9).
-
-        A stage with shadow rules starts them in its own tasks, so the
-        delivery of the result never waits. A dry run and a failed turn
-        start no shadow run.
-        """
-        hook = getattr(self.rules, "turn_finished", None)
-        if hook is None:
-            return
-        ok = turn is not None and turn.ok and not job.dry_run
-        try:
-            hook(
-                job.id,
-                ok=ok,
-                result=None if turn is None else turn.result,
-                turn_id=None if turn is None else turn.turn_id,
-            )
-        except Exception:
-            _LOG.exception("the rule stage failed after the turn of %s", job.id)
-
-    async def _handler_answered(
-        self, agent_id: str, job: _Job, outcome: RuleOutcome
-    ) -> InvocationResult:
-        """Finish an invocation that a handler answered.
-
-        A review after a change of instructions goes through the handlers
-        (task-59). When a handler answers it, the review is done, as after
-        a review turn: the pending review of the epoch ends. Else each later
-        turn would queue it again. A fork handler answers at once, but the
-        review ends only when its fork answers (``_run_fork_body``).
-
-        A handler can also end the invocation with no answer
-        (``outcome.final``): see ``_handler_final``.
-        """
-        if not outcome.answered:
-            return await self._handler_final(job, outcome)
-        if not job.dry_run and not outcome.forked:
-            await self._end_review(agent_id, job.request)
-        return await self._finish(
-            self._result(
-                job,
-                "ok",
-                path="rule",
-                result=outcome.result,
-                rule_id=outcome.rule_id,
-                rule_version=outcome.rule_version,
-            )
-        )
-
-    async def _handler_final(self, job: _Job, outcome: RuleOutcome) -> InvocationResult:
-        """Finish an invocation that a handler ended with no fallback.
-
-        A rule write past the managed-output write-rate bound ends the
-        invocation with the error ``rate_limited`` (review R1). The result
-        has no ``path``, so the automatic rollback (task-51.4) does not
-        count it: the cause is the load of a sensor, not the pipeline
-        version. The rule statistics record the error.
-        """
-        return await self._finish(
-            self._result(
-                job,
-                "error",
-                error_code=outcome.reason or "rule_error",
-                error=outcome.detail,
-                rule_id=outcome.rule_id,
-                rule_version=outcome.rule_version,
-            )
-        )
-
-    async def _end_review(self, agent_id: str, request: InvocationRequest) -> None:
+    async def end_review(self, agent_id: str, request: InvocationRequest) -> None:
         """End the pending instruction-change review of ``request``, if any."""
         epoch = None if request.review is None else review_epoch(request.data)
         if epoch is None or self.clear_review is None:
@@ -1876,23 +1588,7 @@ class RouterComponent:
             request = InvocationRequest.from_json(json.dumps(row["request"]))
         except KeyError, TypeError, ValueError:
             return
-        await self._end_review(agent_id, request)
-
-    def _turn_data(self, agent: Agent, request: InvocationRequest) -> dict[str, Any]:
-        """The caller data of the turn.
-
-        A review invocation (``InvocationRequest.review``) with no text gets
-        the effective wake-up note of the agent as its request text (design
-        section 14). This covers a conversation trigger without instructions
-        (TASK-160), the manual review and the review after a change of
-        instructions. The trigger data and the reason stay in the data.
-        """
-        data = request.turn_data
-        if request.review is not None and request.text is None:
-            data["text"] = effective_prompt(
-                agent.definition, "review_prompt", self.prompt_settings
-            ).text
-        return data
+        await self.end_review(agent_id, request)
 
     async def _inputs(
         self, agent: Agent, samples: Mapping[str, State]
