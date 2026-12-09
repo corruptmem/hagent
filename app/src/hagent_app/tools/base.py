@@ -64,8 +64,11 @@ class ToolContext:
     """One tool call's view of its invocation.
 
     ``agent`` is the definition snapshot that the invocation keeps from
-    start to end (design section 9.6). The executor takes the agent ID from
-    here, never from the model arguments. With ``dry_run``, the executor
+    start to end (design section 9.6). A call of a code agent gets the
+    current agent instead when its definition is not wider (TASK-203,
+    ``code/calls.py``), so a narrower definition applies at the next call.
+    The executor takes the agent ID from here, never from the model
+    arguments. With ``dry_run``, the executor
     checks and records a change but does not make it (a test invocation,
     design section 7.2). ``source`` is the invocation source of the turn
     (design section 9.1), from ``TurnInput.source`` only. ``origin`` is
