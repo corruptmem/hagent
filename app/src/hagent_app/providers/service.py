@@ -74,6 +74,7 @@ from hagent_app.providers.reasoning import (
 )
 from hagent_app.providers.refresh import FIRST_CHECK_DELAY, ModelListRefresher
 from hagent_app.providers.relay import ModelRelay
+from hagent_app.providers.usage import ModelUsage, UsageSnapshot, UsageWindow
 
 if TYPE_CHECKING:
     from hagent_app.app import AppContext
@@ -137,6 +138,8 @@ class ProvidersComponent:
         self.on_credit_change: Callable[[], None] | None = None
         self._config: ProvidersConfig | None = None
         self._meter: Meter | None = None
+        # The measured use of each model (TASK-222). Set at start.
+        self._usage: ModelUsage | None = None
         self._decisions: DecisionAdapter | None = None
         self._embeddings: EmbeddingAdapter | None = None
         self._keys: KeySource | None = None
@@ -186,6 +189,7 @@ class ProvidersComponent:
         self.catalogue.set_openrouter(await load_facts(ctx.db))
         self._meter = Meter(ctx.db, config, prices, self._keys, self._clock)
         self._meter.budget_lookup = _definition_budgets(ctx)
+        self._usage = ModelUsage(ctx.db, self._clock)
         if settings is not None:
             # TASK-208.4: the budgets of each harness and of the calls of no
             # agent are settings.
@@ -326,6 +330,28 @@ class ProvidersComponent:
         if self._meter is None:
             raise NotStartedError(self.name)
         return self._meter
+
+    def model_label(self, provider: str, model: str) -> dict[str, str | None]:
+        """The operator tier and note of a model (setting ``model_labels``,
+        TASK-223), each ``None`` when not set. It reads the settings at each
+        call, so a change applies at once. A twin does not share a label."""
+        labels = {} if self._settings is None else self._settings.model_labels()
+        label = labels.get(f"{provider}:{model}", {})
+        return {"tier": label.get("tier"), "note": label.get("note")}
+
+    async def model_usage(self, window: UsageWindow) -> UsageSnapshot | None:
+        """The measured use of each model in ``window`` (TASK-222), or
+        ``None`` for ``none`` or before start."""
+        if self._usage is None:
+            return None
+        return await self._usage.snapshot(window)
+
+    async def model_usage_daily(self, window: UsageWindow) -> UsageSnapshot | None:
+        """``model_usage`` as of the first read of the day (``ModelUsage.daily``),
+        for the model menu of ``delegate_task``."""
+        if self._usage is None:
+            return None
+        return await self._usage.daily(window)
 
     @property
     def decisions(self) -> DecisionAdapter:

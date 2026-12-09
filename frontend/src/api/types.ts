@@ -66,6 +66,43 @@ export interface CatalogueModel {
   sources: string[];
   /** True when the allowed_models setting allows the model. */
   allowed: boolean;
+  /** The operator label (setting model_labels, TASK-223), or null. An
+   * older app has no field. */
+  tier?: ModelTier | null;
+  note?: string | null;
+  /** The measured use of the model (TASK-222), or null with no call in
+   * the window. An older app has no field. */
+  usage?: ModelUsage | null;
+}
+
+/** The weight class of a model in the judgement of the operator
+ * (TASK-223). */
+export type ModelTier = "light" | "standard" | "heavy";
+
+/** One entry of the setting `model_labels` (TASK-223). */
+export interface ModelLabel {
+  tier: ModelTier | null;
+  note: string | null;
+}
+
+/** The measured use of a model by all agents in a window (TASK-222). */
+export interface ModelUsage {
+  window_days: number;
+  by_purpose: {
+    purpose: string;
+    calls: number;
+    error_rate: number | null;
+    errors: { refusal: number; timeout: number; other: number } | null;
+    ttft_p50_s: number | null;
+    ttft_p90_s: number | null;
+    decode_tps_p50: number | null;
+    usd_per_call_mean: number | null;
+    usd_per_call_p90: number | null;
+    estimated_calls: number;
+    /** null below 20 calls. */
+    first: string | null;
+    last: string | null;
+  }[];
 }
 
 /** GET api/models/catalogue: the model catalogue. */
@@ -992,6 +1029,9 @@ export interface SettingValues {
   /** General: the host memory guard of the sandbox (TASK-189). Each null:
    * the built-in default. An older app has no field. */
   sandbox_memory_guard?: SandboxMemoryGuard<number | null> | null;
+  /** General: the operator tier and note of each model, by
+   * `<provider>:<model>` (TASK-223). An older app has no field. */
+  model_labels?: Record<string, ModelLabel> | null;
 }
 
 /** The fields of the `sandbox_memory_guard` setting (TASK-189); 0 turns a
@@ -1118,6 +1158,9 @@ export interface SettingsResponse {
   defaults: Record<string, unknown>;
   scopes: SettingsScope[];
   built_in_decision_models: ModelRef[];
+  /** Suggested model labels (TASK-223): the job model defaults. Not
+   * stored values. An older app has no field. */
+  model_label_suggestions?: Record<string, ModelLabel>;
 }
 
 /** The settings of one scope, as the sections of the Settings screen read
@@ -1130,6 +1173,7 @@ export interface ScopedSettings {
   scope: SettingsScope;
   names: SettingName[];
   built_in_decision_models: ModelRef[];
+  model_label_suggestions: Record<string, ModelLabel>;
 }
 
 export type SettingName = keyof SettingValues;

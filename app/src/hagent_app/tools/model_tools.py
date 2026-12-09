@@ -38,6 +38,7 @@ from hagent_app.providers.allowed_models import (
     ModelUnknownError,
 )
 from hagent_app.providers.decisions import DecisionModel, DecisionRequest
+from hagent_app.providers.usage import DEFAULT_WINDOW, MIN_SAMPLES
 from hagent_app.tools.base import (
     Args,
     Prepared,
@@ -228,6 +229,14 @@ class LlmAsk(SelfAskModel):
 
     name = "llm.ask"
     group = "llm"
+    description = (
+        "Ask a chat model one question and get its text answer. The model "
+        "can be any model that the app knows and that the installation "
+        "setting allowed_models allows. It gets no tools and no history: "
+        "put what it needs in 'question'. The call counts towards your "
+        "budget. To choose the model, call llm.list_models and compare the "
+        "tier, prices and measured cost of models for the same job."
+    )
 
     def available(self, definition: AgentDefinition) -> bool:
         return has(definition, Feature.CLIENT_LIBRARY)
@@ -319,6 +328,11 @@ class ListModelsArgs(Args):
     text: Annotated[str, StringConstraints(max_length=200)] | None = None
     reasoning: bool | None = None
     limit: Annotated[int, Field(ge=1, le=MAX_LIST_LIMIT)] = DEFAULT_LIST_LIMIT
+    # TASK-222: the window of the measured use, and one purpose only.
+    usage: Literal["none", "7d", "30d"] = DEFAULT_WINDOW
+    purpose: Annotated[str, StringConstraints(pattern=r"^[a-z0-9_]{1,64}$")] | None = (
+        None
+    )
 
 
 class SelfListModels(Tool):
@@ -327,18 +341,18 @@ class SelfListModels(Tool):
     name = "self.list_models"
     group = "self"
     description = (
-        "List the chat models that the app knows, for self.ask_model, a "
-        "model handler or a job model: provider, model ID, context window, "
-        "prices in USD per million tokens (input, output, cache read, cache "
-        "write, or null), 'price_known' (false: a call usually fails with "
-        "provider_error PriceUnknownError), reasoning support and efforts, "
-        "the first-seen time, and 'allowed' (false: the installation setting "
-        "allowed_models refuses calls to it). Optional filters: provider "
-        "(openai, openrouter or anthropic), text (matches the ID or the name), "
-        "reasoning (true: only models that take a reasoning effort), and "
-        f"limit (1 to {MAX_LIST_LIMIT}, default {DEFAULT_LIST_LIMIT}). "
-        "'total' counts the matches before the limit; 'sources' gives the "
-        "refresh time of each source. Read only: no model call, no cost."
+        "List the chat models that the app knows: provider, model ID, "
+        "context window, prices "
+        "(USD per million tokens, or null), 'price_known' (false: a call "
+        "usually fails), reasoning efforts, 'allowed' (false: the setting "
+        "allowed_models refuses it), the operator 'tier' (light, standard, "
+        "heavy) and 'note', and 'usage': the measured use by all agents for "
+        "each purpose (job) in the window of the argument usage (7d, 30d or "
+        "none): calls, error rate and classes, time to first token, decode "
+        f"rate and USD per call, null below {MIN_SAMPLES} samples. Compare "
+        "models only for the same purpose. Filters: provider, text (ID or "
+        f"name), reasoning, purpose, limit (1 to {MAX_LIST_LIMIT}, default "
+        f"{DEFAULT_LIST_LIMIT}). Read only, no cost."
     )
     args_model = ListModelsArgs
 
@@ -351,11 +365,13 @@ class SelfListModels(Tool):
     async def run(self, ctx: ToolContext, env: ToolEnv, prepared: Prepared) -> Any:
         args: ListModelsArgs = prepared.payload
         try:
-            return _models(env).list_models(
+            return await _models(env).list_models(
                 provider=args.provider,
                 text=args.text,
                 reasoning=args.reasoning,
                 limit=args.limit,
+                usage=args.usage,
+                purpose=args.purpose,
             )
         except ModelCallError as err:
             raise StoreError(err.code, err.message) from err

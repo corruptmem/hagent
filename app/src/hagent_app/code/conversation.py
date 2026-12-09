@@ -1468,6 +1468,10 @@ class ConversationParts:
       and the installation list of allowed models allows it. A turn checks
       the model choice of its chat messages with it (TASK-161). ``None``
       takes each choice; the provider still checks each call.
+    - ``menu_facts``: the facts of each model for the notes of the model
+      menu of ``delegate_task`` (TASK-222): a call before the turn gives a
+      lookup (provider, model) to the note text (``menu_fact``), or
+      ``None``. The menu then has no facts.
     """
 
     db: Database
@@ -1504,6 +1508,7 @@ class ConversationParts:
     # Gives the free heap memory of the turn back to the system after each
     # turn (TASK-192, ``common/heap.py``).
     release_memory: Callable[[], Awaitable[None]] = HEAP_TRIM
+    menu_facts: Callable[[], Awaitable[Callable[[str, str], str | None]]] | None = None
 
 
 async def _snapshot_saved(store: StepStore, rid: str) -> bool:
@@ -2382,6 +2387,7 @@ class ConversationRunner:
             plan=plan_store,
             cache_compaction=True,
             operator=operator,
+            facts=await self._menu_facts(),
         )
         result = await model_agent.compact_history(
             history.messages,
@@ -2491,6 +2497,7 @@ class ConversationRunner:
             operator=operator,
             guard=guard,
             previous_model=history.model,
+            facts=await self._menu_facts(),
         )
         error: str | None = None
         request_id: str | None = None
@@ -3056,6 +3063,17 @@ class ConversationRunner:
         root = self.parts.spill_root
         return None if root is None else spill_store.turn_store(root, agent_id, rid)
 
+    async def _menu_facts(self) -> Callable[[str, str], str | None] | None:
+        """The facts of the menu notes of ``delegate_task`` (TASK-222), or
+        ``None``. A failed read gives no facts: the turn still runs."""
+        if self.parts.menu_facts is None:
+            return None
+        try:
+            return await self.parts.menu_facts()
+        except Exception:
+            _LOG.exception("cannot read the model facts of the delegate_task menu")
+            return None
+
     def _agent(  # noqa: PLR0913 - one argument for each part of the run
         self,
         agent: Agent,
@@ -3074,6 +3092,7 @@ class ConversationRunner:
         operator: str | None = None,
         guard: GuardHooks | None = None,
         previous_model: dict[str, Any] | None = None,
+        facts: Callable[[str, str], str | None] | None = None,
     ) -> ModelAgent[None, str]:
         definition = agent.definition
         metadata = {
@@ -3239,7 +3258,7 @@ class ConversationRunner:
             else None
         )
         sub_models = (
-            model_menu(definition, sub_model, default=sub_default)
+            model_menu(definition, sub_model, default=sub_default, facts=facts)
             if flags.sub_agents
             else {}
         )

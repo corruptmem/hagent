@@ -161,6 +161,9 @@ export const MODEL_CATALOGUE: ModelCatalogue = {
       first_seen: null,
       sources: ["genai-prices"],
       allowed: true,
+      tier: "standard",
+      note: "good at code review",
+      usage: null,
     },
     {
       provider: "openai",

@@ -198,4 +198,6 @@ async def test_llm_list_models_reads_the_app_catalogue(env: Env) -> None:
     assert result.ok, (result.error_code, result.error)
     assert 0 < len(result.data["models"]) <= 2
     assert all("allowed" in m for m in result.data["models"])
+    # TASK-222, TASK-223: the measured use and the operator label.
+    assert all({"usage", "tier", "note"} <= set(m) for m in result.data["models"])
     assert await env.rows("SELECT id FROM provider_calls") == []

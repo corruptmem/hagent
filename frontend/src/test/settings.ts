@@ -19,6 +19,7 @@ export const GENERAL_SETTINGS = [
   "pin_notify",
   "database_warning_mb",
   "sandbox_memory_guard",
+  "model_labels",
 ];
 
 /** The scopes in the order of the API: general first, then each harness. */
@@ -60,6 +61,8 @@ export function settingsBody(change: {
   keys?: SettingsResponse["keys"] | undefined;
   built_in_decision_models?:
     SettingsResponse["built_in_decision_models"] | undefined;
+  model_label_suggestions?:
+    SettingsResponse["model_label_suggestions"] | undefined;
 }): SettingsResponse {
   return {
     keys: change.keys ?? {
@@ -73,5 +76,11 @@ export function settingsBody(change: {
     built_in_decision_models: change.built_in_decision_models ?? [
       { provider: "openai", model: "gpt-6-luna" },
     ],
+    model_label_suggestions: change.model_label_suggestions ?? {
+      "openai:gpt-6-luna": {
+        tier: "light",
+        note: "the default model of the light jobs and of a sub-agent",
+      },
+    },
   };
 }

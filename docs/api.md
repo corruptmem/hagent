@@ -3638,7 +3638,7 @@ invocation.
 | `self.change_pipeline` | `changes` (1 to 20), `reason` | `{"version", "changed", "results"}`. Each change is `{"op": "add", "spec", "position"?}`, `{"op": "edit", "handler_id", "spec"}`, `{"op": "set_state", "handler_id", "state"}` (`active`, `shadow` or `off`), `{"op": "remove", "handler_id"}` or `{"op": "reorder", "handler_ids"}`. A spec passes the checks of `self.create`. All changes apply as one version with the author `agent`, or none applies. Errors before the store: `not_owner`, `tool_off`, `unknown_tool`, `skill_not_found`, `model_unknown` (the model of a model or decision handler that the app does not know; also for `self.create` and `self.update`) and the rule spec errors. The app also checks the model of a handler at each run (`model_unknown`, `model_not_allowed`). Errors of the store: `invalid_order`, `invalid_state`, `too_many_shadow_rules`. |
 | `self.ask_model` | `model` (`provider`, `model`, optional `reasoning_effort`), `question` (1 to 20,000 characters), `instructions` (optional, at most 4000), `max_output_tokens` (1 to 16,000, default 1000) | `{"model", "answer", "usage"}`. The model gets no tools and no history. Errors before any model call: `model_unknown` (the app does not know the model; `self.list_models` lists the known models) and `model_not_allowed` (the setting `allowed_models` does not allow it). The call counts towards the agent budget (purpose `ask`) and towards `guardrails.max_model_calls` of the invocation: error `guardrail` (`model_call_limit: ...`). A model with no known price fails with `provider_error` (`PriceUnknownError`), unless the setting `unknown_price_reserve_usd` is set. |
 | `self.decide` | `model` (optional decision model), `values` (a JSON object, at most 20,000 characters), `questions` (1 to 50, as in a decision action) | `{"model", "answers"}`. Each answer has the form of `answers` in a decision rule. Without `model`, the pipeline decision model applies. Errors before any call: `no_decision_model`, `model_unknown`, `model_not_allowed`, and `guardrail` as for `self.ask_model`. |
-| `self.list_models` | `provider` (optional: `openai`, `openrouter` or `anthropic`), `text` (optional, at most 200 characters: matches the model ID or the name), `reasoning` (optional: `true` keeps the models that take a reasoning effort), `limit` (1 to 200, default 50) | As "List the catalogue" (section "Models"): `{"sources", "refresh_enabled", "total", "models"}`. Each model has `provider`, `model`, `name`, `context_window`, `prices` (USD per million tokens: `input`, `output`, `cache_read`, `cache_write`, or `null`), `price_known` (`false`: a call fails with `provider_error` (`PriceUnknownError`), unless the setting `unknown_price_reserve_usd` is set), `reasoning`, `reasoning_efforts`, `first_seen`, `sources` and `allowed`. The list shows the models that `allowed_models` does not allow, with `"allowed": false`. TASK-157. Read only: no model call, no cost. Code agents call it as `hagent.llm.list_models`. |
+| `self.list_models` | `provider` (optional: `openai`, `openrouter` or `anthropic`), `text` (optional, at most 200 characters: matches the model ID or the name), `reasoning` (optional: `true` keeps the models that take a reasoning effort), `limit` (1 to 200, default 50), `usage` (`none`, `7d` or `30d`, default `7d`: the window of the measured use, TASK-222), `purpose` (optional: only the figures of this meter purpose) | As "List the catalogue" (section "Models"): `{"sources", "refresh_enabled", "total", "models"}`. Each model has `provider`, `model`, `name`, `context_window`, `prices` (USD per million tokens: `input`, `output`, `cache_read`, `cache_write`, or `null`), `price_known` (`false`: a call fails with `provider_error` (`PriceUnknownError`), unless the setting `unknown_price_reserve_usd` is set), `reasoning`, `reasoning_efforts`, `first_seen`, `sources`, `allowed`, `tier` and `note` (the operator label, setting `model_labels`) and `usage` (the measured use of the model, see "Measured use of a model"). The list shows the models that `allowed_models` does not allow, with `"allowed": false`. TASK-157. Read only: no model call, no cost. Code agents call it as `hagent.llm.list_models`. |
 
 ### Sub-agent tools
 
@@ -5421,11 +5421,34 @@ The catalogue fills two gaps:
       "reasoning_efforts": ["high", "low", "max", "medium", "xhigh"],
       "first_seen": null,
       "sources": ["genai-prices"],
-      "allowed": true
+      "allowed": true,
+      "tier": "standard",
+      "note": "good at code review",
+      "usage": {
+        "window_days": 7,
+        "by_purpose": [
+          {
+            "purpose": "code_turn",
+            "calls": 3807,
+            "error_rate": 0.0058,
+            "errors": {"refusal": 2, "timeout": 5, "other": 15},
+            "ttft_p50_s": 2.1,
+            "ttft_p90_s": 4.8,
+            "decode_tps_p50": 61.5,
+            "usd_per_call_mean": 0.026,
+            "usd_per_call_p90": 0.041,
+            "estimated_calls": 3,
+            "first": "2026-12-02",
+            "last": "2026-12-09"
+          }
+        ]
+      }
     }
   ]
 }
 ```
+
+(The values of `usage` in this example are invented.)
 
 Query parameters, each optional:
 
@@ -5435,6 +5458,8 @@ Query parameters, each optional:
 | `q` | Only the models whose ID or name contains this text, case ignored. At most 200 characters. |
 | `reasoning` | `true`: only the models that take a reasoning setting. `false`: only the others. |
 | `limit` | At most this many models, 1 to 5000. `total` counts the matches before the limit. |
+| `usage` | `7d` (the default) or `30d`: the window of the `usage` block. `none`: no `usage` field (TASK-222). |
+| `purpose` | Only the figures of this meter purpose, for example `code_sub_agent`. Lowercase letters, digits and `_`, at most 64 characters. |
 
 - `sources.genai_prices.snapshot` is the time of the genai-prices data.
 - `sources.openrouter.refreshed_at` is the time of the last good fetch of
@@ -5457,8 +5482,52 @@ Query parameters, each optional:
 - `allowed` is `true` when the setting `allowed_models` of at least one
   harness allows the model. `allowed_kinds` lists the kinds of those
   harnesses (TASK-208.4).
+- `tier` and `note` are the operator label of the model (setting
+  `model_labels`, TASK-223), each `null` when not set.
+- `usage` is the measured use of the model (see "Measured use of a
+  model"), or `null` when the window has no call of the model.
 
 A bad query parameter returns 400 `invalid_query`.
+
+### Measured use of a model
+
+TASK-222 (TASK-172 finding). The `usage` block of a model gives the use
+of the model by all agents of the installation in the window. The meter
+row of each provider call is the source. The block holds no agent ID, so
+an agent cannot see the work rhythm of another agent.
+
+The block has `window_days` and `by_purpose`. `by_purpose` holds one
+entry for each **purpose** (the job of a call, for example `code_turn`,
+`code_judge` or `code_sub_agent`), the purpose with the most calls first.
+Without the `purpose` filter, it holds at most 5 purposes. Compare models
+only for the same purpose: one model can cost 40 times more per call for
+one purpose than for another.
+
+| Field | Meaning |
+|---|---|
+| `calls` | The count of calls in the window. Always present. |
+| `error_rate` | The share of calls that failed, 0 to 1. |
+| `errors` | The count of failed calls of each class. `refusal`: the provider refused the request before it read it. `timeout`: the error names a timeout. `other`: each other error, also a call that completed without a usage report from the provider. |
+| `ttft_p50_s`, `ttft_p90_s` | The time to first token (TTFT) in seconds: the time from the send of a request to the first streamed event. p50 is the median; p90 is the value below which 90 % of the calls fall. Only streamed calls count. |
+| `decode_tps_p50` | The median decode rate: output tokens per second after the first event. A call with fewer than 50 output tokens does not count. Hidden reasoning can make the rate low. |
+| `usd_per_call_mean`, `usd_per_call_p90` | The cost of one call in USD. A call with an estimated cost (`cost_source` `estimated` or `reserved`) does not count. A refusal does not count: it did no work. |
+| `estimated_calls` | The count of calls with an estimated cost. |
+| `first`, `last` | The dates of the first and the last call in the window. |
+
+Each field except `calls` and `estimated_calls` is `null` when the
+purpose has fewer than 20 calls. A percentile or a mean is also `null`
+when it has fewer than 20 samples. So `first` and `last` do not show the
+dates of a few calls of one agent. The app caches the figures of each
+window for 10 minutes. An index on `provider_calls` (`model`, `purpose`,
+`started_at`) serves the query. The app reads the index in short steps:
+one seek for each model and each purpose, and pages of at most 500 rows.
+Other database work runs between the steps.
+
+The model menu of `delegate_task` (code agents) shows, for each model,
+the operator tier and the mean cost of one call of the purpose
+`code_sub_agent` in the last 7 days, with the call count. The menu is part of the instructions of a
+turn, so these figures change only once a day: a note that changed with
+each turn would end the prompt cache.
 
 ### Refresh the catalogue
 
@@ -5578,11 +5647,18 @@ The app never writes a key to the log.
   ],
   "built_in_decision_models": [
     {"provider": "openai", "model": "gpt-6-luna"}
-  ]
+  ],
+  "model_label_suggestions": {
+    "openai:gpt-6-luna": {"tier": "light",
+                          "note": "the default model of the light jobs and of a sub-agent"}
+  }
 }
 ```
 
-`settings` and `defaults` hold each stored name of each scope. `scopes`
+`settings` and `defaults` hold each stored name of each scope.
+`model_label_suggestions` (TASK-223) holds suggested labels for the
+setting `model_labels`: the job model defaults of TASK-168. The UI offers
+them; the app stores none of them. `scopes`
 lists the general scope first, then one scope for each harness in the
 order of `GET api/harnesses`. `scopes[].settings` lists the stored names
 of the scope in display order. The UI shows one tab for each scope.
@@ -5601,7 +5677,7 @@ The general settings are `low_credit_threshold_usd`, `price_overrides`,
 `genai_prices_auto_update`, `openrouter_anthropic_first_party`,
 `anthropic_max_output_tokens`, `compaction_max_output_tokens`,
 `cache_lifetime_overrides`, `no_agent_daily_budget_usd`, `pin_notify`,
-`database_warning_mb` and `sandbox_memory_guard`. Each other setting is a harness setting. A harness
+`database_warning_mb`, `sandbox_memory_guard` and `model_labels`. Each other setting is a harness setting. A harness
 has a harness setting only when its descriptor lists it. For example, only
 the pipeline harness has `review_prompt` and `pipeline_retention`, and only
 the code harness has `job_models`, `refusal_fallback_model` and
@@ -5662,6 +5738,7 @@ The settings (the plain names):
 | `code_retention` | Harness setting of the code harness. The retention of the audit and trace rows of code agents (TASK-66.16, see "Retention of code agent rows"). An object with 6 fields; each field can be `null` for its default. `audit_read_days` (1 to 3,660, default 14) and `audit_reads_per_agent` (1,000 to 100,000,000, default 100,000): the permitted reads from code in the audit log. `turn_days` (2 to 3,660, default 400) and `turns_per_agent` (100 to 10,000,000, default 20,000): the conversation turns. The cap can delete turns inside the 366 days of the cost report, and a cap below the turns of one day changes the pacing of turns (see "Retention of code agent rows"). `trace_days` (1 to 3,660, default 30): the tool call index of a turn. `shadow_write_days` (2 to 3,660, default 30): the would-be writes of shadow mode. Only the operator changes it, so that an agent cannot shorten its own audit trail. A change applies at the next prune. |
 | `pipeline_retention` | Harness setting of the pipeline harness. The retention of the turns of live pipeline agents (TASK-219, see "Retention of pipeline rows"). An object with 2 fields; each field can be `null` for its default. `turn_days` (1 to 3,660, default 30): a turn goes, with its tool calls and compactions, when it started more than this many days ago. `turns_per_agent` (10 to 10,000,000, default 500): the most turns of one agent; the cap never deletes a turn of the last day. A low cap makes older backtest cases read their context live. Only the operator changes it. A change applies at the next prune. |
 | `database_warning_mb` | General setting (TASK-219). The used size of the database in MiB above which HA shows the repair issue `database_size`, 0 to 10,000,000. 0 turns the warning off. The default is 4,096. Only the operator changes it. See "Read the database size" and `docs/link.md`, "Database size". |
+| `model_labels` | General setting (TASK-223). The operator label of each model: an object keyed by `<provider>:<model>` (the provider `openai`, `openrouter` or `anthropic`), at most 500 entries. Each label has `tier` (`light`, `standard` or `heavy`, or `null`) and `note` (1 to 200 characters, or `null`); one of them at least. The **tier** is the weight class of the model in the judgement of the operator. A twin (the same model through another provider) does not share the label. The catalogue, `self.list_models` and `llm.list_models` return `tier` and `note` for each model, and the model menu of `delegate_task` shows the tier. The default is `{}`. `model_label_suggestions` of the settings object gives labels for the job model defaults (TASK-168); they are suggestions, not stored values. Only the operator changes it, so that an agent cannot rate the models that it chooses from. A change applies at the next listing or turn. |
 | `library_skills_default` | The library skills of a new code agent (TASK-115): a list of at most 50 skill names of the skill library (see "Library skills"), each once. A create of a code agent with `library_skills` `null` gets this list. A change applies only to new agents. `[]`: no library skill. A name that the library does not have, or a name twice, fails with `settings_invalid`. Only the operator changes it. The default is each skill of the library at TASK-115. |
 
 A change takes effect for the next call. It needs no restart.
@@ -5677,8 +5754,10 @@ sets the skills of each new agent. Only the operator changes
 the low credit warning, `code_retention` (TASK-66.16), so that an agent
 cannot shorten its own audit trail, and `pipeline_retention` and
 `database_warning_mb` (TASK-219), so that an agent cannot shorten its own
-turns or turn off the database size warning, and `sandbox_memory_guard`
-(TASK-189), so that an agent cannot turn off the host memory guard. The settings service refuses a change by an agent actor,
+turns or turn off the database size warning, `sandbox_memory_guard`
+(TASK-189), so that an agent cannot turn off the host memory guard, and
+`model_labels` (TASK-223), so that an agent cannot rate the models that it
+chooses from. The settings service refuses a change by an agent actor,
 and `manage.change_settings` refuses it with `operator_only_setting`.
 
 ### Change settings

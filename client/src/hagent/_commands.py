@@ -512,7 +512,7 @@ _DATA = r"""{
     ]
    }
   ],
-  "description": "Ask a chat model one question and get its text answer. The model can be any model that the app knows and that the installation setting allowed_models allows (self.list_models lists them, with prices). It gets no tools and no history: put what it needs in 'question'. The call counts towards your budget.",
+  "description": "Ask a chat model one question and get its text answer. The model can be any model that the app knows and that the installation setting allowed_models allows. It gets no tools and no history: put what it needs in 'question'. The call counts towards your budget. To choose the model, call llm.list_models and compare the tier, prices and measured cost of models for the same job.",
   "writes": true
  },
  "llm.decide": {
@@ -585,9 +585,31 @@ _DATA = r"""{
     "types": [
      "integer"
     ]
+   },
+   {
+    "choices": [
+     "none",
+     "7d",
+     "30d"
+    ],
+    "default": "7d",
+    "name": "usage",
+    "required": false,
+    "types": [
+     "string"
+    ]
+   },
+   {
+    "default": null,
+    "name": "purpose",
+    "required": false,
+    "types": [
+     "string",
+     "null"
+    ]
    }
   ],
-  "description": "List the chat models that the app knows, for self.ask_model, a model handler or a job model: provider, model ID, context window, prices in USD per million tokens (input, output, cache read, cache write, or null), 'price_known' (false: a call usually fails with provider_error PriceUnknownError), reasoning support and efforts, the first-seen time, and 'allowed' (false: the installation setting allowed_models refuses calls to it). Optional filters: provider (openai, openrouter or anthropic), text (matches the ID or the name), reasoning (true: only models that take a reasoning effort), and limit (1 to 200, default 50). 'total' counts the matches before the limit; 'sources' gives the refresh time of each source. Read only: no model call, no cost.",
+  "description": "List the chat models that the app knows: provider, model ID, context window, prices (USD per million tokens, or null), 'price_known' (false: a call usually fails), reasoning efforts, 'allowed' (false: the setting allowed_models refuses it), the operator 'tier' (light, standard, heavy) and 'note', and 'usage': the measured use by all agents for each purpose (job) in the window of the argument usage (7d, 30d or none): calls, error rate and classes, time to first token, decode rate and USD per call, null below 20 samples. Compare models only for the same purpose. Filters: provider, text (ID or name), reasoning, purpose, limit (1 to 200, default 50). Read only, no cost.",
   "writes": false
  },
  "logs.errors": {

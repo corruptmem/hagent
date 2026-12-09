@@ -232,6 +232,7 @@ export function ModelPicker({
                     type="button"
                     className="menu-item model-row"
                     aria-pressed={on}
+                    title={m.note ?? undefined}
                     onClick={() => {
                       pickModel(m);
                     }}
@@ -240,6 +241,7 @@ export function ModelPicker({
                       <span className="menu-item-name">{m.model}</span>
                       <span className="menu-item-sub">
                         {m.provider}
+                        {m.tier ? ` · ${m.tier}` : ""}
                         {m.context_window
                           ? ` · ${String(Math.round(m.context_window / 1000))}k context`
                           : ""}

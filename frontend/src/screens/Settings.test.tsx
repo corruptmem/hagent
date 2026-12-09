@@ -439,7 +439,7 @@ describe("settings", () => {
     expect(api.calls).toContainEqual(
       expect.objectContaining({
         method: "GET",
-        path: `/api/models/catalogue?provider=${provider}`,
+        path: `/api/models/catalogue?provider=${provider}&usage=none`,
       }),
     );
     // Free text stays allowed.
@@ -520,6 +520,71 @@ describe("settings", () => {
         body: { genai_prices_auto_update: true },
       });
     });
+  });
+
+  it("saves model labels; a suggestion is added, not stored", async () => {
+    const api = settingsApi((call) =>
+      call.method === "PATCH" ? ok(makeSettings()) : undefined,
+    );
+    await openSettings();
+    expect(screen.getByText("No labels.")).toBeInTheDocument();
+    const suggestion = screen.getByRole("button", {
+      name: "Add suggestion: openai:gpt-6-luna (light)",
+    });
+    await userEvent.click(suggestion);
+    expect(screen.getByLabelText("Model key 1")).toHaveValue(
+      "openai:gpt-6-luna",
+    );
+    expect(screen.getByLabelText("Tier 1")).toHaveValue("light");
+    // An added suggestion leaves the list of suggestions.
+    expect(
+      screen.queryByRole("button", { name: /Add suggestion/ }),
+    ).not.toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Add label" }));
+    await userEvent.type(
+      screen.getByLabelText("Model key 2"),
+      "openrouter:vendor/m",
+    );
+    // A row with a key needs a tier or a note.
+    expect(screen.getByRole("button", { name: "Save labels" })).toBeDisabled();
+    await userEvent.type(screen.getByLabelText("Note 2"), "slow, careful");
+    // Two rows with the same model block the save.
+    await userEvent.click(screen.getByRole("button", { name: "Add label" }));
+    await userEvent.type(
+      screen.getByLabelText("Model key 3"),
+      "openai:gpt-6-luna",
+    );
+    await userEvent.type(screen.getByLabelText("Note 3"), "again");
+    expect(
+      screen.getByText(
+        "Two rows have the model openai:gpt-6-luna. Remove one.",
+      ),
+    ).toHaveAttribute("role", "alert");
+    expect(screen.getByRole("button", { name: "Save labels" })).toBeDisabled();
+    await userEvent.click(
+      must(screen.getAllByRole("button", { name: "Remove" })[2]),
+    );
+    expect(
+      screen.queryByText(/Two rows have the model/),
+    ).not.toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Save labels" }));
+    await waitFor(() => {
+      expect(api.calls).toContainEqual({
+        method: "PATCH",
+        path: "/api/settings",
+        body: {
+          model_labels: {
+            "openai:gpt-6-luna": {
+              tier: "light",
+              note: "the default model of the light jobs and of a sub-agent",
+            },
+            "openrouter:vendor/m": { tier: null, note: "slow, careful" },
+          },
+        },
+      });
+    });
+    // No PATCH before the save: the suggestion was not stored.
+    expect(api.calls.filter((c) => c.method === "PATCH")).toHaveLength(1);
   });
 
   it("saves the decision models of a harness", async () => {

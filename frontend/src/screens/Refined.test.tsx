@@ -673,7 +673,12 @@ describe("model picker", () => {
       within(picker).getByRole("button", { name: /Agent default/ }),
     ).toHaveAttribute("aria-pressed", "true");
     // A model with no known price is not offered.
-    await within(picker).findByRole("button", { name: /gpt-6.2-sol/ });
+    const sol = await within(picker).findByRole("button", {
+      name: /gpt-6.2-sol/,
+    });
+    // TASK-223: the operator tier, and the note as the title.
+    expect(sol).toHaveTextContent("openai · standard");
+    expect(sol).toHaveAttribute("title", "good at code review");
     expect(
       within(picker).queryByRole("button", { name: /gpt-6-luna/ }),
     ).toBeNull();

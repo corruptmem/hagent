@@ -150,6 +150,8 @@ def test_only_provider_and_ux_settings_are_general() -> None:
         "database_warning_mb",
         # TASK-189: the host memory guard: the host is one for all harnesses.
         "sandbox_memory_guard",
+        # TASK-223: the operator label of a model applies to all agents.
+        "model_labels",
     }
     scopes = setting_scopes()
     assert [s["scope"] for s in scopes] == ["general", *DESCRIPTORS.kinds()]

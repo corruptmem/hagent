@@ -31,6 +31,12 @@ from hagent_app.backup.snapshot import (
     refresh_snapshots,
 )
 from hagent_app.code import CodeComponent
+from hagent_app.code.capabilities import (
+    MENU_USAGE_DAYS,
+    MENU_USAGE_WINDOW,
+    PURPOSE_SUB_AGENT,
+    menu_fact,
+)
 from hagent_app.code.definition_writer import AcceptedDefinitionWriter
 from hagent_app.code.retention import CodeRetentionComponent
 from hagent_app.common.reviews import SYSTEM_SOURCE, FollowUp
@@ -290,6 +296,25 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
         inputs=inputs,
     )
     code.definition_check = agents.definition_check
+
+    async def menu_facts() -> Callable[[str, str], str | None]:
+        # TASK-222: the operator tier (TASK-223) and the sub-agent cost of
+        # each model for the delegate_task menu. The cost is as of the first
+        # read of the day (prompt cache); a tier change applies at once.
+        usage = await providers.model_usage_daily(MENU_USAGE_WINDOW)
+
+        def fact(provider: str, model: str) -> str | None:
+            row = (
+                None
+                if usage is None
+                else usage.purpose(provider, model, PURPOSE_SUB_AGENT)
+            )
+            tier = providers.model_label(provider, model)["tier"]
+            return menu_fact(tier, row, MENU_USAGE_DAYS)
+
+        return fact
+
+    code.menu_facts = menu_facts
     code.model_usable = lambda provider, model: (
         providers.model_known(provider, model)
         and providers.model_allowed(provider, model, CODE.kind)

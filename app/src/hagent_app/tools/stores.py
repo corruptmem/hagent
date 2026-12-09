@@ -16,6 +16,7 @@ from collections.abc import Callable, Mapping, Sequence
 from typing import TYPE_CHECKING, Any, Literal, Protocol
 
 if TYPE_CHECKING:
+    from hagent_app.providers.usage import UsageWindow
     from hagent_app.tools.base import ShadowEntry, ToolContext
 
 type StateKind = Literal[
@@ -338,15 +339,18 @@ class ModelCaller(Protocol):
         """Send one decision request (``DecisionResult``)."""
         ...
 
-    def list_models(
+    async def list_models(  # noqa: PLR0913 - keyword-only filters
         self,
         *,
         provider: str | None,
         text: str | None,
         reasoning: bool | None,
         limit: int,
+        usage: UsageWindow = "7d",
+        purpose: str | None = None,
     ) -> dict[str, Any]:
-        """The catalogue models that match (``catalogue_listing``)."""
+        """The catalogue models that match (``catalogue_listing``), with the
+        measured use of each model in the window ``usage`` (TASK-222)."""
         ...
 
     def model_known(
