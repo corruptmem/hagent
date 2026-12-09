@@ -75,6 +75,16 @@ DEFAULT_SANDBOX_LIMITS: dict[str, int] = {
     "output_kb": 32,
     "runs_per_turn": 1000,
 }
+# The host memory guard of the sandbox (TASK-189, ``sandbox/host_guard.py``).
+# The guard stops the largest one-off sandbox run when the available memory
+# of the host falls below ``min_available_mb``, or when the memory pressure
+# (PSI ``full avg10``, percent) passes ``pressure_percent``. 0 turns a check
+# off. At 20 % pressure, all tasks of the host wait for memory for 2 s of
+# each 10 s: the host swaps hard.
+DEFAULT_SANDBOX_MEMORY_GUARD: dict[str, int] = {
+    "min_available_mb": 256,
+    "pressure_percent": 20,
+}
 # The least free space of the data folder (MiB) that a sandbox run leaves.
 # A run does not start, and a running one stops, below it.
 DEFAULT_SANDBOX_MIN_FREE_DISK_MB = 1024
@@ -175,6 +185,8 @@ GENERAL_SETTINGS = (
     "no_agent_daily_budget_usd",
     "pin_notify",
     "database_warning_mb",
+    # TASK-189: the memory of the host is one for all harnesses.
+    "sandbox_memory_guard",
 )
 # The settings that an agent cannot change, also with the manage group
 # (TASK-109): the backstops of the operator. A harness setting is named
@@ -196,6 +208,8 @@ OPERATOR_ONLY_SETTINGS = frozenset(
         # the database size warning.
         "pipeline_retention",
         "database_warning_mb",
+        # TASK-189: an agent must not turn off the host memory guard.
+        "sandbox_memory_guard",
     }
 )
 # The settings before TASK-208.4, and the scoped names that took their
@@ -398,6 +412,19 @@ class PinNotifySettings(_Strict):
         return self
 
 
+class SandboxMemoryGuard(_Strict):
+    """The host memory guard of the sandbox (TASK-189,
+    ``sandbox/host_guard.py``). Each field can be null: the built-in
+    default (``DEFAULT_SANDBOX_MEMORY_GUARD``) applies. 0 turns a check off.
+
+    It is a general setting: the memory of the host is one for all
+    harnesses.
+    """
+
+    min_available_mb: Annotated[int, Field(ge=0, le=1_000_000)] | None = None
+    pressure_percent: Annotated[int, Field(ge=0, le=100)] | None = None
+
+
 class CodeRetention(_Strict):
     """The retention of the audit and trace rows of code agents
     (TASK-66.16, ``code/retention.py``). Each field can be null: the
@@ -454,6 +481,8 @@ class GeneralPatch(_Strict):
     # TASK-219: the used size of the database (MiB) above which HA shows a
     # repair issue. 0 turns the warning off.
     database_warning_mb: Annotated[int, Field(ge=0, le=10_000_000)] | None = None
+    # TASK-189: the host memory guard of the sandbox.
+    sandbox_memory_guard: SandboxMemoryGuard | None = None
 
     @model_validator(mode="after")
     def _check(self) -> GeneralPatch:

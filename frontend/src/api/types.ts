@@ -487,6 +487,9 @@ export interface SandboxStatus {
   rootfs: string;
   limits: SandboxLimits;
   min_free_disk_mb: number;
+  /** The host memory guard (TASK-189): its thresholds and its stops since
+   * the start of the app. An older app has no field. */
+  memory_guard?: SandboxMemoryGuard & { stops: number };
 }
 
 /** One stall of the event loop (docs/api.md, "Diagnostics"). */
@@ -1030,6 +1033,16 @@ export interface SettingValues {
   /** General: the used database size in MiB above which HA shows a repair
    * issue (TASK-219); 0 is off. An older app has no field. */
   database_warning_mb?: number | null;
+  /** General: the host memory guard of the sandbox (TASK-189). Each null:
+   * the built-in default. An older app has no field. */
+  sandbox_memory_guard?: SandboxMemoryGuard<number | null> | null;
+}
+
+/** The fields of the `sandbox_memory_guard` setting (TASK-189); 0 turns a
+ * check off. */
+export interface SandboxMemoryGuard<T = number> {
+  min_available_mb: T;
+  pressure_percent: T;
 }
 
 /** The fields of the `pipeline_retention` setting (TASK-219). */

@@ -25,6 +25,7 @@
   "rule_backtest_cases",
   "rule_backtest_seconds",
   "sandbox_limits",
+  "sandbox_memory_guard",
   "sandbox_min_free_disk_mb",
   "summary_instructions",
   "tool_result_retention_days",

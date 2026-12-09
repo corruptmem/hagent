@@ -762,6 +762,28 @@ describe("settings tabs", () => {
     });
   });
 
+  it("saves the host memory guard of the general tab", async () => {
+    const api = settingsApi((call) =>
+      call.method === "PATCH" ? ok(makeSettings()) : undefined,
+    );
+    await openSettings();
+    const pressure = await screen.findByLabelText("Most memory pressure (%)");
+    expect(pressure).toHaveAttribute("max", "100");
+    await userEvent.type(pressure, "0");
+    await userEvent.click(
+      screen.getByRole("button", { name: "Save memory guard" }),
+    );
+    await waitFor(() => {
+      expect(api.calls).toContainEqual({
+        method: "PATCH",
+        path: "/api/settings",
+        body: {
+          sandbox_memory_guard: { min_available_mb: null, pressure_percent: 0 },
+        },
+      });
+    });
+  });
+
   it("allows up to 10000 sandbox runs in one turn", async () => {
     settingsApi();
     await openSettings("pipeline");

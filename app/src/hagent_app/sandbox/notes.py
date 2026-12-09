@@ -161,6 +161,15 @@ def _killed(values: NoteValues, _source: str) -> str:
     )
 
 
+def _host_memory(values: NoteValues, _source: str) -> str:
+    return (
+        "limit host_memory: the host was short of memory, so the app stopped "
+        "the sandbox run with the most memory: this run"
+        f"{_seen_memory(values)}. The cause can be other runs or programs "
+        "on the host. Process the data in parts, or try again later."
+    )
+
+
 _NOTES: dict[str, Callable[[NoteValues, str], str]] = {
     "processes": _processes,
     "memory": _memory,
@@ -169,6 +178,7 @@ _NOTES: dict[str, Callable[[NoteValues, str], str]] = {
     "wall_time": _wall_time,
     "output": _output,
     "killed": _killed,
+    "host_memory": _host_memory,
 }
 # The limits that have a note here. The others (quota, entries, disk) have
 # their own notes in the service.
@@ -203,6 +213,7 @@ _WORKER_LIMITS: dict[str, tuple[str, str]] = {
     "memory_limit": ("memory", _HINT),
     "processes": ("processes", _HINT),
     "file_size": ("file_size", _HINT),
+    "host_memory": ("host_memory", ""),
 }
 
 

@@ -1189,6 +1189,7 @@ def test_each_limit_has_a_note_with_its_setting_and_value() -> None:
         "wall_time": ("sandbox.wall_seconds", "60 s"),
         "output": ("sandbox.output_kb", "32 KiB"),
         "killed": ("SIGKILL", "30 s", "out-of-memory killer"),
+        "host_memory": ("short of memory", "3000 MiB"),
     }
     assert set(expected) == NOTED_LIMITS
     for name, parts in expected.items():

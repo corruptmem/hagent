@@ -18,6 +18,7 @@ export const GENERAL_SETTINGS = [
   "no_agent_daily_budget_usd",
   "pin_notify",
   "database_warning_mb",
+  "sandbox_memory_guard",
 ];
 
 /** The scopes in the order of the API: general first, then each harness. */

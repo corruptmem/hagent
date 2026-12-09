@@ -251,6 +251,7 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
     sandbox = SandboxComponent(
         settings_limits=pipeline_settings.sandbox_limits,
         min_free_disk_mb=pipeline_settings.sandbox_min_free_disk_mb,
+        memory_guard=settings.sandbox_memory_guard,
     )
     tools.sandbox = sandbox.handle
     http.add_routes(sandbox.routes())

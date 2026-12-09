@@ -47,12 +47,15 @@ import stat
 import tempfile
 import threading
 import time
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Awaitable, Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
 
 from hagent_app.sandbox.seccomp import seccomp_filter
+
+if TYPE_CHECKING:
+    from hagent_app.sandbox.host_guard import HostMemoryGuard
 
 type Language = Literal["bash", "python"]
 # The CPU priority of a launch. ``idle`` is the chain of a one-off run:
@@ -70,6 +73,8 @@ type LimitName = Literal[
     "workspace_entries",
     "disk_space",
     "killed",
+    # The host memory guard stopped the run (TASK-189, ``host_guard.py``).
+    "host_memory",
 ]
 
 ROOTFS = Path("/opt/sandbox-root")
@@ -591,19 +596,13 @@ def thread_count(pid: int) -> int | None:
     return None if found is None else found[1]
 
 
-def tree_use(root_pid: int) -> tuple[int, int]:
-    """The tasks (processes and threads) and the private memory (RssAnon +
-    VmSwap, in bytes) of ``root_pid`` and of each process below it.
-
-    One scan of ``/proc``. RssAnon leaves out the shared pages of programs
-    and libraries, so sixteen Python processes do not count their shared
-    pages sixteen times. A process that ends during the scan does not
-    count. Without ``/proc`` it returns (0, 0).
-    """
+def _process_table() -> tuple[dict[int, tuple[int, int, int]], dict[int, list[int]]]:
+    """One scan of ``/proc``: ``parse_status`` of each process, and the
+    children of each parent PID. Without ``/proc`` both are empty."""
     try:
         names = [n for n in os.listdir("/proc") if n.isdigit()]  # noqa: PTH208 - names only
     except OSError:
-        return 0, 0
+        return {}, {}
     info: dict[int, tuple[int, int, int]] = {}
     children: dict[int, list[int]] = {}
     for name in names:
@@ -613,6 +612,14 @@ def tree_use(root_pid: int) -> tuple[int, int]:
         pid = int(name)
         info[pid] = found
         children.setdefault(found[0], []).append(pid)
+    return info, children
+
+
+def _use_below(
+    root_pid: int,
+    info: Mapping[int, tuple[int, int, int]],
+    children: Mapping[int, list[int]],
+) -> tuple[int, int]:
     tasks = rss = 0
     pending = [root_pid]
     seen: set[int] = set()
@@ -626,6 +633,27 @@ def tree_use(root_pid: int) -> tuple[int, int]:
             rss += info[pid][2]
         pending.extend(children.get(pid, ()))
     return tasks, rss
+
+
+def tree_use(root_pid: int) -> tuple[int, int]:
+    """The tasks (processes and threads) and the private memory (RssAnon +
+    VmSwap, in bytes) of ``root_pid`` and of each process below it.
+
+    One scan of ``/proc``. RssAnon leaves out the shared pages of programs
+    and libraries, so sixteen Python processes do not count their shared
+    pages sixteen times. A process that ends during the scan does not
+    count. Without ``/proc`` it returns (0, 0).
+    """
+    info, children = _process_table()
+    return _use_below(root_pid, info, children)
+
+
+def trees_memory(root_pids: Iterable[int]) -> dict[int, int]:
+    """The private memory (bytes, as ``tree_use``) of each tree in
+    ``root_pids``, from one scan of ``/proc`` (the host memory guard,
+    TASK-189)."""
+    info, children = _process_table()
+    return {pid: _use_below(pid, info, children)[1] for pid in root_pids}
 
 
 class _Sampler:
@@ -708,6 +736,7 @@ async def run(  # noqa: PLR0912, PLR0913, PLR0915 - one linear launch sequence
     inherit_fds: tuple[int, ...] = (),
     file_binds: tuple[tuple[Path, str], ...] = (),
     run_memory_bytes: int | None = None,
+    guard: HostMemoryGuard | None = None,
 ) -> RunResult:
     """Run ``code`` in the sandbox and wait for it, at most the wall time.
 
@@ -740,6 +769,10 @@ async def run(  # noqa: PLR0912, PLR0913, PLR0915 - one linear launch sequence
     loop. A fast allocation between two samples can pass the bound by a
     few hundred MiB: the OOM score of the chain (``choom``) is the last
     guard.
+
+    With ``guard``, the host memory guard (``host_guard.py``, TASK-189)
+    can stop the run when the host is short of memory: the run then stops
+    with the limit ``host_memory``.
     """
     filter_bytes = seccomp_filter() if runtime.seccomp else None
     command = command_for(language, interpreter)
@@ -816,6 +849,9 @@ async def run(  # noqa: PLR0912, PLR0913, PLR0915 - one linear launch sequence
     deadline = started + limits.wall_seconds
     sampler = _Sampler(proc.pid, run_memory_bytes, lambda: proc.returncode is None)
     sampler.start()
+    guarded = (
+        None if guard is None else guard.add(proc.pid, lambda: proc.returncode is None)
+    )
     try:
         while True:
             left = deadline - time.monotonic()
@@ -829,7 +865,7 @@ async def run(  # noqa: PLR0912, PLR0913, PLR0915 - one linear launch sequence
                 break
             except TimeoutError:
                 pass
-            if sampler.over:
+            if sampler.over or (guarded is not None and guarded.stopped):
                 break
             if watch is not None and not stopped:
                 reason = await watch()
@@ -860,13 +896,20 @@ async def run(  # noqa: PLR0912, PLR0913, PLR0915 - one linear launch sequence
         raise
     finally:
         sampler.close()
+        if guarded is not None and guard is not None:
+            guard.remove(guarded)
         if writer is not None and not writer.done():
             writer.cancel()
     if sampler.over and not stopped:
         # The sampler thread killed the chain: the run stopped at the memory
         # bound, not at a SIGKILL of the kernel.
         stopped.append("memory")
+    if guarded is not None and guarded.stopped and not stopped:
+        # The host memory guard killed the chain (TASK-189).
+        stopped.append("host_memory")
     use = sampler.use
+    if guarded is not None and guarded.memory_bytes is not None:
+        use.rss_bytes = max(use.rss_bytes, guarded.memory_bytes)
     seconds = time.monotonic() - started
     code_exit = proc.returncode if proc.returncode is not None else -1
     if code_exit < 0:

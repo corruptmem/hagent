@@ -58,6 +58,7 @@ from hagent_app.repos.render import operator_section, with_operator
 from hagent_app.repos.service import WRITTEN_FILE, RepoService
 from hagent_app.repos.tree import write_file
 from hagent_app.router.models import InvocationRequest
+from hagent_app.sandbox.host_guard import HostMemory, HostMemoryGuard, Thresholds
 from hagent_app.sandbox.service import Sandbox, SandboxUids
 from hagent_app.tools.base import ToolContext, ToolResult
 from hagent_app.tools.conversation_tools import (
@@ -1342,6 +1343,37 @@ async def test_test_invoke_names_the_limit_it_hit(real: Real) -> None:
         n.startswith("limit cpu_time: a process used its CPU time of 1 s")
         for n in busy["notes"]
     ), busy
+
+
+async def test_the_host_memory_guard_stops_a_one_off_worker(real: Real) -> None:
+    """TASK-189: when the host is short of memory, the guard stops a one-off
+    worker, and the result names the limit host_memory with its note."""
+    agent = await _code_agent(real)
+    real.turn.write(
+        agent,
+        "src/agent/__init__.py",
+        "import time\n\ndef handle(invocation):\n    time.sleep(20)\n",
+    )
+    guard = HostMemoryGuard(
+        lambda: Thresholds(min_available_mb=256, pressure_percent=0),
+        read=lambda: HostMemory(10 * 1024 * 1024, None),
+        usage=lambda pids: dict.fromkeys(pids, 400 * 1024 * 1024),
+    )
+    real.sandbox.memory_guard = guard
+    guard.start()
+    try:
+        data = (await real.turn.cli(agent, "code.test_invoke", {})).data
+    finally:
+        guard.close()
+        real.sandbox.memory_guard = None
+    assert data["status"] == "failed", data
+    assert data["limit"] == "host_memory", data
+    assert data["wall_ms"] < 15_000, data
+    assert any(
+        n.startswith("limit host_memory: the host was short of memory")
+        for n in data["notes"]
+    ), data
+    assert guard.stops == 1
 
 
 PRINT_RAN = """\

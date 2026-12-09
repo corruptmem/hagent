@@ -4427,7 +4427,9 @@ limits:
   "limits": {"cpu_seconds": 30, "wall_seconds": 60, "memory_mb": 1024,
              "processes": 48, "run_memory_mb": 2048, "output_kb": 32,
              "runs_per_turn": 1000},
-  "min_free_disk_mb": 1024
+  "min_free_disk_mb": 1024,
+  "memory_guard": {"min_available_mb": 256, "pressure_percent": 20,
+                   "stops": 0}
 }
 ```
 
@@ -4438,7 +4440,10 @@ without root. Without root the sandbox is available only when the
 environment variable `HAGENT_SANDBOX_SAME_UID` is `1` (development only).
 `limits` holds the `sandbox_limits` setting, with the built-in default for
 each value that the setting does not set. `min_free_disk_mb` is the
-`sandbox_min_free_disk_mb` setting or its default.
+`sandbox_min_free_disk_mb` setting or its default. `memory_guard` holds
+the thresholds of the host memory guard (the `sandbox_memory_guard`
+setting with its defaults) and the count of runs that it stopped since
+the start of the app (TASK-189).
 
 `POST api/sandbox/probe` runs the probe again and returns the same object.
 
@@ -4501,6 +4506,7 @@ signal or the app sets it:
 | `workspace_entries` | The workspace passed its entry limit during or after the run. |
 | `disk_space` | The data folder had less free space than `sandbox_min_free_disk_mb`. |
 | `killed` | SIGKILL: the CPU hard limit or the kernel OOM killer. |
+| `host_memory` | The host memory guard stopped the run: the host was short of memory, and this run used the most private memory of the guarded runs (TASK-189, see "Host memory guard"). |
 
 `limit_hint` is `memory`, `processes` or `file_size` when a failed run has
 the matching error text (for example `MemoryError`). The `processes` text
@@ -4532,10 +4538,43 @@ limit wall_time: the run passed its wall time of 60 s (sandbox.wall_seconds, or 
 limit output: the output passed 32 KiB on one stream (sandbox.output_kb), so the run stopped. Write large output to a file and read parts of it.
 ```
 
-The notes for `file_size` and `killed` have the same form. The quota,
-entry and disk limits keep their own notes. The `run_command` tool of a
+The notes for `file_size`, `killed` and `host_memory` have the same form.
+The quota, entry and disk limits keep their own notes. The `run_command` tool of a
 code agent puts each note after the error output, with the prefix
 `[hagent]`.
+
+The result of `code.test_invoke` (a one-off worker) has the same notes
+(TASK-190). The worker names its limit as `timeout` (note `wall_time`),
+`cpu_limit` or `start_cpu` (note `cpu_time`), `memory_limit`, `processes`
+or `file_size` (the note of that limit with "from the error text": the
+worker can also name these from its error output) or `host_memory`. The
+memory note of a one-off worker names `sandbox.run_memory_mb`: the worker
+is one process, and this value is its address space limit. Its process
+note names `worker.processes`.
+
+**Host memory guard** (TASK-189). The limits of one run cannot protect the
+host when several runs go at once. A thread of the app reads the memory of
+the host each second:
+
+- **Available memory**: `MemAvailable` of `/proc/meminfo`.
+- **Memory pressure**: the value `full avg10` of `/proc/pressure/memory`:
+  the percentage of the last 10 s in which all busy tasks of the host
+  waited for memory. A kernel without this file gives no value; the guard
+  then uses the available memory only.
+
+When the available memory is below `min_available_mb`, or the pressure is
+above `pressure_percent` (the general setting `sandbox_memory_guard`), the
+guard stops the guarded run with the most private memory (RssAnon plus
+VmSwap of its processes). The run ends with the limit `host_memory` and a
+note. The guarded runs are the workspace runs (`sandbox.run`), the
+commands of a code agent and the one-off workers of `code.test_invoke`.
+The guard never stops a live worker, a rule run, an environment check or
+the probe: a stop there is the fault of the host, not of the code, but
+would count as a failed invocation or rule. A run with less than 64 MiB
+of private memory does not stop. After a stop, the guard waits at least
+5 s. A second stop for pressure also needs one reading below the
+threshold, because the 10 s average stays high for some seconds after a
+stop.
 
 **One run at a time for each outer UID** (TASK-187). RLIMIT_NPROC counts
 every task of a UID. So the workspace runs, the scratch runs, the commands
@@ -5376,8 +5415,8 @@ settings hold no key: `environment`, `options` or `null`. A key with
 The general settings are `low_credit_threshold_usd`, `price_overrides`,
 `genai_prices_auto_update`, `openrouter_anthropic_first_party`,
 `anthropic_max_output_tokens`, `compaction_max_output_tokens`,
-`cache_lifetime_overrides`, `no_agent_daily_budget_usd`, `pin_notify` and
-`database_warning_mb`. Each other setting is a harness setting. A harness
+`cache_lifetime_overrides`, `no_agent_daily_budget_usd`, `pin_notify`,
+`database_warning_mb` and `sandbox_memory_guard`. Each other setting is a harness setting. A harness
 has a harness setting only when its descriptor lists it. For example, only
 the pipeline harness has `review_prompt` and `pipeline_retention`, and only
 the code harness has `job_models`, `refusal_fallback_model` and
@@ -5426,6 +5465,7 @@ The settings (the plain names):
 | `workspace_max_entries` | The most entries (files, folders and other entries) of one agent workspace, 100 to 1,000,000. The default is 10,000. |
 | `sandbox_limits` | The limits of the code sandbox, as an object with `cpu_seconds`, `wall_seconds`, `memory_mb`, `processes`, `run_memory_mb`, `output_kb` and `runs_per_turn` (ranges as in the definition). A field that is `null` or missing uses the built-in default. Each value is a ceiling: a definition value can only lower it (see "Code sandbox"). |
 | `sandbox_min_free_disk_mb` | The least free space of the data folder in MiB, 100 to 1,000,000. A sandbox run does not start, and a running one stops, below it. The default is 1024. |
+| `sandbox_memory_guard` | General setting (TASK-189). The host memory guard of the sandbox (see "Host memory guard"): an object with 2 fields; each field can be `null` for its default. `min_available_mb` (0 to 1,000,000, default 256): the guard stops the largest guarded run when the available memory of the host is below it. `pressure_percent` (0 to 100, default 20): the guard stops the largest guarded run when the memory pressure (`full avg10`) is above it. 0 turns a check off. Only the operator changes it, so that an agent cannot turn off the guard. A change applies at the next check (within 1 s). |
 | `rule_backtest_cases` | The default `limit` of a backtest of a python rule, 1 to 1000. Each case starts one sandbox run. The default is 50. |
 | `rule_backtest_seconds` | The time budget of one backtest of a python rule in seconds, 10 to 3600. At the budget the backtest stops the running case and ends with the status `time_limit`. The default is 120. |
 | `commit_reminder_hours` | Harness setting of the code harness. The hours after which a code agent with uncommitted changes gets a reminder to commit, 1 to 168. `turns.commit_reminder_hours` of a definition replaces it for one agent. The default is 6. |
@@ -5452,7 +5492,8 @@ sets the skills of each new agent. Only the operator changes
 the low credit warning, `code_retention` (TASK-66.16), so that an agent
 cannot shorten its own audit trail, and `pipeline_retention` and
 `database_warning_mb` (TASK-219), so that an agent cannot shorten its own
-turns or turn off the database size warning. The settings service refuses a change by an agent actor,
+turns or turn off the database size warning, and `sandbox_memory_guard`
+(TASK-189), so that an agent cannot turn off the host memory guard. The settings service refuses a change by an agent actor,
 and `manage.change_settings` refuses it with `operator_only_setting`.
 
 ### Change settings

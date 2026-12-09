@@ -64,6 +64,7 @@ from pathlib import Path
 from typing import Any, Protocol
 
 from hagent_app.agents.definition import AgentDefinition
+from hagent_app.sandbox.host_guard import HostMemoryGuard
 from hagent_app.sandbox.launcher import (
     MIB,
     WORKSPACE_MOUNT,
@@ -665,7 +666,7 @@ class UidSource(Protocol):
 class Sandbox:
     """Runs agent code in the sandbox, with limits and the workspace quota."""
 
-    def __init__(
+    def __init__(  # noqa: PLR0913 - one argument for each part of the service
         self,
         uids: UidSource | None,
         data_dir: Path,
@@ -673,8 +674,14 @@ class Sandbox:
         *,
         min_free_disk_mb: Callable[[], int | None] | None = None,
         allow_same_uid: bool | None = None,
+        memory_guard: HostMemoryGuard | None = None,
     ) -> None:
         self._uids = uids
+        # The host memory guard (TASK-189). It guards the workspace runs,
+        # the commands in a working tree and the one-off workers, not the
+        # scratch runs (rule scripts and environment checks) and not the
+        # probe.
+        self.memory_guard = memory_guard
         self._data_dir = data_dir
         self.runtime = runtime or Runtime()
         self._min_free_disk_mb = min_free_disk_mb
@@ -819,7 +826,7 @@ class Sandbox:
         """
         self.require_available()
         self._count(invocation_id)
-        return await self._run(workspace, limits, language, code)
+        return await self._run(workspace, limits, language, code, guarded=True)
 
     async def _run(  # noqa: PLR0913 - one argument for each launch part
         self,
@@ -836,6 +843,7 @@ class Sandbox:
         workspace_mount: str = WORKSPACE_MOUNT,
         extra_env: Mapping[str, str] | None = None,
         inherit_fds: tuple[int, ...] = (),
+        guarded: bool = False,
     ) -> dict[str, Any]:
         """One run in ``workspace``. The callers check and count it.
 
@@ -864,6 +872,7 @@ class Sandbox:
                 workspace_mount=workspace_mount,
                 extra_env=extra_env,
                 inherit_fds=inherit_fds,
+                guarded=guarded,
             )
         if waited > WAIT_NOTE_SECONDS:
             data["notes"].append(wait_note(waited))
@@ -884,6 +893,7 @@ class Sandbox:
         workspace_mount: str = WORKSPACE_MOUNT,
         extra_env: Mapping[str, str] | None = None,
         inherit_fds: tuple[int, ...] = (),
+        guarded: bool = False,
     ) -> dict[str, Any]:
         """``_run`` under the UID lock."""
         root = workspace.root
@@ -972,6 +982,7 @@ class Sandbox:
                 extra_env=extra_env,
                 inherit_fds=inherit_fds,
                 run_memory_bytes=limits.run_memory_mb * MIB,
+                guard=self.memory_guard if guarded else None,
             )
             after, complete = await asyncio.to_thread(
                 snapshot, root, 2 * max_entries + 1
@@ -1340,6 +1351,7 @@ class Sandbox:
                 inherit_fds=inherit_fds,
                 file_binds=tuple(binds),
                 run_memory_bytes=limits.run_memory_mb * MIB,
+                guard=self.memory_guard,
             )
             after, complete = await asyncio.to_thread(snapshot, tree, walk, app_folders)
             used, count = await asyncio.to_thread(usage, tree, max_entries, app_folders)

@@ -148,6 +148,8 @@ def test_only_provider_and_ux_settings_are_general() -> None:
         "pin_notify",
         # TASK-219: the database size warning applies to the installation.
         "database_warning_mb",
+        # TASK-189: the host memory guard: the host is one for all harnesses.
+        "sandbox_memory_guard",
     }
     scopes = setting_scopes()
     assert [s["scope"] for s in scopes] == ["general", *DESCRIPTORS.kinds()]

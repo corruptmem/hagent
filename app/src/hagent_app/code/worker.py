@@ -44,6 +44,8 @@ The next invocation then starts a new worker. The limit names:
   in the worker (TASK-187). The kernel limit of the worker also holds the
   room of one command (``command_room``), so the guard keeps the worker in
   its own allowance.
+- ``host_memory``: the host memory guard stopped a one-off worker
+  (TASK-189, ``sandbox/host_guard.py``). It never stops a live worker.
 - ``frame_size``, ``frame_invalid``, ``protocol``, ``reply_buffer``: the
   channel.
 
@@ -91,6 +93,7 @@ from hagent_app.code.channel import (
     read_frame,
 )
 from hagent_app.code.runtree import RunTree
+from hagent_app.sandbox.host_guard import GuardedRun, HostMemoryGuard
 from hagent_app.sandbox.launcher import (
     BWRAP_PROCESSES,
     CHAIN_PATH,
@@ -220,6 +223,9 @@ class WorkerConfig:
     # guard stops a worker with more than ``processes`` threads, so the
     # worker cannot use this room itself.
     command_room: int = 0
+    # The host memory guard (TASK-189, ``sandbox/host_guard.py``). Only a
+    # one-off worker gets it: the guard never stops a live worker.
+    memory_guard: HostMemoryGuard | None = None
 
 
 def worker_tasks(processes: int) -> int:
@@ -413,6 +419,8 @@ class Worker:
         self._err_read = 0
         self._start_err = bytearray()
         self._gone = asyncio.Event()
+        # The entry of the worker in the host memory guard (TASK-189).
+        self._guarded: GuardedRun | None = None
         # Set after each chunk of output that the app reads.
         self._output = asyncio.Event()
         self._fsize: int | None = None
@@ -611,6 +619,10 @@ class Worker:
         finally:
             for fd in fds:
                 os.close(fd)
+        guard = self.config.memory_guard
+        proc = self._proc
+        if guard is not None and self.config.one_off and proc is not None:
+            self._guarded = guard.add(proc.pid, lambda: proc.returncode is None)
         self._reader = asyncio.StreamReader(limit=_CHUNK)
         self._read_transport, _ = await loop.connect_read_pipe(
             lambda: asyncio.StreamReaderProtocol(self._reader),  # type: ignore[arg-type]
@@ -827,7 +839,16 @@ class Worker:
         for transport in (self._write, self._read_transport):
             if transport is not None:
                 transport.close()
+        if self._guarded is not None and self.config.memory_guard is not None:
+            self.config.memory_guard.remove(self._guarded)
         self._gone.set()
+
+    def _exit_reason(self, code: int | None, stderr: bytes) -> StopReason:
+        """The stop reason of a dead worker: ``host_memory`` when the host
+        memory guard stopped it (TASK-189), else ``_exit_limit``."""
+        if self._guarded is not None and self._guarded.stopped:
+            return "host_memory"
+        return _exit_limit(code, stderr)
 
     def _stop_soon(self, reason: StopReason) -> None:
         """Start a stop from a callback or a task of the worker itself."""
@@ -903,7 +924,7 @@ class Worker:
                     asyncio.shield(proc.wait()), _EXIT_WAIT_SECONDS
                 )
         stderr = bytes(self._active.err.data) if self._active else b""
-        self._stop_soon(_exit_limit(code, stderr + bytes(self._start_err)))
+        self._stop_soon(self._exit_reason(code, stderr + bytes(self._start_err)))
 
     async def _watch_exit(self) -> None:
         assert self._proc is not None  # noqa: S101 - set before the task
@@ -911,7 +932,7 @@ class Worker:
         # Let the frame reader see the end of the channel first.
         await asyncio.sleep(0.05)
         if self.stop_reason is None:
-            self._stop_soon(_exit_limit(self._proc.returncode, b""))
+            self._stop_soon(self._exit_reason(self._proc.returncode, b""))
 
     async def _drain(self, reader: asyncio.StreamReader | None, *, number: int) -> None:
         """Read one output stream for the whole life of the worker.

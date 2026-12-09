@@ -248,6 +248,7 @@ class OneOffRunner:
                 invocation=run_decl.invocation,
                 one_off=True,
                 interpreter=self.parts.interpreter,
+                memory_guard=sandbox.memory_guard,
             )
             # The one-off workers of one agent share the outer UID of its
             # test runs, so they take turns (TASK-187). A run waits at most

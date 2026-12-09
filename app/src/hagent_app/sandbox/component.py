@@ -20,6 +20,7 @@ from aiohttp import web
 
 from hagent_app.agents.definition import AgentDefinition
 from hagent_app.http.errors import ApiError, json_response
+from hagent_app.sandbox.host_guard import HostMemoryGuard, Thresholds
 from hagent_app.sandbox.launcher import MIB, Runtime
 from hagent_app.sandbox.service import (
     SCRATCH_MAX_AGE_SECONDS,
@@ -28,7 +29,10 @@ from hagent_app.sandbox.service import (
     SandboxUids,
     effective_limits,
 )
-from hagent_app.settings.model import DEFAULT_SANDBOX_LIMITS
+from hagent_app.settings.model import (
+    DEFAULT_SANDBOX_LIMITS,
+    DEFAULT_SANDBOX_MEMORY_GUARD,
+)
 from hagent_app.tools.base import ToolUnavailableError
 
 if TYPE_CHECKING:
@@ -71,9 +75,13 @@ class SandboxComponent:
         *,
         settings_limits: Callable[[], Mapping[str, Any]] | None = None,
         min_free_disk_mb: Callable[[], int | None] | None = None,
+        memory_guard: Callable[[], Mapping[str, int]] | None = None,
         runtime: Runtime | None = None,
     ) -> None:
         self._runtime = runtime
+        # The setting ``sandbox_memory_guard`` (TASK-189).
+        self._memory_guard_setting = memory_guard
+        self.memory_guard: HostMemoryGuard | None = None
         self._settings_limits = settings_limits
         self._min_free_disk_mb = min_free_disk_mb
         self.handle = SandboxHandle(settings_limits)
@@ -82,18 +90,33 @@ class SandboxComponent:
         self.sweep_seconds = SWEEP_SECONDS
 
     async def start(self, ctx: AppContext) -> None:
-        """Build the service and run the probe once."""
+        """Build the service, start the host memory guard and run the probe
+        once."""
+        self.memory_guard = HostMemoryGuard(self._thresholds)
+        self.memory_guard.start()
         sandbox = Sandbox(
             SandboxUids(ctx.db),
             ctx.config.data_dir,
             self._runtime,
             min_free_disk_mb=self._min_free_disk_mb,
+            memory_guard=self.memory_guard,
         )
         self.handle.sandbox = sandbox
         # Scratch folders of rule scripts that a stopped app left.
         await asyncio.to_thread(sandbox.clear_scratch)
         self._sweeper = asyncio.create_task(self._sweep(sandbox))
         await sandbox.probe()
+
+    def _thresholds(self) -> Thresholds:
+        """The thresholds of the host memory guard: the setting, else the
+        defaults. The guard thread calls it once each second."""
+        values = dict(DEFAULT_SANDBOX_MEMORY_GUARD)
+        if self._memory_guard_setting is not None:
+            values.update(self._memory_guard_setting())
+        return Thresholds(
+            min_available_mb=values["min_available_mb"],
+            pressure_percent=values["pressure_percent"],
+        )
 
     async def _sweep(self, sandbox: Sandbox) -> None:
         """Remove old scratch folders that a run could not remove."""
@@ -116,6 +139,9 @@ class SandboxComponent:
             with contextlib.suppress(asyncio.CancelledError):
                 await self._sweeper
             self._sweeper = None
+        if self.memory_guard is not None:
+            await asyncio.to_thread(self.memory_guard.close)
+            self.memory_guard = None
         self.handle.sandbox = None
 
     def routes(self) -> list[web.RouteDef]:
@@ -139,6 +165,18 @@ class SandboxComponent:
                 for name, default in DEFAULT_SANDBOX_LIMITS.items()
             },
             "min_free_disk_mb": sandbox.min_free_disk_bytes() // MIB,
+            "memory_guard": self._guard_view(),
+        }
+
+    def _guard_view(self) -> dict[str, Any]:
+        """The thresholds of the host memory guard and its stops since the
+        start of the app (TASK-189)."""
+        thresholds = self._thresholds()
+        guard = self.memory_guard
+        return {
+            "min_available_mb": thresholds.min_available_mb,
+            "pressure_percent": thresholds.pressure_percent,
+            "stops": 0 if guard is None else guard.stops,
         }
 
     async def _status(self, request: web.Request) -> web.Response:

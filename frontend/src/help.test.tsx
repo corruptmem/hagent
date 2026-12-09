@@ -144,6 +144,7 @@ function settings(): SettingsResponse {
       },
       pipeline_retention: { turn_days: 30, turns_per_agent: 2000 },
       database_warning_mb: 4096,
+      sandbox_memory_guard: { min_available_mb: 256, pressure_percent: 20 },
       sandbox_min_free_disk_mb: 1024,
       rule_backtest_cases: 50,
       rule_backtest_seconds: 120,

@@ -261,7 +261,10 @@ one harness reads the settings of the harness of the agent. Examples are
 the turn runner of a manual compaction (`/compact`) and the check of a
 decision model. The other settings are **general
 settings**: the provider keys, prices and routing, the low credit warning,
-the budget of calls of no agent and the pin notices. Each harness has a
+the budget of calls of no agent and the pin notices. The database size
+warning and the host memory guard of the sandbox are general settings too:
+the app has one database, and the host has one memory, for all harnesses
+(TASK-219, TASK-189). Each harness has a
 daily budget: the meter charges each call of an agent to the agent, to
 its ancestors and to the harness of the agent. A spent harness budget
 stops only the agents of that harness. The frontend builds the agent screens, the New agent button
@@ -4424,6 +4427,23 @@ tested the design below in a container with the Supervisor settings.
   the launcher saw, and what the code can change. The wording is constant
   for each limit, so the prompt cache stays stable. A note from
   `limit_hint` says "from the error text" and "probably".
+  A one-off worker of `code.test_invoke` gets the same notes (TASK-190).
+- Host memory guard (TASK-189): the limits of one run cannot protect the
+  host when several runs go at once. A thread of the app reads the
+  available memory (`MemAvailable`) and the memory pressure (PSI `full
+  avg10`) of the host each second. When the host is short of memory
+  (general setting `sandbox_memory_guard`, defaults 256 MiB and 20 %), it
+  stops the guarded run with the most private memory, with the limit
+  `host_memory` and a note. The guarded runs are the workspace runs, the
+  commands of a code agent and the one-off workers. The guard never stops
+  a live worker, a rule run or an environment check. Reason: a stop there
+  is the fault of the host, not of the agent code, but it would count as
+  a failed invocation or rule, and could start a fix wake or a rollback
+  (section 7.5). A run below 64 MiB does not stop. After a stop the guard
+  waits at least 5 s, and a second stop for pressure needs one reading
+  below the threshold first. The guard is a thread, not a task of the
+  event loop, so it still works when the host swaps and the loop stalls.
+  It scans `/proc` only when the host is short of memory.
 - One run at a time for each outer UID (TASK-187): RLIMIT_NPROC counts
   every task of a UID, so two runs of one UID would share one limit. The
   workspace runs, the scratch runs, the commands of a code agent and the
