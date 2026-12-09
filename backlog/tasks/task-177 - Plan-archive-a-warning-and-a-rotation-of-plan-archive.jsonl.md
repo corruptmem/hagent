@@ -1,10 +1,10 @@
 ---
 id: TASK-177
 title: 'Plan archive: a warning and a rotation of plan-archive.jsonl'
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-06 12:45'
-updated_date: '2026-12-09 03:10'
+updated_date: '2026-12-09 04:46'
 labels: []
 dependencies: []
 priority: low

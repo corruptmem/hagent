@@ -1,10 +1,10 @@
 ---
 id: TASK-211
 title: Fix the failing workspace eviction test (fails on main)
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-08 20:56'
-updated_date: '2026-12-09 04:15'
+updated_date: '2026-12-09 04:46'
 labels:
   - tests
 dependencies: []

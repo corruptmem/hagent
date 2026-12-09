@@ -1,10 +1,10 @@
 ---
 id: TASK-205
 title: 'git.commit: executable bit and symlinks'
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-07 16:33'
-updated_date: '2026-12-09 03:03'
+updated_date: '2026-12-09 04:46'
 labels: []
 dependencies: []
 priority: low
