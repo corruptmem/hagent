@@ -559,7 +559,7 @@ def turn_skills(
     selected = library_source(library)
     if selected is not None:
         sources.append(selected)
-    return cast("Skills[None]", Skills.combine(sources))
+    return cast("Skills[None]", Skills[None].combine(sources))
 
 
 def run_id(agent_id: str, turn_id: int) -> str:
@@ -2740,7 +2740,8 @@ class ConversationRunner:
         ran: list[dict[str, Any]] = []
         for turn in turns:
             try:
-                stopped = run_id(agent_id, int(turn))
+                # ty: the waker always writes turn_id (waker.py reads it with []).
+                stopped = run_id(agent_id, int(turn))  # ty: ignore[invalid-argument-type]
                 started = await store.list_unresolved_tool_effects(run_id=stopped)
                 rows = await self.parts.db.run(
                     functools.partial(turn_rows.tool_calls, ident=stopped)

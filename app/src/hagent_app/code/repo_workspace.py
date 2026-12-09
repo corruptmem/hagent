@@ -222,7 +222,8 @@ class RepoFiles(TreeBackend):
         async with self._lock:
             yield owner
 
-    async def write_bytes(self, path: str, data: bytes) -> None:  # type: ignore[override]
+    # ty: the read-only base raises on a write (Never); this backend writes.
+    async def write_bytes(self, path: str, data: bytes) -> None:  # type: ignore[override]  # ty: ignore[incompatible-method-override]
         parts = writable_parts(path)
         if len(data) > MAX_WRITE_BYTES:
             msg = f"the file has {len(data)} bytes; the most is {MAX_WRITE_BYTES}"
@@ -237,7 +238,8 @@ class RepoFiles(TreeBackend):
             except tree_files.TreeError as err:
                 raise PermissionError(str(err)) from err
 
-    async def make_dir(self, path: str) -> None:  # type: ignore[override]
+    # ty: the read-only base raises on a write (Never); this backend writes.
+    async def make_dir(self, path: str) -> None:  # type: ignore[override]  # ty: ignore[incompatible-method-override]
         parts = writable_parts(path)
         name = "/".join(parts)
         async with self._changing() as owner:
@@ -248,7 +250,8 @@ class RepoFiles(TreeBackend):
                 msg = f"cannot make the folder {path}: {err.strerror}"
                 raise PermissionError(msg) from err
 
-    async def remove(self, path: str) -> None:  # type: ignore[override]
+    # ty: the read-only base raises on a write (Never); this backend writes.
+    async def remove(self, path: str) -> None:  # type: ignore[override]  # ty: ignore[incompatible-method-override]
         parts = writable_parts(path)
         name = "/".join(parts)
         async with self._changing():

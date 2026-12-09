@@ -1241,7 +1241,8 @@ class SchedulerComponent:
     async def list_public(self, agent_id: str, kind: str) -> list[dict[str, Any]]:
         """The items of one kind that the agent owns, for ``self.list``."""
         items = await self._db.run(
-            lambda c: store.list_items(c, agent_id=agent_id, kind=kind)  # type: ignore[arg-type]
+            # ty: the state store sends only the kind of the scheduler here.
+            lambda c: store.list_items(c, agent_id=agent_id, kind=kind)  # type: ignore[arg-type]  # ty: ignore[invalid-argument-type]
         )
         return [self._public(item) for item in items]
 
@@ -1324,7 +1325,8 @@ class SchedulerComponent:
             return store.insert_item(
                 conn,
                 agent_id=agent_id,
-                kind=kind,  # type: ignore[arg-type]
+                # ty: the state store sends only the kind of the scheduler here.
+                kind=kind,  # type: ignore[arg-type]  # ty: ignore[invalid-argument-type]
                 spec=spec,
                 run_at=run_at,
                 limit=limit,

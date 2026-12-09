@@ -94,7 +94,8 @@ def last_turn(conn: sqlite3.Connection, agent_id: str) -> dict[str, Any] | None:
 def _seconds(started_at: str, finished_at: str) -> float:
     start = datetime.fromisoformat(started_at)
     end = datetime.fromisoformat(finished_at)
-    return max(0.0, (end - start).total_seconds())
+    # ty: a naive and an aware time raise TypeError; duration_data skips that row.
+    return max(0.0, (end - start).total_seconds())  # ty: ignore[unsupported-operator]
 
 
 def kind_of(source: str) -> str:

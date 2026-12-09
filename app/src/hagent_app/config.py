@@ -64,7 +64,8 @@ class Config:
         if not isinstance(raw, Mapping):
             msg = f"option {name!r} must be an object"
             raise ConfigError(msg)
-        known = {f.name for f in fields(cls)}  # type: ignore[arg-type]
+        # ty: each caller gives a dataclass; the type parameter has no dataclass bound.
+        known = {f.name for f in fields(cls)}  # type: ignore[arg-type]  # ty: ignore[invalid-argument-type]
         unknown = set(raw) - known
         if unknown:
             msg = f"unknown keys in option {name!r}: {sorted(unknown)}"

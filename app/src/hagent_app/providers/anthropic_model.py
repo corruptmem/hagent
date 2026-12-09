@@ -146,7 +146,8 @@ def output_limit(model: str, limit: int, effort: str | None = None) -> int:
     if maximum is not None:
         value = min(limit, maximum)
     else:
-        value = min(limit, default_max_tokens(thinking, profile))  # type: ignore[arg-type]
+        # ty: the profile is a plain dict with the AnthropicModelProfile keys.
+        value = min(limit, default_max_tokens(thinking, profile))  # type: ignore[arg-type]  # ty: ignore[invalid-argument-type]
     if budget:
         value = max(value, budget + _MIN_TOKENS_AFTER_THINKING_BUDGET)
     return value if maximum is None else min(value, maximum)

@@ -20,6 +20,7 @@ The rows exist only in hagent. No row reaches HA.
 
 from __future__ import annotations
 
+import builtins
 import json
 import sqlite3
 from collections.abc import Collection, Mapping, Sequence
@@ -392,7 +393,7 @@ class ShadowLog:
 
     async def would_be_writes(
         self, agent_id: str, entity_ids: Collection[str], now: datetime
-    ) -> list[WouldBeWrite]:
+    ) -> builtins.list[WouldBeWrite]:
         """The would-be service calls of the overlay (``overlay_writes``)."""
         ids = frozenset(entity_ids)
         return await self._db.run(
@@ -433,6 +434,8 @@ class ShadowLog:
             )
         )
 
-    async def list(self, query: ShadowQuery) -> list[dict[str, Any]]:
+    # The method `list` shadows the builtin in the annotations of the class
+    # body, so they name `builtins.list`.
+    async def list(self, query: ShadowQuery) -> builtins.list[dict[str, Any]]:
         """The would-be writes that match ``query``, newest first."""
         return await self._db.run(lambda conn: list_writes(conn, query))

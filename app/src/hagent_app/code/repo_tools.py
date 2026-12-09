@@ -301,7 +301,8 @@ class GatedFileSystem(FileSystem[None]):
     gate: Gate | None = field(default=None, kw_only=True)
     files: Workspace | None = field(default=None, kw_only=True)
 
-    def get_toolset(self) -> AbstractToolset[None]:  # type: ignore[override]
+    # ty: the gate wraps the upstream toolset, so the return type is wider.
+    def get_toolset(self) -> AbstractToolset[None]:  # type: ignore[override]  # ty: ignore[incompatible-method-override]
         return GatedToolset(
             FileReads(super().get_toolset()),
             gate=self.gate,
@@ -319,7 +320,8 @@ class GatedShell(Shell[None]):
     gate: Gate | None = field(default=None, kw_only=True)
     commands: Workspace | None = field(default=None, kw_only=True)
 
-    def get_toolset(self) -> AbstractToolset[None]:  # type: ignore[override]
+    # ty: the gate wraps the upstream toolset, so the return type is wider.
+    def get_toolset(self) -> AbstractToolset[None]:  # type: ignore[override]  # ty: ignore[incompatible-method-override]
         return GatedToolset(
             super().get_toolset(),
             gate=self.gate,

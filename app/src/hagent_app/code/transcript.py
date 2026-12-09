@@ -1333,8 +1333,8 @@ class TranscriptReader:
         read = await asyncio.to_thread(self._read_sync, record, turn["id"], running)
         # An ended turn with a mark reads the same each time, also when it
         # has no step (a failed turn): only an unreadable read stays out.
-        if key is not None and read.state != "unreadable":
-            self._cache.put(key, read)  # type: ignore[union-attr]
+        if key is not None and self._cache is not None and read.state != "unreadable":
+            self._cache.put(key, read)
         return read
 
     def _read_sync(self, record: RunRecord, turn_id: Any, running: bool) -> _Read:

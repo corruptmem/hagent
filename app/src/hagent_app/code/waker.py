@@ -824,7 +824,8 @@ def _quiet_success(fp: FingerprintRow, at: str, quiet: timedelta) -> bool:
         return False
     else:
         since = fp.adopted_at
-    return datetime.fromisoformat(at) - datetime.fromisoformat(since) >= quiet
+    # ty: the waker writes each time as aware UTC ISO text, so both are aware.
+    return datetime.fromisoformat(at) - datetime.fromisoformat(since) >= quiet  # ty: ignore[unsupported-operator]
 
 
 def _issues_turns(
