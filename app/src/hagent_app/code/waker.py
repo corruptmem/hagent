@@ -58,6 +58,16 @@ conversation turn only for them:
   notification only. The failures still wake the agent. The issue clears
   when the row goes after 24 quiet hours, or when the operator clears it
   (``unblock``).
+- **Fingerprint churn** (TASK-202). Agent code that changes its failure
+  fingerprint after each reload never reaches the count above. At the
+  start of each issues turn, the app reads the issues turns of the last
+  ``QUIET_RESET`` (``churn_streak``). After ``REPAIR_AFTER`` turns in a row
+  that reloaded the code, each followed by an issues turn with no fewer
+  failure fingerprints and a new one, the app raises the repair issue for
+  the agent: the reserved fingerprint ``CHURN_FINGERPRINT`` gets a repair
+  issue. Each later issues turn keeps it. It clears after ``QUIET_RESET``
+  with no issues turn, or by ``unblock``. After ``unblock`` the count
+  starts again after the turn that raised the issue (``failed_turn``).
 - **Lost turns.** A turn that fails or that the app stop interrupts puts
   its chat messages back into the pending wake: they
   come only once. The next tick retries them, not the end of the failed
@@ -190,11 +200,13 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import json
 import logging
 from collections.abc import Awaitable, Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta, tzinfo
+from itertools import pairwise
 from typing import TYPE_CHECKING, Any, Protocol
 
 from hagent_app import json_text
@@ -292,6 +304,11 @@ REPAIR_AFTER = 3
 # A fingerprint with no failure for this time starts again: its deliveries,
 # its failed fix attempts and its repair issue go.
 QUIET_RESET = timedelta(hours=24)
+# The reserved fingerprint of the repair issue for fingerprint churn
+# (TASK-202): issues turns that reload the code, while the count of failure
+# fingerprints does not fall and new fingerprints come. Agent code cannot
+# make it: an agent fingerprint starts with its failure kind.
+CHURN_FINGERPRINT = "churn:issues_turns"
 
 # Fingerprints of failures on the side of the app, not of the agent code.
 # A conversation turn cannot fix them, so they add no wake reason.
@@ -808,6 +825,100 @@ def _quiet_success(fp: FingerprintRow, at: str, quiet: timedelta) -> bool:
     else:
         since = fp.adopted_at
     return datetime.fromisoformat(at) - datetime.fromisoformat(since) >= quiet
+
+
+def _issues_turns(
+    conn: sqlite3.Connection,
+    agent_id: str,
+    turn_id: int,
+    since: str,
+    min_id: int = 0,
+) -> list[tuple[frozenset[str], bool]]:
+    """The issues turns of an agent up to ``turn_id`` that started at
+    ``since`` or later, newest first, at most ``REPAIR_AFTER`` + 1: the
+    failure fingerprints of each wake and whether the turn reloaded the
+    code (TASK-202). Only turns with an id above ``min_id`` count."""
+    rows = conn.execute(
+        "SELECT wake, reloaded FROM code_turns WHERE agent_id = ? AND id <= ? "
+        "AND id > ? AND started_at >= ? "
+        "AND json_array_length(wake, '$.failures') > 0 "
+        "ORDER BY id DESC LIMIT ?",
+        (agent_id, turn_id, min_id, since, REPAIR_AFTER + 1),
+    ).fetchall()
+    found: list[tuple[frozenset[str], bool]] = []
+    for wake, reloaded in rows:
+        failures = json.loads(wake).get("failures") or []
+        names = frozenset(str(f.get("fingerprint")) for f in failures)
+        found.append((names, bool(reloaded)))
+    return found
+
+
+def churn_streak(turns: Sequence[tuple[frozenset[str], bool]]) -> int:
+    """The issues turns in a row, newest first, that did not reduce the
+    failures with a reload (TASK-202). One pair of turns counts when the
+    older turn reloaded the code, and the newer turn has at least as many
+    failure fingerprints and at least one new fingerprint. A newer turn
+    with only old fingerprints is the case of the repair count of each
+    fingerprint (``_failed_again``)."""
+    streak = 0
+    for (newer, _), (older, reloaded) in pairwise(turns):
+        if not reloaded or len(newer) < len(older) or newer <= older:
+            break
+        streak += 1
+    return streak
+
+
+def _churn(
+    conn: sqlite3.Connection, agent_id: str, turn_id: int, wake: Wake, now: datetime
+) -> _Intake:
+    """Check the fingerprint churn of an agent at the start of its turn
+    ``turn_id`` with ``wake`` (TASK-202). Only an issues turn (a wake with
+    failures) changes something. After ``REPAIR_AFTER`` issues turns in a
+    row (``churn_streak``), raise the repair issue of the agent: a row of
+    ``CHURN_FINGERPRINT`` with a repair issue. Each later issues turn keeps
+    the issue. It clears after ``QUIET_RESET`` with no issues turn, or when
+    the operator clears it. After an operator clear the row stays with no
+    repair issue. The streak then counts only the issues turns after the
+    turn that raised the issue (``failed_turn``), so the churn raises the
+    issue again. Call it in the transaction of the turn start."""
+    intake = _Intake()
+    if not wake.failures:
+        return intake
+    at = now.isoformat()
+    since = (now - QUIET_RESET).isoformat()
+    fp = wake_store.get_fingerprint(conn, agent_id, CHURN_FINGERPRINT)
+    if fp is not None and fp.last_at < since:
+        wake_store.delete_fingerprint(conn, agent_id, CHURN_FINGERPRINT)
+        intake.cleared = fp.blocked_at is not None
+        fp = None
+    if fp is not None and fp.blocked_at is not None:
+        fp.last_at = at
+        fp.blocked_count += 1
+        wake_store.put_fingerprint(conn, fp)
+        return intake
+    min_id = 0 if fp is None or fp.failed_turn is None else fp.failed_turn
+    streak = churn_streak(_issues_turns(conn, agent_id, turn_id, since, min_id))
+    if streak < REPAIR_AFTER:
+        if fp is not None:
+            # Cleared by the operator: keep the row fresh, so that
+            # ``failed_turn`` stays the lower bound of the streak.
+            fp.last_at = at
+            wake_store.put_fingerprint(conn, fp)
+        return intake
+    wake_store.put_fingerprint(
+        conn,
+        FingerprintRow(
+            agent_id,
+            CHURN_FINGERPRINT,
+            failed_attempts=REPAIR_AFTER,
+            failed_turn=turn_id,
+            blocked_at=at,
+            blocked_count=1,
+            last_at=at,
+        ),
+    )
+    intake.blocked = True
+    return intake
 
 
 def provider_wait(retries: int, retry_after: float | None = None) -> timedelta:
@@ -1432,6 +1543,12 @@ class Waker:
             return None
         return {"state": wait.state, "reason": wait.reason, "turn_id": wait.turn_id}
 
+    def chat_operator(self, invocation_id: str) -> bool:
+        """True when the waiting chat message carries the typed operator
+        flag (TASK-142). The budget status of the chat reads it (TASK-199)."""
+        wait = self._chats.get(invocation_id)
+        return wait is not None and wait.operator
+
     def forget_chat(self, invocation_id: str) -> None:
         """Drop the ticket of a chat message (its caller stopped waiting).
         The message stays in the wake."""
@@ -1676,9 +1793,11 @@ class Waker:
         operator = budget == "operator"
         now = self.parts.now()
         waiting = False
+        # The fingerprint churn check of an issues turn (TASK-202).
+        churn = _Intake()
 
         def take(conn: sqlite3.Connection) -> _Started | None:
-            nonlocal waiting
+            nonlocal waiting, churn
             with transaction(conn):
                 row = wake_store.load(conn, agent_id)
                 if row.wake.empty() or not _still_on(conn, agent_id):
@@ -1706,6 +1825,7 @@ class Waker:
                     # here.
                     return None
                 turn_id = wake_store.start_turn(conn, agent_id, now.isoformat(), turn)
+                churn = _churn(conn, agent_id, turn_id, turn, now)
                 return _Started(
                     turn_id,
                     turn,
@@ -1739,7 +1859,22 @@ class Waker:
                 self._hold_unflagged(agent_id)
             state.task = asyncio.ensure_future(self._run(agent, starter, started))
         self._publish(agent_id, "turn_started")
+        await self._churn_changed(agent_id, churn)
         return True
+
+    async def _churn_changed(self, agent_id: str, churn: _Intake) -> None:
+        """Publish a change of the churn repair issue (TASK-202)."""
+        if churn.blocked:
+            _LOG.warning(
+                "code agent %s: %d issues turns reloaded the code and did not "
+                "reduce the failures; the app raises a repair issue, and the "
+                "agent keeps going",
+                agent_id,
+                REPAIR_AFTER,
+            )
+        if churn.blocked or churn.cleared:
+            await self._reload_blocked(agent_id)
+            self._publish(agent_id, "blocked" if churn.blocked else "unblocked")
 
     async def deliver(self, agent_id: str, turn_id: int) -> Wake | None:
         """Take the pending reasons of an agent into its running turn

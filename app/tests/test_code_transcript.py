@@ -512,6 +512,47 @@ async def api(rig: Rig) -> AsyncIterator[Api]:
         yield Api(rig, client, flag)
 
 
+async def test_a_pending_chat_message_names_the_budget_that_blocks_it(
+    rig: Rig,
+) -> None:
+    """TASK-199: while a spent budget blocks the turn, each message of the
+    pending wake names that budget. An operator message asks with its flag.
+    The field goes away when the budget is free."""
+    agent = await rig.agent()
+    wake = Wake()
+    wake.add_chat({"text": "plain", "invocation_id": "a" * 32, "at": "x"})
+    wake.add_chat(
+        {"text": "flagged", "invocation_id": "b" * 32, "at": "y", "operator": True}
+    )
+    row = wake_store.WakeRow(wake, None, None)
+    now = datetime.now(UTC).isoformat()
+    await rig.h.db.run(lambda c: wake_store.save(c, agent.id, row, now))
+    agent_budget = {"scope": "agent", "agent_id": agent.id, "budget_usd": 1.0,
+                    "spent_usd": 1.0, "needed_usd": 0.02}  # fmt: skip
+    asked: list[tuple[str, bool]] = []
+    spent = {"on": True}
+
+    async def budget_wait(agent_id: str, operator: bool) -> dict[str, Any] | None:
+        asked.append((agent_id, operator))
+        return agent_budget if spent["on"] and not operator else None
+
+    transcript = TranscriptApi(
+        lambda: rig.h.db, lambda: rig.repos, lambda: None, lambda: True
+    )
+    transcript.budget_wait = lambda: budget_wait
+    http = HttpServer(host="127.0.0.1", port=0)
+    http.add_routes(transcript.routes())
+    async with TestClient(TestServer(http.make_app())) as client:
+        data = await (await client.get(_path(agent))).json()
+        plain, flagged = data["pending_chat"]
+        assert plain["budget"] == agent_budget
+        assert "budget" not in flagged
+        assert sorted(asked) == [(agent.id, False), (agent.id, True)]
+        spent["on"] = False
+        data = await (await client.get(_path(agent))).json()
+        assert all("budget" not in m for m in data["pending_chat"])
+
+
 def _path(agent: Agent, rest: str = "") -> str:
     return f"/api/agents/{agent.id}/conversation{rest}"
 

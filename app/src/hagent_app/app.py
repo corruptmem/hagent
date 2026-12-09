@@ -155,6 +155,9 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
     from hagent_app.providers.api import (  # noqa: PLC0415 - import cycle
         catalogue_listing,
     )
+    from hagent_app.providers.meter import (  # noqa: PLC0415 - import cycle
+        blocking_budget,
+    )
     from hagent_app.router import (  # noqa: PLC0415 - import cycle
         RetryingChatModels,
         RouterComponent,
@@ -453,7 +456,14 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
             return Decimal(0)
         return (await providers.meter.harness_state(agent_id)).remaining_usd
 
+    async def budget_wait(agent_id: str, operator: bool) -> dict[str, Any] | None:
+        # The budget that a waiting chat message shows (TASK-199).
+        spent = await providers.meter.spent_budgets(agent_id)
+        found = blocking_budget(spent, operator=operator)
+        return None if found is None else found.wait_data()
+
     code.budget_left = agent_left
+    code.budget_wait = budget_wait
     code.operator_left = operator_left
     code.holds = _LazyHolds(providers)
     code.cache_table = providers.cache_table
@@ -511,6 +521,8 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
     # The conversation transcript of code agents redacts the same values.
     code.secrets = inspect_secrets
     chat.code_state = code.chat_state
+    chat.code_operator = code.chat_operator
+    chat.budget_wait = budget_wait
     # The checks of the model choice of a chat message (TASK-161).
     chat.model_check = ModelChoiceCheck(
         known=providers.model_known,

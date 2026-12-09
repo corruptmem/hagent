@@ -22,6 +22,7 @@ import asyncio
 import json
 from collections.abc import AsyncIterator, Callable
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
@@ -44,6 +45,7 @@ from hagent_app.code.waker import (
     Waker,
 )
 from hagent_app.config import Config
+from hagent_app.providers.meter import SpentBudget, blocking_budget
 from hagent_app.router import store as router_store
 from hagent_app.router.api import test_json as body_of
 from hagent_app.router.component import RouterComponent
@@ -311,28 +313,97 @@ async def test_the_reply_of_the_turn_shows_in_the_chat_timeline(wenv: Env) -> No
 
 async def test_the_timeline_marks_a_waiting_chat_message_as_pending() -> None:
     """The chat API adds the turn state of a code agent message: a message
-    that waits shows ``pending`` with its reason."""
+    that waits shows ``pending`` with its reason. While a spent budget
+    blocks it, ``code_turn.budget`` names the budget (TASK-199)."""
+    spent = {"scope": "installation", "budget_usd": 5.0, "spent_usd": 5.0}
 
     @dataclass
     class Component:
         states: dict[str, dict[str, Any]]
+        budgets: dict[str, dict[str, Any]]
 
         def pending(self, ident: str) -> dict[str, Any] | None:
             return self.states.get(ident)
 
+        async def blocking_budget(
+            self,
+            agent_id: str,
+            ident: str,
+            cache: dict[bool, dict[str, Any] | None] | None = None,
+        ) -> dict[str, Any] | None:
+            assert agent_id == "agent-1"
+            assert cache is not None
+            return self.budgets.get(ident)
+
     held = {"state": "pending", "reason": "budget", "turn_id": None}
+    waits = {"state": "pending", "reason": "a turn runs", "turn_id": None}
     running = {"state": "running", "reason": None, "turn_id": 3}
-    api = ChatApi(Component({"a": held, "b": running}))  # type: ignore[arg-type]
+    component = Component(
+        {"a": held, "b": running, "d": waits}, {"a": spent, "b": spent}
+    )
+    api = ChatApi(component)  # type: ignore[arg-type]
     entries: list[dict[str, Any]] = [
         {"invocation_id": "a", "source": "chat", "status": "running"},
         {"invocation_id": "b", "source": "chat", "status": "running"},
         {"invocation_id": "c", "source": "chat", "status": "ok"},
+        {"invocation_id": "d", "source": "chat", "status": "running"},
     ]
-    api._code_states(entries)
-    assert [e["status"] for e in entries] == ["pending", "running", "ok"]
-    assert entries[0]["code_turn"] == held
+    await api._code_states("agent-1", entries)
+    assert [e["status"] for e in entries] == ["pending", "running", "ok", "pending"]
+    assert entries[0]["code_turn"] == {**held, "budget": spent}
+    # A running turn shows no budget wait.
     assert entries[1]["code_turn"] == running
     assert "code_turn" not in entries[2]
+    # No spent budget: the normal state, with no budget.
+    assert entries[3]["code_turn"] == waits
+
+
+async def test_one_timeline_read_reads_the_budgets_once_for_each_flag() -> None:
+    """TASK-199 (review N1): the chat component keeps the blocking budget of
+    each operator flag in the cache of one timeline read."""
+    from hagent_app.chat.component import ChatComponent  # noqa: PLC0415
+
+    calls: list[tuple[str, bool]] = []
+
+    async def wait(agent_id: str, operator: bool) -> dict[str, Any] | None:
+        calls.append((agent_id, operator))
+        return {"scope": "installation"} if operator else None
+
+    chat = ChatComponent(None, None)  # type: ignore[arg-type]
+    chat.budget_wait = wait
+    chat.code_operator = lambda ident: ident.startswith("op")
+    cache: dict[bool, dict[str, Any] | None] = {}
+    for ident in ["a", "b", "op1", "c", "op2"]:
+        found = await chat.blocking_budget("agent-1", ident, cache)
+        assert found == ({"scope": "installation"} if ident.startswith("op") else None)
+    assert calls == [("agent-1", False), ("agent-1", True)]
+    # With no cache, each call reads the budgets.
+    await chat.blocking_budget("agent-1", "a")
+    assert len(calls) == 3
+
+
+def test_the_installation_budget_wins_and_an_operator_skips_agent_budgets() -> None:
+    """TASK-199: the chat shows the installation budget when both budgets
+    are spent. An operator message waits only for the installation."""
+    day = "2026-12-07"
+    resets = datetime(2026, 12, 8, tzinfo=UTC)
+    need = Decimal("0.02")
+    own = SpentBudget("agent", "a1", day, Decimal(1), Decimal(1), need, resets)
+    whole = SpentBudget("installation", None, day, Decimal(5), Decimal(5), None, resets)
+    assert blocking_budget([own, whole], operator=False) is whole
+    assert blocking_budget([own], operator=False) is own
+    assert blocking_budget([own], operator=True) is None
+    assert blocking_budget([own, whole], operator=True) is whole
+    assert blocking_budget([], operator=False) is None
+    assert own.wait_data() == {
+        "scope": "agent",
+        "agent_id": "a1",
+        "budget_usd": 1.0,
+        "spent_usd": 1.0,
+        "needed_usd": 0.02,
+        "resets_at": "2026-12-08T00:00:00+00:00",
+    }
+    assert "needed_usd" not in whole.wait_data()
 
 
 async def test_a_restart_keeps_a_waiting_chat_message(wenv: Env) -> None:

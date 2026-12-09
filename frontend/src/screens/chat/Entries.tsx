@@ -2,12 +2,14 @@ import { plainLine } from "./plainLine";
 import { reviewWords } from "../inspect/reviewText";
 import { memo, useState, type ReactNode } from "react";
 import type {
+  BudgetWait,
   ChatEntry,
   ChatEpochMarker,
   ChatMessage,
   ChatToolCall,
 } from "../../api/types";
-import { OPEN, STATUS } from "./entryInfo";
+import { OPEN, STATUS, budgetWaitLabel } from "./entryInfo";
+import { BudgetWaitNote } from "./BudgetWait";
 import { TriggerCard } from "./TriggerCard";
 import { asTrigger } from "./trigger";
 import { SentMessages } from "./PeerMessages";
@@ -82,8 +84,17 @@ const Disclosure = LazyDetails;
  * The status of a turn in its footer. A finished turn ("Done") shows no
  * chip: only a screen reader reads the word (task-56).
  */
-function TurnStatus({ status }: { status: ChatMessage["status"] }) {
-  const [label, tone] = STATUS[status];
+function TurnStatus({
+  status,
+  budget,
+}: {
+  status: ChatMessage["status"];
+  budget?: BudgetWait | null | undefined;
+}) {
+  const [normal, tone] = STATUS[status];
+  // A pending message that a spent budget blocks names it (TASK-199).
+  const label =
+    status === "pending" && budget ? budgetWaitLabel(budget) : normal;
   if (status === "ok") return <span className="visually-hidden">{label}</span>;
   return (
     <>
@@ -126,7 +137,10 @@ function MessageRow({ message }: { message: ChatMessage }) {
         <ToolCalls calls={message.tool_calls} />
         <Reply message={message} />
         <div className="chat-meta chat-foot">
-          <TurnStatus status={message.status} />
+          <TurnStatus
+            status={message.status}
+            budget={message.code_turn?.budget}
+          />
           <Clock value={message.finished_at} />
           <span>{formatUsd(message.cost_usd)}</span>
           <InvocationLink invocationId={message.invocation_id}>
@@ -390,6 +404,14 @@ function Reply({ message }: { message: ChatMessage }) {
         : null);
     return (
       <p className="error">The turn failed{detail ? `: ${detail}` : "."}</p>
+    );
+  }
+  if (message.status === "pending" && message.code_turn?.budget) {
+    // A spent daily budget blocks the turn (TASK-199).
+    return (
+      <p className="muted">
+        <BudgetWaitNote budget={message.code_turn.budget} />
+      </p>
     );
   }
   if (message.status === "pending") {

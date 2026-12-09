@@ -51,12 +51,17 @@ class _Pending:
     def pending(self, ident: str) -> dict[str, Any] | None:
         return self.env.waker.chat_state(ident)
 
+    async def blocking_budget(
+        self, _agent_id: str, _ident: str, _cache: object = None
+    ) -> None:
+        return None
+
 
 async def _statuses(env: Env, agent_id: str) -> dict[str, str]:
     """The status of each chat message as the chat API shows it."""
     page = await env.db.run(lambda c: queries.timeline(c, agent_id, None, 20))
     entries: list[dict[str, Any]] = page["entries"]
-    ChatApi(_Pending(env))._code_states(entries)  # type: ignore[arg-type]
+    await ChatApi(_Pending(env))._code_states(agent_id, entries)  # type: ignore[arg-type]
     return {e["invocation_id"]: e["status"] for e in entries}
 
 

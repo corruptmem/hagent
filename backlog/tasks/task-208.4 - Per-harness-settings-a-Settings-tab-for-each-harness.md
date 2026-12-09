@@ -53,6 +53,16 @@ Branch harness-settings, commits cc1b710b, 45a55d8a, c6b50a2e (not merged). Sett
 Lead 2026-12-09 (from main): main has the code_retention setting (TASK-66.16) with help text but no field; frontend/src/help.test.tsx has NO_CONTROL_YET = {code_retention}. Give it a field on the code harness tab and remove the exemption.
 
 Fix round 2026-12-09 (commits 2639ac31, 7129eac0, branch harness-settings, not merged): merged main (code_retention is now code.code_retention with a Retention section on the Code tab; NO_CONTROL_YET removed; job chat_compaction). Review fixes: B1 revert keeps api_key rows; S1 turn runner reads job models and summary instructions by the agent's harness, pipeline has no job_models, code has summary_instructions; S2 code has decision_models, decision checks use the caller's harness; S3 backup INSERT OR REPLACE and revert drops the backup table; S4 notes corrected (no history rewrite); N1 subtitle, N3 changelog, N4 stacked job table on phones; N2 follow-up TASK-208.6. Whole app suite (one run, no -x): 5124 passed, 12 skipped, 74 failed. 73 failures were settings test doubles without a kind (fixed in 7129eac0; the 9 files re-run: 253 passed). 1 failure (test_code_snapshot_loss override count 6 vs 7) comes from main at merge time; main fixed it later in f5d76a6c. Cross-cutting tests 167 passed, 1 skipped; frontend check 659 passed.
+
+Follow-up from TASK-199 (batch 2 review S2). Apply it in the branch that merges second. TASK-199 shows the budget that blocks a queued chat message (BudgetWait). After 208.4, Meter.spent_budgets returns the harness budget with scope installation, agent_id null and a new field harness (the kind). blocking_budget needs no change. Changes:
+- frontend/src/api/types.ts: add harness?: string to BudgetWait.
+- frontend/src/help.ts (BUDGET_WAIT_TEXT.installation): change the text to "Waiting for more harness budget" and the link text to "Change the harness budget".
+- frontend/src/screens/chat/BudgetWait.tsx: when budget.harness is set, link to /settings with search={{ tab: budget.harness }}, as StatusPopover does.
+- app: pass harness in SpentBudget.wait_data() if 208.4 does not already add it to the JSON.
+- docs/api.md (code_turn.budget and pending_chat[].budget): name the harness budget and the harness field.
+- Update CodeChat.test and Transcript.test.
+- TASK-199 AC #2 then reads harness for installation.
+Batch 2 review finding S3 has no text in the findings; the verdict names S2 and S3 together. These items cover all of S2.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary

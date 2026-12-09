@@ -5,6 +5,7 @@ import {
   type Query,
 } from "@tanstack/react-query";
 import { request } from "./client";
+import type { BudgetWait } from "./types";
 
 // The conversation of a code agent as a transcript (TASK-72, docs/api.md
 // "Conversation of a code agent"). Its own module, so that the chat screen
@@ -267,6 +268,8 @@ export interface PendingChat {
   invocation_id: string | null;
   text: string | null;
   at: string | null;
+  /** The spent daily budget that blocks the message (TASK-199). */
+  budget?: BudgetWait | null;
 }
 
 /** One page of turns, oldest first. */

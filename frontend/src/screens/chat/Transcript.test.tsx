@@ -434,6 +434,43 @@ describe("chat of a code agent", () => {
     expect(screen.getByText(/waiting for a turn/)).toBeInTheDocument();
   });
 
+  it("names the budget that blocks a waiting message (TASK-199)", async () => {
+    transcriptApi(
+      codeAgent(),
+      page({
+        turns: [],
+        pending_chat: [
+          {
+            invocation_id: SENT,
+            text: "Are you there?",
+            at: null,
+            budget: {
+              scope: "installation",
+              budget_usd: 5,
+              spent_usd: 5,
+              needed_usd: 0.05,
+              resets_at: "2026-01-02T00:00:00Z",
+            },
+          },
+        ],
+      }),
+    );
+    renderApp(`/agents/${AGENT_ID}/chat`);
+    expect(await screen.findByText("Are you there?")).toBeInTheDocument();
+    expect(
+      screen.getByText(/waiting for more installation budget/),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/waiting for a turn/)).toBeNull();
+    expect(
+      screen.getByText(
+        /The next call needs \$0\.05\. Spent today: \$5 of \$5\./,
+      ),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("link", { name: "Change the installation budget" }),
+    ).toBeInTheDocument();
+  });
+
   it("sends a message and shows it until a turn holds it", async () => {
     const { calls } = transcriptApi(codeAgent(), page({ turns: [] }), (call) =>
       call.path === `/api/inspect/invocations/${SENT}`

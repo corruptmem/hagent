@@ -148,6 +148,7 @@ from hagent_app.code.work_log import OriginalKey, original_results
 from hagent_app.harness.kinds import CODE
 from hagent_app.http.errors import ApiError, json_response
 from hagent_app.pins import store as pin_store
+from hagent_app.providers.meter import BudgetWait
 from hagent_app.providers.prices import from_pusd
 from hagent_app.repos import brain
 
@@ -1539,8 +1540,10 @@ def _int(request: web.Request, name: str, low: int, high: int) -> int | None:
 class TranscriptApi:
     """The routes. Each callable gives its part after the app start:
     ``db`` the database, ``repos`` the repository service, ``waker`` the
-    wake service, ``code_agents`` the installation setting, and
-    ``secrets`` the values that a response must never show."""
+    wake service, ``code_agents`` the installation setting,
+    ``secrets`` the values that a response must never show, and
+    ``budget_wait`` the spent budget that blocks a waiting chat message
+    (TASK-199)."""
 
     def __init__(
         self,
@@ -1555,6 +1558,8 @@ class TranscriptApi:
         self._waker = waker
         self._code_agents = code_agents
         self._secrets = secrets
+        # The owner binds it after the construction.
+        self.budget_wait: Callable[[], BudgetWait | None] = lambda: None
         self._cache = PartCache()
 
     def routes(self) -> list[web.RouteDef]:
@@ -1790,14 +1795,7 @@ class TranscriptApi:
             {
                 "agent_id": agent_id,
                 "running": waker is not None and waker.running(agent_id),
-                "pending_chat": [
-                    {
-                        "invocation_id": m.get("invocation_id"),
-                        "text": m.get("text"),
-                        "at": m.get("at"),
-                    }
-                    for m in pending
-                ],
+                "pending_chat": await self._pending_chat(agent_id, pending),
                 "turns": turns,
                 # The chat messages of the agent with no turn (TASK-158),
                 # in the time span of the page.
@@ -1807,6 +1805,29 @@ class TranscriptApi:
                 "new_conversation_hint": hint,
             }
         )
+
+    async def _pending_chat(
+        self, agent_id: str, pending: Sequence[Mapping[str, Any]]
+    ) -> list[dict[str, Any]]:
+        """The chat messages of the pending wake. A message that a spent
+        daily budget blocks names that budget (``budget``, TASK-199)."""
+        wait = self.budget_wait()
+        found: dict[bool, dict[str, Any] | None] = {}
+        messages: list[dict[str, Any]] = []
+        for m in pending:
+            entry: dict[str, Any] = {
+                "invocation_id": m.get("invocation_id"),
+                "text": m.get("text"),
+                "at": m.get("at"),
+            }
+            if wait is not None:
+                operator = m.get("operator") is True
+                if operator not in found:
+                    found[operator] = await wait(agent_id, operator)
+                if found[operator] is not None:
+                    entry["budget"] = found[operator]
+            messages.append(entry)
+        return messages
 
     async def _row(
         self, request: web.Request

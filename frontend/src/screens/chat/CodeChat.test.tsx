@@ -69,6 +69,73 @@ describe("pending chat message of a code agent", () => {
     expect(screen.getByText("Fix the heating rule")).toBeInTheDocument();
   });
 
+  it("names the agent budget that blocks the turn (TASK-199)", async () => {
+    const agentId = "a".repeat(32);
+    await withClient(
+      <EntryView
+        entry={message({
+          code_turn: {
+            state: "pending",
+            reason: "a daily budget is spent",
+            turn_id: null,
+            budget: {
+              scope: "agent",
+              agent_id: agentId,
+              budget_usd: 1,
+              spent_usd: 1,
+              needed_usd: 0.02,
+              resets_at: "2026-01-02T00:00:00Z",
+            },
+          },
+        })}
+      />,
+    );
+    expect(
+      screen.getByText("Waiting for more agent budget"),
+    ).toBeInTheDocument();
+    expect(screen.queryByText("Waiting for a turn")).toBeNull();
+    expect(
+      screen.getByText(
+        /The next call needs \$0\.02\. Spent today: \$1 of \$1\./,
+      ),
+    ).toBeInTheDocument();
+    const link = screen.getByRole("link", { name: "Change the agent budget" });
+    expect(link.getAttribute("href")).toContain(`/agents/${agentId}/chat`);
+    expect(link.getAttribute("href")).toContain("view=definition");
+    expect(screen.queryByText(/hold/i)).toBeNull();
+  });
+
+  it("names the installation budget and links to Settings", async () => {
+    await withClient(
+      <EntryView
+        entry={message({
+          code_turn: {
+            state: "pending",
+            reason: null,
+            turn_id: null,
+            budget: {
+              scope: "installation",
+              budget_usd: 5,
+              spent_usd: 5.25,
+              resets_at: "2026-01-02T00:00:00Z",
+            },
+          },
+        })}
+      />,
+    );
+    expect(
+      screen.getByText("Waiting for more installation budget"),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText(/Spent today: \$5\.25 of \$5\./),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/next call needs/)).toBeNull();
+    const link = screen.getByRole("link", {
+      name: "Change the installation budget",
+    });
+    expect(link.getAttribute("href")).toContain("/settings");
+  });
+
   it("shows a default text without a reason", async () => {
     await withClient(<EntryView entry={message()} />);
     expect(
