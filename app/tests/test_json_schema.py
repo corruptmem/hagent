@@ -267,8 +267,8 @@ def test_the_pipeline_fails_closed_on_a_refused_result_schema() -> None:
     a schema that the app refuses. It never drops the check."""
     from types import SimpleNamespace  # noqa: PLC0415
 
+    from hagent_app.common.errors import ModelCallError  # noqa: PLC0415
     from hagent_app.pipeline.models import (  # noqa: PLC0415
-        ModelCallError,
         _result_validator,
     )
 

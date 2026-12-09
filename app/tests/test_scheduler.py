@@ -34,6 +34,7 @@ from hagent_app.tools import ToolContext, ToolResult, ToolsComponent
 from helpers.agents import definition
 from helpers.fake_ha import FakeHA
 from helpers.home import populate
+from helpers.router import with_pipeline_tools
 from helpers.wait import wait_until
 
 HEX = "0123456789abcdef" * 2
@@ -207,7 +208,7 @@ async def scheduler_env(
         options={"scheduler": {"timezone": "UTC", "own_write_hold_seconds": 1.0}},
     )
     events = ChangeEvents()
-    tools = ToolsComponent(events)
+    tools = with_pipeline_tools(ToolsComponent(events))
     router = router or FakeRouter()
     clock = clock or Clock()
     scheduler = SchedulerComponent(router, tools, events, clock=clock)

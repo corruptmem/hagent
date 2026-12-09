@@ -32,10 +32,11 @@ from hagent_app.pipeline.rules.python import (
     script_input,
 )
 from hagent_app.pipeline.rules.spec import PythonAction, RuleSpec
+from hagent_app.pipeline.stage import RuleRequest
+from hagent_app.pipeline.tools import ALL_TOOLS
 from hagent_app.providers.retry import RetryPolicy
 from hagent_app.router import store as router_store
 from hagent_app.router.models import InvocationRequest, InvocationResult
-from hagent_app.router.rules import RuleRequest
 from hagent_app.sandbox import service as sandbox_service
 from hagent_app.sandbox.component import SandboxComponent
 from hagent_app.sandbox.service import SCRATCH_MAX_AGE_SECONDS, EffectiveLimits, Sandbox
@@ -80,6 +81,7 @@ async def _env(tmp_path: Path, *, real: bool) -> AsyncIterator[Env]:
                 sandbox=sandbox,
             ),
             h.audit,
+            tools=ALL_TOOLS,
         )
         decisions = FakeDecisions()
         clock = Clock()

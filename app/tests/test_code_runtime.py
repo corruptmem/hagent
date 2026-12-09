@@ -41,7 +41,7 @@ from hagent_app.code.runtree import RUN_DIR
 from hagent_app.code.worker import Worker, WorkerConfig
 from hagent_app.config import Config
 from hagent_app.outputs.spec import OutputSpec
-from hagent_app.router import InvocationRequest, RouterComponent
+from hagent_app.router import InvocationRequest
 from hagent_app.router import store as router_store
 from hagent_app.sandbox.launcher import (
     SANDBOX_ENV,
@@ -54,6 +54,7 @@ from hagent_app.sandbox.launcher import (
 from hagent_app.sandbox.seccomp import seccomp_filter, userns_prefix
 from hagent_app.sandbox.service import SandboxUids, effective_limits
 from helpers.code import Rig, make_rig
+from helpers.router import make_router
 from helpers.wait import wait_until
 
 MIB = 1024 * 1024
@@ -1151,8 +1152,8 @@ def handle(inv):
     return {"response": "fine"}
 """),
     )
-    router = RouterComponent(turns=None)  # type: ignore[arg-type]
-    router.code = rig.runtime  # type: ignore[assignment]  # no chat or test here
+    router = make_router(turns=None)
+    router.code = rig.runtime  # no chat or test here
     await router.start(_router_ctx(rig))
     try:
         ok = await router.invoke(InvocationRequest(agent.id, "invoke", text="x"))

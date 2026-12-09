@@ -12,8 +12,8 @@ from typing import TYPE_CHECKING, Any
 
 from aiohttp import web
 
+from hagent_app.common.author import authored
 from hagent_app.http.errors import ApiError, json_response, read_json
-from hagent_app.pipeline.author import authored
 from hagent_app.pipeline.backtest import store
 from hagent_app.pipeline.backtest.runner import BacktestError, BacktestOptions
 from hagent_app.pipeline.rules.templates import TemplateError, check_template

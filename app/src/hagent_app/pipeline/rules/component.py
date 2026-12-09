@@ -15,8 +15,8 @@ from hagent_app.providers.retry import RetryPolicy
 
 if TYPE_CHECKING:
     from hagent_app.app import AppContext
+    from hagent_app.pipeline.stage import RuleOutcome, RuleRequest
     from hagent_app.providers.decisions import DecisionClient
-    from hagent_app.router.rules import RuleOutcome, RuleRequest
     from hagent_app.tools import ToolsComponent
 
 _LOG = logging.getLogger(__name__)
@@ -40,7 +40,7 @@ class RulesComponent:
     """Owns the rule store and the rule engine (design section 10).
 
     ``default_components`` sets ``scheduler.state_store.rules`` to
-    ``agent_state`` (the kind ``rule`` of the self tools), ``router.rules``
+    ``agent_state`` (the kind ``rule`` of the self tools), ``PipelineHarness.rules``
     to this component and ``turns.history.rules`` to ``store``. List it after
     ``tools`` and before ``router``: the router runs queued invocations as
     soon as it starts.

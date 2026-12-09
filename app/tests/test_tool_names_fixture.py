@@ -30,7 +30,8 @@ from typing import Any
 
 from hagent_app.agents.definition import Capabilities
 from hagent_app.code.conversation import model_tool_name
-from hagent_app.tools.executor import ALL_TOOLS, CODE_TOOL_NAMES
+from hagent_app.pipeline.tools import ALL_TOOLS
+from hagent_app.tools.executor import CODE_TOOL_NAMES
 from pydantic_ai.messages import ModelMessage, ModelResponse
 from pydantic_ai.models.function import AgentInfo
 from test_code_conversation import CONTROL_KITCHEN, _chat, _text, _write_goal

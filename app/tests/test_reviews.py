@@ -19,10 +19,12 @@ import pytest
 from hagent_app.agents import Agent
 from hagent_app.common.reviews import FollowUp, review_reason
 from hagent_app.link.protocol import LinkError, parse_invoke
-from hagent_app.router import InvocationRequest, RuleOutcome, RuleRequest
+from hagent_app.pipeline.forks import ForkOutcome
+from hagent_app.pipeline.stage import RuleOutcome, RuleRequest
+from hagent_app.router import InvocationRequest
 from hagent_app.router.coalesce import merge_key
-from hagent_app.router.forks import ForkOutcome
 from hagent_app.router.models import NO_RULE_SOURCES, SOURCES
+from helpers.router import pipeline_of
 from test_router import Env, env, req, started
 
 __all__ = ["env"]
@@ -154,7 +156,7 @@ async def test_a_review_schedule_goes_through_the_handlers(env: Env) -> None:
 
 async def test_a_declined_review_schedule_gets_the_wake_up_note(env: Env) -> None:
     stage = await _stage(env, answer=False)
-    env.router.prompt_settings = {"review_prompt": "Look."}.get
+    pipeline_of(env.router).prompt_settings = {"review_prompt": "Look."}.get
     agent = await env.agent()
     result = await env.router.invoke(review_schedule(agent))
     assert result.path == "agent_turn"
@@ -167,7 +169,7 @@ async def test_a_declined_review_schedule_gets_the_wake_up_note(env: Env) -> Non
 
 async def test_a_plain_schedule_gets_no_wake_up_note(env: Env) -> None:
     await _stage(env, answer=False)
-    env.router.prompt_settings = {"review_prompt": "Look."}.get
+    pipeline_of(env.router).prompt_settings = {"review_prompt": "Look."}.get
     agent = await env.agent()
     plain = review_schedule(agent)
     data = dict(plain.data)
@@ -180,7 +182,7 @@ async def test_a_plain_schedule_gets_no_wake_up_note(env: Env) -> None:
 @pytest.mark.parametrize("reason", ["manual", "instructions_changed"])
 async def test_a_system_review_goes_through_the_handlers(env: Env, reason: str) -> None:
     stage = await _stage(env, answer=False)
-    env.router.prompt_settings = {"review_prompt": "Look."}.get
+    pipeline_of(env.router).prompt_settings = {"review_prompt": "Look."}.get
     agent = await env.agent()
     data = (
         INSTRUCTIONS
@@ -208,7 +210,7 @@ async def test_a_handler_that_answers_the_instruction_review_ends_it(
     async def clear_review(agent_id: str, epoch: int) -> None:
         ended.append((agent_id, epoch))
 
-    env.router.clear_review = clear_review
+    pipeline_of(env.router).clear_review = clear_review
     agent = await env.agent()
     handle = await env.router.submit_follow_up(
         agent.id,
@@ -235,8 +237,8 @@ async def test_a_forged_review_passes_the_review_guard(env: Env, source: str) ->
     async def clear_review(agent_id: str, epoch: int) -> None:
         ended.append((agent_id, epoch))
 
-    env.router.clear_review = clear_review
-    env.router.prompt_settings = {"review_prompt": "Look."}.get
+    pipeline_of(env.router).clear_review = clear_review
+    pipeline_of(env.router).prompt_settings = {"review_prompt": "Look."}.get
     agent = await env.agent()
     caller = {"parent_agent_id": "b" * 32} if source == "parent" else {}
     result = await env.router.invoke(
@@ -268,7 +270,7 @@ class ForkStage:
                 return ForkOutcome(answered=True, result="reviewed")
             return ForkOutcome(answered=False, reason="nothing to do")
 
-        handle = await self.env.router.fork(
+        handle = await pipeline_of(self.env.router).forks.fork(
             request.agent.id,
             "run the handler",
             origin="handler",
@@ -300,7 +302,7 @@ async def test_a_fork_handler_ends_the_review_only_when_its_fork_answers(
     async def clear_review(agent_id: str, epoch: int) -> None:
         ended.append((agent_id, epoch))
 
-    env.router.clear_review = clear_review
+    pipeline_of(env.router).clear_review = clear_review
     agent = await env.agent()
     handle = await env.router.submit_follow_up(
         agent.id,
@@ -358,7 +360,7 @@ async def test_a_queued_old_review_is_not_queued_twice(env: Env) -> None:
 async def test_a_conversation_trigger_skips_every_handler(env: Env) -> None:
     """TASK-160: the instructions of the trigger are the request text."""
     stage = await _stage(env, answer=True)
-    env.router.prompt_settings = {"review_prompt": "Look."}.get
+    pipeline_of(env.router).prompt_settings = {"review_prompt": "Look."}.get
     agent = await env.agent()
     result = await env.router.invoke(
         InvocationRequest(
@@ -383,7 +385,7 @@ async def test_a_conversation_trigger_without_instructions_gets_the_note(
 ) -> None:
     """With no instructions, the wake-up note of the settings applies."""
     await _stage(env, answer=True)
-    env.router.prompt_settings = {"review_prompt": "Look."}.get
+    pipeline_of(env.router).prompt_settings = {"review_prompt": "Look."}.get
     agent = await env.agent()
     await env.router.invoke(
         InvocationRequest(

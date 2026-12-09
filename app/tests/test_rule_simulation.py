@@ -461,8 +461,8 @@ async def test_a_dry_run_starts_no_shadow_run(env: Env) -> None:
     await _set_state(env, agent, rule_id, "shadow")
     env.backtest.turn_finished("unknown", ok=True, result=1, turn_id=None)
     capture_id = "c" * 32
+    from hagent_app.pipeline.stage import RuleRequest  # noqa: PLC0415
     from hagent_app.router import InvocationRequest  # noqa: PLC0415
-    from hagent_app.router.rules import RuleRequest  # noqa: PLC0415
 
     request = RuleRequest(capture_id, agent, InvocationRequest(agent.id, "invoke"))
     await env.backtest.try_rules(request)

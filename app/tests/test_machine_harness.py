@@ -29,6 +29,7 @@ from hagent_app.pipeline.turns.models import TurnRecord
 from hagent_app.router import InvocationRequest, RouterComponent
 from hagent_app.router.models import HARNESS_UNAVAILABLE
 from helpers.fake_incus import FakeIncus, fake_incus, short_dir
+from helpers.router import make_router
 from helpers.tools import Harness, harness
 from helpers.wait import wait_until
 
@@ -83,7 +84,7 @@ async def _env(tmp_path: Path, *, available: bool) -> AsyncIterator[Env]:
         )
         await asyncio.to_thread(DESCRIPTORS.check, config if available else SUPERVISOR)
         ctx = AppContext(config, h.db, h.client, h.states, "test-installation")
-        router = RouterComponent(NoTurns())
+        router = make_router(NoTurns())
         router.agent_events = h.agents._events
         machine = MachineComponent(router.harnesses)
         await machine.start(ctx)

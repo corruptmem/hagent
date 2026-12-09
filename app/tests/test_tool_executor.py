@@ -18,7 +18,7 @@ from typing import Any
 import pytest
 from hagent_app.agents import Agent
 from hagent_app.agents.definition import AgentDefinition
-from hagent_app.tools import ALL_TOOLS
+from hagent_app.pipeline.tools import ALL_TOOLS
 from hagent_app.tools.manage import MANAGE_TOOLS
 from hagent_app.tools.manage_change import MANAGE_CHANGE_TOOLS
 from helpers.fake_ha import FakeHA

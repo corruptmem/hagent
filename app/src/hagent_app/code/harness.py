@@ -233,7 +233,7 @@ class CodeHarness(BaseHarness):
             return await run.fallback(
                 "runtime_unavailable", error=f"{type(err).__name__}: {err}"
             )
-        run.keep_test(test)
+        run.keep_test(code=test)
         if test.ok:
             return await run.finish("ok", path="code", result=test.response)
         reason: FallbackReason = (

@@ -20,9 +20,9 @@ from typing import TYPE_CHECKING, Any, Protocol
 
 if TYPE_CHECKING:
     from hagent_app.agents import Agent
+    from hagent_app.common.reviews import FollowUp
     from hagent_app.guardrails.runtime import InvocationGuard
     from hagent_app.harness.descriptor import HarnessDescriptor
-    from hagent_app.pipeline.turns.models import TurnResult
     from hagent_app.router.models import (
         FallbackReason,
         InvocationRequest,
@@ -48,9 +48,12 @@ class HarnessRun(Protocol):
     """One invocation as the surface hands it to a harness.
 
     ``agent`` is the admitted agent. ``dry_run`` is true for a test
-    invocation. ``fork`` is true for a fork turn. ``states`` is the state
-    view of a test invocation, or ``None``. ``parent_guard`` is the guard of
-    the ancestors of a sub-agent (task-51.5), or ``None``.
+    invocation. ``fork`` is true for a fork turn. ``fork_body`` is the
+    object that the harness gave with the fork when it started it
+    (``RouterComponent.submit_fork``), or ``None``; the surface does not read
+    it. ``states`` is the state view of a test invocation, or ``None``.
+    ``parent_guard`` is the guard of the ancestors of a sub-agent
+    (task-51.5), or ``None``.
     """
 
     @property
@@ -67,6 +70,9 @@ class HarnessRun(Protocol):
 
     @property
     def fork(self) -> bool: ...
+
+    @property
+    def fork_body(self) -> Any: ...
 
     @property
     def states(self) -> StateView | None: ...
@@ -87,9 +93,10 @@ class HarnessRun(Protocol):
         of the invocation, also for a stop or a cancel."""
         ...
 
-    def record_turn(self, turn: TurnResult) -> None:
-        """Keep the agent turn of the invocation: the router submits its
-        follow-ups, and a test returns it."""
+    def record_turn(self, turn_id: str, follow_ups: tuple[FollowUp, ...]) -> None:
+        """Keep the turn of the invocation: a cancel keeps its ID in the
+        result, and the router submits the follow-ups when the invocation
+        ends."""
         ...
 
     async def finish(self, status: str, **fields: Any) -> InvocationResult:
@@ -120,8 +127,10 @@ class HarnessRun(Protocol):
         """Hold the lane again (TASK-151)."""
         ...
 
-    def keep_test(self, test: Any) -> None:
-        """Keep the test record of a test invocation for the test API."""
+    def keep_test(self, **parts: Any) -> None:
+        """Keep the parts of a test invocation for the test API
+        (``TestOutcome``): ``turn`` and ``record`` of an agent turn, or
+        ``code`` of a code run."""
         ...
 
 
@@ -179,6 +188,13 @@ class Harness(Protocol):
         of a deleted agent is not known."""
         ...
 
+    async def fork_ended(
+        self, request: InvocationRequest, result: InvocationResult
+    ) -> None:
+        """A fork of an agent of the harness ended with ``result``, also a
+        fork that the last app run lost. Never raises."""
+        ...
+
 
 class BaseHarness:
     """Defaults for a harness: no refusal, nothing kept over a stop, nothing
@@ -205,6 +221,11 @@ class BaseHarness:
 
     async def changed(self, change: AgentChange) -> None:
         del change
+
+    async def fork_ended(
+        self, request: InvocationRequest, result: InvocationResult
+    ) -> None:
+        del request, result
 
 
 class UnknownHarnessError(LookupError):

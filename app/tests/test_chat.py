@@ -27,23 +27,19 @@ from hagent_app.chat import queries as chat_queries
 from hagent_app.config import Config, ConfigError
 from hagent_app.http import HttpServer
 from hagent_app.link.protocol import LinkError, parse_invoke
+from hagent_app.pipeline.stage import NoRules, RuleOutcome, RuleRequest
 from hagent_app.pipeline.turns import TurnHistory, TurnInput, TurnResult, TurnRunner
 from hagent_app.pipeline.turns.epochs import EpochChange
 from hagent_app.providers.errors import BudgetExceededError
 from hagent_app.providers.meter import OperatorTurn, current_operator, current_purpose
-from hagent_app.router import (
-    NoRules,
-    RouterComponent,
-    RouterConfig,
-    RuleOutcome,
-    RuleRequest,
-)
+from hagent_app.router import RouterComponent, RouterConfig
 from hagent_app.router.component import _router_config as router_config
 from hagent_app.router.models import InvocationRequest
 from hagent_app.storage import connect, migrate
 from hagent_app.storage.migrate import default_source, discover
 from hagent_app.tools import StateView
 from helpers.fake_ha import FakeHA
+from helpers.router import make_router, pipeline_of
 from helpers.tools import Harness, harness
 from helpers.wait import wait_until
 from pydantic_ai.messages import ModelMessage, ModelResponse
@@ -228,7 +224,7 @@ async def chat_env(tmp_path: Path, **options: Any) -> AsyncIterator[Env]:
         runner = TurnRunner(lambda: h.executor, history, models)
         turns = RealTurns(runner, history)
         rules = CountingRules()
-        router = RouterComponent(turns, rules=rules)
+        router = make_router(turns, rules=rules)
         chat = ChatComponent(router, turns, secrets=lambda: [SECRET])  # type: ignore[arg-type]
         http = HttpServer(host="127.0.0.1", port=0)
         http.add_routes(router.routes())
@@ -377,7 +373,7 @@ async def test_timeline_shows_other_sources_and_old_chat_rows(env: Env) -> None:
 
 async def test_timeline_leaves_out_refused_invocations(env: Env) -> None:
     agent = await env.agent(concurrency={"mode": "single"})
-    env.router.rules = NoRules()
+    pipeline_of(env.router).rules = NoRules()
     env.model.hold = True
     busy = await env.router.submit(InvocationRequest(agent.id, "invoke"))
     await wait_until(lambda: len(env.model.held) == 1)
@@ -579,7 +575,7 @@ async def test_a_manual_review_that_no_handler_answers_reaches_the_fallback(
     env: Env,
 ) -> None:
     agent = await env.agent()
-    env.router.rules = NoRules()
+    pipeline_of(env.router).rules = NoRules()
     status, body = await env.post(env.url(agent.id, "/review"))
     assert status == 202, body
     row = await _finished(env, body["invocation_id"])
@@ -865,7 +861,7 @@ async def test_repeated_review_requests_queue_one_review(env: Env) -> None:
     agent = await env.agent()
     # An invocation that waits for its model keeps the agent queue busy, so
     # the review waits behind it. No rule answers that invocation.
-    env.router.rules = NoRules()
+    pipeline_of(env.router).rules = NoRules()
     env.model.hold = True
     busy = await env.router.submit(InvocationRequest(agent.id, "invoke"))
     await wait_until(lambda: len(env.model.held) == 1)
@@ -911,7 +907,7 @@ async def test_chat_messages_run_one_at_a_time_outside_the_agent_mode(
     env: Env,
 ) -> None:
     agent = await env.agent(concurrency={"mode": "single"})
-    env.router.rules = NoRules()
+    pipeline_of(env.router).rules = NoRules()
     # Each turn waits for its model.
     env.model.hold = True
     env.model.default = text("done")

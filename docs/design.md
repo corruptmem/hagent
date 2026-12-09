@@ -275,8 +275,9 @@ components start. A harness with a failed check is **unavailable**: the
 route reports it with a reason, the UI shows it disabled, and the router
 refuses each invocation of its agents with `harness_unavailable` and the
 reason of the check. A check that raises an exception makes only its own
-harness unavailable. The app logs the exception. The pipeline and code
-harnesses bind their runtimes in the router. The machine harness binds
+harness unavailable. The app logs the exception. The app binds the
+pipeline and code harnesses to the router in `default_components`
+(TASK-208.5). The router imports no harness module. The machine harness binds
 its runtime only when its check passed (`MachineComponent`), because
 without Incus it has nothing to run. The router reads the reason of the
 check before it looks for a runtime, so an unbound machine agent gets the
@@ -296,9 +297,20 @@ invocation only through it: `finish`, `fallback` or `refuse`. It can also
 wait for the end of an HA outage (`wait_for_ha`), and free or hold the
 lane (`release`, `take_lane`). It reads the input values of the agent
 (`inputs`) and the guard of the ancestors of a sub-agent (`parent_guard`).
-It records the handler chain and the agent turn (`record_chain`,
-`record_turn`), so that a stop or a cancel keeps them in the result. The
-harness never writes the invocation row, the result or the trace itself.
+It records the handler chain and the turn (`record_chain`,
+`record_turn`), so that a stop or a cancel keeps them in the result.
+`record_turn` takes neutral data: the turn ID and the follow-ups that the
+router submits when the invocation ends. A test invocation keeps the parts
+of its harness for the test API (`keep_test`). The harness never writes the
+invocation row, the result or the trace itself.
+
+A **fork** runs outside the lanes of its agent. The router owns the fork
+slots, the cancel and the recovery (`submit_fork`, `router/slots.py`). The
+harness of the agent runs the fork. It gets the object that it gave at the
+start (`HarnessRun.fork_body`). The router tells the harness when a fork
+ends, also for a fork that the last app run lost (`fork_ended`). The
+pipeline harness starts the forks (`pipeline/forks.py`) and adds the
+marker of an ended fork to the main history.
 
 A stop reaches the harness in two ways:
 
@@ -344,22 +356,40 @@ kind:
   `pipeline/turns/` (the agent turn and the history in epochs),
   `pipeline/rules/` (the handlers) and `pipeline/backtest/` (backtests,
   trials and shadow runs) hold the rest of the pipeline code (TASK-208.2).
+  The harness also holds the forks (`pipeline/forks.py`), the types of the
+  handler stage (`pipeline/stage.py`), the pipeline tools and the rule
+  tools (`pipeline/tools.py`), the rule checks of the `self` state tools
+  (`PipelineRuleChecks`) and the automatic rollback (`pipeline/rollback.py`
+  and `pipeline/guardrails.py`) (TASK-208.5). The app gives the pipeline
+  tools and the rule checks to the tools component. The tool order of the
+  model tool list stays the same (`tools_with`).
 
 The **common package** `hagent_app/common/` holds the helpers that the
 surface and the harnesses share: the review convention, the attachments, the
-conversation key, the update entry and the chat model factory. The
-surface and each harness can import it.
+conversation key, the update entry, the chat model factory, the merge of
+trigger fires, the author of a pipeline change, the questions and answers
+of a decision request, and the shared errors. The surface and each harness
+can import it.
 
 **Import rule.** No harness package imports another harness package. A
 harness imports the surface and the common package only. A test
 (`tests/test_harness_imports.py`) reads every import of the harness
-packages and fails on a cross import.
+packages and fails on a cross import. A second test
+(`tests/test_harness_reach.py`) follows the imports that run when a module
+loads. It starts at each harness module and goes on through the surface
+modules. It stops at `app.py` and skips the imports under `TYPE_CHECKING`.
+It fails when a harness reaches another harness through the surface. Its
+list `RECORDED` holds the edges that stay, each with a reason. An edge that
+is gone must leave the list.
 
-**Current state.** Some surface packages still import parts of the
-harnesses. Outputs, pins, environments, inspection and diagnostics import
-parts of the code harness. Other surface packages import parts of the
-pipeline harness: for example the pipeline tools, the forks and the test
-invocation of the router, the chat and the inspect reader. A test
+**Current state.** Some surface modules still import parts of one
+harness. No other harness reaches them, so the reach test passes. The
+chat, pins, inspection, diagnostics, the conversation tools and the tree
+tools import parts of the code harness. The manage reader and the
+sub-agent service import parts of the pipeline harness. Two recorded edges
+remain: `harness/kinds.py` imports the availability check of the machine
+harness, and the output overview reads the declarations of a code agent.
+A test
 (`tests/test_harness_fake.py`) registers a fake third harness and runs an
 agent of it through the surface: wake, chat and stop.
 
@@ -1555,7 +1585,7 @@ Rules:
   `self.fork`; the tool refuses the handler stage (`fork_not_allowed`).
   The limit is 1 to 10.
 - **History.** A fork reads the main history and writes nothing into it
-  (section 13.1). When a `self.fork` fork ends, the router adds one short
+  (section 13.1). When a `self.fork` fork ends, the pipeline harness adds one short
   **marker** to the main history: the fork ID, the origin, the start of
   the task, the status, the cost, the fork turn ID and the start of the
   result. A handler fork adds no marker (section 10.10). The fork turn

@@ -40,6 +40,7 @@ if TYPE_CHECKING:
         PeerAccess,
         PinAccess,
         PipelineStore,
+        RuleChecks,
         ShadowRecorder,
         SkillAccess,
         SubAgentAccess,
@@ -221,6 +222,7 @@ class ToolEnv:
     # The pins of chat messages of code agents (TASK-158).
     pins: PinAccess | None = None
     forks: ForkAccess | None = None
+    rule_checks: RuleChecks | None = None
     outputs: OutputAccess | None = None
     shadow: ShadowRecorder | None = None
     shadow_overlay: OverlaySource | None = None

@@ -48,8 +48,8 @@ from hagent_app.pipeline.rules.spec import (
     WriteSpec,
 )
 from hagent_app.pipeline.rules.templates import TemplateError, check_template
+from hagent_app.pipeline.tools import ALL_TOOLS
 from hagent_app.tools.base import Prepared, ToolContext, ToolEnv
-from hagent_app.tools.executor import ALL_TOOLS
 from hagent_app.tools.ha_tools import (
     CallService,
     group_members,
@@ -350,3 +350,21 @@ async def check_output_keys(ctx: ToolContext, env: ToolEnv, spec: Any) -> None:
                 f"you have no output {key!r}; create it with self.create "
                 "(kind output) first",
             )
+
+
+class PipelineRuleChecks:
+    """The rule checks of the ``self`` state tools (``RuleChecks``,
+    TASK-208.5). ``app.py`` gives them to the tools component."""
+
+    def check(self, ctx: ToolContext, env: ToolEnv, spec: Any) -> dict[str, Any]:
+        """Check a rule spec (``check_rule_spec``)."""
+        return check_rule_spec(ctx, env, spec)
+
+    async def check_refs(
+        self, ctx: ToolContext, env: ToolEnv, spec: dict[str, Any]
+    ) -> None:
+        """Check the skill references, the sub-agent target and the output
+        keys of a handler."""
+        await check_handler_skills(ctx, env, spec)
+        await check_handler_sub_agent(ctx, env, spec)
+        await check_output_keys(ctx, env, spec)

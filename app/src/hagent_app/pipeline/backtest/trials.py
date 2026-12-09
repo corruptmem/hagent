@@ -40,10 +40,10 @@ from hagent_app.pipeline.rules.templates import (
     TemplateEngine,
     TemplateError,
 )
+from hagent_app.pipeline.stage import RuleOutcome, RuleRequest
 from hagent_app.pipeline.turns.models import TurnInput, TurnResult
 from hagent_app.providers.meter import BudgetState, current_invocation
 from hagent_app.router import store as invocations
-from hagent_app.router.rules import RuleOutcome, RuleRequest
 from hagent_app.storage import Database
 from hagent_app.tools.base import StateView
 from hagent_app.tools.executor import ToolExecutor

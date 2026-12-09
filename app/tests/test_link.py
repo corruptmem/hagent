@@ -53,6 +53,7 @@ from hagent_app.pipeline.turns.runner import user_prompt
 from hagent_app.router import InvocationRequest, RouterComponent
 from hagent_app.tools.stores import StoreError
 from helpers.agents import definition
+from helpers.router import make_router
 from helpers.tools import Harness, harness
 from helpers.wait import wait_until
 from pydantic_ai.messages import BinaryContent
@@ -148,7 +149,7 @@ async def env(tmp_path: Path) -> AsyncIterator[Env]:
         events = http.events
         agents = AgentService(h.db, events)
         turns = ScriptedTurns()
-        router = RouterComponent(turns)
+        router = make_router(turns)
         costs: dict[str, tuple[Decimal, Decimal]] = {}
 
         async def cost(agent_id: str) -> tuple[Decimal, Decimal]:
@@ -362,7 +363,7 @@ async def test_info_route_is_served_through_ingress(tmp_path: Path) -> None:
         )
         ctx = AppContext(config, h.db, h.client, h.states, "i")
         events = ChangeEvents()
-        router = RouterComponent(ScriptedTurns())
+        router = make_router(ScriptedTurns())
         http = HttpServer(port=0)
         guard = IngressGuard(exempt_paths=LinkComponent.exempt_paths)
         http.add_middleware(guard.middleware)
@@ -1333,7 +1334,7 @@ async def _input_agent(env: Env, **changes: Any) -> tuple[Agent, InputCode]:
     assert isinstance(decl, Declarations), decl
     await env.ctx.db.run(lambda c: _put_last_valid(c, agent.id, decl))
     code = InputCode()
-    env.router.code = code  # type: ignore[assignment]
+    env.router.code = code
     return agent, code
 
 

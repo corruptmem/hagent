@@ -3,11 +3,11 @@ id: TASK-195
 title: >-
   Direct Anthropic provider with on-demand compaction, and a compaction
   comparison on recorded histories
-status: In Progress
+status: Done
 assignee:
   - '@builder'
 created_date: '2026-12-07 09:14'
-updated_date: '2026-12-09 06:03'
+updated_date: '2026-12-09 08:41'
 labels:
   - feature
 dependencies:
