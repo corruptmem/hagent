@@ -35,16 +35,17 @@ from hagent_app.agents.definition import AgentDefinition
 from hagent_app.chat import queries as chat_queries
 from hagent_app.config import ConfigError
 from hagent_app.guardrails import rollback
+from hagent_app.pipeline.forks import ForkError, fork_request
 from hagent_app.pipeline.rules.spec import RuleSpec
 from hagent_app.pipeline.turns.prompt import FORK_TASK_NOTE
 from hagent_app.router import coalesce
 from hagent_app.router import store as router_store
 from hagent_app.router.config import RouterConfig
-from hagent_app.router.forks import ForkError, fork_request
 from hagent_app.router.models import InvocationRequest, InvocationResult
 from hagent_app.tools import ToolContext
 from helpers.agents import definition
 from helpers.fake_ha import FakeHA
+from helpers.router import pipeline_of
 from helpers.wait import wait_until
 from pydantic import ValidationError
 from pydantic_ai.messages import (
@@ -318,7 +319,7 @@ async def test_the_fork_turn_stays_out_of_the_main_history_but_is_found(
 async def test_a_fork_never_blocks_a_main_invocation(env: Env, brain: Brain) -> None:
     agent = await env.agent()  # mode queued, one at a time
     brain.gate = asyncio.Event()
-    handle = await env.router.fork(agent.id, FORK_TASK)
+    handle = await pipeline_of(env.router).forks.fork(agent.id, FORK_TASK)
     await wait_until(lambda: brain.runs == 1)
 
     # Two main invocations run and end while the fork waits.
@@ -340,7 +341,7 @@ async def test_mode_restart_never_cancels_a_running_fork(
 ) -> None:
     agent = await env.agent(concurrency__mode="restart")
     brain.gate = asyncio.Event()
-    handle = await env.router.fork(agent.id, FORK_TASK)
+    handle = await pipeline_of(env.router).forks.fork(agent.id, FORK_TASK)
     await wait_until(lambda: brain.runs == 1)
 
     main = await _invoke(env, agent, "one")
@@ -359,23 +360,26 @@ async def test_the_router_limits_the_forks_of_an_agent(env: Env, brain: Brain) -
     brain.gate = asyncio.Event()
     limit = env.router.fork_room(agent.id)[1]
     assert limit == 2  # router.max_forks_per_agent
-    handles = [await env.router.fork(agent.id, FORK_TASK) for _ in range(limit)]
+    handles = [
+        await pipeline_of(env.router).forks.fork(agent.id, FORK_TASK)
+        for _ in range(limit)
+    ]
 
     with pytest.raises(ForkError) as refused:
-        await env.router.fork(agent.id, FORK_TASK)
+        await pipeline_of(env.router).forks.fork(agent.id, FORK_TASK)
     assert refused.value.code == "fork_limit"
     # The tool refuses too, before it reaches the router.
     tool = await env.call(agent, "self.fork", {"task": FORK_TASK})
     assert tool.error_code == "fork_limit"
     assert len(await _forks(env, agent)) == limit
     # The limit is per agent: another agent can fork.
-    third = await env.router.fork(other.id, FORK_TASK)
+    third = await pipeline_of(env.router).forks.fork(other.id, FORK_TASK)
 
     brain.gate.set()
     for handle in [*handles, third]:
         assert (await handle.result()).status == "ok"
     await wait_until(lambda: env.router.fork_count(agent.id) == 0)
-    again = await env.router.fork(agent.id, FORK_TASK)
+    again = await pipeline_of(env.router).forks.fork(agent.id, FORK_TASK)
     assert (await again.result()).status == "ok"
 
 
@@ -385,7 +389,7 @@ async def test_a_fork_can_be_cancelled_and_records_its_marker(
     agent = await env.agent()
     await _invoke(env, agent, "hello")
     brain.gate = asyncio.Event()
-    handle = await env.router.fork(agent.id, FORK_TASK)
+    handle = await pipeline_of(env.router).forks.fork(agent.id, FORK_TASK)
     await wait_until(lambda: brain.runs == 2)
     assert await env.router.cancel(handle.invocation_id)
     result = await handle.result()
@@ -413,7 +417,7 @@ async def test_a_fork_cannot_leave_the_scope_of_the_agent(
         },
     )
     fake_ha.commands.clear()
-    handle = await env.router.fork(agent.id, FORK_TASK)
+    handle = await pipeline_of(env.router).forks.fork(agent.id, FORK_TASK)
     result = await handle.result()
     assert result.status == "ok"
     assert fake_ha.ha_commands() == []
@@ -435,7 +439,7 @@ async def test_a_fork_cannot_leave_the_scope_of_the_agent(
 async def test_a_fork_cannot_start_a_fork(env: Env, brain: Brain) -> None:
     agent = await env.agent()
     brain.fork_tool = ("self__fork", {"task": "again"})
-    handle = await env.router.fork(agent.id, FORK_TASK)
+    handle = await pipeline_of(env.router).forks.fork(agent.id, FORK_TASK)
     result = await handle.result()
     assert result.status == "ok"
     [call] = await env.rows(
@@ -457,7 +461,7 @@ async def test_the_spend_of_a_fork_counts_toward_the_agent_budget(
 ) -> None:
     agent = await env.agent()
     await _invoke(env, agent, "hello")
-    handle = await env.router.fork(agent.id, FORK_TASK)
+    handle = await pipeline_of(env.router).forks.fork(agent.id, FORK_TASK)
     result = await handle.result()
     assert result.status == "ok"
     assert result.cost_usd > 0
@@ -472,7 +476,7 @@ async def test_the_spend_of_a_fork_counts_toward_the_agent_budget(
     assert env.meter is not None
     env.meter.set_agent_budgets({agent.id: 0.0001})
     runs = brain.runs
-    handle = await env.router.fork(agent.id, FORK_TASK)
+    handle = await pipeline_of(env.router).forks.fork(agent.id, FORK_TASK)
     stopped = await handle.result()
     assert stopped.status == "error"
     assert stopped.fallback_reason == "budget"
@@ -486,10 +490,12 @@ async def test_on_failure_does_not_apply_to_a_fork(env: Env, brain: Brain) -> No
     # A failed fork never shows the result of an earlier fork as its own.
     agent = await env.agent(on_failure={"mode": "last_result"})
     await _invoke(env, agent, "hello")
-    ok = await (await env.router.fork(agent.id, FORK_TASK)).result()
+    ok = await (await pipeline_of(env.router).forks.fork(agent.id, FORK_TASK)).result()
     assert ok.result == FORK_RESULT
     brain.fork_fails = True
-    failed = await (await env.router.fork(agent.id, FORK_TASK)).result()
+    failed = await (
+        await pipeline_of(env.router).forks.fork(agent.id, FORK_TASK)
+    ).result()
     assert failed.status == "error"
     assert failed.fallback_reason == "turn_failed"
     assert failed.result is None
@@ -502,7 +508,7 @@ async def test_a_turned_off_agent_cannot_fork(env: Env, brain: Brain) -> None:
     agent = await env.agent()
     await env.agents.set_enabled(agent.id, False)
     with pytest.raises(ForkError) as refused:
-        await env.router.fork(agent.id, FORK_TASK)
+        await pipeline_of(env.router).forks.fork(agent.id, FORK_TASK)
     assert refused.value.code == "agent_off"
 
 
@@ -668,7 +674,7 @@ async def test_a_handler_never_gets_the_fork_tool(env: Env, brain: Brain) -> Non
 
 async def test_a_fork_frames_its_task_as_data(env: Env, brain: Brain) -> None:
     agent = await env.agent()
-    await (await env.router.fork(agent.id, FORK_TASK)).result()
+    await (await pipeline_of(env.router).forks.fork(agent.id, FORK_TASK)).result()
     [parts] = [t for k, t in brain.requests if k == "fork"]
     invocation = parts[-1]
     assert FORK_TASK_NOTE in invocation
@@ -698,8 +704,8 @@ async def test_a_fork_leaves_the_rollback_notices_to_the_main_thread(
 
     agent = await env.agent()
     notices = Notices()
-    env.router.fallback_notices = notices
-    await (await env.router.fork(agent.id, FORK_TASK)).result()
+    pipeline_of(env.router).fallback_notices = notices
+    await (await pipeline_of(env.router).forks.fork(agent.id, FORK_TASK)).result()
     assert notices.reads == []
     [fork_parts] = [t for k, t in brain.requests if k == "fork"]
     assert "rolled back" not in fork_parts[-1]
@@ -714,7 +720,7 @@ async def test_a_fork_stops_when_its_agent_is_turned_off(
     # Review L3.
     agent = await env.agent()
     brain.gate = asyncio.Event()
-    handle = await env.router.fork(agent.id, FORK_TASK)
+    handle = await pipeline_of(env.router).forks.fork(agent.id, FORK_TASK)
     await wait_until(lambda: brain.runs == 1)
     await env.agents.set_enabled(agent.id, False)
     result = await asyncio.wait_for(handle.result(), 10)
@@ -741,8 +747,12 @@ async def test_a_cancelled_sub_agent_invocation_stops_its_forks(
     )
     call = await env.router.submit(request)
     await wait_until(lambda: brain.runs == 1)
-    fork = await env.router.fork(child_id, FORK_TASK, started_by=call.invocation_id)
-    other = await env.router.fork(child_id, FORK_TASK, started_by="o" * 32)
+    fork = await pipeline_of(env.router).forks.fork(
+        child_id, FORK_TASK, started_by=call.invocation_id
+    )
+    other = await pipeline_of(env.router).forks.fork(
+        child_id, FORK_TASK, started_by="o" * 32
+    )
     await wait_until(lambda: brain.runs == 3)
     assert await env.router.cancel(call.invocation_id)
     assert (await asyncio.wait_for(fork.result(), 10)).status == "cancelled"
@@ -775,7 +785,7 @@ async def test_a_fork_handler_over_the_limit_declines(env: Env, brain: Brain) ->
     await env.add_handler(agent, _fork_handler())
     brain.gate = asyncio.Event()
     for _ in range(env.router.fork_room(agent.id)[1]):
-        await env.router.fork(agent.id, FORK_TASK)
+        await pipeline_of(env.router).forks.fork(agent.id, FORK_TASK)
     request = InvocationRequest(agent.id, "schedule", data={"schedule": {"id": "s"}})
     result = await env.router.invoke(request)
     # The handler declined, so the fallback answered on the main thread.
@@ -838,7 +848,9 @@ async def test_a_fork_changes_the_pipeline_through_the_versioned_path(
         "self__change_pipeline",
         {"changes": [{"op": "add", "spec": spec}], "reason": "fork review"},
     )
-    result = await (await env.router.fork(agent.id, FORK_TASK)).result()
+    result = await (
+        await pipeline_of(env.router).forks.fork(agent.id, FORK_TASK)
+    ).result()
     assert result.status == "ok"
     [call] = await env.rows(
         "SELECT * FROM turn_tool_calls WHERE turn_id = ?", result.turn_id
@@ -863,14 +875,16 @@ async def test_a_sub_agent_fork_keeps_the_rules_of_its_parent(
         parent, "self.create_sub_agent", {"name": "Child", "instructions": "Help."}
     )
     child_id = created["id"]
-    ok = await (await env.router.fork(child_id, FORK_TASK)).result()
+    ok = await (await pipeline_of(env.router).forks.fork(child_id, FORK_TASK)).result()
     assert ok.status == "ok"
     assert ok.parent_agent_id == parent.id
 
     # The parent is off: the fork of the sub-agent cannot run.
     await env.agents.set_enabled(parent.id, False)
     runs = brain.runs
-    refused = await (await env.router.fork(child_id, FORK_TASK)).result()
+    refused = await (
+        await pipeline_of(env.router).forks.fork(child_id, FORK_TASK)
+    ).result()
     assert refused.status == "error"
     assert refused.error_code == "parent_off"
     assert brain.runs == runs

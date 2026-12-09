@@ -124,6 +124,7 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
     from hagent_app.builtin import BuiltinComponent  # noqa: PLC0415 - import cycle
     from hagent_app.chat import ChatComponent  # noqa: PLC0415 - import cycle
     from hagent_app.chat.model_choice import ModelChoiceCheck  # noqa: PLC0415
+    from hagent_app.code.harness import CodeHarness  # noqa: PLC0415 - import cycle
     from hagent_app.guardrails.component import (  # noqa: PLC0415 - import cycle
         GuardrailsComponent,
     )
@@ -145,6 +146,9 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
     from hagent_app.pipeline.backtest import BacktestComponent  # noqa: PLC0415 - import cycle
     from hagent_app.pipeline.component import (  # noqa: PLC0415 - import cycle
         PipelineComponent,
+    )
+    from hagent_app.pipeline.harness import (  # noqa: PLC0415 - import cycle
+        PipelineHarness,
     )
     from hagent_app.pipeline.rules import RulesComponent  # noqa: PLC0415 - import cycle
     from hagent_app.pipeline.turns import TurnsComponent  # noqa: PLC0415 - import cycle
@@ -376,11 +380,16 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
     backtest.turns = turns
     http.add_routes(backtest.routes())
     turns.history.rules = rules.store
-    router = RouterComponent(turns, tools=tools, rules=backtest, models=models)
+    router = RouterComponent(tools=tools, models=models)
+    # The app binds the pipeline harness and the code harness (TASK-208.5),
+    # as it binds the code runtime.
+    pipeline_harness = PipelineHarness(router, turns, rules=backtest)
+    router.harnesses.bind(pipeline_harness)
+    router.harnesses.bind(CodeHarness(lambda: router.code))
     router.code = code
     sub_agents.service.router = router
     # The forks of the self.fork tool and of fork handlers (task-58).
-    tools.forks = router
+    tools.forks = pipeline_harness.forks
     router.agent_events = http.events
     # The machine harness (TASK-210.3). It binds its runtime to the router
     # only when its availability check passed at start.
@@ -390,17 +399,17 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
         default_budget=machine_settings.agent_daily_budget_usd,
         allowed_models=machine_settings.allowed_models,
     )
-    rules.forks = router
+    rules.forks = pipeline_harness.forks
     sub_agents.peers.use_router(router)
     sub_agents.service.history = turns.history
     rules.sub_agents = sub_agents.service
-    router.prompt_settings = pipeline_settings.prompt_text
+    pipeline_harness.prompt_settings = pipeline_settings.prompt_text
     # The checker holds only the cache table, not the agents component.
     router.definition_check = agents.definition_check
     http.add_routes(router.routes())
     turns.review_queue = review_queue(router)
     # A handler can answer the review after a change of instructions (task-59).
-    router.clear_review = turns.history.clear_review
+    pipeline_harness.clear_review = turns.history.clear_review
     # The scheduler holds the agent state of the self tools and sees each
     # agent service call, to find own writes (design section 12).
     scheduler = SchedulerComponent(router, tools, http.events)

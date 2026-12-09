@@ -18,7 +18,8 @@
 It also serves the ``self.test_template`` tool (``TemplateTester``).
 
 ``default_components`` lists it after ``rules`` and ``turns`` and before
-``router``. It sets ``router.rules`` to this component, gives
+``router``. The app gives this component to the pipeline harness as its
+rule stage (``PipelineHarness.rules``), gives
 ``RulesComponent`` the recording decision source, and plugs the backtest
 into the ``self.backtest_rule`` tool and into the rule statistics.
 """
@@ -63,8 +64,8 @@ from hagent_app.pipeline.backtest.simulate import (
 from hagent_app.pipeline.backtest.trials import BudgetReader, TrialRunner, TurnRunner
 from hagent_app.pipeline.rules.config import RulesConfig
 from hagent_app.pipeline.rules.spec import RuleSpec
+from hagent_app.pipeline.stage import RuleOutcome, RuleRequest
 from hagent_app.providers.decisions import DecisionClient
-from hagent_app.router.rules import RuleOutcome, RuleRequest
 from hagent_app.tools.stores import StoreError
 
 if TYPE_CHECKING:

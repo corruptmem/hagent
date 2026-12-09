@@ -30,6 +30,7 @@ from hagent_app.guardrails.runtime import (
 )
 from hagent_app.pipeline import store as pipeline_store
 from hagent_app.pipeline.rules import AgentStateStores, RuleEngine, RuleStore
+from hagent_app.pipeline.stage import RuleOutcome, RuleRequest
 from hagent_app.providers import BudgetExceededError, DecisionModel, DecisionRequest
 from hagent_app.providers.allowed_models import (
     ModelNotAllowedError,
@@ -38,12 +39,12 @@ from hagent_app.providers.allowed_models import (
 from hagent_app.providers.retry import RetryPolicy, retryable
 from hagent_app.router import InvocationRequest
 from hagent_app.router import store as router_store
-from hagent_app.router.rules import RuleOutcome, RuleRequest
 from hagent_app.storage import transaction
 from hagent_app.tools import ToolContext, ToolExecutor
 from helpers.agents import definition
 from helpers.fake_providers import QUESTIONS, VALUES, Reply, route
 from helpers.providers_env import ProvidersEnv
+from helpers.router import make_router
 from helpers.tools import Harness, harness
 
 StartEnv = Callable[..., Awaitable[ProvidersEnv]]
@@ -383,7 +384,6 @@ async def test_the_router_guards_the_handlers_but_not_the_fallback_turn(
     from hagent_app.app import AppContext  # noqa: PLC0415
     from hagent_app.config import Config  # noqa: PLC0415
     from hagent_app.pipeline.turns import TurnResult  # noqa: PLC0415
-    from hagent_app.router import RouterComponent  # noqa: PLC0415
 
     seen_in_turn: list[Any] = []
 
@@ -398,7 +398,7 @@ async def test_the_router_guards_the_handlers_but_not_the_fallback_turn(
         config = Config(ha_url=h.ha.url, ha_token=h.ha.token, data_dir=tmp_path)
         ctx = AppContext(config, h.db, h.client, h.states, "test")
         probe = GuardProbe()
-        router = RouterComponent(Turns(), rules=probe)  # type: ignore[arg-type]
+        router = make_router(Turns(), rules=probe)
         await router.start(ctx)
         try:
             agent = await h.agent(guardrails__max_model_calls=3)
@@ -418,7 +418,6 @@ async def test_a_handler_stage_error_is_a_failed_step(tmp_path: Path) -> None:
     from hagent_app.app import AppContext  # noqa: PLC0415
     from hagent_app.config import Config  # noqa: PLC0415
     from hagent_app.pipeline.turns import TurnResult  # noqa: PLC0415
-    from hagent_app.router import RouterComponent  # noqa: PLC0415
 
     class Broken:
         async def try_rules(self, request: RuleRequest) -> RuleOutcome:
@@ -434,7 +433,7 @@ async def test_a_handler_stage_error_is_a_failed_step(tmp_path: Path) -> None:
     async with harness(tmp_path) as h:
         config = Config(ha_url=h.ha.url, ha_token=h.ha.token, data_dir=tmp_path)
         ctx = AppContext(config, h.db, h.client, h.states, "test")
-        router = RouterComponent(Turns(), rules=Broken())  # type: ignore[arg-type]
+        router = make_router(Turns(), rules=Broken())
         await router.start(ctx)
         try:
             agent = await h.agent()

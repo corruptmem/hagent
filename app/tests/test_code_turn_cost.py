@@ -32,10 +32,10 @@ from hagent_app.code.wakes import Wake
 from hagent_app.inspection import queries
 from hagent_app.providers import meter
 from hagent_app.router import store as router_store
-from hagent_app.router.component import RouterComponent
 from hagent_app.storage import Database, connect, migrate
 from hagent_app.storage.migrate import default_source
 from helpers.code import CODE_DEFINITION
+from helpers.router import make_router
 from helpers.wait import wait_until
 from pydantic_ai.messages import (
     ModelMessage,
@@ -143,7 +143,7 @@ async def test_a_chat_invocation_shows_the_summed_cost_of_its_turns(
         wenv.db, [TurnOutcome(ok=False, error="boom"), TurnOutcome(reply="hi")]
     )
     wenv.waker.starter = starter
-    router = RouterComponent(turns=None)  # type: ignore[arg-type]
+    router = make_router(turns=None)
     router.code = ChatCode(wenv.waker)
     await router.start(_ctx(wenv.db, wenv.base))
     try:

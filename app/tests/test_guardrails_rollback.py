@@ -42,6 +42,7 @@ from hagent_app.router import store as router_store
 from hagent_app.tools import ToolContext, ToolExecutor, ToolsComponent
 from helpers.fake_ha import FakeHA
 from helpers.home import populate
+from helpers.router import make_router
 from helpers.tools import Harness, harness
 from helpers.wait import wait_until
 
@@ -647,7 +648,7 @@ async def running(env: Env, tmp_path: Path) -> AsyncIterator[Running]:
     config = Config(ha_url=h.ha.url, ha_token=h.ha.token, data_dir=tmp_path)
     ctx = AppContext(config, h.db, h.client, h.states, "test")
     turns = Turns()
-    router = RouterComponent(turns)
+    router = make_router(turns)
     pipeline = PipelineService()
     pipeline.bind(h.db)
     changes: list[tuple[str, int]] = []

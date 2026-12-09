@@ -14,7 +14,6 @@ from hagent_app.http.errors import ApiError, json_response, read_json
 from hagent_app.router.errors import RouterNotRunningError
 
 if TYPE_CHECKING:
-    from hagent_app.pipeline.turns.models import ToolCallRecord
     from hagent_app.router.component import RouterComponent, TestOutcome
 
 _ID = "{agent_id:[a-f0-9]{32}}"
@@ -97,7 +96,7 @@ def _states(value: Any) -> dict[str, Mapping[str, Any]]:
     return value
 
 
-def _planned(call: ToolCallRecord) -> dict[str, Any] | None:
+def _planned(call: Any) -> dict[str, Any] | None:
     result = call.result if isinstance(call.result, dict) else {}
     data = result.get("data") if result.get("ok") else None
     if not isinstance(data, dict) or not data.get("dry_run"):
@@ -108,7 +107,7 @@ def _planned(call: ToolCallRecord) -> dict[str, Any] | None:
     return planned
 
 
-def _denied(call: ToolCallRecord) -> dict[str, Any] | None:
+def _denied(call: Any) -> dict[str, Any] | None:
     if call.ok:
         return None
     result = call.result if isinstance(call.result, dict) else {}

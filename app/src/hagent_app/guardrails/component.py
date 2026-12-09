@@ -3,7 +3,7 @@
 - It listens to each final invocation result of the router. After the
   result of an agent, it checks the watched pipeline changes of that agent
   in a background task (``rollback.evaluate``).
-- It gives the router the pending rollback notices for the next fallback
+- It gives the pipeline harness the pending rollback notices for the next fallback
   turn (``FallbackNotices``), under the turn data key
   ``_pipeline.rollbacks``.
 - It serves ``GET /api/agents/{id}/pipeline/rollbacks``: the audit records
@@ -23,7 +23,9 @@ from aiohttp import web
 
 from hagent_app.agents.store import find_agent
 from hagent_app.guardrails import rollback
+from hagent_app.harness.kinds import PIPELINE
 from hagent_app.http.errors import ApiError, json_response
+from hagent_app.pipeline.harness import PipelineHarness
 
 if TYPE_CHECKING:
     from hagent_app.app import AppContext
@@ -63,7 +65,11 @@ class GuardrailsComponent:
         self._tasks: dict[str, asyncio.Task[Any]] = {}
         if router is not None:
             router.add_result_listener(self._result)
-            router.fallback_notices = self
+            # The pipeline harness of the router gives the notices to the
+            # next fallback turn (TASK-208.5).
+            harness = router.harnesses.kinds().get(PIPELINE.kind)
+            if isinstance(harness, PipelineHarness):
+                harness.fallback_notices = self
 
     async def start(self, ctx: AppContext) -> None:
         """Accept results."""

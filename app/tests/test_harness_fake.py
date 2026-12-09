@@ -23,6 +23,7 @@ from hagent_app.pipeline.turns import TurnInput, TurnResult
 from hagent_app.pipeline.turns.models import TurnRecord
 from hagent_app.router import InvocationRequest, InvocationResult, RouterComponent
 from hagent_app.router.models import CHAT_SOURCE, HARNESS_UNAVAILABLE
+from helpers.router import make_router
 from helpers.tools import Harness, harness
 from helpers.wait import wait_until
 from pydantic import ValidationError
@@ -85,7 +86,7 @@ async def env(tmp_path: Path) -> AsyncIterator[Env]:
         async with harness(tmp_path) as h:
             config = Config(ha_url=h.ha.url, ha_token=h.ha.token, data_dir=tmp_path)
             ctx = AppContext(config, h.db, h.client, h.states, "test-installation")
-            router = RouterComponent(NoTurns())
+            router = make_router(NoTurns())
             fake = FakeHarness()
             router.harnesses.bind(fake)
             await router.start(ctx)

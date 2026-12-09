@@ -41,6 +41,7 @@ from hagent_app.providers.prices import TokenUsage
 from hagent_app.router import InvocationRequest, RouterComponent
 from hagent_app.router.models import InvocationResult
 from hagent_app.tools import StateView, ToolContext, ToolsComponent
+from helpers.router import make_router
 from helpers.sandbox import SandboxSource, probe_or_skip
 from helpers.tools import Harness, harness
 from helpers.wait import wait_until
@@ -296,7 +297,7 @@ async def _start(tmp_path: Path, sandbox: Any = None) -> AsyncIterator[Env]:
         history = TurnHistory(h.db)
         history.rules = rules.store
         tools.history = history
-        router = RouterComponent(turns, tools=tools, rules=backtest)
+        router = make_router(turns, tools=tools, rules=backtest)
         await tools.start(ctx)
         await rules.start(ctx)
         await backtest.start(ctx)

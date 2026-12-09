@@ -7,10 +7,9 @@
 3. When the invocation starts, read the agent snapshot. The invocation
    keeps it to the end, so that a change takes effect only between
    invocations. Collect the input values.
-4. Ask the rule stage (task-13). Until task-13, no rule matches.
-5. Run an agent turn. If the turn cannot give a result, return the
-   fallback (section 9.7).
-6. Record the path, the result, the cost, the definition version and the
+4. Hand the invocation to the harness of the agent (TASK-208.1). If the
+   harness cannot give a result, return the fallback (section 9.7).
+5. Record the path, the result, the cost, the definition version and the
    rule version in ``invocations``.
 
 The ``invocations`` table is also the persistent queue. After a restart,
@@ -22,29 +21,27 @@ Terms:
 - **Lane**: the queue of one agent, or of one Assist conversation.
 - **Active job**: a running invocation that nobody cancelled.
 - **Fork**: an invocation with the source ``fork`` that runs outside the
-  lanes (task-58, ``router/forks.py``).
+  lanes (task-58, ``router/slots.py``). The harness of the agent decides
+  what a fork does.
 """
 
 from __future__ import annotations
 
 import asyncio
 import contextlib
-import json
 import logging
 import uuid
 from collections import deque
-from collections.abc import Awaitable, Callable, Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field, replace
-from typing import TYPE_CHECKING, Any, Literal, Protocol
+from typing import TYPE_CHECKING, Any, Literal
 
 from aiohttp import web
 
 from hagent_app.agents import Agent, AgentDefinition, AgentReader
 from hagent_app.agents.bounds import ancestor_errors
 from hagent_app.agents.models import AgentNotFoundError, DefinitionInvalidError
-from hagent_app.agents.prompts import PromptSettings
 from hagent_app.agents.service import DefinitionCheck
-from hagent_app.code.wakes import merge_trigger
 from hagent_app.common.reviews import (
     REVIEW_KEY,
     TRIGGER_REVIEW,
@@ -52,13 +49,12 @@ from hagent_app.common.reviews import (
     FollowUp,
     review_epoch,
 )
+from hagent_app.common.triggers import merge_trigger
 from hagent_app.guardrails.runtime import (
     InvocationGuard,
     ancestor_guards,
     clear_context,
-    guarded,
     start_invocation,
-    under,
 )
 from hagent_app.harness.descriptor import DESCRIPTORS
 from hagent_app.harness.interface import (
@@ -68,7 +64,6 @@ from hagent_app.harness.interface import (
 )
 from hagent_app.http.errors import ApiError
 from hagent_app.peers.rules import link_refusal, sender_refusal
-from hagent_app.pipeline.turns.models import TurnInput, TurnRecord, TurnResult
 from hagent_app.providers.meter import (
     OperatorTurn,
     current_invocation,
@@ -79,16 +74,7 @@ from hagent_app.providers.retry import RetryingModel, RetryPolicy
 from hagent_app.router import coalesce, outage, store
 from hagent_app.router.api import RouterApi
 from hagent_app.router.config import REMOVED_OPTIONS, RouterConfig
-from hagent_app.router.errors import RouterNotRunningError
-from hagent_app.router.forks import (
-    ForkBody,
-    ForkError,
-    ForkOrigin,
-    ForkSlots,
-    fork_block,
-    fork_request,
-    marker_text,
-)
+from hagent_app.router.errors import ForkError, RouterNotRunningError
 from hagent_app.router.models import (
     AGENT_NOT_FOUND,
     AGENT_OFF,
@@ -99,6 +85,7 @@ from hagent_app.router.models import (
     EXCEEDS_PARENT,
     FALLBACK_ERROR,
     FOLLOW_UP_FAILED,
+    FORK_KEY,
     FORK_LIMIT,
     FORK_SOURCE,
     HARNESS_UNAVAILABLE,
@@ -114,14 +101,10 @@ from hagent_app.router.models import (
     InvocationResult,
 )
 from hagent_app.router.overlay import StateOverlay, sample_state
-from hagent_app.router.rules import (
-    NoRules,
-    RuleStage,
-)
+from hagent_app.router.slots import ForkSlots
 
 if TYPE_CHECKING:
     from hagent_app.app import AppContext
-    from hagent_app.code.harness import CodeRunner, CodeTestLike
     from hagent_app.config import Config
     from hagent_app.ha import State
     from hagent_app.ha.state_cache import OutageView
@@ -225,43 +208,7 @@ type Mode = Literal["queued", "single", "restart", "parallel"]
 type ResultListener = Callable[[InvocationResult], None]
 
 
-class FallbackNotices(Protocol):
-    """Notices that the app gives the next fallback turn of an agent.
-
-    The router puts ``pending`` into the turn data under ``_pipeline.<key>``
-    (a reserved key that a caller cannot set). After a
-    turn that ran (not a dry run, not failed), it calls ``delivered``.
-    """
-
-    key: str
-
-    async def pending(self, agent_id: str) -> list[dict[str, Any]]:
-        """The notices that wait for the agent."""
-        ...
-
-    async def delivered(
-        self, agent_id: str, notices: list[dict[str, Any]], invocation_id: str
-    ) -> None:
-        """Record that the fallback turn of ``invocation_id`` got them."""
-        ...
-
-
 type ActivityListener = Callable[[str, int], None]
-
-
-class _History(Protocol):
-    async def get(self, turn_id: str) -> TurnRecord | None: ...
-
-
-class TurnsLike(Protocol):
-    """What the router needs from ``TurnsComponent``."""
-
-    @property
-    def history(self) -> _History: ...
-
-    async def run_turn(
-        self, agent: Agent, turn: TurnInput, *, states: StateView | None = None
-    ) -> TurnResult: ...
 
 
 @dataclass(eq=False, slots=True)
@@ -280,7 +227,10 @@ class _Job:
     agent_override: Agent | None = None
     samples: Mapping[str, State] = field(default_factory=dict)
     states: StateView | None = None
-    turn: TurnResult | None = None
+    # The turn of the invocation (``HarnessRun.record_turn``): its ID and
+    # the follow-ups that the router submits when the job ends.
+    turn_id: str | None = None
+    follow_ups: tuple[FollowUp, ...] = ()
     # A follow-up of a turn (a review after a change of instructions). It
     # waits as in mode ``queued`` in every mode, and mode ``restart`` never
     # cancels it.
@@ -299,12 +249,13 @@ class _Job:
     # ``queued`` until this job ends: then they become ``coalesced`` (or
     # ``cancelled``), or, after a stop, they run again on the next start.
     parts: list[_Job] = field(default_factory=list)
-    # A fork (task-58): it runs outside the lanes. ``fork_body`` runs a
-    # handler fork; ``None`` runs an agent turn from the main history.
+    # A fork (task-58): it runs outside the lanes. ``fork_body`` is the
+    # object that the harness gave with the fork; the router does not read
+    # it.
     fork: bool = False
-    fork_body: ForkBody | None = None
-    # The test run of a code agent (TASK-68).
-    code_test: CodeTestLike | None = None
+    fork_body: Any = None
+    # The parts of a test invocation for ``TestOutcome`` (``keep_test``).
+    test_parts: dict[str, Any] = field(default_factory=dict)
     # The guard of the ancestors that ``_admit`` found, for the fallback
     # turn of a sub-agent (task-51.5).
     parent_guard_run: InvocationGuard | None = None
@@ -344,6 +295,10 @@ class _JobRun:
         return self.job.fork
 
     @property
+    def fork_body(self) -> Any:
+        return self.job.fork_body
+
+    @property
     def states(self) -> StateView | None:
         return self.job.states
 
@@ -360,8 +315,9 @@ class _JobRun:
         self.job.chain = chain
         self.job.pipeline_version = pipeline_version
 
-    def record_turn(self, turn: TurnResult) -> None:
-        self.job.turn = turn
+    def record_turn(self, turn_id: str, follow_ups: tuple[FollowUp, ...]) -> None:
+        self.job.turn_id = turn_id
+        self.job.follow_ups = follow_ups
 
     async def finish(self, status: str, **fields: Any) -> InvocationResult:
         router = self.router
@@ -385,8 +341,8 @@ class _JobRun:
     def take_lane(self) -> None:
         self.router._take_lane(self.job)
 
-    def keep_test(self, test: Any) -> None:
-        self.job.code_test = test
+    def keep_test(self, **parts: Any) -> None:
+        self.job.test_parts.update(parts)
 
 
 @dataclass(eq=False, slots=True)
@@ -468,13 +424,16 @@ class InvocationHandle:
 
 @dataclass(frozen=True, slots=True)
 class TestOutcome:
-    """The result of a test invocation and the record of its turn."""
+    """The result of a test invocation and the parts that its harness kept
+    (``HarnessRun.keep_test``)."""
 
     result: InvocationResult
-    turn: TurnResult | None
-    record: TurnRecord | None
+    # The agent turn and its history record (the pipeline harness), or
+    # ``None``.
+    turn: Any = None
+    record: Any = None
     # The test run of a code agent (TASK-68), or ``None``.
-    code: CodeTestLike | None = None
+    code: Any = None
 
 
 class RetryingChatModels:
@@ -498,51 +457,31 @@ class RouterComponent:
     """The router. List it after ``turns`` in ``default_components``.
 
     Task-15 (scheduler) and task-17 (``hagent.invoke``, AI Task, Assist)
-    call ``submit`` or ``invoke``. Task-13 sets ``rules`` before the app
-    starts.
+    call ``submit`` or ``invoke``. The app binds the harness runtimes
+    (``harnesses``) before it starts.
     """
 
     name = "router"
 
     def __init__(
         self,
-        turns: TurnsLike,
         *,
         tools: ToolsComponent | None = None,
-        rules: RuleStage | None = None,
         models: RetryingChatModels | None = None,
     ) -> None:
-        self._turns = turns
         self._tools = tools
-        self.rules: RuleStage = rules or NoRules()
         self._models = models
-        # The stored prompt texts of the settings (task-26), or None.
-        self.prompt_settings: PromptSettings | None = None
         # The outside check of a definition save (task-29: the cache
         # lifetime). A test invocation with a draft runs it too.
         self.definition_check: DefinitionCheck | None = None
-        # The notices for the next fallback turn (task-51.4: the automatic
-        # pipeline rollback), or None.
-        self.fallback_notices: FallbackNotices | None = None
-        # Ends the pending review of a history epoch (task-59): a handler
-        # can answer the review after a change of instructions. Set by the
-        # app (``TurnHistory.clear_review``), or None.
-        self.clear_review: Callable[[str, int], Awaitable[None]] | None = None
         # The harness runtimes by kind (TASK-208.1). The router hands each
         # invocation to the harness of its agent and never checks the kind.
+        # The app binds them (TASK-208.5).
         self.harnesses = HarnessRuntimes()
-        from hagent_app.pipeline.harness import (  # noqa: PLC0415 - cycle
-            PipelineHarness,
-        )
-
-        self.harnesses.bind(PipelineHarness(lambda: self))
-        # The code runtime of code agents (task-66.4), or None. With the
-        # setting code_agents off it is not enabled, and the router refuses
-        # each invocation of a code agent as before.
-        self._code: CodeRunner | None = None
-        from hagent_app.code.harness import CodeHarness  # noqa: PLC0415 - cycle
-
-        self.harnesses.bind(CodeHarness(lambda: self._code))
+        # The code runtime of code agents (task-66.4), or None. The code
+        # harness reads it. With the setting code_agents off it is not
+        # enabled, and the code harness refuses each invocation as before.
+        self._code: Any = None
         self._ctx: AppContext | None = None
         self._reader: AgentReader | None = None
         self._config = RouterConfig()
@@ -560,17 +499,12 @@ class RouterComponent:
         self._stopping = False
 
     @property
-    def turns(self) -> TurnsLike:
-        """The agent turns that the pipeline harness runs."""
-        return self._turns
-
-    @property
-    def code(self) -> CodeRunner | None:
+    def code(self) -> Any:
         """The code runtime that the code harness uses, or ``None``."""
         return self._code
 
     @code.setter
-    def code(self, value: CodeRunner | None) -> None:
+    def code(self, value: Any) -> None:
         self._code = value
 
     # ------------------------------------------------------------ lifecycle
@@ -949,7 +883,7 @@ class RouterComponent:
         for job in list(self._forks):
             if (
                 job.cancel_reason is None
-                and fork_block(job.request).get("started_by") == invocation_id
+                and _fork_starter(job.request) == invocation_id
             ):
                 self._cancel_fork(job)
 
@@ -1016,53 +950,23 @@ class RouterComponent:
         """The running forks of the agent and the limit (``ForkAccess``)."""
         return self._forks.count(agent_id), self._forks.limit
 
-    async def start_fork(
-        self, agent_id: str, task: str, *, started_by: str | None
-    ) -> dict[str, Any]:
-        """Start a fork for ``self.fork`` (``ForkAccess``). Raise ``ForkError``."""
-        handle = await self.fork(agent_id, task, origin="tool", started_by=started_by)
-        return {
-            "fork_id": handle.invocation_id,
-            "status": "started",
-            "note": (
-                "The fork runs off your main thread. Its full result does not "
-                "come back to you; your history gets a short marker with the "
-                "start of the result when it ends."
-            ),
-        }
-
-    async def fork(  # noqa: PLR0913 - one fork, described by its parts
-        self,
-        agent_id: str,
-        task: str,
-        *,
-        origin: ForkOrigin = "tool",
-        started_by: str | None = None,
-        handler: Mapping[str, Any] | None = None,
-        source: str | None = None,
-        body: ForkBody | None = None,
+    async def submit_fork(
+        self, request: InvocationRequest, *, body: Any = None
     ) -> InvocationHandle:
-        """Start a fork of the agent and return its handle at once (task-58).
+        """Start the fork ``request`` and return its handle at once (task-58).
 
-        The fork runs outside the lanes of the agent: it never waits for,
-        blocks or cancels a main invocation, and mode ``restart`` never
-        cancels it. Each agent runs at most ``router.max_forks_per_agent``
-        forks. ``body`` runs a handler fork; without it the fork is an
-        agent turn that starts from a snapshot of the main history. When the
-        fork ends, the router adds one short marker to the main history.
-        Raise ``ForkError`` if the fork cannot start. The fork ID is the
-        invocation ID of the handle.
+        ``request`` has the source ``fork``. The fork runs outside the lanes
+        of the agent: it never waits for, blocks or cancels a main
+        invocation, and mode ``restart`` never cancels it. Each agent runs
+        at most ``router.max_forks_per_agent`` forks. The harness of the
+        agent runs the fork; it reads ``body`` (``HarnessRun.fork_body``).
+        When the fork ends, the router tells the harness
+        (``Harness.fork_ended``). Raise ``ForkError`` if the fork cannot
+        start. The fork ID is the invocation ID of the handle.
         """
         if self._ctx is None:
             raise ForkError(NOT_RUNNING, "the router is not running")
-        request = fork_request(
-            agent_id,
-            task,
-            origin=origin,
-            started_by=started_by,
-            handler=handler,
-            source=source,
-        )
+        agent_id = request.agent_id
         job = _Job(
             uuid.uuid4().hex,
             request,
@@ -1100,79 +1004,6 @@ class RouterComponent:
         # the event tells the management UI that a new invocation exists.
         self._notify_activity(agent_id)
         return InvocationHandle(job.id, job.future)
-
-    async def _run_fork_body(
-        self, job: _Job, agent: Agent, parent_guard: InvocationGuard | None
-    ) -> InvocationResult:
-        """Run the body of a handler fork under the guardrails of the core."""
-        assert job.fork_body is not None  # noqa: S101 - checked by the caller
-        handler = fork_block(job.request).get("handler") or {}
-        rule_id = handler.get("id") if isinstance(handler, Mapping) else None
-        rule_version = handler.get("version") if isinstance(handler, Mapping) else None
-        ancestors = None if parent_guard is None else parent_guard.checks_only()
-        try:
-            with under(ancestors), guarded(agent.id, agent.definition):
-                outcome = await job.fork_body(agent, job.id)
-        except asyncio.CancelledError:
-            raise
-        except Exception as err:
-            code = getattr(err, "code", None) or type(err).__name__
-            message = getattr(err, "message", None) or str(err)
-            return await self._finish(
-                self._result(
-                    job,
-                    "error",
-                    error_code="fork_failed",
-                    error=f"{code}: {message}",
-                    turn_id=getattr(err, "turn_id", None),
-                    rule_id=rule_id,
-                    rule_version=rule_version,
-                )
-            )
-        if not outcome.answered:
-            return await self._finish(
-                self._result(
-                    job,
-                    "error",
-                    error_code="fork_declined",
-                    error=outcome.reason,
-                    turn_id=outcome.turn_id,
-                    rule_id=rule_id,
-                    rule_version=rule_version,
-                )
-            )
-        await self._fork_answered(agent.id, job)
-        return await self._finish(
-            self._result(
-                job,
-                "ok",
-                path="rule",
-                result=outcome.result,
-                turn_id=outcome.turn_id,
-                rule_id=rule_id,
-                rule_version=rule_version,
-            )
-        )
-
-    async def _fork_marker(
-        self, request: InvocationRequest, result: InvocationResult
-    ) -> None:
-        """Add the marker of an ended fork to the main history. Never raises.
-
-        A handler fork adds no marker (task-58 review M4): a handler on a
-        frequent event would fill the main history. Its outcome goes to the
-        rule statistics and the handler chain of the invocation that started
-        it (``pipeline/rules/stage.py``).
-        """
-        add = getattr(self._turns, "add_fork_marker", None)
-        if add is None or fork_block(request).get("origin") == "handler":
-            return
-        fork_id = result.invocation_id
-        try:
-            text = marker_text(fork_id, fork_block(request), result)
-            await add(request.agent_id, text, result.turn_id)
-        except Exception:
-            _LOG.exception("cannot add the marker of fork %s", fork_id)
 
     def _cancel_children(self, invocation_id: str) -> None:
         """Cancel the queued and running sub-agent invocations that an
@@ -1254,10 +1085,7 @@ class RouterComponent:
         job.task = asyncio.create_task(self._run(job))
         job.task.add_done_callback(lambda _t: self._free.discard(job))
         result = await asyncio.shield(job.future)
-        record = None
-        if job.turn is not None:
-            record = await self._turns.history.get(job.turn.turn_id)
-        return TestOutcome(result, job.turn, record, job.code_test)
+        return TestOutcome(result, **job.test_parts)
 
     # ------------------------------------------------------------ lanes
 
@@ -1330,9 +1158,9 @@ class RouterComponent:
         job, in mode ``single`` a busy lane refuses it. Never raises.
         """
         try:
-            if job.turn is None or job.dry_run or self._stopping:
+            if job.dry_run or self._stopping:
                 return
-            for follow_up in job.turn.follow_ups:
+            for follow_up in job.follow_ups:
                 task = asyncio.create_task(self._submit_follow_up(job, follow_up))
                 self._follow_ups.add(task)
                 task.add_done_callback(self._follow_ups.discard)
@@ -1448,7 +1276,7 @@ class RouterComponent:
                 self._fallback(job, "runtime_unavailable", error=repr(err))
             )
         if job.fork:
-            await asyncio.shield(self._fork_marker(job.request, result))
+            await asyncio.shield(self._fork_ended(job.request, result, job.agent))
         await asyncio.shield(self._settle_parts(job, result))
         self._deliver(job, result)
 
@@ -1528,8 +1356,6 @@ class RouterComponent:
         # model tools of the fallback share its call counter.
         start_invocation(agent.id, agent.definition, parent=parent_guard)
         await self._db().run(lambda c: store.mark_running(c, job.id, agent.version))
-        if job.fork_body is not None:
-            return await self._run_fork_body(job, agent, parent_guard)
         job.parent_guard_run = parent_guard
         return await self.harnesses.of(agent).run(_JobRun(self, job))
 
@@ -1585,34 +1411,6 @@ class RouterComponent:
         if live is not None and live.agent_id == chain[0].id:
             return None, live
         return None, ancestor_guards([(a.id, a.definition) for a in chain])
-
-    async def end_review(self, agent_id: str, request: InvocationRequest) -> None:
-        """End the pending instruction-change review of ``request``, if any."""
-        epoch = None if request.review is None else review_epoch(request.data)
-        if epoch is None or self.clear_review is None:
-            return
-        try:
-            await self.clear_review(agent_id, epoch)
-        except Exception:
-            _LOG.exception("cannot end the pending review of %s", agent_id)
-
-    async def _fork_answered(self, agent_id: str, job: _Job) -> None:
-        """End the review that a handler fork answered (task-59 L1).
-
-        A fork that fails, declines or is lost leaves the review pending,
-        so a later turn queues it again.
-        """
-        started_by = fork_block(job.request).get("started_by")
-        if not isinstance(started_by, str) or self._ctx is None:
-            return
-        row = await self._ctx.db.run(lambda c: store.get(c, started_by))
-        if row is None or row.get("dry_run"):
-            return
-        try:
-            request = InvocationRequest.from_json(json.dumps(row["request"]))
-        except KeyError, TypeError, ValueError:
-            return
-        await self.end_review(agent_id, request)
 
     async def _inputs(
         self, agent: Agent, samples: Mapping[str, State]
@@ -1692,7 +1490,7 @@ class RouterComponent:
                 "cancelled",
                 error_code=CANCELLED,
                 error="the invocation was cancelled",
-                turn_id=None if job.turn is None else job.turn.turn_id,
+                turn_id=job.turn_id,
             )
         )
 
@@ -1776,8 +1574,9 @@ class RouterComponent:
                 )
                 result = await self._finish(result)
                 if fork:
-                    # The main history learns that the fork ended.
-                    await self._fork_marker(row.request, result)
+                    # The harness learns that the fork ended: the pipeline
+                    # harness adds the marker to the main history.
+                    await self._fork_ended(row.request, result, None)
                 for listener in list(self._listeners):
                     try:
                         listener(result)
@@ -1838,6 +1637,22 @@ class RouterComponent:
             )
         return harness.refusal(agent, job.request, dry_run=job.dry_run)
 
+    async def _fork_ended(
+        self,
+        request: InvocationRequest,
+        result: InvocationResult,
+        agent: Agent | None,
+    ) -> None:
+        """Tell the harness of the agent that a fork ended. Never raises."""
+        try:
+            if agent is None:
+                agent = await self._agents().get(request.agent_id)
+            harness = None if agent is None else self.harnesses.find(agent)
+            if harness is not None:
+                await harness.fork_ended(request, result)
+        except Exception:
+            _LOG.exception("cannot end fork %s", result.invocation_id)
+
     def _harness_of(self, job: _Job) -> Harness | None:
         """The harness of the admitted agent of ``job``, or ``None``."""
         return None if job.agent is None else self.harnesses.find(job.agent)
@@ -1853,6 +1668,12 @@ class RouterComponent:
             msg = "the router is not running"
             raise RouterNotRunningError(msg)
         return self._reader
+
+
+def _fork_starter(request: InvocationRequest) -> Any:
+    """The invocation that started the fork ``request``, or ``None``."""
+    block = request.caller.get(FORK_KEY)
+    return block.get("started_by") if isinstance(block, Mapping) else None
 
 
 async def fallback_result(
@@ -1898,6 +1719,5 @@ __all__ = [
     "RouterComponent",
     "RouterNotRunningError",
     "TestOutcome",
-    "TurnsLike",
     "fallback_result",
 ]

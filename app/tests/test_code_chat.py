@@ -53,6 +53,7 @@ from hagent_app.router.models import InvocationRequest
 from hagent_app.storage import Database
 from hagent_app.tools.base import StateView
 from hagent_app.tools.executor import ToolExecutor
+from helpers.router import make_router
 from helpers.wait import wait_until
 from pydantic_ai.messages import ModelRequest, UserPromptPart
 from test_code_calls import TURN_ON
@@ -283,7 +284,7 @@ async def test_the_reply_of_the_turn_shows_in_the_chat_timeline(wenv: Env) -> No
     wenv.starter.gate = asyncio.Event()
     wenv.starter.outcome = TurnOutcome(reply="**hello** from the code agent")
     code = ChatCode(wenv.waker)
-    router = RouterComponent(turns=None)  # type: ignore[arg-type]
+    router = make_router(turns=None)
     router.code = code
     await router.start(_ctx(wenv.db, wenv.base))
     try:
@@ -427,7 +428,7 @@ async def test_a_restart_keeps_a_waiting_chat_message(wenv: Env) -> None:
 
     await wenv.db.run(leave)
     wenv.starter.outcome = TurnOutcome(reply="after the restart")
-    router = RouterComponent(turns=None)  # type: ignore[arg-type]
+    router = make_router(turns=None)
     router.code = ChatCode(wenv.waker)
     await router.start(_ctx(wenv.db, wenv.base))
     try:
@@ -572,7 +573,7 @@ class TestCode:
 
 async def _test(real: Real, agent: Agent, **options: Any) -> tuple[Any, TestCode]:
     code = TestCode(real.runner, real.h.executor)
-    router = RouterComponent(turns=None)  # type: ignore[arg-type]
+    router = make_router(turns=None)
     router.code = code
     config = Config(ha_url="http://127.0.0.1:1", ha_token="t", data_dir=real.rig.base)  # noqa: S106
     await router.start(AppContext(config, real.h.db, None, real.h.states, "test"))  # type: ignore[arg-type]
@@ -683,7 +684,7 @@ async def test_an_app_stop_during_the_turn_keeps_the_chat_message(
     await env.waker.load()
     agent = await env.agent()
     env.starter.gate = asyncio.Event()
-    router = RouterComponent(turns=None)  # type: ignore[arg-type]
+    router = make_router(turns=None)
     router.code = ChatCode(env.waker)
     await router.start(_ctx(db, tmp_path))
     handle = await router.submit(_chat_request(agent, "hello"))
@@ -696,7 +697,7 @@ async def test_an_app_stop_during_the_turn_keeps_the_chat_message(
     again = _make_env(db, tmp_path)
     again.starter.outcome = TurnOutcome(reply="after the stop")
     await again.waker.load()
-    router = RouterComponent(turns=None)  # type: ignore[arg-type]
+    router = make_router(turns=None)
     router.code = ChatCode(again.waker)
     await router.start(_ctx(db, tmp_path))
     try:
@@ -733,7 +734,7 @@ async def test_the_chat_response_says_that_the_message_waits(wenv: Env) -> None:
     await wenv.waker.trigger(agent.id, {"id": "r1"})
     await wenv.waker.tick()
     await wait_until(lambda: bool(wenv.starter.turns))
-    router = RouterComponent(turns=None)  # type: ignore[arg-type]
+    router = make_router(turns=None)
     router.code = ChatCode(wenv.waker)
     await router.start(_ctx(wenv.db, wenv.base))
     try:
@@ -850,7 +851,7 @@ async def test_an_app_stop_after_an_ok_turn_does_not_run_the_message_again(
     agent = await env.agent()
     env.starter.gate = asyncio.Event()
     env.starter.outcome = TurnOutcome(reply="answered before the stop")
-    router = RouterComponent(turns=None)  # type: ignore[arg-type]
+    router = make_router(turns=None)
     router.code = ChatCode(env.waker)
     await router.start(_ctx(db, tmp_path))
     handle = await router.submit(_chat_request(agent, "hello"))
@@ -866,7 +867,7 @@ async def test_an_app_stop_after_an_ok_turn_does_not_run_the_message_again(
     again = _make_env(db, tmp_path)
     again.starter.outcome = TurnOutcome(reply="a second turn")
     await again.waker.load()
-    router = RouterComponent(turns=None)  # type: ignore[arg-type]
+    router = make_router(turns=None)
     router.code = ChatCode(again.waker)
     await router.start(_ctx(db, tmp_path))
     try:
@@ -908,7 +909,7 @@ async def test_a_cancelled_chat_message_runs_in_no_later_turn(wenv: Env) -> None
     await wenv.waker.trigger(agent.id, {"id": "r1"})
     await wenv.waker.tick()
     await wait_until(lambda: bool(wenv.starter.turns))
-    router = RouterComponent(turns=None)  # type: ignore[arg-type]
+    router = make_router(turns=None)
     router.code = ChatCode(wenv.waker)
     await router.start(_ctx(wenv.db, wenv.base))
     try:
@@ -983,7 +984,7 @@ async def test_the_router_reports_the_code_of_an_ended_chat_ticket(
     await wenv.waker.trigger(agent.id, {"id": "r1"})
     await wenv.waker.tick()
     await wait_until(lambda: bool(wenv.starter.turns))
-    router = RouterComponent(turns=None)  # type: ignore[arg-type]
+    router = make_router(turns=None)
     router.code = ChatCode(wenv.waker)
     await router.start(_ctx(wenv.db, wenv.base))
     try:

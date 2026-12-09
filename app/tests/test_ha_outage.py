@@ -27,13 +27,14 @@ from hagent_app.guardrails import rollback
 from hagent_app.ha import state_cache
 from hagent_app.ha.state_cache import OUTAGE_BOUND, OUTAGE_GRACE, StateCache
 from hagent_app.outputs.staleness import StaleOutput
-from hagent_app.router import InvocationRequest, RouterComponent
+from hagent_app.pipeline.stage import HandlerStep, RuleOutcome, RuleRequest
+from hagent_app.router import InvocationRequest
 from hagent_app.router import outage as router_outage
-from hagent_app.router.rules import HandlerStep, RuleOutcome, RuleRequest
 from hagent_app.storage import Database
 from hagent_app.tools import registry as registry_module
 from hagent_app.tools.registry import HARegistry
 from helpers.code import Rig, make_rig
+from helpers.router import make_router
 from helpers.tools import harness
 from test_code_wakes import Env, _make_env
 from test_router import FakeTurns, context
@@ -295,8 +296,8 @@ async def test_an_event_waits_for_ha_and_ends_with_the_outage_code(
     agent = await rig.add_agent(on_failure={"mode": "fixed", "value": "safe"})
     rig.handler(agent, FAILING)
     outage.down = True
-    router = RouterComponent(turns=None)  # type: ignore[arg-type]
-    router.code = rig.runtime  # type: ignore[assignment]
+    router = make_router(turns=None)
+    router.code = rig.runtime
     await router.start(_router_ctx(rig, outage))
     try:
         # HA stays down: the handler does not run.
@@ -423,7 +424,7 @@ async def test_a_pipeline_failure_during_an_outage_starts_no_turn(
 ) -> None:
     async with harness(tmp_path) as h:
         turns = FakeTurns()
-        router = RouterComponent(turns, rules=_Fails())
+        router = make_router(turns, rules=_Fails())
         await router.start(context(h, tmp_path))
         try:
             agent = await h.agent()
@@ -645,8 +646,8 @@ async def test_an_expired_episode_runs_the_handler_at_once(
     rig.handler(agent, FAILING)
     outage.down = True
     outage.masking = False
-    router = RouterComponent(turns=None)  # type: ignore[arg-type]
-    router.code = rig.runtime  # type: ignore[assignment]
+    router = make_router(turns=None)
+    router.code = rig.runtime
     await router.start(_router_ctx(rig, outage))
     try:
         result = await asyncio.wait_for(
@@ -668,8 +669,8 @@ async def test_an_app_stop_cancels_a_waiting_invocation_at_once(
     agent = await rig.add_agent()
     rig.handler(agent, FAILING)
     outage.down = True
-    router = RouterComponent(turns=None)  # type: ignore[arg-type]
-    router.code = rig.runtime  # type: ignore[assignment]
+    router = make_router(turns=None)
+    router.code = rig.runtime
     await router.start(_router_ctx(rig, outage))
     handle = await router.submit(InvocationRequest(agent.id, "event"))
     await asyncio.sleep(0.05)
@@ -698,7 +699,7 @@ async def test_a_pipeline_bug_in_the_grace_time_gets_the_fallback_turn(
     still gets the fallback turn."""
     async with harness(tmp_path) as h:
         turns = FakeTurns()
-        router = RouterComponent(turns, rules=_FailsFor("ValueError: bad"))
+        router = make_router(turns, rules=_FailsFor("ValueError: bad"))
         await router.start(context(h, tmp_path))
         try:
             agent = await h.agent()
