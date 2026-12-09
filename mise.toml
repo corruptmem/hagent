@@ -30,14 +30,14 @@ run = ["uv run ruff format .", "uv run ruff check --fix ."]
 
 [tasks.typecheck]
 description = "Static type checking"
-run = "uv run mypy"
+run = "{{config_root}}/scripts/heavy uv run mypy"
 
 # pytest-xdist runs the app tests in HAGENT_TEST_WORKERS processes (default
 # 4). Each worker gets its own folder under the base temp folder. Set
 # HAGENT_TEST_WORKERS=0 to run in one process.
 [tasks.test]
 description = "Run tests"
-run = "uv run pytest -n ${HAGENT_TEST_WORKERS:-4} --dist worksteal"
+run = "{{config_root}}/scripts/heavy uv run pytest -n ${HAGENT_TEST_WORKERS:-4} --dist worksteal"
 
 # The HA integration has its own uv project (integration/pyproject.toml),
 # because HA Core pins conflict with the app. Two environments:
@@ -48,14 +48,14 @@ run = "uv run pytest -n ${HAGENT_TEST_WORKERS:-4} --dist worksteal"
 description = "Integration tests against HA Core in memory"
 dir = "integration"
 run = [
-  "uv run pytest",
-  "UV_PROJECT_ENVIRONMENT=.venv-ha2611 uv run --no-default-groups --group ha2611 pytest tests_ha2611",
+  "{{config_root}}/scripts/heavy uv run pytest",
+  "{{config_root}}/scripts/heavy env UV_PROJECT_ENVIRONMENT=.venv-ha2611 uv run --no-default-groups --group ha2611 pytest tests_ha2611",
 ]
 
 [tasks.typecheck-integration]
 description = "Static type checking of the integration (HA Core 2026.11.1)"
 dir = "integration"
-run = "UV_PROJECT_ENVIRONMENT=.venv-ha2611 uv run --no-default-groups --group ha2611 mypy"
+run = "{{config_root}}/scripts/heavy env UV_PROJECT_ENVIRONMENT=.venv-ha2611 uv run --no-default-groups --group ha2611 mypy"
 
 [tasks.frontend]
 description = "Front end: eslint, prettier, tsc and vitest"
