@@ -43,10 +43,34 @@ Rules:
 - A reader rebuilds the history of one record from the base before it.
   It reads only the bytes from that base to the record, and parses one
   message at a time (``code/message_pieces.py``).
+- A reader that cannot read the newest record (a bad byte, or zeros
+  after a power cut) reads the record before it. A bad base makes each
+  record after it bad up to the next base, so the reader goes back past
+  them. The harness store does the same with its snapshot files.
 - When the log grows above ``REWRITE_FACTOR`` times the size of the
-  history and above ``REWRITE_MIN_BYTES``, the save writes both files
-  again with one base (``rewrite``). This bounds a run with many changes
-  of older messages (a ``prune_tool_result`` of an old result).
+  history and above ``REWRITE_MIN_BYTES``, or (for a complete record)
+  above ``REWRITE_MAX_BYTES`` with ``REWRITE_MIN_BYTES`` / 2 or more above
+  the history, the save writes
+  both files again (``write_files``). The new log holds the newest
+  complete record (when the new record is not complete) and the new
+  record, each one as a base. This bounds a run with many changes of
+  older messages (a ``prune_tool_result`` of an old result). The absolute
+  bound keeps the log below the file limit of the brain commit
+  (``MAX_SNAPSHOT_BYTES``, 64 MiB) for a history up to 40 MiB.
+- ``write_files`` writes both new files as temporary files first. Then it
+  moves the log into place, and then the index. A crash between the two
+  moves leaves the new index as a temporary file and no temporary log.
+  ``recover`` finds this state and moves the index into place (roll
+  forward) when the index fits the log. Else it deletes the index. A
+  crash before the first move leaves both temporary files: the old pair
+  is good, so ``recover`` deletes them. Each store call
+  calls ``recover`` under the lock of the run before it reads the index.
+- The index line of a base that ``write_files`` wrote holds the
+  idempotency keys of the records that the new log does not hold
+  (``keys``). So a save with an older key still writes nothing.
+- When a new secret value is in the older records of the log, the save
+  writes all the records again with the value replaced (``relog``). So no
+  record of the run keeps the value.
 
 A run with no step log is a run of an older version: the store reads its
 ``snapshots/`` files, as before. Nothing converts the old runs. The first
@@ -59,7 +83,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -73,6 +97,14 @@ INDEX_FILE = "step-log-index.jsonl"
 # of the history is written again with one base.
 REWRITE_MIN_BYTES = 16 * 1024 * 1024
 REWRITE_FACTOR = 3
+# A log above this many bytes and ``REWRITE_MIN_BYTES`` / 2 above the
+# history is written again too: below the 64 MiB file limit of the brain
+# commit (review N3 of TASK-200).
+REWRITE_MAX_BYTES = 48 * 1024 * 1024
+# The suffix of the temporary files of ``write_files``.
+TEMP_SUFFIX = ".tmp"
+# The most bytes of a header line that ``header_ok`` reads.
+MAX_HEADER_BYTES = 4 * 1024
 
 
 @dataclass(frozen=True, slots=True)
@@ -87,27 +119,45 @@ class Entry:
     state: str
     step_index: int
     key: str | None
+    # The keys of the records that a ``write_files`` dropped (a base only).
+    keys: tuple[str, ...] = ()
 
     @property
     def end(self) -> int:
         return self.offset + self.length
 
     def line(self) -> str:
-        return (
-            json.dumps(
-                {
-                    "seq": self.seq,
-                    "offset": self.offset,
-                    "length": self.length,
-                    "keep": self.keep,
-                    "count": self.count,
-                    "state": self.state,
-                    "step_index": self.step_index,
-                    "key": self.key,
-                }
-            )
-            + "\n"
-        )
+        data: dict[str, Any] = {
+            "seq": self.seq,
+            "offset": self.offset,
+            "length": self.length,
+            "keep": self.keep,
+            "count": self.count,
+            "state": self.state,
+            "step_index": self.step_index,
+            "key": self.key,
+        }
+        if self.keys:
+            data["keys"] = list(self.keys)
+        return json.dumps(data) + "\n"
+
+
+def entry_of(
+    header: dict[str, Any], offset: int, length: int, keys: tuple[str, ...] = ()
+) -> Entry:
+    """The index entry of the record with the header ``header`` at
+    ``offset`` in the log, with ``length`` bytes."""
+    return Entry(
+        seq=header["seq"],
+        offset=offset,
+        length=length,
+        keep=header["keep"],
+        count=header["count"],
+        state=header["state"],
+        step_index=header["step_index"],
+        key=header["idempotency_key"],
+        keys=keys,
+    )
 
 
 def _entry(data: object) -> Entry:
@@ -119,6 +169,10 @@ def _entry(data: object) -> Entry:
     step = data.get("step_index")
     state = data.get("state")
     key = data.get("key")
+    keys = data.get("keys", [])
+    if not (isinstance(keys, list) and all(isinstance(k, str) for k in keys)):
+        msg = "index line has bad keys"
+        raise ValueError(msg)
     if not all(type(v) is int and v >= 0 for v in [*ints, step]):
         msg = "index line has bad numbers"
         raise ValueError(msg)
@@ -128,7 +182,7 @@ def _entry(data: object) -> Entry:
         msg = "index line has a bad state or key"
         raise ValueError(msg)
     seq, offset, length, keep, count = ints
-    return Entry(seq, offset, length, keep, count, state, step, key)  # type: ignore[arg-type]
+    return Entry(seq, offset, length, keep, count, state, step, key, tuple(keys))  # type: ignore[arg-type]
 
 
 @dataclass(slots=True)
@@ -142,6 +196,29 @@ class Index:
     @property
     def log_end(self) -> int:
         return self.entries[-1].end if self.entries else 0
+
+    def matching(self, *, include_interrupted: bool) -> list[Entry]:
+        """The records with a state that the filter takes, in write order."""
+        return [e for e in self.entries if include_interrupted or e.state == "complete"]
+
+    def keys(self) -> set[str]:
+        """The idempotency keys of the run: of each record, and the keys
+        that a ``write_files`` carried."""
+        found: set[str] = set()
+        for entry in self.entries:
+            found.update(entry.keys)
+            if entry.key is not None:
+                found.add(entry.key)
+        return found
+
+    def chain(self, target: Entry) -> list[Entry]:
+        """The records from the newest base at or before ``target`` to
+        ``target``."""
+        position = self.entries.index(target)
+        start = position
+        while self.entries[start].keep != 0:
+            start -= 1
+        return self.entries[start : position + 1]
 
     def newest(self, *, include_interrupted: bool) -> Entry | None:
         for entry in reversed(self.entries):
@@ -165,16 +242,58 @@ def has_log(run_dir: Path) -> bool:
     return (run_dir / INDEX_FILE).is_file()
 
 
+def _temp(run_dir: Path, name: str) -> Path:
+    return run_dir / f"{name}{TEMP_SUFFIX}"
+
+
+def recover(run_dir: Path) -> None:
+    """Finish or undo a ``write_files`` that a crash cut in the run folder
+    ``run_dir``. A temporary log means that the old pair is still in
+    place: both temporary files go. A temporary index with no temporary
+    log goes into place only when it fits the log: its newest record ends
+    at the end of the log, and the header of each record of its chain
+    matches (``header_ok``). Else it goes. A copy of the files (a brain
+    commit that skipped the large temporary log) can hold the old pair
+    and only the new temporary index. The caller holds the run lock."""
+    log_temp, index_temp = _temp(run_dir, LOG_FILE), _temp(run_dir, INDEX_FILE)
+    if log_temp.exists():
+        log_temp.unlink(missing_ok=True)
+        index_temp.unlink(missing_ok=True)
+        return
+    try:
+        data = index_temp.read_bytes()
+        log_size = (run_dir / LOG_FILE).stat().st_size
+    except FileNotFoundError:
+        return
+    index = _parse_index(data, log_size)
+    newest = index.entries[-1] if index.entries else None
+    if (
+        newest is not None
+        and index.index_end == len(data)
+        and newest.end == log_size
+        and header_ok(run_dir, index, newest)
+    ):
+        index_temp.replace(run_dir / INDEX_FILE)
+    else:
+        index_temp.unlink(missing_ok=True)
+
+
 def read_index(run_dir: Path) -> Index:
     """The good records of the run folder ``run_dir``. The read stops at the
     first bad or cut line, at a record that does not follow the one before
     it, and at a record that the log does not hold in full."""
-    index = Index()
     try:
         data = (run_dir / INDEX_FILE).read_bytes()
         log_size = (run_dir / LOG_FILE).stat().st_size
     except FileNotFoundError:
-        return index
+        return Index()
+    return _parse_index(data, log_size)
+
+
+def _parse_index(data: bytes, log_size: int) -> Index:
+    """The good records of the index bytes ``data`` on a log of
+    ``log_size`` bytes (``read_index``)."""
+    index = Index()
     position = 0
     # The count of messages of the history after the last good record.
     total = 0
@@ -207,11 +326,7 @@ def read_record(
     """The header of the record ``target`` and the JSON text of each message
     of its history. It reads the log from the newest base at or before
     ``target`` to the end of ``target``."""
-    position = index.entries.index(target)
-    start = position
-    while index.entries[start].keep != 0:
-        start -= 1
-    chain = index.entries[start : position + 1]
+    chain = index.chain(target)
     with (run_dir / LOG_FILE).open("rb") as file:
         file.seek(chain[0].offset)
         data = file.read(target.end - chain[0].offset)
@@ -230,6 +345,31 @@ def read_record(
             raise ValueError(msg)
         lines[entry.keep :] = part[1:-1]
     return header, lines
+
+
+def header_ok(run_dir: Path, index: Index, target: Entry) -> bool:
+    """True when each record of the chain of ``target`` starts with its
+    header line and ends with a line break. It reads only the header lines
+    and the last byte of each record, not the messages: a check of the
+    state of a run (TASK-207) must stay cheap. A record with zeros (a power
+    cut) or another record at its offset fails."""
+    try:
+        with (run_dir / LOG_FILE).open("rb") as file:
+            for entry in index.chain(target):
+                file.seek(entry.offset)
+                start = file.read(min(entry.length, MAX_HEADER_BYTES))
+                cut = start.find(b"\n")
+                if cut < 0:
+                    return False
+                header = json.loads(start[:cut])
+                if not isinstance(header, dict) or header.get("seq") != entry.seq:
+                    return False
+                file.seek(entry.end - 1)
+                if file.read(1) != b"\n":
+                    return False
+    except OSError, ValueError, UnicodeDecodeError:
+        return False
+    return True
 
 
 @dataclass(slots=True)
@@ -298,33 +438,88 @@ def append(
         file.write(entry.line().encode())
 
 
-def rewrite(run_dir: Path, record: bytes, entry: Entry) -> None:
-    """Write the log and the index of the run folder ``run_dir`` again,
-    with the one base ``record``. Each file goes into place with a rename.
-    The index goes last: a reader that sees the old index on the new log
-    finds a record that does not match and reads nothing."""
+def encode(
+    records: Sequence[tuple[dict[str, Any], Sequence[str], tuple[str, ...]]],
+) -> tuple[bytes, bytes, list[Entry]]:
+    """The log bytes, the index bytes and the entries of a new log with
+    ``records`` (each one a header, its message lines and the carried
+    keys of its index line), in this order."""
+    log: list[bytes] = []
+    entries: list[Entry] = []
+    offset = 0
+    for header, lines, keys in records:
+        data = record_bytes(header, lines)
+        log.append(data)
+        entries.append(entry_of(header, offset, len(data), keys))
+        offset += len(data)
+    index = "".join(e.line() for e in entries).encode()
+    return b"".join(log), index, entries
+
+
+def _write_synced(path: Path, data: bytes) -> None:
+    with path.open("wb") as file:
+        file.write(data)
+        file.flush()
+        os.fsync(file.fileno())
+
+
+def write_files(run_dir: Path, log: bytes, index: bytes) -> None:
+    """Replace the log and the index of the run folder ``run_dir`` with
+    ``log`` and ``index``. Both temporary files go to disk first. Then the
+    log goes into place, then the index. ``recover`` finishes or undoes a
+    cut call. The caller holds the run lock."""
     run_dir.mkdir(parents=True, exist_ok=True)
-    for name, data in ((LOG_FILE, record), (INDEX_FILE, entry.line().encode())):
-        target = run_dir / name
-        temp = run_dir / f"{name}.tmp"
-        temp.write_bytes(data)
-        temp.replace(target)
+    log_temp, index_temp = _temp(run_dir, LOG_FILE), _temp(run_dir, INDEX_FILE)
+    _write_synced(log_temp, log)
+    _write_synced(index_temp, index)
+    log_temp.replace(run_dir / LOG_FILE)
+    index_temp.replace(run_dir / INDEX_FILE)
+
+
+def relog(
+    run_dir: Path, index: Index, line: Callable[[str], str]
+) -> tuple[bytes, bytes, list[Entry]]:
+    """The bytes and the entries of the log of ``run_dir`` with each good
+    record of ``index``, and each message line ``text`` as ``line(text)``.
+    Each record keeps its header, ``keep`` and ``count``; only the offsets
+    change. The bytes after the last good record are not in the result."""
+    with (run_dir / LOG_FILE).open("rb") as file:
+        data = file.read(index.log_end)
+    records: list[tuple[dict[str, Any], Sequence[str], tuple[str, ...]]] = []
+    for entry in index.entries:
+        part = data[entry.offset : entry.end].decode().split("\n")
+        if len(part) != entry.count + 2 or part[-1]:
+            msg = f"step log record {entry.seq} has the wrong line count"
+            raise ValueError(msg)
+        header = json.loads(part[0])
+        if not isinstance(header, dict) or header.get("seq") != entry.seq:
+            msg = f"step log record {entry.seq} does not match its index line"
+            raise ValueError(msg)
+        records.append((header, [line(t) for t in part[1:-1]], entry.keys))
+    return encode(records)
 
 
 __all__ = [
     "INDEX_FILE",
     "LOG_FILE",
     "REWRITE_FACTOR",
+    "REWRITE_MAX_BYTES",
     "REWRITE_MIN_BYTES",
+    "TEMP_SUFFIX",
     "Entry",
     "Index",
     "LogState",
     "append",
     "common_prefix",
+    "encode",
+    "entry_of",
     "has_log",
+    "header_ok",
     "message_hash",
     "read_index",
     "read_record",
     "record_bytes",
-    "rewrite",
+    "recover",
+    "relog",
+    "write_files",
 ]

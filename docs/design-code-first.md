@@ -2645,6 +2645,12 @@ holds the runner. The app binds it to the wake service at start.
     save writes a base. A change of the secret values (section 11.3,
     redaction) also writes a base. The index holds no hash, so no hash of
     a secret reaches git.
+  - When the secret values change, the store also looks for each new
+    form in the bytes of the log. When it finds one, it writes each
+    record again with the value replaced. The records stay; only their
+    offsets change. So no record of the live run keeps a new secret
+    value. After a restart, the store does not know the forms of the last
+    save, so its first save does this byte search once.
   - The index `step-log-index.jsonl` has one short line for each record:
     the sequence, the offset and the length in the log, `keep`, `count`,
     the state, the step index and the key. A record counts only when the
@@ -2654,11 +2660,37 @@ holds the runner. The app binds it to the wake service at start.
     next save cuts both files back to the last good record.
   - A read finds the record in the index (the newest complete one, or
     the newest one). It reads the log from the newest base before that
-    record to its end, and parses one message at a time. A check of a
-    run (the snapshot check of TASK-207, the protected runs of the prune)
-    reads only the index.
+    record to its end, and parses one message at a time. When that record
+    does not read (a bad byte, or zeros after a power cut), the read takes
+    the record before it. A bad base makes each record after it bad up to
+    the next base, so the read goes back past them. When the records read
+    but no record parses (bad message data), the read fails with the
+    error of the newest record. The turn then fails and does not continue
+    from an older run with no notice (TASK-207). The run lock covers the
+    read of the index only, not the read of the messages.
+  - A check of a run (the snapshot check of TASK-207, the protected runs
+    of the prune) reads the index and the header line of each record of
+    the chain of a complete record. It parses no message. A record with
+    zeros does not count.
   - When the log grows above 3 times the size of the history and above
-    16 MiB, the save writes the log and the index again with one base.
+    16 MiB, or (at a complete record) above 48 MiB with 8 MiB or more
+    above the history, the save
+    writes the log and the index again. The new log holds the newest
+    complete record (when the new record is not complete) and the new
+    record, each one as a base. The index line of the first base holds
+    the keys of the records that the new log drops. The 48 MiB bound keeps
+    the log below the 64 MiB file limit of the brain commit.
+  - The store writes the new log and the new index as temporary files
+    first. Then it moves the log into place, and then the index. A crash
+    between the two moves leaves the new index as a temporary file. The
+    next store call on the run moves it into place (roll forward). A
+    crash before the first move leaves both temporary files, and the old
+    pair is good: the next store call deletes them. The roll forward
+    first checks that the temporary index fits the log: its newest record
+    ends at the end of the log, and the header line of each record of its
+    chain matches. Else it deletes the temporary index. A brain commit can
+    hold the old pair and only the temporary index (the commit skips a
+    temporary log above 16 MiB), and the check keeps the old pair then.
   - Upgrade: nothing converts the snapshot files of older runs. The store
     reads a run with no step log from its snapshot files. The first save
     of the next turn writes a base of the whole history, and the prune
