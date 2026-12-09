@@ -268,7 +268,7 @@ def test_each_overridden_method_exists_in_the_harness() -> None:
         for name in vars(LockedFileStepStore)
         if name.startswith("_sync_") and name != "_sync_complete_saved"
     ]
-    assert len(overridden) == 6
+    assert len(overridden) == 7
     for name in overridden:
         assert callable(vars(FileStepStore).get(name)), name
 

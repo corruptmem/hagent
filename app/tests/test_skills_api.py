@@ -57,7 +57,7 @@ class Api:
 async def api(fake_ha: FakeHA, tmp_path: Path) -> AsyncIterator[Api]:
     config = Config(ha_url=fake_ha.url, ha_token=fake_ha.token, data_dir=tmp_path)
     http = HttpServer(host="127.0.0.1", port=0)
-    agents = AgentsComponent(http.events, default_budget=lambda: 0.5)
+    agents = AgentsComponent(http.events, default_budget=lambda _kind: 0.5)
     skills = SkillsComponent(http.events, http=FakeHttp(), git=FakeGit())  # type: ignore[arg-type]
     http.add_routes(skills.routes())
     events: list[ChangeEvent] = []

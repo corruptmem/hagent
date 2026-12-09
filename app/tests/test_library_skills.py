@@ -59,8 +59,7 @@ async def api(fake_ha: FakeHA, tmp_path: Path) -> AsyncIterator[Api]:
     http.add_routes(settings.routes())
     agents = AgentsComponent(
         http.events,
-        code_agents=settings.code_agents,
-        library_default=settings.library_skills_default,
+        library_default=lambda kind: settings.harness(kind).library_skills_default(),
     )
     http.add_routes(agents.routes())
     app = App(config, [settings, agents, http])
@@ -68,8 +67,6 @@ async def api(fake_ha: FakeHA, tmp_path: Path) -> AsyncIterator[Api]:
     try:
         async with aiohttp.ClientSession() as session:
             api = Api(session, f"http://127.0.0.1:{http.port}")
-            status, _ = await api.call("PATCH", "/api/settings", {"code_agents": True})
-            assert status == 200
             yield api
     finally:
         await app.stop()
@@ -83,7 +80,7 @@ async def test_a_new_code_agent_gets_the_installation_default_set(api: Api) -> N
     assert status == 201, data
     assert data["definition"]["library_skills"] == list(DEFAULT_LIBRARY_SKILLS)
     status, _ = await api.call(
-        "PATCH", "/api/settings", {"library_skills_default": ["agent-notes"]}
+        "PATCH", "/api/settings", {"code.library_skills_default": ["agent-notes"]}
     )
     assert status == 200
     status, data = await api.create(
@@ -127,12 +124,14 @@ async def test_the_operator_changes_the_selection(api: Api) -> None:
 async def test_a_bad_default_set_is_refused(api: Api) -> None:
     for value in (["no-such-skill"], ["agent-notes", "agent-notes"]):
         status, data = await api.call(
-            "PATCH", "/api/settings", {"library_skills_default": value}
+            "PATCH", "/api/settings", {"code.library_skills_default": value}
         )
         assert status in {400, 422}, data
     status, data = await api.call("GET", "/api/settings")
     assert status == 200
-    assert data["defaults"]["library_skills_default"] == list(DEFAULT_LIBRARY_SKILLS)
+    assert data["defaults"]["code.library_skills_default"] == list(
+        DEFAULT_LIBRARY_SKILLS
+    )
 
 
 def test_the_definition_refuses_a_pipeline_selection_and_a_duplicate() -> None:
@@ -225,7 +224,7 @@ async def test_a_stored_default_with_a_removed_skill_still_creates(
     later release removed leaves the name out, with a warning, and the
     create works."""
     status, _ = await api.call(
-        "PATCH", "/api/settings", {"library_skills_default": ["agent-notes"]}
+        "PATCH", "/api/settings", {"code.library_skills_default": ["agent-notes"]}
     )
     assert status == 200
     with mock.patch(

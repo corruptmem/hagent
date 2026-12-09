@@ -28,6 +28,7 @@ import {
   type FieldText,
 } from "./help";
 import settingNames from "./test/fixtures/settings-names.json";
+import { SCOPES, settingsBody } from "./test/settings";
 import { DEFAULTS, STORE_ID, fakeApi } from "./test/fakeApi";
 import { renderApp } from "./test/render";
 
@@ -100,65 +101,15 @@ describe("help text of the agent definition view", () => {
 });
 
 function settings(): SettingsResponse {
-  const empty = {
-    installation_daily_budget_usd: null,
-    agent_daily_budget_usd: null,
-    low_credit_threshold_usd: null,
-    price_overrides: null,
-    genai_prices_auto_update: null,
-    openrouter_anthropic_first_party: null,
-    decision_models: null,
-    review_prompt: null,
-    summary_instructions: null,
-    default_cache_lifetime: null,
-    cache_lifetime_overrides: null,
-    workspace_quota_mb: null,
-    tool_result_threshold_chars: null,
-    tool_result_retention_days: null,
-    workspace_max_entries: null,
-    sandbox_limits: null,
-    sandbox_min_free_disk_mb: null,
-    rule_backtest_cases: null,
-    rule_backtest_seconds: null,
-    code_agents: null,
-    max_workers: null,
-    repo_git_warning_mb: null,
-    refusal_fallback_model: null,
-    job_models: null,
-    allowed_models: null,
-    library_skills_default: null,
-    pin_notify: null,
-  };
-  return {
-    keys: {
-      openai: {
-        set: true,
-        hint: "…abcd",
-        source: "options",
-        default_source: "options",
-      },
-      openrouter: {
-        set: false,
-        hint: null,
-        source: null,
-        default_source: null,
-      },
-      anthropic: {
-        set: false,
-        hint: null,
-        source: null,
-        default_source: null,
-      },
-    },
+  return settingsBody({
     // Rows in each list, so that each row control renders.
     settings: {
-      ...empty,
       price_overrides: { "openai:test-model": { input: 1, output: 2 } },
       decision_models: [{ provider: "openrouter", model: "vendor/model" }],
     },
     defaults: {
-      ...empty,
-      installation_daily_budget_usd: 5,
+      daily_budget_usd: 5,
+      no_agent_daily_budget_usd: 5,
       agent_daily_budget_usd: 0.5,
       low_credit_threshold_usd: 5,
       price_overrides: {},
@@ -181,11 +132,18 @@ function settings(): SettingsResponse {
         output_kb: 32,
         runs_per_turn: 10,
       },
+      code_retention: {
+        audit_read_days: 14,
+        audit_reads_per_agent: 100000,
+        turn_days: 400,
+        turns_per_agent: 20000,
+        trace_days: 30,
+        shadow_write_days: 30,
+      },
       sandbox_min_free_disk_mb: 1024,
       rule_backtest_cases: 50,
       rule_backtest_seconds: 120,
-      code_agents: false,
-      max_workers: 4,
+      commit_reminder_hours: 6,
       repo_git_warning_mb: 512,
       refusal_fallback_model: {
         provider: "openrouter",
@@ -208,8 +166,27 @@ function settings(): SettingsResponse {
       library_skills_default: ["agent-notes", "systematic-debugging"],
       pin_notify: { users: [], services: [] },
     },
-    built_in_decision_models: [{ provider: "openai", model: "gpt-6-luna" }],
-  };
+    keys: {
+      openai: {
+        set: true,
+        hint: "…abcd",
+        source: "options",
+        default_source: "options",
+      },
+      openrouter: {
+        set: false,
+        hint: null,
+        source: null,
+        default_source: null,
+      },
+      anthropic: {
+        set: false,
+        hint: null,
+        source: null,
+        default_source: null,
+      },
+    },
+  });
 }
 
 function settingsApi() {
@@ -237,12 +214,6 @@ function settingsApi() {
   });
 }
 
-/**
- * Settings that have help text but no control yet. TASK-208.4 gives the
- * code retention setting a field on the code harness tab.
- */
-const NO_CONTROL_YET = new Set(["code_retention"]);
-
 describe("help text of the settings screen", () => {
   const keys = Object.keys(SETTINGS_FIELDS);
 
@@ -258,39 +229,61 @@ describe("help text of the settings screen", () => {
 
   it("describes each control with its help text", async () => {
     settingsApi();
-    const { container } = renderApp("/settings");
-    await screen.findByText("Providers and API keys");
-    await screen.findByRole("list", { name: "HA users for pin notices" });
-    await screen.findAllByText(/keyword search only/);
-    const problems: string[] = [];
-    for (const key of keys) {
-      const text = SETTINGS_FIELDS[key];
-      if (!text || NO_CONTROL_YET.has(key)) continue;
-      const help = document.getElementById(`${key}-help`);
-      const control = container.querySelector<HTMLElement>(
-        `[aria-describedby~="${key}-help"]`,
-      );
-      if (!help?.textContent.includes(start(text)) || !control) {
-        problems.push(`${key}: no help text or no control that names it`);
-        continue;
+    // Each tab shows its own settings (TASK-208.4). A key passes when one
+    // tab shows its control with its help text.
+    const shown = new Map<string, HTMLElement>();
+    for (const scope of SCOPES) {
+      const { container, unmount } = renderApp(`/settings?tab=${scope.scope}`);
+      await screen.findByRole("link", { name: scope.title, current: "page" });
+      if (scope.scope === "general") {
+        await screen.findByText("Providers and API keys");
+        await screen.findByRole("list", { name: "HA users for pin notices" });
+        await screen.findAllByText(/keyword search only/);
+      } else {
+        await screen.findByText("Budgets", { selector: "legend" });
       }
-      const isSetting = settingNames.some(
-        (name) => key === name || key.startsWith(`${name}.`),
-      );
-      if (isSetting) {
-        try {
-          expect(control).toHaveAccessibleDescription(
-            expect.stringContaining("Default:"),
-          );
-        } catch {
-          problems.push(`${key}: the description has no default`);
+      for (const key of keys) {
+        const text = SETTINGS_FIELDS[key];
+        if (!text || shown.has(key)) continue;
+        const help = document.getElementById(`${key}-help`);
+        const control = container.querySelector<HTMLElement>(
+          `[aria-describedby~="${key}-help"]`,
+        );
+        if (help?.textContent.includes(start(text)) && control) {
+          // The description reads the help node, so check it now.
+          shown.set(key, control);
+          checkDefault(key, control);
         }
+      }
+      expect(undescribed(container)).toEqual([]);
+      unmount();
+    }
+    const problems = [...defaultProblems];
+    for (const key of keys) {
+      if (!shown.has(key)) {
+        problems.push(`${key}: no help text or no control that names it`);
       }
     }
     expect(problems, `see ${HELP_FILE} and Settings.tsx`).toEqual([]);
-    expect(undescribed(container)).toEqual([]);
   });
 });
+
+const defaultProblems: string[] = [];
+
+/** Record a problem when a setting control names no default. */
+function checkDefault(key: string, control: HTMLElement) {
+  const isSetting = settingNames.some(
+    (name) => key === name || key.startsWith(`${name}.`),
+  );
+  if (!isSetting) return;
+  try {
+    expect(control).toHaveAccessibleDescription(
+      expect.stringContaining("Default:"),
+    );
+  } catch {
+    defaultProblems.push(`${key}: the description has no default`);
+  }
+}
 
 describe("help text of the knowledge store forms", () => {
   const store = {

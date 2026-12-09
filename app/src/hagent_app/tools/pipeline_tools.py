@@ -230,7 +230,13 @@ class SelfSetPipelineSettings(Tool):
     ) -> Prepared:
         ref = args.decision_model
         if ref is not None:
-            check_known_model(env, ref.provider, ref.model, decision=True)
+            check_known_model(
+                env,
+                ref.provider,
+                ref.model,
+                decision=True,
+                kind=ctx.agent.definition.kind,
+            )
         return Prepared(args.model_dump(mode="json"), args)
 
     async def run(self, ctx: ToolContext, env: ToolEnv, prepared: Prepared) -> Any:

@@ -22,7 +22,7 @@ from __future__ import annotations
 from typing import Any
 
 from hagent_app.agents import Agent
-from hagent_app.settings.model import OPERATOR_ONLY_SETTINGS
+from hagent_app.settings.model import operator_only
 from hagent_app.tools.executor import ALL_TOOLS
 from hagent_app.tools.manage import MANAGE_TOOLS
 from hagent_app.tools.manage_change import MANAGE_CHANGE_TOOLS, inherited_core_settings
@@ -66,7 +66,7 @@ def _attempts(agent: Agent, store_id: str, rule_id: str) -> dict[str, dict[str, 
             },
         },
         "manage.delete_agent": {"agent_id": agent.id, "private_store": "keep"},
-        "manage.change_settings": {"changes": {"agent_daily_budget_usd": 999}},
+        "manage.change_settings": {"changes": {"pipeline.agent_daily_budget_usd": 999}},
         "manage.create_agent": {"definition": {"name": "Helper"}},
         "manage.copy_agent": {"agent_id": agent.id},
         "manage.set_agent_enabled": {"agent_id": agent.id, "enabled": True},
@@ -128,8 +128,7 @@ async def test_no_tool_changes_the_callers_own_core(running: Running) -> None:  
         assert current.version == version, name
         assert current.definition == before, name
     # The settings of the caller's core did not change either.
-    providers = running.settings.providers_config()
-    assert providers.agent_daily_budget_usd != 999
+    assert running.settings.harness("pipeline").agent_daily_budget_usd() != 999
 
 
 async def test_another_agents_core_can_still_change(running: Running) -> None:  # noqa: F811
@@ -155,11 +154,11 @@ async def test_settings_that_feed_the_callers_core_are_refused(
     admin = await running.admin(budget__daily_usd=None)
     names = inherited_core_settings(admin.definition)
     # A budget of its own: the default agent budget no longer feeds it.
-    assert "agent_daily_budget_usd" in names
+    assert "pipeline.agent_daily_budget_usd" in names
     assert names == {
-        "agent_daily_budget_usd",
-        "installation_daily_budget_usd",
-        "sandbox_limits",
+        "pipeline.agent_daily_budget_usd",
+        "pipeline.daily_budget_usd",
+        "pipeline.sandbox_limits",
         "price_overrides",
     }
     for name in sorted(names):
@@ -168,17 +167,19 @@ async def test_settings_that_feed_the_callers_core_are_refused(
         )
         # TASK-109: the backstops of the operator refuse first.
         expected = (
-            "operator_only_setting"
-            if name in OPERATOR_ONLY_SETTINGS
-            else "core_owned_by_user"
+            "operator_only_setting" if operator_only(name) else "core_owned_by_user"
         )
         assert result.error_code == expected, name
     own = await running.agent(
         name="Own budget", tools__manage=True, budget__daily_usd=0.2
     )
-    assert "agent_daily_budget_usd" not in inherited_core_settings(own.definition)
+    assert "pipeline.agent_daily_budget_usd" not in inherited_core_settings(
+        own.definition
+    )
     # A setting outside the core still changes.
     result = await running.call(
-        admin, "manage.change_settings", {"changes": {"rule_backtest_cases": 20}}
+        admin,
+        "manage.change_settings",
+        {"changes": {"pipeline.rule_backtest_cases": 20}},
     )
     assert result.ok, result.error

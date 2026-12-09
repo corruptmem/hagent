@@ -12,7 +12,8 @@ from hagent_app.agents.api import AgentsApi
 from hagent_app.agents.definition import AgentDefinition
 from hagent_app.agents.models import Agent
 from hagent_app.agents.prompts import PromptSettings
-from hagent_app.agents.service import AgentService
+from hagent_app.agents.service import AgentKinds, AgentService
+from hagent_app.harness.descriptor import DESCRIPTORS
 from hagent_app.http.errors import ApiError
 from hagent_app.http.events import ChangeEvents
 from hagent_app.providers.allowed_models import definition_errors, unknown_errors
@@ -39,7 +40,7 @@ class DefinitionChecker:
     def __init__(
         self,
         table: CacheTable | None,
-        allowed_models: Callable[[], Sequence[str]] | None = None,
+        allowed_models: Callable[[str], Sequence[str]] | None = None,
         model_known: Callable[[str, str], bool] | None = None,
     ) -> None:
         self._table = table
@@ -48,7 +49,8 @@ class DefinitionChecker:
 
     def __call__(self, definition: AgentDefinition) -> list[dict[str, Any]]:
         """The errors of the checks, or an empty list. ``allowed_models``
-        gives the installation list of allowed models (TASK-109).
+        gives the list of allowed models of the harness of a kind (TASK-109,
+        TASK-208.4).
         ``model_known`` refuses a model that the app does not know
         (``model_unknown``, TASK-157). Each library skill must be in the
         skill library (TASK-115)."""
@@ -67,7 +69,7 @@ class DefinitionChecker:
         if self._known is not None:
             errors += unknown_errors(self._known, definition)
         if self._allowed is not None:
-            errors += definition_errors(self._allowed(), definition)
+            errors += definition_errors(self._allowed(definition.kind), definition)
         if self._table is not None:
             chat = definition.models.chat
             errors += cache_lifetime_errors(
@@ -85,35 +87,33 @@ class AgentsComponent:
         self,
         events: ChangeEvents,
         *,
-        default_budget: Callable[[], float | None] | None = None,
-        prompt_settings: PromptSettings | None = None,
+        default_budget: Callable[[str], float | None] | None = None,
+        prompt_settings: Callable[[str], PromptSettings | None] | None = None,
         cache_table: CacheTable | None = None,
-        default_cache_lifetime: Callable[[], str | None] | None = None,
-        code_agents: Callable[[], bool] | None = None,
-        allowed_models: Callable[[], Sequence[str]] | None = None,
-        library_default: Callable[[], tuple[str, ...]] | None = None,
+        default_cache_lifetime: Callable[[str], str | None] | None = None,
+        allowed_models: Callable[[str], Sequence[str]] | None = None,
+        library_default: Callable[[str], tuple[str, ...]] | None = None,
         model_known: Callable[[str, str], bool] | None = None,
     ) -> None:
-        """``default_budget`` gives the settings default agent budget (task-20).
+        """Each settings callable takes the kind of an agent, and gives the
+        harness setting of that harness (TASK-208.4).
 
-        ``prompt_settings`` gives the stored prompt texts of the settings
-        (task-26).
+        ``default_budget`` gives the default agent budget (task-20).
+
+        ``prompt_settings`` gives the stored prompt texts (task-26).
 
         ``cache_table`` is the prompt cache lifetime table (task-29). A save
         refuses a chat-model cache lifetime that the table does not list for
         the model. ``default_cache_lifetime`` gives the settings default.
 
-        ``code_agents`` gives the installation setting ``code_agents``. With
-        no value or False, a create or copy of a code agent fails.
-
-        ``allowed_models`` gives the installation list of allowed models
-        (TASK-109). A save refuses a model that the list does not allow.
+        ``allowed_models`` gives the list of allowed models (TASK-109). A
+        save refuses a model that the list does not allow.
 
         ``model_known`` tells whether the app knows a model (TASK-157). A
         save refuses a model that it does not know (``model_unknown``).
 
-        ``library_default`` gives the installation default set of library
-        skills (TASK-115). A new code agent with no ``library_skills`` gets
+        ``library_default`` gives the default set of library skills
+        (TASK-115). A new code agent with no ``library_skills`` gets
         it.
         """
         self._events = events
@@ -129,8 +129,10 @@ class AgentsComponent:
             cache_lifetimes=self._cache_lifetimes if cache_table else None,
         )
         self._default_cache_lifetime = default_cache_lifetime
-        self._code_agents = code_agents
         self._library_default = library_default
+        # The kind of each agent (TASK-208.4): the settings read the harness
+        # settings of an agent with it.
+        self.kinds = AgentKinds()
 
     def service(self) -> AgentService:
         """The running service. Raise ``ApiError`` 503 before start."""
@@ -138,9 +140,10 @@ class AgentsComponent:
             raise ApiError(503, "not_ready", "the agents component is not running")
         return self._service
 
-    def new_agent_defaults(self) -> dict[str, Any]:
-        """The definition data of a new agent, as ``GET api/agents/defaults``."""
-        return self._api.new_agent_defaults()
+    def new_agent_defaults(self, kind: str | None = None) -> dict[str, Any]:
+        """The definition data of a new agent of ``kind``, as ``GET
+        api/agents/defaults``."""
+        return self._api.new_agent_defaults(kind)
 
     def agent_json(self, agent: Agent) -> dict[str, Any]:
         """The JSON form of an agent, as ``GET api/agents/{id}``."""
@@ -159,9 +162,10 @@ class AgentsComponent:
             ctx.db,
             self._events,
             self.definition_check,
-            self._code_agents,
             library_default=self._library_default,
+            kinds=self.kinds,
         )
+        await self.kinds.load(ctx.db)
         # Design-code-first 18: a code agent has no private store. The
         # migration is a clean-up, not a safety check: a failure rolls back,
         # logs and lets the app start. The next start tries again.
@@ -178,13 +182,19 @@ class AgentsComponent:
     def _cache_lifetimes(self) -> dict[str, Any]:
         assert self._cache_table is not None  # noqa: S101 - set by the caller
         data = self._cache_table.to_data()
-        default = None
-        if self._default_cache_lifetime is not None:
-            try:
-                default = self._default_cache_lifetime()
-            except RuntimeError:
-                default = None
-        data["default_cache_lifetime"] = default
+        defaults: dict[str, str | None] = {}
+        for kind in DESCRIPTORS.kinds():
+            value = None
+            if self._default_cache_lifetime is not None:
+                try:
+                    value = self._default_cache_lifetime(kind)
+                except RuntimeError:
+                    value = None
+            defaults[kind] = value
+        # TASK-208.4: the default of each harness. ``default_cache_lifetime``
+        # is the default of the default harness.
+        data["default_cache_lifetimes"] = defaults
+        data["default_cache_lifetime"] = defaults.get(DESCRIPTORS.default_kind() or "")
         return data
 
     async def stop(self) -> None:

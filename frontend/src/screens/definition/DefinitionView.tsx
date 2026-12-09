@@ -7,6 +7,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { ApiError, api } from "../../api/client";
 import { agentQuery, keys, settingsQuery } from "../../api/queries";
+import { harnessView } from "../settings/scopes";
 import type {
   Agent,
   AgentDefinition,
@@ -221,10 +222,12 @@ function Sections({
   // The settings give the model of each unset job (TASK-168). Without them
   // the row shows only "Settings default".
   const settings = useQuery(settingsQuery());
-  const jobDefaults: JobDefaults | undefined = settings.data
+  // The job models of the harness of the agent (TASK-208.4).
+  const own = settings.data ? harnessView(settings.data, d.kind) : undefined;
+  const jobDefaults: JobDefaults | undefined = own
     ? {
-        ...(settings.data.defaults.job_models ?? {}),
-        ...(settings.data.settings.job_models ?? {}),
+        ...(own.defaults.job_models ?? {}),
+        ...(own.settings.job_models ?? {}),
       }
     : undefined;
   return (

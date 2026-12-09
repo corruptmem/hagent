@@ -19,7 +19,7 @@ from aiohttp.test_utils import make_mocked_request
 from hagent_app.settings.api import request_actor
 from test_settings import APPROVER, NEW_KEY, Env, _start, _stop
 
-BUDGETS = {"installation_daily_budget_usd": 3.0, "agent_daily_budget_usd": 0.2}
+BUDGETS = {"pipeline.daily_budget_usd": 3.0, "pipeline.agent_daily_budget_usd": 0.2}
 PIN_NOTIFY = {"users": [APPROVER], "services": []}
 
 
@@ -60,11 +60,11 @@ async def test_defaults_hold_every_setting(tmp_path: Path) -> None:
 async def test_reset_one_setting(env: Env) -> None:
     await _seed(env)
     status, body = await env.request(
-        "POST", "/api/settings/reset", {"settings": ["agent_daily_budget_usd"]}
+        "POST", "/api/settings/reset", {"settings": ["pipeline.agent_daily_budget_usd"]}
     )
     assert status == 200, body
-    assert body["settings"]["agent_daily_budget_usd"] is None
-    assert body["settings"]["installation_daily_budget_usd"] == 3.0
+    assert body["settings"]["pipeline.agent_daily_budget_usd"] is None
+    assert body["settings"]["pipeline.daily_budget_usd"] == 3.0
     assert body["keys"]["openai"]["source"] == "settings"
     assert env.events[-1].topic == "settings"
 
@@ -74,11 +74,11 @@ async def test_reset_many_settings(env: Env) -> None:
     status, body = await env.request(
         "POST",
         "/api/settings/reset",
-        {"settings": ["installation_daily_budget_usd", "agent_daily_budget_usd"]},
+        {"settings": ["pipeline.daily_budget_usd", "pipeline.agent_daily_budget_usd"]},
     )
     assert status == 200, body
-    assert body["settings"]["installation_daily_budget_usd"] is None
-    assert body["settings"]["agent_daily_budget_usd"] is None
+    assert body["settings"]["pipeline.daily_budget_usd"] is None
+    assert body["settings"]["pipeline.agent_daily_budget_usd"] is None
     assert body["settings"]["pin_notify"] == PIN_NOTIFY
 
 
@@ -163,7 +163,7 @@ async def test_restore_undoes_a_reset_but_never_a_key(env: Env) -> None:
         "POST", f"/api/settings/history/{reset_id}/restore", {"to": "before"}
     )
     assert status == 200, body
-    assert body["settings"]["installation_daily_budget_usd"] == 3.0
+    assert body["settings"]["pipeline.daily_budget_usd"] == 3.0
     assert body["settings"]["pin_notify"] == PIN_NOTIFY
     assert body["settings"]["genai_prices_auto_update"] is True
     # The key stays deleted: a restore never changes keys.
@@ -216,13 +216,13 @@ def test_request_actor_trusts_the_user_header_only_from_the_supervisor() -> None
 async def test_concurrent_changes_keep_each_other(env: Env) -> None:
     service = env.settings.service()
     await asyncio.gather(
-        service.update({"installation_daily_budget_usd": 1.0}),
-        service.update({"agent_daily_budget_usd": 2.0}),
+        service.update({"pipeline.daily_budget_usd": 1.0}),
+        service.update({"pipeline.agent_daily_budget_usd": 2.0}),
         service.reset(["pin_notify"]),
     )
     stored = service.stored_values()
-    assert stored["installation_daily_budget_usd"] == 1.0
-    assert stored["agent_daily_budget_usd"] == 2.0
+    assert stored["pipeline.daily_budget_usd"] == 1.0
+    assert stored["pipeline.agent_daily_budget_usd"] == 2.0
     newest = (await service.history(limit=1))[0]
-    assert newest.after["installation_daily_budget_usd"] == 1.0
-    assert newest.after["agent_daily_budget_usd"] == 2.0
+    assert newest.after["pipeline.daily_budget_usd"] == 1.0
+    assert newest.after["pipeline.agent_daily_budget_usd"] == 2.0

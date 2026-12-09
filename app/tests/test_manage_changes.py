@@ -35,7 +35,7 @@ from hagent_app.manage import ManageComponent, ManageWriterComponent
 from hagent_app.manage.writer import _change, field_changes, unified_lines
 from hagent_app.scheduler import SchedulerComponent
 from hagent_app.settings import SettingsComponent
-from hagent_app.settings.model import APP_ACTOR, Actor
+from hagent_app.settings.model import Actor
 from hagent_app.settings.service import SettingsPersonOnlyError
 from hagent_app.storage import Database
 from hagent_app.tools import ToolContext, ToolResult, ToolsComponent
@@ -164,7 +164,7 @@ def _valid_args(other: Agent, store_id: str) -> dict[str, dict[str, Any]]:
         "manage.create_store": {"name": "notes"},
         "manage.update_store": {"store_id": store_id, "description": "x"},
         "manage.write_file": {"store_id": store_id, "path": "a.md", "content": "x"},
-        "manage.change_settings": {"changes": {"agent_daily_budget_usd": 3}},
+        "manage.change_settings": {"changes": {"pipeline.agent_daily_budget_usd": 3}},
     }
 
 
@@ -418,8 +418,6 @@ async def test_update_agent_refuses_the_person_only_fields(
     manage group cannot change the operator instructions or the manage
     group of another agent. The other agent does not change."""
     admin = await running.admin()
-    # As with the setting code_agents on.
-    running.agents._code_agents = lambda: True
     other = await running.agent(
         name="Other", kind="code", operator_instructions="Keep the lights on."
     )
@@ -743,11 +741,13 @@ async def test_store_and_file_changes(running: Running) -> None:
 async def test_change_settings(running: Running) -> None:
     admin = await running.admin()
     result = await running.call(
-        admin, "manage.change_settings", {"changes": {"agent_daily_budget_usd": 3}}
+        admin,
+        "manage.change_settings",
+        {"changes": {"pipeline.agent_daily_budget_usd": 3}},
     )
     assert result.ok, result.error
     service = running.settings.service()
-    assert service.stored("agent_daily_budget_usd") == 3
+    assert service.stored("pipeline.agent_daily_budget_usd") == 3
     [entry] = await service.history(1)
     assert entry.actor.kind == "agent"
     assert entry.actor.id == admin.id
@@ -756,7 +756,9 @@ async def test_change_settings(running: Running) -> None:
     assert row["settings_entry_id"] == entry.id
 
     invalid = await running.call(
-        admin, "manage.change_settings", {"changes": {"agent_daily_budget_usd": -1}}
+        admin,
+        "manage.change_settings",
+        {"changes": {"pipeline.agent_daily_budget_usd": -1}},
     )
     assert invalid.error_code == "settings_invalid"
     # API keys are not settings.
@@ -765,42 +767,11 @@ async def test_change_settings(running: Running) -> None:
     )
     assert key.error_code == "settings_invalid"
     same = await running.call(
-        admin, "manage.change_settings", {"changes": {"agent_daily_budget_usd": 3}}
+        admin,
+        "manage.change_settings",
+        {"changes": {"pipeline.agent_daily_budget_usd": 3}},
     )
     assert same.error_code == "no_change"
-
-
-async def test_agent_cannot_change_the_code_agents_flag(running: Running) -> None:
-    """Design-code-first section 17: only a person changes ``code_agents``.
-
-    The tool refuses in the plan step, so no approval request starts. The
-    settings service refuses an agent actor also on its own.
-    """
-    admin = await running.admin()
-    service = running.settings.service()
-    for value in (True, False, None):
-        result = await running.call(
-            admin, "manage.change_settings", {"changes": {"code_agents": value}}
-        )
-        assert result.error_code == "person_only_setting", value
-    assert service.stored("code_agents") is None
-    assert await running.changes() == []
-    assert await service.history(10) == []
-    with pytest.raises(SettingsPersonOnlyError):
-        await service.update({"code_agents": True}, Actor("agent", admin.id))
-    with pytest.raises(SettingsPersonOnlyError):
-        await service.reset(["code_agents"], actor=Actor("agent", admin.id))
-    # The check is an allow-list: the app actor (the default) is refused too.
-    with pytest.raises(SettingsPersonOnlyError):
-        await service.update({"code_agents": True})
-    with pytest.raises(SettingsPersonOnlyError):
-        await service.update({"code_agents": True}, APP_ACTOR)
-    with pytest.raises(SettingsPersonOnlyError):
-        await service.reset(["code_agents"])
-    assert service.stored("code_agents") is None
-    # A person changes it.
-    await service.update({"code_agents": True}, Actor("person"))
-    assert service.stored("code_agents") is True
 
 
 # ----------------------------------------------------------- the record
@@ -941,14 +912,14 @@ async def test_parallel_changes_to_one_target_do_not_both_run(
         return running.call(
             admin,
             "manage.change_settings",
-            {"changes": {"agent_daily_budget_usd": value}},
+            {"changes": {"pipeline.agent_daily_budget_usd": value}},
         )
 
     winner = _one_wins(
         *(await asyncio.gather(budget(3), budget(7))), "version_conflict"
     )
-    stored = running.settings.service().stored("agent_daily_budget_usd")
-    assert winner.data["result"] == {"changed": ["agent_daily_budget_usd"]}
+    stored = running.settings.service().stored("pipeline.agent_daily_budget_usd")
+    assert winner.data["result"] == {"changed": ["pipeline.agent_daily_budget_usd"]}
     assert stored in {3, 7}
     [row] = [r for r in await running.changes() if r["target_kind"] == "settings"]
     [entry] = await running.settings.service().history(1)
@@ -1075,9 +1046,11 @@ async def test_agent_cannot_change_the_backstop_settings(running: Running) -> No
     admin = await running.admin()
     service = running.settings.service()
     changes: dict[str, Any] = {
-        "installation_daily_budget_usd": 100.0,
-        "sandbox_limits": None,
-        "allowed_models": ["openai/*"],
+        "pipeline.daily_budget_usd": 100.0,
+        "code.daily_budget_usd": 100.0,
+        "pipeline.sandbox_limits": None,
+        "code.allowed_models": ["openai/*"],
+        "no_agent_daily_budget_usd": 100.0,
         # TASK-186: the low credit warning stays with the operator.
         "low_credit_threshold_usd": 0.0,
     }
@@ -1092,6 +1065,6 @@ async def test_agent_cannot_change_the_backstop_settings(running: Running) -> No
     assert await running.changes() == []
     assert running.settings.low_credit_threshold_usd() == before
     with pytest.raises(SettingsPersonOnlyError):
-        await service.reset(["allowed_models"], actor=Actor("agent", admin.id))
-    await service.update({"allowed_models": ["openai/*"]}, Actor("person", "p"))
-    assert running.settings.allowed_models() == ("openai/*",)
+        await service.reset(["code.allowed_models"], actor=Actor("agent", admin.id))
+    await service.update({"code.allowed_models": ["openai/*"]}, Actor("person", "p"))
+    assert running.settings.harness("code").allowed_models() == ("openai/*",)

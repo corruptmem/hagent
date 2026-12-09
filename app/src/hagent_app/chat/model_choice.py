@@ -85,22 +85,24 @@ class ModelChoiceCheck:
     """The checks of a choice against the app.
 
     - ``known``: true when the app knows the model (TASK-157).
-    - ``allowed``: true when the installation list of allowed models allows
-      the model (TASK-109).
+    - ``allowed``: true when the list of allowed models of the harness of a
+      kind allows the model (TASK-109, TASK-208.4): ``(provider, model,
+      kind)``.
     - ``efforts``: the reasoning efforts that the profile of the model
       lists, or an empty list when it lists none.
     """
 
     known: Callable[[str, str], bool] | None = None
-    allowed: Callable[[str, str], bool] | None = None
+    allowed: Callable[[str, str, str], bool] | None = None
     efforts: Callable[[str, str], Sequence[str]] | None = None
 
     def __call__(
-        self, choice: Choice, default: tuple[str, str], *, code: bool
+        self, choice: Choice, default: tuple[str, str], *, code: bool, kind: str
     ) -> dict[str, Any] | None:
         """The stored form of ``choice`` (``code/message_model.py``), or
         ``None`` for an empty choice. ``default`` is the chat model of the
         definition (provider, model). ``code`` is true for a code agent.
+        ``kind`` is the kind of the agent.
         Raise 422 for a choice that the app refuses."""
         if choice.empty:
             return None
@@ -117,11 +119,11 @@ class ModelChoiceCheck:
         )
         if self.known is not None and not self.known(provider, model):
             raise ApiError(422, "model_unknown", unknown_message(provider, model))
-        if self.allowed is not None and not self.allowed(provider, model):
+        if self.allowed is not None and not self.allowed(provider, model, kind):
             raise ApiError(
                 422,
                 "model_not_allowed",
-                "the installation setting allowed_models does not allow "
+                f"the setting allowed_models of the {kind} harness does not allow "
                 f"{model_key(provider, model)}",
             )
         effort = choice.reasoning_effort

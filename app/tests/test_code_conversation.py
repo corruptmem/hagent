@@ -90,7 +90,6 @@ from hagent_app.skills_library import APP_SKILLS, library_skills
 from hagent_app.tools.executor import CODE_TOOL_NAMES, ToolExecutor
 from helpers.code import PLAIN_CAPABILITIES
 from helpers.tools import Harness, harness
-from helpers.wait import wait_until
 from pydantic_ai.exceptions import (
     ContentFilterError,
     ModelAPIError,
@@ -301,7 +300,6 @@ async def rig(tmp_path: Path) -> AsyncIterator[Rig]:
     if shutil.which("git") is None:
         pytest.skip("needs git")
     async with harness(tmp_path) as h:
-        h.agents._code_agents = lambda: True
         repos = RepoService(h.db, tmp_path / "agents")
         script = Script()
         runtime = FakeRuntime()
@@ -1191,84 +1189,6 @@ class _HA:
 
     async def wait_connected(self) -> None:
         await asyncio.Event().wait()
-
-
-async def test_with_the_flag_off_no_turn_runs_and_no_store_opens(
-    tmp_path: Path,
-) -> None:
-    """AC1: the component binds the runner, but with code_agents off no turn
-    starts, no model call happens and the step store tables never appear."""
-    from hagent_app.code import CodeComponent  # noqa: PLC0415
-    from hagent_app.storage import Database  # noqa: PLC0415
-    from helpers.code import CODE_DEFINITION  # noqa: PLC0415
-
-    db_path = tmp_path / "hagent.db"
-    db = await Database.open(db_path)
-    flag = [False]
-    script = Script()
-    code = CodeComponent(
-        None,
-        code_agents=lambda: flag[0],
-        max_workers=lambda: 4,
-        sandbox_limits=dict,
-        workspace_quota_mb=lambda: None,
-        workspace_max_entries=lambda: None,
-        idle_check_seconds=3600,
-        wake_seconds=(0.01, 0.01, 0.01),
-    )
-    code.models = script.model_for
-    agent = await db.run(
-        lambda c: agent_store.create_agent(
-            c, agent_store.parse_definition(json.dumps(CODE_DEFINITION))
-        )
-    )
-    await code.start(_Ctx(db, _HA(), _Config(db_path)))  # type: ignore[arg-type]
-    try:
-        waker = code.waker
-        assert waker is not None
-        assert isinstance(waker.starter, ConversationRunner)
-        await waker.chat(agent.id, {"text": "hello"})
-        await waker.failure(
-            agent.id, Failure("limit:wall:event", "error", "2026-11-28T08:00:00+00:00")
-        )
-        await asyncio.sleep(0.1)
-        await code.idle()
-        assert script.requests == []
-
-        def tables(conn: Any) -> set[str]:
-            rows = conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")
-            return {str(r[0]) for r in rows}
-
-        def turns(conn: Any) -> int:
-            return int(conn.execute("SELECT count(*) FROM code_turns").fetchone()[0])
-
-        def first_turn(conn: Any) -> tuple[str, str]:
-            row = conn.execute(
-                "SELECT reasons, wake FROM code_turns ORDER BY id LIMIT 1"
-            ).fetchone()
-            return str(row[0]), str(row[1])
-
-        assert not {"runs", "events", "snapshots"} & await db.run(tables)
-        assert waker.starter._stores == {}
-        assert await db.run(turns) == 0
-        assert (await waker.state(agent.id))["runner"] is False
-        # The control: with the flag on, the same chat message starts a turn
-        # of the bound runner (it fails here: the component has no tools).
-        # The failed turn puts the chat back, and the fast tick can start a
-        # retry before the count (TASK-66.8.4 re-review S2). So the test
-        # asserts that a turn started and that the first one is the chat.
-        flag[0] = True
-        await waker.chat(agent.id, {"text": "hello"})
-        await wait_until(lambda: not waker.running(agent.id))
-        await code.idle()
-        assert await db.run(turns) >= 1
-        reasons, wake = await db.run(first_turn)
-        assert json.loads(reasons) == ["chat"]
-        assert json.loads(wake)["chat"] == [{"text": "hello"}]
-        assert (await waker.state(agent.id))["runner"] is True
-    finally:
-        await code.stop()
-        await db.close()
 
 
 # ------------------------------------------------------------ robustness

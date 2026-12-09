@@ -73,9 +73,10 @@ class PriceUnknownError(ProviderError):
 class BudgetExceededError(ProviderError):
     """The reservation does not fit in the agent or installation budget.
 
-    ``scope`` is ``"agent"`` or ``"installation"``. ``payer`` is the agent
-    whose budget refused (the agent or an ancestor), or ``None`` for the
-    installation.
+    ``scope`` is ``"agent"`` or ``"installation"``. ``payer`` is the payer
+    whose budget refused (``meter.py``): the agent or an ancestor, the
+    harness of the agent (``harness:<kind>``, scope ``installation``), or
+    ``None`` for the calls of no agent.
     """
 
     def __init__(self, message: str, scope: str, payer: str | None = None) -> None:

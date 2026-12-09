@@ -56,6 +56,8 @@ class BudgetReader(Protocol):
 
     async def budget_state(self, agent_id: str | None) -> BudgetState: ...
 
+    async def harness_state(self, agent_id: str) -> BudgetState: ...
+
 
 class TurnRunner(Protocol):
     """What a trial needs from ``TurnsComponent``."""
@@ -221,8 +223,8 @@ class TrialRunner:
             return None
         if (await meter.budget_state(agent_id)).remaining_usd <= 0:
             return "the daily budget of the agent is spent"
-        if (await meter.budget_state(None)).remaining_usd <= 0:
-            return "the daily budget of the installation is spent"
+        if (await meter.harness_state(agent_id)).remaining_usd <= 0:
+            return "the daily budget of the harness is spent"
         return None
 
     async def _finish(

@@ -85,6 +85,13 @@ class HarnessDescriptor:
     order of the harnesses for the New agent button: the available harness
     with the lowest number is the default (``DescriptorRegistry.default_kind``).
 
+    ``settings`` names the harness settings of the kind, in display order
+    (TASK-208.4): names of ``HARNESS_SETTINGS``. The surface adds the
+    budget settings (``BUDGET_SETTINGS``) to each harness, so that no
+    harness can leave them out. The settings area stores each one as
+    ``<kind>.<name>``, and the Settings screen shows them on the tab of the
+    harness.
+
     ``prerequisite`` is the check of an install for the harness. The app
     calls it once at start with its configuration
     (``DescriptorRegistry.check``). It returns ``None`` when the install
@@ -102,6 +109,7 @@ class HarnessDescriptor:
     tabs: tuple[str, ...] = ()
     commands: tuple[str, ...] = ()
     new_agent_order: int = 100
+    settings: tuple[str, ...] = ()
     prerequisite: Callable[[Any], str | None] | None = field(
         default=None, compare=False, repr=False
     )
@@ -111,6 +119,18 @@ class HarnessDescriptor:
         if unknown:
             msg = f"not a harness field: {', '.join(sorted(unknown))}"
             raise ValueError(msg)
+        listed = set(self.settings)
+        if (
+            listed - HARNESS_SETTINGS
+            or listed & set(BUDGET_SETTINGS)
+            or len(listed) != len(self.settings)
+        ):
+            msg = f"not a harness setting list: {', '.join(self.settings)}"
+            raise ValueError(msg)
+
+    def setting_names(self) -> tuple[str, ...]:
+        """Every harness setting of the kind: the budget settings first."""
+        return (*BUDGET_SETTINGS, *self.settings)
 
     def has(self, feature: Feature) -> bool:
         """True if the harness has ``feature``."""
@@ -131,6 +151,39 @@ class HarnessDescriptor:
 # ``HarnessDescriptor.definition_fields`` names the ones of a harness.
 HARNESS_FIELDS = frozenset(
     {"operator_instructions", "library_skills", "models.jobs", "models.summary"}
+)
+
+
+# The settings that each harness has (TASK-208.4): the daily budget of all
+# agents of the harness, and the default daily budget of one agent. The
+# surface enforces both.
+BUDGET_SETTINGS = ("daily_budget_usd", "agent_daily_budget_usd")
+
+# The harness settings that a descriptor can name in ``settings``. The
+# settings area (``settings/model.py``) holds their types and defaults.
+HARNESS_SETTINGS = frozenset(
+    {
+        "allowed_models",
+        "job_models",
+        "decision_models",
+        "refusal_fallback_model",
+        "default_cache_lifetime",
+        "review_prompt",
+        "summary_instructions",
+        "workspace_quota_mb",
+        "workspace_max_entries",
+        "tool_result_threshold_chars",
+        "tool_result_retention_days",
+        "sandbox_limits",
+        "sandbox_min_free_disk_mb",
+        "rule_backtest_cases",
+        "rule_backtest_seconds",
+        "repo_git_warning_mb",
+        "commit_reminder_hours",
+        "library_skills_default",
+        # TASK-66.16: the retention of the audit and trace rows.
+        "code_retention",
+    }
 )
 
 
@@ -184,6 +237,12 @@ class DescriptorRegistry:
                 reason = CHECK_FAILED
             if reason is not None:
                 self._unavailable[descriptor.kind] = reason
+
+    def mark_unavailable(self, kind: str, reason: str) -> None:
+        """Record that the harness of ``kind`` cannot run, after the check:
+        a component that fails to start its harness reports it here, until
+        the next ``check``."""
+        self._unavailable[kind] = reason
 
     def unavailable_reason(self, kind: str) -> str | None:
         """Why this install cannot run the harness of ``kind``, or ``None``

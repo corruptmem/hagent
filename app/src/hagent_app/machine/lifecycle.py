@@ -1,0 +1,458 @@
+"""The machine lifecycle of the outer shell: provision, start, stop and
+remove (design-machine sections 3, 6 and 17).
+
+A machine is an unprivileged Incus system container:
+
+- no profile, so no network interface except ``lo``;
+- an isolated idmap with a pinned base, so that the owner of the channel
+  socket stays correct after a restart (spike section 2);
+- limits from outside: ``limits.memory``, ``limits.cpu.allowance``,
+  ``limits.processes`` and the root disk size. The root disk size adds the
+  image size, because the btrfs quota counts the shared image data;
+- the channel: a ``raw.lxc`` tmpfs on ``/run`` and the host endpoint
+  directory at ``/run/hagent``, and a proxy device from
+  ``127.0.0.1:3180`` in the machine to the host socket;
+- ``/opt/hagent``: a read-only directory device.
+
+Each value comes from the machine settings and the machine name, never
+from agent input. The allowlist checks each write (``allowlist.py``).
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import json
+import logging
+import os
+import re
+from collections.abc import Mapping
+from dataclasses import dataclass
+from typing import Any, Literal
+
+from hagent_app.machine.allowlist import (
+    AGENT_KEY,
+    CHANNEL_DEVICE,
+    CHANNEL_TCP,
+    MANAGED_KEY,
+    OPT_DEVICE,
+    ROOT_DEVICE,
+    MachinePaths,
+    paths_for,
+)
+from hagent_app.machine.config import IDMAP_SIZE, MachineConfig
+from hagent_app.machine.incus import IncusClient, IncusError
+
+_LOG = logging.getLogger(__name__)
+
+type MachineState = Literal["running", "stopped", "missing", "error"]
+
+
+class MachineError(RuntimeError):
+    """The outer shell could not do a lifecycle step."""
+
+
+@dataclass(frozen=True, slots=True)
+class Machine:
+    """One machine as the outer shell knows it."""
+
+    name: str
+    agent_id: str
+    idmap_base: int
+    paths: MachinePaths
+
+
+@dataclass(frozen=True, slots=True)
+class StartResult:
+    """The result of a start. ``grew`` is true when the root disk was full
+    and the outer shell added the reserve (spike, "Pool on the second
+    disk")."""
+
+    grew: bool = False
+
+
+def machine_name(config: MachineConfig, agent_id: str) -> str:
+    """The Incus name of the machine of ``agent_id``. Incus names take
+    letters, digits and hyphens, at most 63 characters."""
+    clean = re.sub(r"[^a-z0-9-]", "-", agent_id.lower()).strip("-")
+    name = f"{config.name_prefix}{clean}"[:63].rstrip("-")
+    if not clean:
+        msg = f"no machine name for the agent ID {agent_id!r}"
+        raise MachineError(msg)
+    return name
+
+
+def _already(err: IncusError, state: str) -> bool:
+    """True for the Incus error "The instance is already <state>"."""
+    return f"already {state}" in err.message.lower()
+
+
+@dataclass(frozen=True, slots=True)
+class IdmapRange:
+    """The host user IDs of one isolated instance."""
+
+    instance: str
+    project: str
+    base: int
+    size: int
+    managed: bool
+
+
+def _overlap(base: int, size: int, other: IdmapRange) -> bool:
+    return other.base < base + size and other.base + other.size > base
+
+
+def _range_size(config: Mapping[str, Any], base: int) -> int:
+    """The size of the range at ``base``: ``security.idmap.size``, else the
+    ``volatile.idmap.next`` entry at ``base``, else the Incus default."""
+    value = config.get("security.idmap.size")
+    if isinstance(value, str) and value.isdigit():
+        return int(value)
+    with contextlib.suppress(ValueError, TypeError):
+        entries = json.loads(str(config.get("volatile.idmap.next") or "[]"))
+        sizes = [
+            int(e["Maprange"])
+            for e in entries
+            if isinstance(e, dict) and int(e.get("Hostid", -1)) == base
+        ]
+        if sizes:
+            return max(sizes)
+    return IDMAP_SIZE
+
+
+def used_idmap_ranges(instances: list[dict[str, Any]]) -> list[IdmapRange]:
+    """The host ranges of the isolated instances of the server.
+
+    An instance without ``security.idmap.isolated`` uses the shared map of
+    Incus. That map spans the whole range of Incus, so it overlaps every
+    range by design. Only isolated ranges must not overlap each other."""
+    found: list[IdmapRange] = []
+    for item in instances:
+        config: Mapping[str, Any] = item.get("config") or {}
+        if config.get("security.idmap.isolated") != "true":
+            continue
+        bases = {
+            int(v)
+            for k in ("security.idmap.base", "volatile.idmap.base")
+            if isinstance(v := config.get(k), str) and v.isdigit()
+        }
+        found.extend(
+            IdmapRange(
+                instance=str(item.get("name", "")),
+                project=str(item.get("project", "")),
+                base=base,
+                size=_range_size(config, base),
+                managed=config.get(MANAGED_KEY) == "true",
+            )
+            for base in bases
+        )
+    return found
+
+
+def foreign_overlaps(
+    config: MachineConfig, instances: list[dict[str, Any]]
+) -> list[IdmapRange]:
+    """The isolated ranges outside hagent that reach into the hagent range."""
+    size = config.idmap_slots * IDMAP_SIZE
+    return [
+        r
+        for r in used_idmap_ranges(instances)
+        if not r.managed and _overlap(config.idmap_base_first, size, r)
+    ]
+
+
+class Machines:
+    """The lifecycle of the machines of one install."""
+
+    def __init__(self, config: MachineConfig, incus: IncusClient) -> None:
+        self._config = config
+        self._incus = incus
+        # One lock for each machine: lifecycle steps of one machine run one
+        # after the other.
+        self._locks: dict[str, asyncio.Lock] = {}
+        # One lock for the install around the choice of an idmap base and
+        # the create: two provisions must not take the same base. Take the
+        # machine lock first, then this one.
+        self._create_lock = asyncio.Lock()
+        # The machines with the disk reserve in use, by agent ID.
+        self.reserve_used: set[str] = set()
+
+    @property
+    def config(self) -> MachineConfig:
+        return self._config
+
+    def _lock(self, name: str) -> asyncio.Lock:
+        return self._locks.setdefault(name, asyncio.Lock())
+
+    def paths(self, agent_id: str) -> MachinePaths:
+        return paths_for(self._config, machine_name(self._config, agent_id))
+
+    # ------------------------------------------------------------ reads
+
+    async def get(self, agent_id: str) -> Machine | None:
+        """The machine of ``agent_id``, or ``None``."""
+        paths = self.paths(agent_id)
+        try:
+            data = await self._incus.instance(paths.machine)
+        except IncusError as err:
+            if err.not_found:
+                return None
+            raise
+        config = data.get("config") or {}
+        if config.get(MANAGED_KEY) != "true" or config.get(AGENT_KEY) != agent_id:
+            msg = f"the instance {paths.machine} is not the machine of {agent_id}"
+            raise MachineError(msg)
+        # The root size tells whether the reserve is in use, also after an
+        # app restart.
+        root = (data.get("devices") or {}).get(ROOT_DEVICE) or {}
+        if root.get("size") == self._root(paths, reserve=True)["size"]:
+            self.reserve_used.add(agent_id)
+        else:
+            self.reserve_used.discard(agent_id)
+        return Machine(
+            paths.machine, agent_id, int(config["security.idmap.base"]), paths
+        )
+
+    async def state(self, agent_id: str) -> MachineState:
+        """The state of the machine of ``agent_id``."""
+        name = machine_name(self._config, agent_id)
+        try:
+            data = await self._incus.state(name)
+        except IncusError as err:
+            if err.not_found:
+                return "missing"
+            raise
+        status = str(data.get("status", "")).lower()
+        if status == "running":
+            return "running"
+        if status == "stopped":
+            return "stopped"
+        return "error"
+
+    async def managed(self) -> dict[str, str]:
+        """The machines of this install: agent ID by machine name."""
+        found: dict[str, str] = {}
+        for item in await self._incus.instances():
+            config = item.get("config") or {}
+            if (
+                item.get("project") == self._config.project
+                and config.get(MANAGED_KEY) == "true"
+                and isinstance(config.get(AGENT_KEY), str)
+            ):
+                found[str(item["name"])] = config[AGENT_KEY]
+        return found
+
+    # ----------------------------------------------------------- writes
+
+    async def provision(self, agent_id: str) -> Machine:
+        """Create the machine of ``agent_id`` if it does not exist. It stays
+        stopped."""
+        paths = self.paths(agent_id)
+        async with self._lock(paths.machine):
+            existing = await self.get(agent_id)
+            if existing is not None:
+                return existing
+            async with self._create_lock:
+                base = await self._free_idmap_base()
+                self._channel_dir(paths, base)
+                body = {
+                    "name": paths.machine,
+                    "type": "container",
+                    "source": {"type": "image", "alias": paths.image},
+                    "profiles": [],
+                    "config": self._instance_config(agent_id, base, paths),
+                    "devices": self._devices(paths, reserve=False),
+                }
+                await self._incus.create(body, paths)
+            _LOG.info("machine %s provisioned for agent %s", paths.machine, agent_id)
+            return Machine(paths.machine, agent_id, base, paths)
+
+    async def start(self, agent_id: str) -> StartResult:
+        """Start the machine. A full root disk gets the reserve, then the
+        start runs once more."""
+        paths = self.paths(agent_id)
+        async with self._lock(paths.machine):
+            try:
+                await self._incus.set_state(paths.machine, "start", paths)
+            except IncusError as err:
+                if _already(err, "running"):
+                    return StartResult()
+                if not err.disk_full:
+                    raise
+                _LOG.warning(
+                    "machine %s has a full disk; adding the reserve of %d MiB",
+                    paths.machine,
+                    self._config.disk_reserve_mib,
+                )
+                await self._grow(paths)
+                self.reserve_used.add(agent_id)
+                await self._incus.set_state(paths.machine, "start", paths)
+                return StartResult(grew=True)
+            return StartResult()
+
+    async def stop(self, agent_id: str, *, force: bool = False) -> None:
+        """Stop the machine. A missing or stopped machine is no error.
+
+        Incus can report an error for a stop that worked: the stop of a
+        machine with a full btrfs disk fails to clear the ownership of its
+        volume. So an error counts only when the machine still runs."""
+        paths = self.paths(agent_id)
+        async with self._lock(paths.machine):
+            for hard in (force, True):
+                try:
+                    await self._incus.set_state(
+                        paths.machine, "stop", paths, force=hard
+                    )
+                except IncusError as err:
+                    if err.not_found or await self._stopped(paths.machine):
+                        if not _already(err, "stopped"):
+                            _LOG.warning(
+                                "machine %s stopped with an error: %s",
+                                paths.machine,
+                                err,
+                            )
+                        return
+                    if hard:
+                        raise
+                    _LOG.warning("machine %s did not stop: %s", paths.machine, err)
+                else:
+                    return
+
+    async def remove(self, agent_id: str) -> bool:
+        """Remove the machine and its host endpoint directory. False when
+        no machine existed."""
+        paths = self.paths(agent_id)
+        async with self._lock(paths.machine):
+            found = await self.get(agent_id)
+        if found is None:
+            self._remove_channel_dir(paths)
+            return False
+        await self.stop(agent_id, force=True)
+        async with self._lock(paths.machine):
+            await self._incus.delete(paths.machine, paths)
+        self._remove_channel_dir(paths)
+        self.reserve_used.discard(agent_id)
+        _LOG.info("machine %s removed", paths.machine)
+        return True
+
+    # ---------------------------------------------------------- helpers
+
+    async def _stopped(self, name: str) -> bool:
+        try:
+            data = await self._incus.state(name)
+        except IncusError as err:
+            return err.not_found
+        return str(data.get("status", "")).lower() == "stopped"
+
+    def _instance_config(
+        self, agent_id: str, base: int, paths: MachinePaths
+    ) -> dict[str, str]:
+        config = self._config
+        return {
+            "limits.memory": f"{config.memory_mib}MiB",
+            "limits.cpu.allowance": f"{config.cpu_percent}ms/100ms",
+            "limits.processes": str(config.processes),
+            "security.idmap.isolated": "true",
+            "security.idmap.base": str(base),
+            "raw.lxc": paths.raw_lxc(),
+            "boot.autostart": "false",
+            "security.guestapi": "false",
+            MANAGED_KEY: "true",
+            AGENT_KEY: agent_id,
+        }
+
+    def _devices(
+        self, paths: MachinePaths, *, reserve: bool
+    ) -> dict[str, dict[str, str]]:
+        return {
+            ROOT_DEVICE: self._root(paths, reserve=reserve),
+            OPT_DEVICE: {
+                "type": "disk",
+                "source": paths.opt_dir,
+                "path": "/opt/hagent",
+                "readonly": "true",
+                "shift": "true",
+            },
+            CHANNEL_DEVICE: {
+                "type": "proxy",
+                "bind": "instance",
+                "listen": CHANNEL_TCP,
+                "connect": f"unix:{paths.channel_socket}",
+            },
+        }
+
+    def _root(self, paths: MachinePaths, *, reserve: bool) -> dict[str, str]:
+        # Set the size, never add to it: a second recovery gives the same
+        # size as the first.
+        size = self._config.root_size_bytes(reserve=reserve)
+        return {"type": "disk", "path": "/", "pool": paths.pool, "size": f"{size}B"}
+
+    async def _grow(self, paths: MachinePaths) -> None:
+        await self._incus.patch(
+            paths.machine,
+            {"devices": {ROOT_DEVICE: self._root(paths, reserve=True)}},
+            paths,
+        )
+
+    async def _free_idmap_base(self) -> int:
+        """The lowest free pinned idmap base. Each isolated instance of the
+        server counts, also in other projects (``used_idmap_ranges``)."""
+        used = used_idmap_ranges(await self._incus.instances())
+        first = self._config.idmap_base_first
+        for slot in range(self._config.idmap_slots):
+            base = first + slot * IDMAP_SIZE
+            if not any(_overlap(base, IDMAP_SIZE, r) for r in used):
+                return base
+        msg = "no free idmap range for a new machine"
+        raise MachineError(msg)
+
+    def prepare_channel(self, machine: Machine) -> None:
+        """Make sure that the host endpoint directory of ``machine`` exists
+        with its owner and mode. A start of the app calls it for each
+        machine before it opens the channel."""
+        self._channel_dir(machine.paths, machine.idmap_base)
+
+    def _channel_dir(self, paths: MachinePaths, owner: int) -> None:
+        """Make the host endpoint directory. Never replace it: the bind
+        mount keeps the inode of the directory.
+
+        Only host root and the machine may reach the socket. A host user
+        who reaches it counts as the agent of that machine (review S4).
+
+        - ``channels/``: mode 0711, host root. Each user may pass, none may
+          list it.
+        - ``channels/<machine>/``: mode 0700, owned by ``owner``, the host
+          user ID of root in the machine. LXC mounts it with that user ID,
+          so a directory of host root with mode 0700 fails the start. The
+          machine sees it through a read-only bind, so it cannot replace
+          the socket.
+
+        ``mkdir`` applies the umask and does not change an existing
+        directory, so the mode is set after it."""
+        channels = self._config.channels_dir
+        channels.mkdir(mode=0o711, parents=True, exist_ok=True)
+        os.chmod(channels, 0o711)  # noqa: PTH101, S103 - traverse only
+        os.makedirs(paths.channel_dir, mode=0o700, exist_ok=True)  # noqa: PTH103
+        os.chmod(paths.channel_dir, 0o700)  # noqa: PTH101
+        try:
+            os.chown(paths.channel_dir, owner, owner)
+        except OSError as err:
+            # Only a test run without root gets here.
+            _LOG.warning(
+                "cannot give the channel directory %s to %d: %s",
+                paths.channel_dir,
+                owner,
+                err,
+            )
+
+    def _remove_channel_dir(self, paths: MachinePaths) -> None:
+        """Remove the socket file, then the empty directory. Nothing else."""
+        sock = paths.channel_socket
+        with contextlib.suppress(FileNotFoundError):
+            os.unlink(sock)  # noqa: PTH108
+        try:
+            os.rmdir(paths.channel_dir)  # noqa: PTH106
+        except FileNotFoundError:
+            pass
+        except OSError as err:
+            _LOG.warning("channel directory %s stays: %s", paths.channel_dir, err)

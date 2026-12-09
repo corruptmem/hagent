@@ -4,7 +4,7 @@ title: 'Machine channel: operator UI over AG-UI and MCP Apps'
 status: To Do
 assignee: []
 created_date: '2026-12-08 18:06'
-updated_date: '2026-12-09 03:07'
+updated_date: '2026-12-09 05:54'
 labels:
   - machine
   - frontend
@@ -38,4 +38,6 @@ The machine agent writes chat messages, status and progress as AG-UI events, and
 Spike TASK-210.1 (docs/research/2026-12-09-machine-runtime-spike.md): no runtime change.
 
 Spec TASK-210.2 (docs/design-machine.md, sections 5.7, 7, 9, 12): AG-UI 1.0 inbound: the app POSTs RunAgentInput to the agent's 'agui' port (forwardedProps.hagent carries source, invocation_id, result_schema); /ui/events for runs the agent starts; pins on /ui/pins; interrupts shown as pins and answered with resume. MCP Apps 2026-01-26 (not A2UI): views only on the sandbox origin (second listener) with CSP sandbox and no allow-same-origin; double-frame proxy; view tools/call forwarded to the 'mcp' port. Management API: refuse foreign Origin, require Origin or X-Hagent-UI on writes. Check how Pydantic AI 2.80 puts MCP Apps results into ACTIVITY_SNAPSHOT.
+
+Moved from TASK-210.3: the result path value 'machine' (needs the invocations.path CHECK table rebuild migration), Feature.CONVERSATION and the conversation refactor, the Settings action 'check again' for the availability check.
 <!-- SECTION:NOTES:END -->

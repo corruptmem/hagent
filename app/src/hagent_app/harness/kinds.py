@@ -4,11 +4,12 @@ The descriptors stay in this leaf module, so that the agent definition can
 read them with no import of the harness packages (``pipeline/`` and
 ``code/``), which hold the harness code.
 
-``new_agent_order`` puts code before pipeline. The machine harness
-(TASK-210) takes 0 when it exists.
+``new_agent_order`` puts machine first, then code, then pipeline.
 """
 
 from __future__ import annotations
+
+from typing import Any
 
 from hagent_app.harness.descriptor import DESCRIPTORS, Feature, HarnessDescriptor
 
@@ -29,6 +30,25 @@ PIPELINE = HarnessDescriptor(
     tabs=("pipeline", "rules", "versions", "workspace"),
     commands=("review",),
     new_agent_order=2,
+    # The harness settings of pipeline agents (TASK-208.4), in display
+    # order. The budget settings come first for each harness.
+    # The pipeline has no ``job_models``: its turns take the summary model
+    # from the definition (``models.summary``).
+    settings=(
+        "allowed_models",
+        "decision_models",
+        "default_cache_lifetime",
+        "review_prompt",
+        "summary_instructions",
+        "workspace_quota_mb",
+        "workspace_max_entries",
+        "tool_result_threshold_chars",
+        "tool_result_retention_days",
+        "sandbox_limits",
+        "sandbox_min_free_disk_mb",
+        "rule_backtest_cases",
+        "rule_backtest_seconds",
+    ),
 )
 
 # The code harness (ADR 2026-11-28): a Python entry function in a git
@@ -77,11 +97,66 @@ CODE = HarnessDescriptor(
     tabs=("repository",),
     commands=("goal", "plan", "shadow", "live"),
     new_agent_order=1,
+    # The harness settings of code agents (TASK-208.4), in display order.
+    # The budget settings come first for each harness. The retention
+    # settings of the code harness (TASK-66.16) go at the end of this list.
+    settings=(
+        "allowed_models",
+        "job_models",
+        "decision_models",
+        "refusal_fallback_model",
+        "default_cache_lifetime",
+        "library_skills_default",
+        "summary_instructions",
+        "workspace_quota_mb",
+        "workspace_max_entries",
+        "sandbox_limits",
+        "sandbox_min_free_disk_mb",
+        "repo_git_warning_mb",
+        "commit_reminder_hours",
+        "code_retention",
+    ),
+)
+
+
+def _machine_prerequisite(config: Any) -> str | None:
+    """The availability check of the machine harness (design-machine
+    section 14). The import is late, so that this module stays a leaf."""
+    from hagent_app.machine.check import check  # noqa: PLC0415 - leaf module
+
+    return check(config)
+
+
+# The machine harness (ADR 2026-12-08 "Add a sandbox harness with a minimal
+# outer shell", design-machine): an Incus system container that runs its
+# own agent. The app is the outer shell. It sets no ``conversation``
+# feature yet: chat goes over AG-UI (TASK-210.5).
+MACHINE = HarnessDescriptor(
+    kind="machine",
+    title="Machine",
+    features=frozenset(),
+    definition_fields=frozenset({"operator_instructions"}),
+    # The common fields that the outer shell does not read: the machine
+    # runs its own loop, tools and memory.
+    hidden_fields=(
+        *CODE.hidden_fields,
+        "sandbox",
+        "worker",
+        "turns",
+        "capabilities",
+        "assist",
+    ),
+    new_agent_order=0,
+    prerequisite=_machine_prerequisite,
+    # The harness settings of machine agents (TASK-208.4): the budgets and
+    # the models that the channel model API allows. The machine limits stay
+    # in the ``machine`` options section (TASK-210.3).
+    settings=("allowed_models",),
 )
 
 # The kind of a definition with no ``kind`` field.
 DEFAULT_KIND = PIPELINE.kind
 
-for _descriptor in (PIPELINE, CODE):
+for _descriptor in (PIPELINE, CODE, MACHINE):
     if _descriptor.kind not in DESCRIPTORS:
         DESCRIPTORS.register(_descriptor)

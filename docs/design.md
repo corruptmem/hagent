@@ -200,8 +200,10 @@ ADR 2026-12-08 "Host several agent harnesses behind one surface" makes the
 app a surface with harnesses behind one interface (TASK-208).
 
 - A **harness** is the code that runs one agent kind. It decides how an
-  agent starts, gets work, thinks, acts and stops. The app has two
-  harnesses: `pipeline` (ADR 2026-11-22) and `code` (ADR 2026-11-28).
+  agent starts, gets work, thinks, acts and stops. The app has three
+  harnesses: `pipeline` (ADR 2026-11-22), `code` (ADR 2026-11-28) and
+  `machine` (ADR 2026-12-08 "Add a sandbox harness with a minimal outer
+  shell", `design-machine.md`).
 - The **surface** is the part of the app that each harness uses. It owns
   the agent registry, the router, the provider calls, the meter, the
   budget, the HA link, the runtime scope check, the tool audit, the
@@ -243,23 +245,42 @@ as before the change.
 fields that the harness does not read (`hidden_fields`), the screens below
 the Code tab (`tabs`), the chat commands of the harness (`commands`) and
 the order of the New agent button (`new_agent_order`). The available
-harness with the lowest order is the default. Code has 1 and pipeline has
-2. The machine harness (TASK-210) takes 0.
+harness with the lowest order is the default. Machine has 0, code has 1
+and pipeline has 2. `default_kind` of the route is the harness with the
+lowest order. The UI falls back to the next available harness.
 `GET api/harnesses` serves the descriptors with a definition schema for
-each kind. The frontend builds the agent screens, the New agent button
+each kind.
+
+**Settings.** A descriptor names the harness settings of its kind
+(`settings`, TASK-208.4). A **harness setting** applies only to the agents
+of one harness, for example the job models or the daily budget of the
+harness. The store keeps it under the scoped name `<kind>.<name>`. Each
+harness reads only its own scoped names, through
+`SettingsService.harness(kind)`. A part that serves agents of more than
+one harness reads the settings of the harness of the agent. Examples are
+the turn runner of a manual compaction (`/compact`) and the check of a
+decision model. The other settings are **general
+settings**: the provider keys, prices and routing, the low credit warning,
+the budget of calls of no agent and the pin notices. Each harness has a
+daily budget: the meter charges each call of an agent to the agent, to
+its ancestors and to the harness of the agent. A spent harness budget
+stops only the agents of that harness. The frontend builds the agent screens, the New agent button
 and the definition view from them. Each harness has its own folder in
 `frontend/src/harnesses/`, with its own creation screen. A frontend test
 fails on a kind check outside these folders.
 
 **Availability.** A descriptor can name a prerequisite check. The app
-runs each check once at start, with its configuration. A harness with a
-failed check is **unavailable**: the route reports it with a reason, the
-UI shows it disabled, and the router refuses each invocation of its agents
-with `harness_unavailable`. The check is the only way for a harness to
-report "this install cannot run it". The app binds a runtime for each
-registered harness, and a harness must not leave its runtime unbound
-instead. A check that raises an exception makes only its own harness
-unavailable. The app logs the exception.
+runs each check once at start, with its configuration, before the
+components start. A harness with a failed check is **unavailable**: the
+route reports it with a reason, the UI shows it disabled, and the router
+refuses each invocation of its agents with `harness_unavailable` and the
+reason of the check. A check that raises an exception makes only its own
+harness unavailable. The app logs the exception. The pipeline and code
+harnesses bind their runtimes in the router. The machine harness binds
+its runtime only when its check passed (`MachineComponent`), because
+without Incus it has nothing to run. The router reads the reason of the
+check before it looks for a runtime, so an unbound machine agent gets the
+reason of the check.
 
 **Runtime protocol.** The router is the part of the surface that runs
 invocations. It holds one runtime registry (`router.harnesses`). It binds
@@ -294,12 +315,16 @@ A stop reaches the harness in two ways:
 | deliver a wake or a chat message | `run` |
 | stop | `cancelled` and `keeps_on_stop` |
 | status after a restart | `resumes` |
-| provision, start, agent status, list versions, revert, remove | each harness keeps them in its own components |
+| provision, start, stop, remove | `changed` |
+| agent status, list versions, revert | each harness keeps them in its own components |
 
-The last row has no surface caller yet. The interface gets these
-operations when a surface component calls them, for example the machine
-harness (ADR 2026-12-08 "Add a sandbox harness with a minimal outer
-shell").
+The router calls `changed` with an `AgentChange` (`created`, `updated` or
+`deleted`) after each change event of an agent, outside any invocation.
+A create or a change goes to the harness of the agent. A delete goes to
+each bound harness, because the kind of a deleted agent is not known.
+The machine harness provisions and starts a machine for an agent that is
+on, stops it for an agent that is off, and removes it with the agent
+(TASK-210.3). The last row has no surface caller yet.
 
 **Safety.** The safety model stays in the surface. Each tool call and
 model call of a harness goes through the scope check, the budget, the
@@ -311,6 +336,9 @@ kind:
 
 - `hagent_app/code/`: the code harness. `code/harness.py` holds the
   refusal, the run, the stop and the resume of code agents.
+- `hagent_app/machine/`: the machine harness (TASK-210.3): the Incus
+  client and its allowlist, the machine lifecycle, the channel server, the
+  `/opt/hagent` files, the availability check and `MachineComponent`.
 - `hagent_app/pipeline/`: the pipeline harness. `pipeline/harness.py` runs
   the handler stage and then the fallback turn. The subpackages
   `pipeline/turns/` (the agent turn and the history in epochs),
@@ -362,8 +390,8 @@ with `core_owned_by_user`. `manage.copy_agent` refuses a copy of the
 calling agent too: `manage.update_agent` could widen such a twin.
 `manage.create_agent` stays open: an agent with the `manage` group can
 create agents. `manage.change_settings` refuses each setting
-that would widen a limit of the calling agent: the installation budget,
-the sandbox ceiling, the price overrides (the cost that budgets count),
+that would widen a limit of the calling agent: the budget of a harness
+and the budget of calls of no agent, the sandbox ceiling, the price overrides (the cost that budgets count),
 and the default agent
 budget when the definition sets no budget of its own. An agent therefore cannot widen its own scope,
 outputs, store access, budget or other guardrails through any tool. An agent with the `manage` group can still
@@ -381,7 +409,7 @@ API keys. An agent with the `manage` group can change the other settings.
 | Field | Content |
 |---|---|
 | Name and instructions | What the agent is for, in plain text. The instructions are the fallback instructions. |
-| Models | The fallback model (`models.chat`), and an optional low-cost model for compaction summaries. The summary model defaults to the fallback model. Only a pipeline agent has a summary model. A code agent has an optional model for each **job** instead (`models.jobs`, TASK-143). A job is a part of a code turn that makes model calls of its own: the chat compaction, the advisor, the trajectory judge, the smart search, the file understanding and the goal verifier. TASK-174 removed the job `compaction`: since TASK-167 the turn compaction makes no model call. The app drops the key from old data. A job with no model uses the installation setting `job_models` (TASK-168), else the fallback model (design-code-first section 19). Each model has a provider and an optional reasoning effort (section 16). The decision model of rule handlers is a pipeline setting (section 7.4). |
+| Models | The fallback model (`models.chat`), and an optional low-cost model for compaction summaries. The summary model defaults to the fallback model. Only a pipeline agent has a summary model. A code agent has an optional model for each **job** instead (`models.jobs`, TASK-143). A job is a part of a code turn that makes model calls of its own: the chat compaction, the advisor, the trajectory judge, the smart search, the file understanding and the goal verifier. TASK-174 removed the job `compaction`: since TASK-167 the turn compaction makes no model call. The app drops the key from old data. A job with no model uses the setting `job_models` of the code harness (TASK-168, TASK-208.4), else the fallback model (design-code-first section 19). Each model has a provider and an optional reasoning effort (section 16). The decision model of rule handlers is a pipeline setting (section 7.4). |
 | Guardrails | The recursion limits: the handler chain depth (default 10), the model calls of handlers in one invocation (default: no limit, because the daily budget limits the cost), the pipeline changes in one day (default 50), and the nesting depth of sub-agents (default 0), and the number of managed outputs (default 100, section 11). The limits of the automatic pipeline rollback. The app enforces them outside the agent (section 7.5). The budget and scopes are guardrails too. |
 | Inputs | Entities or devices whose current values go into every invocation. |
 | Outputs | Entities that the agent may set. |
@@ -506,18 +534,36 @@ The other screens of the earlier Inspect area moved:
 
 **Settings**
 
-- Providers and API keys.
-- The embedding model for the installation (section 13.3).
-- The installation-wide daily budget (section 17).
+The settings screen has one tab for the general settings and one tab for
+each harness (TASK-208.4). The descriptors give the tabs, so the screen
+names no harness (section 6.3).
+
+The General tab holds:
+
+- Providers and API keys, the provider prices, the provider routing and
+  the low credit warning.
+- The embedding model for the installation (section 13.3), and the daily
+  budget of calls of no agent (section 17).
 - The HA users and notify services that get a notice of a new pin
   (TASK-158).
 - The theme of this browser: Light, Dark or System. The browser keeps it.
+- The diagnostics and the settings history.
+
+The tab of a harness holds the settings that its descriptor names:
+
+- The harness budget and the default agent budget (section 17).
+- The allowed models, the job models, the decision models and the refusal
+  fallback model.
 - The wake-up note (setting `review_prompt`) and the summary instructions
-  for all agents (sections 13.1 and 14). A field that is not set shows the built-in default.
-- The default quota of the agent workspaces (section 13.5).
-- The default summary threshold for large tool results (section 13.6).
+  (sections 13.1 and 14). A field that is not set shows the built-in
+  default.
+- The default cache lifetime, the default quota of the agent workspaces
+  (section 13.5) and the default summary threshold for large tool results
+  (section 13.6).
 - The default limits of the code sandbox, and the result of its start-up
   probe (section 19.1).
+- The default library skills of a new agent.
+- The retention settings (TASK-66.16) go on this tab too.
 
 ### 7.3 Built-in reference store
 
@@ -1416,7 +1462,7 @@ the router returns the **on-failure result** of the definition
 The response path of this result stays `fallback`, so the link protocol
 does not change. This happens when:
 
-- the daily budget of the agent, or the installation budget, is spent;
+- the daily budget of the agent, or the budget of its harness, is spent;
 - the fallback model provider is not reachable, for example because the
   internet connection is down;
 - the agent turn reaches its tool-call or token limit;
@@ -1903,7 +1949,7 @@ to `shadow` again. Statistics belong to one version (section 10.6).
   decision request for each run, and a python rule starts one sandbox run.
   The match costs nothing, so it runs first. After a match, and before
   such a run, the runtime reads the budget. When the agent budget
-  or the installation budget is spent, the run ends with `budget`. The
+  or the budget of its harness is spent, the run ends with `budget`. The
   provider calls of a run carry the run ID, so its cost is exact and
   counts towards the agent budget.
 - One shadow run at a time runs for each rule. A match during a run of the
@@ -2320,7 +2366,7 @@ it. These events start a new epoch:
   therefore shows the epoch change and its summary in its trace. The
   summary call counts toward the spend of the agent. A manual request is
   an operator turn (section 17): a spent agent budget does not stop it,
-  but the installation budget does.
+  but the budget of its harness does.
 
 **Lazy compaction.** The runtime checks for a new epoch only at the start
 of a turn. Many changes between two turns therefore cause one compaction.
@@ -3661,10 +3707,10 @@ model reads the stream to the end and gives back the response. A reasoning
 model can think for minutes before its first output. A read timeout on the
 whole reply then ended the request. With a stream, the read timeout applies
 to the wait for each chunk. OpenRouter sends keep-alive comments while the
-model thinks. Two settings in the `providers` options limit a request:
-`chat_read_timeout_seconds` (the longest silent gap, default 120 s) and
-`chat_request_timeout_seconds` (the whole request with its retries, default
-900 s). The read timeout is on the SDK client of each chat model, with a
+model thinks. Two limits apply to a request: the option
+`chat_read_timeout_seconds` (the longest silent gap, default 120 s) and the
+fixed request limit `chat_request_timeout_seconds` (the whole request with
+its retries, 900 s; TASK-82.1 removed it from the options). The read timeout is on the SDK client of each chat model, with a
 10 s connect timeout. Pydantic AI enforces the request limit
 (`request_timeout`). The runtime retries a streamed request only before
 its first event.
@@ -3964,8 +4010,8 @@ keys to HA and never writes them to logs.
   turn runs when the daily budget of its agent (or of an ancestor) is
   spent. The entry point of the turn marks it explicitly; the app never
   infers it from text. The meter still records each call of the turn, and
-  its cost counts toward the spend of the agent and of the installation.
-  The installation budget still stops an operator turn. Turns that the
+  its cost counts toward the spend of the agent and of its harness.
+  The harness budget still stops an operator turn. Turns that the
   agent or the app starts (events, schedules, wakes, resumes, fix attempts,
   sub-agent messages, follow-up reviews) stay blocked, also when they
   follow an operator turn. Assist conversations are no operator turns:
@@ -3978,8 +4024,11 @@ keys to HA and never writes them to logs.
 - A peer message runs on the budget of the receiver. A depth limit and an
   hourly limit for each pair bound message loops, and a refused message
   costs nothing (section 7.7).
-- The installation has a daily budget too, set in the management UI. It also
-  covers costs that belong to no agent, for example document embeddings.
+- Each harness has a daily budget too, set on its tab of the settings
+  (TASK-208.4). It covers all agents of that harness. A spent harness
+  budget does not stop the agents of another harness. The costs that
+  belong to no agent, for example document embeddings, have their own
+  daily budget (the general setting `no_agent_daily_budget_usd`).
 - Each agent turn has a maximum number of tool calls and tokens.
 - Before each model call, the runtime reserves the expected cost against the
   budget, so that parallel turns cannot spend more than the budget. The

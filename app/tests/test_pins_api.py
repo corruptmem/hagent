@@ -88,7 +88,7 @@ async def _env(tmp_path: Path) -> AsyncIterator[Env]:
     events = ChangeEvents()
     seen: list[tuple[str, str, str]] = []
     events.subscribe(lambda e: seen.append((e.topic, e.action, e.id)))
-    agents = AgentService(db, events, code_agents=lambda: True)
+    agents = AgentService(db, events)
     chat = FakeChat()
     pins = PinsComponent(
         cast("ChatComponent", chat), events, trust_any_peer=lambda: True

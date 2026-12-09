@@ -24,12 +24,13 @@ from typing import TYPE_CHECKING, Any, Literal
 from hagent_app.providers.config import PROVIDERS, Provider, Secret
 from hagent_app.settings.model import (
     APP_ACTOR,
-    OPERATOR_ONLY_SETTINGS,
-    PERSON_ONLY_SETTINGS,
-    SETTING_NAMES,
     Actor,
     HistoryAction,
     HistoryEntry,
+    legacy_names,
+    legacy_values,
+    operator_only,
+    setting_names,
 )
 from hagent_app.storage import transaction
 
@@ -61,14 +62,18 @@ class _Record:
 
 
 def _entry(row: Any) -> HistoryEntry:
+    """A history entry. An entry from before TASK-208.4 holds the old
+    setting names: it reads with the scoped names that took their values
+    (``LEGACY_SETTINGS``), so that a restore of it changes the same
+    settings as the migration."""
     return HistoryEntry(
         id=row[0],
         changed_at=row[1],
         actor=Actor(row[2], row[3]),
         action=row[4],
-        names=tuple(json.loads(row[5])),
-        before=json.loads(row[6]),
-        after=json.loads(row[7]),
+        names=legacy_names(json.loads(row[5])),
+        before=legacy_values(json.loads(row[6])),
+        after=legacy_values(json.loads(row[7])),
         keys_before=json.loads(row[8]),
         keys_after=json.loads(row[9]),
         restored_from=row[10],
@@ -85,24 +90,14 @@ class SettingsPersonOnlyError(Exception):
 
 
 def _check_actor(actor: Actor, names: Iterable[str]) -> None:
-    """Raise ``SettingsPersonOnlyError`` when an actor that is not a person
-    changes a setting of ``PERSON_ONLY_SETTINGS``.
-
-    The check is an allow-list: only the actor kind ``person`` passes. So
-    also the actor ``app`` cannot change such a setting. An agent actor
-    cannot change a setting of ``OPERATOR_ONLY_SETTINGS`` either (TASK-109).
-    """
-    if actor.kind == "person":
+    """Raise ``SettingsPersonOnlyError`` when an agent changes a backstop of
+    the operator (``OPERATOR_ONLY_SETTINGS``, TASK-109). The check reads
+    the setting name without its kind, so it holds for each harness."""
+    if actor.kind != "agent":
         return
-    names = set(names)
-    if actor.kind == "agent":
-        denied = sorted(names & OPERATOR_ONLY_SETTINGS)
-        if denied:
-            msg = f"an agent cannot change these settings: {', '.join(denied)}"
-            raise SettingsPersonOnlyError(msg)
-    denied = sorted(names & PERSON_ONLY_SETTINGS)
+    denied = sorted(n for n in set(names) if operator_only(n))
     if denied:
-        msg = f"only a person can change these settings: {', '.join(denied)}"
+        msg = f"an agent cannot change these settings: {', '.join(denied)}"
         raise SettingsPersonOnlyError(msg)
 
 
@@ -125,12 +120,13 @@ class SettingsService:
         )
         values: dict[str, Any] = {}
         keys: dict[str, Secret] = {}
+        known = set(setting_names())
         for name, raw in rows:
             if name.startswith(_KEY_PREFIX):
                 provider = name.removeprefix(_KEY_PREFIX)
                 if provider in PROVIDERS:
                     keys[provider] = Secret(json.loads(raw))
-            elif name in SETTING_NAMES:
+            elif name in known:
                 values[name] = json.loads(raw)
             else:
                 _LOG.warning("ignoring unknown setting %r", name)
@@ -145,7 +141,7 @@ class SettingsService:
 
     def stored_values(self) -> dict[str, Any]:
         """Every setting name with its stored value or ``None``."""
-        return {name: self._values.get(name) for name in SETTING_NAMES}
+        return {name: self._values.get(name) for name in setting_names()}
 
     def key(self, provider: Provider) -> Secret | None:
         """The stored API key of ``provider``, or ``None``."""
@@ -195,7 +191,7 @@ class SettingsService:
         action: HistoryAction,
         restored_from: int | None,
     ) -> int:
-        unknown = set(changes) - set(SETTING_NAMES)
+        unknown = set(changes) - set(setting_names())
         if unknown:
             msg = f"unknown settings: {sorted(unknown)}"
             raise ValueError(msg)
@@ -268,8 +264,8 @@ class SettingsService:
     async def _reset(
         self, names: Sequence[str] | None, *, api_keys: bool, actor: Actor
     ) -> frozenset[str]:
-        chosen = list(SETTING_NAMES) if names is None else list(names)
-        unknown = set(chosen) - set(SETTING_NAMES)
+        chosen = list(setting_names()) if names is None else list(names)
+        unknown = set(chosen) - set(setting_names())
         if unknown:
             msg = f"unknown settings: {sorted(unknown)}"
             raise ValueError(msg)
@@ -306,7 +302,7 @@ class SettingsService:
         async with self._lock:
             changes = {
                 name: target.get(name)
-                for name in SETTING_NAMES
+                for name in setting_names()
                 if target.get(name) != self._values.get(name)
             }
             if not changes:
@@ -348,7 +344,7 @@ class SettingsService:
         now = datetime.now(UTC).isoformat()
         before = self.stored_values()
         keys_before = self._key_flags()
-        after = {name: record.after.get(name) for name in SETTING_NAMES}
+        after = {name: record.after.get(name) for name in setting_names()}
 
         def run(conn: sqlite3.Connection) -> int:
             with transaction(conn):

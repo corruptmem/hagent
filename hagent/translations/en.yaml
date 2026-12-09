@@ -22,13 +22,10 @@ configuration:
         description: The daily cost limit of an agent with no own budget.
       installation_daily_budget_usd:
         name: Installation daily budget (USD)
-        description: The daily cost limit of all agents together.
+        description: The default daily budget of each harness and of the calls of no agent. The settings screen can set each one.
       chat_read_timeout_seconds:
         name: Chat read timeout (seconds)
         description: The longest wait for the next chunk of a streamed chat request. The default is 120.
-      chat_request_timeout_seconds:
-        name: Chat request timeout (seconds)
-        description: The longest time for one chat request, retries included. The default is 900.
       genai_prices_auto_update:
         name: Update the genai-prices table
         description: Fetch new model prices and models from GitHub each hour. On by default.

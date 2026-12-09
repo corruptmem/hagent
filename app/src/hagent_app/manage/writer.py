@@ -36,14 +36,12 @@ from collections.abc import Callable, Mapping
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, Literal
 
-from pydantic import ValidationError
-
 from hagent_app.agents.models import Agent, AgentError
 from hagent_app.agents.store import diff_definitions, flatten_paths, parse_definition
 from hagent_app.pipeline.author import authored
 from hagent_app.scheduler import store as scheduler_store
 from hagent_app.settings.api import SettingsModelUnknownError, apply_settings_change
-from hagent_app.settings.model import Actor, parse_patch
+from hagent_app.settings.model import Actor, SettingsPatchError, parse_patch
 from hagent_app.settings.service import (
     SettingsConflictError,
     SettingsPersonOnlyError,
@@ -296,7 +294,11 @@ class ManageWriterComponent:
 
     async def plan_create_agent(self, patch: Mapping[str, Any]) -> ChangePlan:
         """A new agent from the new-agent defaults and the merge patch."""
-        definition = self._parse(merge_patch(self._agents.new_agent_defaults(), patch))
+        kind = patch.get("kind")
+        defaults = self._agents.new_agent_defaults(
+            kind if isinstance(kind, str) else None
+        )
+        definition = self._parse(merge_patch(defaults, patch))
         data = definition.to_data()
         return _plan(
             "agent.create",
@@ -786,11 +788,11 @@ class ManageWriterComponent:
         """A settings change. The validation of ``PATCH api/settings`` runs."""
         try:
             patch = parse_patch(dict(changes))
-        except ValidationError as err:
-            parts = []
-            for item in err.errors(include_url=False, include_input=False)[:8]:
-                loc = ".".join(str(p) for p in item["loc"]) or "settings"
-                parts.append(f"{loc}: {item['msg']}")
+        except SettingsPatchError as err:
+            parts = [
+                f"{'.'.join(str(p) for p in item['loc']) or 'settings'}: {item['msg']}"
+                for item in err.details[:8]
+            ]
             msg = "the settings are not valid: " + "; ".join(parts)
             raise StoreError("settings_invalid", msg) from err
         values = patch.changes()

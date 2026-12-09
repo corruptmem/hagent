@@ -91,6 +91,14 @@ def _meter(env: Env, **config: Any) -> Meter:
     return Meter(env.db, ProvidersConfig(**config), PriceTable(), _NoKeys(), env.clock)
 
 
+async def _other(env: Env, meter: Meter) -> str:
+    """Another agent of the same harness, with a large budget of its own:
+    its spend counts toward the harness budget only (TASK-208.4)."""
+    other = await env.agent(name="Other")
+    meter.set_agent_budgets({other.id: 5.0})
+    return other.id
+
+
 async def test_an_operator_call_skips_a_spent_agent_budget(env: Env) -> None:
     """AC1: the call runs and is recorded for the agent, so it counts
     toward the spend of the agent and of the installation. The budget
@@ -125,7 +133,8 @@ async def test_an_operator_call_still_meets_the_installation_budget(
     """AC2: the installation budget stops an operator turn."""
     agent = await env.agent()
     meter = _meter(env, agent_daily_budget_usd=0.10, installation_daily_budget_usd=0.20)
-    await _spend(meter, None)
+    other = await _other(env, meter)
+    await _spend(meter, other)
     token = current_operator.set(OperatorTurn(agent.id))
     try:
         with pytest.raises(BudgetExceededError) as caught:
@@ -133,7 +142,7 @@ async def test_an_operator_call_still_meets_the_installation_budget(
     finally:
         current_operator.reset(token)
     assert caught.value.scope == "installation"
-    assert await _holds(env.db) == ["installation"]
+    assert await _holds(env.db) == ["harness:code"]
 
 
 async def test_an_operator_turn_covers_only_its_own_agent(env: Env) -> None:
@@ -214,7 +223,7 @@ def _bind(env: Env, **config: Any) -> tuple[Meter, OperatorStarter]:
         spent = await meter.spent_budgets(agent_id)
         if any(b.scope == "installation" for b in spent):
             return Decimal(0)
-        return (await meter.budget_state(None)).remaining_usd
+        return (await meter.harness_state(agent_id)).remaining_usd
 
     starter = OperatorStarter(meter=meter, clock=env.clock)
     env.waker.parts.budget_left = budget_left
@@ -319,9 +328,10 @@ async def test_the_installation_budget_holds_a_chat_message(env: Env) -> None:
     meter, starter = _bind(
         env, agent_daily_budget_usd=0.10, installation_daily_budget_usd=0.30
     )
+    other = await _other(env, meter)
     # USD 0.30 of 0.30: no rest.
-    await _spend(meter, None)
-    await _spend(meter, None)
+    await _spend(meter, other)
+    await _spend(meter, other)
     with pytest.raises(BudgetExceededError):
         await _spend(meter, agent.id)
     await env.waker.send_chat(agent.id, "inv-1", "hello", operator=True)
@@ -366,12 +376,13 @@ async def test_an_installation_stop_of_an_operator_turn_resumes_blocked(
     meter, starter = _bind(
         env, agent_daily_budget_usd=0.10, installation_daily_budget_usd=0.40
     )
+    other = await _other(env, meter)
     with pytest.raises(BudgetExceededError):
         await _spend(meter, agent.id)
-    await _spend(meter, None)
+    await _spend(meter, other)
     # USD 0.30 of 0.40: the rest is above 0, but the next call of USD 0.15
     # does not fit. The refusal of the agent budget stays.
-    await _spend(meter, None)
+    await _spend(meter, other)
     await env.waker.send_chat(agent.id, "inv-1", "hello", operator=True)
     await env.waker.idle()
     assert len(starter.turns) == 1
@@ -531,8 +542,6 @@ def test_the_operator_flag_survives_the_queue_row() -> None:
 def _component() -> CodeComponent:
     return CodeComponent(
         None,
-        code_agents=lambda: True,
-        max_workers=lambda: 4,
         sandbox_limits=dict,
         workspace_quota_mb=lambda: None,
         workspace_max_entries=lambda: None,

@@ -1,0 +1,260 @@
+"""A fake Incus REST API on a UNIX socket, for the machine harness tests.
+
+It serves the calls of the outer shell and of the availability check. It
+records each request, so that a test can show that a refused write sent
+no request.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import copy
+import tempfile
+import uuid
+from collections.abc import AsyncIterator, Awaitable, Callable
+from contextlib import asynccontextmanager
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+from aiohttp import web
+
+# The JSON body of a request, or an empty object.
+BODY: web.RequestKey[dict[str, Any]] = web.RequestKey("body", dict)
+
+EXTENSIONS = [
+    "instances",
+    "instance_all_projects",
+    "projects",
+    "proxy",
+    "proxy_unix",
+    "container_disk_shift",
+    "operation_wait",
+]
+
+
+@dataclass
+class FakeIncus:
+    """The state of the fake server."""
+
+    socket: str
+    requests: list[tuple[str, str, Any]] = field(default_factory=list)
+    instances: dict[str, dict[str, Any]] = field(default_factory=dict)
+    pools: dict[str, dict[str, Any]] = field(
+        default_factory=lambda: {
+            "machines": {"driver": "btrfs", "config": {"source": "uuid"}}
+        }
+    )
+    projects: set[str] = field(default_factory=lambda: {"default"})
+    aliases: set[str] = field(default_factory=lambda: {"debian13"})
+    extensions: list[str] = field(default_factory=lambda: list(EXTENSIONS))
+    auth: str = "trusted"
+    # The number of starts that fail with a full disk.
+    full_disk_starts: int = 0
+    # An error of a stop that still stops the machine (a full btrfs disk).
+    stop_error: str | None = None
+    # Seconds that each create takes before the instance exists (an image
+    # unpack).
+    create_delay: float = 0.0
+    # The instance list fails with a server error.
+    list_error: bool = False
+    # Each operation stays "Running": the wait reaches its time limit.
+    pending_operations: bool = False
+    _operations: dict[str, dict[str, Any]] = field(default_factory=dict)
+
+    def writes(self) -> list[tuple[str, str, Any]]:
+        """The requests that change state."""
+        return [r for r in self.requests if r[0] != "GET"]
+
+
+def _sync(metadata: Any) -> web.Response:
+    return web.json_response(
+        {"type": "sync", "status": "Success", "status_code": 200, "metadata": metadata}
+    )
+
+
+def _error(status: int, message: str) -> web.Response:
+    return web.json_response(
+        {"type": "error", "error": message, "error_code": status}, status=status
+    )
+
+
+def _app(fake: FakeIncus) -> web.Application:  # noqa: PLR0915 - one fake API
+    def op(ok: bool, err: str = "", code: int = 200) -> web.Response:
+        op_id = uuid.uuid4().hex
+        status = "Success" if ok else "Failure"
+        fake._operations[op_id] = {
+            "id": op_id,
+            "status": "Running" if fake.pending_operations else status,
+            "status_code": code if ok else 400,
+            "err": err,
+            "metadata": None,
+        }
+        return web.json_response(
+            {
+                "type": "async",
+                "status": "Operation created",
+                "status_code": 100,
+                "operation": f"/1.0/operations/{op_id}",
+                "metadata": fake._operations[op_id],
+            },
+            status=202,
+        )
+
+    @web.middleware
+    async def record(
+        request: web.Request,
+        handler: Callable[[web.Request], Awaitable[web.StreamResponse]],
+    ) -> web.StreamResponse:
+        body: dict[str, Any] = await request.json() if request.can_read_body else {}
+        fake.requests.append((request.method, request.path, body))
+        request[BODY] = body
+        return await handler(request)
+
+    async def server(_: web.Request) -> web.Response:
+        return _sync(
+            {
+                "api_extensions": fake.extensions,
+                "auth": fake.auth,
+                "environment": {"server_version": "6.0.4"},
+            }
+        )
+
+    async def project(request: web.Request) -> web.Response:
+        if request.match_info["name"] not in fake.projects:
+            return _error(404, "Project not found")
+        return _sync({"name": request.match_info["name"]})
+
+    async def pool(request: web.Request) -> web.Response:
+        found = fake.pools.get(request.match_info["name"])
+        return _error(404, "Storage pool not found") if found is None else _sync(found)
+
+    async def alias(request: web.Request) -> web.Response:
+        if request.match_info["name"] not in fake.aliases:
+            return _error(404, "Image alias not found")
+        return _sync({"name": request.match_info["name"], "target": "fp"})
+
+    async def list_instances(_: web.Request) -> web.Response:
+        if fake.list_error:
+            return _error(500, "Failed to fetch instances")
+        return _sync(
+            [
+                {"name": n, "project": "default", **copy.deepcopy(i)}
+                for n, i in fake.instances.items()
+            ]
+        )
+
+    async def create(request: web.Request) -> web.Response:
+        body = request[BODY]
+        name = body["name"]
+        if name in fake.instances:
+            return _error(409, "Instance already exists")
+        if fake.create_delay:
+            await asyncio.sleep(fake.create_delay)
+        fake.instances[name] = {
+            "config": dict(body["config"]),
+            "devices": copy.deepcopy(body["devices"]),
+            "profiles": list(body["profiles"]),
+            "status": "Stopped",
+        }
+        return op(ok=True)
+
+    def find(request: web.Request) -> dict[str, Any] | None:
+        return fake.instances.get(request.match_info["name"])
+
+    async def get_instance(request: web.Request) -> web.Response:
+        found = find(request)
+        if found is None:
+            return _error(404, "Instance not found")
+        return _sync({"name": request.match_info["name"], **copy.deepcopy(found)})
+
+    async def patch_instance(request: web.Request) -> web.Response:
+        found = find(request)
+        if found is None:
+            return _error(404, "Instance not found")
+        body = request[BODY]
+        found["config"].update(body.get("config", {}))
+        found["devices"].update(copy.deepcopy(body.get("devices", {})))
+        return _sync({})
+
+    async def delete_instance(request: web.Request) -> web.Response:
+        found = find(request)
+        if found is None:
+            return _error(404, "Instance not found")
+        if found["status"] == "Running":
+            return op(ok=False, err="The instance is running")
+        del fake.instances[request.match_info["name"]]
+        return op(ok=True)
+
+    async def get_state(request: web.Request) -> web.Response:
+        found = find(request)
+        if found is None:
+            return _error(404, "Instance not found")
+        return _sync({"status": found["status"]})
+
+    async def put_state(request: web.Request) -> web.Response:
+        found = find(request)
+        if found is None:
+            return _error(404, "Instance not found")
+        action = request[BODY]["action"]
+        if action == "start":
+            if found["status"] == "Running":
+                return op(ok=False, err="The instance is already running")
+            if fake.full_disk_starts > 0:
+                fake.full_disk_starts -= 1
+                return op(
+                    ok=False,
+                    err="Failed to write backup file: write backup.yaml: "
+                    "disk quota exceeded",
+                )
+            found["status"] = "Running"
+        elif action == "stop":
+            if found["status"] == "Stopped":
+                return op(ok=False, err="The instance is already stopped")
+            found["status"] = "Stopped"
+            if fake.stop_error is not None:
+                return op(ok=False, err=fake.stop_error)
+        return op(ok=True)
+
+    async def wait(request: web.Request) -> web.Response:
+        found = fake._operations.get(request.match_info["id"])
+        if found is None:
+            return _error(404, "Operation not found")
+        return _sync(found)
+
+    app = web.Application(middlewares=[record])
+    app.router.add_get("/1.0", server)
+    app.router.add_get("/1.0/projects/{name}", project)
+    app.router.add_get("/1.0/storage-pools/{name}", pool)
+    app.router.add_get("/1.0/images/aliases/{name}", alias)
+    app.router.add_get("/1.0/instances", list_instances)
+    app.router.add_post("/1.0/instances", create)
+    app.router.add_get("/1.0/instances/{name}", get_instance)
+    app.router.add_patch("/1.0/instances/{name}", patch_instance)
+    app.router.add_delete("/1.0/instances/{name}", delete_instance)
+    app.router.add_get("/1.0/instances/{name}/state", get_state)
+    app.router.add_put("/1.0/instances/{name}/state", put_state)
+    app.router.add_get("/1.0/operations/{id}/wait", wait)
+    return app
+
+
+@asynccontextmanager
+async def short_dir() -> AsyncIterator[Path]:
+    """A directory with a short path: a UNIX socket path has at most 107
+    bytes, and the pytest folders are long."""
+    with tempfile.TemporaryDirectory(prefix="hm-", dir="/tmp") as path:
+        yield Path(path)
+
+
+@asynccontextmanager
+async def fake_incus(folder: Path) -> AsyncIterator[FakeIncus]:
+    """Run a fake Incus API on ``folder/incus.sock``."""
+    fake = FakeIncus(str(folder / "incus.sock"))
+    runner = web.AppRunner(_app(fake), access_log=None)
+    await runner.setup()
+    site = web.UnixSite(runner, fake.socket)
+    await site.start()
+    try:
+        yield fake
+    finally:
+        await runner.cleanup()

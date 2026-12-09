@@ -666,6 +666,10 @@ REMOVED_TURN_FIELDS = frozenset(
 )
 
 
+# The default of ``turns.commit_reminder_hours`` before TASK-82.1.
+_OLD_COMMIT_REMINDER_HOURS = 6
+
+
 class TurnLimits(_Model):
     """The turn settings of a code agent
     (design-code-first 11.1, 12 and 13). A pipeline agent ignores them.
@@ -675,7 +679,10 @@ class TurnLimits(_Model):
     (TASK-82.4, ``code/wakes.py``).
 
     - ``commit_reminder_hours``: a dirty tree for this time adds the wake
-      reason ``commit_reminder``.
+      reason ``commit_reminder``. ``None`` (the default) uses the setting
+      ``commit_reminder_hours`` of the code harness (TASK-82.1). The old
+      default 6 reads as ``None``, so an agent that kept the old default
+      follows the setting, whose default is also 6.
     - ``goal_stall_turns``: the ok turns in a row with an open goal and no
       milestone progress after which the goal escalates (TASK-100): the
       agent must ask the operator through a request instead of going on.
@@ -691,14 +698,19 @@ class TurnLimits(_Model):
     next save leaves it out.
     """
 
-    commit_reminder_hours: int = Field(default=6, ge=1, le=168)
+    commit_reminder_hours: int | None = Field(default=None, ge=1, le=168)
     goal_stall_turns: int = Field(default=6, ge=1, le=100)
 
     @model_validator(mode="before")
     @classmethod
     def _drop_removed(cls, data: Any) -> Any:
         if isinstance(data, dict) and REMOVED_TURN_FIELDS & data.keys():
-            return {k: v for k, v in data.items() if k not in REMOVED_TURN_FIELDS}
+            data = {k: v for k, v in data.items() if k not in REMOVED_TURN_FIELDS}
+        if (
+            isinstance(data, dict)
+            and data.get("commit_reminder_hours") == _OLD_COMMIT_REMINDER_HOURS
+        ):
+            data = {k: v for k, v in data.items() if k != "commit_reminder_hours"}
         return data
 
 

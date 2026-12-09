@@ -325,7 +325,7 @@ export const DEFINITION_FIELDS: Record<string, FieldText> = {
   },
   "turns.commit_reminder_hours": {
     label: "Commit reminder (h)",
-    help: "Code agents only. A working tree with changes that no commit holds for this time adds a commit reminder to the next conversation turn, 1 to 168 hours. The default is 6.",
+    help: "Code agents only. A working tree with changes that no commit holds for this time adds a commit reminder to the next conversation turn, 1 to 168 hours. Empty uses the Code harness setting (6 by default).",
   },
   "turns.goal_stall_turns": {
     label: "Goal stall turns",
@@ -658,9 +658,13 @@ export const DEFINITION_OPTIONS = {
  * start of a key (`pin_notify.users`).
  */
 export const SETTINGS_FIELDS: Record<string, FieldText> = {
-  installation_daily_budget_usd: {
-    label: "Installation budget (USD per day)",
-    help: "The maximum cost of all agents together in one day. It also counts costs that belong to no agent, for example document embeddings. When it is spent, agent turns stop and return their fallback result until the next day. Rules continue. Empty: the value of the app options.",
+  daily_budget_usd: {
+    label: "Harness budget (USD per day)",
+    help: "The maximum cost of all agents of this harness together in one day. When it is spent, the turns of these agents stop and return their fallback result until the next day. Rules continue. Agents of another harness are not stopped. Empty: the installation budget of the app options.",
+  },
+  no_agent_daily_budget_usd: {
+    label: "Budget of calls of no agent (USD per day)",
+    help: "The maximum cost in one day of the model calls that belong to no agent, for example document embeddings. When it is spent, such calls fail until the next day. Empty: the installation budget of the app options.",
   },
   workspace_quota_mb: {
     label: "Default workspace quota (MiB)",
@@ -724,12 +728,31 @@ export const SETTINGS_FIELDS: Record<string, FieldText> = {
   },
   agent_daily_budget_usd: {
     label: "Default agent budget (USD per day)",
-    help: "The daily budget of each agent whose definition sets no budget. Empty: the value of the app options.",
+    help: "The daily budget of each agent of this harness whose definition sets no budget. Empty: the value of the app options.",
   },
-  code_retention: {
-    label: "",
-    name: "Retention of code agent records",
-    help: "How long the app keeps the read audit rows, the call traces and the turn records of code agents, by age and by count for each agent. Rows of HA changes, manage tools and refused calls always stay. Empty: 14 days for reads, 30 days for traces, 400 days for turns.",
+  "code_retention.audit_read_days": {
+    label: "Read audit rows (days)",
+    help: "How long the app keeps the audit rows of permitted reads from the code of an agent, 1 to 3,660 days. Rows of HA changes, manage tools and refused calls always stay. Empty: 14.",
+  },
+  "code_retention.audit_reads_per_agent": {
+    label: "Read audit rows per agent",
+    help: "The most audit rows of permitted reads of one agent, 1,000 to 100,000,000. The oldest rows go first. Empty: 100,000.",
+  },
+  "code_retention.turn_days": {
+    label: "Turn records (days)",
+    help: "How long the app keeps the conversation turns of a code agent, 2 to 3,660 days. The cost report looks back up to 366 days, so a shorter time moves old costs to the path none. Empty: 400.",
+  },
+  "code_retention.turns_per_agent": {
+    label: "Turn records per agent",
+    help: "The most conversation turns of one agent, 100 to 10,000,000. The oldest turns go first. A value below the turns of one day changes the pacing of turns, which reads the turns of the last day. Empty: 20,000.",
+  },
+  "code_retention.trace_days": {
+    label: "Call traces (days)",
+    help: "How long the app keeps the tool call index of a turn, 1 to 3,660 days. Empty: 30.",
+  },
+  "code_retention.shadow_write_days": {
+    label: "Shadow writes (days)",
+    help: "How long the app keeps the would-be writes of an agent in shadow mode, 2 to 3,660 days. Empty: 30.",
   },
   "pin_notify.users": {
     label: "",
@@ -748,17 +771,13 @@ export const SETTINGS_FIELDS: Record<string, FieldText> = {
     example:
       "openai:gpt-6 or openrouter:vendor/model; by lifetime: 30m=2.5, 12h=5",
   },
-  code_agents: {
-    label: "Allow code agents",
-    help: "On: you can make agents of the kind code. Each code agent gets its own git repository in the data folder of the app. Off: the app refuses to make a code agent, and nothing else changes. With it on, the app runs each code agent in its own warm worker.",
-  },
-  max_workers: {
-    label: "Most resident workers",
-    help: "The most warm workers of code agents at the same time, 1 to 32. Each worker keeps its imports in memory. At the limit, the least recently used worker stops first. The default is 4.",
+  commit_reminder_hours: {
+    label: "Commit reminder (h)",
+    help: "A working tree with changes that no commit holds for this time adds a commit reminder to the next conversation turn, 1 to 168 hours. An agent can set its own value in turns.commit_reminder_hours. Empty: 6.",
   },
   repo_git_warning_mb: {
     label: "Git size warning (MiB)",
-    help: "The Code tab of a code agent shows a warning when the git directory of its repository holds more than this many MiB, 1 to 1000000. The git directory holds the full history, and each HA backup holds it. The app repacks it once a day, but it never deletes history. The default is 512.",
+    help: "The Code tab of a code agent shows a warning when the git directory of its repository holds more than this many MiB, 1 to 1000000. The git directory holds the full history, and each HA backup holds it. The app repacks it once a day, but it never deletes history. The default is 8192.",
   },
   refusal_fallback_model: {
     label: "Refusal fallback model",
@@ -772,7 +791,7 @@ export const SETTINGS_FIELDS: Record<string, FieldText> = {
   },
   allowed_models: {
     label: "Allowed models",
-    help: "The models that agents may use, one entry on each line, as <provider>/<model>. * matches any text, for example openai/* or openrouter/anthropic/claude-*. An agent can choose its own models only inside this list. A save of an agent definition with another model fails, and the app refuses a model call of an agent with another model. The list has no price limits: the installation daily budget limits cost. Empty: each model. Only a person can change this setting.",
+    help: "The models that agents may use, one entry on each line, as <provider>/<model>. * matches any text, for example openai/* or openrouter/anthropic/claude-*. An agent can choose its own models only inside this list. A save of an agent definition with another model fails, and the app refuses a model call of an agent with another model. The list has no price limits: the harness daily budget limits cost. It applies to the agents of this harness only. Empty: each model. Only a person can change this setting.",
     example: "openai/* or openrouter/anthropic/claude-*",
   },
   library_skills_default: {
@@ -857,17 +876,18 @@ export const SETTINGS_SECTIONS = {
   },
   budgets: {
     title: "Budgets",
-    intro: "Daily cost limits in USD. They start again at local midnight.",
+    intro:
+      "Daily cost limits in USD. They start again at local midnight. Each harness has its own budget.",
   },
   pinNotify: {
     title: "Pin notices",
     intro:
       "A code agent pins a chat message when it needs a response from you. These people and services get a notification for each new pin.",
   },
-  codeAgents: {
-    title: "Code agents",
+  agents: {
+    title: "Models and skills",
     intro:
-      "A code agent keeps its logic as Python code in a git repository. This feature is in development.",
+      "The models that the agents of this harness may use, and the defaults of a new agent.",
   },
   jobModels: {
     title: "Job models",
@@ -882,12 +902,12 @@ export const SETTINGS_SECTIONS = {
   decisionModels: {
     title: "Decision models",
     intro:
-      "Decision models return typed answers with probabilities. Rules with a decision action use them. The app has a built-in list.",
+      "Decision models return typed answers with probabilities. Rules with a decision action and the decision calls of code agents use them. The agents of a harness can use the built-in list and the extra models of their own harness only.",
   },
   prompts: {
     title: "Prompts",
     intro:
-      "Each text replaces the built-in text for all agents. When a text is not set, the agents use the built-in text.",
+      "Each text replaces the built-in text for all agents of this harness. When a text is not set, the agents use the built-in text.",
   },
   cache: {
     title: "Prompt cache",
@@ -898,6 +918,11 @@ export const SETTINGS_SECTIONS = {
     title: "Workspaces",
     intro:
       "Each agent has a private folder for data files. The folder is under the app data folder. The app deletes it when you delete the agent. The app also saves the full result of a large tool call there, and gives the agent a summary.",
+  },
+  retention: {
+    title: "Retention",
+    intro:
+      "The app deletes old audit rows, call traces and turn records of code agents once a day. A row goes when it is older than the days or past the count of its agent. Only you can change these values, so that an agent cannot shorten its own audit trail.",
   },
   sandbox: {
     title: "Code sandbox",
@@ -912,7 +937,7 @@ export const SETTINGS_SECTIONS = {
   history: {
     title: "Settings history",
     intro:
-      "Each change of the settings, the newest first. Undo returns the settings to the state before a change. It never changes an API key.",
+      "Each change of the settings of all tabs, the newest first. A harness setting has the name of its harness first, for example a name that starts with the kind and a dot. Undo returns the settings to the state before a change. It never changes an API key.",
   },
 } as const;
 
@@ -1232,7 +1257,7 @@ export const INTROS = {
     all: "The plan of this code agent: its plan steps and their waits.",
   },
   settings: {
-    all: "The settings of the whole installation.",
+    all: "The general settings, and the settings of each harness on its own tab.",
   },
 } satisfies Record<string, IntroText>;
 
@@ -1741,7 +1766,7 @@ export const TURN_TEXT = {
     budgetParent:
       "The daily budget of the parent agent is spent. The app resumes the turn when the budget allows.",
     budgetInstallation:
-      "The daily budget of the installation is spent. Raise it in Settings, or the app resumes the turn tomorrow.",
+      "The daily budget of the harness of this agent is spent. Raise it in Settings, or the app resumes the turn tomorrow.",
     refusal:
       "The model provider refused the request. Start a new conversation when this repeats.",
     operator: "You stopped the turn.",
@@ -1763,7 +1788,7 @@ export const TURN_TEXT = {
     agent: "Agent",
     used: "Used",
     agentBudget: "Agent",
-    installation: "Installation",
+    harness: "Harness",
     calls: "Model calls",
     input: "Input tokens",
     output: "Output tokens",
@@ -1772,7 +1797,7 @@ export const TURN_TEXT = {
     compact: "/compact",
     change: "Change",
     changeAgent: "Change the agent budget in the definition",
-    changeInstallation: "Change the installation budget in Settings",
+    changeInstallation: "Change the harness budget in Settings",
     report: "Report",
     noReading: "No reading yet",
     help: "The context of the newest turn, and the spend of today against the daily budgets. The day is the local day of HA.",

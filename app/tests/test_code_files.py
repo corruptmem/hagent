@@ -237,7 +237,6 @@ async def rig(tmp_path: Path) -> AsyncIterator[Rig]:
     if shutil.which("git") is None:
         pytest.skip("needs git")
     async with harness(tmp_path) as h:
-        h.agents._code_agents = lambda: True
         repos = RepoService(h.db, tmp_path / "agents")
         script = Script()
         runtime = FakeRuntime()
@@ -287,62 +286,12 @@ async def test_a_pipeline_agent_cannot_use_the_new_tools(rig: Rig) -> None:
     ).tools_for(agent.definition)
 
 
-async def test_with_the_flag_off_no_command_and_no_test_uid(tmp_path: Path) -> None:
-    """AC1: the component gives the runner the file tools, but with
-    code_agents off no turn runs, so no file tool or command runs, and no
-    outer UID of test runs exists."""
-    from hagent_app.agents import store as agent_store  # noqa: PLC0415
-    from hagent_app.code import CodeComponent  # noqa: PLC0415
-    from hagent_app.storage import Database  # noqa: PLC0415
-    from helpers.code import CODE_DEFINITION  # noqa: PLC0415
-    from test_code_conversation import _HA, _Config, _Ctx  # noqa: PLC0415
-
-    db_path = tmp_path / "hagent.db"
-    db = await Database.open(db_path)
-    script = Script()
-    code = CodeComponent(
-        None,
-        code_agents=lambda: False,
-        max_workers=lambda: 4,
-        sandbox_limits=dict,
-        workspace_quota_mb=lambda: None,
-        workspace_max_entries=lambda: None,
-        idle_check_seconds=3600,
-        wake_seconds=(0.01, 0.01, 0.01),
-    )
-    code.models = script.model_for
-    agent = await db.run(
-        lambda c: agent_store.create_agent(
-            c, agent_store.parse_definition(json.dumps(CODE_DEFINITION))
-        )
-    )
-    await code.start(_Ctx(db, _HA(), _Config(db_path)))  # type: ignore[arg-type]
-    try:
-        waker = code.waker
-        assert waker is not None
-        assert isinstance(waker.starter, ConversationRunner)
-        assert waker.starter.parts.files is not None
-        await waker.chat(agent.id, {"text": "run pytest"})
-        await code.idle()
-        assert script.requests == []
-
-        def keys(conn: Any) -> list[str]:
-            rows = conn.execute("SELECT agent_id FROM sandbox_uids")
-            return [str(r[0]) for r in rows]
-
-        assert not [k for k in await db.run(keys) if k.endswith("/test")]
-    finally:
-        await code.stop()
-        await db.close()
-
-
 async def test_without_file_parts_the_tree_stays_read_only(tmp_path: Path) -> None:
     """The runner without ``files`` keeps the read-only workspace of
     TASK-66.8.2 and offers no file tool."""
     if shutil.which("git") is None:
         pytest.skip("needs git")
     async with harness(tmp_path) as h:
-        h.agents._code_agents = lambda: True
         repos = RepoService(h.db, tmp_path / "agents")
         script = Script()
         runner = ConversationRunner(
@@ -845,7 +794,6 @@ async def test_a_command_runs_in_place_as_the_worker_uid(
     monkeypatch.setattr(sandbox_service, "run", launch)
     monkeypatch.setattr(sandbox_service, "tasks_of", lambda _uid: 5)
     async with harness(tmp_path) as h:
-        h.agents._code_agents = lambda: True
         repos = RepoService(h.db, tmp_path / "agents")
         agent = await h.agent(kind="code", capabilities=PLAIN_CAPABILITIES)
         await repos.sync(agent.id)
@@ -901,7 +849,6 @@ async def test_parallel_commands_keep_the_run_limit(
 
     monkeypatch.setattr(sandbox_service, "run", launch)
     async with harness(tmp_path) as h:
-        h.agents._code_agents = lambda: True
         repos = RepoService(h.db, tmp_path / "agents")
         agent = await h.agent(kind="code", capabilities=PLAIN_CAPABILITIES)
         await repos.sync(agent.id)
@@ -946,7 +893,6 @@ async def test_a_command_with_no_build_builds_first_or_keeps_the_error(
 
     monkeypatch.setattr(sandbox_service, "run", launch)
     async with harness(tmp_path) as h:
-        h.agents._code_agents = lambda: True
         repos = RepoService(h.db, tmp_path / "agents")
         agent = await h.agent(kind="code", capabilities=PLAIN_CAPABILITIES)
         await repos.sync(agent.id)
@@ -1335,7 +1281,6 @@ async def test_a_command_past_the_tree_quota_stops_the_worker_until_a_removal(
     (tmp_path / "rig").mkdir()
     (tmp_path / "h").mkdir()
     async with harness(tmp_path / "h") as h:
-        h.agents._code_agents = lambda: True
         rig = await make_rig(tmp_path / "rig", db=h.db, executor=lambda: h.executor)
         try:
             uids = SandboxUids(h.db) if os.geteuid() == 0 else None

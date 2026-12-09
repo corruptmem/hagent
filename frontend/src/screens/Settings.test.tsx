@@ -4,6 +4,7 @@ import { describe, expect, it } from "vitest";
 import type { SettingsResponse } from "../api/types";
 import { fakeApi, type Call } from "../test/fakeApi";
 import { renderApp } from "../test/render";
+import { settingsBody } from "../test/settings";
 
 /** The value, or a test failure when it is missing. */
 function must<T>(value: T | null | undefined): T {
@@ -15,58 +16,34 @@ function must<T>(value: T | null | undefined): T {
 // screen never shows it.
 const TYPED_KEY = "sk-typed-test-key-0000-wxyz";
 
+/** The defaults of the tests, by plain name. */
+const BASE_DEFAULTS: Record<string, unknown> = {
+  daily_budget_usd: 5,
+  agent_daily_budget_usd: 0.5,
+  no_agent_daily_budget_usd: 5,
+  low_credit_threshold_usd: 5,
+  price_overrides: {},
+  genai_prices_auto_update: false,
+  openrouter_anthropic_first_party: true,
+  decision_models: [],
+  review_prompt: "Built-in review prompt.",
+  summary_instructions: "Built-in summary instructions.",
+};
+
+/** A settings body. `settings` and `defaults` take plain names (each
+ * scope gets the value) or stored names (one scope only). */
 function makeSettings(
-  change: Partial<SettingsResponse> = {},
+  change: {
+    settings?: Record<string, unknown>;
+    defaults?: Record<string, unknown>;
+    keys?: SettingsResponse["keys"];
+  } = {},
 ): SettingsResponse {
-  const empty = {
-    installation_daily_budget_usd: null,
-    agent_daily_budget_usd: null,
-    low_credit_threshold_usd: null,
-    price_overrides: null,
-    genai_prices_auto_update: null,
-    openrouter_anthropic_first_party: null,
-    decision_models: null,
-    review_prompt: null,
-    summary_instructions: null,
-    default_cache_lifetime: null,
-    cache_lifetime_overrides: null,
-    workspace_quota_mb: null,
-    tool_result_threshold_chars: null,
-    tool_result_retention_days: null,
-    workspace_max_entries: null,
-    sandbox_limits: null,
-    sandbox_min_free_disk_mb: null,
-    rule_backtest_cases: null,
-    rule_backtest_seconds: null,
-    code_agents: null,
-    max_workers: null,
-    repo_git_warning_mb: null,
-    refusal_fallback_model: null,
-    allowed_models: null,
-    library_skills_default: null,
-  };
-  return {
-    keys: {
-      openai: { set: true, hint: "…abcd", source: "options" },
-      openrouter: { set: false, hint: null, source: null },
-      anthropic: { set: false, hint: null, source: null },
-    },
-    settings: empty,
-    defaults: {
-      ...empty,
-      installation_daily_budget_usd: 5,
-      agent_daily_budget_usd: 0.5,
-      low_credit_threshold_usd: 5,
-      price_overrides: {},
-      genai_prices_auto_update: false,
-      openrouter_anthropic_first_party: true,
-      decision_models: [],
-      review_prompt: "Built-in review prompt.",
-      summary_instructions: "Built-in summary instructions.",
-    },
-    built_in_decision_models: [{ provider: "openai", model: "gpt-6-luna" }],
-    ...change,
-  };
+  return settingsBody({
+    keys: change.keys,
+    settings: change.settings,
+    defaults: { ...BASE_DEFAULTS, ...change.defaults },
+  });
 }
 
 const ok = (body: unknown) => ({ status: 200, body });
@@ -93,10 +70,19 @@ function settingsApi(extra: (call: Call) => unknown = () => undefined) {
   });
 }
 
-async function openSettings() {
-  renderApp("/settings");
+/** Open the settings on the tab `tab` (the general tab by default). */
+async function openSettings(tab?: string) {
+  renderApp(tab ? `/settings?tab=${tab}` : "/settings");
   await screen.findByRole("heading", { name: "Settings" });
-  await screen.findByText("Providers and API keys");
+  if (tab) {
+    await screen.findByRole("link", { name: tabTitle(tab), current: "page" });
+  } else {
+    await screen.findByText("Providers and API keys");
+  }
+}
+
+function tabTitle(tab: string): string {
+  return tab === "pipeline" ? "Pipeline" : tab === "code" ? "Code" : tab;
 }
 
 describe("settings", () => {
@@ -192,17 +178,15 @@ describe("settings", () => {
   });
 
   it("shows the default prompts, sets one and clears the other", async () => {
-    const stored = makeSettings();
-    stored.settings = {
-      ...stored.settings,
-      summary_instructions: "Stored summary text.",
-    };
+    const stored = makeSettings({
+      settings: { summary_instructions: "Stored summary text." },
+    });
     const api = settingsApi((call) => {
       if (call.method === "GET" && call.path === "/api/settings")
         return ok(stored);
       return call.method === "PATCH" ? ok(makeSettings()) : undefined;
     });
-    await openSettings();
+    await openSettings("pipeline");
     const review = screen.getByLabelText<HTMLTextAreaElement>("Wake-up note");
     // Not set: the field shows the built-in default, read-only.
     expect(review.value).toBe("Built-in review prompt.");
@@ -232,8 +216,8 @@ describe("settings", () => {
         method: "PATCH",
         path: "/api/settings",
         body: {
-          review_prompt: "Check the rules.",
-          summary_instructions: null,
+          "pipeline.review_prompt": "Check the rules.",
+          "pipeline.summary_instructions": null,
         },
       });
     });
@@ -244,8 +228,9 @@ describe("settings", () => {
       provider: "openrouter" as const,
       model: "anthropic/claude-opus-5.5",
     };
-    const settings = makeSettings();
-    settings.defaults.refusal_fallback_model = fallback;
+    const settings = makeSettings({
+      defaults: { refusal_fallback_model: fallback },
+    });
     const api = fakeApi((call) => {
       if (call.method === "GET" && call.path === "/api/settings")
         return ok(settings);
@@ -254,14 +239,14 @@ describe("settings", () => {
         return ok({ embedding: null });
       return undefined;
     });
-    renderApp("/settings");
+    renderApp("/settings?tab=code");
     await screen.findByRole("heading", { name: "Settings" });
     const section = (
-      await screen.findByText("Code agents", {
+      await screen.findByText("Models and skills", {
         selector: "legend",
       })
     ).closest("fieldset");
-    if (!section) throw new Error("no code agents section");
+    if (!section) throw new Error("no models section");
     const scope = within(section);
     expect(scope.getByLabelText("Refusal fallback model")).toHaveValue(
       "anthropic/claude-opus-5.5",
@@ -279,11 +264,11 @@ describe("settings", () => {
         method: "PATCH",
         path: "/api/settings",
         body: {
-          max_workers: null,
-          repo_git_warning_mb: null,
-          refusal_fallback_model: "off",
-          allowed_models: null,
-          library_skills_default: null,
+          "code.repo_git_warning_mb": null,
+          "code.commit_reminder_hours": null,
+          "code.refusal_fallback_model": "off",
+          "code.allowed_models": null,
+          "code.library_skills_default": null,
         },
       });
     });
@@ -295,16 +280,19 @@ describe("settings", () => {
       model: "gpt-6-luna",
       reasoning_effort: "low" as const,
     };
-    const settings = makeSettings();
-    settings.defaults.job_models = {
-      chat_compaction: luna,
-      advisor: "chat",
-      trajectory_judge: luna,
-      smart_search: luna,
-      file_understanding: luna,
-      goal_verify: "chat",
-      sub_agent: luna,
-    };
+    const settings = makeSettings({
+      defaults: {
+        job_models: {
+          chat_compaction: luna,
+          advisor: "chat",
+          trajectory_judge: luna,
+          smart_search: luna,
+          file_understanding: luna,
+          goal_verify: "chat",
+          sub_agent: luna,
+        },
+      },
+    });
     const api = fakeApi((call) => {
       if (call.method === "GET" && call.path === "/api/settings")
         return ok(settings);
@@ -313,7 +301,7 @@ describe("settings", () => {
         return ok({ embedding: null });
       return undefined;
     });
-    renderApp("/settings");
+    renderApp("/settings?tab=code");
     await screen.findByRole("heading", { name: "Settings" });
     const section = (
       await screen.findByText("Job models", { selector: "legend" })
@@ -334,7 +322,7 @@ describe("settings", () => {
       expect(api.calls).toContainEqual({
         method: "PATCH",
         path: "/api/settings",
-        body: { job_models: { trajectory_judge: "chat" } },
+        body: { "code.job_models": { trajectory_judge: "chat" } },
       });
     });
   });
@@ -345,8 +333,9 @@ describe("settings", () => {
       model: "gpt-6-luna",
       reasoning_effort: "low" as const,
     };
-    const settings = makeSettings();
-    settings.defaults.job_models = { chat_compaction: luna };
+    const settings = makeSettings({
+      defaults: { job_models: { chat_compaction: luna } },
+    });
     fakeApi((call) => {
       if (call.method === "GET" && call.path === "/api/settings")
         return ok(settings);
@@ -354,7 +343,7 @@ describe("settings", () => {
         return ok({ embedding: null });
       return undefined;
     });
-    renderApp("/settings");
+    renderApp("/settings?tab=code");
     const section = (
       await screen.findByText("Job models", { selector: "legend" })
     ).closest("fieldset");
@@ -376,11 +365,11 @@ describe("settings", () => {
   });
 
   it("offers the catalogue models of the provider as fallback model suggestions", async () => {
-    const settings = makeSettings();
-    settings.defaults.refusal_fallback_model = {
-      provider: "openai",
-      model: "gpt-6-luna",
-    };
+    const settings = makeSettings({
+      defaults: {
+        refusal_fallback_model: { provider: "openai", model: "gpt-6-luna" },
+      },
+    });
     const api = fakeApi((call) => {
       if (call.method === "GET" && call.path === "/api/settings")
         return ok(settings);
@@ -388,7 +377,7 @@ describe("settings", () => {
         return ok({ embedding: null });
       return undefined;
     });
-    renderApp("/settings");
+    renderApp("/settings?tab=code");
     const input = await screen.findByLabelText("Refusal fallback model");
     expect(input).toHaveAttribute("list", "refusal-fallback-models");
     const select = screen.getByLabelText<HTMLSelectElement>(
@@ -417,8 +406,8 @@ describe("settings", () => {
     const api = settingsApi((call) =>
       call.method === "PATCH" ? ok(makeSettings()) : undefined,
     );
-    await openSettings();
-    const field = screen.getByLabelText("Installation budget (USD per day)");
+    await openSettings("code");
+    const field = screen.getByLabelText("Harness budget (USD per day)");
     expect(field).toHaveAttribute("placeholder", "5");
     await userEvent.type(field, "2.5");
     await userEvent.click(screen.getByRole("button", { name: "Save budgets" }));
@@ -427,9 +416,8 @@ describe("settings", () => {
         method: "PATCH",
         path: "/api/settings",
         body: {
-          installation_daily_budget_usd: 2.5,
-          agent_daily_budget_usd: null,
-          low_credit_threshold_usd: null,
+          "code.daily_budget_usd": 2.5,
+          "code.agent_daily_budget_usd": null,
         },
       });
     });
@@ -486,7 +474,13 @@ describe("settings", () => {
         body: { genai_prices_auto_update: true },
       });
     });
+  });
 
+  it("saves the decision models of a harness", async () => {
+    const api = settingsApi((call) =>
+      call.method === "PATCH" ? ok(makeSettings()) : undefined,
+    );
+    await openSettings("pipeline");
     // The decision models and the help of the judge model name it.
     expect(
       screen.getAllByText("gpt-6-luna", { exact: false }).length,
@@ -511,17 +505,19 @@ describe("settings", () => {
         method: "PATCH",
         path: "/api/settings",
         body: {
-          decision_models: [{ provider: "openrouter", model: "vendor/new-1" }],
+          "pipeline.decision_models": [
+            { provider: "openrouter", model: "vendor/new-1" },
+          ],
         },
       });
     });
   });
 
-  it("saves the default cache lifetime, the lifetime table overrides and lifetime write rates", async () => {
+  it("saves the default cache lifetime of a harness", async () => {
     const api = settingsApi((call) =>
       call.method === "PATCH" ? ok(makeSettings()) : undefined,
     );
-    await openSettings();
+    await openSettings("code");
     const select = await screen.findByLabelText("Default cache lifetime");
     await waitFor(() => {
       expect(within(select).getAllByRole("option")).toHaveLength(7);
@@ -531,10 +527,19 @@ describe("settings", () => {
       expect(api.calls).toContainEqual({
         method: "PATCH",
         path: "/api/settings",
-        body: { default_cache_lifetime: "12h" },
+        body: { "code.default_cache_lifetime": "12h" },
       });
     });
+    // The general tab holds the lifetime table, not the harness tab.
+    expect(screen.queryByLabelText("Lifetime table overrides")).toBeNull();
+  });
 
+  it("saves the lifetime table overrides and lifetime write rates", async () => {
+    const api = settingsApi((call) =>
+      call.method === "PATCH" ? ok(makeSettings()) : undefined,
+    );
+    await openSettings();
+    expect(screen.queryByLabelText("Default cache lifetime")).toBeNull();
     const overrides = screen.getByLabelText("Lifetime table overrides");
     await userEvent.type(overrides, "{{ not json");
     await userEvent.click(
@@ -595,6 +600,87 @@ describe("settings", () => {
   });
 });
 
+describe("settings tabs", () => {
+  it("shows a tab for each scope and only the settings of the open tab", async () => {
+    settingsApi();
+    await openSettings();
+    const tabs = screen.getByRole("navigation", { name: "Settings tabs" });
+    expect(
+      within(tabs)
+        .getAllByRole("link")
+        .map((l) => l.textContent),
+    ).toEqual(["General", "Pipeline", "Code"]);
+    // The general tab has the no-agent budget, not a harness budget.
+    expect(
+      screen.getByLabelText("Budget of calls of no agent (USD per day)"),
+    ).toBeInTheDocument();
+    expect(screen.queryByLabelText("Harness budget (USD per day)")).toBeNull();
+    expect(screen.queryByText("Job models")).toBeNull();
+
+    await userEvent.click(within(tabs).getByRole("link", { name: "Code" }));
+    await screen.findByText("Models and skills", { selector: "legend" });
+    expect(screen.getByLabelText("Harness budget (USD per day)")).toBeVisible();
+    expect(screen.queryByText("Providers and API keys")).toBeNull();
+    // The code harness has its own decision models, summary instructions,
+    // job models and retention, but no wake-up note.
+    expect(
+      screen.getByText("Decision models", { selector: "legend" }),
+    ).toBeVisible();
+    expect(
+      screen.getByText("Job models", { selector: "legend" }),
+    ).toBeVisible();
+    expect(screen.getByText("Retention", { selector: "legend" })).toBeVisible();
+    expect(screen.getByLabelText("Turn records (days)")).toBeVisible();
+    expect(screen.queryByLabelText("Wake-up note")).toBeNull();
+
+    await userEvent.click(within(tabs).getByRole("link", { name: "Pipeline" }));
+    await screen.findByText("Decision models", { selector: "legend" });
+    expect(
+      screen.queryByText("Models and skills", { selector: "legend" }),
+    ).not.toBeNull();
+    expect(screen.queryByLabelText("Refusal fallback model")).toBeNull();
+    // No pipeline agent reads job models, and only code agents have the
+    // retention of audit and trace rows.
+    expect(screen.queryByText("Job models", { selector: "legend" })).toBeNull();
+    expect(screen.queryByText("Retention", { selector: "legend" })).toBeNull();
+  });
+
+  it("saves the code retention with null for each empty field", async () => {
+    const api = settingsApi((call) =>
+      call.method === "PATCH" ? ok(makeSettings()) : undefined,
+    );
+    await openSettings("code");
+    const turns = await screen.findByLabelText("Turn records (days)");
+    await userEvent.type(turns, "90");
+    await userEvent.click(
+      screen.getByRole("button", { name: "Save retention" }),
+    );
+    await waitFor(() => {
+      expect(api.calls).toContainEqual({
+        method: "PATCH",
+        path: "/api/settings",
+        body: {
+          "code.code_retention": {
+            audit_read_days: null,
+            audit_reads_per_agent: null,
+            turn_days: 90,
+            turns_per_agent: null,
+            trace_days: null,
+            shadow_write_days: null,
+          },
+        },
+      });
+    });
+  });
+
+  it("allows up to 10000 sandbox runs in one turn", async () => {
+    settingsApi();
+    await openSettings("pipeline");
+    const runs = await screen.findByLabelText("Default runs per turn");
+    expect(runs).toHaveAttribute("max", "10000");
+  });
+});
+
 describe("code sandbox settings", () => {
   const limits = {
     cpu_seconds: 30,
@@ -625,7 +711,7 @@ describe("code sandbox settings", () => {
       }
       return undefined;
     });
-    await openSettings();
+    await openSettings("pipeline");
     const view = await screen.findByRole("status", { name: "Sandbox status" });
     await waitFor(() => {
       expect(view).toHaveTextContent("the program bwrap is missing");
@@ -647,19 +733,12 @@ describe("code sandbox settings", () => {
   it("saves the default limits as one object", async () => {
     const api = settingsApi((call) => {
       if (call.method === "GET" && call.path === "/api/settings")
-        return ok(
-          makeSettings({
-            defaults: {
-              ...makeSettings().defaults,
-              sandbox_limits: limits,
-            },
-          }),
-        );
+        return ok(makeSettings({ defaults: { sandbox_limits: limits } }));
       if (call.method === "PATCH" && call.path === "/api/settings")
         return ok(makeSettings());
       return undefined;
     });
-    await openSettings();
+    await openSettings("pipeline");
     const cpu = screen.getByLabelText("Default CPU time (seconds)");
     expect(cpu).toHaveAttribute("placeholder", "30");
     await userEvent.type(cpu, "5");
@@ -671,10 +750,10 @@ describe("code sandbox settings", () => {
         method: "PATCH",
         path: "/api/settings",
         body: {
-          sandbox_limits: { ...limits, cpu_seconds: 5 },
-          sandbox_min_free_disk_mb: null,
-          rule_backtest_cases: null,
-          rule_backtest_seconds: null,
+          "pipeline.sandbox_limits": { ...limits, cpu_seconds: 5 },
+          "pipeline.sandbox_min_free_disk_mb": null,
+          "pipeline.rule_backtest_cases": null,
+          "pipeline.rule_backtest_seconds": null,
         },
       });
     });
@@ -685,18 +764,14 @@ describe("code sandbox settings", () => {
       if (call.method === "GET" && call.path === "/api/settings")
         return ok(
           makeSettings({
-            defaults: {
-              ...makeSettings().defaults,
-              rule_backtest_cases: 50,
-              rule_backtest_seconds: 120,
-            },
+            defaults: { rule_backtest_cases: 50, rule_backtest_seconds: 120 },
           }),
         );
       if (call.method === "PATCH" && call.path === "/api/settings")
         return ok(makeSettings());
       return undefined;
     });
-    await openSettings();
+    await openSettings("pipeline");
     const cases = screen.getByLabelText("Cases in a python rule backtest");
     expect(cases).toHaveAttribute("placeholder", "50");
     const seconds = screen.getByLabelText(
@@ -713,10 +788,10 @@ describe("code sandbox settings", () => {
         method: "PATCH",
         path: "/api/settings",
         body: {
-          sandbox_limits: null,
-          sandbox_min_free_disk_mb: null,
-          rule_backtest_cases: 10,
-          rule_backtest_seconds: 60,
+          "pipeline.sandbox_limits": null,
+          "pipeline.sandbox_min_free_disk_mb": null,
+          "pipeline.rule_backtest_cases": 10,
+          "pipeline.rule_backtest_seconds": 60,
         },
       });
     });

@@ -1,0 +1,384 @@
+"""TASK-210.3: the outer shell on a real Incus server.
+
+The module runs only with ``HAGENT_INCUS_TEST=1`` and an Incus socket. It
+needs root on the sandbox host (the Incus admin socket and the host
+cgroup files). It uses the pool and the image of the machine settings
+(``HAGENT_INCUS_POOL``, ``HAGENT_INCUS_IMAGE``; defaults ``machines`` and
+``debian13``), small limits, and machines with the name prefix
+``h210t-``. It removes its machines at the end.
+
+It covers:
+
+- a machine runs with the default image (AC #1);
+- no app data, key or token is visible inside the machine (AC #2);
+- limits stop a runaway machine, and the channel still answers (AC #3);
+- no network interface except ``lo`` (AC #5);
+- root in the machine cannot raise its memory, CPU, process or disk limit
+  (AC #6);
+- the channel round trip over the socket and over TCP, the socket owner
+  after a restart, and the full-disk reserve;
+- a host user other than root cannot reach the channel socket, and the
+  machine has no ``/dev/incus`` (review S4, nit);
+- Incus takes a second instance with a pinned base that is in use, so
+  the outer shell must never hand one out (review S1).
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import subprocess
+import tempfile
+from collections.abc import AsyncIterator
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+import aiohttp
+import pytest
+import pytest_asyncio
+from hagent_app.machine.allowlist import paths_for
+from hagent_app.machine.channel import ChannelServer
+from hagent_app.machine.client_dir import write_client_dir
+from hagent_app.machine.config import MachineConfig
+from hagent_app.machine.incus import IncusClient
+from hagent_app.machine.lifecycle import (
+    Machine,
+    Machines,
+    foreign_overlaps,
+    used_idmap_ranges,
+)
+
+SOCKET = os.environ.get("HAGENT_INCUS_SOCKET", "/var/lib/incus/unix.socket")
+pytestmark = [
+    pytest.mark.skipif(
+        os.environ.get("HAGENT_INCUS_TEST") != "1" or not Path(SOCKET).exists(),
+        reason="needs HAGENT_INCUS_TEST=1 and an Incus socket",
+    ),
+    # One machine for the module: the tests share its event loop.
+    pytest.mark.asyncio(loop_scope="module"),
+]
+
+AGENT = "inttest1"
+# A value that must never show in a machine: it stands in for the HA token
+# and the provider keys of the app.
+CANARY = "hagent-canary-3f9c1d7e"
+MEMORY_MIB = 256
+PROCESSES = 100
+CPU_PERCENT = 50
+DISK_GIB = 1
+
+
+@dataclass
+class Live:
+    config: MachineConfig
+    incus: IncusClient
+    machines: Machines
+    channel: ChannelServer
+    machine: Machine
+
+
+async def _exec(
+    config: MachineConfig, name: str, command: list[str]
+) -> tuple[int, str, str]:
+    """Run ``command`` in the machine. Return the exit code, stdout and
+    stderr."""
+    connector = aiohttp.UnixConnector(path=config.incus_socket)
+    async with aiohttp.ClientSession(connector=connector) as session:
+        body = {
+            "command": command,
+            "record-output": True,
+            "wait-for-websocket": False,
+            "interactive": False,
+        }
+        async with session.post(
+            f"http://incus/1.0/instances/{name}/exec", json=body
+        ) as response:
+            data = await response.json()
+        op = data["operation"]
+        async with session.get(f"http://incus{op}/wait?timeout=300") as response:
+            meta = (await response.json())["metadata"]
+        output = meta["metadata"].get("output", {})
+        texts = []
+        for key in ("1", "2"):
+            async with session.get(f"http://incus{output[key]}") as response:
+                texts.append(await response.text())
+        return int(meta["metadata"]["return"]), texts[0], texts[1]
+
+
+async def sh(live: Live, script: str) -> tuple[int, str, str]:
+    return await _exec(live.config, live.machine.name, ["sh", "-c", script])
+
+
+def _host_cgroup(name: str, file: str) -> str:
+    return (Path("/sys/fs/cgroup") / f"lxc.payload.{name}" / file).read_text().strip()
+
+
+async def _wait_running(live: Live) -> None:
+    for _ in range(60):
+        _, out, _ = await sh(live, "systemctl is-system-running || true")
+        if out.strip() in {"running", "degraded"}:
+            return
+        await asyncio.sleep(1)
+    msg = "the machine did not finish its boot"
+    raise AssertionError(msg)
+
+
+@pytest_asyncio.fixture(scope="module", loop_scope="module")
+async def live() -> AsyncIterator[Live]:
+    os.environ["HAGENT_HA_TOKEN"] = CANARY
+    with tempfile.TemporaryDirectory(prefix="h210t-", dir="/tmp") as root:
+        os.chmod(root, 0o755)  # noqa: PTH101, S103 - Incus reads it
+        config = MachineConfig(
+            incus_socket=SOCKET,
+            pool=os.environ.get("HAGENT_INCUS_POOL", "machines"),
+            image=os.environ.get("HAGENT_INCUS_IMAGE", "debian13"),
+            root_dir=root,
+            name_prefix="h210t-",
+            idmap_base_first=510_000_000,
+            memory_mib=MEMORY_MIB,
+            cpu_percent=CPU_PERCENT,
+            processes=PROCESSES,
+            disk_gib=DISK_GIB,
+        )
+        write_client_dir(config.opt_dir)
+        incus = IncusClient(config)
+        machines = Machines(config, incus)
+
+        async def facts(agent_id: str) -> dict[str, Any] | None:
+            return {"name": "Integration", "kind": "machine", "seen": agent_id}
+
+        channel = ChannelServer(facts)
+        try:
+            machine = await machines.provision(AGENT)
+            await channel.open(
+                AGENT, Path(machine.paths.channel_socket), machine.idmap_base
+            )
+            await machines.start(AGENT)
+            live = Live(config, incus, machines, channel, machine)
+            await _wait_running(live)
+            yield live
+        finally:
+            await channel.close_all()
+            await machines.remove(AGENT)
+            await incus.close()
+            os.environ.pop("HAGENT_HA_TOKEN", None)
+
+
+async def test_a_machine_runs_the_default_image(live: Live) -> None:
+    assert await live.machines.state(AGENT) == "running"
+    code, out, _ = await sh(live, "cat /etc/os-release")
+    assert code == 0
+    assert "trixie" in out
+
+
+async def test_no_network_interface_except_lo(live: Live) -> None:
+    code, out, _ = await sh(live, "ls /sys/class/net")
+    assert code == 0
+    assert out.split() == ["lo"]
+    code, _, _ = await sh(live, "curl -s -m 5 http://1.1.1.1/ >/dev/null")
+    assert code != 0
+
+
+async def test_the_channel_round_trip(live: Live) -> None:
+    for url in (
+        "--unix-socket /run/hagent/hagent.sock http://hagent/self",
+        "http://127.0.0.1:3180/self",
+    ):
+        code, out, err = await sh(live, f"curl -s -f {url}")
+        assert code == 0, err
+        data = json.loads(out)
+        assert data["agent_id"] == AGENT
+        assert data["seen"] == AGENT
+    code, out, _ = await sh(
+        live, "curl -s -i -X POST http://127.0.0.1:3180/llm/openai/v1/responses"
+    )
+    assert "501" in out.splitlines()[0]
+    assert "x-should-retry: false" in out.lower()
+    # Root in the machine owns the socket, and cannot replace it.
+    code, out, _ = await sh(live, "stat -c %U /run/hagent/hagent.sock")
+    assert out.strip() == "root"
+    code, _, _ = await sh(live, "rm /run/hagent/hagent.sock")
+    assert code != 0
+
+
+async def test_opt_hagent_is_read_only(live: Live) -> None:
+    code, out, _ = await sh(live, "ls /opt/hagent")
+    assert out.split() == ["env", "hagent"]
+    code, _, _ = await sh(live, "touch /opt/hagent/x")
+    assert code != 0
+    code, _, _ = await sh(live, "mount -o remount,rw /opt/hagent")
+    assert code != 0
+
+
+async def test_no_app_secret_is_visible(live: Live) -> None:
+    # The canary is in the environment of the outer shell (the stand-in
+    # for the app). It must not reach the machine.
+    script = (
+        f"grep -rs -l {CANARY} /proc/[0-9]*/environ /opt/hagent /run/hagent /etc "
+        "/root /home 2>/dev/null; true"
+    )
+    _, out, _ = await sh(live, script)
+    assert out.strip() == ""
+    _code, out, _ = await sh(live, "cat /proc/self/mountinfo")
+    assert "/var/lib/hagent " not in out
+    assert "/data " not in out
+    assert "incus/unix.socket" not in out
+    _, out, _ = await sh(live, "cat /opt/hagent/env")
+    for line in out.splitlines():
+        _, value = line.split("=", 1)
+        assert CANARY not in value
+
+
+async def test_root_cannot_raise_a_limit(live: Live) -> None:
+    name = live.machine.name
+    before = {f: _host_cgroup(name, f) for f in ("memory.max", "cpu.max", "pids.max")}
+    assert before["memory.max"] == str(MEMORY_MIB * 1024 * 1024)
+    assert before["cpu.max"] == f"{CPU_PERCENT * 1000} 100000"
+    assert before["pids.max"] == str(PROCESSES)
+    for file, value in (
+        ("memory.max", "max"),
+        ("cpu.max", "max 100000"),
+        ("pids.max", "max"),
+    ):
+        await sh(live, f"echo '{value}' > /sys/fs/cgroup/{file}")
+    # A child cgroup with a higher limit does not help either.
+    code, _, _ = await sh(
+        live,
+        "mkdir -p /sys/fs/cgroup/esc && echo 4G > /sys/fs/cgroup/esc/memory.max "
+        "&& echo $$ > /sys/fs/cgroup/esc/cgroup.procs "
+        f"&& head -c {MEMORY_MIB * 3}M /dev/zero | tail > /dev/null",
+    )
+    assert code != 0
+    after = {f: _host_cgroup(name, f) for f in before}
+    assert after == before
+    events = _host_cgroup(name, "memory.events")
+    assert "oom_kill 0" not in events
+    # The disk limit is outside the machine (the size of the root device).
+    data = await live.incus.instance(name)
+    size_before = data["devices"]["root"]["size"]
+    await sh(live, "btrfs qgroup limit none / 2>/dev/null; true")
+    assert (await live.incus.instance(name))["devices"]["root"]["size"] == size_before
+
+
+async def test_limits_stop_a_runaway_without_effect_on_the_app(live: Live) -> None:
+    # A fork bomb stops at the process limit: the host counts each refused
+    # fork in ``pids.events``. The short sleeps end by themselves.
+    await sh(
+        live,
+        "(for i in $(seq 1 300); do sleep 3 & done) 2>/dev/null; true",
+    )
+    events = _host_cgroup(live.machine.name, "pids.events")
+    assert "max 0" not in events
+    await asyncio.sleep(4)
+    # The memory hog is killed by the OOM killer of the machine.
+    code, _, _ = await sh(
+        live, f"head -c {MEMORY_MIB * 3}M /dev/zero | tail >/dev/null"
+    )
+    assert code != 0
+    # The channel (the app side) still answers.
+    code, out, _ = await sh(live, "curl -s -f http://127.0.0.1:3180/self")
+    assert code == 0
+    assert json.loads(out)["agent_id"] == AGENT
+
+
+async def test_a_full_disk_stops_writes_and_gets_the_reserve(live: Live) -> None:
+    code, _, err = await sh(
+        live,
+        f"dd if=/dev/urandom of=/root/fill bs=1M count={(DISK_GIB + 1) * 1024} "
+        "status=none",
+    )
+    assert code != 0
+    assert "quota" in err.lower() or "space" in err.lower()
+    await live.machines.stop(AGENT)
+    result = await live.machines.start(AGENT)
+    assert await live.machines.state(AGENT) == "running"
+    await _wait_running(live)
+    data = await live.incus.instance(live.machine.name)
+    # The patch kept each device of the outer shell.
+    assert set(data["devices"]) == {"root", "hagent-opt", "hagent-channel"}
+    # A full btrfs volume cannot start: Incus writes backup.yaml into it.
+    assert result.grew
+    reserve = live.config.root_size_bytes(reserve=True)
+    assert data["devices"]["root"]["size"] == f"{reserve}B"
+    await sh(live, "rm -f /root/fill")
+
+
+async def test_the_idmap_and_the_socket_owner_survive_a_restart(live: Live) -> None:
+    await live.machines.stop(AGENT)
+    await live.machines.start(AGENT)
+    await _wait_running(live)
+    data = await live.incus.instance(live.machine.name)
+    assert data["config"]["volatile.idmap.base"] == str(live.machine.idmap_base)
+    code, out, _ = await sh(live, "stat -c %U /run/hagent/hagent.sock")
+    assert out.strip() == "root"
+    code, out, _ = await sh(live, "curl -s -f http://127.0.0.1:3180/self")
+    assert code == 0
+
+
+async def test_a_host_user_cannot_reach_the_channel(live: Live) -> None:
+    assert live.config.channels_dir.stat().st_mode & 0o777 == 0o711
+    folder = os.stat(live.machine.paths.channel_dir)  # noqa: PTH116
+    assert folder.st_mode & 0o777 == 0o700
+    assert folder.st_uid == live.machine.idmap_base
+    sock = live.machine.paths.channel_socket
+    probe = (
+        f"import socket, sys\ns = socket.socket(socket.AF_UNIX)\ns.connect({sock!r})\n"
+    )
+    # nobody (65534) stands in for any local user of the sandbox host.
+    found = await asyncio.to_thread(
+        subprocess.run,
+        [
+            "/usr/bin/setpriv",
+            "--reuid=65534",
+            "--regid=65534",
+            "--clear-groups",
+            "/usr/bin/python3",
+            "-c",
+            probe,
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert found.returncode != 0
+    assert "PermissionError" in found.stderr
+    # The machine still reaches it (the round trip test covers TCP too).
+    code, _, _ = await sh(
+        live, "curl -s -f --unix-socket /run/hagent/hagent.sock http://hagent/self"
+    )
+    assert code == 0
+
+
+async def test_the_machine_has_no_guest_api(live: Live) -> None:
+    code, _, _ = await sh(live, "test -e /dev/incus")
+    assert code != 0
+
+
+async def test_incus_takes_a_pinned_base_that_is_in_use(live: Live) -> None:
+    # Incus does not check a pinned base against other instances, so the
+    # install lock and the overlap test of the outer shell must (review S1).
+    paths = paths_for(live.config, "h210t-dup")
+    body = {
+        "name": paths.machine,
+        "type": "container",
+        "source": {"type": "image", "alias": paths.image},
+        "profiles": [],
+        "config": live.machines._instance_config("dup", live.machine.idmap_base, paths),
+        "devices": live.machines._devices(paths, reserve=False),
+    }
+    try:
+        await live.incus.create(body, paths)
+        data = await live.incus.instance(paths.machine)
+        assert data["config"]["security.idmap.base"] == str(live.machine.idmap_base)
+    finally:
+        await live.incus.delete(paths.machine, paths)
+
+
+async def test_no_foreign_range_in_the_hagent_range(live: Live) -> None:
+    instances = await live.incus.instances()
+    assert foreign_overlaps(live.config, instances) == []
+    # The machine counts as an isolated range of its own size.
+    mine = [r for r in used_idmap_ranges(instances) if r.instance == live.machine.name]
+    assert {(r.base, r.size) for r in mine} == {(live.machine.idmap_base, 65536)}

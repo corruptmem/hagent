@@ -5,6 +5,7 @@
 
 import { CACHE_LIFETIMES, LIBRARY_SKILLS } from "./seed/cache";
 import defaults from "../src/test/fixtures/defaults.json";
+import harnesses from "../src/test/fixtures/harnesses.json";
 import { AGENTS, AGENT_SUMMARIES, versionsOf } from "./seed/agents";
 import {
   chatTimeline,
@@ -216,7 +217,12 @@ const GET: Route[] = [
         day: new Date().toISOString().slice(0, 10),
         resets_at: new Date(Date.now() + 6 * 3600_000).toISOString(),
         agent: { spent_usd: 26.5, reserved_usd: 0.2, budget_usd: 50 },
-        installation: { spent_usd: 53.21, reserved_usd: 0, budget_usd: 120 },
+        harness: {
+          kind: "code",
+          spent_usd: 53.21,
+          reserved_usd: 0,
+          budget_usd: 120,
+        },
         usage: {
           model_calls: 962,
           input_tokens: 83_200_000,
@@ -243,9 +249,14 @@ const GET: Route[] = [
       return ok({
         day: new Date().toISOString().slice(0, 10),
         resets_at: new Date(Date.now() + 6 * 3600_000).toISOString(),
-        installation: { spent_usd: 36.43, reserved_usd: 7.1, budget_usd: 120 },
+        harnesses: {
+          pipeline: { spent_usd: 12.1, reserved_usd: 0, budget_usd: 40 },
+          code: { spent_usd: 36.43, reserved_usd: 7.1, budget_usd: 120 },
+        },
+        no_agent: { spent_usd: 0.04, reserved_usd: 0, budget_usd: 5 },
         agents: AGENT_SUMMARIES.slice(0, rows.length).map((a, i) => ({
           agent_id: a.id,
+          kind: a.kind,
           ...rows[i],
         })),
       });
@@ -423,6 +434,7 @@ const GET: Route[] = [
     },
   ],
   [/^api\/settings$/, () => ok(SETTINGS)],
+  [/^api\/harnesses$/, () => ok(harnesses)],
   [/^api\/settings\/history$/, () => ok({ entries: SETTINGS_HISTORY })],
   [/^api\/sandbox$/, () => ok(SANDBOX)],
   [/^api\/diagnostics$/, () => ok(DIAGNOSTICS)],
