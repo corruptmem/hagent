@@ -2249,13 +2249,44 @@ holds the runner. The app binds it to the wake service at start.
     held. A
     turn then adds at most a few MiB to git, below the file limit of the
     brain commit (16 MiB), so the commit does not skip the file and the
-    prune does not drop the run. The snapshot and the steps file go to git
-    with no redaction of secret values, and the work log does the same. The
-    difference: the snapshot holds the preview of a spill or a result after
-    the cut to 8,000 characters, and the work log holds up to 256 Ki
-    characters of it. A read parses
+    prune does not drop the run. The snapshot holds the preview of a spill
+    or a result after the cut to 8,000 characters. The work log holds up to
+    256 Ki characters of it. A read parses
     each file once for each change of the file (a cache of at most 32 MiB),
     and a read of one entry opens only the file that holds it.
+  - Rule (TASK-176): no **secret value** reaches a brain commit. A secret
+    value is a value that the app knows and that a response must never
+    show: the link secret, the HA access token and each API key. The app
+    replaces each of them with `[redacted]` before it writes a brain file
+    that holds tool results or model messages (`code/redaction.py`):
+    - the snapshots, the step events, the tool effect ledger and the run
+      records (`LockedFileStepStore`);
+    - the work log (`BrainWorkLogStore`), before the cut to 256 Ki
+      characters, so that the cut never keeps the start of a secret;
+    - the steps file (`CompactionSteps`);
+    - the chat transcript (`.hagent/chat.jsonl`).
+
+    The redaction replaces each value as it is, as a JSON string escapes
+    it, and escaped twice. It works on the parsed value before the writer
+    makes its JSON. Each writer reads the list of values at each write, so
+    a key that the operator adds during a run is replaced from the next
+    write on. The model still gets the tool result unchanged in the turn.
+    The next turn continues from the redacted snapshot. A value of less
+    than 8 characters is not replaced. A file that the agent writes itself
+    (memory, knowledge, the plan, the goal) gets no redaction.
+
+    Limits of the redaction:
+    - Cost: each write makes one JSON text of the value to look for the
+      values. The store makes it in its worker thread, but the JSON
+      encoder holds the Python lock (GIL). So a save still stops the event
+      loop for about 22 ms for a 4 MiB snapshot and 94 ms for 16 MiB.
+    - Forms not covered: base64, URL encoding of a value with characters
+      to escape, and a value split across two fields. A value with a
+      prefix (`Bearer `) and a URL-safe value match as they are.
+    - Prompt cache: a redacted snapshot changes the history that the next
+      turn sends. The prompt cache misses from the first redacted message.
+      This occurs only when a tool result or a message holds a secret
+      value.
   - A **reset** (harness `ResetCompaction`, TASK-167) clears the history
     down to the user prompts of the current run and the newest 2 messages. It adds a notice: the
     history before this point was cleared, and the earlier work is in the

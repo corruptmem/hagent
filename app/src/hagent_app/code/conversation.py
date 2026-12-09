@@ -140,7 +140,7 @@ import functools
 import json
 import logging
 import sqlite3
-from collections.abc import Awaitable, Callable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta, tzinfo
 from decimal import Decimal
@@ -278,6 +278,7 @@ from hagent_app.code.precompaction import (
     due_window,
     in_window,
 )
+from hagent_app.code.redaction import SecretRedactor
 from hagent_app.code.refusal import EVENT as REFUSAL_EVENT
 from hagent_app.code.refusal import (
     RefusalRecovery,
@@ -1415,6 +1416,10 @@ class ConversationParts:
     - ``spill_root``: the folder of the spill stores of the large tool
       results (TASK-173, ``code/spill_store.py``) in the app data area, or
       ``None``: the turn then truncates a large result and spills none.
+    - ``secrets``: the secret values now (TASK-176): the link secret, the
+      HA access token and each API key. The step store, the work log, the
+      steps file and the chat transcript replace each of them before they
+      write to the tree (``code/redaction.py``).
     - ``model_usable``: true when the app knows a model (provider, model)
       and the installation list of allowed models allows it. A turn checks
       the model choice of its chat messages with it (TASK-161). ``None``
@@ -1451,6 +1456,7 @@ class ConversationParts:
     # empty list when it lists none (TASK-161).
     model_efforts: Callable[[str, str], Sequence[str]] | None = None
     spill_root: Path | None = None
+    secrets: Callable[[], Iterable[str]] = tuple
 
 
 async def _snapshot_saved(store: StepStore, rid: str) -> bool:
@@ -1685,6 +1691,9 @@ class ConversationRunner:
 
     def __init__(self, parts: ConversationParts) -> None:
         self.parts = parts
+        # The redaction of the chat file (TASK-176). It reads the parts at
+        # each call, so a test can replace ``parts.secrets``.
+        self._redactor = SecretRedactor(lambda: self.parts.secrets())  # noqa: PLW0108
         self._stores: dict[str, ConversationStore] = {}
         self._ready: set[str] = set()
         self._locks: dict[str, asyncio.Lock] = {}
@@ -2939,7 +2948,7 @@ class ConversationRunner:
                     "message_id": reply_to.get("message_id"),
                     "title": reply_to.get("title"),
                 }
-        brain.append_chat(tree, entries)
+        brain.append_chat(tree, self._redactor.value(entries))
 
     async def _needs_reload(
         self, agent_id: str, repos: RepoService, wake: Wake, before: str | None
@@ -3046,10 +3055,13 @@ class ConversationRunner:
             )
         else:
             workspace = TreeWorkspace(tree=tree, agent_id=agent.id)
-        steps = CompactionSteps(run_dir=brain.history_root(tree) / rid)
+        secrets = self.parts.secrets
+        steps = CompactionSteps(run_dir=brain.history_root(tree) / rid, secrets=secrets)
         # The work log of the turn (TASK-167): each tool call with its full
         # result, in the run folder of the turn.
-        work_log = WorkLog(BrainWorkLogStore(brain.history_root(tree), rid))
+        work_log = WorkLog(
+            BrainWorkLogStore(brain.history_root(tree), rid, secrets=secrets)
+        )
         capabilities: list[AbstractCapability[None]] = [
             workspace,
             *edits,
