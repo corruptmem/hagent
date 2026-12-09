@@ -4,7 +4,7 @@ title: 'UI: harness descriptors drive the agent tabs and definition fields'
 status: To Do
 assignee: []
 created_date: '2026-12-08 18:06'
-updated_date: '2026-12-09 01:55'
+updated_date: '2026-12-09 02:00'
 labels:
   - harness
   - frontend
@@ -29,6 +29,7 @@ Add an API route that lists the harness descriptors (kind, label, definition fie
 - [ ] #2 The code and pipeline agent screens look and work as before (frontend tests unchanged)
 - [ ] #3 docs/api.md documents the descriptor route
 - [ ] #4 The New agent button creates an agent of the default harness (set by the descriptor; the machine harness when it exists, code until then) and has a dropdown for the other harnesses; each harness has its own independent creation screen
+- [ ] #5 The descriptor route reports available and an unavailable reason per harness; the UI shows an unavailable harness disabled with its reason in the New agent dropdown, falls back to the first available harness for the default, and shows existing agents of it as unavailable
 <!-- AC:END -->
 
 ## Implementation Notes

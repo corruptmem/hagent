@@ -4,7 +4,7 @@ title: 'Machine harness: outer shell, machine lifecycle and the channel server'
 status: To Do
 assignee: []
 created_date: '2026-12-08 18:06'
-updated_date: '2026-12-09 01:56'
+updated_date: '2026-12-09 02:00'
 labels:
   - machine
 dependencies:
@@ -30,6 +30,7 @@ Implement the machine harness behind the harness interface: provision, start, st
 - [ ] #1 The harness passes the harness interface tests and runs a machine with the default image
 - [ ] #2 No app data, key or token is visible inside the machine (test)
 - [ ] #3 Limits stop a runaway machine without effect on the app (test)
+- [ ] #4 The machine harness checks its prerequisites at app start (a machine runtime and its storage pool on a standalone install); without them it reports itself unavailable with a reason, binds no runtime, and the UI shows it as unavailable (TASK-208.3)
 <!-- AC:END -->
 
 ## Implementation Notes
