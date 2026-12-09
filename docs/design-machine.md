@@ -1034,8 +1034,9 @@ from the rules above, or add to them:
 - **Revert.** A restore brings back the config and the devices of the
   version. So after the restore the outer shell sets its limits and the
   root disk again, removes a `/mnt/broken` device of the version, and
-  forwards the declared ports again. On the VM, Incus twice refused a
-  restore just after the stop with "In use"; the cause is not known. The
+  forwards the declared ports again. On the VM, Incus refused a restore
+  just after the stop with "In use" in three runs in a row, then not
+  again; the cause is not known. The
   outer shell tries the restore up to 5 times, 2 s apart. A revert of an
   agent that is off
   restores the version, but does not start the machine and sends no

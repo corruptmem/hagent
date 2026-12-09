@@ -440,6 +440,8 @@ async def test_a_restore_that_is_in_use_runs_again(
     box.fake.restores_in_use = 9
     with pytest.raises(IncusError, match="In use"):
         await box.versions.revert(AGENT, target.id, mount_broken=False)
+    # The agent is on: its machine runs again after the failed revert.
+    assert box.fake.instances[box.name]["status"] == "Running"
 
 
 async def test_a_revert_of_an_agent_that_is_off_does_not_start_it(

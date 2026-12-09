@@ -49,7 +49,7 @@ from hagent_app.machine.ports import INBOUND_MODES
 from hagent_app.machine.ports import socket_name as port_socket
 
 _LOG = logging.getLogger(__name__)
-# The tries of a restore that Incus refuses with "In use". On the VM, two
+# The tries of a restore that Incus refuses with "In use". On the VM, three
 # reverts in a row got it at once after the stop (TASK-210.7), then the
 # error did not come back; the cause is not known.
 RESTORE_TRIES = 5

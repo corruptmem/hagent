@@ -468,9 +468,15 @@ class MachineVersions:
                 agent_id, "before_revert", f"before the revert to {version}"
             )
             await self._machines.stop(agent_id)
-            await self._machines.restore(agent_id, version)
-            if mount_broken:
-                await self._machines.mount_broken(agent_id, broken.id)
+            try:
+                await self._machines.restore(agent_id, version)
+                if mount_broken:
+                    await self._machines.mount_broken(agent_id, broken.id)
+            except Exception:
+                # The revert failed: the agent that is on gets its machine
+                # back as it was, then the error goes to the operator.
+                await self._start_again(agent_id)
+                raise
             started = await self._agent_on(agent_id)
             if started:
                 await self._machines.start(agent_id)
@@ -486,6 +492,16 @@ class MachineVersions:
         if started and self._wake is not None:
             self._spawn(self._send_wake(agent_id, result.event()))
         return result
+
+    async def _start_again(self, agent_id: str) -> None:
+        try:
+            if await self._agent_on(agent_id):
+                await self._machines.start(agent_id)
+        except Exception:
+            _LOG.exception(
+                "the machine of agent %s did not start after a failed revert",
+                agent_id,
+            )
 
     async def definition_changed(self, agent_id: str, definition_version: int) -> None:
         """Save a version before a definition change takes effect. The
