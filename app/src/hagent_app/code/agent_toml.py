@@ -70,6 +70,7 @@ from hagent_app.agents.runtime import (
 from hagent_app.inputs.spec import parse_spec as parse_input_spec
 from hagent_app.outputs.spec import MAX_DEVICES, DeviceSpec, OutputSpec
 from hagent_app.repos.render import CORE_KEY, JUDGE_KEY
+from hagent_app.repos.runtime_rewrite import old_core, runtime_values
 from hagent_app.repos.trigger_rewrite import (
     OLD_NAMES,
     WAKE_EVERY_SECONDS,
@@ -671,10 +672,20 @@ def parse(data: bytes) -> Declarations | Invalid:  # noqa: PLR0911, PLR0912 - on
         # A file before TASK-160 (its core holds wake_up) keeps the default
         # wake of 24 hours, also with no old name.
         before = before_triggers(raw)
+        core = raw.get(CORE_KEY)
         raw = {k: v for k, v in raw.items() if k not in (CORE_KEY, JUDGE_KEY)}
         # TASK-82.2: each field of [runtime] is checked apart. A field that
         # is not valid never makes the file invalid.
-        runtime, runtime_errors = runtime_of(raw.pop(RUNTIME_KEY, None))
+        table = raw.pop(RUNTIME_KEY, None)
+        runtime: dict[str, Any]
+        runtime_errors: tuple[Message, ...]
+        if table is None and isinstance(core, dict) and old_core(core):
+            # A file before TASK-82.2 that the repository sync did not move
+            # yet: its [core] holds the old values. They apply until the
+            # sync moves them into [runtime] (repos/runtime_rewrite.py).
+            runtime, runtime_errors = runtime_values(core), ()
+        else:
+            runtime, runtime_errors = runtime_of(table)
         named = any(name in raw for name in OLD_NAMES)
         raw, old = old_names(raw, before)
         if old:

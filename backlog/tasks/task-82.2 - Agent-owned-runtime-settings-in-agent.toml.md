@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-01 00:24'
-updated_date: '2026-12-09 15:55'
+updated_date: '2026-12-09 16:44'
 labels:
   - code-first
   - settings
@@ -55,4 +55,6 @@ Not done in TASK-208.4 (branch harness-settings): moving runtime settings into a
 - Decisions: the runtime ceilings live in agents/runtime.py (min interval >= 10 s, max schedules <= 500, tool-result threshold <= 200000; parallel only with the feature). No debounce floor: 0 is valid, as before. The migration clamps old values to the ceilings and skips tool_results (code turns never read it).
 - Not moved: models.summary (pipeline only; code agents do not use it). tool_results retention does not apply to code turns (a spill lives until the end of the turn); only threshold_chars moved.
 - API: the agent object has runtime {values, effective}; the Definition tab shows it read-only.
+
+Fix round after review: (S1) the event agent_toml_runtime_valid marks valid [runtime] fields after an agent_toml_runtime_invalid, so a field that breaks again after a fix starts a new error turn. (S2) A file before TASK-82.2 with no [runtime] reads the old values of [core] as the runtime until the repository sync moves them. The apply of the triggers now uses the scheduling limits of the file (scheduler create_item/update_item take limits=), because the new runtime is stored only after the triggers. (S3) The chat model chip and the agent default read runtime.effective models.chat first. Nits: the tool-result threshold shows App default (8000); the definition chat model row shows a seed hint; the changelog fragment notes the 10 s floor, the operator seed and the in-flight on_failure at the upgrade.
 <!-- SECTION:NOTES:END -->

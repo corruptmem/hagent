@@ -179,7 +179,7 @@ export function ModelPicker({
               <span className="menu-item-sub">
                 {fallback
                   ? `${fallback.model}${fallback.reasoning_effort ? ` · ${fallback.reasoning_effort}` : ""}`
-                  : "The chat model of the definition"}
+                  : "The chat model of the agent"}
               </span>
             </span>
             {!choice ? <Icon name="check" size={14} /> : null}

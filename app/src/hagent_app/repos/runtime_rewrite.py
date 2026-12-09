@@ -61,7 +61,7 @@ def _loads(text: str) -> dict[str, Any] | None:
         return None
 
 
-def _old(core: Mapping[str, Any]) -> bool:
+def old_core(core: Mapping[str, Any]) -> bool:
     """True when ``core`` is the core of a file before TASK-82.2."""
     models = core.get("models")
     lifetime = isinstance(models, Mapping) and "cache_lifetime" in models
@@ -139,7 +139,7 @@ def add_runtime(data: bytes) -> bytes:  # noqa: PLR0911 - one return for each re
     if parsed is None or RUNTIME_KEY in parsed:
         return data
     core = parsed.get(CORE_KEY)
-    if not isinstance(core, Mapping) or not _old(core):
+    if not isinstance(core, Mapping) or not old_core(core):
         return data
     values = runtime_values(core)
     if not values:

@@ -81,7 +81,11 @@ export function DefinitionView({ agentId }: { agentId: string }) {
         />
       ) : null}
       <ShowRaw label="Definition" value={a.definition}>
-        <Sections definition={a.definition} harness={harness} />
+        <Sections
+          definition={a.definition}
+          harness={harness}
+          seedOnly={Boolean(a.runtime && "models.chat" in a.runtime.values)}
+        />
       </ShowRaw>
       {a.runtime ? <RuntimeSettings runtime={a.runtime} /> : null}
     </section>
@@ -106,7 +110,9 @@ function RuntimeSettings({ runtime }: { runtime: AgentRuntime }) {
                   {entry?.label || entry?.name || path}
                 </dt>
                 <dd>
-                  {value === null && INSTALLATION_PATHS.has(path) ? (
+                  {value === null && path in APP_DEFAULTS ? (
+                    <span className="muted">{APP_DEFAULTS[path]}</span>
+                  ) : value === null && INSTALLATION_PATHS.has(path) ? (
                     <span className="muted">{INSTALLATION_DEFAULT}</span>
                   ) : (
                     <Readable value={value} />
@@ -122,10 +128,16 @@ function RuntimeSettings({ runtime }: { runtime: AgentRuntime }) {
 }
 
 /** The runtime fields whose null value is the installation default. */
-const INSTALLATION_PATHS = new Set([
-  "models.cache_lifetime",
-  "tool_results.threshold_chars",
-]);
+const INSTALLATION_PATHS = new Set(["models.cache_lifetime"]);
+
+/**
+ * The runtime fields whose null value is a fixed default of the app, not
+ * the installation setting: a code turn spills a tool result from 8000
+ * characters on (`TOOL_RESULT_CHARS` of the app).
+ */
+const APP_DEFAULTS: Record<string, string> = {
+  "tool_results.threshold_chars": "App default (8000)",
+};
 
 /**
  * The rows of the runtime settings: `on_failure` is one runtime field, but
@@ -142,6 +154,9 @@ function runtimeRows(effective: Record<string, unknown>): [string, unknown][] {
     ] as [string, unknown][];
   });
 }
+
+/** The hint of the definition chat model when agent.toml sets the model. */
+const SEED_ONLY = "Seed only: agent.toml sets the model";
 
 /** The on/off switch of the agent. */
 function OnOff({ agent }: { agent: Agent }) {
@@ -277,9 +292,12 @@ function OperatorInstructions({
 function Sections({
   definition: d,
   harness,
+  seedOnly = false,
 }: {
   definition: AgentDefinition;
   harness: HarnessDescriptor | undefined;
+  /** agent.toml sets the chat model: the definition value is a seed only. */
+  seedOnly?: boolean;
 }) {
   const agentName = useAgentNames();
   // The settings give the model of each unset job (TASK-168). Without them
@@ -320,6 +338,12 @@ function Sections({
                       ) : (
                         <Readable value={getPath(d, path)} />
                       )}
+                      {seedOnly && path === "models.chat" ? (
+                        <span className="muted" data-hint="seed">
+                          {" "}
+                          {SEED_ONLY}
+                        </span>
+                      ) : null}
                     </dd>
                   </div>
                 );

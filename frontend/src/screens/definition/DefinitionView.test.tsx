@@ -145,6 +145,42 @@ describe("definition view", () => {
     expect(row("on_failure")).toBeNull();
   });
 
+  it("shows the app default of the tool-result threshold and the seed hint", async () => {
+    withAgent({
+      ...codeAgent(),
+      runtime: {
+        values: { "models.chat": { provider: "openai", model: "gpt-6.2-sol" } },
+        effective: {
+          "models.chat": { provider: "openai", model: "gpt-6.2-sol" },
+          "tool_results.threshold_chars": null,
+        },
+      },
+    });
+    const { container } = renderApp(`/agents/${AGENT_ID}/chat?view=definition`);
+    await screen.findByText(/Runtime \(set by the agent/);
+    // A code turn spills from the fixed app value, not the installation
+    // setting.
+    expect(
+      container.querySelector(
+        `[data-runtime-path="tool_results.threshold_chars"]`,
+      ),
+    ).toHaveTextContent("App default (8000)");
+    // The definition chat model is a seed only.
+    expect(
+      container.querySelector(`[data-path="models.chat"] [data-hint="seed"]`),
+    ).toHaveTextContent("Seed only: agent.toml sets the model");
+  });
+
+  it("shows no seed hint when agent.toml sets no chat model", async () => {
+    withAgent({
+      ...codeAgent(),
+      runtime: { values: {}, effective: {} },
+    });
+    const { container } = renderApp(`/agents/${AGENT_ID}/chat?view=definition`);
+    await screen.findByText(/Runtime \(set by the agent/);
+    expect(container.querySelector(`[data-hint="seed"]`)).toBeNull();
+  });
+
   it("has no runtime settings for an agent without agent.toml", async () => {
     withAgent(makeAgent());
     renderApp(`/agents/${AGENT_ID}/chat?view=definition`);

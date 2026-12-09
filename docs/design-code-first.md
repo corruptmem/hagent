@@ -635,6 +635,9 @@ the file invalid:
 - The app records the repository event `agent_toml_runtime_invalid` once
   for each file hash, and starts one error turn. The fingerprint is
   `agent_toml:runtime`. The message names each field.
+- When all fields are valid again, the app records
+  `agent_toml_runtime_valid`. A file that breaks again later starts a new
+  error turn, also when it has the hash of the earlier bad file.
 
 At a reload point, the app checks each field against the same rules as an
 operator save of a definition, and against fixed ceilings of the app
@@ -653,7 +656,15 @@ The ceilings only catch a runaway value. The daily budget stays with the
 operator, so a costly model is still bounded.
 
 The trigger checks of the same reload use the scheduling limits of the
-file under check, not of the definition.
+file under check, not of the definition. The apply of the triggers uses
+the same limits: the app stores the new runtime only after the triggers.
+
+A file from before TASK-82.2 holds the old values in `[core]` and has no
+`[runtime]` table. The repository sync moves them into `[runtime]` once.
+A reload before that sync (for example the prestart of the app) reads the
+old values of `[core]` as the runtime. So the agent keeps its old values
+from the first reload on, and the reload after the sync changes no
+setting.
 
 The last valid version stores the value of each valid field
 (`runtime` in `code_declarations`). Each agent read of the app

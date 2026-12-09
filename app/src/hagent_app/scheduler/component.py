@@ -1295,7 +1295,7 @@ class SchedulerComponent:
             )
         return None
 
-    async def create_item(
+    async def create_item(  # noqa: PLR0913 - keyword-only options
         self,
         agent_id: str,
         kind: str,
@@ -1303,13 +1303,17 @@ class SchedulerComponent:
         *,
         guard: Guard | None = None,
         declared_id: str | None = None,
+        limits: Agent | None = None,
     ) -> dict[str, Any]:
         """Create a trigger, within the definition limits.
 
         ``guard`` runs in the same database call as the insert.
         ``declared_id`` is the ID of the item in agent.toml (task-66.6).
+        ``limits`` is the agent whose scheduling limits apply, for the
+        sync of a new agent.toml whose runtime is not stored yet
+        (TASK-82.2). Else the stored agent applies.
         """
-        agent = await self._agent(agent_id)
+        agent = limits if limits is not None else await self._agent(agent_id)
         run_at = self._check_spec(agent, spec)
         limit = agent.effective.scheduling.max_schedules
         now = _iso(self._clock())
@@ -1338,7 +1342,7 @@ class SchedulerComponent:
         await self._activate(item)
         return self._public(item)
 
-    async def update_item(
+    async def update_item(  # noqa: PLR0913 - keyword-only options
         self,
         agent_id: str,
         kind: str,
@@ -1346,10 +1350,12 @@ class SchedulerComponent:
         spec: Mapping[str, Any],
         *,
         guard: Guard | None = None,
+        limits: Agent | None = None,
     ) -> dict[str, Any]:
         """Replace the spec of an item that the agent owns.
 
-        ``guard`` runs in the same transaction as the update.
+        ``guard`` runs in the same transaction as the update. ``limits``
+        is as for ``create_item``.
 
         A **protected** item (``spec.protected``, set by the review handover
         of task-51.3) keeps its cadence: the agent itself (the ``self``
@@ -1365,7 +1371,7 @@ class SchedulerComponent:
                 "from your old review loop; only the user can change its "
                 "cadence. You can turn it off or delete it.",
             )
-        agent = await self._agent(agent_id)
+        agent = limits if limits is not None else await self._agent(agent_id)
         run_at = self._check_spec(agent, spec)
         now = _iso(self._clock())
 

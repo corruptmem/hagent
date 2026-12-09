@@ -59,7 +59,7 @@ import { budgetWaitLabel } from "./entryInfo";
 import { newestReading } from "./contextInfo";
 import { ChatComposer } from "./ChatComposer";
 import { ModelPicker } from "./ModelPicker";
-import { useModelChoice } from "./modelChoice";
+import { agentChatModel, useModelChoice } from "./modelChoice";
 import { exactCommand, type SlashCommand } from "./views";
 import {
   PinnedBar,
@@ -192,7 +192,10 @@ export function Transcript({
   // The model and the effort of the next messages (TASK-161).
   const [choice, setChoice] = useModelChoice(agentId);
   const agent = useQuery(agentQuery(agentId));
-  const defaultModel = agent.data?.definition.models.chat.model ?? null;
+  // The chat model that the turns use: the runtime of agent.toml first
+  // (TASK-82.2), else the definition.
+  const chatModel = agent.data ? agentChatModel(agent.data) : null;
+  const defaultModel = chatModel?.model ?? null;
   const agentName = agent.data?.name ?? "Agent";
   const commitHours =
     agent.data?.definition.turns.commit_reminder_hours ?? null;
@@ -398,7 +401,7 @@ export function Transcript({
             <ModelPicker
               choice={choice}
               onChoose={setChoice}
-              fallback={agent.data?.definition.models.chat ?? null}
+              fallback={chatModel}
               disabled={disabled}
             />
             {replyTo ? (

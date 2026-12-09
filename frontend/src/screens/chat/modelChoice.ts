@@ -2,6 +2,7 @@ import { useState } from "react";
 import type { MessageModel } from "../../api/client";
 import {
   PROVIDERS,
+  type Agent,
   type CatalogueModel,
   type ModelRef,
   type ReasoningEffort,
@@ -89,4 +90,28 @@ export function choiceLabel(
     model: fallback?.model ?? "Agent default",
     effort: choice?.reasoning_effort ?? fallback?.reasoning_effort ?? null,
   };
+}
+
+/**
+ * The chat model that the turns of an agent use: the runtime of its
+ * agent.toml first (TASK-82.2), else the definition. The definition value
+ * is only the seed of a code agent.
+ */
+export function agentChatModel(agent: Agent): ModelRef {
+  const value = agent.runtime?.effective["models.chat"];
+  if (value && typeof value === "object") {
+    const ref = value as Partial<ModelRef>;
+    if (
+      ref.provider !== undefined &&
+      PROVIDERS.includes(ref.provider) &&
+      typeof ref.model === "string" &&
+      ref.model
+    )
+      return {
+        provider: ref.provider,
+        model: ref.model,
+        reasoning_effort: ref.reasoning_effort ?? null,
+      };
+  }
+  return agent.definition.models.chat;
 }

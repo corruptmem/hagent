@@ -48,6 +48,10 @@ The repository events:
   not valid. ``errors`` holds a message for each such field. The field
   keeps its last valid value, and the rest of the file applies. The app
   records one event for each new file hash, and starts one error turn.
+- ``agent_toml_runtime_valid`` (TASK-82.2): all fields of ``[runtime]``
+  are valid again after an ``agent_toml_runtime_invalid``. A file that
+  breaks again later then records a new ``agent_toml_runtime_invalid``,
+  also when it has the hash of the earlier bad file.
 - ``agent_toml_apply_failed``: a store refused a change after the check
   (for example a parallel change). ``changes`` holds the changes before
   the failure. The next reload point tries again.
@@ -104,6 +108,7 @@ APPLIED = "agent_toml_applied"
 INVALID = "agent_toml_invalid"
 APPLY_FAILED = "agent_toml_apply_failed"
 RUNTIME_INVALID = "agent_toml_runtime_invalid"
+RUNTIME_VALID = "agent_toml_runtime_valid"
 SHADOWED = "library_shadowed"
 FINGERPRINT = AGENT_TOML_FINGERPRINT
 # The scheduler kind of each declared trigger (TASK-160).
@@ -136,10 +141,17 @@ class Scheduler(Protocol):
         spec: Mapping[str, Any],
         *,
         declared_id: str | None = None,
+        limits: Agent | None = None,
     ) -> dict[str, Any]: ...
 
     async def update_item(
-        self, agent_id: str, kind: str, item_id: str, spec: Mapping[str, Any]
+        self,
+        agent_id: str,
+        kind: str,
+        item_id: str,
+        spec: Mapping[str, Any],
+        *,
+        limits: Agent | None = None,
     ) -> dict[str, Any]: ...
 
     async def set_item_enabled(
@@ -514,8 +526,7 @@ class DeclarationSync:
         env = None if scheduler is None else scheduler.tool_env()
         if scheduler is None or outputs is None or env is None:
             return None
-        if has(agent.definition, Feature.DECLARATIONS):
-            agent = replace(agent, runtime=AgentRuntime(decl.runtime))
+        agent = _with_runtime(agent, decl)
         definition = agent.effective
         ctx = ToolContext(agent)
         found: list[Message] = []
@@ -643,7 +654,10 @@ class DeclarationSync:
         True when the event is new: the caller then starts one error
         turn."""
         decl = plan.declarations
-        if decl is None or not decl.runtime_errors:
+        if decl is None:
+            return False
+        if not decl.runtime_errors:
+            await self._record_runtime_valid(agent, decl, run_tree)
             return False
         errors = _capped(decl.runtime_errors)
         detail = {
@@ -654,8 +668,8 @@ class DeclarationSync:
         }
 
         def insert(conn: sqlite3.Connection) -> bool:
-            previous = _last_event(conn, agent.id, (RUNTIME_INVALID,))
-            if previous is not None:
+            previous = _last_event(conn, agent.id, (RUNTIME_INVALID, RUNTIME_VALID))
+            if previous is not None and previous[0] == RUNTIME_INVALID:
                 old = previous[1]
                 if old.get("sha256") == decl.sha256 and old.get("errors") == errors:
                     return False
@@ -671,6 +685,26 @@ class DeclarationSync:
                 "; ".join(f"{m.loc}: {m.msg}" for m in decl.runtime_errors[:3])[:500],
             )
         return new
+
+    async def _record_runtime_valid(
+        self, agent: Agent, decl: Declarations, run_tree: RunTree
+    ) -> None:
+        """Record that the ``[runtime]`` fields are valid again, once after
+        each ``agent_toml_runtime_invalid``. A file that breaks again later
+        then starts a new error turn, also when it has the hash of an
+        earlier bad file."""
+        detail = {
+            "sha256": decl.sha256,
+            "commit": run_tree.commit,
+            "dirty": run_tree.dirty,
+        }
+
+        def insert(conn: sqlite3.Connection) -> None:
+            previous = _last_event(conn, agent.id, (RUNTIME_INVALID, RUNTIME_VALID))
+            if previous is not None and previous[0] == RUNTIME_INVALID:
+                records.insert_event(conn, agent.id, RUNTIME_VALID, FILE_NAME, detail)
+
+        await self._db.run(insert)
 
     async def _record_shadowed(self, agent: Agent, paths: tuple[str, ...]) -> None:
         detail = {
@@ -780,6 +814,9 @@ class DeclarationSync:
         outputs: Outputs,
         lines: ChangeLines,
     ) -> None:
+        # The scheduling limits of the file apply (TASK-82.2): the sync
+        # stores the new runtime only after the items.
+        agent = _with_runtime(agent, decl)
         diff = _Diff.of(decl, await scheduler.agent_items(agent.id))
         rows = await outputs.specs(agent.id)
         # 0. Devices (TASK-137): the stray devices that outputs still name
@@ -804,7 +841,7 @@ class DeclarationSync:
         for item_id, spec in diff.wanted.items():
             if item_id not in diff.current:
                 await scheduler.create_item(
-                    agent.id, TRIGGER, spec, declared_id=item_id
+                    agent.id, TRIGGER, spec, declared_id=item_id, limits=agent
                 )
                 lines.add(TRIGGER, "added", item_id, spec)
                 if item_id in decl.disabled_triggers:
@@ -832,13 +869,23 @@ class DeclarationSync:
         for item_id, item in diff.current.items():
             spec = diff.wanted[item_id]
             if dict(spec) != item.spec:
-                await scheduler.update_item(agent.id, TRIGGER, item.id, spec)
+                await scheduler.update_item(
+                    agent.id, TRIGGER, item.id, spec, limits=agent
+                )
                 lines.add(TRIGGER, "changed", item_id, spec)
             enabled = item_id not in decl.disabled_triggers
             if item.enabled != enabled:
                 await scheduler.set_item_enabled(agent.id, TRIGGER, item.id, enabled)
                 state = "on" if enabled else "off"
                 lines.add(TRIGGER, f"turned {state}", item_id)
+
+
+def _with_runtime(agent: Agent, decl: Declarations) -> Agent:
+    """``agent`` with the runtime of the file under check or sync
+    (TASK-82.2)."""
+    if has(agent.definition, Feature.DECLARATIONS):
+        return replace(agent, runtime=AgentRuntime(decl.runtime))
+    return agent
 
 
 async def _set_enabled(

@@ -26,9 +26,11 @@ from hagent_app.code.agent_toml import Declarations, Message, parse
 from hagent_app.code.declarations import (
     APPLIED,
     RUNTIME_INVALID,
+    RUNTIME_VALID,
     DeclarationSync,
 )
 from hagent_app.code.message_model import with_chat_model
+from hagent_app.repos.runtime_rewrite import add_runtime
 from hagent_app.router.component import fallback_result
 from hagent_app.router.models import InvocationRequest, InvocationResult
 from helpers.code import Rig
@@ -234,6 +236,43 @@ async def test_a_bad_field_keeps_its_last_valid_value(s: Sync) -> None:  # noqa:
     assert current.effective.concurrency.mode == "restart"
 
 
+async def test_a_field_that_breaks_again_after_a_fix_starts_a_new_error_turn(
+    s: Sync,  # noqa: F811
+) -> None:
+    """S1: break, apply, reload, fix, break with the same file. The second
+    break records a new event (a new error turn). A reload of the same bad
+    file after its apply records none."""
+    agent = await s.agent()
+    await s.apply(agent, RUNTIME)
+    bad = RUNTIME.replace("queue_size = 3", "queue_size = 0")
+    plan, tree = await s.prepare(agent, bad)
+    assert plan.declarations is not None
+    current = await s.env.agents.get(agent.id)
+    assert await s.sync.record_runtime(current, plan, tree)
+    await s.sync.apply(current, plan.declarations, tree)
+    # A reload of the same bad file after its apply (for example at the
+    # end of the error turn) starts no new error turn.
+    plan, tree = await s.prepare(agent, bad)
+    current = await s.env.agents.get(agent.id)
+    assert not await s.sync.record_runtime(current, plan, tree)
+    # The agent fixes the field.
+    fixed, tree = await s.prepare(agent, RUNTIME)
+    assert fixed.declarations is not None
+    assert not fixed.declarations.runtime_errors
+    assert not await s.sync.record_runtime(current, fixed, tree)
+    assert not await s.sync.record_runtime(current, fixed, tree)
+    await s.sync.apply(current, fixed.declarations, tree)
+    [valid] = await s.events(agent, RUNTIME_VALID)
+    assert valid["detail"]["sha256"] == fixed.declarations.sha256
+    # The agent restores the bad file: the same hash and the same errors.
+    plan, tree = await s.prepare(agent, bad)
+    current = await s.env.agents.get(agent.id)
+    assert await s.sync.record_runtime(current, plan, tree)
+    assert not await s.sync.record_runtime(current, plan, tree)
+    assert len(await s.events(agent, RUNTIME_INVALID)) == 2
+    assert len(await s.events(agent, RUNTIME_VALID)) == 1
+
+
 async def test_a_bad_field_with_no_last_value_takes_the_definition_value(
     s: Sync,  # noqa: F811
 ) -> None:
@@ -329,6 +368,87 @@ async def test_the_trigger_checks_use_the_scheduling_of_the_file(
     plan, _ = await s.prepare(agent, fast)
     assert plan.invalid is not None
     assert plan.invalid.messages[0].loc == "triggers.a"
+
+
+async def test_a_file_that_raises_a_limit_and_adds_triggers_applies(
+    s: Sync,  # noqa: F811
+) -> None:
+    """The apply creates and changes the triggers under the scheduling
+    limits of the file, not of the stored runtime. One change can raise
+    max_schedules and add triggers, or lower the interval and use it."""
+    agent = await s.agent()
+    await s.apply(agent, RUNTIME)
+    triggers = "".join(
+        f'\n[[triggers]]\nid = "t{i}"\ntype = "time"\nevery_seconds = 20\n'
+        for i in range(7)
+    )
+    text = (
+        RUNTIME.replace("max_schedules = 5", "max_schedules = 8").replace(
+            "min_interval_seconds = 30", "min_interval_seconds = 15"
+        )
+        + triggers
+    )
+    lines = await s.apply(agent, text)
+    assert len([x for x in lines if x.startswith("- trigger ")]) == 7, lines
+    assert len(await s.items(agent)) == 7
+    current = await s.env.agents.get(agent.id)
+    assert current.effective.scheduling.max_schedules == 8
+
+
+def _old_file() -> str:
+    """A file before TASK-82.2, before the first repository sync: the old
+    values are in [core], and the file has no [runtime] table. Under the
+    defaults (20 triggers, 60 s) its triggers are not valid."""
+    triggers = "".join(
+        f'\n[[triggers]]\nid = "t{i}"\ntype = "time"\nevery_seconds = 30\n'
+        for i in range(25)
+    )
+    return (
+        'entry = "agent:handle"\n'
+        '\n[core.concurrency]\nmode = "single"\nqueue_size = 4\n'
+        '\n[core.on_failure]\nmode = "fixed"\nvalue = "3"\n'
+        "\n[core.scheduling]\nmin_interval_seconds = 30\nmax_schedules = 30\n"
+        + triggers
+    )
+
+
+async def test_a_reload_before_the_first_sync_uses_the_old_values(
+    s: Sync,  # noqa: F811
+) -> None:
+    """S2: at the upgrade, a reload can run before the repository sync
+    moves the old values into [runtime]. That reload uses the old values
+    of [core], not the defaults. The reload after the sync reads the same
+    values and changes no setting."""
+    agent = await s.agent()
+    old = _old_file()
+    plan, tree = await s.prepare(agent, old)
+    assert plan.invalid is None, plan.invalid
+    assert plan.declarations is not None
+    assert plan.declarations.runtime_errors == ()
+    assert plan.declarations.runtime == {
+        "concurrency.mode": "single",
+        "concurrency.queue_size": 4,
+        "on_failure": {"mode": "fixed", "value": 3},
+        "scheduling.min_interval_seconds": 30,
+        "scheduling.max_schedules": 30,
+    }
+    current = await s.env.agents.get(agent.id)
+    assert not await s.sync.record_runtime(current, plan, tree)
+    await s.sync.apply(current, plan.declarations, tree)
+    current = await s.env.agents.get(agent.id)
+    assert current.effective.concurrency.queue_size == 4
+    assert current.effective.on_failure.mode == "fixed"
+    assert current.effective.scheduling.max_schedules == 30
+    assert len(await s.items(agent)) == 25
+    # The sync moves the values; the next reload applies no change.
+    moved = add_runtime(old.encode()).decode()
+    assert moved != old
+    after, tree = await s.prepare(agent, moved)
+    assert after.declarations is not None
+    assert after.declarations.runtime == plan.declarations.runtime
+    lines = await s.sync.apply(current, after.declarations, tree)
+    assert not [line for line in lines if "runtime" in line]
+    assert await s.events(agent, RUNTIME_INVALID) == []
 
 
 # ------------------------------------------------------------ the error turn
