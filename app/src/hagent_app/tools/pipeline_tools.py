@@ -31,13 +31,13 @@ from hagent_app.agents.definition import AgentDefinition, DecisionModelRef, Mode
 from hagent_app.guardrails.runtime import GuardrailError, guarded
 from hagent_app.harness.descriptor import Feature, has
 from hagent_app.pipeline.models import ModelCallError
+from hagent_app.pipeline.rules.spec import MAX_QUESTIONS, QuestionSpec
 from hagent_app.pipeline.store import MAX_REASON
 from hagent_app.providers.allowed_models import (
     ModelNotAllowedError,
     ModelUnknownError,
 )
 from hagent_app.providers.decisions import DecisionModel, DecisionRequest
-from hagent_app.rules.spec import MAX_QUESTIONS, QuestionSpec
 from hagent_app.tools.base import (
     Args,
     Prepared,
@@ -481,7 +481,7 @@ class SelfDecide(Tool):
         self, ctx: ToolContext, env: ToolEnv, args: DecideArgs
     ) -> Prepared:
         # Imported here: the rule stage imports the tools (import cycle).
-        from hagent_app.rules.stage import _question  # noqa: PLC0415
+        from hagent_app.pipeline.rules.stage import _question  # noqa: PLC0415
 
         ref = args.model or ctx.agent.pipeline.settings.decision_model
         if ref is None:
@@ -508,7 +508,7 @@ class SelfDecide(Tool):
 
     async def run(self, ctx: ToolContext, env: ToolEnv, prepared: Prepared) -> Any:
         # Imported here: the rule stage imports the tools (import cycle).
-        from hagent_app.rules.stage import answer_data  # noqa: PLC0415
+        from hagent_app.pipeline.rules.stage import answer_data  # noqa: PLC0415
 
         request, names = prepared.payload
         try:

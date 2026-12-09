@@ -21,8 +21,8 @@ import json
 import sqlite3
 from typing import Any
 
+from hagent_app.common.reviews import REVIEW_KEY, review_reason
 from hagent_app.providers.prices import from_pusd
-from hagent_app.turns.models import REVIEW_KEY, review_reason
 
 CHAT_SOURCE = "chat"
 # The one conversation ID of the chat of each agent. The router gives the

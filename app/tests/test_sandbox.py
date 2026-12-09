@@ -27,7 +27,7 @@ from typing import Any
 import pytest
 from hagent_app.agents.definition import AgentDefinition
 from hagent_app.code.test_runs import RG_CONFIG, env_of_test_runs, script_of_test_run
-from hagent_app.rules.python import rule_uid_key
+from hagent_app.pipeline.rules.python import rule_uid_key
 from hagent_app.sandbox import seccomp
 from hagent_app.sandbox.checks import NETWORK_CHECKS, check_code, isolation_report
 from hagent_app.sandbox.launcher import (

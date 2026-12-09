@@ -3,10 +3,11 @@ id: TASK-208.2
 title: >-
   Common package for shared runtime helpers; pipeline-only code into the
   pipeline harness
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - '@claude'
 created_date: '2026-12-08 18:06'
-updated_date: '2026-12-08 20:56'
+updated_date: '2026-12-09 01:56'
 labels:
   - harness
   - app
@@ -31,6 +32,17 @@ Move the helpers that code agents take from turns/ (tool call records, model fac
 - [ ] #2 The pipeline-only packages live under the pipeline harness; the full suite passes unchanged
 - [ ] #3 A test fails when a harness package imports another harness package
 <!-- AC:END -->
+
+## Implementation Plan
+
+<!-- SECTION:PLAN:BEGIN -->
+1. Add the package hagent_app/common: the names that the surface and the code harness take from turns/ (review sources and keys, review_reason, review_epoch, attachments, FollowUp, ToolCallRecord, ModelFactory, update_entry, conversation_key). turns/ re-imports them.
+2. Move HA_WAIT_SECONDS, HA_WAIT_SOURCES and the outage wait check out of router/component.py into router/outage.py. Router and code harness read the module attribute.
+3. git mv turns/, rules/ and backtest/ under pipeline/ (pipeline/turns, pipeline/rules, pipeline/backtest). Update imports, string module paths (render worker, diagnostics, caplog loggers).
+4. Move _run_pipeline and its helpers into pipeline/harness.py (PipelineHarness). Extend HarnessRun with the write-backs the pipeline needs (fallback fields, chain, pipeline version, turn, inputs, parent guard).
+5. Add a test that fails when a harness package imports another (AC #3). Update the allow-list of test_no_kind_checks.py.
+6. Update design 6.3 and path docs, the changelog fragment, run the app suite once.
+<!-- SECTION:PLAN:END -->
 
 ## Implementation Notes
 

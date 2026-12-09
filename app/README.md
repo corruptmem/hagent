@@ -23,9 +23,11 @@ SIGINT.
 | `src/hagent_app/knowledge/` | Knowledge stores, documents, the search index, the embedding queue and the knowledge management API (task-11). See "Knowledge stores and search". |
 | `src/hagent_app/tools/` | The tool executor, the scope check, the HA registry snapshot, the audit log and the scope monitor (task-8). |
 | `src/hagent_app/settings/` | `SettingsComponent`: the settings store, the API keys and the settings API (task-20). See "Settings" below. |
-| `src/hagent_app/turns/` | The agent turn (task-10) and the agent history in epochs (task-24). See "How to run an agent turn" below. |
-| `src/hagent_app/rules/` | The rule spec, the template sandbox, the rule store and the rule engine (task-13). See "Rules" below. |
-| `src/hagent_app/backtest/` | Invocation records, backtests, trials and the rule routes of the management API (task-14). See "Backtests and trials" below. |
+| `src/hagent_app/common/` | The helpers that more than one harness uses: the review convention, the attachments, the conversation key, the update entry and the chat model factory (TASK-208.2). No harness package imports another harness package (`tests/test_harness_imports.py`). |
+| `src/hagent_app/pipeline/` | The pipeline harness. `harness.py` runs an invocation of a pipeline agent: the handler stage, then the fallback turn (TASK-208.2). The subpackages `turns/`, `rules/` and `backtest/` follow. |
+| `src/hagent_app/pipeline/turns/` | The agent turn (task-10) and the agent history in epochs (task-24). See "How to run an agent turn" below. |
+| `src/hagent_app/pipeline/rules/` | The rule spec, the template sandbox, the rule store and the rule engine (task-13). See "Rules" below. |
+| `src/hagent_app/pipeline/backtest/` | Invocation records, backtests, trials and the rule routes of the management API (task-14). See "Backtests and trials" below. |
 | `src/hagent_app/router/` | The router, the persistent invocation queue, the fallback, chat retries and the test invocation route (task-12). See "How to invoke an agent" below. |
 | `src/hagent_app/scheduler/` | `SchedulerComponent`: time and event triggers, their delivery to the code or the conversation, and own-write filtering (task-15, TASK-160). See "Triggers" below. |
 | `src/hagent_app/diagnostics/` | `DiagnosticsComponent`: the event loop stall watch, the memory report of the container processes and the opt-in tracemalloc trace (TASK-180). It starts first and stops last. See `docs/api.md`, "Diagnostics". |
@@ -264,7 +266,7 @@ Rules:
 component:
 
 - `turns.history.index = knowledge.history_index`. `HistoryIndex`
-  implements the `HistoryIndex` protocol of `turns/history.py`. The turn
+  implements the `HistoryIndex` protocol of `pipeline/turns/history.py`. The turn
   history indexes each finished turn (`index_history`) or Assist turn
   (`index_conversation`), but not dry runs. It also indexes each tool call,
   epoch summary and update entry (`index_record`, `record_type`
@@ -556,7 +558,7 @@ tool call.
 
 ### Epochs
 
-`EpochManager.prepare` (`turns/epochs.py`) runs at the start of each turn,
+`EpochManager.prepare` (`pipeline/turns/epochs.py`) runs at the start of each turn,
 under one lock for each agent:
 
 - No epoch, or a changed settings part (`instructions`, `definition`:
@@ -579,8 +581,8 @@ logged and recorded as an invocation with the error code
 review through `TurnsComponent.review_queue` (set in
 `default_components()`). `TurnsComponent.start_epoch(agent)` starts a new epoch on
 request (manual compaction, task-23). `SUMMARY_INSTRUCTIONS` and
-`summary_model_ref` (`turns/summaries.py`) hold the summary instructions and
-the summary model. `turn_model_ref` (`turns/runner.py`) holds the chat model
+`summary_model_ref` (`pipeline/turns/summaries.py`) hold the summary instructions and
+the summary model. `turn_model_ref` (`pipeline/turns/runner.py`) holds the chat model
 choice of a turn.
 
 Dry runs read the epoch but never write. Cancelled turns write no entry.
@@ -590,7 +592,7 @@ Dry runs read the epoch but never write. Cancelled turns write no entry.
 - Each tool call goes to `ToolExecutor.execute`. History keeps the full
   result. The model receives at most `tool_result_max_chars` characters
   (the hard limit).
-- `ToolResultLimits` (`turns/tool_results.py`) handles a large result. It
+- `ToolResultLimits` (`pipeline/turns/tool_results.py`) handles a large result. It
   writes the full result to `tool-results/<turn ID>/` in the agent
   workspace, and gives the model a summary of the summary model (purpose
   `tool_summary`), or a structural summary if that call fails. The reserved
@@ -646,7 +648,7 @@ runs do not go into the index, the search or the history.
 ### Options
 
 The `turns` section of `options.json` holds the keys in `TurnsConfig`
-(`src/hagent_app/turns/config.py`).
+(`src/hagent_app/pipeline/turns/config.py`).
 
 ## How to invoke an agent
 
@@ -864,7 +866,7 @@ soon as it starts.
 
 Terms:
 
-- **Rule spec**: the strict model of one rule version (`rules/spec.py`).
+- **Rule spec**: the strict model of one rule version (`pipeline/rules/spec.py`).
   Unknown keys fail.
 - **Rule version**: one spec that never changes. A change adds a version.
 - **Rule template**: a sandboxed HA-style template. See
@@ -886,7 +888,7 @@ Terms:
 
 ### Checks
 
-At create and update time (`rules/checks.py`, the `SPEC_CHECKS` entry for
+At create and update time (`pipeline/rules/checks.py`, the `SPEC_CHECKS` entry for
 `rule`):
 
 - Each template is in the subset (`invalid_template`).
@@ -927,12 +929,12 @@ server error. If it still fails, the rule declines.
   for that rule. The write checks run before the cache lookup, so a cache
   hit also passes them.
 - Templates render in worker processes with memory, CPU and wall-clock
-  limits (`rules/render_pool.py`). See `docs/rule-templates.md`, section
+  limits (`pipeline/rules/render_pool.py`). See `docs/rule-templates.md`, section
   "Worker processes".
 
 ### Python action
 
-`rules/python.py` runs a python action (design section 10.8):
+`pipeline/rules/python.py` runs a python action (design section 10.8):
 
 1. `script_input` builds one JSON document: `source`, `inputs`, `data`,
    `context` and `now` (ISO 8601 text in the HA time zone). A value with no
@@ -1005,7 +1007,7 @@ Every SQL statement for an agent's rules filters by the agent ID.
 ### Options
 
 The `rules` section of `options.json` holds the keys in `RulesConfig`
-(`src/hagent_app/rules/config.py`): decision retries, the render time limit
+(`src/hagent_app/pipeline/rules/config.py`): decision retries, the render time limit
 and the cache size.
 
 ## Backtests and trials
@@ -1029,7 +1031,7 @@ Terms:
   `rule_result` and `agent_result`. Without it, two results agree when they
   have the same JSON form.
 - **Item key** and **request key**: the keys of a context value and of a
-  decision answer in a record. See `backtest/records.py`.
+  decision answer in a record. See `pipeline/backtest/records.py`.
 
 ### Wiring
 
@@ -1046,7 +1048,7 @@ Terms:
   the record also when no rule is active. A draft rule can then run a
   backtest on invocations from before it existed.
 
-List it after `rules` and `turns` and before `router`. `rules/stage.py` has
+List it after `rules` and `turns` and before `router`. `pipeline/rules/stage.py` has
 no backtest code.
 
 ### Records and retention
@@ -1066,7 +1068,7 @@ The `invocations` and `turns` tables stay.
 `self.backtest_rule` call it. `docs/api.md` ("Run a backtest") gives the
 steps and the replay rules. Points for maintainers:
 
-- `DryRunEvaluator` (`backtest/evaluate.py`) repeats the steps of
+- `DryRunEvaluator` (`pipeline/backtest/evaluate.py`) repeats the steps of
   `RuleEngine._answer` with a fixed clock, recorded input states and
   `HistoryContext`. A change to the live steps needs the same change here.
   `test_the_dry_run_matches_the_live_rule` compares the two.
@@ -1089,7 +1091,7 @@ steps and the replay rules. Points for maintainers:
 
 ### Trials
 
-`TrialRunner` (`backtest/trials.py`) starts a trial when a rule with
+`TrialRunner` (`pipeline/backtest/trials.py`) starts a trial when a rule with
 `trial.enabled` answers and `BacktestComponent.sample()` is below
 `trial.rate`:
 
@@ -1103,7 +1105,7 @@ steps and the replay rules. Points for maintainers:
 
 ### Shadow runs
 
-`ShadowRunner` (`backtest/shadow.py`) runs the rules in the state `shadow`
+`ShadowRunner` (`pipeline/backtest/shadow.py`) runs the rules in the state `shadow`
 (design section 10.9):
 
 - `BacktestComponent.try_rules` calls `ShadowRunner.capture` when no active
@@ -1129,7 +1131,7 @@ steps and the replay rules. Points for maintainers:
 
 ### Template tests
 
-`TemplateTester` (`backtest/simulate.py`) serves `self.test_template`. It
+`TemplateTester` (`pipeline/backtest/simulate.py`) serves `self.test_template`. It
 renders one template through `TemplateEngine` with the scoped view of the
 agent. It never calls the tool executor. A past invocation comes from
 `runner.past_invocation`, with the recorded input states over the current
@@ -1139,7 +1141,7 @@ agent owns the rule and the invocation.
 ### Options
 
 The `backtest` section of `options.json` holds the keys in
-`BacktestConfig` (`src/hagent_app/backtest/config.py`).
+`BacktestConfig` (`src/hagent_app/pipeline/backtest/config.py`).
 
 ## Pipeline
 
@@ -1180,7 +1182,7 @@ so an invocation keeps it to the end.
   review model (wake-up note, `tools: ["*"]`), and the schedule loses
   `review: true`. `PipelineComponent.start` runs it before it logs and
   deletes the notice. A second start finds no migrated schedule.
-- The handler type comes from the action type (`rules/spec.py`,
+- The handler type comes from the action type (`pipeline/rules/spec.py`,
   `handler_type`): `rule`, `decision`, `model` or `sub_agent`. The rule stage records
   it in each `HandlerStep`, and `PipelineService.get` lists it in
   `handlers`.
@@ -1370,7 +1372,7 @@ describes them.
 - The component reads the tables of other areas with plain SQL in
   `inspection/queries.py`. It never writes.
 - It never reads the `rules` and `rule_versions` tables. The UI reads
-  rules through the rule routes of `backtest/api.py`.
+  rules through the rule routes of `pipeline/backtest/api.py`.
 - Each payload passes `scheduler.redact.redact`, so that an approval
   action ID never reaches the UI.
 - Each response replaces the current API keys and the link secret with
@@ -1422,7 +1424,8 @@ The `link` section of `options.json` holds the keys in `LinkConfig`
 ### Attachments
 
 `InvocationRequest.attachments` and `TurnInput.attachments` hold
-`Attachment` objects (`turns/models.py`). The request refuses types outside
+`Attachment` objects (`common/attachments.py`). The request refuses types
+outside
 `ATTACHMENT_TYPES` and more than `ATTACHMENT_MAX_BYTES` in total. The
 runner gives images and PDF files to the model as `BinaryContent`, and text
 files as text marked as data. The queue row keeps the attachments as

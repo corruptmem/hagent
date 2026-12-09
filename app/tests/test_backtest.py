@@ -18,14 +18,18 @@ import pytest
 from aiohttp.test_utils import TestClient, TestServer
 from hagent_app.agents import Agent
 from hagent_app.app import AppContext
-from hagent_app.backtest import BacktestComponent, BacktestOptions
-from hagent_app.backtest import records as backtest_records
-from hagent_app.backtest.runner import BacktestError
 from hagent_app.config import Config
 from hagent_app.guardrails.runtime import InvocationGuard, current_guard
 from hagent_app.http import HttpServer
 from hagent_app.inspection import queries as inspect_queries
 from hagent_app.outputs import OutputsComponent
+from hagent_app.pipeline.backtest import BacktestComponent, BacktestOptions
+from hagent_app.pipeline.backtest import records as backtest_records
+from hagent_app.pipeline.backtest.runner import BacktestError
+from hagent_app.pipeline.rules import RulesComponent
+from hagent_app.pipeline.rules.render_pool import shared_pool
+from hagent_app.pipeline.turns.history import TurnHistory
+from hagent_app.pipeline.turns.models import TurnInput, TurnRecord, TurnResult
 from hagent_app.providers.decisions import (
     DecisionRequest,
     DecisionResult,
@@ -36,11 +40,7 @@ from hagent_app.providers.meter import BudgetState, current_invocation
 from hagent_app.providers.prices import TokenUsage
 from hagent_app.router import InvocationRequest, RouterComponent
 from hagent_app.router.models import InvocationResult
-from hagent_app.rules import RulesComponent
-from hagent_app.rules.render_pool import shared_pool
 from hagent_app.tools import StateView, ToolContext, ToolsComponent
-from hagent_app.turns.history import TurnHistory
-from hagent_app.turns.models import TurnInput, TurnRecord, TurnResult
 from helpers.sandbox import SandboxSource, probe_or_skip
 from helpers.tools import Harness, harness
 from helpers.wait import wait_until
@@ -398,7 +398,7 @@ async def test_retention_deletes_only_old_records(env: Env) -> None:
 
 
 def test_retention_never_drops_below_the_backtest_window() -> None:
-    from hagent_app.backtest import BacktestConfig  # noqa: PLC0415
+    from hagent_app.pipeline.backtest import BacktestConfig  # noqa: PLC0415
 
     assert BacktestConfig(retention_days=3, max_days=14).keep_days == 14
 
@@ -1097,7 +1097,7 @@ async def test_a_dry_run_does_not_run_the_backtest(env: Env) -> None:
 
 
 async def test_close_running_marks_old_runs(env: Env) -> None:
-    from hagent_app.backtest import store  # noqa: PLC0415
+    from hagent_app.pipeline.backtest import store  # noqa: PLC0415
 
     agent = await env.agent()
     rule_id = await env.rule(agent)

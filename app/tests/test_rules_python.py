@@ -22,12 +22,8 @@ from typing import Any
 
 import pytest
 from hagent_app.inspection import queries
-from hagent_app.providers.retry import RetryPolicy
-from hagent_app.router import store as router_store
-from hagent_app.router.models import InvocationRequest, InvocationResult
-from hagent_app.router.rules import RuleRequest
-from hagent_app.rules import AgentStateStores, RuleEngine, RuleStore, stage
-from hagent_app.rules.python import (
+from hagent_app.pipeline.rules import AgentStateStores, RuleEngine, RuleStore, stage
+from hagent_app.pipeline.rules.python import (
     MAX_INPUT_BYTES,
     ScriptDeclined,
     parse_output,
@@ -35,7 +31,11 @@ from hagent_app.rules.python import (
     rule_uid_key,
     script_input,
 )
-from hagent_app.rules.spec import PythonAction, RuleSpec
+from hagent_app.pipeline.rules.spec import PythonAction, RuleSpec
+from hagent_app.providers.retry import RetryPolicy
+from hagent_app.router import store as router_store
+from hagent_app.router.models import InvocationRequest, InvocationResult
+from hagent_app.router.rules import RuleRequest
 from hagent_app.sandbox import service as sandbox_service
 from hagent_app.sandbox.component import SandboxComponent
 from hagent_app.sandbox.service import SCRATCH_MAX_AGE_SECONDS, EffectiveLimits, Sandbox

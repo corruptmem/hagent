@@ -21,11 +21,11 @@ import pytest
 from aiohttp.test_utils import TestClient, TestServer
 from hagent_app.agents import Agent
 from hagent_app.agents.store import delete_agent
-from hagent_app.backtest import store as backtest_store
-from hagent_app.backtest.store import Case
 from hagent_app.http import HttpServer
+from hagent_app.pipeline.backtest import store as backtest_store
+from hagent_app.pipeline.backtest.store import Case
+from hagent_app.pipeline.rules.render_pool import shared_pool
 from hagent_app.providers.errors import BudgetExceededError
-from hagent_app.rules.render_pool import shared_pool
 from hagent_app.tools import ToolContext
 from helpers.sandbox import SandboxSource, probe_or_skip
 from helpers.wait import wait_until

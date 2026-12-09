@@ -17,8 +17,8 @@ from typing import Any, cast
 import pytest
 from hagent_app.agents import Agent
 from hagent_app.agents.definition import AgentDefinition, ModelRef
-from hagent_app.turns import TurnHistory, TurnInput, TurnRunner, TurnsConfig
-from hagent_app.turns.reasoning import Replay, capture, history_messages
+from hagent_app.pipeline.turns import TurnHistory, TurnInput, TurnRunner, TurnsConfig
+from hagent_app.pipeline.turns.reasoning import Replay, capture, history_messages
 from helpers.tools import Harness, harness
 from pydantic_ai.messages import (
     CachePoint,

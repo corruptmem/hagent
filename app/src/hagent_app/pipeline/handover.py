@@ -47,8 +47,8 @@ from hagent_app.agents.models import Agent
 from hagent_app.agents.prompts import PromptSettings, effective_prompt
 from hagent_app.agents.store import find_agent
 from hagent_app.pipeline import store
-from hagent_app.rules.spec import MAX_HANDLER_INSTRUCTIONS, RuleSpec
-from hagent_app.rules.store import insert_handler
+from hagent_app.pipeline.rules.spec import MAX_HANDLER_INSTRUCTIONS, RuleSpec
+from hagent_app.pipeline.rules.store import insert_handler
 from hagent_app.storage import Database, transaction
 
 _LOG = logging.getLogger(__name__)

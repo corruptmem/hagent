@@ -426,7 +426,7 @@ async def test_a_message_never_cancels_the_work_of_a_restart_agent(
 
 
 def test_the_receiver_prompt_frames_the_message_as_peer_data() -> None:
-    from hagent_app.turns.prompt import _invocation  # noqa: PLC0415
+    from hagent_app.pipeline.turns.prompt import _invocation  # noqa: PLC0415
 
     sender = {"agent_id": "a" * 32, "agent_name": "Occupancy", "depth": 2}
     text = _invocation(

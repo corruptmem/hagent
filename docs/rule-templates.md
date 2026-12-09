@@ -154,7 +154,7 @@ A rule template is text from a model, so the sandbox limits its cost:
 ### Worker processes
 
 The app renders each template in a separate worker process
-(`rules/render_pool.py`, `rules/render_worker.py`). The worker is the hard
+(`pipeline/rules/render_pool.py`, `pipeline/rules/render_worker.py`). The worker is the hard
 limit:
 
 - The pool has up to 4 workers. A render takes an idle worker or starts a

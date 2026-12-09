@@ -19,10 +19,10 @@ from hagent_app.app import AppContext
 from hagent_app.config import Config
 from hagent_app.harness.descriptor import DESCRIPTORS, Feature, HarnessDescriptor
 from hagent_app.harness.interface import BaseHarness, HarnessRun
+from hagent_app.pipeline.turns import TurnInput, TurnResult
+from hagent_app.pipeline.turns.models import TurnRecord
 from hagent_app.router import InvocationRequest, InvocationResult, RouterComponent
 from hagent_app.router.models import CHAT_SOURCE, HARNESS_UNAVAILABLE
-from hagent_app.turns import TurnInput, TurnResult
-from hagent_app.turns.models import TurnRecord
 from helpers.tools import Harness, harness
 from helpers.wait import wait_until
 from pydantic import ValidationError

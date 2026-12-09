@@ -27,6 +27,8 @@ from hagent_app.chat import queries as chat_queries
 from hagent_app.config import Config, ConfigError
 from hagent_app.http import HttpServer
 from hagent_app.link.protocol import LinkError, parse_invoke
+from hagent_app.pipeline.turns import TurnHistory, TurnInput, TurnResult, TurnRunner
+from hagent_app.pipeline.turns.epochs import EpochChange
 from hagent_app.providers.errors import BudgetExceededError
 from hagent_app.providers.meter import OperatorTurn, current_operator, current_purpose
 from hagent_app.router import (
@@ -41,8 +43,6 @@ from hagent_app.router.models import InvocationRequest
 from hagent_app.storage import connect, migrate
 from hagent_app.storage.migrate import default_source, discover
 from hagent_app.tools import StateView
-from hagent_app.turns import TurnHistory, TurnInput, TurnResult, TurnRunner
-from hagent_app.turns.epochs import EpochChange
 from helpers.fake_ha import FakeHA
 from helpers.tools import Harness, harness
 from helpers.wait import wait_until

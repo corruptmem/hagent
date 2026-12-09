@@ -53,10 +53,10 @@ from hagent_app.code.waker import TurnOutcome
 from hagent_app.code.wakes import Wake
 from hagent_app.config import Config
 from hagent_app.ha import HAClient, StateCache
+from hagent_app.pipeline.turns.component import provider_chat_model
 from hagent_app.providers import ProvidersComponent
 from hagent_app.repos.service import RepoService
 from hagent_app.router.component import RetryingChatModels
-from hagent_app.turns.component import provider_chat_model
 from pydantic_ai._utils import _now_utc_clock
 from pydantic_ai.models._prompt_cache import LOOKBACK_SAFE_BLOCKS
 

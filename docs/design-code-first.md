@@ -2901,7 +2901,7 @@ and each later request sends it again.
 - Each JSON schema that the app applies goes through the **safe
   validator** (`app/src/hagent_app/json_schema.py`): the results of code
   (`contract.check_result`), of the pipeline (`pipeline/models.py`) and of
-  turns (`turns/runner.py`). The safe validator is a draft 2020-12
+  turns (`pipeline/turns/runner.py`). The safe validator is a draft 2020-12
   validator with these limits:
   - a `referencing.Registry` with no retrieval, and each `$ref` and
     `$dynamicRef` must be a local `#` pointer. So a schema cannot make the

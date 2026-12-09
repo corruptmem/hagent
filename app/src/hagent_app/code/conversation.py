@@ -65,7 +65,8 @@ merged wake reasons. The runner runs one Pydantic AI agent run:
 - **Update entries.** The change lines of each ``agent_toml_applied`` and
   ``agent_toml_apply_failed`` event (``code/declarations.py``) go into the
   next turn prompt as update entries, in the form of the history of
-  pipeline agents (``turns/entries.py``). The metadata of each run keeps the
+  pipeline agents (``common/history.py``, ``update_entry``). The metadata
+  of each run keeps the
   ID of the last event that its prompt shows. The next turn reads the cursor
   of the run that it continues from, so a turn that left no snapshot does
   not use up an event.
@@ -302,6 +303,7 @@ from hagent_app.code.tree_workspace import (
 )
 from hagent_app.code.waker import TurnOutcome
 from hagent_app.code.work_log import BrainWorkLogStore
+from hagent_app.common.history import update_entry
 from hagent_app.envs.store import CLIENT_UPDATED
 from hagent_app.guardrails.runtime import clear_context, start_invocation
 from hagent_app.pins import store as pin_store
@@ -328,7 +330,6 @@ from hagent_app.tools.conversation_tools import SERVICES, TURN_TOOLS, TurnServic
 from hagent_app.tools.executor import CODE_TOOL_NAMES, RENAMED_TOOLS
 from hagent_app.tools.stores import StoreError
 from hagent_app.tools.tree_tools import TREE_TOOLS
-from hagent_app.turns.entries import update_entry
 
 if TYPE_CHECKING:
     import sqlite3
@@ -348,10 +349,10 @@ if TYPE_CHECKING:
     from hagent_app.code.oneoff import OneOffRunner
     from hagent_app.code.runtime import CodeRuntime
     from hagent_app.code.wakes import Wake
+    from hagent_app.common.models import ModelFactory
     from hagent_app.repos.service import RepoService
     from hagent_app.storage import Database
     from hagent_app.tools.executor import ToolExecutor
-    from hagent_app.turns.summaries import ModelFactory
 
 # The job of each meter purpose of a side model (TASK-143,
 # ``ModelJobs``). A purpose with no job (the sub-agent helper) uses the

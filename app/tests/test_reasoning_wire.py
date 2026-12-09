@@ -14,9 +14,9 @@ from typing import Any
 
 import pytest
 from hagent_app.agents.definition import ModelRef
-from hagent_app.turns import TurnInput
-from hagent_app.turns.models import ATTACHMENT_BINARY_TYPES, Attachment
-from hagent_app.turns.reasoning import (
+from hagent_app.common.attachments import ATTACHMENT_BINARY_TYPES, Attachment
+from hagent_app.pipeline.turns import TurnInput
+from hagent_app.pipeline.turns.reasoning import (
     Replay,
     capture,
     first_request_parts,
@@ -24,7 +24,7 @@ from hagent_app.turns.reasoning import (
     refused_replay,
     supports_replay,
 )
-from hagent_app.turns.runner import user_prompt
+from hagent_app.pipeline.turns.runner import user_prompt
 from helpers.fake_providers import Reply, fixture, route
 from helpers.providers_env import ProvidersEnv
 from pydantic_ai import Agent

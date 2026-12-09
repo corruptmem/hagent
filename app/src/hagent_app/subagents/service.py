@@ -46,8 +46,8 @@ from hagent_app.tools.stores import StoreError
 if TYPE_CHECKING:
     from hagent_app.agents.definition import AgentDefinition
     from hagent_app.agents.service import AgentService
+    from hagent_app.pipeline.turns.models import TurnRecord
     from hagent_app.storage import Database
-    from hagent_app.turns.models import TurnRecord
 
 _LOG = logging.getLogger(__name__)
 

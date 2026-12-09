@@ -14,8 +14,8 @@ from hagent_app.http.errors import ApiError, json_response, read_json
 from hagent_app.router.errors import RouterNotRunningError
 
 if TYPE_CHECKING:
+    from hagent_app.pipeline.turns.models import ToolCallRecord
     from hagent_app.router.component import RouterComponent, TestOutcome
-    from hagent_app.turns.models import ToolCallRecord
 
 _ID = "{agent_id:[a-f0-9]{32}}"
 _STATUS = {"agent_not_found": 404, "definition_invalid": 422}

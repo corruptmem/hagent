@@ -38,7 +38,7 @@ Roles of a process:
   ``sandbox_uids``) outside a code worker tree, for example a
   ``sandbox.run`` call. The report gives the agent ID.
 - ``render_worker``: a template worker of the rules
-  (``hagent_app.rules.render_worker``).
+  (``hagent_app.pipeline.rules.render_worker``).
 - ``child``: another process below the app.
 - ``other``: any other process of the container, for example the s6
   supervisor.
@@ -59,7 +59,7 @@ from typing import Any
 PROC_ROOT = Path("/proc")
 CGROUP_ROOT = Path("/sys/fs/cgroup")
 _KIB = 1024
-_RENDER_MODULE = b"hagent_app.rules.render_worker"
+_RENDER_MODULE = b"hagent_app.pipeline.rules.render_worker"
 # The cgroup v2 files of one number each, by report key.
 _V2_FILES = {
     "current_bytes": "memory.current",

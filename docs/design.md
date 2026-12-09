@@ -241,8 +241,11 @@ one `Harness` object for each kind. For each invocation, the router:
 `HarnessRun` is the surface side of one invocation. The harness ends the
 invocation only through it: `finish`, `fallback` or `refuse`. It can also
 wait for the end of an HA outage (`wait_for_ha`), and free or hold the
-lane (`release`, `take_lane`). The harness never writes the invocation
-row, the result or the trace itself.
+lane (`release`, `take_lane`). It reads the input values of the agent
+(`inputs`) and the guard of the ancestors of a sub-agent (`parent_guard`).
+It records the handler chain and the agent turn (`record_chain`,
+`record_turn`), so that a stop or a cancel keeps them in the result. The
+harness never writes the invocation row, the result or the trace itself.
 
 A stop reaches the harness in two ways:
 
@@ -271,10 +274,32 @@ model call of a harness goes through the scope check, the budget, the
 meter, the tool audit and the own-write tracking. A harness gets no path
 around them.
 
-**Current state.** The code harness (`code/harness.py`) holds the
-refusal, the run, the stop and the resume of code agents. The pipeline
-harness calls the handler stage and the fallback turn, which stay in the
-router until TASK-208.2 moves them into the pipeline package. A test
+**Packages.** Each built-in harness has one package, with the name of its
+kind:
+
+- `hagent_app/code/`: the code harness. `code/harness.py` holds the
+  refusal, the run, the stop and the resume of code agents.
+- `hagent_app/pipeline/`: the pipeline harness. `pipeline/harness.py` runs
+  the handler stage and then the fallback turn. The subpackages
+  `pipeline/turns/` (the agent turn and the history in epochs),
+  `pipeline/rules/` (the handlers) and `pipeline/backtest/` (backtests,
+  trials and shadow runs) hold the rest of the pipeline code (TASK-208.2).
+
+The **common package** `hagent_app/common/` holds the helpers that the
+surface and the harnesses share: the review convention, the attachments, the
+conversation key, the update entry and the chat model factory. The
+surface and each harness can import it.
+
+**Import rule.** No harness package imports another harness package. A
+harness imports the surface and the common package only. A test
+(`tests/test_harness_imports.py`) reads every import of the harness
+packages and fails on a cross import.
+
+**Current state.** Some surface packages still import parts of the
+harnesses. Outputs, pins, environments, inspection and diagnostics import
+parts of the code harness. Other surface packages import parts of the
+pipeline harness: for example the pipeline tools, the forks and the test
+invocation of the router, the chat and the inspect reader. A test
 (`tests/test_harness_fake.py`) registers a fake third harness and runs an
 agent of it through the surface: wake, chat and stop.
 

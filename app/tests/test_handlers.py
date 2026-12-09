@@ -36,14 +36,16 @@ import pytest
 from hagent_app.agents import Agent, AgentsComponent, AgentService
 from hagent_app.agents.definition import AgentDefinition
 from hagent_app.app import App, default_components
-from hagent_app.backtest import BacktestComponent
 from hagent_app.config import DATABASE_FILE, Config
+from hagent_app.pipeline.backtest import BacktestComponent
 from hagent_app.pipeline.handover import NOTICE_KEY
 from hagent_app.pipeline.models import (
     MAX_TOOL_RESULT_CHARS,
     ModelAccess,
     cut_tool_result,
 )
+from hagent_app.pipeline.rules import RulesComponent
+from hagent_app.pipeline.turns import TurnsComponent
 from hagent_app.providers import (
     ConfigKeySource,
     Meter,
@@ -59,13 +61,11 @@ from hagent_app.providers.decisions import (
 )
 from hagent_app.providers.prices import TokenUsage
 from hagent_app.router import InvocationRequest, InvocationResult, RouterComponent
-from hagent_app.rules import RulesComponent
 from hagent_app.scheduler import SchedulerComponent
 from hagent_app.skills.component import SkillsComponent
 from hagent_app.storage import migrate
 from hagent_app.tools import ToolContext, ToolResult, ToolsComponent
 from hagent_app.tools.store_tools import SPEC_CHECKS
-from hagent_app.turns import TurnsComponent
 from helpers.agents import definition
 from helpers.fake_ha import FakeHA
 from helpers.home import populate

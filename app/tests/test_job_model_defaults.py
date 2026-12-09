@@ -18,10 +18,10 @@ import pytest
 from hagent_app.agents.definition import AgentDefinition, DefaultJob, ModelRef
 from hagent_app.agents.job_models import JobDefaults
 from hagent_app.code.capabilities import PURPOSE_JUDGE
+from hagent_app.pipeline.turns.summaries import summary_model_ref
 from hagent_app.providers.cache import NO_CACHE, CacheEntry, no_cache_settings
 from hagent_app.settings.component import SettingsComponent
 from hagent_app.settings.model import DEFAULT_JOB_MODELS
-from hagent_app.turns.summaries import summary_model_ref
 from helpers.code import CODE_DEFINITION
 from helpers.code import PLAIN_CAPABILITIES as PLAIN
 from helpers.fake_providers import Reply, fixture, route
