@@ -1,10 +1,11 @@
 ---
 id: TASK-98
 title: Remove the old private store of code agents with a migration
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - '@claude'
 created_date: '2026-12-01 22:03'
-updated_date: '2026-12-09 10:22'
+updated_date: '2026-12-09 10:54'
 labels: []
 dependencies: []
 priority: low
@@ -20,15 +21,19 @@ TASK-95 found about 25 tests that cover the private store and analysis workspace
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 No live agent reads or writes the old private store
-- [ ] #2 A timestamp migration drops the stores; the code and about 25 tests are removed
+- [x] #1 No live agent reads or writes the old private store
+- [x] #2 A timestamp migration drops the stores; the code and about 25 tests are removed
 <!-- AC:END -->
 
 ## Implementation Plan
 
 <!-- SECTION:PLAN:BEGIN -->
-1. Find what the old private store is now: retire_code_private_stores (agents/store.py, TASK-66.17), helpers/legacy.py and its 10 test files, the output_file_retired cases.
-2. Stop for an operator decision before a migration deletes data (see notes).
+Option (c), lead decision 2026-12-09:
+1. Timestamp migration: delete each knowledge store with private = 1 whose owner is a code agent (also a deleted one). First remove its attachment from each version of the owner, so that a later save does not fail with store_not_found. Expected to match zero rows.
+2. Remove retire_code_private_stores (agents/store.py), AgentService.retire_code_private_stores and its start-up call in AgentsComponent.start. Keep the _notes stores.
+3. Workspaces start-up step: remove the old analysis workspace folder of each live agent without the analysis_workspace feature.
+4. Remove helpers/legacy.py. Delete the tests that only serve the retired path; rewrite the scope tests that used a legacy store to use the private store of a pipeline agent. Keep the output_file_retired guard and its tests.
+5. Migration test, start-up step test, design-code-first sections 10/16/18, changelog fragment.
 <!-- SECTION:PLAN:END -->
 
 ## Implementation Notes
@@ -46,4 +51,12 @@ Batch 4 investigation (before the lead decision above):
 - Also open: the old analysis workspace folders <data>/workspaces/<id> of code agents. A migration cannot delete files; a start-up step can.
 
 Option (c), non-destructive and meets both ACs: a timestamp migration that deletes only stores still marked private = 1 whose owner_agent_id is a code agent (after the start-up step it should match zero rows), plus removal of retire_code_private_stores, its start-up call and the legacy tests. Note: the attachments of a store live in the definition JSON of each agent version, so a SQL migration cannot remove them; a start-up step or a definition rewrite must do it.
+
+Implemented (batch 6):
+- Migration 20261209104247_code_private_stores.sql. Both statements touch only the rows of the matched stores and their owners (no table rewrite). No revert file: the release before reads a definition without the attachment.
+- Removed: retire_code_private_stores, RetiredStore, _store_is_empty, _with_read_access, the service method and the start-up call; helpers/legacy.py; the tests: copy/edit of an old code agent with a private store, the 6 tests of the old start-up step, the own-store dry-run command test (test_code_cli), the own-store run cases of the shadow store write test.
+- Rewritten to keep scope coverage without a legacy store: test_code_shadow store cases (now all read_only refusals), test_knowledge_stores shadow test, test_code_turn_tools and test_code_cli out-of-reach store (a pipeline agent's private store), test_tool_executor other_store setup.
+- Kept: output_file_retired guard and its tests; the owner check in _shadow_store_action (it now always refuses for a code agent).
+- New: WorkspacesComponent.start removes the folder of each live agent without the analysis workspace; test test_the_start_removes_the_old_workspace_of_a_code_agent.
+- Tests: test_code_no_private_store, test_migration_code_private_stores (new), test_code_shadow, test_knowledge_stores, test_code_turn_tools, test_tool_executor, test_code_cli, test_workspace, test_migrations, test_import_cycles: 633 passed, 1 skipped (needs root), then 396 passed on the fixed files. ruff and mypy clean.
 <!-- SECTION:NOTES:END -->

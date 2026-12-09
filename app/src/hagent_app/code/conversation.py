@@ -3114,7 +3114,12 @@ class ConversationRunner:
             ),
             # The steps that a compaction removes (TASK-116).
             steps,
-            *output_limits(TOOL_RESULT_CHARS, store=self._spill_store(agent.id, rid)),
+            # TASK-215: the limits redact each result first.
+            *output_limits(
+                TOOL_RESULT_CHARS,
+                store=self._spill_store(agent.id, rid),
+                secrets=secrets,
+            ),
             Caching(),
             WarnOnCacheBusts(),
             *([] if cache_compaction else _loop_checks()),
@@ -3222,6 +3227,7 @@ class ConversationRunner:
                     plan=plan,
                     helper_model=helper_model,
                     sub_models=sub_models,
+                    secrets=secrets,
                 )
             )
         )

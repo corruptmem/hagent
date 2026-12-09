@@ -2245,7 +2245,8 @@ of the git directory, in bytes. The route runs no git.
   "warning_bytes": 536870912,
   "warning": false,
   "repack": {"time": "2026-11-29T03:00:12+00:00", "head": "<sha>",
-             "before_bytes": 9000000, "after_bytes": 2500000, "error": null}
+             "before_bytes": 9000000, "after_bytes": 2500000, "error": null},
+  "push": null
 }
 ```
 
@@ -2255,6 +2256,22 @@ of the git directory, in bytes. The route runs no git.
 | `warning_bytes` | The setting `repo_git_warning_mb` in bytes. |
 | `warning` | `true` when `git_bytes` is above `warning_bytes`. The Code tab then shows a warning. |
 | `repack` | The last repack, or `null` before the first one. `time` is when it ran, `head` the commit of `main` then, `before_bytes` and `after_bytes` the git size before and after. A failed repack has `after_bytes` `null` and the error text in `error`. |
+| `push` | The state of the push to the remote (TASK-66.11), or `null` when the repository never had a remote. See below. |
+
+The **push state** has these fields. Each time is ISO 8601 text, or `null`.
+
+| Field | Meaning |
+|---|---|
+| `url` | The remote of the last attempt. A new URL starts a new state. |
+| `pushed`, `pushed_at` | The commit of `main` that the remote holds, and the time of that push. |
+| `attempt_at` | The time of the last push attempt. |
+| `error` | The error of the last attempt, or `null` after a push that worked. It holds no secret. `public_remote: ...`: the remote is public and the operator did not set `allow_public`. `no_push_secret: ...`: the agent has no push secret. Else the error text of git. |
+| `failures`, `retry_at` | The failed attempts in a row, and the time of the next one. The delay doubles from 60 seconds to at most one hour. |
+| `visibility`, `checked_at` | `public` or `private`: the result of the last public check, and its time. |
+| `changed_at` | The time of the last change of `visibility`. |
+
+The app has no source for the remote and the push secret yet (an open
+decision of the operator), so `push` is `null` for each agent.
 
 A **repack** puts each object of the git directory into one new pack, with
 the delta compression of git, and deletes the old packs and the loose

@@ -19,6 +19,12 @@ for the next tick. A failed repack is logged, and the pass goes on with the
 next agent. Above the git size warning (setting ``repo_git_warning_mb``),
 the pass at the quiet hour logs a warning, once a day.
 
+**Push** (TASK-66.11): ``pusher`` (``repos/push.py``) pushes ``main`` of
+each code agent with a remote after each commit (``RepoService.on_commit``),
+and each maintenance pass runs ``RemotePusher.maintain`` (the daily public
+check and a nudge). ``remote`` and ``push_secret`` give the remote and the
+secret of an agent. Both default to ``None`` for each agent: no push.
+
 **Size warning** (TASK-66.21): each pass, and one pass at start, measure
 the git directory of each code agent (``size_warning``). A change of the
 warning calls ``on_size_change`` with the agent ID: the link sends the
@@ -37,6 +43,7 @@ from typing import TYPE_CHECKING, Any, Literal
 from hagent_app.agents.service import AgentReader
 from hagent_app.harness.descriptor import Feature, has
 from hagent_app.repos.api import RepoApi
+from hagent_app.repos.push import PushOptions, RemotePusher
 from hagent_app.repos.service import ROOT_DIR, RepoService
 from hagent_app.sandbox.service import SandboxUids
 from hagent_app.settings.model import DEFAULT_REPO_GIT_WARNING_MB
@@ -48,6 +55,7 @@ if TYPE_CHECKING:
 
     from hagent_app.app import AppContext
     from hagent_app.http.events import ChangeEvent, ChangeEvents
+    from hagent_app.repos.remote import PushSecret, RemoteConfig
 
 _LOG = logging.getLogger(__name__)
 _SYNC_ACTIONS = frozenset({"created", "updated"})
@@ -71,6 +79,13 @@ class ReposComponent:
         clock: Callable[[], datetime] | None = None,
     ) -> None:
         self._events = events
+        # The remote and the push secret of an agent (TASK-66.11). The
+        # sources are an open decision of the operator, so the app sets
+        # none: no agent pushes.
+        self.remote: Callable[[str], RemoteConfig | None] = lambda _id: None
+        self.push_secret: Callable[[str], PushSecret | None] = lambda _id: None
+        self.push_options = PushOptions()
+        self._pusher: RemotePusher | None = None
         # Code agents are always on (TASK-82.1).
         self._code_agents: Callable[[], bool] = lambda: True
         self._git_warning_mb = git_warning_mb or (lambda: DEFAULT_REPO_GIT_WARNING_MB)
@@ -99,12 +114,25 @@ class ReposComponent:
         """The running service, or ``None`` before start."""
         return self._service
 
+    @property
+    def pusher(self) -> RemotePusher | None:
+        """The running pusher, or ``None`` before start."""
+        return self._pusher
+
     async def start(self, ctx: AppContext) -> None:
         """Build the service, listen for changes and sync each code agent."""
         # As root, the files of the tree belong to the outer UID of the
         # agent (design-code-first 5.1). Else they keep the app UID.
         owner = SandboxUids(ctx.db).uid_for if os.geteuid() == 0 else None
         self._service = RepoService(ctx.db, ctx.config.data_dir / ROOT_DIR, owner=owner)
+        self._pusher = RemotePusher(
+            self._service,
+            # Late bound: a test sets the sources after the start.
+            remote=lambda agent_id: self.remote(agent_id),  # noqa: PLW0108
+            secret=lambda agent_id: self.push_secret(agent_id),  # noqa: PLW0108
+            options=self.push_options,
+        )
+        self._service.on_commit = self._pusher.nudge
         if self._events is not None:
             self._unsubscribe = self._events.subscribe(self._on_change)
         agents = await AgentReader(ctx.db).list_agents()
@@ -134,6 +162,9 @@ class ReposComponent:
             self._unsubscribe = None
         for task in list(self._tasks):
             await asyncio.gather(task, return_exceptions=True)
+        if self._pusher is not None:
+            await self._pusher.stop()
+            self._pusher = None
         self._service = None
 
     async def idle(self) -> None:
@@ -242,6 +273,11 @@ class ReposComponent:
                 _LOG.exception(
                     "code agent %s: the repack of the git directory failed", agent.id
                 )
+            if self._pusher is not None:
+                try:
+                    await self._pusher.maintain(agent.id)
+                except Exception:
+                    _LOG.exception("code agent %s: the push pass failed", agent.id)
         # After the repacks: a repack can bring a size below the limit.
         await self.measure()
         if quiet:

@@ -23,7 +23,6 @@ from hagent_app.tools.manage import MANAGE_TOOLS
 from hagent_app.tools.manage_change import MANAGE_CHANGE_TOOLS
 from helpers.fake_ha import FakeHA
 from helpers.home import DEV_THERMO
-from helpers.legacy import with_legacy_private_store
 from helpers.tools import Harness, harness
 from helpers.wait import wait_until
 
@@ -1626,18 +1625,11 @@ async def _peer_agent_for(h: Harness, case: Case) -> Agent:
     return probe
 
 
-async def _with_own_store(h: Harness, agent: Agent) -> Agent:
-    """The agent with a private store. A code agent has none (TASK-66.17):
-    it gets one as from an earlier version."""
-    if agent.private_store is None:
-        return await with_legacy_private_store(h.db, agent)
-    return agent
-
-
 async def _agent_for(h: Harness, case: Case) -> Agent:
     agent = await _case_agent(h, case)
     if case.args.get("store_id") == "<own>":
-        agent = await _with_own_store(h, agent)
+        # A pipeline agent: a code agent has no private store (TASK-98).
+        assert agent.private_store is not None
     return agent
 
 
@@ -1654,10 +1646,14 @@ async def _case_agent(h: Harness, case: Case) -> Agent:
     if case.setup == "other_store":
         other = await h.agent(name="Other")
         assert other.private_store is not None
-        own = await _with_own_store(h, await h.agent(name="Probe", **changes))
-        assert own.private_store is not None
+        own = await h.agent(name="Probe", **changes)
+        # A code agent has no private store (TASK-98).
         knowledge = [
-            {"store_id": own.private_store.id, "access": "read_write"},
+            *(
+                [{"store_id": own.private_store.id, "access": "read_write"}]
+                if own.private_store is not None
+                else []
+            ),
             {"store_id": other.private_store.id, "access": "read"},
         ]
         definition = own.definition.to_data()

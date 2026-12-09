@@ -9,8 +9,8 @@
 - ``GET api/agents/{id}/code/commits/{sha}`` shows one commit with its
   diff.
 - ``GET api/agents/{id}/code/changes`` shows the uncommitted changes.
-- ``GET api/agents/{id}/code/storage`` shows the git size, the warning
-  and the last repack (TASK-66.20).
+- ``GET api/agents/{id}/code/storage`` shows the git size, the warning,
+  the last repack (TASK-66.20) and the push state (TASK-66.11).
 
 With the setting ``code_agents`` off, each route gives 409
 ``code_agents_off`` and reads nothing. A pipeline agent gives 409
@@ -190,10 +190,12 @@ class RepoApi:
         return json_response(await self._call(run))
 
     async def storage(self, request: web.Request) -> web.Response:
-        """The git size, the warning and the last repack. No git runs."""
+        """The git size, the warning, the last repack and the push state
+        (TASK-66.11). No git runs."""
         service, agent_id = await self._repo(request)
         size = await service.git_size(agent_id)
         record = await service.repack_record(agent_id)
+        push = await service.push_state(agent_id)
         limit = self._warning_bytes()
         return json_response(
             {
@@ -201,6 +203,7 @@ class RepoApi:
                 "warning_bytes": limit,
                 "warning": size > limit,
                 "repack": None if record is None else record.to_json(),
+                "push": None if push is None else push.to_data(),
             }
         )
 

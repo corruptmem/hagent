@@ -1,0 +1,365 @@
+"""The push of an agent repository to its remote (TASK-66.11,
+design-code-first 21).
+
+``RemotePusher`` pushes ``main`` after each commit. ``RepoService`` calls
+``nudge`` when a commit moves ``main`` (``RepoService.on_commit``), and the
+hourly maintenance pass of ``ReposComponent`` calls ``maintain``. So a
+missed nudge heals at the next pass.
+
+Inputs: ``remote`` gives the remote of an agent (``RemoteConfig``) or
+``None``, and ``secret`` gives its push secret (``PushSecret``) or
+``None``. With no remote (the default), ``nudge`` and ``maintain`` do
+nothing: no git command runs, no task starts and no state file is written.
+
+Rules:
+
+- One push of an agent runs at a time. A nudge during a push runs one more
+  push after it.
+- The push does not hold the repository lock during the network step. It
+  waits until the lock is free (a commit or a repack ends), reads ``main``
+  under the lock, then pushes that commit.
+- A failure does not block a commit. The app keeps the error (with no
+  secret in it) and tries again after a delay that doubles with each
+  failure in a row (``BASE_DELAY`` to ``MAX_DELAY``). A nudge before the
+  retry time waits for it.
+- **Public check.** Before the first push to a URL, and then each day
+  (``CHECK_EVERY``), the app runs ``git ls-remote`` with no credential on
+  the HTTPS form of the URL (``remote.anonymous_url``). If that works, the
+  remote is public. The app pushes to a public remote only when the
+  operator sets ``allow_public``. A change of the result logs a warning
+  and sets ``changed_at``.
+- A remote with other commits refuses the push (no force). The app never
+  fetches, so the error stays until the operator acts.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import logging
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
+from typing import TYPE_CHECKING
+
+from hagent_app.repos.git import REMOTE_PROTOCOLS, GitError
+from hagent_app.repos.remote import (
+    PushSecret,
+    PushState,
+    RemoteConfig,
+    RemoteUrlError,
+    anonymous_url,
+    check_url,
+    credential,
+    load_state,
+    redact,
+    store_state,
+)
+
+if TYPE_CHECKING:
+    from pathlib import Path
+
+    from hagent_app.repos.service import RepoService
+
+_LOG = logging.getLogger(__name__)
+
+# The delay before the first retry, and the longest delay.
+BASE_DELAY = 60.0
+MAX_DELAY = 3600.0
+# The time between two public checks of one remote.
+CHECK_EVERY = timedelta(days=1)
+# The scratch folder of the credentials, under the repository root.
+SCRATCH_DIR = ".push"
+# The known hosts file of an SSH remote, in the git directory.
+KNOWN_HOSTS = "hagent-known-hosts"
+# The longest error text that the state keeps.
+ERROR_CHARS = 500
+# The errors of the state that are no git failure. They wait for the
+# operator, so they start no retry timer.
+PUBLIC_REMOTE = (
+    "public_remote: the remote is public; the app pushes to it only when the "
+    "operator sets allow_public"
+)
+NO_SECRET = "no_push_secret: the agent has no push secret"  # noqa: S105 - a message
+
+
+def _now() -> datetime:
+    return datetime.now(UTC)
+
+
+def _time(value: str | None) -> datetime | None:
+    if value is None:
+        return None
+    try:
+        return datetime.fromisoformat(value)
+    except ValueError:
+        return None
+
+
+@dataclass(frozen=True, slots=True)
+class PushOptions:
+    """The fixed parts of the pusher. Tests change them."""
+
+    protocols: Sequence[str] = REMOTE_PROTOCOLS
+    base_delay: float = BASE_DELAY
+    max_delay: float = MAX_DELAY
+    check_every: timedelta = CHECK_EVERY
+    # The public check. Off: each remote counts as private (tests).
+    public_check: bool = True
+
+
+class RemotePusher:
+    """Pushes the repository of each code agent with a remote."""
+
+    def __init__(
+        self,
+        service: RepoService,
+        *,
+        remote: Callable[[str], RemoteConfig | None],
+        secret: Callable[[str], PushSecret | None],
+        options: PushOptions | None = None,
+        clock: Callable[[], datetime] = _now,
+    ) -> None:
+        self._service = service
+        self._remote = remote
+        self._secret = secret
+        self._options = options or PushOptions()
+        self._clock = clock
+        self._busy: dict[str, asyncio.Lock] = {}
+        self._tasks: dict[str, asyncio.Task[None]] = {}
+        self._again: set[str] = set()
+        self._timers: dict[str, asyncio.TimerHandle] = {}
+
+    # ------------------------------------------------------------ triggers
+
+    def nudge(self, agent_id: str) -> None:
+        """Start a push of ``agent_id`` soon. It must not block: a commit
+        calls it."""
+        if self._config(agent_id) is None:
+            return
+        task = self._tasks.get(agent_id)
+        if task is not None and not task.done():
+            self._again.add(agent_id)
+            return
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return
+        self._tasks[agent_id] = loop.create_task(self._run(agent_id))
+
+    async def maintain(self, agent_id: str) -> None:
+        """The hourly pass: the public check when it is due, then a nudge."""
+        config = self._config(agent_id)
+        if config is None:
+            return
+        state = await self.state(agent_id)
+        checked = _time(state.checked_at) if state is not None else None
+        if checked is None or self._clock() - checked >= self._options.check_every:
+            await self.check(agent_id)
+        self.nudge(agent_id)
+
+    async def idle(self) -> None:
+        """Wait until no push runs. For tests."""
+        while any(not t.done() for t in self._tasks.values()):
+            await asyncio.gather(*self._tasks.values(), return_exceptions=True)
+
+    async def stop(self) -> None:
+        """Cancel the retry timers and wait for the running pushes."""
+        for handle in self._timers.values():
+            handle.cancel()
+        self._timers.clear()
+        self._again.clear()
+        await self.idle()
+
+    async def _run(self, agent_id: str) -> None:
+        while True:
+            self._again.discard(agent_id)
+            try:
+                await self.push(agent_id)
+            except Exception:
+                _LOG.exception("code agent %s: the push failed", agent_id)
+            if agent_id not in self._again:
+                return
+
+    # ------------------------------------------------------------- steps
+
+    def _config(self, agent_id: str) -> RemoteConfig | None:
+        """The remote of ``agent_id`` with push on, or ``None``. A URL that
+        ``check_url`` refuses counts as no remote, with an error log."""
+        try:
+            config = self._remote(agent_id)
+            if config is None or not config.push:
+                return None
+            check_url(config.url, local="file" in self._options.protocols)
+        except RemoteUrlError as err:
+            _LOG.error("code agent %s: the remote is refused: %s", agent_id, err)
+            return None
+        except Exception:
+            _LOG.exception("code agent %s: cannot read the remote", agent_id)
+            return None
+        return config
+
+    def _lock(self, agent_id: str) -> asyncio.Lock:
+        lock = self._busy.get(agent_id)
+        if lock is None:
+            lock = self._busy[agent_id] = asyncio.Lock()
+        return lock
+
+    async def state(self, agent_id: str) -> PushState | None:
+        """The stored state, or ``None`` with no repository."""
+        git_dir = self._service.paths(agent_id).git_dir
+        if not git_dir.is_dir():
+            return None
+        return await asyncio.to_thread(load_state, git_dir)
+
+    async def _save(self, git_dir: Path, state: PushState) -> None:
+        await asyncio.to_thread(store_state, git_dir, state)
+
+    async def check(self, agent_id: str) -> PushState | None:
+        """Run the public check of the remote of ``agent_id`` and store the
+        result. Return the new state, or ``None`` with no remote."""
+        config = self._config(agent_id)
+        git_dir = self._service.paths(agent_id).git_dir
+        if config is None or not git_dir.is_dir():
+            return None
+        async with self._lock(agent_id):
+            state = await self._for_url(git_dir, config)
+            state = await self._checked(agent_id, git_dir, config, state)
+            await self._save(git_dir, state)
+            return state
+
+    async def _for_url(self, git_dir: Path, config: RemoteConfig) -> PushState:
+        """The stored state, or a new state for a new URL."""
+        state = await asyncio.to_thread(load_state, git_dir)
+        if state.url != config.url:
+            return PushState(url=config.url)
+        return state
+
+    async def _checked(
+        self, agent_id: str, git_dir: Path, config: RemoteConfig, state: PushState
+    ) -> PushState:
+        """``state`` with the result of a new public check."""
+        now = self._clock().isoformat()
+        if not self._options.public_check:
+            return state.but(visibility="private", checked_at=now)
+        git = self._service.git(agent_id)
+        try:
+            with credential(None, self._scratch(), git_dir / KNOWN_HOSTS) as cred:
+                public = await git.ls_remote(
+                    anonymous_url(config.url),
+                    env=cred.env,
+                    protocols=self._options.protocols,
+                )
+        except GitError as err:
+            _LOG.warning(
+                "code agent %s: the public check of the remote failed: %s",
+                agent_id,
+                err,
+            )
+            return state
+        visibility = "public" if public else "private"
+        changed = state.changed_at
+        if state.visibility is not None and state.visibility != visibility:
+            changed = now
+            _LOG.warning(
+                "code agent %s: the remote is %s now; it was %s",
+                agent_id,
+                visibility,
+                state.visibility,
+            )
+        elif state.visibility is None and public:
+            _LOG.warning("code agent %s: the remote is public", agent_id)
+        return state.but(visibility=visibility, checked_at=now, changed_at=changed)
+
+    def _scratch(self) -> Path:
+        return self._service.root / SCRATCH_DIR
+
+    async def push(self, agent_id: str) -> PushState | None:
+        """One push attempt of ``agent_id``. Return the new state, or
+        ``None`` with no remote or no repository."""
+        config = self._config(agent_id)
+        git_dir = self._service.paths(agent_id).git_dir
+        if config is None or not git_dir.is_dir():
+            return None
+        async with self._lock(agent_id):
+            state = await self._for_url(git_dir, config)
+            retry = _time(state.retry_at)
+            now = self._clock()
+            if retry is not None and now < retry:
+                # The timer of the retry can be gone (an app restart) or
+                # early: a new one runs the push at the retry time.
+                self._schedule_retry(agent_id, (retry - now).total_seconds())
+                return state
+            if state.visibility is None:
+                state = await self._checked(agent_id, git_dir, config, state)
+            state = await self._attempt(agent_id, git_dir, config, state)
+            await self._save(git_dir, state)
+            return state
+
+    async def _attempt(
+        self, agent_id: str, git_dir: Path, config: RemoteConfig, state: PushState
+    ) -> PushState:
+        if state.visibility == "public" and not config.allow_public:
+            return state.but(error=PUBLIC_REMOTE, retry_at=None)
+        secret = self._secret(agent_id)
+        if secret is None:
+            return state.but(error=NO_SECRET, retry_at=None)
+        git = self._service.git(agent_id)
+        # Wait for a commit or a repack to end. The network step runs
+        # without the lock.
+        async with self._service.lock(agent_id):
+            head = await git.head()
+        if head is None or (head == state.pushed and state.error is None):
+            return state
+        now = self._clock()
+        try:
+            with credential(secret, self._scratch(), git_dir / KNOWN_HOSTS) as cred:
+                await git.push(
+                    config.url, env=cred.env, protocols=self._options.protocols
+                )
+        except (GitError, OSError) as err:
+            return self._failed(agent_id, state, redact(str(err), secret), now)
+        self._cancel_retry(agent_id)
+        _LOG.info("code agent %s: pushed %s to the remote", agent_id, head[:12])
+        return state.but(
+            pushed=head,
+            pushed_at=now.isoformat(),
+            attempt_at=now.isoformat(),
+            error=None,
+            failures=0,
+            retry_at=None,
+        )
+
+    def _failed(
+        self, agent_id: str, state: PushState, text: str, now: datetime
+    ) -> PushState:
+        failures = state.failures + 1
+        delay = min(
+            self._options.base_delay * 2 ** (failures - 1), self._options.max_delay
+        )
+        retry = now + timedelta(seconds=delay)
+        _LOG.warning(
+            "code agent %s: the push failed (%d in a row), next try at %s: %s",
+            agent_id,
+            failures,
+            retry.isoformat(),
+            text,
+        )
+        self._schedule_retry(agent_id, delay)
+        return state.but(
+            attempt_at=now.isoformat(),
+            error=text[:ERROR_CHARS],
+            failures=failures,
+            retry_at=retry.isoformat(),
+        )
+
+    def _schedule_retry(self, agent_id: str, delay: float) -> None:
+        self._cancel_retry(agent_id)
+        with contextlib.suppress(RuntimeError):
+            loop = asyncio.get_running_loop()
+            self._timers[agent_id] = loop.call_later(delay, self.nudge, agent_id)
+
+    def _cancel_retry(self, agent_id: str) -> None:
+        handle = self._timers.pop(agent_id, None)
+        if handle is not None:
+            handle.cancel()

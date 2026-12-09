@@ -40,7 +40,6 @@ from hagent_app.sandbox.service import effective_limits
 from hagent_app.skills_library import APP_SKILLS
 from hagent_app.tools.conversation_tools import CLI_TOOLS
 from hagent_app.tools.executor import CODE_TOOL_NAMES
-from helpers.legacy import with_legacy_private_store
 from pydantic_ai.workspaces import CommandResult
 from test_code_files import _real_runner
 from test_code_shadow import CONTROL_KITCHEN, NO_EFFECTS, _effects, _rows
@@ -290,9 +289,7 @@ async def test_the_library_in_a_command_keeps_the_rules(real: Real, live: bool) 
     channel: an out-of-scope service call, a store that the agent cannot
     reach and an agent that is no peer never get the call. By default the
     in-scope write is only recorded; HAGENT_LIVE=1 makes it real."""
-    other = await with_legacy_private_store(
-        real.h.db, await _code_agent(real, name="Other")
-    )
+    other = await real.h.agent(name="Other")
     assert other.private_store is not None
     real.h.knowledge.owners[other.private_store.id] = other.id
     agent = await _code_agent(real, tools__ha=CONTROL_KITCHEN, tools__peer=True)
@@ -316,34 +313,6 @@ async def test_the_library_in_a_command_keeps_the_rules(real: Real, live: bool) 
     entries = await _audit(real.turn, agent, "ha.call_service")
     assert {e.request["live"] for e in entries} == {live}
     assert await _rows(real.h, agent) == []
-
-
-OWN_STORE_WRITE = """\
-python - <<'EOF'
-from hagent import knowledge
-knowledge.write(store_id="STORE", path="model.md", mode="create", content="x")
-print("write ok")
-EOF
-"""
-
-
-@pytest.mark.parametrize("live", [False, True])
-async def test_a_command_records_own_store_writes_by_default(
-    real: Real, live: bool
-) -> None:
-    """A dry-run command changes no data: a write to the agent's own private
-    store is only recorded. With HAGENT_LIVE=1 it runs."""
-    agent = await with_legacy_private_store(real.h.db, await _code_agent(real))
-    assert agent.private_store is not None
-    real.h.knowledge.owners[agent.private_store.id] = agent.id
-    real.h.reset()
-    script = OWN_STORE_WRITE.replace("STORE", agent.private_store.id)
-    env = {"HAGENT_LIVE": "1"} if live else None
-    result = await _command(real, agent, script, env=env)
-    assert result.exit_code == 0, result.stderr
-    assert "write ok" in result.stdout
-    writes = _effects(real.h)["knowledge_writes"]
-    assert len(writes) == (1 if live else 0)
 
 
 HANDLER = """\

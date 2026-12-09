@@ -8,7 +8,6 @@ workspace. Pipeline agents keep both.
 from __future__ import annotations
 
 import json
-import logging
 import sqlite3
 from collections.abc import AsyncIterator
 from pathlib import Path
@@ -18,21 +17,16 @@ from typing import TYPE_CHECKING, Any, cast
 import pytest
 from aiohttp.test_utils import TestClient, TestServer
 from hagent_app.agents import Agent
-from hagent_app.agents import store as agent_store
-from hagent_app.agents.component import AgentsComponent
 from hagent_app.agents.definition import AgentDefinition
 from hagent_app.agents.models import DefinitionInvalidError
-from hagent_app.agents.store import get_agent, retire_code_private_stores
 from hagent_app.code.calls import CodeCalls
 from hagent_app.code.conversation import allowed_tools
 from hagent_app.http import ChangeEvents, HttpServer
-from hagent_app.storage import transaction
 from hagent_app.tools import ToolContext
 from hagent_app.tools.executor import CODE_TOOL_NAMES
 from hagent_app.workspace import Workspaces
 from hagent_app.workspace.component import WorkspacesComponent
 from hagent_app.workspace.output import OUTPUT_FILE_RETIRED
-from helpers.legacy import with_legacy_private_store
 from helpers.tools import Harness, harness
 
 if TYPE_CHECKING:
@@ -92,29 +86,6 @@ async def test_a_code_agent_attaches_shared_stores_under_the_store_checks(
     with pytest.raises(DefinitionInvalidError) as err:
         await _set(h, agent, knowledge=[{"store_id": "f" * 32, "access": "read"}])
     assert err.value.details[0]["type"] == "store_not_found"
-
-
-async def test_a_copy_of_an_old_code_agent_does_not_attach_its_private_store(
-    h: Harness,
-) -> None:
-    source = await with_legacy_private_store(h.db, await h.agent(kind="code"))
-    assert source.private_store is not None
-    copy = await h.agents.copy(source.id, "Copy")
-    assert copy.private_store is None
-    assert copy.definition.knowledge == ()
-    # The source keeps its store.
-    source = await h.agents.get(source.id)
-    assert source.private_store is not None
-
-
-async def test_an_old_code_agent_keeps_its_store_on_edit(h: Harness) -> None:
-    agent = await with_legacy_private_store(h.db, await h.agent(kind="code"))
-    assert agent.private_store is not None
-    agent = await _set(h, agent, instructions="New text.")
-    assert agent.private_store is not None
-    with pytest.raises(DefinitionInvalidError) as err:
-        await _set(h, agent, knowledge=[])
-    assert err.value.details[0]["type"] == "private_store_missing"
 
 
 # --------------------------------------------- AC3: no analysis workspace
@@ -215,146 +186,6 @@ async def test_no_memory_or_workspace_tool_is_offered_to_a_code_agent(
     assert result.error_code == "unknown_tool"
 
 
-# --------------------------------------- the migration of the old stores
-
-
-def _slug(name: str) -> str:
-    return name.lower().replace(" ", "_")
-
-
-def _put_item(conn: sqlite3.Connection, store_id: str) -> None:
-    with transaction(conn):
-        conn.execute(
-            "INSERT INTO knowledge_items (store_id, path, kind, version, content, "
-            "size, created_at, updated_at) VALUES (?, 'm.md', 'file', 1, 'x', 1, "
-            "'2026-01-01', '2026-01-01')",
-            (store_id,),
-        )
-
-
-def _store_row(conn: sqlite3.Connection, store_id: str) -> sqlite3.Row | None:
-    row: sqlite3.Row | None = conn.execute(
-        "SELECT private, owner_agent_id, name, description FROM knowledge_stores "
-        "WHERE id = ?",
-        (store_id,),
-    ).fetchone()
-    return row
-
-
-async def test_the_migration_deletes_an_empty_private_store(h: Harness) -> None:
-    agent = await with_legacy_private_store(h.db, await h.agent(kind="code"))
-    assert agent.private_store is not None
-    store_id, version = agent.private_store.id, agent.version
-    pipeline = await h.agent(name="Pipeline")
-    [done] = await h.agents.retire_code_private_stores()
-    assert (done.agent_id, done.store_id, done.action) == (
-        agent.id,
-        store_id,
-        "deleted",
-    )
-    after = await h.agents.get(agent.id)
-    assert after.private_store is None
-    assert after.definition.knowledge == ()
-    assert after.version == version + 1
-    assert await h.db.run(lambda c: _store_row(c, store_id)) is None
-    # A pipeline agent keeps its store.
-    assert (await h.agents.get(pipeline.id)) == pipeline
-    # A second run finds nothing to do.
-    assert await h.agents.retire_code_private_stores() == []
-
-
-async def test_the_migration_keeps_a_store_with_data_read_only(h: Harness) -> None:
-    agent = await with_legacy_private_store(h.db, await h.agent(kind="code"))
-    assert agent.private_store is not None
-    store_id = agent.private_store.id
-    await h.db.run(lambda c: _put_item(c, store_id))
-    [done] = await h.agents.retire_code_private_stores()
-    assert done.action == "kept"
-    after = await h.agents.get(agent.id)
-    assert after.private_store is None
-    [attachment] = after.definition.knowledge
-    assert (attachment.store_id, attachment.access) == (store_id, "read")
-    row = await h.db.run(lambda c: _store_row(c, store_id))
-    assert row is not None
-    assert (row["private"], row["owner_agent_id"]) == (0, None)
-    # A shared store has no "private" in its name or description.
-    assert row["name"] == f"{_slug(agent.name)}_notes"
-    assert "private" not in row["description"].lower()
-    assert agent.name in row["description"]
-    assert await h.agents.retire_code_private_stores() == []
-
-
-async def test_the_migration_gives_a_kept_store_a_free_name(h: Harness) -> None:
-    agent = await with_legacy_private_store(h.db, await h.agent(kind="code"))
-    assert agent.private_store is not None
-    store_id = agent.private_store.id
-    await h.db.run(lambda c: _put_item(c, store_id))
-    taken = f"{_slug(agent.name)}_notes"
-
-    def take_name(conn: sqlite3.Connection) -> None:
-        with transaction(conn):
-            conn.execute(
-                "INSERT INTO knowledge_stores (id, name, description, private, "
-                "created_at) VALUES (?, ?, '', 0, ?)",
-                ("e" * 32, taken, START),
-            )
-
-    await h.db.run(take_name)
-    [done] = await h.agents.retire_code_private_stores()
-    assert done.action == "kept"
-    row = await h.db.run(lambda c: _store_row(c, store_id))
-    assert row is not None
-    assert row["name"] == f"{taken}_2"
-
-
-async def test_the_migration_keeps_an_empty_store_that_another_agent_attaches(
-    h: Harness,
-) -> None:
-    agent = await with_legacy_private_store(h.db, await h.agent(kind="code"))
-    assert agent.private_store is not None
-    store_id = agent.private_store.id
-    reader = await h.agent(name="Reader")
-    reader = await _set(
-        h,
-        reader,
-        knowledge=[
-            *(a.model_dump(mode="json") for a in reader.definition.knowledge),
-            {"store_id": store_id, "access": "read"},
-        ],
-    )
-    [done] = await h.agents.retire_code_private_stores()
-    assert done.action == "kept"
-    assert await h.db.run(lambda c: _store_row(c, store_id)) is not None
-    assert (await h.agents.get(reader.id)).definition == reader.definition
-
-
-async def test_the_migration_changes_nothing_for_a_code_agent_with_no_store(
-    h: Harness,
-) -> None:
-    """The store function changes nothing for an agent with no store."""
-    agent = await h.agent(kind="code")
-    assert await h.db.run(retire_code_private_stores) == []
-    assert await h.db.run(lambda c: get_agent(c, agent.id)) == agent
-
-
-async def test_a_failure_of_the_migration_does_not_stop_the_start(
-    h: Harness, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
-) -> None:
-    legacy = await with_legacy_private_store(h.db, await h.agent(kind="code"))
-
-    def fail(conn: sqlite3.Connection) -> list[Any]:
-        msg = "a bad row"
-        raise ValueError(msg)
-
-    monkeypatch.setattr(agent_store, "retire_code_private_stores", fail)
-    component = AgentsComponent(ChangeEvents())
-    with caplog.at_level(logging.ERROR, logger="hagent_app.agents.component"):
-        await component.start(cast("AppContext", SimpleNamespace(db=h.db)))
-    assert "migration of the private stores" in caplog.text
-    # The app started: the service works, and the store is still there.
-    assert (await component.service().get(legacy.id)) == legacy
-
-
 # ------------------------------------------------- the workspace delete
 
 
@@ -389,3 +220,28 @@ async def test_the_workspace_delete_removes_the_folder_of_a_code_agent(
         response = await client.delete(f"/api/agents/{pipeline.id}/workspace")
         assert await response.json() == {"cleared": True, "entries": 1}
         assert (workspaces.base / pipeline.id).is_dir()
+
+
+async def test_the_start_removes_the_old_workspace_of_a_code_agent(
+    h: Harness, tmp_path: Path
+) -> None:
+    """TASK-98: the start removes the folder that an earlier version made
+    for a code agent. The folder of a pipeline agent stays."""
+    code_agent = await h.agent(kind="code")
+    pipeline = await h.agent(name="Pipeline")
+    base = tmp_path / "data" / "workspaces"
+    for agent in (code_agent, pipeline):
+        (base / agent.id / "knowledge").mkdir(parents=True)
+        (base / agent.id / "knowledge" / "m.md").write_text("x")
+    component = WorkspacesComponent(ChangeEvents(), default_quota_mb=lambda: 2)
+    ctx = SimpleNamespace(db=h.db, config=SimpleNamespace(data_dir=tmp_path / "data"))
+    await component.start(cast("AppContext", ctx))
+    try:
+        assert not (base / code_agent.id).exists()
+        assert (base / pipeline.id / "knowledge" / "m.md").read_text() == "x"
+        # A second start finds nothing to do.
+        await component.stop()
+        await component.start(cast("AppContext", ctx))
+        assert (base / pipeline.id / "knowledge" / "m.md").is_file()
+    finally:
+        await component.stop()

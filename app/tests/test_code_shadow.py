@@ -41,7 +41,6 @@ from hagent_app.tools.shadow import (
 )
 from helpers.agents import definition
 from helpers.code import Rig, make_rig
-from helpers.legacy import with_legacy_private_store
 from helpers.router import make_router
 from helpers.tools import Harness, harness
 from pydantic import ValidationError
@@ -201,58 +200,26 @@ async def _peer_send(h: Harness) -> tuple[Agent, dict[str, Any]]:
     return sender, {"to": receiver.id, "text": "The boiler is on."}
 
 
-async def _own_store(h: Harness) -> Agent:
-    agent = await with_legacy_private_store(
-        h.db, await h.agent(kind="code", mode="shadow")
-    )
-    assert agent.private_store is not None
-    h.knowledge.owners[agent.private_store.id] = agent.id
-    return agent
-
-
 async def _shared_store(h: Harness) -> Agent:
-    """A code agent with read_write access to a store that it does not own."""
+    """A code agent with read_write access to a store that it does not own.
+
+    A code agent has no private store (TASK-66.17, TASK-98), so each store
+    that it reaches is a store of another agent or a shared store.
+    """
     other = await h.agent(name="Other")
     assert other.private_store is not None
     h.knowledge.owners[other.private_store.id] = other.id
-    agent = await with_legacy_private_store(
-        h.db, await h.agent(kind="code", mode="shadow")
-    )
-    assert agent.private_store is not None
+    agent = await h.agent(kind="code", mode="shadow")
     return await _set_definition(
         h,
         agent,
-        knowledge=[
-            {"store_id": agent.private_store.id, "access": "read_write"},
-            {"store_id": other.private_store.id, "access": "read_write"},
-        ],
+        knowledge=[{"store_id": other.private_store.id, "access": "read_write"}],
     )
 
 
 def _shared_id(agent: Agent) -> str:
-    assert agent.private_store is not None
-    own = agent.private_store.id
-    return next(a.store_id for a in agent.definition.knowledge if a.store_id != own)
-
-
-def _own_id(agent: Agent) -> str:
-    assert agent.private_store is not None
-    return agent.private_store.id
-
-
-async def _write_own(h: Harness) -> tuple[Agent, dict[str, Any]]:
-    agent = await _own_store(h)
-    return agent, {
-        "store_id": _own_id(agent),
-        "path": "model.md",
-        "mode": "create",
-        "content": "x",
-    }
-
-
-async def _delete_own(h: Harness) -> tuple[Agent, dict[str, Any]]:
-    agent = await _own_store(h)
-    return agent, {"store_id": _own_id(agent), "path": "model.md"}
+    [attachment] = agent.definition.knowledge
+    return attachment.store_id
 
 
 async def _write_shared(h: Harness) -> tuple[Agent, dict[str, Any]]:
@@ -290,8 +257,6 @@ RECORD_CASES = [
 # them as a live call does.
 OWN_CASES = [WriteCase("output.set", _output_set, "run", "output_set")]
 STORE_CASES = [
-    WriteCase("knowledge.write", _write_own, "run", "write_own"),
-    WriteCase("knowledge.delete", _delete_own, "run", "delete_own"),
     WriteCase("knowledge.write", _write_shared, "read_only", "write_shared"),
     WriteCase("knowledge.delete", _delete_shared, "read_only", "delete_shared"),
 ]
@@ -737,22 +702,16 @@ async def test_a_large_call_keeps_its_size_only(h: Harness) -> None:
 
 
 @pytest.mark.parametrize("case", STORE_CASES, ids=lambda c: c.name)
-async def test_a_store_write_runs_on_an_own_store_only(
-    h: Harness, case: WriteCase
-) -> None:
+async def test_a_store_write_is_refused(h: Harness, case: WriteCase) -> None:
+    """A shadow code agent cannot change a store that other agents read,
+    also with read_write access. It owns no store (TASK-98)."""
     agent, args = await case.setup(h)
     h.reset()
     result = await _calls(h, agent).run(case.tool, args)
-    writes = _effects(h)["knowledge_writes"]
-    if case.outcome == "run":
-        assert result.ok, result.error
-        assert "shadow" not in (result.data or {})
-        assert [w[1] for w in writes] == [args["store_id"]]
-    else:
-        assert result.error_code == case.outcome
-        assert writes == []
-        [entry] = await h.audit.entries(agent.id)
-        assert entry.reason_code == "read_only"
+    assert result.error_code == case.outcome
+    assert _effects(h)["knowledge_writes"] == []
+    [entry] = await h.audit.entries(agent.id)
+    assert entry.reason_code == "read_only"
     assert await _rows(h, agent) == []
 
 

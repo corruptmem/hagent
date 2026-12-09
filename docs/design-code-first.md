@@ -1580,8 +1580,8 @@ the filter allows:
   invocation ID. One command makes at most `worker.tool_calls` calls and
   `worker.model_calls` model calls. The calls run one at a time.
 - **Mode.** Without `live`, a call is a dry run: reads and LLM calls run,
-  and the executor records each write and does not carry it out, also a
-  write to the agent's own private store (`ToolContext.record_own`). With
+  and the executor records each write and does not carry it out
+  (`ToolContext.record_own`). With
   `live`, the write is real, under the normal checks. The mode of the agent
   caps `live`: a shadow agent stays in shadow mode, and the current mode is
   read before each call (fail closed). The reply of a write with `live` in
@@ -2274,8 +2274,7 @@ holds the runner. The app binds it to the wake service at start.
     it, and escaped twice. It works on the parsed value before the writer
     makes its JSON. Each writer reads the list of values at each write, so
     a key that the operator adds during a run is replaced from the next
-    write on. The model still gets the tool result unchanged in the turn.
-    The next turn continues from the redacted snapshot. A value of less
+    write on. The next turn continues from the redacted snapshot. A value of less
     than 8 characters is not replaced. A file that the agent writes itself
     (memory, knowledge, the plan, the goal) gets no redaction.
 
@@ -2288,9 +2287,27 @@ holds the runner. The app binds it to the wake service at start.
       to escape, and a value split across two fields. A value with a
       prefix (`Bearer `) and a URL-safe value match as they are.
     - Prompt cache: a redacted snapshot changes the history that the next
-      turn sends. The prompt cache misses from the first redacted message.
-      This occurs only when a tool result or a message holds a secret
-      value.
+      turn sends when a model message holds a secret value. The prompt
+      cache then misses from that message. A tool result does not cause
+      this miss (TASK-215, below).
+  - Rule (TASK-215): no secret value in a tool result reaches the model.
+    `HagentOutputLimits` (`code/capabilities.py`) replaces the same values
+    in each tool result first, before its bands cut or spill the result.
+    So the model, the spill store and the brain files never hold a secret
+    value, also not a part of a value that crosses the cut to 8,000
+    characters or the preview of a spill. The rule applies to the turn, to
+    the helper agent of the sub-agents and to the tool calls of the code
+    of `run_code`, and to the message of a retry (`ModelRetry`) or a
+    failure (`ToolFailed`) of a tool. A `ToolReturn` keeps its type: its
+    value and its text content lose the values, and its metadata (which no
+    model gets) stays.
+    The replacement is the fixed text `[redacted]`. So the tool result in
+    the history has the same text in each later request, and the redacted
+    snapshot that the next turn loads holds the same text: the prompt
+    cache prefix stays stable. The capabilities run their
+    `after_tool_execute` hooks in reverse order, so the work log and the
+    step persistence, which come before the limits in the list, get the
+    redacted result too.
   - A **reset** (harness `ResetCompaction`, TASK-167) clears the history
     down to the user prompts of the current run and the newest 2 messages. It adds a notice: the
     history before this point was cleared, and the earlier work is in the
@@ -3102,9 +3119,7 @@ and each later request sends it again.
   of a module of the run tree. A command with the client library replaces
   it (section 10.4), with the same mode rules. By default it changed no data. The calls are shadow calls with
   `record_own` (`ToolContext.record_own`): reads and LLM calls run, and
-  the executor records each write and does not carry it out. This includes
-  a write to a private store of the agent from an earlier version, which a
-  shadow agent makes for real (section 16). State files are in the copy of
+  the executor records each write and does not carry it out. State files are in the copy of
   the tree, which goes away after the run. With `live`, the writes are
   real, under the normal checks. A shadow agent stays in shadow mode: the context of the turn says
   `shadow`, and the current mode is read before each call.
@@ -3811,10 +3826,8 @@ The rules of shadow mode:
     marker (TASK-146). The operator sees the would-be writes in
     `GET api/agents/{id}/shadow/writes`.
 - **Knowledge writes and state files** run for real, in the agent's own
-  repository only. A code agent has no private store (section 18). A
-  private store from an earlier version, until the start-up migration of
-  section 18 removes it, is the one store that a shadow write reaches. The
-  agent needs them to keep its model. Shared stores with write access are read-only in shadow mode
+  repository only. A code agent has no private store (section 18). The
+  agent needs them to keep its model. Each store with write access is read-only in shadow mode
   (`read_only`, the error of a store with read access only).
 - **Peer messages** are recorded with their text and not sent.
 - **Other write tools** are recorded and do not run. Each tool says what a
@@ -3914,19 +3927,20 @@ is invisible to it.
   code agent gets none, and it does not attach the private store of the
   source. The store checks (`_check_stores`) run on each edit, also for
   an agent with no private store.
-- An earlier version made a private store for each code agent. At start,
-  with the setting `code_agents` on, `retire_code_private_stores` looks
-  at each live code agent with a private store. An empty store that no
-  other live agent attaches goes, with its attachment. A store with data
-  stays: it becomes a shared store with no owner, and the agent attaches
-  it with `read` access, the name `<agent>_notes` (or the next free name)
-  and a description with no "private". So no data goes. Each changed
-  definition gets a new version. The app logs each store. The migration
-  is a clean-up, not a safety check: if it fails, its transaction rolls
-  back, the app logs the error and starts, and the next start tries
-  again.
-- After the migration deletes a store, a restore of an earlier version
-  that attaches the store fails with `store_not_found`. No data goes.
+- An earlier version made a private store for each code agent. From
+  TASK-66.17 to TASK-98 a start-up step removed these stores. It deleted
+  an empty store. It kept a store with data as a shared store with no
+  owner, the name `<agent>_notes` and `read` access. These shared stores
+  stay.
+- TASK-98 removed the start-up step. The migration
+  `20261209104247_code_private_stores` deletes each store that is still
+  private and owned by a code agent. It removes the attachment of the
+  store from each version of the owner first, so that a later save or
+  restore does not fail with `store_not_found`. After the start-up step it
+  finds no row.
+- At each start, the workspaces component removes the old analysis
+  workspace folder of each live agent with no analysis workspace (a code
+  agent).
 - A data tool with `output_file` (`knowledge.read`, `knowledge.list`,
   `ha.get_history`, `ha.get_statistics`) refuses the argument for a code
   agent with `output_file_retired` (`workspace/output.py`). The check is
@@ -4220,6 +4234,63 @@ until the switch.
   a warning, and the operator must confirm again. The app repeats the
   check each day and warns when the result changes.
 - The app never fetches from the remote (section 7.2).
+
+**As built (TASK-66.11, part).** The push machinery is in place. The
+sources of the remote and of the secret are open (see below), so no agent
+pushes yet.
+
+- `RemotePusher` (`app/src/hagent_app/repos/push.py`) pushes `main` of an
+  agent with a remote. `RepoService` calls it after each commit that
+  moves `main` (`on_commit`), and the hourly maintenance pass of the
+  repos component calls it too. So a missed call heals within an hour.
+  With no remote, it runs no git command, starts no task and writes no
+  state.
+- One push of an agent runs at a time. The push waits until the
+  repository lock is free (a commit or a repack ends) and reads `main`
+  under it. The network step runs without the lock.
+- `Git.push` and `Git.ls_remote` are internal steps: no tool can run them.
+  They name the remote by URL, so the git directory gets no remote and no
+  tracking ref. They allow only the https and ssh protocols. The push has
+  no force: a remote with other commits refuses it, and the error stays
+  until the operator acts.
+- The URL is `https://`, `ssh://` or `user@host:path`. A URL with a user
+  name (HTTPS), a password or a token is refused, because git writes the
+  URL into its error text (`repos/remote.py`, `check_url`).
+- The secret never goes on the command line, into the URL, into the git
+  configuration or into the tree. A token goes to an askpass program of
+  the app through the environment of the git process. An SSH key goes to
+  a file with mode 0600 in a new folder with mode 0700 under
+  `<data>/agents/.push`. The folder goes after each step. SSH runs with
+  `BatchMode=yes` and its own known hosts file in the git directory: the
+  first push trusts the host key, and a changed key fails each later
+  push. The app removes the secret from each error text before it keeps
+  or logs it.
+- A failure does not block a commit. The app keeps the error and tries
+  again after 60 seconds, then after a delay that doubles up to one hour.
+  An earlier commit waits for the retry time.
+- The public check runs `git ls-remote` with no credential on the HTTPS
+  form of the URL (`git@host:owner/repo` gives
+  `https://host/owner/repo`), before the first push to a URL and then
+  once a day. A public remote gets a push only when the operator sets
+  `allow_public`. A change of the result logs a warning.
+- The state is JSON in the git directory (`hagent-push.json`). The
+  storage route shows it (`docs/api.md`, "Show the git size").
+
+Open decisions of the operator:
+
+- **Secret store.** The app has no store for a push secret. The API keys
+  are settings. Where the secret lives, how the operator sets it, and if
+  the app takes a token, a deploy key or both. The store must give its
+  values to the redaction of secret values (`inspect_secrets`).
+- **Remote settings.** The URL, `push` and `allow_public` belong in the
+  definition (section 7.1) and in the `[core]` block of `agent.toml`. A new
+  definition field needs a control in the agent form.
+- **Host keys.** The first push trusts the SSH host key. The operator can
+  want a pinned key instead.
+- **A remote with other commits.** The push has no force. A force push or
+  a mirror mode is a choice of the operator.
+- **User name of a token.** The askpass gives `x-access-token` (GitHub).
+  Another host can need another name.
 
 ## 22. Build order
 

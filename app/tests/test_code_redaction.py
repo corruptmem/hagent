@@ -314,9 +314,12 @@ async def test_a_secret_in_a_large_result_never_reaches_a_brain_commit(
     agent = await rig.agent()
     outcome = await rig.turn(agent, _chat(f"Check the config, not {SECRET}"))
     assert outcome.ok, outcome.error
-    # The model got the new key: the redaction is only on the brain files.
+    # TASK-215: the model got no form of either secret in a tool result.
+    for messages, _info in rig.script.requests:
+        for part in _tool_returns(messages):
+            assert not _leaks(str(part.content).encode(), SECRET, ROTATED)
     assert any(
-        ROTATED in str(p.content) for p in _tool_returns(rig.script.requests[-1][0])
+        REDACTED in str(p.content) for p in _tool_returns(rig.script.requests[-1][0])
     )
 
     tree = rig.tree(agent)

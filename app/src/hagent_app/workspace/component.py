@@ -160,7 +160,8 @@ class WorkspacesComponent:
         return self.handle.workspaces
 
     async def start(self, ctx: AppContext) -> None:
-        """Build the workspaces and remove the folders of deleted agents."""
+        """Build the workspaces. Remove the folders of deleted agents and the
+        old folders of code agents."""
         workspaces = Workspaces(
             ctx.config.data_dir / WORKSPACES_DIR,
             self.default_quota_mb,
@@ -171,10 +172,18 @@ class WorkspacesComponent:
         self.handle.workspaces = workspaces
         if self._events is not None:
             self._unsubscribe = self._events.subscribe(self._on_change)
-        live = {a.id for a in await self._reader.list_agents()}
-        removed = await workspaces.remove_orphans(live)
+        agents = await self._reader.list_agents()
+        removed = await workspaces.remove_orphans({a.id for a in agents})
         if removed:
             _LOG.info("removed %d workspaces of deleted agents", len(removed))
+        # TASK-98: a code agent has no analysis workspace (design-code-first
+        # 18). Remove the folder that an earlier version made for it.
+        retired = 0
+        for agent in agents:
+            if not has(agent.definition, Feature.ANALYSIS_WORKSPACE):
+                retired += await workspaces.remove_folder(agent.id)
+        if retired:
+            _LOG.info("removed %d old workspaces of code agents", retired)
         # No write runs yet, so each temporary file is left over from a
         # write that the app could not finish.
         swept = await workspaces.sweep()

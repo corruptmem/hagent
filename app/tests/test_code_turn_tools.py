@@ -73,7 +73,6 @@ from hagent_app.tools.executor import CODE_TOOL_NAMES
 from hagent_app.tools.tree_tools import TREE_TOOLS
 from helpers.code import PLAIN_CAPABILITIES, make_rig
 from helpers.code import Rig as CodeRig
-from helpers.legacy import with_legacy_private_store
 from helpers.tools import Harness, harness
 from test_code_conversation import OPERATOR, FakeRuntime, Script, _chat
 from test_code_files import _calls as _turn_calls
@@ -1261,9 +1260,7 @@ def handle(invocation):
 async def test_test_invoke_never_reaches_another_store_or_agent(real: Real) -> None:
     """AC4: in a test invocation, a read of a store that the agent cannot
     reach and a message to an agent that is no peer are refused."""
-    other = await with_legacy_private_store(
-        real.h.db, await _code_agent(real, name="Other")
-    )
+    other = await real.h.agent(name="Other")
     assert other.private_store is not None
     real.h.knowledge.owners[other.private_store.id] = other.id
     agent = await _code_agent(real, tools__peer=True)

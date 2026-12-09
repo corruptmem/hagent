@@ -1,0 +1,683 @@
+"""The push of an agent repository to its remote (TASK-66.11).
+
+The tests run the settings, agents and repos components with a real git
+command. A local bare repository is the remote: the test transport allows
+the ``file`` protocol, which the app refuses. The hosts in the URLs are
+``example.invalid``.
+
+- No remote (the default): a commit starts no push, no remote step runs and
+  no state file is written.
+- After a commit, the app pushes ``main``. A nudge during a push runs one
+  more push.
+- The secret never enters the tree, the git directory, the command line,
+  the state or the logs. The credential folder goes after each step.
+- A public remote needs ``allow_public``. The daily check warns when the
+  result changes.
+- A push failure does not block a commit. The app keeps the error and tries
+  again after a delay that doubles; a nudge before the retry time waits.
+- No tool can run ``push`` or ``ls-remote``.
+"""
+
+from __future__ import annotations
+
+import logging
+import shutil
+import stat
+import subprocess
+from collections.abc import AsyncIterator, Iterator
+from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from typing import Any
+
+import aiohttp
+import pytest
+from hagent_app.agents import AgentsComponent
+from hagent_app.app import App
+from hagent_app.config import Config
+from hagent_app.http import HttpServer
+from hagent_app.repos import ReposComponent, RepoService
+from hagent_app.repos.git import APP, Git, GitError
+from hagent_app.repos.push import (
+    NO_SECRET,
+    PUBLIC_REMOTE,
+    PushOptions,
+    RemotePusher,
+)
+from hagent_app.repos.remote import (
+    PUSH_FILE,
+    PushSecret,
+    RemoteConfig,
+    RemoteUrlError,
+    anonymous_url,
+    check_url,
+    credential,
+    redact,
+)
+from hagent_app.settings import SettingsComponent
+from helpers.agents import definition
+from helpers.fake_ha import FakeHA
+from helpers.wait import wait_until
+
+GIT = shutil.which("git") or "git"
+pytestmark = pytest.mark.skipif(shutil.which("git") is None, reason="needs git")
+
+TOKEN = "github_pat_Tok3nValue0123456789abcdef"
+# A key in the shape of an SSH key file, with a neutral header.
+KEY = (
+    "-----BEGIN TEST KEY-----\nb3BlbnNzaC1rZXktdjEAAAAAkeyline\n-----END TEST KEY-----"
+)
+# The test transport: a local bare repository, never retried for long.
+LOCAL = PushOptions(protocols=("file",), base_delay=60.0, max_delay=240.0)
+
+
+class Clock:
+    def __init__(self) -> None:
+        self.now = datetime(2026, 12, 9, 12, 0, tzinfo=UTC)
+
+    def __call__(self) -> datetime:
+        return self.now
+
+
+@dataclass
+class Sources:
+    """The remote and the secret of each agent."""
+
+    remotes: dict[str, RemoteConfig] = field(default_factory=dict)
+    secrets: dict[str, PushSecret] = field(default_factory=dict)
+
+    def remote(self, agent_id: str) -> RemoteConfig | None:
+        return self.remotes.get(agent_id)
+
+    def secret(self, agent_id: str) -> PushSecret | None:
+        return self.secrets.get(agent_id)
+
+
+@dataclass
+class Rig:
+    session: aiohttp.ClientSession
+    base: str
+    repos: ReposComponent
+    tmp: Path
+    sources: Sources
+    clock: Clock
+
+    @property
+    def service(self) -> RepoService:
+        service = self.repos.service
+        assert service is not None
+        return service
+
+    async def create(self) -> str:
+        async with self.session.post(
+            self.base + "/api/agents",
+            json={"definition": definition(kind="code", name="Heating")},
+        ) as resp:
+            data = await resp.json()
+            assert resp.status == 201, data
+        await self.repos.idle()
+        return str(data["id"])
+
+    def pusher(self, options: PushOptions = LOCAL) -> RemotePusher:
+        """A pusher with the test clock, bound to the commits."""
+        pusher = RemotePusher(
+            self.service,
+            remote=self.sources.remote,
+            secret=self.sources.secret,
+            options=options,
+            clock=self.clock,
+        )
+        self.service.on_commit = pusher.nudge
+        return pusher
+
+    def bare(self, name: str = "remote.git") -> Path:
+        path = self.tmp / name
+        subprocess.run(  # noqa: S603 - fixed git command of the test
+            [GIT, "init", "--quiet", "--bare", str(path)], check=True
+        )
+        return path
+
+
+@pytest.fixture
+async def rig(fake_ha: FakeHA, tmp_path: Path) -> AsyncIterator[Rig]:
+    config = Config(ha_url=fake_ha.url, ha_token=fake_ha.token, data_dir=tmp_path)
+    http = HttpServer(host="127.0.0.1", port=0)
+    settings = SettingsComponent(http.events)
+    http.add_routes(settings.routes())
+    agents = AgentsComponent(http.events)
+    http.add_routes(agents.routes())
+    repos = ReposComponent(http.events)
+    http.add_routes(repos.routes())
+    app = App(config, [settings, agents, repos, http])
+    await app.start()
+    try:
+        async with aiohttp.ClientSession() as session:
+            yield Rig(
+                session,
+                f"http://127.0.0.1:{http.port}",
+                repos,
+                tmp_path,
+                Sources(),
+                Clock(),
+            )
+    finally:
+        await app.stop()
+
+
+def _head_of(bare: Path) -> str | None:
+    out = subprocess.run(  # noqa: S603 - fixed git command of the test
+        [GIT, f"--git-dir={bare}", "rev-parse", "--verify", "--quiet", "main"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    return out.stdout.strip() or None
+
+
+def _check_askpass(askpass: Path, tree: Path, env: dict[str, str]) -> None:
+    """The askpass program of the app: mode 0700, outside the tree, and it
+    answers the token from its environment."""
+    assert stat.S_IMODE(askpass.stat().st_mode) == 0o700
+    assert not askpass.is_relative_to(tree)
+    out = subprocess.run(  # noqa: S603 - the askpass of the app
+        [str(askpass), "Password for 'https://example.invalid': "],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout
+    assert out.strip() == TOKEN
+
+
+def _refs(git_dir: Path) -> list[str]:
+    return subprocess.run(  # noqa: S603 - fixed git command of the test
+        [GIT, f"--git-dir={git_dir}", "for-each-ref", "--format=%(refname)"],
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout.split()
+
+
+async def _commit(git: Git, n: int) -> str:
+    sha = await git.commit_files(APP, f"Turn {n}", {f"state/{n}.txt": b"x"})
+    assert sha is not None
+    return sha
+
+
+def _files(root: Path) -> Iterator[Path]:
+    return (p for p in root.rglob("*") if p.is_file() and not p.is_symlink())
+
+
+def _holders(root: Path, *secrets: str) -> list[Path]:
+    """The files under ``root`` that hold a secret or a line of it."""
+    parts = {line.strip() for s in secrets for line in s.splitlines() if line.strip()}
+    parts -= {
+        "-----BEGIN TEST KEY-----",
+        "-----END TEST KEY-----",
+    }
+    return [p for p in _files(root) if any(x.encode() in p.read_bytes() for x in parts)]
+
+
+# ------------------------------------------------- no remote (the default)
+
+
+async def test_no_remote_runs_no_remote_step(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The analogue of AC1 (the setting code_agents is gone, TASK-82.1):
+    with no remote, a commit and the maintenance pass run no remote step,
+    start no task and write no state."""
+    calls: list[str] = []
+
+    async def refuse(self: Git, url: str, **_: Any) -> bool:
+        calls.append(url)
+        raise AssertionError
+
+    monkeypatch.setattr(Git, "push", refuse)
+    monkeypatch.setattr(Git, "ls_remote", refuse)
+    agent_id = await rig.create()
+    pusher = rig.repos.pusher
+    assert pusher is not None
+    assert rig.service.on_commit == pusher.nudge
+    await _commit(rig.service.git(agent_id), 1)
+    await rig.repos.maintain()
+    assert pusher._tasks == {}
+    await pusher.idle()
+    assert calls == []
+    assert not (rig.service.paths(agent_id).git_dir / PUSH_FILE).exists()
+    async with rig.session.get(
+        f"{rig.base}/api/agents/{agent_id}/code/storage"
+    ) as resp:
+        assert (await resp.json())["push"] is None
+
+
+async def test_push_off_runs_no_remote_step(rig: Rig) -> None:
+    agent_id = await rig.create()
+    bare = rig.bare()
+    rig.sources.remotes[agent_id] = RemoteConfig(bare.as_uri(), push=False)
+    pusher = rig.pusher()
+    await _commit(rig.service.git(agent_id), 1)
+    await pusher.idle()
+    assert _head_of(bare) is None
+    assert await pusher.push(agent_id) is None
+
+
+# ------------------------------------------------------- the push
+
+
+async def test_a_commit_pushes_main(rig: Rig) -> None:
+    agent_id = await rig.create()
+    bare = rig.bare()
+    rig.sources.remotes[agent_id] = RemoteConfig(bare.as_uri(), allow_public=True)
+    rig.sources.secrets[agent_id] = PushSecret("token", TOKEN)
+    pusher = rig.pusher()
+    git = rig.service.git(agent_id)
+    sha = await _commit(git, 1)
+    await pusher.idle()
+    assert _head_of(bare) == sha
+    # Two commits during one push: the pusher pushes again after it.
+    await _commit(git, 2)
+    last = await _commit(git, 3)
+    await pusher.idle()
+    assert _head_of(bare) == last
+    state = await pusher.state(agent_id)
+    assert state is not None
+    assert (state.pushed, state.error, state.failures) == (last, None, 0)
+    # The local bare repository reads with no credential: it is public.
+    assert state.visibility == "public"
+    # No remote and no tracking ref in the git directory.
+    config = (rig.service.paths(agent_id).git_dir / "config").read_text()
+    assert "[remote" not in config
+    refs = _refs(git.git_dir)
+    assert refs == ["refs/heads/main"]
+    async with rig.session.get(
+        f"{rig.base}/api/agents/{agent_id}/code/storage"
+    ) as resp:
+        push = (await resp.json())["push"]
+    assert push["pushed"] == last
+    assert push["url"] == bare.as_uri()
+
+
+async def test_the_secret_never_leaves_the_app(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """AC2: the token is never on the command line, in the tree, in the git
+    directory, in the state or in a log. The credential folder goes."""
+    caplog.set_level(logging.DEBUG)
+    seen: list[tuple[list[str], dict[str, str]]] = []
+    spawn = Git._spawn
+
+    async def record(self: Git, args: tuple[str, ...], *a: Any, **kw: Any) -> Any:
+        env = dict(self.environment(None)) | dict(kw.get("env") or {})
+        seen.append((self.argv(*args, config=kw.get("config", ())), env))
+        if args[0] == "push":
+            _check_askpass(Path(env["GIT_ASKPASS"]), self.tree, env)
+        return await spawn(self, args, *a, **kw)
+
+    monkeypatch.setattr(Git, "_spawn", record)
+    agent_id = await rig.create()
+    bare = rig.bare()
+    rig.sources.remotes[agent_id] = RemoteConfig(bare.as_uri(), allow_public=True)
+    rig.sources.secrets[agent_id] = PushSecret("token", TOKEN)
+    pusher = rig.pusher()
+    sha = await _commit(rig.service.git(agent_id), 1)
+    await pusher.idle()
+    assert _head_of(bare) == sha
+    pushes = [(argv, env) for argv, env in seen if "push" in argv]
+    assert pushes
+    for argv, _env in seen:
+        assert not [a for a in argv if TOKEN in a]
+    # Only the push gets the token, and only in its environment.
+    assert all(TOKEN in env.values() for _argv, env in pushes)
+    assert not [
+        env for argv, env in seen if "push" not in argv and TOKEN in env.values()
+    ]
+    paths = rig.service.paths(agent_id)
+    assert _holders(paths.tree, TOKEN) == []
+    assert _holders(paths.git_dir, TOKEN) == []
+    assert _holders(bare, TOKEN) == []
+    assert TOKEN not in caplog.text
+    assert list((rig.service.root / ".push").iterdir()) == []
+
+
+async def test_a_failure_does_not_block_a_commit_and_retries(
+    rig: Rig, caplog: pytest.LogCaptureFixture
+) -> None:
+    """AC4: a push to a missing remote fails. The commit stands, the state
+    shows the error and the retry time, and the delay doubles. A nudge
+    before the retry time waits. After the remote is fixed, the next try
+    pushes."""
+    agent_id = await rig.create()
+    missing = rig.tmp / "missing.git"
+    rig.sources.remotes[agent_id] = RemoteConfig(missing.as_uri())
+    rig.sources.secrets[agent_id] = PushSecret("token", TOKEN)
+    pusher = rig.pusher(PushOptions(protocols=("file",), public_check=False))
+    git = rig.service.git(agent_id)
+    sha = await _commit(git, 1)
+    await pusher.idle()
+    assert await git.head() == sha
+    state = await pusher.state(agent_id)
+    assert state is not None
+    assert state.error is not None and "push failed" in state.error
+    assert TOKEN not in state.error
+    assert state.failures == 1
+    assert state.retry_at == (rig.clock.now + timedelta(seconds=60)).isoformat()
+    assert "the push failed (1 in a row)" in caplog.text
+    # A nudge before the retry time waits for it.
+    await _commit(git, 2)
+    await pusher.idle()
+    again = await pusher.state(agent_id)
+    assert again is not None and again.failures == 1
+    # At the retry time the push fails again: the delay doubles.
+    rig.clock.now += timedelta(seconds=61)
+    second = await pusher.push(agent_id)
+    assert second is not None and second.failures == 2
+    assert second.retry_at == (rig.clock.now + timedelta(seconds=120)).isoformat()
+    # The operator makes the remote. The next try pushes.
+    rig.bare("missing.git")
+    rig.clock.now += timedelta(seconds=121)
+    done = await pusher.push(agent_id)
+    assert done is not None
+    assert (done.error, done.failures, done.retry_at) == (None, 0, None)
+    assert _head_of(missing) == await git.head()
+    await pusher.stop()
+
+
+async def test_a_failed_push_retries_by_itself(rig: Rig) -> None:
+    """AC4 with the real clock: the retry timer pushes after the remote is
+    fixed, with no other call. A new pusher (an app restart: no timer) with
+    a stored retry time retries at that time after a nudge."""
+    agent_id = await rig.create()
+    missing = rig.tmp / "later.git"
+    rig.sources.remotes[agent_id] = RemoteConfig(missing.as_uri())
+    rig.sources.secrets[agent_id] = PushSecret("token", TOKEN)
+
+    def pusher(delay: float = 0.05) -> RemotePusher:
+        made = RemotePusher(
+            rig.service,
+            remote=rig.sources.remote,
+            secret=rig.sources.secret,
+            options=PushOptions(
+                protocols=("file",), public_check=False, base_delay=delay
+            ),
+        )
+        rig.service.on_commit = made.nudge
+        return made
+
+    first = pusher()
+    sha = await _commit(rig.service.git(agent_id), 1)
+    await first.idle()
+    state = await first.state(agent_id)
+    assert state is not None and state.failures == 1
+    rig.bare("later.git")
+    await wait_until(lambda: _head_of(missing) == sha)
+    await first.stop()
+
+    # The restart: a failure with a stored retry time 0.5 s ahead, and a
+    # new pusher with no timer. Its nudge comes before the retry time.
+    missing_two = rig.tmp / "other.git"
+    rig.sources.remotes[agent_id] = RemoteConfig(missing_two.as_uri())
+    second = pusher(0.5)
+    failed = await second.push(agent_id)
+    assert failed is not None and failed.retry_at is not None
+    await second.stop()
+    third = pusher(0.5)
+    rig.bare("other.git")
+    third.nudge(agent_id)
+    await third.idle()
+    waiting = await third.state(agent_id)
+    assert waiting is not None and waiting.pushed != sha
+    await wait_until(lambda: _head_of(missing_two) == sha)
+    await third.stop()
+
+
+async def test_the_delay_stops_at_the_maximum(rig: Rig) -> None:
+    agent_id = await rig.create()
+    rig.sources.remotes[agent_id] = RemoteConfig((rig.tmp / "none.git").as_uri())
+    rig.sources.secrets[agent_id] = PushSecret("token", TOKEN)
+    pusher = rig.pusher(
+        PushOptions(protocols=("file",), public_check=False, max_delay=240.0)
+    )
+    delays = []
+    for _ in range(5):
+        state = await pusher.push(agent_id)
+        assert state is not None and state.retry_at is not None
+        retry = datetime.fromisoformat(state.retry_at)
+        delays.append((retry - rig.clock.now).total_seconds())
+        rig.clock.now = retry
+    assert delays == [60, 120, 240, 240, 240]
+    await pusher.stop()
+
+
+async def test_no_secret_waits_for_the_operator(rig: Rig) -> None:
+    agent_id = await rig.create()
+    bare = rig.bare()
+    rig.sources.remotes[agent_id] = RemoteConfig(bare.as_uri(), allow_public=True)
+    pusher = rig.pusher()
+    state = await pusher.push(agent_id)
+    assert state is not None
+    assert (state.error, state.retry_at) == (NO_SECRET, None)
+    assert _head_of(bare) is None
+    rig.sources.secrets[agent_id] = PushSecret("token", TOKEN)
+    state = await pusher.push(agent_id)
+    assert state is not None and state.error is None
+    assert _head_of(bare) == await rig.service.git(agent_id).head()
+
+
+# -------------------------------------------------- AC3: public remote
+
+
+async def test_a_public_remote_needs_allow_public(
+    rig: Rig, caplog: pytest.LogCaptureFixture
+) -> None:
+    agent_id = await rig.create()
+    bare = rig.bare()
+    rig.sources.remotes[agent_id] = RemoteConfig(bare.as_uri())
+    rig.sources.secrets[agent_id] = PushSecret("token", TOKEN)
+    pusher = rig.pusher()
+    state = await pusher.push(agent_id)
+    assert state is not None
+    assert (state.visibility, state.error) == ("public", PUBLIC_REMOTE)
+    assert _head_of(bare) is None
+    assert "the remote is public" in caplog.text
+    # The second confirmation of the operator.
+    rig.sources.remotes[agent_id] = RemoteConfig(bare.as_uri(), allow_public=True)
+    state = await pusher.push(agent_id)
+    assert state is not None and state.error is None
+    assert _head_of(bare) == await rig.service.git(agent_id).head()
+
+
+async def test_the_daily_check_warns_when_the_visibility_changes(
+    rig: Rig, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The first check finds no repository (private). The next day the
+    repository reads with no credential (public): a warning, and the push
+    stops until the operator sets allow_public."""
+    agent_id = await rig.create()
+    path = rig.tmp / "later.git"
+    rig.sources.remotes[agent_id] = RemoteConfig(path.as_uri())
+    rig.sources.secrets[agent_id] = PushSecret("token", TOKEN)
+    pusher = rig.pusher()
+    await pusher.maintain(agent_id)
+    await pusher.idle()
+    first = await pusher.state(agent_id)
+    assert first is not None
+    assert (first.visibility, first.changed_at) == ("private", None)
+    rig.bare("later.git")
+    # Within the day, no new check.
+    rig.clock.now += timedelta(hours=1)
+    await pusher.maintain(agent_id)
+    await pusher.idle()
+    same = await pusher.state(agent_id)
+    assert same is not None and same.checked_at == first.checked_at
+    rig.clock.now += timedelta(days=1)
+    await pusher.maintain(agent_id)
+    await pusher.idle()
+    later = await pusher.state(agent_id)
+    assert later is not None
+    assert later.visibility == "public"
+    assert later.changed_at == rig.clock.now.isoformat()
+    assert later.error == PUBLIC_REMOTE
+    assert "the remote is public now; it was private" in caplog.text
+    await pusher.stop()
+
+
+async def test_a_new_url_starts_a_new_state(rig: Rig) -> None:
+    agent_id = await rig.create()
+    one, two = rig.bare("one.git"), rig.bare("two.git")
+    rig.sources.secrets[agent_id] = PushSecret("token", TOKEN)
+    pusher = rig.pusher()
+    rig.sources.remotes[agent_id] = RemoteConfig(one.as_uri(), allow_public=True)
+    assert (await pusher.push(agent_id)) is not None
+    rig.sources.remotes[agent_id] = RemoteConfig(two.as_uri(), allow_public=True)
+    state = await pusher.push(agent_id)
+    assert state is not None and state.url == two.as_uri()
+    head = await rig.service.git(agent_id).head()
+    assert _head_of(one) == head == _head_of(two)
+
+
+# ---------------------------------------------------- rules and parts
+
+
+async def test_no_tool_can_run_a_remote_step(rig: Rig) -> None:
+    agent_id = await rig.create()
+    git = rig.service.git(agent_id)
+    for args in (("push", "x", "main"), ("ls-remote", "x"), ("fetch", "x")):
+        with pytest.raises(GitError) as info:
+            await git.run(*args)
+        assert info.value.code in {"git_refused", "branch_refused"}
+
+
+async def test_a_remote_step_refuses_other_protocols(rig: Rig) -> None:
+    """The production transport allows https and ssh only."""
+    agent_id = await rig.create()
+    bare = rig.bare()
+    git = rig.service.git(agent_id)
+    assert not await git.ls_remote(bare.as_uri())
+    with pytest.raises(GitError):
+        await git.push(bare.as_uri())
+    assert _head_of(bare) is None
+
+
+def test_a_refused_url_counts_as_no_remote(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    service = RepoService(None, tmp_path)  # type: ignore[arg-type]
+    url = "https://user:secret@example.invalid/o/r.git"
+    pusher = RemotePusher(
+        service,
+        remote=lambda _id: RemoteConfig(url),
+        secret=lambda _id: None,
+    )
+    assert pusher._config("a" * 32) is None
+    assert "the remote is refused" in caplog.text
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://example.invalid/owner/repo.git",
+        "ssh://git@example.invalid/owner/repo.git",
+        "ssh://git@example.invalid:2222/owner/repo.git",
+        "git@example.invalid:owner/repo.git",
+    ],
+)
+def test_allowed_urls(url: str) -> None:
+    assert check_url(url) == url
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "",
+        "/srv/repo.git",
+        "file:///srv/repo.git",
+        "ext::sh -c touch% /tmp/x",
+        "git://example.invalid/repo.git",
+        "http://example.invalid/repo.git",
+        "https://token@example.invalid/repo.git",
+        "https://user:pass@example.invalid/repo.git",
+        "ssh://git:pass@example.invalid/repo.git",
+        "https://example.invalid/",
+        "https://example.invalid/repo.git?x=1",
+        "-uhttps://example.invalid/repo.git",
+        "https://example.invalid/re po.git",
+        "https://exa_mple.invalid/repo.git",
+    ],
+)
+def test_refused_urls(url: str) -> None:
+    with pytest.raises(RemoteUrlError):
+        check_url(url)
+
+
+def test_a_file_url_only_for_the_test_transport() -> None:
+    assert check_url("file:///srv/repo.git", local=True)
+    with pytest.raises(RemoteUrlError):
+        check_url("file://host/srv/repo.git", local=True)
+
+
+def test_the_public_check_reads_the_https_form() -> None:
+    assert (
+        anonymous_url("git@example.invalid:owner/repo.git")
+        == "https://example.invalid/owner/repo.git"
+    )
+    assert (
+        anonymous_url("ssh://git@example.invalid:2222/owner/repo.git")
+        == "https://example.invalid/owner/repo.git"
+    )
+    url = "https://example.invalid/owner/repo.git"
+    assert anonymous_url(url) == url
+
+
+def test_a_key_goes_to_a_private_file_that_goes_after_the_step(
+    tmp_path: Path,
+) -> None:
+    scratch = tmp_path / "scratch"
+    known = tmp_path / "known_hosts"
+    with credential(PushSecret("key", KEY), scratch, known) as cred:
+        command = cred.env["GIT_SSH_COMMAND"]
+        assert "BatchMode=yes" in command
+        assert "StrictHostKeyChecking=accept-new" in command
+        assert f"UserKnownHostsFile={known}" in command
+        key = Path(command.split(" -i ", 1)[1].split()[0])
+        assert key.read_text() == KEY + "\n"
+        assert stat.S_IMODE(key.stat().st_mode) == 0o600
+        assert stat.S_IMODE(key.parent.stat().st_mode) == 0o700
+        assert "GIT_ASKPASS" not in cred.env
+        assert KEY not in command
+    assert not key.exists()
+    assert list(scratch.iterdir()) == []
+
+
+def test_no_secret_gives_no_credential(tmp_path: Path) -> None:
+    with credential(None, tmp_path / "s", tmp_path / "k") as cred:
+        assert set(cred.env) == {"GIT_SSH_COMMAND"}
+        assert " -i " not in cred.env["GIT_SSH_COMMAND"]
+
+
+def test_the_folder_goes_on_an_error(tmp_path: Path) -> None:
+    scratch = tmp_path / "s"
+    with (
+        pytest.raises(RuntimeError),
+        credential(PushSecret("token", TOKEN), scratch, tmp_path / "k"),
+    ):
+        raise RuntimeError
+    assert list(scratch.iterdir()) == []
+
+
+def test_redact_removes_the_token_and_each_key_line() -> None:
+    text = f"fatal: auth {TOKEN} and b3BlbnNzaC1rZXktdjEAAAAAkeyline"
+    assert TOKEN not in redact(text, PushSecret("token", TOKEN))
+    assert "b3BlbnNzaC1rZXktdjEAAAAAkeyline" not in redact(text, PushSecret("key", KEY))
+    assert redact(text, None) == text
+
+
+def test_the_state_file_is_app_private(tmp_path: Path) -> None:
+    from hagent_app.repos.remote import PushState, load_state, store_state  # noqa: PLC0415
+
+    store_state(tmp_path, PushState(url="https://example.invalid/o/r.git"))
+    path = tmp_path / PUSH_FILE
+    assert stat.S_IMODE(path.stat().st_mode) == 0o600
+    assert load_state(tmp_path).url == "https://example.invalid/o/r.git"
+    path.write_text("not json")
+    assert load_state(tmp_path).url is None

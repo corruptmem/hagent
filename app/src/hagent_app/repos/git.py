@@ -32,6 +32,13 @@ Terms:
 - **Repack**: ``Git.repack`` puts each object of the git directory into one
   new pack (TASK-66.20, design-code-first 5.3). It removes no object:
   ``--keep-unreachable`` keeps also each object that no ref names.
+- **Remote steps** (TASK-66.11, design-code-first 21): ``Git.push`` and
+  ``Git.ls_remote`` are internal steps too. They name the remote by URL,
+  so no remote and no tracking ref goes into the configuration of the git
+  directory. They allow only the protocols that the caller names
+  (``REMOTE_PROTOCOLS``: https and ssh). The caller gives the credential
+  as environment variables and files outside the tree
+  (``repos/remote.py``), never on the command line.
 """
 
 from __future__ import annotations
@@ -44,7 +51,7 @@ import secrets
 import shutil
 import signal
 import stat
-from collections.abc import Collection, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -134,6 +141,10 @@ READ_COMMANDS = frozenset(
         "diff",
         "show",
         "ls-tree",
+        # The remote steps write nothing in the git directory: they name the
+        # remote by URL, so git keeps no tracking ref.
+        "push",
+        "ls-remote",
     }
 )
 # The subcommands that read the .gitignore files of the working tree
@@ -179,8 +190,25 @@ INTERNAL_COMMANDS = frozenset(
         "commit-tree",
         "update-ref",
         "repack",
+        "push",
+        "ls-remote",
     }
 )
+# The protocols of ``push`` and ``ls-remote``. Each other protocol (file,
+# ext, git, http) is refused (``protocol.allow=never``). A test names
+# ``file`` to push to a local bare repository.
+REMOTE_PROTOCOLS = ("https", "ssh")
+# The time limit of one push and of one ls-remote.
+PUSH_SECONDS = 120.0
+LS_REMOTE_SECONDS = 30.0
+
+
+def _protocol_config(protocols: Sequence[str]) -> tuple[str, ...]:
+    """The ``-c`` options that allow ``protocols`` only."""
+    return (
+        "protocol.allow=never",
+        *(f"protocol.{name}.allow=always" for name in protocols),
+    )
 
 
 def hardened_options(tree: Path) -> tuple[str, ...]:
@@ -386,6 +414,9 @@ class Git:
         self.home = home
         self._timeout = timeout
         self._git = git
+        # Called with the new SHA after each commit that moves ``main``
+        # (TASK-66.11: the push of the remote). It must not block.
+        self.on_commit: Callable[[str], None] | None = None
 
     def available(self) -> bool:
         """True if the git command exists."""
@@ -476,6 +507,7 @@ class Git:
         seconds: float | None = None,
         group: bool = False,
         config: Sequence[str] = (),
+        env: Mapping[str, str] | None = None,
     ) -> tuple[int, bytes, bytes]:
         """Run one command. ``data`` goes to stdin. ``index`` is the index
         file. ``internal`` allows a subcommand of ``INTERNAL_COMMANDS``
@@ -483,7 +515,8 @@ class Git:
         ``max_output`` caps stdout: see ``run``. ``seconds`` replaces the
         time limit of the runner. With ``group``, git starts in a session of
         its own, and a stop kills its whole process group. ``config`` adds
-        ``-c`` options after the hardened options."""
+        ``-c`` options after the hardened options. ``env`` adds variables to
+        the environment (the credential of a remote step)."""
         if internal:
             if not args or args[0] not in INTERNAL_COMMANDS:
                 msg = f"git {args[0] if args else ''} is not an internal step"
@@ -514,6 +547,7 @@ class Git:
                 seconds=seconds,
                 group=group,
                 config=config,
+                env=env,
             )
 
     async def _spawn(  # noqa: PLR0913 - the options of ``_exec``
@@ -527,14 +561,17 @@ class Git:
         seconds: float | None,
         group: bool,
         config: Sequence[str],
+        env: Mapping[str, str] | None = None,
     ) -> tuple[int, bytes, bytes]:
         """Start git and wait for it. ``_exec`` checks the command first."""
-        env = self.environment(author)
+        full = self.environment(author)
         if index is not None:
-            env["GIT_INDEX_FILE"] = str(index)
+            full["GIT_INDEX_FILE"] = str(index)
+        if env:
+            full |= env
         process = await asyncio.create_subprocess_exec(
             *self.argv(*args, config=config),
-            env=env,
+            env=full,
             cwd=self.home,
             stdin=asyncio.subprocess.DEVNULL
             if data is None
@@ -691,7 +728,18 @@ class Git:
         if head is None:  # pragma: no cover - a commit makes a head
             msg = "the commit made no head"
             raise GitError(msg)
+        self._committed(head)
         return head
+
+    def _committed(self, sha: str) -> None:
+        """Tell ``on_commit`` about a new commit. A failure of the callback
+        never fails the commit."""
+        if self.on_commit is None:
+            return
+        try:
+            self.on_commit(sha)
+        except Exception:
+            _LOG.exception("the commit callback failed")
 
     async def commit_files(  # noqa: PLR0913 - keyword-only options
         self,
@@ -744,6 +792,7 @@ class Git:
             "commit-tree", tree, "-p", old, "-m", message, author=author
         )
         await self._internal("update-ref", "-m", message, BRANCH_REF, new, old)
+        self._committed(new)
         try:
             if reset_index:
                 await self._internal("read-tree", BRANCH_REF)
@@ -859,6 +908,66 @@ class Git:
                 with contextlib.suppress(OSError):
                     if path.is_file() and not path.is_symlink():
                         path.unlink()
+
+    async def push(
+        self,
+        url: str,
+        *,
+        env: Mapping[str, str] | None = None,
+        config: Sequence[str] = (),
+        protocols: Sequence[str] = REMOTE_PROTOCOLS,
+        seconds: float = PUSH_SECONDS,
+    ) -> None:
+        """Push ``main`` to ``main`` of the remote at ``url`` (TASK-66.11).
+
+        No force: a remote that has other commits refuses the push. The app
+        never fetches, so it never merges them. ``env`` and ``config`` carry
+        the credential (``repos/remote.py``). Raise ``GitError``; the caller
+        removes each secret from its text.
+        """
+        args = (
+            "push",
+            "--quiet",
+            "--porcelain",
+            "--",
+            url,
+            f"{BRANCH_REF}:{BRANCH_REF}",
+        )
+        code, out, err = await self._exec(
+            args,
+            None,
+            internal=True,
+            seconds=seconds,
+            group=True,
+            config=(*_protocol_config(protocols), *config),
+            env=env,
+        )
+        self._checked(args, code, out, err)
+
+    async def ls_remote(
+        self,
+        url: str,
+        *,
+        env: Mapping[str, str] | None = None,
+        config: Sequence[str] = (),
+        protocols: Sequence[str] = REMOTE_PROTOCOLS,
+        seconds: float = LS_REMOTE_SECONDS,
+    ) -> bool:
+        """True when ``git ls-remote`` of ``url`` works with the credential
+        of ``env`` and ``config`` (none for the public check). A refusal, a
+        missing repository and a network failure all give ``False``. A time
+        limit raises ``GitError``."""
+        args = ("ls-remote", "--quiet", "--heads", "--", url)
+        code, _out, _err = await self._exec(
+            args,
+            None,
+            internal=True,
+            seconds=seconds,
+            group=True,
+            config=(*_protocol_config(protocols), *config),
+            env=env,
+        )
+        return code == 0
 
     async def tree_with(
         self,
