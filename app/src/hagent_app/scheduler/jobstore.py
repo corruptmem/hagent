@@ -23,6 +23,7 @@ run of a job at the next start (the missed-run policy then applies to it).
 
 from __future__ import annotations
 
+import contextlib
 import logging
 import pickle
 import sqlite3
@@ -44,8 +45,12 @@ _LOG = logging.getLogger(__name__)
 TABLE = "apscheduler_jobs"
 # A write that takes longer than this gets a warning (diagnostics).
 SLOW_WRITE_SECONDS = 1.0
-# The wait before the writer tries a failed write again.
+# The wait before the writer tries a failed write again. A new change does
+# not end the wait, so a permanent failure retries at this rate at most.
 RETRY_SECONDS = 1.0
+# During a streak of failed writes, the writer logs the traceback of the
+# first failure, then one warning at most each period.
+FAILURE_LOG_SECONDS = 300.0
 
 # One row: the next run time (a UTC timestamp, or None for a paused job)
 # and the pickled job state. None in the dirty map is a removal.
@@ -112,6 +117,10 @@ class _Writer:
         self._cond = threading.Condition()
         self._busy = False
         self._closed = False
+        # The count of failed writes in a row, and the time of the last log
+        # of the streak. Only the writer thread uses them.
+        self._streak = 0
+        self._last_log = 0.0
         self._thread = threading.Thread(
             target=self._run, name="scheduler-job-store", daemon=True
         )
@@ -159,6 +168,47 @@ class _Writer:
             self._busy = False
             self._cond.notify_all()
 
+    def _failed(self, batch: Batch, exc: Exception) -> None:
+        """Log a failed write: the traceback for the first failure of a
+        streak, then one short warning at most each FAILURE_LOG_SECONDS."""
+        self._streak += 1
+        now = time.monotonic()
+        if self._streak == 1:
+            self._last_log = now
+            _LOG.error(
+                "scheduler job store: the write of %d jobs failed",
+                len(batch),
+                exc_info=exc,
+            )
+        elif now - self._last_log >= FAILURE_LOG_SECONDS:
+            self._last_log = now
+            _LOG.warning(
+                "scheduler job store: the write still fails (%d failures in a row): %s",
+                self._streak,
+                exc,
+            )
+
+    def _written(self) -> None:
+        if self._streak > 1:
+            _LOG.info(
+                "scheduler job store: the write works again after %d failures",
+                self._streak,
+            )
+        self._streak = 0
+
+    def _retry_wait(self) -> bool:
+        """Wait RETRY_SECONDS after a failed write. Only the close ends the
+        wait early, not a new change. Return True if the store closed."""
+        with self._cond:
+            if not self._cond.wait_for(lambda: self._closed, RETRY_SECONDS):
+                return False
+            _LOG.warning(
+                "scheduler job store: closed after a failed write; "
+                "%d changes are not written",
+                len(self._dirty),
+            )
+            return True
+
     def _run(self) -> None:
         conn: sqlite3.Connection | None = None
         try:
@@ -171,12 +221,17 @@ class _Writer:
                     # The module function by default, so that a test can
                     # replace it (a slow commit).
                     (self._write or write_batch)(conn, batch)
-                except Exception:
-                    _LOG.exception(
-                        "scheduler job store: the write of %d jobs failed",
-                        len(batch),
-                    )
+                except Exception as exc:
                     failed = batch
+                    self._failed(batch, exc)
+                    # A new connection at the next try: the failure can come
+                    # from a broken connection.
+                    if conn is not None:
+                        with contextlib.suppress(Exception):
+                            conn.close()
+                        conn = None
+                else:
+                    self._written()
                 elapsed = time.monotonic() - started
                 if elapsed >= SLOW_WRITE_SECONDS:
                     _LOG.warning(
@@ -186,11 +241,8 @@ class _Writer:
                         elapsed,
                     )
                 self._done(failed)
-                if failed:
-                    if self._closed:
-                        return
-                    with self._cond:
-                        self._cond.wait(RETRY_SECONDS)
+                if failed and self._retry_wait():
+                    return
         finally:
             if conn is not None:
                 conn.close()
@@ -230,12 +282,16 @@ class WriteBehindJobStore(MemoryJobStore):  # type: ignore[misc]
             super().add_job(job)
 
     def add_job(self, job: Job) -> None:
+        # The row first: a job that cannot be pickled is refused as a whole
+        # (as SQLAlchemyJobStore does), not kept in memory only.
+        row = _row(job)
         super().add_job(job)
-        self._writer.put(job.id, _row(job))
+        self._writer.put(job.id, row)
 
     def update_job(self, job: Job) -> None:
+        row = _row(job)
         super().update_job(job)
-        self._writer.put(job.id, _row(job))
+        self._writer.put(job.id, row)
 
     def remove_job(self, job_id: str) -> None:
         super().remove_job(job_id)

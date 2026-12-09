@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-07 02:03'
-updated_date: '2026-12-09 08:53'
+updated_date: '2026-12-09 09:09'
 labels:
   - performance
   - app
@@ -55,4 +55,6 @@ Live evidence 2026-12-09 (live 0.5.65, up since 2026-12-07): 3 loop stalls overn
 Other blocking calls (search 2026-12-09): skills/fetch.py measured the clone size (os.walk) on the loop every 0.25 s during a skill import: moved to a thread. Not fixed here (CPU work in pydantic_ai_harness, not file I/O, and a thread does not help under the GIL): FileStepStore.save_snapshot dumps and re-parses the whole history on the loop at each model cycle; latest_snapshot validates the whole history on the loop at each turn start; the ConversationSearch tool parses and validates all kept snapshots on the loop; pipeline turn finish dumps one turn's messages. These match AC2 of this task and need a separate fix (process pool or a smaller parse).
 
 2026-12-09: the slow-commit tests run LoopWatch (0.5 s threshold): no stall with the write-behind store; with SQLAlchemyJobStore a stall whose stack names the job store commit. Remaining file I/O on the loop, not fixed here: repos/accepted.py read_record/store_record (per guard check or accept; small JSON) and the rmtree of the TemporaryDirectory in skills/fetch.py (per skill import). Commits f77342f4, 109bfbba on loop-stalls.
+
+2026-12-09 review fix round (branch loop-stalls): the stop now waits 4 s at most for the writer (below the 5 s component stop budget) and clears _RUNNING, tracker and the context before the wait, so a cancelled stop leaves no state. A failed write retries once per RETRY_SECONDS (a new change does not end the wait), opens a new connection, and logs the traceback once per failure streak, then a warning at most each 5 min. add_job and update_job pickle the job before the memory change, so a job that cannot be pickled is refused as a whole. Review check on main: the component scenario with a 2 s commit on SQLAlchemyJobStore failed with a 12.0 s loop lag; the branch passes it.
 <!-- SECTION:NOTES:END -->

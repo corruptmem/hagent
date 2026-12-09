@@ -109,8 +109,9 @@ JOB_FUNC = "hagent_app.scheduler.component:fire_job"
 TICK_SECONDS = 0.5
 PRUNE_SECONDS = 3600.0
 _CATCH_UP_LIMIT = 100_000
-# The wait for the job store writer at the stop.
-_CLOSE_SECONDS = 30.0
+# The wait for the job store writer at the stop. It must stay below the
+# stop budget of a component (``app.COMPONENT_STOP_SECONDS``, 5 s).
+_CLOSE_SECONDS = 4.0
 
 # Running components by installation ID. APScheduler stores each job with a
 # text reference to ``fire_job`` and plain keyword arguments, so a job finds
@@ -628,17 +629,27 @@ class SchedulerComponent:
         if self._scheduler is not None:
             self._scheduler.shutdown(wait=False)
             self._scheduler = None
-        if self._store is not None:
-            store_, self._store = self._store, None
-            if not await asyncio.to_thread(store_.close, _CLOSE_SECONDS):
-                _LOG.warning(
-                    "scheduler job store: the writer did not stop in %.0f s",
-                    _CLOSE_SECONDS,
-                )
+        # Clear the state before the wait for the writer: the app can cancel
+        # the stop at its time limit.
         if _RUNNING.get(self._key) is self:
             del _RUNNING[self._key]
         self.tracker = None
         self._ctx = None
+        if self._store is not None:
+            store_, self._store = self._store, None
+            await self._close_store(store_)
+
+    async def _close_store(self, store_: WriteBehindJobStore) -> None:
+        stopped = False
+        try:
+            stopped = await asyncio.to_thread(store_.close, _CLOSE_SECONDS)
+        finally:
+            if not stopped:
+                _LOG.warning(
+                    "scheduler job store: the writer did not stop in time; "
+                    "%d changes are not written",
+                    store_.pending(),
+                )
 
     @property
     def _db(self) -> Database:
