@@ -9,7 +9,7 @@ Terms:
 
 - **Marked store**: a store row with ``deleted_at``. The store API delete
   and the agent delete (``private_store`` ``delete``) set the mark. The mark
-  also sets the name to ``deleted-<id>``, so that a new store can take the
+  also sets the name to ``deleted:<id>``, so that a new store can take the
   old name at once, and removes the private owner. No query of the app
   reads a marked store: the store API, the tools and the agent definitions
   do not see it (``knowledge/service.py``, ``agents/store.py``).
@@ -180,9 +180,9 @@ async def prune_stores(
             report.batches += 1
             report.max_batch_ms = max(report.max_batch_ms, ms)
             report.add(counts)
-            await asyncio.sleep(max(pause, ms / 1000))
             if not counts or "knowledge_stores" in counts:
                 break
+            await asyncio.sleep(max(pause, ms / 1000))
         report.stores.append(store_id)
     return report
 

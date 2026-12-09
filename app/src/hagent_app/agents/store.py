@@ -809,10 +809,11 @@ def mark_store_deleted(conn: sqlite3.Connection, store_id: str, now: str) -> Non
 
     No reader of the app sees a marked store. The background prune
     (``knowledge/prune.py``) removes its rows in batches. The new name
-    ``deleted-<id>`` frees the old name, and the store loses its private
-    owner, so that the private-owner index and its check stay correct."""
+    ``deleted:<id>`` frees the old name. A store name cannot hold ``:``, so
+    no other store has the new name. The store loses its private owner, so
+    that the private-owner index and its check stay correct."""
     conn.execute(
-        "UPDATE knowledge_stores SET deleted_at = ?, name = 'deleted-' || id, "
+        "UPDATE knowledge_stores SET deleted_at = ?, name = 'deleted:' || id, "
         "private = 0, owner_agent_id = NULL, updated_at = ? WHERE id = ?",
         (now, now, store_id),
     )

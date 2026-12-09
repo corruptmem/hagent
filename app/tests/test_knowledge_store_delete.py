@@ -11,13 +11,16 @@ import asyncio
 import sqlite3
 import time
 import uuid
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable, Callable
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import pytest
 from hagent_app.agents.models import DefinitionInvalidError
+from hagent_app.knowledge import prune as prune_module
 from hagent_app.knowledge.prune import StorePrune, prune_store_batch, prune_stores
+from hagent_app.knowledge.service import KnowledgeError
+from hagent_app.manage.reader import ManageComponent
 from hagent_app.pipeline.retention import Pace
 from hagent_app.storage import Database
 from hagent_app.storage.migrate import migrate
@@ -56,6 +59,7 @@ async def test_the_mark_hides_the_store_at_once(k: KnowledgeEnv) -> None:
     store = await _create_store(k, "notes")
     store_id = store["id"]
     await k.service.put_file(store_id, "boiler.md", "# Boiler\nin the loft", None)
+    await k.service.put_file(store_id, "MAIN.md", "# Main", None)
     status, _ = await k.request("DELETE", f"/api/knowledge/stores/{store_id}")
     assert status == 200
 
@@ -73,6 +77,41 @@ async def test_the_mark_hides_the_store_at_once(k: KnowledgeEnv) -> None:
     )
     assert status == 200
     assert data["results"] == []
+    # No item read and no version read sees the store: the service, the
+    # item and history routes (the UI) and the manage read tool.
+    service = k.service
+    reads: list[Callable[[], Awaitable[Any]]] = [
+        lambda: service.read(store_id, "boiler.md", None, full=True),
+        lambda: service.read(store_id, "boiler.md", None),
+        lambda: service.version(store_id, "boiler.md", 1),
+        lambda: service.history(store_id, "boiler.md"),
+        lambda: service.file_state(store_id, "boiler.md"),
+        lambda: service.list_items(store_id),
+        lambda: service.restore(store_id, "boiler.md", 1, None),
+    ]
+    for read in reads:
+        with pytest.raises(KnowledgeError, match="the store does not exist"):
+            await read()
+    for path in (
+        f"/api/knowledge/stores/{store_id}/items/boiler.md",
+        f"/api/knowledge/stores/{store_id}/history/boiler.md",
+        f"/api/knowledge/stores/{store_id}/history/boiler.md?version=1",
+    ):
+        status, data = await k.request("GET", path)
+        assert (status, data["error"]["code"]) == (404, "not_found"), path
+    manage = ManageComponent(
+        settings=cast(Any, None),
+        catalog=cast(Any, None),
+        knowledge=k.component,
+        history=cast(Any, None),
+        rules=cast(Any, None),
+    )
+    with pytest.raises(KnowledgeError, match="the store does not exist"):
+        await manage.read_item(store_id, "boiler.md", None)
+    # The turn index of an agent (items, versions, MAIN.md) skips the store.
+    assert await k.service.items_for_index([store_id]) == {store_id: []}
+    assert await k.service.item_versions([store_id]) == {store_id: {}}
+    assert await k.service.main_files([store_id], 100) == {}
     # A write to the marked store fails.
     with pytest.raises(Exception, match="store"):
         await k.service.put_file(store_id, "new.md", "text", None)
@@ -108,7 +147,7 @@ async def test_the_agent_delete_marks_its_private_store(k: KnowledgeEnv) -> None
             store_id,
         )
     )[0]
-    assert tuple(row)[:3] == (f"deleted-{store_id}", 0, None)
+    assert tuple(row)[:3] == (f"deleted:{store_id}", 0, None)
     assert row[3] is not None
     _, data = await k.request("GET", "/api/knowledge/stores")
     assert name not in {s["name"] for s in data["stores"]}
@@ -248,34 +287,57 @@ async def test_the_final_delete_does_not_scan_the_passages(db: Database) -> None
     assert any("search_passages_store_id" in s for s in steps), steps
 
 
-async def test_other_database_work_waits_at_most_one_batch(db: Database) -> None:
-    """The lag check: while the prune deletes a store of about 25 MB, a
-    query on the database and the event loop stay responsive."""
+async def test_other_database_work_waits_at_most_one_batch(
+    db: Database, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The lag check, by order and not by wall time.
+
+    The database runs one call at a time, in the order of the calls. A probe
+    notes the count of finished batches when it asks for the database, and
+    again when its query runs. The difference is the count of batches that
+    it waited for. It must be at most one: the batch that ran when the probe
+    asked. Each batch also holds at most 16 rows. One delete of the whole
+    store (5,501 rows) fails both checks.
+    """
     gone = await db.run(_add_store)
-    await db.run(lambda c: _fill(c, gone, items=1500, versions=4, size=2000))
-    lags: list[float] = []
+    await db.run(lambda c: _fill(c, gone, items=500, versions=4, size=2000))
+    batches: list[int] = []
+    real_batch = prune_module.prune_store_batch
+
+    def counted(
+        conn: sqlite3.Connection, store_id: str, *, limit: int
+    ) -> dict[str, int]:
+        counts = real_batch(conn, store_id, limit=limit)
+        batches.append(sum(counts.values()))
+        return counts
+
+    monkeypatch.setattr(prune_module, "prune_store_batch", counted)
+    waits: list[int] = []
     loop_lags: list[float] = []
     done = asyncio.Event()
 
     async def probe() -> None:
         while not done.is_set():
-            t0 = time.perf_counter()
-            await db.run(lambda c: c.execute("SELECT COUNT(*) FROM agents").fetchone())
-            lags.append(time.perf_counter() - t0)
+            asked = len(batches)
+            ran = await db.run(lambda _c: len(batches))
+            waits.append(ran - asked)
             t1 = time.perf_counter()
-            await asyncio.sleep(0.005)
-            loop_lags.append(time.perf_counter() - t1 - 0.005)
+            await asyncio.sleep(0)
+            loop_lags.append(time.perf_counter() - t1)
 
     task = asyncio.create_task(probe())
-    report = await prune_stores(db)
+    report = await prune_stores(db, pause=0.0, pace=Pace(16, 1, 16))
     done.set()
     await task
     assert report.stores == [gone]
-    assert report.deleted["knowledge_item_versions"] == 6000
-    assert report.batches > 10
-    assert lags
-    # A query waits for at most one batch (and its own run).
-    assert max(lags) <= report.max_batch_ms / 1000 + 0.5
+    assert report.deleted["knowledge_item_versions"] == 2000
+    assert sum(batches) == sum(report.deleted.values()) == 5501
+    # Each batch held at most 16 rows.
+    assert max(batches) <= 16
+    # A query waited for at most one batch.
+    assert max(waits) <= 1
+    # The probe ran between the batches, not only before or after the prune.
+    assert sum(1 for w in waits if w == 1) >= len(batches) // 2
     # The prune runs on the database thread: the event loop stays free.
     assert max(loop_lags) < 0.5
 
@@ -287,16 +349,27 @@ async def test_the_pause_is_at_least_the_batch_time(
     await db.run(lambda c: _fill(c, gone, items=20))
     sleeps: list[float] = []
     real_sleep = asyncio.sleep
+    real_batch = prune_module.prune_store_batch
 
     async def record(seconds: float) -> None:
         sleeps.append(seconds)
         await real_sleep(0)
 
+    def slow_first(
+        conn: sqlite3.Connection, store_id: str, *, limit: int
+    ) -> dict[str, int]:
+        if not sleeps:
+            time.sleep(0.05)
+        return real_batch(conn, store_id, limit=limit)
+
     monkeypatch.setattr("hagent_app.knowledge.prune.asyncio.sleep", record)
+    monkeypatch.setattr(prune_module, "prune_store_batch", slow_first)
     report = await prune_stores(db, pause=0.01, pace=Pace(8, 1, 8))
-    assert len(sleeps) == report.batches
+    # A pause follows each batch but the last one (the store row).
+    assert len(sleeps) == report.batches - 1
     assert min(sleeps) >= 0.01
-    assert max(sleeps) >= report.max_batch_ms / 1000 - 1e-9
+    # The first batch took at least 50 ms, so its pause did too.
+    assert sleeps[0] >= 0.05
 
 
 async def test_a_restart_resumes_the_prune(tmp_path: Path) -> None:

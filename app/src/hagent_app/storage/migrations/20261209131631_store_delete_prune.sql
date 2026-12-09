@@ -17,7 +17,7 @@
 -- reads search_passages once. It rewrites no table.
 --
 -- The release before this migration does not read deleted_at. It shows a
--- marked store with the name 'deleted-<id>' until a later release prunes
+-- marked store with the name 'deleted:<id>' until a later release prunes
 -- it. So this migration needs no revert file.
 
 ALTER TABLE knowledge_stores ADD COLUMN deleted_at TEXT;

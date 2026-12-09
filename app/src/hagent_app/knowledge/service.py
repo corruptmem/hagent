@@ -541,6 +541,7 @@ def _read(  # noqa: PLR0912, PLR0913
     with_outline: bool = False,
     heading: bool = False,
 ) -> dict[str, Any]:
+    get_store(conn, store_id)
     row = _item(conn, store_id, path)
     if row is None:
         raise _not_found("the item")  # noqa: TRY003
@@ -1135,6 +1136,7 @@ class KnowledgeService:
         """One recorded version of a file, with its text."""
 
         def row(conn: sqlite3.Connection) -> dict[str, Any]:
+            get_store(conn, store_id)
             found = conn.execute(
                 "SELECT * FROM knowledge_item_versions "
                 "WHERE store_id = ? AND path = ? AND version = ?",
@@ -1161,6 +1163,7 @@ class KnowledgeService:
         """The user restores an earlier version of a file as a new version."""
 
         def restore(conn: sqlite3.Connection) -> dict[str, Any]:
+            get_store(conn, store_id)
             found = conn.execute(
                 "SELECT path, content, kind, deleted FROM knowledge_item_versions "
                 "WHERE store_id = ? AND path = ? AND version = ?",
@@ -1258,7 +1261,7 @@ class KnowledgeService:
             found = conn.execute(
                 "SELECT store_id, path FROM knowledge_items WHERE store_id IN "
                 "(SELECT value FROM json_each(?)) ORDER BY path COLLATE NOCASE",
-                (json.dumps(list(store_ids)),),
+                (json.dumps(_live_store_ids(conn, store_ids)),),
             ).fetchall()
             result: dict[str, list[str]] = {s: [] for s in store_ids}
             for r in found:
@@ -1276,7 +1279,7 @@ class KnowledgeService:
             found = conn.execute(
                 "SELECT store_id, path, version FROM knowledge_items WHERE store_id "
                 "IN (SELECT value FROM json_each(?))",
-                (json.dumps(list(store_ids)),),
+                (json.dumps(_live_store_ids(conn, store_ids)),),
             ).fetchall()
             result: dict[str, dict[str, str]] = {s: {} for s in store_ids}
             for r in found:
@@ -1301,7 +1304,11 @@ class KnowledgeService:
                 "FROM knowledge_items WHERE kind = 'file' "
                 "AND path = ? COLLATE NOCASE AND store_id IN "
                 "(SELECT value FROM json_each(?))",
-                (max(max_chars, 0), MAIN_FILE, json.dumps(list(store_ids))),
+                (
+                    max(max_chars, 0),
+                    MAIN_FILE,
+                    json.dumps(_live_store_ids(conn, store_ids)),
+                ),
             ).fetchall()
             return {
                 r["store_id"]: MainFile(
