@@ -98,6 +98,8 @@ if TYPE_CHECKING:
     from pydantic_ai.models import Model
     from pydantic_ai_harness.planning import PlanItem, PlanStore
 
+    from hagent_app.code.outcomes import OutcomeKind
+
 _LOG = logging.getLogger(__name__)
 
 # The wake reasons outside the goal: a turn with one of them is an answer
@@ -659,6 +661,9 @@ class GoalState:
     write_error: str | None = None
     # The operator got a report of a failed goal write in this turn.
     write_reported: bool = False
+    # Records each verdict of the judge with the turn and its model
+    # (TASK-224, ``code/outcomes.py``), or ``None``.
+    record: Callable[[OutcomeKind], None] | None = None
     # Serialises the saves of the turn, so that the newest goal is the last
     # write (TASK-148): the goal tools can run in parallel.
     _save_lock: asyncio.Lock = field(default_factory=asyncio.Lock, repr=False)
@@ -689,6 +694,7 @@ class GoalState:
         side_model: Callable[[str], Model] | None = None,
         answer: bool = False,
         operator_link: GoalOperator | None = None,
+        record: Callable[[OutcomeKind], None] | None = None,
     ) -> GoalState:
         """Load the goal file at the start of a turn. A change of the
         operator instructions marks the goal stale. ``resumed_at``: the time
@@ -699,7 +705,8 @@ class GoalState:
         ``GoalOperator.answered`` also checks the stall pin: a reply or an
         unpin of the operator ends the escalation.
         ``answer``: the turn is an answer turn. ``operator_link``: the link
-        to the operator (``GoalOperator``)."""
+        to the operator (``GoalOperator``). ``record``: records each
+        verdict of the judge (TASK-224)."""
         data = await asyncio.to_thread(brain.read_goal, tree)
         goal = load(data)
         state = cls(
@@ -713,6 +720,7 @@ class GoalState:
             side_model=side_model,
             answer=answer,
             operator_link=operator_link,
+            record=record,
         )
         if plan is not None:
             state.plan_before = [i.model_copy() for i in await turn_plan(plan)]
@@ -1257,6 +1265,7 @@ class GoalState:
         self.judged_now = True
         if self.side_model is None:
             goal.event(self._at(), self.turn, "verify_failed", "no judge model")
+            self._record("failed")
             await self.save()
             return None
         prompt = await asyncio.to_thread(self._judge_prompt, goal, claim)
@@ -1274,6 +1283,7 @@ class GoalState:
             # The budget error is a provider error of the app and ends the
             # turn: the next turn claims again.
             goal.event(self._at(), self.turn, "verify_failed", str(err)[:500])
+            self._record("failed")
             await self.save()
             return None
         found = {c.id: c for c in out.criteria}
@@ -1288,6 +1298,7 @@ class GoalState:
             for c in goal.criteria
         ]
         accepted = out.faithful and all(v.met for v in verdicts)
+        self._record("accepted" if accepted else "rejected")
         at = self._at()
         summary = (
             out.summary
@@ -1327,6 +1338,10 @@ class GoalState:
                 + out.faithful_reason
             )
         return "The verifier rejected the claim:\n" + "\n".join(lines)
+
+    def _record(self, kind: OutcomeKind) -> None:
+        if self.record is not None:
+            self.record(kind)
 
     def _judge_prompt(self, goal: GoalFile, claim: Claim) -> str:
         """The prompt of the judge: the operator instructions, the goal, the

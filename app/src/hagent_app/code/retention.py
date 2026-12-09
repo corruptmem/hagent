@@ -31,6 +31,8 @@ The rules, with the fields of the ``code_retention`` setting:
   cost.
 - ``code_turn_tool_calls``: the turn started more than ``trace_days``
   ago, or the turn goes.
+- ``code_goal_outcomes`` (TASK-224): the verdicts of the goal verifier and
+  the reviews of the trajectory judge go with their turn.
 - ``code_turns``, with ``code_turn_chats`` and the turn row of
   ``invocations``: older than ``turn_days``, or past the newest
   ``turns_per_agent`` turns of the agent.
@@ -530,7 +532,8 @@ def prune_turn_batch(conn: sqlite3.Connection, agent_id: str, target: int) -> in
     """Delete the next turns of an agent up to the turn ``target``, at most
     ``TURN_BATCH``, with their chat links, their tool call index, their
     posts, their invocation rows and the chat messages that they
-    answered. A pinned turn stays. Return the count of deleted
+    answered, and their goal outcomes (TASK-224). A pinned turn stays.
+    Return the count of deleted
     turns, or -1 when the batch only moved the mark."""
     with transaction(conn):
         mark, calls = marks(conn, agent_id)
@@ -580,6 +583,11 @@ def prune_turn_batch(conn: sqlite3.Connection, agent_id: str, target: int) -> in
             )
             conn.execute(
                 "DELETE FROM code_turn_tool_calls WHERE invocation_id IN"
+                " (SELECT value FROM json_each(?))",
+                (invocation_ids,),
+            )
+            conn.execute(
+                "DELETE FROM code_goal_outcomes WHERE invocation_id IN"
                 " (SELECT value FROM json_each(?))",
                 (invocation_ids,),
             )

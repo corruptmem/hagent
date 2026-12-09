@@ -103,6 +103,21 @@ export interface ModelUsage {
     first: string | null;
     last: string | null;
   }[];
+  /** The goal outcomes of the turns on the model (TASK-224), or null.
+   * Each rate is null below 20 verdicts or judged turns. */
+  outcomes?: {
+    goal_verifier: {
+      verdicts: number;
+      failed: number;
+      acceptance_rate: number | null;
+    };
+    trajectory_judge: {
+      reviews: number;
+      judged_turns: number;
+      steers: number;
+      steers_per_turn: number | null;
+    };
+  } | null;
 }
 
 /** GET api/models/catalogue: the model catalogue. */

@@ -268,6 +268,7 @@ from hagent_app.code.message_model import (
     with_chat_model,
 )
 from hagent_app.code.message_model import usable as message_model_usable
+from hagent_app.code.outcomes import OutcomeRecorder, write_rows
 from hagent_app.code.plan_archive import ArchivePlanStore, archive_prompt, plan_data
 from hagent_app.code.precompaction import EVENT as CACHE_EVENT
 from hagent_app.code.precompaction import (
@@ -2462,6 +2463,14 @@ class ConversationRunner:
         hidden = await self._hidden(agent.id)
         plan = await self._load_plan(agent, tree, turn_id=turn_id)
         operator = await repos.operator_instructions(agent)
+        # The verdicts of the goal verifier and the reviews of the trajectory
+        # judge, with the turn and its model (TASK-224).
+        outcomes = OutcomeRecorder(
+            rid,
+            agent.definition.models.chat.provider,
+            agent.definition.models.chat.model,
+            self.parts.now,
+        )
         goal = await self._goal(
             agent,
             tree,
@@ -2470,6 +2479,7 @@ class ConversationRunner:
             operator=operator,
             decided=operator_decided(wake),
             invocation_id=rid,
+            outcomes=outcomes,
             # A turn that answers the operator or another reason outside
             # the goal ends with its answer (TASK-118, lead decision).
             answer=bool(ANSWER_REASONS & set(wake.kinds())),
@@ -2498,6 +2508,7 @@ class ConversationRunner:
             guard=guard,
             previous_model=history.model,
             facts=await self._menu_facts(),
+            outcomes=outcomes,
         )
         error: str | None = None
         request_id: str | None = None
@@ -2536,6 +2547,7 @@ class ConversationRunner:
         except asyncio.CancelledError:
             # The trace keeps the calls of a stopped turn too (review B4).
             await asyncio.shield(self._save_tool_calls(rid, captured))
+            await asyncio.shield(self._save_outcomes(outcomes))
             raise
         except UsageLimitExceeded as err:
             error = f"limit: {err}"
@@ -2571,6 +2583,7 @@ class ConversationRunner:
             (None, False) if goal is None else await goal.end(ok=ok, runaway=runaway)
         )
         await self._save_tool_calls(rid, captured)
+        await self._save_outcomes(outcomes)
         await _guard_drain(guard)
         if plan is not None:
             await self._save_plan(agent.id, tree, plan)
@@ -2808,13 +2821,15 @@ class ConversationRunner:
         decided: frozenset[str] = frozenset(),
         answer: bool = False,
         invocation_id: str | None = None,
+        outcomes: OutcomeRecorder | None = None,
     ) -> GoalState | None:
         """The goal of the turn (TASK-100), or ``None`` with the ``goal``
         capability off. It loads ``.hagent/goal.json``: a change of the
         operator instructions (``operator``, the operator section of
         ``AGENTS.md``) marks the goal stale. A "Resume goal" of the
         operator or a reply to the stall pin (``decided``) ends an
-        escalation."""
+        escalation. ``outcomes``: records the verdicts of the goal verifier
+        (TASK-224)."""
         definition = agent.definition
         if not capabilities_of(agent.id).goal:
             return None
@@ -2837,6 +2852,7 @@ class ConversationRunner:
             plan=plan,
             answer=answer,
             operator_link=self._goal_operator(agent, invocation_id, turn_id),
+            record=None if outcomes is None else outcomes.add,
         )
 
     def _goal_operator(
@@ -2899,6 +2915,19 @@ class ConversationRunner:
             )
         except Exception:
             _LOG.exception("the tool calls of turn %s were not stored", rid)
+
+    async def _save_outcomes(self, outcomes: OutcomeRecorder) -> None:
+        """Store the goal outcomes of the turn (TASK-224). A failure is
+        logged: the turn goes on."""
+        rows = outcomes.take()
+        if not rows:
+            return
+        try:
+            await self.parts.db.run(lambda c: write_rows(c, rows))
+        except Exception:
+            _LOG.exception(
+                "the goal outcomes of turn %s were not stored", outcomes.invocation_id
+            )
 
     async def _save_history_commit(self, turn_id: int, commit: str | None) -> None:
         """Store the brain commit that holds the run of the turn ``turn_id``
@@ -3093,6 +3122,7 @@ class ConversationRunner:
         guard: GuardHooks | None = None,
         previous_model: dict[str, Any] | None = None,
         facts: Callable[[str, str], str | None] | None = None,
+        outcomes: OutcomeRecorder | None = None,
     ) -> ModelAgent[None, str]:
         definition = agent.definition
         metadata = {
@@ -3286,6 +3316,7 @@ class ConversationRunner:
                     goal=goal.instructions if goal_on and goal else "",
                     verify=goal.verify if goal_on and goal else None,
                     judge_focus=judge_focus(goal.goal if goal_on and goal else None),
+                    on_verdict=None if outcomes is None else outcomes.judge_verdict,
                     plan=plan,
                     helper_model=helper_model,
                     sub_models=sub_models,
