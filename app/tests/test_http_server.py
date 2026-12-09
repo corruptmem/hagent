@@ -154,6 +154,7 @@ async def test_default_components_serve_the_api(
         "envs",
         "code",
         "code_retention",
+        "pipeline_retention",
         "tools",
         "knowledge",
         "skills",

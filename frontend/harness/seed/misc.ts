@@ -807,6 +807,8 @@ const SETTING_DEFAULTS: SettingValues = {
     trace_days: 30,
     shadow_write_days: 30,
   },
+  pipeline_retention: { turn_days: 30, turns_per_agent: 2000 },
+  database_warning_mb: 4096,
 };
 
 /** The general settings (TASK-208.4); each other setting belongs to the
@@ -821,6 +823,7 @@ const GENERAL_SETTINGS = [
   "cache_lifetime_overrides",
   "no_agent_daily_budget_usd",
   "pin_notify",
+  "database_warning_mb",
 ];
 
 /** The scopes of the settings, as `GET api/settings` gives them. */
@@ -966,6 +969,15 @@ export const DIAGNOSTICS: DiagnosticsStatus = {
     traced_bytes: null,
     traced_peak_bytes: null,
     overhead_bytes: null,
+  },
+  database: {
+    file_bytes: 2400 * MIB,
+    wal_bytes: 12 * MIB,
+    used_bytes: 1800 * MIB,
+    free_bytes: 600 * MIB,
+    page_size: 4096,
+    large: false,
+    warning_mb: 4096,
   },
 };
 

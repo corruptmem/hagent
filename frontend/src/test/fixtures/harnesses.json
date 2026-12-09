@@ -35,7 +35,8 @@
         "sandbox_limits",
         "sandbox_min_free_disk_mb",
         "rule_backtest_cases",
-        "rule_backtest_seconds"
+        "rule_backtest_seconds",
+        "pipeline_retention"
       ],
       "available": true,
       "unavailable_reason": null

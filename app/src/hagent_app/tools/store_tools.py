@@ -499,7 +499,12 @@ class MemoryReadTurn(Tool):
         full = output_file is not None
         record = await _history(env).read_turn(ctx.agent.id, turn_id, full=full)
         if record is None:
-            raise ScopeDeniedError("not_owner", "the turn does not belong to the agent")
+            # The owner check passed by the history entry: the retention
+            # deleted the turn (TASK-219).
+            raise ScopeDeniedError(
+                "turn_pruned",
+                "the retention deleted this turn; its history entry holds its summary",
+            )
         if output_file is None:
             return record
         record = redacted(env, record)

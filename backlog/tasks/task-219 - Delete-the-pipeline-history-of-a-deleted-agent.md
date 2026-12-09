@@ -1,9 +1,11 @@
 ---
 id: TASK-219
 title: Delete the pipeline history of a deleted agent
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - '@claude'
 created_date: '2026-12-09 08:51'
+updated_date: '2026-12-09 09:37'
 labels:
   - app
   - storage
@@ -20,7 +22,29 @@ Found live 2026-12-09: hagent.db was 12 GB, and 9.2 GB of it was the pipeline tu
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Deleting an agent removes its pipeline turns, turn tool calls, turn compactions and history entries in the background (test)
-- [ ] #2 Pipeline turns of live agents have an age and per-agent cap rule with defaults (test)
-- [ ] #3 Diagnostics show the database size; a repair issue warns above a threshold (test)
+- [x] #1 Deleting an agent removes its pipeline turns, turn tool calls, turn compactions and history entries in the background (test)
+- [x] #2 Pipeline turns of live agents have an age and per-agent cap rule with defaults (test)
+- [x] #3 Diagnostics show the database size; a repair issue warns above a threshold (test)
 <!-- AC:END -->
+
+## Implementation Plan
+
+<!-- SECTION:PLAN:BEGIN -->
+1. New module pipeline/retention.py: a background prune (component, hourly, first run 5 min after start, woken after an agent delete) in short adaptive batches with a pause of at least the batch time; reuse the batch report of code/retention.py.
+2. Deleted pipeline agent: delete turn_tool_calls, turn_compactions, turns, history_entries, history_epochs, invocation_records (rowid window, no agent index), rule_backtests with cases, rule_trials, output_writes (moved out of the synchronous delete), search_passages of the agent. Keep agents, agent_versions, invocations, provider_calls, tool_audit, scheduler tables (own purge), rules and versions.
+3. Live pipeline agents: setting pipeline.pipeline_retention (turn_days, turns_per_agent) with defaults; never a running turn, the newest turn, or a turn newer than a cap floor; age never below the backtest record retention. Clear answer of memory.read_turn for a pruned turn.
+4. Diagnostics: database file, WAL, free and used bytes. General setting database_warning_mb; link revision 13: hello field and message database; integration repair issue database_size.
+5. Settings plumbing (model, descriptor, kinds, api, component, operator-only, frontend widget, help, fixtures), docs (design, api, link), changelog fragment, tests.
+<!-- SECTION:PLAN:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Built pipeline/retention.py (PipelineRetentionComponent): hourly prune, first run 5 min after start, and 5 s after an agents 'deleted' event. Adaptive batches (target 100 ms; turns 1-64, rows 20-2000), pause = max(50 ms, batch time).
+Deleted agent: turns + turn_tool_calls + turn_compactions, history_entries then history_epochs, search_passages (history, conversation), invocation_records (rowid windows; no agent index, cursor in pipeline_prune.records_next), rule_backtest_cases then rule_backtests, rule_trials, output_writes (moved out of the synchronous delete_agent). New table pipeline_prune (migration 20261209091407: CREATE TABLE plus INSERT of deleted agents only; no rewrite). done_at skips a finished agent.
+Kept for a deleted agent: agents, agent_versions, invocations and provider_calls (Report, budgets), tool_audit, scheduler_runs/events (own purge), rules/rule_versions/rule_stats/pipeline_versions/rollbacks (small), knowledge stores (user choice), search_embeddings (shared by hash), code_* (code retention).
+Live agents: pipeline.pipeline_retention {turn_days 30, turns_per_agent 2000}; keeps running turns, the newest turn, and (cap) turns of the last day. History entries and epochs stay; memory.read_turn answers turn_pruned (turn_owner falls back to the history entry).
+Diagnostics: GET api/diagnostics has database {file, wal, used, free bytes, large, warning_mb}; read every 15 min (first after 30 s). General setting database_warning_mb (default 4096 MiB of used pages; 0 off). Link revision 13: hello field and message database; integration repair issue database_size (warning).
+Operator-only: pipeline_retention, database_warning_mb. Frontend: retention form generalised for both harnesses, Database warning section on General tab, database line in Diagnostics.
+Tests: app/tests/test_pipeline_retention.py (19), cross-cutting app set 1116 passed + fixes, integration 125 + 21 passed, frontend npm run check 668 passed, ruff and mypy clean.
+<!-- SECTION:NOTES:END -->

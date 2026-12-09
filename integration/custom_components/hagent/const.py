@@ -85,6 +85,13 @@ MAX_PROBLEM_CHARS: Final = 500
 CREDIT_REVISION: Final = 12
 CREDIT: Final = "credit"
 ISSUE_LOW_CREDIT: Final = "low_credit"
+# The link revision that added the database size (TASK-219): the ``hello``
+# field and the message ``database``. ``large`` raises one repair issue (the
+# translation key and the issue ID prefix ``database_size``). An app before
+# it sends no field: the issue then does not change.
+DATABASE_REVISION: Final = 13
+DATABASE: Final = "database"
+ISSUE_DATABASE_SIZE: Final = "database_size"
 # The model text of a managed device that sets none.
 DEVICE_MODEL: Final = "Agent device"
 # The translation keys and the issue ID prefixes of the repair issues of a

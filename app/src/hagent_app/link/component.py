@@ -58,6 +58,7 @@ from hagent_app.link.config import LinkConfig
 from hagent_app.link.protocol import (
     APPROVAL_DELIVERY,
     CREDIT,
+    DATABASE,
     INVALID_MESSAGE,
     LAST_INVOCATION,
     LAST_TURN,
@@ -198,6 +199,8 @@ class LinkComponent:
         self.pins: PinSource | None = None
         # The OpenRouter credit balance (TASK-186): ``CreditWatcher.status``.
         self.credit: Callable[[], dict[str, Any] | None] | None = None
+        # The database size (TASK-219): ``DiagnosticsComponent.database_state``.
+        self.database: Callable[[], dict[str, Any]] | None = None
         # The spent daily budgets of an agent (TASK-131).
         self._budgets = budgets
         # The declared inputs of code agents (TASK-83): ``InputsComponent``.
@@ -562,6 +565,9 @@ class LinkComponent:
         # TASK-186: the credit balance. A low balance raises one repair
         # issue in an integration of revision 12 or later.
         hello[CREDIT] = self._credit_state()
+        # TASK-219: the database size. A large database raises one repair
+        # issue in an integration of revision 13 or later.
+        hello[DATABASE] = self._database_state()
         for agent_id, size in _fit_hello(hello):
             self._note_withheld(agent_id, withheld=True, size=size)
         return hello
@@ -776,6 +782,18 @@ class LinkComponent:
             except Exception:
                 _LOG.exception("cannot read the credit balance")
         return credit_state(status)
+
+    def _database_state(self) -> dict[str, Any]:
+        if self.database is not None:
+            try:
+                return self.database()
+            except Exception:
+                _LOG.exception("cannot read the database size")
+        return {"large": None, "used_mb": None, "file_mb": None, "threshold_mb": None}
+
+    def database_changed(self) -> None:
+        """Send the database size: its large state changed (TASK-219)."""
+        self._broadcast({"type": DATABASE, DATABASE: self._database_state()})
 
     def credit_changed(self) -> None:
         """Send the credit balance: its low state changed (TASK-186)."""

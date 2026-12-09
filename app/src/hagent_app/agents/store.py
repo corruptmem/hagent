@@ -866,8 +866,9 @@ def _delete_one(
     conn.execute("DELETE FROM managed_outputs WHERE agent_id = ?", (agent.id,))
     # Their devices (TASK-137) go with them.
     conn.execute("DELETE FROM managed_devices WHERE agent_id = ?", (agent.id,))
-    # Their write history (TASK-111) goes with them.
-    conn.execute("DELETE FROM output_writes WHERE agent_id = ?", (agent.id,))
+    # Their write history (TASK-111) goes with them, in the background prune
+    # of the pipeline rows (TASK-219, pipeline/retention.py): one agent can
+    # have many writes.
     # The values of declared inputs (TASK-83) go with the agent too.
     conn.execute("DELETE FROM code_input_values WHERE agent_id = ?", (agent.id,))
     # The pending wake and the fix attempts of a code agent (TASK-66.16): the

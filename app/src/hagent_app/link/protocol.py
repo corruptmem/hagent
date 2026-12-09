@@ -36,9 +36,16 @@ from hagent_app.router.models import InvocationRequest, InvocationResult
 # the approvals: the app sends an empty approval delivery list in each
 # ``hello``, so that an integration clears its delivery repair issue; the
 # revision stays); TASK-186: revision 12 adds the credit balance ``credit``
-# in the ``hello`` and the message ``credit``.
+# in the ``hello`` and the message ``credit``; TASK-219: revision 13 adds
+# the database size ``database`` in the ``hello`` and the message
+# ``database``.
 PROTOCOL_VERSION = 1
-PROTOCOL_REVISION = 12
+PROTOCOL_REVISION = 13
+# The ``hello`` field and the message type of the database size (revision
+# 13, TASK-219). The object is ``diagnostics.database.database_state``:
+# ``large`` true raises one repair issue, false clears it, ``None`` (no read
+# yet) changes no issue.
+DATABASE = "database"
 # The ``hello`` field and the message type of the credit balance of the
 # OpenRouter account (revision 12, TASK-186).
 CREDIT = "credit"
