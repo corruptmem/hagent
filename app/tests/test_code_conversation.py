@@ -2099,6 +2099,38 @@ async def test_the_verifier_rejects_a_claim_and_the_agent_goes_on(rig: Rig) -> N
     ]
 
 
+async def test_a_stopped_turn_keeps_its_goal_outcomes(rig: Rig) -> None:
+    """TASK-224 review: an app stop cancels the turn after the verifier
+    rejected a claim. The rejection stays a goal outcome of the turn."""
+    agent = await rig.agent(capabilities=GOAL_CAPABILITIES)
+    _write_goal(rig, agent)
+    reply = _judging(_steps(CLAIM), met=False)
+    judged = asyncio.Event()
+    never = asyncio.Event()
+
+    async def answer(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        if info.output_tools:
+            judged.set()
+        elif judged.is_set():
+            # The turn request after the rejection waits for the stop.
+            await never.wait()
+        return reply(messages, info)
+
+    model_for = rig.runner.parts.model_for
+    rig.runner.parts.model_for = lambda *_a, **_k: _streaming(answer)
+    first = asyncio.ensure_future(rig.goal_turn(agent))
+    await asyncio.wait_for(judged.wait(), timeout=30)
+    await asyncio.sleep(0.1)
+    first.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await first
+    rig.runner.parts.model_for = model_for
+    chat = agent.definition.models.chat
+    assert await _outcomes(rig) == [
+        (run_id(agent.id, 1), chat.provider, chat.model, "rejected")
+    ]
+
+
 async def test_a_second_claim_in_the_turn_of_a_rejection_is_refused(
     rig: Rig,
 ) -> None:
