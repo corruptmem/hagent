@@ -25,11 +25,13 @@ from pydantic import (
     ConfigDict,
     Field,
     ValidationError,
+    field_validator,
     model_validator,
 )
 
 from hagent_app.agents.definition import (
     MAX_LIBRARY_SKILLS,
+    REMOVED_JOB,
     DefaultJob,
     SandboxLimits,
     SkillName,
@@ -130,7 +132,6 @@ _ADVISOR_MODEL: dict[str, str] = {
     "reasoning_effort": "high",
 }
 DEFAULT_JOB_MODELS: dict[str, dict[str, str] | str] = {
-    "compaction": dict(_LIGHT_JOB_MODEL),
     "chat_compaction": dict(_LIGHT_JOB_MODEL),
     "advisor": dict(_ADVISOR_MODEL),
     "trajectory_judge": dict(_LIGHT_JOB_MODEL),
@@ -371,6 +372,15 @@ class SettingsPatch(_Strict):
     pin_notify: PinNotifySettings | None = None
     # TASK-66.16: the retention of the audit and trace rows of code agents.
     code_retention: CodeRetention | None = None
+
+    @field_validator("job_models", mode="before")
+    @classmethod
+    def _drop_removed_job(cls, value: Any) -> Any:
+        """Drop the removed job ``compaction`` (TASK-174): an old client or
+        an old stored row can still name it."""
+        if isinstance(value, dict) and REMOVED_JOB in value:
+            return {k: v for k, v in value.items() if k != REMOVED_JOB}
+        return value
 
     @model_validator(mode="after")
     def _check(self) -> SettingsPatch:

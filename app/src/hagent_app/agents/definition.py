@@ -16,6 +16,7 @@ from __future__ import annotations
 import fnmatch
 import logging
 import re
+from collections.abc import Mapping
 from typing import Annotated, Any, Literal, Self
 
 from pydantic import (
@@ -204,7 +205,6 @@ class ModelRef(DecisionModelRef):
 # The jobs of a code agent that make model calls of their own (TASK-143),
 # in the order of ``ModelJobs``. Each one is a field of ``models.jobs``.
 JOB_NAMES = (
-    "compaction",
     "chat_compaction",
     "advisor",
     "trajectory_judge",
@@ -213,7 +213,6 @@ JOB_NAMES = (
     "goal_verify",
 )
 type ModelJob = Literal[
-    "compaction",
     "chat_compaction",
     "advisor",
     "trajectory_judge",
@@ -221,6 +220,11 @@ type ModelJob = Literal[
     "file_understanding",
     "goal_verify",
 ]
+
+
+# TASK-174: the removed job. Old definitions and old ``job_models`` settings
+# can still name it; the models drop it on load.
+REMOVED_JOB = "compaction"
 
 
 # TASK-168: the keys of the installation setting ``job_models``: each job,
@@ -240,10 +244,6 @@ class ModelJobs(_Model):
     (``models.chat``) with its reasoning effort. Read a job model with
     ``Models.job``.
 
-    - ``compaction``: not used since TASK-167. The turn compaction is a
-      reset (``ResetCompaction``) with no model call, or the provider
-      compaction with the chat model. The field stays, so that the stored
-      definitions and agent.toml files still load.
     - ``chat_compaction``: the epoch summary of a manual compaction
       (``POST /api/agents/{id}/chat/compact``).
     - ``advisor``: the harness ``Advisor``.
@@ -251,15 +251,27 @@ class ModelJobs(_Model):
     - ``smart_search``: the harness ``SmartSearch``.
     - ``file_understanding``: Pydantic AI ``FileUnderstanding``.
     - ``goal_verify``: the goal verifier (design-code-first 11.2).
+
+    TASK-174 removed the job ``compaction``: since TASK-167 the turn
+    compaction is a reset with no model call, or the provider compaction
+    with the chat model. The validator drops the key from old data (an old
+    client, an old definition version or an old agent.toml).
     """
 
-    compaction: ModelRef | None = None
     chat_compaction: ModelRef | None = None
     advisor: ModelRef | None = None
     trajectory_judge: ModelRef | None = None
     smart_search: ModelRef | None = None
     file_understanding: ModelRef | None = None
     goal_verify: ModelRef | None = None
+
+    @model_validator(mode="before")
+    @classmethod
+    def _drop_compaction(cls, data: Any) -> Any:
+        """Drop the removed job ``compaction`` (TASK-174) from old data."""
+        if isinstance(data, Mapping) and REMOVED_JOB in data:
+            return {k: v for k, v in data.items() if k != REMOVED_JOB}
+        return data
 
     def items(self) -> list[tuple[ModelJob, ModelRef]]:
         """Each job that has a model, with the model, in field order."""

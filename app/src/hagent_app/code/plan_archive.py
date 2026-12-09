@@ -129,11 +129,15 @@ class ArchivePlanStore(InMemoryPlanStore):
         self._turn: int | None = None
 
     @classmethod
-    async def load(cls, tree: Path) -> ArchivePlanStore:
+    async def load(cls, tree: Path, agent_id: str) -> ArchivePlanStore:
         """The plan of ``tree``: the steps of ``plan.json``, and the state
-        of the plan archive."""
+        of the plan archive. ``agent_id`` goes in the warning of a failed
+        archive read."""
         data, archived = await asyncio.to_thread(
-            lambda: (brain.read_plan(tree), brain.read_plan_archive(tree))
+            lambda: (
+                brain.read_plan(tree),
+                brain.read_plan_archive(tree, agent_id),
+            )
         )
         store = cls()
         items = plan_items(data)
@@ -250,7 +254,8 @@ def archive_text(count: int) -> str:
         return ""
     return (
         f"Plan archive: {count} finished plan steps are in "
-        f"`{brain.PLAN_ARCHIVE_FILE}`, not in your plan."
+        f"`{brain.PLAN_ARCHIVE_FILE}` (older steps: "
+        f"`{brain.PLAN_ARCHIVE_ROTATED}`), not in your plan."
     )
 
 

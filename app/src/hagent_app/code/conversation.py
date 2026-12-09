@@ -177,8 +177,8 @@ from pydantic_ai_harness.conversation_search import (
 )
 from pydantic_ai_harness.detect_loops import DetectLoops, LoopDetectedError
 from pydantic_ai_harness.repair_tool_arguments import RepairToolArguments
-from pydantic_ai_harness.repo_context import RepoContext
-from pydantic_ai_harness.repo_context._loader import ContextFile, LoadedContextFile
+from pydantic_ai_harness.repo_context import ContextFile, RepoContext
+from pydantic_ai_harness.repo_context._loader import LoadedContextFile
 from pydantic_ai_harness.skills import Skills
 from pydantic_ai_harness.step_persistence import (
     RunRecord,
@@ -2718,7 +2718,7 @@ class ConversationRunner:
         the finished plan steps to the plan archive (TASK-170)."""
         if not agent.definition.capabilities.planning:
             return None
-        plan = await ArchivePlanStore.load(tree)
+        plan = await ArchivePlanStore.load(tree, agent.id)
         if turn_id is not None:
             await plan.archive(self.parts.now().isoformat(), turn_id)
         return plan

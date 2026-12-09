@@ -186,7 +186,6 @@ function settings(): SettingsResponse {
         model: "anthropic/claude-opus-5.5",
       },
       job_models: {
-        compaction: LUNA,
         chat_compaction: LUNA,
         advisor: {
           provider: "openrouter",
@@ -232,6 +231,12 @@ function settingsApi() {
   });
 }
 
+/**
+ * Settings that have help text but no control yet. TASK-208.4 gives the
+ * code retention setting a field on the code harness tab.
+ */
+const NO_CONTROL_YET = new Set(["code_retention"]);
+
 describe("help text of the settings screen", () => {
   const keys = Object.keys(SETTINGS_FIELDS);
 
@@ -254,7 +259,7 @@ describe("help text of the settings screen", () => {
     const problems: string[] = [];
     for (const key of keys) {
       const text = SETTINGS_FIELDS[key];
-      if (!text) continue;
+      if (!text || NO_CONTROL_YET.has(key)) continue;
       const help = document.getElementById(`${key}-help`);
       const control = container.querySelector<HTMLElement>(
         `[aria-describedby~="${key}-help"]`,

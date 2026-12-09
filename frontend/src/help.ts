@@ -77,10 +77,6 @@ export const DEFINITION_FIELDS: Record<string, FieldText> = {
     label: "Summary model",
     help: "Only for a pipeline agent. The model that writes the summary of the old history when a new epoch starts. A low-cost model is usually sufficient. When it is not set, the agent uses the chat model with the chat reasoning effort. A code agent sets a model for each job instead.",
   },
-  "models.jobs.compaction": {
-    label: "Turn compaction model",
-    help: "Only for a code agent. Not used now: when the history of a turn gets too long, the app clears it and keeps a work log that the agent can search, with no model call. A model that compacts at the provider uses the chat model. The setting stays so that saved definitions still load.",
-  },
   "models.jobs.chat_compaction": {
     label: "Chat compaction model",
     help: "Only for a code agent. The model that writes the summary of the old history when the operator compacts the chat history with the API. When it is not set, the agent uses the default of the settings (Job models), else the chat model. The agent can change this model in agent.toml, and the definition checks of the app check each change. The model must be allowed by the settings.",
@@ -729,6 +725,11 @@ export const SETTINGS_FIELDS: Record<string, FieldText> = {
   agent_daily_budget_usd: {
     label: "Default agent budget (USD per day)",
     help: "The daily budget of each agent whose definition sets no budget. Empty: the value of the app options.",
+  },
+  code_retention: {
+    label: "",
+    name: "Retention of code agent records",
+    help: "How long the app keeps the read audit rows, the call traces and the turn records of code agents, by age and by count for each agent. Rows of HA changes, manage tools and refused calls always stay. Empty: 14 days for reads, 30 days for traces, 400 days for turns.",
   },
   "pin_notify.users": {
     label: "",

@@ -114,22 +114,23 @@ def _refusal_of(dir_fd: int, name: str) -> Refusal:
 
 def _read_open(
     fd: int, root_dev: int, limit: int, *, any_mode: bool = False
-) -> bytes | Refusal:
-    """The content of the open file ``fd``, or a refusal.
+) -> tuple[bytes | Refusal, int]:
+    """The content of the open file ``fd``, or a refusal, and its
+    ``st_mode``.
 
     ``any_mode`` accepts each file mode (the reload copy of code files).
     """
     info = os.fstat(fd)
     if not stat.S_ISREG(info.st_mode):
-        return Refusal("not_a_file")
+        return Refusal("not_a_file"), info.st_mode
     if info.st_nlink != 1:
-        return Refusal("hard_link")
+        return Refusal("hard_link"), info.st_mode
     if info.st_dev != root_dev:
-        return Refusal("other_device")
+        return Refusal("other_device"), info.st_mode
     mode_ok = any_mode or stat.S_IMODE(info.st_mode) == FILE_MODE
     too_large = Refusal("too_large") if mode_ok else Refusal("mode")
     if info.st_size > limit:
-        return too_large
+        return too_large, info.st_mode
     data = b""
     while len(data) <= limit:
         chunk = os.read(fd, limit + 1 - len(data))
@@ -137,9 +138,37 @@ def _read_open(
             break
         data += chunk
     if len(data) > limit:
-        return too_large
+        return too_large, info.st_mode
     # A wrong mode keeps the bytes, so the sync can also see a change.
-    return data if mode_ok else Refusal("mode", data)
+    return (data if mode_ok else Refusal("mode", data)), info.st_mode
+
+
+def _read(
+    tree: Path, path: str, limit: int, *, any_mode: bool
+) -> tuple[bytes | Refusal, int]:
+    """The read of ``read_file``, with the ``st_mode`` of the open file (0
+    when the read stops before it opens the file)."""
+    parts = _parts(path)
+    root_fd = _open_root(tree)
+    fds = [root_fd]
+    try:
+        root_dev = os.fstat(root_fd).st_dev
+        for name in parts[:-1]:
+            try:
+                fds.append(os.open(name, _DIR_FLAGS, dir_fd=fds[-1]))
+            except OSError:
+                return _refusal_of(fds[-1], name), 0
+        try:
+            fd = os.open(parts[-1], _FILE_FLAGS, dir_fd=fds[-1])
+        except OSError:
+            return _refusal_of(fds[-1], parts[-1]), 0
+        try:
+            return _read_open(fd, root_dev, limit, any_mode=any_mode)
+        finally:
+            os.close(fd)
+    finally:
+        for fd in reversed(fds):
+            os.close(fd)
 
 
 def read_file(
@@ -151,24 +180,38 @@ def read_file(
     The code of the agent writes its files with the modes that it chooses,
     so the reload copy of code files uses it (design-code-first 5.4).
     """
+    return _read(tree, path, limit, any_mode=any_mode)[0]
+
+
+def read_code_file(tree: Path, path: str, limit: int) -> tuple[bytes, bool] | Refusal:
+    """The content of the regular file ``path`` in ``tree`` with any mode,
+    and True when its owner can run it (``S_IXUSR``, the rule of git for
+    the mode 100755), or a refusal. The bit comes from the same ``fstat``
+    as the other rules (TASK-205: ``git.commit`` keeps it)."""
+    data, mode = _read(tree, path, limit, any_mode=True)
+    if isinstance(data, Refusal):
+        return data
+    return data, bool(mode & stat.S_IXUSR)
+
+
+def read_link(tree: Path, path: str) -> bytes | Refusal:
+    """The target of the symlink ``path`` in ``tree``, or a refusal. The
+    folders on the way open with ``O_NOFOLLOW``, as for ``read_file``. An
+    entry that is not a symlink gives ``Refusal("not_a_file")``."""
     parts = _parts(path)
-    root_fd = _open_root(tree)
-    fds = [root_fd]
+    fds = [_open_root(tree)]
     try:
-        root_dev = os.fstat(root_fd).st_dev
         for name in parts[:-1]:
             try:
                 fds.append(os.open(name, _DIR_FLAGS, dir_fd=fds[-1]))
             except OSError:
                 return _refusal_of(fds[-1], name)
         try:
-            fd = os.open(parts[-1], _FILE_FLAGS, dir_fd=fds[-1])
+            return os.readlink(os.fsencode(parts[-1]), dir_fd=fds[-1])
+        except FileNotFoundError:
+            return Refusal("missing")
         except OSError:
-            return _refusal_of(fds[-1], parts[-1])
-        try:
-            return _read_open(fd, root_dev, limit, any_mode=any_mode)
-        finally:
-            os.close(fd)
+            return Refusal("not_a_file")
     finally:
         for fd in reversed(fds):
             os.close(fd)

@@ -4,6 +4,7 @@ title: 'Per-harness settings: a Settings tab for each harness'
 status: To Do
 assignee: []
 created_date: '2026-12-09 01:54'
+updated_date: '2026-12-09 04:03'
 labels:
   - harness
   - app
@@ -29,3 +30,9 @@ Operator decision (2026-12-09): the Settings screen gets a General tab and one t
 - [ ] #4 An upgrade copies each existing value into every harness that used it; a migration test proves the effective settings of code and pipeline agents are unchanged
 - [ ] #5 docs/api.md and docs/design.md describe the settings scopes
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Lead 2026-12-09: main has the code_retention setting (TASK-66.16) with help text but no field; frontend/src/help.test.tsx has NO_CONTROL_YET = {code_retention}. Give it a field on the code harness tab and remove the exemption.
+<!-- SECTION:NOTES:END -->

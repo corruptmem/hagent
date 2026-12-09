@@ -468,8 +468,15 @@ async def test_output_file_result_lists_evicted_files(h: Harness) -> None:
     assert h.workspaces is not None
     ws = h.workspaces.for_agent(agent)
     # Fill the quota up to the last bytes, so that even a tiny output file
-    # (an empty search result) needs an eviction.
-    await ws.write_bytes("old.bin", b"x" * (ws.quota_bytes - 64))
+    # (an empty search result) needs an eviction. The first write makes the
+    # workspace folder, and the quota counts it: one block on ext4, none on
+    # tmpfs. So the fill leaves room for a folder of this file system
+    # (TASK-211).
+    probe = ws.root.parent / "folder-probe"
+    probe.mkdir(parents=True)
+    folder = disk_size(probe.lstat())
+    probe.rmdir()
+    await ws.write_bytes("old.bin", b"x" * (ws.quota_bytes - folder - 64))
     _age(ws, "old.bin", 1000)
     result = await h.call(
         agent, "memory.search", {"query": "q", "output_file": "h.json"}

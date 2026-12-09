@@ -3,6 +3,7 @@
   "allowed_models",
   "cache_lifetime_overrides",
   "code_agents",
+  "code_retention",
   "decision_models",
   "default_cache_lifetime",
   "genai_prices_auto_update",

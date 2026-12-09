@@ -1735,7 +1735,7 @@ class TranscriptApi:
             lambda: (
                 brain.read_goal(tree),
                 brain.read_plan(tree),
-                brain.read_plan_archive(tree),
+                brain.read_plan_archive(tree, agent_id),
             )
         )
         goal = goal_file.load(data)

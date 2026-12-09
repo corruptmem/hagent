@@ -377,7 +377,7 @@ async def test_the_job_models_do_not_lower_the_runner_limit(
     rig: Rig, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """No job model gets the history (TASK-167): the reset makes no model
-    call, so a small window of the job ``compaction`` no longer lowers the
+    call, so a small window of the job ``chat_compaction`` does not lower the
     limit, and neither does the advisor (TASK-143)."""
     windows = {
         "chat-model": LARGE_WINDOW,
@@ -392,7 +392,7 @@ async def test_the_job_models_do_not_lower_the_runner_limit(
     rig.runner.parts.model_for = model_for
     agent = await rig.agent(
         models__jobs={
-            "compaction": {"provider": "openai", "model": "small-summary"},
+            "chat_compaction": {"provider": "openai", "model": "small-summary"},
             "advisor": {"provider": "openai", "model": "tiny-advisor"},
         }
     )

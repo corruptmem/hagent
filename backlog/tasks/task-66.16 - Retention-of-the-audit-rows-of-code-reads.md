@@ -1,11 +1,11 @@
 ---
 id: TASK-66.16
 title: Retention of the audit rows of code reads
-status: In Progress
+status: Done
 assignee:
   - '@claude'
 created_date: '2026-11-28 17:32'
-updated_date: '2026-12-09 03:36'
+updated_date: '2026-12-09 04:08'
 labels: []
 dependencies: []
 documentation:
@@ -26,11 +26,11 @@ Scope: the permitted read rows of origin `code`. Rows of HA changes, of audited 
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 The app deletes permitted read rows of origin `code` by a rule with an age limit, a row cap, or both, and the rule has a setting with a default
-- [ ] #2 Rows of HA changes, audited (`manage`) tools and denied calls of any origin are never deleted by the rule
-- [ ] #3 The pruning runs in the background and does not block a tool call or the audit write of a call
-- [ ] #4 Tests prove the age or cap limit, and that the kept row kinds survive the pruning
-- [ ] #5 design-code-first 10.2 and docs/api.md state the retention rule
+- [x] #1 The app deletes permitted read rows of origin `code` by a rule with an age limit, a row cap, or both, and the rule has a setting with a default
+- [x] #2 Rows of HA changes, audited (`manage`) tools and denied calls of any origin are never deleted by the rule
+- [x] #3 The pruning runs in the background and does not block a tool call or the audit write of a call
+- [x] #4 Tests prove the age or cap limit, and that the kept row kinds survive the pruning
+- [x] #5 design-code-first 10.2 and docs/api.md state the retention rule
 <!-- AC:END -->
 
 ## Implementation Plan
@@ -59,3 +59,9 @@ Built on branch code-retention (commit 113de6ff): migration 20261209024912 (tool
 
 Fix round of the review (branch code-retention, after a merge of main): S1: the executor writes the audit row of a recorded shadow write with code_read = 0, so it stays while its code_shadow_writes row points at it. A read-path service call without shadow stays a permitted read (code_read = 1), as design 10.2 now states. S2: chosen rule: the turn cap can delete turns inside the 366-day window of the cost report; their cost moves to the path none, and the totals stay. api.md, design 11.3 and the setting text state it; a test pins it. S3: test for the read-path flag, live and shadow, with a prune 15 days later. N1: the turn tests use wake_store.start_turn, end_turn and turn_rows.add_tool_calls; a run_once test reads the stored setting through SettingsComponent. N2: docstring of pruned_turn. N3: one sentence in api.md. N4: the pacing limit is stated in api.md, design 11.3 and the setting defaults; the floor stays 100. N5: TASK-214 is not in this branch; name code_chat_posts in the follow-up task of Q1. N6: no change. The legacy pass is unchanged (optional item 4 of S1 not done). Tests: 631 passed, 2 skipped in the related suites.
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Background retention (CodeRetention component) for tool_audit read rows of code (code_read flag plus a legacy pass by tool name), code_turn_tool_calls, code_turns/code_turn_chats/wake invocations, code_shadow_writes, blocked fingerprints, and rows of deleted agents; batches of 1,000 with pauses; setting code_retention (operator-only, floors). HA changes, manage tools and denied calls never go. Inspect answers 410 for a pruned turn. Review and fix round done; follow-ups TASK-214. Full check: 5169 passed.
+<!-- SECTION:FINAL_SUMMARY:END -->
