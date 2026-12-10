@@ -1051,7 +1051,6 @@ export interface SettingValues {
   daily_budget_usd: number | null;
   /** Harness: the daily budget of an agent with no budget of its own. */
   agent_daily_budget_usd: number | null;
-  /** General: the daily budget of the calls of no agent. */
   low_credit_threshold_usd: number | null;
   price_overrides: Record<string, PriceOverride> | null;
   genai_prices_auto_update: boolean | null;
