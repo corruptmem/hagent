@@ -3,9 +3,11 @@ id: TASK-210.12
 title: >-
   Standalone install: run machine agents (Incus socket, channel folder, deploy
   to the VM)
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - '@claude'
 created_date: '2026-12-10 00:11'
+updated_date: '2026-12-10 00:14'
 labels:
   - machine
   - deploy

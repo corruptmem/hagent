@@ -114,15 +114,35 @@ sudo systemctl daemon-reload
 sudo systemctl restart hagent
 ```
 
-The drop-in also mounts the snapshot directory of the pool read-only at
-the same path. The app reads a version from there for its export
-(TASK-210.7). Without the mount, the export of a version answers 503
-`export_unavailable`; the other version functions work.
+The drop-in makes two mounts. Each has the same path on the host and in
+the container:
 
-Warning: the admin socket is root on the host. The outer shell writes
-only the config keys and devices of its allowlist
+| Host path | Mode | What the app uses |
+|---|---|---|
+| `/var/lib/incus` | read-only | The admin socket `unix.socket`, and the snapshots of the pool below `storage-pools/machines/`. |
+| `/var/lib/hagent-machines` | read-write | The machine directory. |
+
+- The drop-in mounts the Incus directory, not the socket file. A restart
+  of `incus.socket` (for example at a package update) makes a new socket
+  file. A mount of the old file then refuses each connection. The mount
+  of the directory shows the new file.
+- The app reads a version from the snapshots for its export (TASK-210.7).
+- The mount uses `rslave`, so a pool mount that Incus makes after the app
+  start also shows in the container.
+- The unit starts after `incus.service`. When Incus stops, the app runs
+  on, and the UI shows the machine harness as unavailable.
+
+If you set `incus_socket` or `pool_dir` to a path outside
+`/var/lib/incus`, or change `root_dir`, change the drop-in to the same
+paths.
+
+Warning: the admin socket is root on the host. The app container also
+reads all Incus data (the server key, the database and the files of each
+instance). This gives the app no access that the socket does not give.
+The outer shell writes only the config keys and devices of its allowlist
 (`app/src/hagent_app/machine/allowlist.py`). It never copies agent input
-into an instance config.
+into an instance config. The standalone README
+(`../standalone/README.md`, section "Machine agents") gives the risk.
 
 ## 6. Install the qgroup check
 
@@ -165,7 +185,7 @@ guardrail.
 | `disk_gib` | 10 | Disk limit of the root file system. |
 | `disk_reserve_mib` | 64 | The reserve that the app adds to a full disk, so that the machine can start. |
 | `timeout_seconds` | 120 | The time limit of one Incus operation. |
-| `pool_dir` | `/var/lib/incus/storage-pools/<pool>` | The host path of the pool. The default follows `pool`. `/mnt/broken` and the export use the snapshots below it. |
+| `pool_dir` | `/var/lib/incus/storage-pools/<pool>` | The host path of the pool. The default follows `pool`. `/mnt/broken` and the export use the snapshots below it. It must be below a mount of the drop-in. |
 | `version_cap_gib` | 10 | The version disk cap of a machine: the sum of the exclusive sizes of its versions. |
 | `versions_scheduled` | 14 | The daily versions that retention keeps. |
 | `versions_agent` | 20 | The agent versions that retention keeps. |
