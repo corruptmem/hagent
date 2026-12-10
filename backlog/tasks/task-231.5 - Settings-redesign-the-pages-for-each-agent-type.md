@@ -1,9 +1,11 @@
 ---
 id: TASK-231.5
 title: 'Settings redesign: the pages for each agent type'
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - '@claude'
 created_date: '2026-12-10 02:51'
+updated_date: '2026-12-10 05:38'
 labels:
   - frontend
   - app
