@@ -7,7 +7,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-10 01:39'
-updated_date: '2026-12-10 15:24'
+updated_date: '2026-12-10 15:30'
 labels:
   - machine
 dependencies:
@@ -92,4 +92,6 @@ VM steps for AC 2 (a fresh agent with only its instructions):
 7. Record the results here.
 
 The tests of app/tests/test_machine_incus.py are skipped on the build computer (no Incus socket).
+
+Local check of the update script, 2026-12-10: the image of this branch built with Docker (image version 2). The script ran against its real rootfs.tar.xz in a local container with systemd, the agent code of image version 1, a fake incus and a fake channel. The dry run changed nothing. The update kept the model setting, and the new agent ran. A second run changed nothing. No run used a real Incus.
 <!-- SECTION:NOTES:END -->
