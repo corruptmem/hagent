@@ -37,3 +37,4 @@ An Architecture Decision Record (ADR) captures an important architecture decisio
 - [Add a sandbox harness with a minimal outer shell](2026-12-08-add-a-sandbox-harness-with-a-minimal-outer-shell.md) (2026-12-08)
 - [Keep the app brain commits off the agent branch](2026-12-09-keep-app-brain-commits-off-the-agent-branch.md) (2026-12-09)
 - [Split the machine channel into messages, harness requests and traces](2026-12-10-split-the-machine-channel-into-messages-harness-requests-and-traces.md) (2026-12-10)
+- [Give each agent type its own knowledge stores](2026-12-10-give-each-agent-type-its-own-knowledge-stores.md) (2026-12-10)
