@@ -1,9 +1,11 @@
 ---
 id: TASK-231.6
 title: Knowledge stores and the embedding model for each agent type
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - '@claude'
 created_date: '2026-12-10 06:16'
+updated_date: '2026-12-10 20:57'
 labels:
   - app
   - knowledge
