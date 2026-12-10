@@ -22,7 +22,7 @@ import sqlite3
 import time
 import tracemalloc
 import types
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from functools import partial
@@ -35,6 +35,7 @@ import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer, make_mocked_request
 from google.protobuf import json_format
+from google.protobuf.message import Message
 from google.rpc.status_pb2 import Status
 from hagent_app import json_text
 from hagent_app.common.traces import current_trace
@@ -69,7 +70,12 @@ from opentelemetry.proto.collector.trace.v1.trace_service_pb2 import (
     ExportTraceServiceRequest,
     ExportTraceServiceResponse,
 )
-from opentelemetry.proto.common.v1.common_pb2 import AnyValue, KeyValue
+from opentelemetry.proto.common.v1.common_pb2 import (
+    AnyValue,
+    InstrumentationScope,
+    KeyValue,
+)
+from opentelemetry.proto.resource.v1.resource_pb2 import Resource
 from opentelemetry.proto.trace.v1.trace_pb2 import Span
 from opentelemetry.proto.trace.v1.trace_pb2 import Status as SpanStatus
 from test_machine_models import StartEnv, Upstream, _agent_row, _chat_reply, _json
@@ -414,6 +420,142 @@ async def test_the_json_encoding_keeps_hex_ids(env: Env) -> None:
     assert found["kind"] == "client"
     assert found["attributes"] == {"n": 2**53, "ok": True, "x": 1.5}
     assert found["links"][0]["trace_id"] == "22" * 16
+
+
+def _attribute(value: Any, key: Any = "key") -> dict[str, Any]:
+    return {"attributes": [{"key": key, "value": value}]}
+
+
+_NESTED = {
+    "kvlistValue": {
+        "values": [
+            {
+                "key": "list",
+                "value": {"arrayValue": {"values": [{"stringValue": "a"}]}},
+            },
+            {"key": "same", "value": {"string_value": "a"}},
+            {"key": "bytes", "value": {"bytesValue": "YWJj"}},
+            {"key": "number", "value": {"intValue": "12"}},
+        ]
+    }
+}
+JSON_SPANS: dict[str, Any] = {
+    "each text": {
+        "name": "n",
+        "traceState": "t",
+        "status": {"message": "m", "code": "STATUS_CODE_ERROR"},
+        "events": [{"name": "e", **_attribute({"stringValue": "v"})}, {}],
+        "links": [{"traceState": "t", **_attribute({"stringValue": "v"})}],
+    },
+    "string": _attribute({"stringValue": "é\x7f😀\x00"}),
+    "empty string": _attribute({"stringValue": ""}),
+    "proto name": _attribute({"string_value": "v"}),
+    "bool": _attribute({"boolValue": True}),
+    "int": _attribute({"intValue": " 5"}),
+    "int text": _attribute({"intValue": "0005"}),
+    "double text": _attribute({"doubleValue": "1.50"}),
+    "infinity": _attribute({"doubleValue": "Infinity"}),
+    "bytes": _attribute({"bytesValue": "YWJj"}),
+    "url bytes": _attribute({"bytes_value": "_-8"}),
+    "bad bytes": _attribute({"bytesValue": "a"}),
+    "nested": _attribute(_NESTED),
+    "bytes field": {"traceId": "YWJjZA==", "parentSpanId": "YWJj"},
+    "number field": {"startTimeUnixNano": "0123", "flags": "7"},
+    "enum": {"kind": "SPAN_KIND_CLIENT"},
+    "enum number": {"kind": "003"},
+    "unknown enum": {"kind": "other"},
+    "unknown field": {"other": "text", "name": "n", "[x": "text"},
+    "extension": {"[x.y]": "text"},
+    "null": {"name": None, "attributes": None, "status": None},
+    "null value": _attribute({"stringValue": None, "intValue": 1}),
+    "null item": {"attributes": [None]},
+    "two kinds": _attribute({"stringValue": "a", "intValue": 1}),
+    "two names": {"traceState": "first", "trace_state": "second"},
+    "two names, one null": {"traceState": "first", "trace_state": None},
+    "surrogate": _attribute({"stringValue": "a\ud800"}),
+    "low surrogate": {"name": "\udc00a"},
+    "reversed surrogates": {"name": "\udc00\ud800"},
+    "surrogate in a key": _attribute({"intValue": 1}, "\ud800"),
+    "hidden surrogate": {"traceState": "\ud800", "trace_state": "a"},
+    "unknown surrogate": {"other": "\ud800"},
+    "text for a list": {"attributes": "text"},
+    "text in a list": {"attributes": ["text"]},
+    "text for a message": {"status": "text"},
+    "list for a text": {"name": ["text"]},
+    "number for a text": {"name": 5},
+    "object for a text": {"name": {"a": "text"}},
+    "object for a list": {"attributes": {"key": "text"}},
+}
+JSON_RESOURCES: dict[str, Any] = {
+    "resource": _attribute({"stringValue": "v"}),
+    "entities": {"entityRefs": [{"schemaUrl": "u", "idKeys": ["a", "b", "a"]}]},
+    "surrogate in a list": {"entityRefs": [{"idKeys": ["a", "\ud800"]}]},
+    "null in a list": {"entityRefs": [{"idKeys": ["a", None]}]},
+    "two lists": {"entityRefs": [{"type": "t"}], "entity_refs": []},
+}
+
+
+@pytest.mark.parametrize(
+    ("kind", "value"),
+    [
+        *(pytest.param(Span, value, id=name) for name, value in JSON_SPANS.items()),
+        *(pytest.param(Resource, x, id=name) for name, x in JSON_RESOURCES.items()),
+        pytest.param(InstrumentationScope, {"name": "n", "version": "1"}, id="scope"),
+    ],
+)
+def test_a_long_text_gives_the_same_as_the_parse_of_protobuf(
+    kind: type[Message], value: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Here each text with a character is long."""
+    monkeypatch.setattr(otlp, "_LONG_TEXT", 0)
+
+    def parse(call: Callable[[], Message]) -> Message | type[Exception]:
+        try:
+            return call()
+        except Exception as err:
+            return type(err)  # the answer to the agent has this name
+
+    # The channel gets the value from JSON text.
+    raw = json.dumps(value)
+    expected = parse(
+        lambda: json_format.ParseDict(
+            json.loads(raw), kind(), ignore_unknown_fields=True
+        )
+    )
+    found = parse(lambda: otlp._message(kind, json.loads(raw)))
+    assert found == expected
+    assert otlp._TOKEN not in str(found)
+
+
+def test_protobuf_gets_no_long_text(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Its search of 8 MiB stops the event loop for 210 ms."""
+    text = "a" * (otlp._LONG_TEXT + 1)
+    sizes: list[int] = []
+    real = json_format.ParseDict
+
+    def spy(value: Any, message: Message, **kwargs: Any) -> Message:
+        sizes.append(len(json.dumps(value)))
+        return real(value, message, **kwargs)
+
+    monkeypatch.setattr(json_format, "ParseDict", spy)
+    one = {"name": text, **_attribute({"stringValue": text}, text)}
+    body = {
+        "resourceSpans": [
+            {
+                "resource": _attribute({"stringValue": text}),
+                "scopeSpans": [{"scope": {"name": text}, "spans": [one]}],
+            }
+        ]
+    }
+    found: list[Any] = []
+    raw = json.dumps(body).encode()
+    assert otlp.read_spans(raw, "json", 10, lambda *args: found.append(args)) == 1
+    assert len(sizes) == 3
+    assert max(sizes) < 1000
+    ((resource, scope, span_),) = found
+    (attribute,) = span_.attributes
+    texts = (attribute.key, attribute.value.string_value, span_.name, scope.name)
+    assert {*texts, resource.attributes[0].value.string_value} == {text}
 
 
 async def test_an_agent_span_never_takes_the_place_of_the_item_span(env: Env) -> None:

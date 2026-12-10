@@ -19,19 +19,24 @@ needs:
 The JSON encoding of OTLP gives ``traceId`` and ``spanId`` as hex text. The
 JSON mapping of protobuf expects base64 there, and hex text is also valid
 base64. So ``_span_json`` converts the IDs first.
+
+``json_format`` also looks for lone surrogates with one search of each full
+text. The search holds the interpreter lock: 210 ms for 8 MiB. So ``_message``
+takes the long texts out before the parse and sets them after it.
 """
 
 from __future__ import annotations
 
 import base64
 import re
+import secrets
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from functools import cache
 from typing import Any, Literal, cast
 
 from google.protobuf import json_format
-from google.protobuf.descriptor import Descriptor
+from google.protobuf.descriptor import Descriptor, FieldDescriptor
 from google.protobuf.message import DecodeError, Message
 from google.rpc.status_pb2 import Status
 from opentelemetry.proto.collector.logs.v1.logs_service_pb2 import (
@@ -62,6 +67,11 @@ MAX_FIELDS = 1_000_000
 MAX_DEPTH = 100
 INVALID_ARGUMENT = 3  # google.rpc.Code
 _HEX = re.compile(r"[0-9a-fA-F]*")
+# A text above this many characters does not go through ``json_format``. Its
+# search needs about 2 ms for a text of this size.
+_LONG_TEXT = 64 * 1024
+# The start of each token of ``_take_out``. An agent cannot guess it.
+_TOKEN = secrets.token_hex(16)
 
 # The wire types of protobuf.
 _VARINT, _FIXED64, _BYTES, _FIXED32 = 0, 1, 2, 5
@@ -234,6 +244,77 @@ def _ids_json(value: dict[str, Any], *names: str) -> dict[str, Any]:
     return out
 
 
+@cache
+def _json_fields(kind: Descriptor) -> dict[str, FieldDescriptor]:
+    """The fields of a message type with a text or a message, by each name that
+    ``json_format`` accepts."""
+    kinds = (FieldDescriptor.TYPE_MESSAGE, FieldDescriptor.TYPE_STRING)
+    fields = [f for f in kind.fields if f.type in kinds]
+    return {f.name: f for f in fields} | {f.json_name: f for f in fields}
+
+
+def _take_out(value: Any, kind: Descriptor, texts: dict[str, str]) -> None:
+    """Put a token in the place of each long text of a JSON message. ``texts``
+    gets the texts. Only the text fields change: a token is no base64 and no
+    number. A copy of ``value`` would start more garbage collections."""
+    if not isinstance(value, dict):
+        return
+    fields = _json_fields(kind)
+    for name, found in value.items():
+        field = fields.get(name)
+        if field is None:
+            continue
+        many = isinstance(found, list)
+        for n, item in enumerate(found if many else (found,)):
+            if field.message_type:
+                _take_out(item, field.message_type, texts)
+            elif isinstance(item, str) and len(item) > _LONG_TEXT:
+                token = _take_text(item, texts)
+                if many:
+                    found[n] = token
+                else:
+                    value[name] = token
+
+
+def _take_text(text: str, texts: dict[str, str]) -> str:
+    try:
+        text.encode()
+    except UnicodeEncodeError:
+        msg = "Unpaired surrogate"
+        raise json_format.ParseError(msg) from None
+    token = f"{_TOKEN}{len(texts)}"
+    texts[token] = text
+    return token
+
+
+def _put_back(message: Message, texts: dict[str, str]) -> None:
+    """Set each text of ``_take_out`` in the place of its token."""
+    for field, value in message.ListFields():
+        if field.message_type:
+            for inner in value if field.is_repeated else (value,):
+                _put_back(inner, texts)
+        elif field.type != FieldDescriptor.TYPE_STRING:
+            continue
+        elif field.is_repeated:
+            for n, text in enumerate(value):
+                if text in texts:
+                    value[n] = texts[text]
+        elif value in texts:
+            setattr(message, field.name, texts[value])
+
+
+def _message[M: Message](kind: type[M], value: dict[str, Any]) -> M:
+    """``json_format.ParseDict`` with no search of a long text. It changes
+    ``value``."""
+    texts: dict[str, str] = {}
+    found = kind()
+    _take_out(value, cast("Descriptor", kind.DESCRIPTOR), texts)
+    json_format.ParseDict(value, found, ignore_unknown_fields=True)
+    if texts:
+        _put_back(found, texts)
+    return found
+
+
 def _span_json(value: Any) -> Span:
     if not isinstance(value, dict):
         msg = "a span is not an object"
@@ -245,21 +326,15 @@ def _span_json(value: Any) -> Span:
             _ids_json(x, "traceId", "spanId") if isinstance(x, dict) else x
             for x in links
         ]
-    return json_format.ParseDict(data, Span(), ignore_unknown_fields=True)
+    return _message(Span, data)
 
 
 def _spans_json(body: Any, limit: int, on_span: OnSpan) -> int:
     count = 0
     for group in _list(body, "resourceSpans"):
-        resource = json_format.ParseDict(
-            _object(group, "resource"), Resource(), ignore_unknown_fields=True
-        )
+        resource = _message(Resource, _object(group, "resource"))
         for scoped in _list(group, "scopeSpans"):
-            scope = json_format.ParseDict(
-                _object(scoped, "scope"),
-                InstrumentationScope(),
-                ignore_unknown_fields=True,
-            )
+            scope = _message(InstrumentationScope, _object(scoped, "scope"))
             for raw in _list(scoped, "spans"):
                 count += 1
                 if count <= limit:

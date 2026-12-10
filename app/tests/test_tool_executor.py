@@ -1806,7 +1806,7 @@ async def test_a_call_too_large_for_ha_has_its_own_code(h: Harness) -> None:
         "service": "turn_on",
         "target": {"entity_id": "light.kitchen"},
     }
-    data = {"effect": "\x7f" * (1024 * 1024)}
+    data = {"effect": "\x7f" * (4 * 1024 * 1024)}
     result = await h.call(agent, "ha.call_service", {**call, "data": data})
     assert (result.ok, result.error_code) == (False, "too_large")
     assert h.ha.commands_of("call_service") == []

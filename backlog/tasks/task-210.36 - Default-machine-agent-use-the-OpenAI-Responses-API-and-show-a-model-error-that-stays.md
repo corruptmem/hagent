@@ -7,7 +7,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-10 19:53'
-updated_date: '2026-12-10 20:39'
+updated_date: '2026-12-10 20:53'
 labels:
   - machine
 dependencies: []
@@ -30,6 +30,7 @@ Second problem: with such an error each wake or trigger goes back to the inbox f
 - [x] #3 A history from the older API form works after the update, and after a change between an OpenAI, an OpenRouter and an Anthropic model (test)
 - [ ] #4 The cost, the cache tokens and the output limit of a Responses call are correct in the app records (test)
 - [x] #5 When model calls of an agent fail with an error that a retry cannot repair, the operator sees the cause in the UI and the chat gets at most one message for one cause (test)
+- [ ] #6 The reasoning effort of the chat model reaches the model call in each API form (test)
 <!-- AC:END -->
 
 ## Implementation Plan
@@ -53,4 +54,6 @@ Built on branch machine-responses-api. The agent calls openai/ models with the R
 AC 4 is open. The records are correct for a completed call. The relay reads no usage from response.incomplete, so a stream that hits its output limit has an estimated cost. A strict xfail test in test_machine_responses.py covers it. The fix is in providers/relay.py (_Seen.read), which TASK-210.35 changes.
 
 No test used a real provider. One real turn with an OpenAI model on the VM is still necessary.
+
+2026-12-10 lead: the review found one blocker (an item with paid calls before a refusal repeats without a limit) and 4 findings to fix. A fix round runs. It also adds the reasoning effort and the cost of a cut stream.
 <!-- SECTION:NOTES:END -->

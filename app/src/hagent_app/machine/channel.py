@@ -40,8 +40,7 @@ from hagent_app.machine.bodies import (
     BodyError,
     Hold,
     Total,
-    dump_size,
-    load,
+    open_model_body,
     packed,
     read_body,
 )
@@ -367,6 +366,7 @@ class ChannelServer:
     async def close_all(self) -> None:
         for agent_id in list(self._sites):
             await self.close(agent_id)
+        await self._total.worker.close()
 
     # --------------------------------------------------------- handlers
 
@@ -515,15 +515,16 @@ class ChannelServer:
         # One large parsed body of the app exists at a time. So the turn
         # limits it, and not the held bytes.
         async with request.app[MODEL_BODIES].turn(len(raw)):
-            body, count = await load(raw, json_text.MAX_VALUES)
-            if not isinstance(body, dict):
-                raise BodyError("bad_request", "the body is not an object")
-            # Before the dump: 1 byte of the agent can become 6 bytes.
-            hold.resize(await dump_size(raw, count))
-            del raw
-            prepared = await relay.prepare(
-                family, request.app[AGENT], body, request.headers
-            )
+            body = await open_model_body(hold.worker, raw)
+            try:
+                # Before the dump: a number can grow, and ``raw`` goes now.
+                hold.resize(json_text.dump_size(len(raw), body.fields.values))
+                del raw
+                prepared = await relay.prepare(
+                    family, request.app[AGENT], body, request.headers
+                )
+            finally:
+                await body.drop()
         hold.resize(prepared.size)
         return prepared
 

@@ -28,7 +28,9 @@ IDMAP_SIZE = 65536
 # The default of ``held_mib``: a line through two values of the second review of
 # TASK-210.31, 512 MiB for a host with 4 GiB and 128 to 192 MiB for 2 GiB. A
 # sixth of the memory above 1 GiB gives 512 and 170. The real peak of the app is
-# higher than this count (design-machine section 18.6).
+# higher than this count (design-machine section 18.6). The 1 GiB also holds the
+# parsed body of the JSON worker: about 400 MiB for the worst model call. One
+# exists at a time, and it is not in the count.
 MIN_HELD_MIB = 128
 MAX_HELD_MIB = MAX_TOTAL_BYTES // MIB
 _HELD_FROM_MIB = 1024

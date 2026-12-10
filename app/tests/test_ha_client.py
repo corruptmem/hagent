@@ -228,7 +228,7 @@ async def test_a_command_too_large_for_ha_keeps_the_connection(
     open_command = asyncio.create_task(client.command({"type": "slow"}))
     await wait_until(lambda: len(fake_ha.commands_of("slow")) == 1)
     limit = 4 * 1024 * 1024
-    for text in ("a" * limit, "é" * (limit // 6), "\x7f" * (limit // 6)):
+    for text in ("a" * limit, "é" * (limit // 2), "\x7f" * limit):
         with pytest.raises(HATooLargeError, match="4194304"):
             await client.call_service("light", "turn_on", {"text": text})
     with pytest.raises(HATooLargeError):
@@ -240,11 +240,22 @@ async def test_a_command_too_large_for_ha_keeps_the_connection(
     # The largest command that HA reads arrives.
     fake_ha.handlers["big"] = lambda _ha, msg: len(msg["text"])
     size = limit - 1 - len('{"type": "big", "text": "", "id": 2}')
-    assert await client.command({"type": "big", "text": "a" * size}) == size
+    for text in ("a" * size, "\x7f" * size, "é" * (size // 2)):
+        assert await client.command({"type": "big", "text": text}) == len(text)
     with pytest.raises(HATooLargeError):
         await client.command({"type": "big", "text": "a" * (size + 1)})
     assert client.connected
     assert fake_ha.connections_accepted == client.connect_count == 1
+
+
+async def test_a_lone_surrogate_arrives_as_its_escape(
+    fake_ha: FakeHA, client: HAClient
+) -> None:
+    """UTF-8 has no lone surrogate, and an agent can send one in JSON."""
+    fake_ha.handlers["echo"] = lambda _ha, msg: msg["text"]
+    text = "é\ud800 \udc00😀"
+    assert await client.command({"type": "echo", "text": text}) == text
+    assert client.connected
 
 
 async def test_a_refused_subscription_does_not_come_back(

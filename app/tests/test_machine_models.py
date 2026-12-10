@@ -23,6 +23,8 @@ import anthropic
 import httpx2
 import openai
 import pytest
+from hagent_app.json_body import InlineBody
+from hagent_app.machine import bodies as bodies_module
 from hagent_app.machine.channel import ChannelServer, ChannelServices
 from hagent_app.providers.meter import OperatorTurn, current_operator
 from hagent_app.providers.relay import RelayRefusal
@@ -42,6 +44,16 @@ StartEnv = Callable[..., Awaitable[ProvidersEnv]]
 AGENT = "m" * 32
 URL = "http://127.0.0.1:3180"
 KEYS = (OPENAI_KEY, OPENROUTER_KEY, "sk-ant-test-SENTINEL-0003")
+
+
+@pytest.fixture(autouse=True, params=["app", "worker"])
+def place(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> str:
+    """Each test runs two times: the JSON steps of a body run in the app, as
+    for a small body, or in the JSON worker, as for a large one. So each check
+    holds in both places (TASK-210.35)."""
+    if request.param == "worker":
+        monkeypatch.setattr(bodies_module, "INLINE_BYTES", -1)
+    return str(request.param)
 
 
 @dataclass
@@ -814,7 +826,7 @@ async def test_an_operator_turn_does_not_skip_the_budget(
             prepared = await relay.prepare(
                 "openai_chat",
                 AGENT,
-                {"model": "openai/gpt-4o-mini", "messages": []},
+                InlineBody(b'{"model": "openai/gpt-4o-mini", "messages": []}'),
                 {},
             )
             await relay.send(prepared, _NullWriter())
