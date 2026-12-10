@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-10 06:16'
-updated_date: '2026-12-10 21:11'
+updated_date: '2026-12-10 21:14'
 labels:
   - app
   - knowledge
@@ -94,4 +94,6 @@ Order: 1 and 2 go into one merge, because the check needs the types. 3 goes befo
 
 <!-- SECTION:NOTES:BEGIN -->
 2026-12-10: wrote the ADR and the plan (no code). The lead reviews the ADR and the open decisions before the build.
+
+2026-12-10 lead: accepts the ADR and the eight recommendations of the design. The build starts. The operator gets the decisions on copied stores, the missing separate limit and the manage group for a veto before a release.
 <!-- SECTION:NOTES:END -->
