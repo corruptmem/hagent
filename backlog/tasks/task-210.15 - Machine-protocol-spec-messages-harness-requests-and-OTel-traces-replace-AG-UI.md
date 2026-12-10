@@ -7,7 +7,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-10 01:38'
-updated_date: '2026-12-10 02:09'
+updated_date: '2026-12-10 02:18'
 labels:
   - machine
   - docs
@@ -63,4 +63,6 @@ Spec written in docs/design-machine.md (TASK-210.15):
 - Validation: app/tests/test_changelog.py passed (10 tests). Docs only; no code changed.
 
 2026-12-10: AC 2 is met for agui. The mcp port mode stays on purpose (operator decision D5): it serves views only until TASK-210.20. Spec merged to main at 466639c2; waiting for the operator's acceptance (AC 3).
+
+2026-12-10 operator direction (not yet in the spec): hagent mounts one read-only metadata directory into the machine, e.g. /hagent: brief.md, skills/, permissions.json, subscriptions.json, budget.json and the like. The agent decides what to do with it. The default AGENTS.md only points at that directory. Fold this into design-machine.md before TASK-210.16 to 210.19 start. Design canvas: 8 side-panel boards (/status /trace /skills /permissions /subscriptions /outputs /brief /budget) use these paths.
 <!-- SECTION:NOTES:END -->
