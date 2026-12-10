@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-10 22:10'
-updated_date: '2026-12-10 23:45'
+updated_date: '2026-12-10 23:46'
 labels:
   - frontend
 dependencies: []
@@ -53,4 +53,6 @@ No sign-in page exists. The start page is the agents list.
 npm run check passes. The six structure tests pass.
 
 Correction of the two measurements above. Paint: the background layer has at most 1 paint with 0, 60 and 240 scroll steps, on four screens. The start of the recorder causes that paint, not the scroll. In the chat, the layer of the transcript paints during a scroll, not the background. Contrast: the script measured 36 views. It skips disabled controls and takes the 4th percentile of the pixels. It could not hide two texts, and a separate measurement gives these values: Reply 7.2 dark and 7.5 light, the moving text of a running step 6.2 dark and 5.5 light at its dimmest colour.
+
+2026-12-10 lead: compared the pairs of board and app (Main, Settings, Health, MachineAgentChat, the home page at 390 px) and the light Agents page. They match. Merged. Open: the full check, and the VM.
 <!-- SECTION:NOTES:END -->
