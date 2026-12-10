@@ -223,4 +223,59 @@ describe("the machine screen (TASK-210.7)", () => {
     dialog = screen.getByRole("dialog", { name: "Revert the machine" });
     expect(within(dialog).queryByText(/restore failed/)).toBeNull();
   });
+
+  it("shows the chat model and saves a new one (TASK-210.13)", async () => {
+    const agent = makeAgent();
+    const machine = {
+      ...agent,
+      definition: { ...agent.definition, kind: "machine" },
+    };
+    // The agent as the app stores it: a save changes it.
+    let current: unknown = machine;
+    const { calls } = fakeApi((call) => {
+      const path = call.path.split("?")[0] ?? "";
+      if (path === `/api/agents/${AGENT_ID}` && call.method === "GET")
+        return { status: 200, body: current };
+      if (path === `/api/agents/${AGENT_ID}` && call.method === "PUT") {
+        current = {
+          ...machine,
+          version: machine.version + 1,
+          definition: (call.body as { definition: unknown }).definition,
+        };
+        return { status: 200, body: current };
+      }
+      if (call.method === "GET" && path === `${BASE}/versions`)
+        return { status: 200, body: versions(null) };
+      return undefined;
+    });
+    renderApp(`/agents/${AGENT_ID}/code`);
+    const panel = (await screen.findByRole("heading", { name: "Chat model" }))
+      .parentElement as HTMLElement;
+    const chat = machine.definition.models.chat;
+    expect(panel).toHaveTextContent(`${chat.provider} / ${chat.model}`);
+    await userEvent.click(
+      within(panel).getByRole("button", { name: "Change" }),
+    );
+    const list = await within(panel).findByRole("list", { name: "Models" });
+    // A model with no known price cannot run: the list leaves it out.
+    expect(within(list).queryByText("gpt-6-luna")).toBeNull();
+    await userEvent.click(
+      within(list).getByRole("button", { name: /gpt-6\.2-sol/ }),
+    );
+    expect(
+      await within(panel).findByText("openai / gpt-6.2-sol"),
+    ).toBeVisible();
+    const put = calls.find((c) => c.method === "PUT")?.body as {
+      definition: typeof machine.definition;
+      base_version: number;
+    };
+    expect(put.base_version).toBe(machine.version);
+    expect(put.definition).toEqual({
+      ...machine.definition,
+      models: {
+        ...machine.definition.models,
+        chat: { provider: "openai", model: "gpt-6.2-sol" },
+      },
+    });
+  });
 });

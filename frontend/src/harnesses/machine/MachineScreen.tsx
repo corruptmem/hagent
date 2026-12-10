@@ -1,7 +1,7 @@
 /**
  * The machine of a machine agent (TASK-210.7, design-machine section 11):
- * its versions, the disk use of the versions, the operator revert and the
- * broken version at /mnt/broken.
+ * its chat model (TASK-210.13), its versions, the disk use of the
+ * versions, the operator revert and the broken version at /mnt/broken.
  *
  * A version is a snapshot of the root file system of the machine. The
  * agent saves versions itself; the app saves one each day, one before
@@ -23,6 +23,7 @@ import {
   TableWrap,
 } from "../../components/ui";
 import type { HarnessScreenProps } from "../registry";
+import { MachineChatModel } from "./MachineChatModel";
 
 export interface MachineVersion {
   id: string;
@@ -60,7 +61,18 @@ const base = (agentId: string) =>
 
 const machineVersionsKey = (agentId: string) => ["machine-versions", agentId];
 
+/** The Code tab of a machine agent: the chat model (TASK-210.13), then
+ * the versions of the machine. */
 export default function MachineScreen({ agentId }: HarnessScreenProps) {
+  return (
+    <div className="machine-screen">
+      <MachineChatModel agentId={agentId} />
+      <MachineVersionsView agentId={agentId} />
+    </div>
+  );
+}
+
+function MachineVersionsView({ agentId }: { agentId: string }) {
   const client = useQueryClient();
   const key = machineVersionsKey(agentId);
   const versions = useQuery({

@@ -117,6 +117,37 @@ describe("definition view", () => {
     }
   });
 
+  it("shows only the fields that the machine harness reads (TASK-210.13)", async () => {
+    const agent = makeAgent();
+    withAgent({
+      ...agent,
+      definition: { ...agent.definition, kind: "machine" },
+    });
+    const { container } = renderApp(`/agents/${AGENT_ID}/chat?view=definition`);
+    await shown();
+    const machine = harnessOf("machine");
+    const rows = [...container.querySelectorAll(".definition-rows [data-path]")]
+      .map((e) => e.getAttribute("data-path"))
+      .sort();
+    // The whitelist of the descriptor; a Python test proves that the
+    // machine path reads each one.
+    expect(rows).toEqual([...(machine.shown_fields ?? [])].sort());
+    for (const path of [
+      "scheduling.min_interval_seconds",
+      "models.cache_lifetime",
+      "tool_results.summaries",
+      "models.chat.reasoning_effort",
+      "instructions",
+      "knowledge",
+    ]) {
+      expect(rows, path).not.toContain(path);
+    }
+    // No empty section.
+    for (const section of container.querySelectorAll(".definition-section")) {
+      expect(section.querySelector("[data-path]")).not.toBeNull();
+    }
+  });
+
   it("shows the runtime settings that the agent sets in agent.toml", async () => {
     // TASK-82.2: the app sends the value of each runtime field that it uses.
     withAgent({
