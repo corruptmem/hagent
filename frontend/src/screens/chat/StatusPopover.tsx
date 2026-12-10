@@ -297,8 +297,8 @@ export function StatusPopover({
                 bar={<BudgetBar b={data.harness} />}
                 link={
                   <Link
-                    to="/settings"
-                    search={{ tab: data.harness.kind }}
+                    to="/settings/$scope/$page"
+                    params={{ scope: data.harness.kind, page: "budget" }}
                     className="pop-link"
                     aria-label={T.changeInstallation}
                   >

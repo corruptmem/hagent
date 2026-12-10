@@ -1,0 +1,5 @@
+- Settings has a sidebar with the categories General, Pipeline agents, Code agents and Machine agents. Each page has its own URL, for example `/settings/general/providers`. An old link to a settings tab still works. On a phone, a page selector takes the place of the sidebar (TASK-231.4).
+- The General settings have five pages: Appearance, Providers, Pricing, Notifications and System. A number field saves itself and has "Revert to default". Each other card has one Save (TASK-231.4).
+- Pin notices: "Notification targets" lists the people and the notify services. A search adds a target. It offers only the HA users that a person entity links, so it does not offer the account of a service (TASK-231.4).
+- These settings have no field in the UI now: the prompt cache overrides, the OpenRouter routing of Claude models, the Anthropic output limits and the budget of calls of no agent. They stay in `api/settings`, and stored values still apply. The settings history also left the UI, and its API stays (TASK-231.4).
+- API: `GET api/ha/users` has the field `person`. The new route `GET api/ha/notify-services` lists the notify services (TASK-231.4).

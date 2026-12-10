@@ -1,8 +1,8 @@
 /**
  * The scopes of the settings (TASK-208.4). The API stores a harness
  * setting as `<kind>.<name>` and a general setting by its name. The
- * Settings screen shows one tab per scope. Its sections read a view of one
- * scope with the plain names (`scopeView`), and send their changes with
+ * Settings screen shows one sidebar group per scope. Its pages read a view of
+ * one scope with the plain names (`scopeView`), and send their changes with
  * the stored names (`scopedChanges`). The list of scopes and their names
  * comes from the API: no kind name is in this file.
  */
@@ -37,14 +37,6 @@ export function storedName(scope: SettingsScope, name: string): string {
 export function baseName(stored: string): string {
   const dot = stored.indexOf(".");
   return dot < 0 ? stored : stored.slice(dot + 1);
-}
-
-/** The scope `id`, else the first scope. */
-export function findScope(
-  data: SettingsResponse,
-  id: string | undefined,
-): SettingsScope | undefined {
-  return data.scopes.find((s) => s.scope === id) ?? data.scopes[0];
 }
 
 /** The view of `scope`: its values and defaults by plain name. */

@@ -208,7 +208,11 @@ function Memory({
     <HealthCard
       title="Memory"
       aside={
-        <Link to="/settings" className="health-aside-link">
+        <Link
+          to="/settings/$scope/$page"
+          params={{ scope: "general", page: "system" }}
+          className="health-aside-link"
+        >
           Limits in Settings
         </Link>
       }

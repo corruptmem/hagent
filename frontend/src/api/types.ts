@@ -1234,24 +1234,19 @@ export interface SettingsResetPreview {
   api_keys: Provider[];
 }
 
-export interface SettingsHistoryEntry {
-  id: number;
-  changed_at: string;
-  actor: { kind: "person" | "agent" | "app"; id: string | null };
-  action: "change" | "reset" | "restore" | "key_set" | "key_delete";
-  names: string[];
-  before: Record<string, unknown>;
-  after: Record<string, unknown>;
-  keys_before: Record<Provider, boolean>;
-  keys_after: Record<Provider, boolean>;
-  restored_from: number | null;
-}
-
 export interface HaUser {
   id: string;
   name: string;
   username: string | null;
   is_admin: boolean | null;
+  /** True when a person entity links the user: it can have phones. */
+  person: boolean;
+}
+
+/** `GET api/ha/notify-services`: the names with the `notify.` prefix. */
+export interface NotifyServices {
+  stale: boolean;
+  services: string[];
 }
 
 export interface HaUsers {

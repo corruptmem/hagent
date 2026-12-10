@@ -357,8 +357,10 @@ The workspace screen and the knowledge store view share one file explorer
 ## Defaults and reset
 
 A field is **modified** when its value differs from its default. The
-settings screen marks each modified field and offers reset actions. `src/components/defaults.tsx` and
-`src/components/defaultsContext.ts` hold the generic parts.
+settings pages of an agent type mark each modified field and offer reset
+actions. `src/components/defaults.tsx` and
+`src/components/defaultsContext.ts` hold the generic parts. The General
+pages use other parts: see "Settings pages".
 
 ### How a field gets the mark
 
@@ -381,10 +383,10 @@ Give `Field` a `name` when its `label` is empty, for the button label.
 
 ### Where the defaults come from
 
-| Form                  | Defaults                                                                                                       | `apply`                                                                                                                                                             |
-| --------------------- | -------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Installation settings | `defaults` of `GET api/settings`. The values are the stored values, or the default when a value is not stored. | `POST api/settings/reset` when each changed setting returns fully to its default, else `PATCH api/settings`. The settings history records it, and Undo restores it. |
-| Embedding model       | No model (keyword search only).                                                                                | Turns off the embedding model.                                                                                                                                      |
+| Form                  | Defaults                                                                                                       | `apply`                                                                                                      |
+| --------------------- | -------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------ |
+| Installation settings | `defaults` of `GET api/settings`. The values are the stored values, or the default when a value is not stored. | `POST api/settings/reset` when each changed setting returns fully to its default, else `PATCH api/settings`. |
+| Embedding model       | No model (keyword search only).                                                                                | Turns off the embedding model.                                                                               |
 
 A field that inherits a text when it is `null` (the prompt fields of
 task-26) has the default `null`. It is therefore modified when its value
@@ -392,14 +394,52 @@ is not `null`, and a reset returns it to the inherited text. The settings
 screen replaces the built-in texts with `null` in its mark defaults for
 this reason (`markDefaults`).
 
-An API key is not a form value, so it does not use the context. A key set
-in the settings shows the mark, and the help text names `default_source`
-(the environment key, the option key or no key). "Remove key" asks for a
-confirmation first.
-
 "Reset all settings" loads a preview from the API and lists each change
 before the person confirms. "Reset all settings" keeps the API keys and the embedding
 model unless the person selects them.
+
+## Settings pages
+
+The settings are in `src/screens/settings/` (TASK-231.4). A sidebar shows
+the categories, and each page has the stable URL
+`/settings/<scope>/<page>`. A scope is `general` or the kind of an agent
+type. The old URL `/settings?tab=<scope>` opens the first page of the
+scope. At phone width, one page selector takes the place of the sidebar.
+
+| File           | Content                                                                      |
+| -------------- | ---------------------------------------------------------------------------- |
+| `Settings.tsx` | The screen: the sidebar, the open page and "Reset all settings".             |
+| `pages.ts`     | The list of pages of General and of an agent type, in the sidebar order.     |
+| `parts.tsx`    | `SettingCard`, and `NumberSetting`: a field that saves itself.               |
+| `usePatch.ts`  | The save of a change. The saves run one after the other.                     |
+| `general/`     | One file for each General page, and the model labels card.                   |
+| `agentTypes/`  | One file for each section of an agent type. `AgentTypePages.tsx` joins them. |
+
+To add a page, add it to `pages.ts`. The list names no agent type: an
+agent type shows a page when it has a setting of the page. The Knowledge
+page depends on the harness descriptor. When the descriptors do not load,
+its URL stays and the screen shows the error.
+
+A General card has one save level:
+
+- A number saves itself (`NumberSetting`). It has its own Save. "Revert to
+  default" shows when the stored value differs from the default.
+- A card with no such field has one Save (`save` of `SettingCard`). When
+  the card has a row that it cannot save, `blocked` gives the reason. The
+  reason shows beside Save, and Save is off.
+
+A General page shows no "Default:" line. The "?" toggletip and the
+description for a screen reader name the default.
+
+An API key shows in masked form with its source. Replace opens an empty
+input. Remove shows only for a key that the settings hold, and it asks for
+a confirmation.
+
+Some general settings have no field: the prompt cache overrides, the
+OpenRouter routing of Claude models, the output limits and the budget of
+calls of no agent. They stay settings of the API and of the `providers`
+section of `options.json`.
+`SETTINGS_WITHOUT_UI` in `src/test/settings.ts` lists them for the tests.
 
 ## Look and theme
 
@@ -436,8 +476,8 @@ the HA frontend, but it follows the light or dark mode of HA.
 2. Outside HA, `prefers-color-scheme` selects the scheme.
 3. `haTheme.ts` copies no HA theme variable. Only the scheme comes from
    HA.
-4. The **theme setting** (TASK-161) is Light, Dark or System. Settings
-   shows it. The browser keeps it in `localStorage` (`hagent.theme`), so
+4. The **theme setting** (TASK-161) is Light, Dark or System. General >
+   Appearance shows it. The browser keeps it in `localStorage` (`hagent.theme`), so
    each browser has its own setting. Light and Dark fix the scheme.
    System follows steps 1 and 2. A blocked storage keeps the setting for
    the page only.
@@ -547,7 +587,6 @@ shrink then.
 | `CodeBlock`    | JSON or text on the code surface. It scrolls when the content is long.                                                      |
 | `StatusChip`   | A status pill with a dot: `neutral`, `info`, `success`, `warning`, `error`. `statusTone` maps a status word to a tone.      |
 | `Icon`         | A 16 px line icon. It is decoration only (`aria-hidden`).                                                                   |
-| `SectionIndex` | A long form with an index of its sections on the right, at 1200 px wide or more.                                            |
 | `Dialog`       | A modal dialog. It moves the focus in, keeps Tab inside, closes on Escape and gives the focus back.                         |
 | `LazyDetails`  | A collapsible that renders its content only when it opens. Every `summary` shows a chevron that turns when it opens.        |
 | `Loading`      | The loading state (`role="status"`). `inline` puts it in a line, for example "Uploading…".                                  |
@@ -650,20 +689,20 @@ Classes for the other patterns:
 
 ## Screens
 
-| Path                                                                     | Screen                       | Content                                                                                                                                                                                                                                                                                                              |
-| ------------------------------------------------------------------------ | ---------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `agents`                                                                 | `AgentsList`                 | The agents and the open pins. Create, copy, turn on or off, delete.                                                                                                                                                                                                                                                  |
-| `agents/new`, `agents/new/<kind>`                                        | `NewAgentScreen`             | The creation screen of a harness. `agents/new` opens the one of the default harness.                                                                                                                                                                                                                                 |
-| `agents/<id>`                                                            | (redirect)                   | Opens the chat of the agent.                                                                                                                                                                                                                                                                                         |
-| `agents/<id>/chat`                                                       | `Chat`                       | The chat with the agent (see "Chat screen" and "Slash commands"). `?view=<name>` opens a slash-command view.                                                                                                                                                                                                         |
-| `agents/<id>/code`                                                       | `CodeView`, `Pipeline`       | The repository of a code agent (see "Code view"). The pipeline of a pipeline agent.                                                                                                                                                                                                                                  |
-| `agents/<id>/report`                                                     | `Report`                     | The totals of the last 24 hours, the cost of each day (7 or 30 days) and the runs. `?trace=<id>` opens a trace in a side panel.                                                                                                                                                                                      |
-| `agents/<id>/invocations/<id>`                                           | `Trace`                      | One invocation: inputs, the rule spec or the agent turns with their model messages, each tool call with its scope decision, each compaction, the result and the cost.                                                                                                                                                |
-| `agents/<id>/pipeline`, `versions`, `rules`, `rules/<rule>`, `workspace` | pipeline screens             | The screens of a pipeline agent (`tabs`). Another agent opens its definition view.                                                                                                                                                                                                                                   |
-| `knowledge`, `knowledge/<id>`                                            | `KnowledgeList`, `StoreView` | The stores and one store in the shared file explorer (see "File explorer"). The `/knowledge` view of the chat shows the list too.                                                                                                                                                                                    |
-| `skills`, `skills/<id>`                                                  | `SkillsList`, `SkillView`    | The skills. The `/skills` view of the chat shows the list too.                                                                                                                                                                                                                                                       |
-| `health`                                                                 | `Health`                     | The System health page (TASK-231.1): the responsiveness (live, each second), the memory of the host, the database, the code sandbox check and the stalls.                                                                                                                                                            |
-| `settings`                                                               | `Settings`                   | The theme of this browser, API keys, the embedding model, budgets, pin notices, price overrides, decision models, the prompt cache lifetimes, the code sandbox and Troubleshooting (the stall threshold, the allocation trace, the memory report). Modified marks, reset actions and the settings history with Undo. |
+| Path                                                                     | Screen                       | Content                                                                                                                                                               |
+| ------------------------------------------------------------------------ | ---------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `agents`                                                                 | `AgentsList`                 | The agents and the open pins. Create, copy, turn on or off, delete.                                                                                                   |
+| `agents/new`, `agents/new/<kind>`                                        | `NewAgentScreen`             | The creation screen of a harness. `agents/new` opens the one of the default harness.                                                                                  |
+| `agents/<id>`                                                            | (redirect)                   | Opens the chat of the agent.                                                                                                                                          |
+| `agents/<id>/chat`                                                       | `Chat`                       | The chat with the agent (see "Chat screen" and "Slash commands"). `?view=<name>` opens a slash-command view.                                                          |
+| `agents/<id>/code`                                                       | `CodeView`, `Pipeline`       | The repository of a code agent (see "Code view"). The pipeline of a pipeline agent.                                                                                   |
+| `agents/<id>/report`                                                     | `Report`                     | The totals of the last 24 hours, the cost of each day (7 or 30 days) and the runs. `?trace=<id>` opens a trace in a side panel.                                       |
+| `agents/<id>/invocations/<id>`                                           | `Trace`                      | One invocation: inputs, the rule spec or the agent turns with their model messages, each tool call with its scope decision, each compaction, the result and the cost. |
+| `agents/<id>/pipeline`, `versions`, `rules`, `rules/<rule>`, `workspace` | pipeline screens             | The screens of a pipeline agent (`tabs`). Another agent opens its definition view.                                                                                    |
+| `knowledge`, `knowledge/<id>`                                            | `KnowledgeList`, `StoreView` | The stores and one store in the shared file explorer (see "File explorer"). The `/knowledge` view of the chat shows the list too.                                     |
+| `skills`, `skills/<id>`                                                  | `SkillsList`, `SkillView`    | The skills. The `/skills` view of the chat shows the list too.                                                                                                        |
+| `health`                                                                 | `Health`                     | The System health page (TASK-231.1): the responsiveness (live, each second), the memory of the host, the database, the code sandbox check and the stalls.             |
+| `settings/<scope>/<page>`                                                | `Settings`                   | The settings: General (Appearance, Providers, Pricing, Notifications, System) and the pages of each agent type. See "Settings pages".                                 |
 
 The routes of the removed tabs (TASK-161) redirect:
 
@@ -867,7 +906,7 @@ and notes are not steps.
   budget and of the installation budget. The used part is the spent
   amount (a solid bar) plus the reservations of the running calls (a
   lighter segment). "Change" opens the definition of the agent for the
-  agent budget, and Settings for the installation budget. One state
+  agent budget, and the Budget page of the agent type for its budget. One state
   holds why the popover is open, so that a second click or tap on the
   button closes it. A touch gives no hover. Escape and a tap outside
   close it. The popover is in a portal on the body, above the composer,

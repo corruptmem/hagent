@@ -10,7 +10,7 @@ import { BUDGET_WAIT_TEXT as T } from "../../help";
 /**
  * The amounts of the budget that blocks a message and a link to its
  * setting: the definition of the agent that owns the budget (the agent or
- * an ancestor), or the Settings tab of the harness.
+ * an ancestor), or the Budget page of the harness in Settings.
  */
 export function BudgetWaitNote({ budget }: { budget: BudgetWait }) {
   const needs =
@@ -21,7 +21,10 @@ export function BudgetWaitNote({ budget }: { budget: BudgetWait }) {
       {amounts}{" "}
       {budget.scope === "installation" ? (
         budget.harness ? (
-          <Link to="/settings" search={{ tab: budget.harness }}>
+          <Link
+            to="/settings/$scope/$page"
+            params={{ scope: budget.harness, page: "budget" }}
+          >
             {T.changeInstallation}
           </Link>
         ) : (

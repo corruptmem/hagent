@@ -229,13 +229,58 @@ async def test_users_lists_people_without_credentials(
     body = await _get(_users_url(catalog) + "?type=call_service")
     assert body["source"] == "auth"
     assert body["users"] == [
-        {"id": USER_A, "name": "User A", "username": "a_user", "is_admin": True},
-        {"id": USER_B, "name": "User B", "username": "b_user", "is_admin": False},
+        {
+            "id": USER_A,
+            "name": "User A",
+            "username": "a_user",
+            "is_admin": True,
+            "person": False,
+        },
+        {
+            "id": USER_B,
+            "name": "User B",
+            "username": "b_user",
+            "is_admin": False,
+            "person": False,
+        },
     ]
     assert "credentials" not in json.dumps(body)
     # Only the fixed read command reaches HA, without request values.
     sent = fake_ha.commands_of("config/auth/list")
     assert [set(c) for c in sent] == [{"id", "type"}]
+    assert not fake_ha.commands_of("call_service")
+
+
+async def test_users_marks_the_users_of_a_person(catalog: str, fake_ha: FakeHA) -> None:
+    """TASK-231.4: the picker of the pin notices offers only these users."""
+    fake_ha.handlers["config/auth/list"] = _reply(AUTH_LIST)
+    fake_ha.set_state("person.a", "home", {"friendly_name": "A", "user_id": USER_A})
+    person: dict[str, bool] = {}
+    for _ in range(100):
+        body = await _get(_users_url(catalog))
+        person = {u["id"]: u["person"] for u in body["users"]}
+        if person[USER_A]:
+            break
+        await asyncio.sleep(0.02)
+    assert person == {USER_A: True, USER_B: False}
+
+
+async def test_notify_services_lists_only_direct_services(
+    catalog: str, fake_ha: FakeHA
+) -> None:
+    """TASK-231.4: ``send_message`` needs an entity, so it is no target."""
+    fake_ha.handlers["get_services"] = _reply(
+        {
+            "light": {"turn_on": {}},
+            "notify": {"send_message": {}, "mobile_app_b": {}, "mobile_app_a": {}},
+        }
+    )
+    url = catalog.replace("/api/ha/catalog", "/api/ha/notify-services")
+    body = await _get(url + "?type=call_service")
+    assert body == {
+        "stale": False,
+        "services": ["notify.mobile_app_a", "notify.mobile_app_b"],
+    }
     assert not fake_ha.commands_of("call_service")
 
 
@@ -256,7 +301,13 @@ async def test_users_fall_back_to_persons_when_ha_refuses(
     assert body["source"] == "persons"
     assert body["reason"] == "HA refused config/auth/list"
     assert body["users"] == [
-        {"id": USER_A, "name": "A", "username": None, "is_admin": None}
+        {
+            "id": USER_A,
+            "name": "A",
+            "username": None,
+            "is_admin": None,
+            "person": True,
+        }
     ]
 
 

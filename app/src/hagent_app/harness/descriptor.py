@@ -95,7 +95,7 @@ class HarnessDescriptor:
     (TASK-208.4): names of ``HARNESS_SETTINGS``. The surface adds the
     budget settings (``BUDGET_SETTINGS``) to each harness, so that no
     harness can leave them out. The settings area stores each one as
-    ``<kind>.<name>``, and the Settings screen shows them on the tab of the
+    ``<kind>.<name>``, and the Settings screen shows them on the pages of the
     harness.
 
     ``prerequisite`` is the check of an install for the harness. The app

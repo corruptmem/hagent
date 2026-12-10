@@ -105,7 +105,7 @@ describe("pending chat message of a code agent", () => {
     expect(screen.queryByText(/hold/i)).toBeNull();
   });
 
-  it("names the harness budget and links to its Settings tab", async () => {
+  it("names the harness budget and links to its Budget page", async () => {
     await withClient(
       <EntryView
         entry={message({
@@ -134,8 +134,7 @@ describe("pending chat message of a code agent", () => {
     const link = screen.getByRole("link", {
       name: "Change the harness budget",
     });
-    expect(link.getAttribute("href")).toContain("/settings");
-    expect(link.getAttribute("href")).toContain("tab=code");
+    expect(link.getAttribute("href")).toContain("/settings/code/budget");
   });
 
   it("shows a default text without a reason", async () => {
