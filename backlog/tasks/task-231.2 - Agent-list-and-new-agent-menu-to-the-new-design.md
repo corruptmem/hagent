@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-10 02:51'
-updated_date: '2026-12-10 04:31'
+updated_date: '2026-12-10 04:34'
 labels:
   - frontend
 dependencies: []
@@ -46,4 +46,6 @@ Built on branch ui-home (commit 7ced5c8a).
 - Kept from before (the board shows no list with agents): the table columns, chips, pins, copy, bin icon and the delete dialog.
 - Harness: ?empty=1 gives an empty agents list; shots.mjs has the screens agents-menu, agents-empty and the new agent screens.
 - Verified: AgentsList.test.tsx (count, empty state), fakeHarness.test.tsx and machine.test.tsx (order, Default mark, disabled item with reason). npm run check: 711 tests pass. Screenshots at 1440 and 390 px dark; phone audit clean.
+
+2026-12-10: merged into main (27d60430); frontend check green (711 tests). Not deployed.
 <!-- SECTION:NOTES:END -->

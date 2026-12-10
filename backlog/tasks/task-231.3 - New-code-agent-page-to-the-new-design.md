@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-10 02:51'
-updated_date: '2026-12-10 04:32'
+updated_date: '2026-12-10 04:34'
 labels:
   - frontend
 dependencies: []
@@ -46,4 +46,6 @@ Built on branch ui-home (commit 7533161d).
 - Removed the newAgent intro: the board has none.
 - Rule conflicts that follow the board: the code description line has two sentences, and the Brief hint shows on the screen, not in a toggletip.
 - Verified: newAgentScreen.test.tsx (switch moves between the three pages; create without a brief sends operator_instructions null; guide beside the form), DefinitionView.test.tsx. npm run check: 711 tests pass. Screenshots at 1440 and 390 px dark show the guide beside and below the form.
+
+2026-12-10: merged into main (27d60430); frontend check green (711 tests). Not deployed.
 <!-- SECTION:NOTES:END -->

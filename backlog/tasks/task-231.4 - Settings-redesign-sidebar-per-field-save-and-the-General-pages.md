@@ -1,9 +1,11 @@
 ---
 id: TASK-231.4
 title: 'Settings redesign: sidebar, per-field save and the General pages'
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - '@claude'
 created_date: '2026-12-10 02:51'
+updated_date: '2026-12-10 04:34'
 labels:
   - frontend
 dependencies: []
