@@ -40,7 +40,7 @@ from hagent_agent.models import (
 )
 from hagent_agent.prompts import prompt
 from hagent_agent.settings import Settings
-from hagent_agent.tools import TOOLS, Steps, Turn
+from hagent_agent.tools import CHAT_OUTPUT, TOOLS, Steps, Turn
 from hagent_machine import Channel, ChannelError, ChannelUnavailableError, Item
 
 log = logging.getLogger(__name__)
@@ -207,7 +207,7 @@ class Turns:
                 output_type=output,
                 message_history=history,
                 model=model,
-                deps=Turn(self._channel, item),
+                deps=Turn(self._channel, item, reply=answer is not None),
                 instructions=extra or None,
                 capabilities=skills,
                 usage_limits=UsageLimits(request_limit=self._settings.max_requests),
@@ -216,39 +216,47 @@ class Turns:
         return result.output, result.all_messages()
 
     async def chat(self, item: Item, *, reply: bool) -> None:
-        """A turn of the chat. With ``reply``, the text of the model is the
-        answer to the operator, and a failure is an answer too. Without it,
-        the model uses its tools to tell the operator something, and a failure
-        raises."""
-        answer = None
-        if reply:
-            answer = Answer(self._channel, item.id, again=item.attempt > 1)
-            if await self._answered(answer, item):
-                return
+        """A turn of the chat. With ``reply``, the operator waits: the whole
+        text of the model is the answer, and a failure is an answer too.
+        Without it, only the text that ends the turn goes to the chat, the
+        model can end with no text, and a failure raises."""
+        answer = Answer(self._channel, item.id, again=item.attempt > 1)
+        if await self._answered(answer, item):
+            return
         history = await asyncio.to_thread(self._history.load)
         text = prompt(item, question=await self._question(item))
         with capture_run_messages() as seen:
             try:
-                _, messages = await self._run(item, text, history, answer=answer)
+                # Only an answer that must come grows in the chat as a draft.
+                said, messages = await self._run(
+                    item,
+                    text,
+                    history,
+                    output=CHAT_OUTPUT,
+                    answer=answer if reply else None,
+                )
             except Exception as err:
                 failure = f"I could not finish this. Cause: {cause_of(err)}."
                 if not seen and isinstance(err, ChannelError):
                     # Nothing happened yet, and the item comes back.
                     raise
-                if answer is None and isinstance(err, BlockedError) and _unused(seen):
+                if not reply and isinstance(err, BlockedError) and _unused(seen):
                     # The same, and the item waits for its model.
                     raise
                 # A run that did not start has no messages: keep the prompt.
                 past = seen or [*history, ModelRequest(parts=[UserPromptPart(text)])]
                 note = await self._save(after_failure(past, failure))
-                if answer is None or isinstance(err, ChannelError):
+                if not reply or isinstance(err, ChannelError):
                     raise
                 log.warning("the turn of %s failed: %r", item.id, err)
                 await self._finish(answer, item, failure, note)
                 return
         note = await self._save(messages)
-        if answer is not None:
-            await self._finish(answer, item, note)
+        if not reply:
+            if not (said or "").strip():
+                return
+            answer.take(said)
+        await self._finish(answer, item, note)
 
     async def _answered(self, answer: Answer, item: Item) -> bool:
         """End the work of an earlier attempt. True when its answer is in the

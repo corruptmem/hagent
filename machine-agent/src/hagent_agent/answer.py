@@ -1,4 +1,4 @@
-"""The answer to an operator message: one message for each item.
+"""The answer to an inbox item: one message for each item.
 
 A short answer goes out at once. A long answer goes out as a draft that
 grows, at most once each second. The final message has ``in_reply_to``, so
@@ -53,8 +53,8 @@ def _cut(text: str, limit: int = MAX_TEXT) -> str:
 
 
 class Answer:
-    """The answer to the item ``item_id``. ``again`` is true when an earlier
-    attempt can have posted the answer."""
+    """The answer to the item ``item_id``: the text that ends its turn.
+    ``again`` is true when an earlier attempt can have posted the answer."""
 
     def __init__(self, channel: Channel, item_id: str, *, again: bool = False) -> None:
         self._channel = channel
@@ -85,6 +85,10 @@ class Answer:
             else:
                 continue
             await self._grow()
+
+    def take(self, text: str) -> None:
+        """Make ``text`` the whole text of the answer."""
+        self._parts = [text]
 
     async def _grow(self) -> None:
         text = self.text

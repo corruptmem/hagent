@@ -6,9 +6,11 @@ import asyncio
 import errno
 import json
 import os
+import threading
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
@@ -39,13 +41,16 @@ from pydantic_ai_harness.compaction import pin
 from hagent_agent import answer, metadata, shell, telemetry, worker
 from hagent_agent.history import EndedItems, History, after_failure
 from hagent_agent.models import NoModelError, build_model, model_client, model_key
-from hagent_agent.prompts import prompt
+from hagent_agent.prompts import NOBODY_WAITS, prompt
 from hagent_agent.settings import Settings
 from hagent_agent.turns import Turns, starter_instructions
 from hagent_agent.worker import Worker
 
 type Reply = str | list[str] | dict[str, Any] | Exception
 type Script = Callable[[list[ModelMessage], AgentInfo], Reply]
+
+# The reply of a model that ends its turn with nothing for the operator.
+SILENT: Reply = {"end_silently": {}}
 
 
 class CountingModel(FunctionModel):
@@ -397,7 +402,7 @@ async def test_a_full_disk_does_not_stop_the_answer(
 
     # The work of a trigger is done too: no second run.
     third = fake.put("trigger", {"trigger": {}}, cause="schedule")
-    model = await _do(settings, fake, lambda *_: "Nothing.", third)
+    model = await _do(settings, fake, lambda *_: SILENT, third)
     assert len(model.seen) == 1
     assert len(fake.posted()) == 2
 
@@ -493,7 +498,7 @@ async def test_an_item_waits_for_the_budget_or_a_model(
         await _until(lambda: fake.state(message) == "acked")
         assert "I could not finish this" in fake.posted()[0]["text"]
 
-        model.script = lambda *_: "Done."
+        model.script = lambda *_: SILENT
         model.seen.clear()
         if change == "day":
             budget["day_ends"] = "2026-12-12T00:00:00+00:00"
@@ -596,7 +601,15 @@ async def test_a_decision_and_a_new_definition_run_to_the_ack(
         cause="request",
         cause_text="The operator approved the request",
     )
-    model = await _do(settings, fake, lambda *_: "Noted.", decision)
+    # The operator asked for something that needed the access. The turn of the
+    # decision has the answer, and it goes to the chat one time, also when the
+    # response of the post gets lost.
+    fake.lost_posts = 1
+    model = await _do(settings, fake, lambda *_: "It is 4 degrees.", decision)
+    (message,) = fake.posted()
+    assert message["text"] == "It is 4 degrees."
+    assert message["in_reply_to"] == message["started_by"] == decision
+    assert message["state"] == "final"
     assert "Keep the house warm." in (model.info[0].instructions or "")
     (text,) = _prompts(model.seen[0])
     frame, _, after = text.partition("</data>")
@@ -615,19 +628,83 @@ async def test_a_decision_and_a_new_definition_run_to_the_ack(
         cause="app",
         cause_text="The definition changed",
     )
-    model = await _do(settings, fake, lambda *_: "Understood.", changed)
+    model = await _do(settings, fake, lambda *_: SILENT, changed)
     assert "definition_changed" in _prompts(model.seen[0])[-1]
     instructions = model.info[0].instructions or ""
     assert "Keep the house cool." in instructions
     assert "warm" not in instructions
-    # Nobody waits for a text.
-    assert fake.posted() == []
+    # The wake posts nothing, and the next turn takes its history.
+    assert fake.posted() == [message]
+    later = fake.put("message", {"text": "Thanks."})
+    model = await _do(settings, fake, lambda *_: "Fine.", later)
+    prompts = _prompts(model.seen[0])
+    assert [NOBODY_WAITS in p for p in prompts] == [True, True, False]
+    assert [m["text"] for m in fake.posted()] == ["It is 4 degrees.", "Fine."]
+
+
+async def test_a_wake_with_something_to_tell_posts_its_last_text(
+    settings: Settings,
+) -> None:
+    """The text beside a tool call is no text for the operator, and a long
+    text is no draft: the model can still end with nothing."""
+
+    class Both(FakeModel):
+        def call(self, messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+            found = super().call(messages, info)
+            if _returned(messages) is None:
+                return ModelResponse(parts=[TextPart("I look first."), *found.parts])
+            return found
+
+    def script(messages: list[ModelMessage], _info: AgentInfo) -> Reply:
+        if _returned(messages) is None:
+            return {"shell": {"command": "true", "summary": "Look"}}
+        return "word " * 200
+
+    fake = FakeChannel()
+    event = {"event": "definition_changed", "version": 2, "fields": ["skills"]}
+    item = fake.put("wake", event, cause="app")
+    async with _running(settings, fake, Both(script)):
+        await _until(lambda: fake.state(item) == "acked")
+    assert [m["text"] for m in fake.posted()] == [("word " * 200).strip()]
+    assert [c for c in fake.calls if c.method == "PATCH"] == []
+
+
+async def test_a_ready_text_of_a_trigger_waits_for_the_channel(
+    settings: Settings,
+) -> None:
+    fake = FakeChannel()
+    item = fake.put("trigger", {"trigger": {}}, cause="schedule")
+
+    def script(_messages: list[ModelMessage], _info: AgentInfo) -> Reply:
+        fake.down = 1000
+        return "It is cold."
+
+    model = FakeModel(script)
+    ready = settings.state / "ready-answers.json"
+    async with _running(settings, fake, model):
+        await _until(lambda: 0 < fake.down < 990 and ready.exists())
+    fake.down = 0
+    fake.items[item]["state"] = "queued"
+    later = await _do(settings, fake, lambda *_: "never", item)
+    assert (len(model.seen), len(later.seen)) == (1, 0)
+    assert [m["text"] for m in fake.posted()] == ["It is cold."]
+
+
+async def test_an_operator_message_never_ends_silently(settings: Settings) -> None:
+    def script(messages: list[ModelMessage], _info: AgentInfo) -> Reply:
+        return SILENT if len(messages) == 1 else "Hello."
+
+    fake = FakeChannel()
+    item = fake.put("message", {"text": "Hi"})
+    model = await _do(settings, fake, script, item)
+    assert len(model.seen) == 2
+    assert [m["text"] for m in fake.posted()] == ["Hello."]
 
 
 async def test_a_trigger_posts_only_what_the_model_posts(settings: Settings) -> None:
     def script(messages: list[ModelMessage], _info: AgentInfo) -> Reply:
         if _returned(messages) is not None:
-            return "Nothing more."
+            return SILENT
         return {
             "post_message": {"text": "It is cold.", "title": "Cold", "notify": "normal"}
         }
@@ -1088,6 +1165,60 @@ def test_settings_from_the_environment() -> None:
 def test_the_packaged_instructions_apply_without_the_file(tmp_path: Path) -> None:
     text = starter_instructions(tmp_path / "missing.md")
     assert "systemctl daemon-reload" in text
+
+
+async def test_curl_in_the_shell_sends_the_trace_of_the_turn(
+    settings: Settings,
+    spans: InMemorySpanExporter,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The app counts a call to ``/ha/`` under the turn by its header."""
+    seen: list[str | None] = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self) -> None:
+            seen.append(self.headers.get("traceparent"))
+            self.send_response(200)
+            self.end_headers()
+
+        def log_message(self, *_args: object) -> None:
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    command = f"curl -sS --noproxy '*' http://127.0.0.1:{server.server_port}/ha/api/"
+
+    def script(messages: list[ModelMessage], _info: AgentInfo) -> Reply:
+        if (found := _returned(messages)) is not None:
+            return found
+        return {"shell": {"command": command, "summary": "Read the states"}}
+
+    monkeypatch.delenv("CURL_HOME", raising=False)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    fake = FakeChannel()
+    try:
+        await _do(settings, fake, script, fake.put("message", {"text": "Look."}))
+        tool = _named(spans, "execute_tool shell")
+        assert tool.context is not None
+        assert seen == [f"00-{TRACE}-{tool.context.span_id:016x}-01"]
+        # With no turn, curl sends no header and prints no error.
+        out = await shell.run(command, env={"CURL_HOME": str(shell.CURL_HOME)})
+        assert (out, seen[1:]) == ("exit code: 0", [None])
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_the_curl_settings_of_the_machine_win(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("CURL_HOME", raising=False)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    assert shell.trace_env(None) == {}
+    assert set(shell.trace_env(TRACEPARENT)) == {"TRACEPARENT", "CURL_HOME"}
+    (tmp_path / ".curlrc").write_text("silent\n")
+    assert shell.trace_env(TRACEPARENT) == {"TRACEPARENT": TRACEPARENT}
 
 
 async def test_the_shell_tool_cuts_output_and_stops_at_the_limit(

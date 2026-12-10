@@ -16,6 +16,7 @@ from __future__ import annotations
 import asyncio
 import gzip
 import json
+import os
 import re
 import sqlite3
 import time
@@ -77,6 +78,7 @@ B = "b" * 32
 PB = "application/x-protobuf"
 JSON = "application/json"
 TRACE = "1" * 32
+CURL_HOME = Path(__file__).parents[2] / "machine-agent/src/hagent_agent/curl"
 MODEL = "openai/gpt-4o-mini"
 # The model messages, without the resources and the scopes.
 MESSAGES = "SELECT COUNT(*) FROM machine_model_messages WHERE address LIKE 'sha256:%'"
@@ -523,6 +525,18 @@ async def test_an_ha_call_has_the_trace_of_its_channel_call(tmp_path: Path) -> N
                     assert response.status == 200
                 async with session.get(f"{base}/states") as response:
                     assert response.status == 200
+            # curl with the settings of the default agent (TASK-210.34).
+            curl = await asyncio.create_subprocess_exec(
+                "/bin/bash",
+                "-c",
+                f"curl -sSf -o /dev/null --unix-socket {sock} {base}/states",
+                env={
+                    "PATH": os.environ["PATH"],
+                    "CURL_HOME": str(CURL_HOME),
+                    "TRACEPARENT": header["traceparent"],
+                },
+            )
+            assert await curl.wait() == 0
             rows = await h.db.run(
                 lambda c: c.execute(
                     "SELECT decision, trace_id, span_id FROM tool_audit ORDER BY id"
@@ -537,9 +551,15 @@ async def test_an_ha_call_has_the_trace_of_its_channel_call(tmp_path: Path) -> N
         ("denied", linked),
         ("allowed", linked),
         ("allowed", (None, None)),
+        ("allowed", linked),
     ]
-    assert [r["decision"] for r in body["records"]] == ["allowed", "denied", "allowed"]
-    assert body["turn"]["ha_calls"] == 3
+    assert [r["decision"] for r in body["records"]] == [
+        "allowed",
+        "denied",
+        "allowed",
+        "allowed",
+    ]
+    assert body["turn"]["ha_calls"] == 4
     assert body["turn"]["errors"] == 1
 
 

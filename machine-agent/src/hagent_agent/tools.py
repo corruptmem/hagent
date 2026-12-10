@@ -13,7 +13,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any, Literal
 
-from pydantic_ai import RunContext, Tool
+from pydantic_ai import ModelRetry, RunContext, Tool, ToolOutput
 from pydantic_ai.capabilities import AbstractCapability
 from pydantic_ai.messages import ToolCallPart
 from pydantic_ai.tools import ToolDefinition
@@ -26,10 +26,12 @@ log = logging.getLogger(__name__)
 
 @dataclass(frozen=True, slots=True)
 class Turn:
-    """The dependencies of a run: the channel and the inbox item."""
+    """The dependencies of a run: the channel and the inbox item. ``reply``
+    is true when the operator waits for the text of the run."""
 
     channel: Channel
     item: Item
+    reply: bool = False
 
 
 async def _ask_channel(call: Callable[[], str]) -> str:
@@ -55,8 +57,7 @@ async def run_shell(
         The exit code, stdout and stderr. Output past 16 KiB is cut.
     """
     del summary  # ``Steps`` posts it before the command runs.
-    trace = traceparent()
-    env = {} if trace is None else {"TRACEPARENT": trace}
+    env = await asyncio.to_thread(shell.trace_env, traceparent())
     return await shell.run(command, timeout_seconds, env)
 
 
@@ -67,8 +68,10 @@ async def post_message(
     pin: bool = False,
     notify: Literal["normal", "critical"] | None = None,
 ) -> str:
-    """Post a message to the operator chat that is not the answer to an
-    operator message.
+    """Post a message to the operator chat now, apart from the text that ends
+    the turn. Use it for a pin, for a notice, or for a message before the end
+    of a long turn. The chat also shows the text that ends the turn, so do not
+    repeat a message there.
 
     Args:
         text: The message, as Markdown.
@@ -152,6 +155,22 @@ TOOLS: list[Tool[Turn]] = [
     Tool(ask_operator),
     Tool(request_ha_scope),
 ]
+
+
+def end_silently(ctx: RunContext[Turn]) -> None:
+    """End the turn and post nothing. Use it when the operator needs to know
+    nothing new: nothing changed for them, or a message of this turn told
+    them already. Nobody sees a text that you write beside this call.
+    """
+    if ctx.deps.reply:
+        msg = "The operator waits for an answer. End the turn with a text."
+        raise ModelRetry(msg)
+
+
+# How a turn of the chat ends: with a text for the operator, or with nothing.
+# Each turn gets the same outputs, so the tool list of the model stays the
+# same and the prompt cache of the provider keeps its value.
+CHAT_OUTPUT = [str, ToolOutput(end_silently, name="end_silently")]
 
 
 def step_text(tool: str, args: Mapping[str, Any]) -> str | None:

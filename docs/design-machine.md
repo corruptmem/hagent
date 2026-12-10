@@ -294,6 +294,9 @@ Section 18.7 gives the build notes:
   grows.
 - Before each tool call, it posts a step message with a short summary of
   the call (section 5.7.3).
+- For each other item of the chat, for example a trigger or a request
+  decision, it posts the text that ends the turn. The model can also end
+  the turn with no text (section 18.7).
 - For an invocation item, it posts the result to
   `POST /inbox/<id>/result` (section 7.1).
 - It keeps the history of the chat in its machine
@@ -1527,6 +1530,14 @@ definition view. `app/tests/test_machine_fields.py` proves each read.
 | `on_failure.*` | The router: the result of an invocation that the machine cannot take (section 7.1). |
 | `machine.notify_critical` | The pin notifier: a critical notice goes out as critical only when it is true (section 5.7.5). TASK-210.16 adds the field. |
 
+**`instructions` (TASK-210.34).** This field has no meaning for a machine
+agent. For the other harnesses it holds the fallback instructions. A
+machine agent gets its job from `operator_instructions` (the brief), and
+its way of work from `/etc/hagent-agent/instructions.md` in the machine.
+The definition needs a value, so the field stays in it with its default.
+The definition view and the creation screen do not show it. No route of
+the channel gives it. A change of it wakes nobody (section 11.1).
+
 The operator instructions have their own control. The machine harness
 does not take `scheduling`, `tool_results` or `models.cache_lifetime`:
 the machine creates no schedules, has no tool results and makes no call
@@ -1971,6 +1982,22 @@ agent sets the OTel SDK up by hand, with no Logfire:
   the step names the span of the tool, and the icon of the step opens
   that span.
 
+**Shell commands (TASK-210.34).** The tool `shell` sets `TRACEPARENT` to
+the span of its tool call. Two clients send it as the header
+`traceparent` with no work of the model:
+
+- `hagent_machine` reads the variable.
+- curl does not read it. So the tool also sets `CURL_HOME` to a folder of
+  the agent package. The `.curlrc` in it makes the header from the
+  variable. It needs curl 8.3; the image has 8.14. curl reads only one
+  such file. So the tool does not set `CURL_HOME` when the machine has a
+  `~/.curlrc` or a `CURL_HOME` of its own.
+
+Each other HTTP client, for example `urllib` or a Home Assistant library,
+must send the header itself. The instructions of the agent say so. A curl
+call to a host outside the machine has the header too. It holds only two
+random IDs.
+
 A channel call without trace context goes into the "outside a turn"
 group of its hour (section 13). It adds nothing to the cost of a turn.
 An agent of its own makes the same choice: it sends the header, or its
@@ -2392,7 +2419,10 @@ add to them:
   TASK-210.16.
 - **Definition change (TASK-210.16).** A saved definition change puts a
   `wake` item with `event: "definition_changed"`, the new `version` and
-  the names of the changed fields into the inbox. An approved or
+  the names of the changed fields into the inbox. `fields` names only the
+  top-level fields that the machine path reads (section 5.9). When only
+  other fields changed, for example `instructions`, the app puts no item
+  (TASK-210.34). An approved or
   partially approved harness request gives a `request_decision` item in
   its place (section 5.10).
 - **Device removal.** Incus removes a device only with a PUT of the
@@ -3187,9 +3217,19 @@ option for each one:
   600 s. After 5 attempts the app marks it as `failed`.
   So a failure that repeats does not fill the chat. A failed invocation
   gets no result, and its deadline ends it.
-- **Text of a run.** For an operator message, the answer is the whole text
-  of the run. For each other item, the text goes nowhere. The model uses
-  `post_message` to tell the operator something.
+- **Text of a run (TASK-210.34).** For an operator message or an answer,
+  the answer is the whole text of the run. For each other item of the chat,
+  the agent posts only the text that ends the turn, with `in_reply_to` and
+  `started_by` set to the item. The text goes out once, through the same
+  protections as an answer ("No second answer" and "Ready answers"). It is
+  never a draft, because the model can still end with no text.
+- **Silent end (TASK-210.34).** The output tool `end_silently` ends a turn
+  with no text, and the agent posts nothing. A turn that the operator waits
+  for refuses this tool. The prompt of each item that nobody waits for
+  names both ends. So the rule also holds when the agent changed its file
+  of instructions. The first real run showed the need: the model wrote "No
+  action required" after each change of the definition, and its answer
+  after an approved request went nowhere.
 - **Drafts.** An answer becomes a draft at 400 characters. It changes at
   most once each second. When the app cuts a draft after 10 minutes with no
   change, the agent posts the whole answer as a new message.
@@ -3211,7 +3251,9 @@ option for each one:
 - **Stop of the app.** An agent always has a long poll open. Before this
   task, the stop of a channel waited up to 60 s for it. Section 5.7.6 gives
   the new rule.
-- **Image version.** The image version is 2. A machine keeps the root disk
+- **Image version.** The image version was 2. TASK-210.34 raised it to 3,
+  because the update script skips a machine with the same version. A
+  machine keeps the root disk
   of its create, so a new image does not change a machine that exists.
   `deploy/machine/update-agent.sh` puts the new agent into such a machine.
   Without the update, the old agent reads no inbox, so the operator gets no

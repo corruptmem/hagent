@@ -14,6 +14,15 @@ from typing import Any
 
 from hagent_machine import Item
 
+# The text that ends such a turn goes to the chat, so the model must know how to
+# end a turn without one. It stands in the prompt, because the agent can change
+# its file of instructions.
+NOBODY_WAITS = (
+    "[Nobody waits for an answer to this item. Do the work that it needs. When"
+    " the operator must know something, end with a text: the chat shows it."
+    " Else end with the tool `end_silently`.]"
+)
+
 
 def frame(source: str, data: Any) -> str:
     text = json.dumps(data, ensure_ascii=False, indent=1).replace("<", "\\u003c")
@@ -89,7 +98,7 @@ def _other(item: Item) -> list[str]:
     data = dict(item.data)
     # The operator writes the note of a decision, so it is not only data.
     note = data.pop("note", None) if item.kind == "request_decision" else None
-    parts = [frame(item.kind, {"cause_text": item.cause_text, **data})]
+    parts = [NOBODY_WAITS, frame(item.kind, {"cause_text": item.cause_text, **data})]
     if note:
         parts.append(f"The operator writes about this decision:\n{note}")
     return parts
