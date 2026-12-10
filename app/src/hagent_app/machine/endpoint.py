@@ -14,13 +14,13 @@ import asyncio
 import logging
 import os
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 import aiohttp
 
 from hagent_app.machine import ports as port_rows
-from hagent_app.machine.bodies import Bodies, BodyError, Hold
+from hagent_app.machine.bodies import Bodies, BodyError, Hold, Total
 from hagent_app.machine.sse import read_sse, stream_lines
 
 if TYPE_CHECKING:
@@ -57,15 +57,18 @@ class Target:
 class Endpoints:
     """The agent endpoints of the machines of one install.
 
-    ``socket_of(agent_id, mode)`` gives the host socket of a port.
+    ``socket_of(agent_id, mode)`` gives the host socket of a port. ``total``
+    counts the memory of the answers with the requests of all agents.
     """
 
     def __init__(
         self,
         db: Database,
         socket_of: SocketOf,
+        total: Total | None = None,
     ) -> None:
         self._db = db
+        self._total = total or Total()
         self._socket_of = socket_of
         # The MCP session of each agent (``Mcp-Session-Id``).
         self._mcp_sessions: dict[str, str] = {}
@@ -96,7 +99,9 @@ class Endpoints:
         if target is None:
             msg = "the agent has no mcp port"
             raise EndpointBusyError(msg)
-        answers = self._answers.setdefault(agent_id, _Answers())
+        answers = self._answers.setdefault(
+            agent_id, _Answers(Bodies(total=self._total))
+        )
         if answers.calls >= MAX_MCP_CALLS:
             msg = f"more than {MAX_MCP_CALLS} requests to the mcp port are open"
             raise EndpointBusyError(msg)
@@ -216,7 +221,7 @@ class _SessionGoneError(Exception):
 class _Answers:
     """The open MCP requests of one agent and the memory of their answers."""
 
-    bodies: Bodies = field(default_factory=Bodies)
+    bodies: Bodies
     calls: int = 0
 
 
@@ -230,6 +235,7 @@ async def _answer(response: aiohttp.ClientResponse, ident: int, hold: Hold) -> A
         if len(raw) > MAX_MCP_BYTES:
             msg = "the mcp answer is too large"
             raise EndpointError(msg)
+        hold.resize(len(raw))
     return await hold.parse(raw, constants=True)
 
 

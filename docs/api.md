@@ -583,6 +583,10 @@ The denial codes of the read path:
 | `out_of_scope` | An entity is outside the read scope, or the call names `all` or `none`. |
 | `registry_unavailable` | The registry data is not current. |
 
+A call fails with `too_large` when its JSON text for HA has 4 MiB or more.
+The app does not send it: HA would close the connection of all agents. Each
+tool that sends a command to HA has this code.
+
 The declared target and field checks (`target_not_declared`,
 `unknown_field`) and the template check (`template`) apply too.
 

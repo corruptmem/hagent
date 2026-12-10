@@ -3,7 +3,12 @@ from collections.abc import AsyncIterator
 from typing import Any
 
 import pytest
-from hagent_app.ha import HAClient, HACommandError, HAConnectionError
+from hagent_app.ha import (
+    HAClient,
+    HACommandError,
+    HAConnectionError,
+    HATooLargeError,
+)
 from hagent_app.own_writes import OwnWriteTracker
 from helpers.fake_ha import FakeCommandError, FakeHA
 from helpers.wait import wait_until
@@ -204,3 +209,49 @@ async def test_subscribe_during_a_drop_subscribes_after_reconnect(
     await asyncio.sleep(0.05)
     await fake_ha.fire_event("test_event", {"n": 1})
     await wait_until(lambda: len(seen) == 1)
+
+
+async def test_a_command_too_large_for_ha_keeps_the_connection(
+    fake_ha: FakeHA, client: HAClient
+) -> None:
+    """HA Core closes the connection at a message of 4 MiB, and so does the
+    fake (the default of aiohttp). All agents share the connection."""
+    go = asyncio.Event()
+
+    async def slow(_ha: FakeHA, _msg: dict[str, Any]) -> str:
+        await go.wait()
+        return "done"
+
+    fake_ha.handlers["slow"] = slow
+    open_command = asyncio.create_task(client.command({"type": "slow"}))
+    await wait_until(lambda: len(fake_ha.commands_of("slow")) == 1)
+    limit = 4 * 1024 * 1024
+    for text in ("a" * limit, "é" * (limit // 6), "\x7f" * (limit // 6)):
+        with pytest.raises(HATooLargeError, match="4194304"):
+            await client.call_service("light", "turn_on", {"text": text})
+    with pytest.raises(HATooLargeError):
+        await client.subscribe_events(lambda _event: None, "a" * limit)
+    assert client._subs == []
+    assert fake_ha.commands_of("call_service") == []
+    go.set()
+    assert await open_command == "done"
+    # The largest command that HA reads arrives.
+    fake_ha.handlers["big"] = lambda _ha, msg: len(msg["text"])
+    size = limit - 1 - len('{"type": "big", "text": "", "id": 2}')
+    assert await client.command({"type": "big", "text": "a" * size}) == size
+    with pytest.raises(HATooLargeError):
+        await client.command({"type": "big", "text": "a" * (size + 1)})
+    assert client.connected
+    assert fake_ha.connections_accepted == client.connect_count == 1
+
+
+async def test_a_refused_subscription_does_not_come_back(
+    fake_ha: FakeHA, client: HAClient
+) -> None:
+    """The client sent it again at each connect, and the connect failed."""
+    with pytest.raises(HACommandError):
+        await client.subscribe_events(lambda _event: None, "state_reported")
+    await fake_ha.restart()
+    fake_ha.up()
+    await wait_until(lambda: client.connect_count == 2)
+    assert len(fake_ha.commands_of("subscribe_events")) == 1

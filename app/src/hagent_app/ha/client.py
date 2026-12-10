@@ -42,6 +42,9 @@ type Listener = Callable[[], Awaitable[None]]
 
 DEFAULT_TIMEOUT = 30.0
 HEARTBEAT = 30.0
+# HA Core closes the connection at a message of this size (the default of
+# aiohttp). The connection serves all agents.
+MAX_MESSAGE_BYTES = 4 * 1024 * 1024
 
 
 class HAError(Exception):
@@ -63,6 +66,10 @@ class HACommandError(HAError):
         super().__init__(f"{code}: {message}")
         self.code = code
         self.message = message
+
+
+class HATooLargeError(HAError):
+    """The command is too large for HA. The client did not send it."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -182,19 +189,28 @@ class HAClient:
         """Send a command and return the ``result`` field of the reply.
 
         Raise ``HAConnectionError`` if there is no connection or it closes,
-        ``HACommandError`` if HA returns an error, and ``TimeoutError`` if
-        no reply arrives in time.
+        ``HACommandError`` if HA returns an error, ``HATooLargeError`` for a
+        command that HA does not read, and ``TimeoutError`` if no reply
+        arrives in time.
         """
         ws = self._ws
         if ws is None or ws.closed:
             msg = "not connected to HA"
             raise HAConnectionError(msg)
         msg_id = self._next_id
+        # ASCII: one character is one byte.
+        text = json.dumps({**message, "id": msg_id})
+        if len(text) >= MAX_MESSAGE_BYTES:
+            msg = (
+                f"the command has {len(text)} bytes for HA;"
+                f" HA reads less than {MAX_MESSAGE_BYTES}"
+            )
+            raise HATooLargeError(msg)
         self._next_id += 1
         future: asyncio.Future[Any] = asyncio.get_running_loop().create_future()
         self._pending[msg_id] = future
         try:
-            await ws.send_str(json.dumps({**message, "id": msg_id}))
+            await ws.send_str(text)
             async with asyncio.timeout(self._timeout):
                 return await future
         except (aiohttp.ClientError, ConnectionError) as err:
@@ -258,6 +274,11 @@ class HAClient:
                 await self._send_subscribe(sub)
             except HAConnectionError as err:
                 _LOG.info("subscribe deferred to the next connect: %s", err)
+            except BaseException:
+                # The caller gets no subscription. Without this, each later
+                # connect sends it again, fails and closes the connection.
+                self._subs.remove(sub)
+                raise
         return sub
 
     async def unsubscribe(self, sub: Subscription) -> None:

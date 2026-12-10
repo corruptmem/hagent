@@ -35,6 +35,7 @@ from hagent_app.harness.descriptor import DESCRIPTORS
 from hagent_app.harness.kinds import MACHINE
 from hagent_app.http.errors import ApiError
 from hagent_app.machine.allowlist import PORT_MODES
+from hagent_app.machine.bodies import Total
 from hagent_app.machine.channel import ChannelServer, ChannelServices
 from hagent_app.machine.check import machine_config
 from hagent_app.machine.client_dir import write_client_dir
@@ -176,7 +177,9 @@ class MachineComponent:
             )
         )
         machines = self.machines
-        self.endpoints = Endpoints(ctx.db, machines.port_path)
+        # The memory of the open requests of all agents together.
+        total = Total(config.held_mib * 1024 * 1024)
+        self.endpoints = Endpoints(ctx.db, machines.port_path, total)
         self.ui = MachineUi(ctx.db, machines.forward_port)
         self.traces = Traces(ctx.db, self._trace_limits, self._publish)
         self.inbox = Inbox(ctx.db, self._publish)
@@ -224,6 +227,7 @@ class MachineComponent:
                 files=self.files,
                 requests=self.requests,
             ),
+            total,
         )
         try:
             await asyncio.to_thread(write_client_dir, config.opt_dir)

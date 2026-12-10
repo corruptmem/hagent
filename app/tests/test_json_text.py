@@ -122,3 +122,31 @@ def test_long_space_between_two_values_is_no_value() -> None:
     raw = b"[1," + b" \n" * 100_000 + b"-2" + b"\t" * 9000 + b"]"
     assert json_text.count_values(raw) == 3
     assert json_text.loads_bounded(raw) == [1, -2]
+
+
+def test_the_dump_size_is_never_too_small() -> None:
+    """The channel holds this size before the dump (TASK-210.31)."""
+    texts = [
+        "plain text",
+        "\x7f" * 500,
+        "é" * 500,
+        "€" * 500,
+        "😀" * 500,
+        '"\\\n\x01',
+        "a\x7fé€😀" * 200_000,  # more than one part
+    ]
+    for text in texts:
+        for ascii_only in (True, False):
+            value = {"k" + text[:5]: [text, 1, -2.5, None, True, {}]}
+            raw = json.dumps(value, ensure_ascii=ascii_only).encode()
+            real = len(json_text.dumps(json.loads(raw)))
+            found = json_text.dump_size(raw, json_text.count_values(raw))
+            assert real <= found <= real + 16 * 9
+    for raw in (
+        b"[" + b"1e15," * 1000 + b"1]",
+        b"[" + b"1e400," * 1000 + b"1]",
+        b'[{"a":1},' + b'{"":[]},' * 1000 + b"-1E-4]",
+        b'["\\ud800","\\u00e9"]',
+    ):
+        real = len(json_text.dumps(json.loads(raw)))
+        assert real <= json_text.dump_size(raw, json_text.count_values(raw))

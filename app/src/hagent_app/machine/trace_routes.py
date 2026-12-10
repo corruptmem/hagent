@@ -9,7 +9,8 @@ them:
 - These requests have their own limit, ``MAX_OPEN``. They never count
   against the open requests of the agent (``PREFIX``), so a slow trace store
   does not stop its model calls. Past the limit, the app answers 200 with a
-  text and reads nothing.
+  text and reads nothing. It also answers 200 when the open requests of all
+  agents hold too much memory (``bodies.Total``).
 - One request of an agent is read at a time; the others wait with no body in
   memory.
 - A fault of the app answers 500, which an exporter does not send again.
@@ -24,12 +25,17 @@ import asyncio
 import logging
 from collections.abc import Callable
 
-import aiohttp
 from aiohttp import web
-from aiohttp.http_exceptions import HttpProcessingError
 
 from hagent_app.machine import otlp
-from hagent_app.machine.bodies import packed
+from hagent_app.machine.bodies import (
+    MAX_BODY_BYTES,
+    Bodies,
+    BodyError,
+    Hold,
+    packed,
+    read_body,
+)
 from hagent_app.machine.traces import Traces, drop_text
 
 _LOG = logging.getLogger(__name__)
@@ -54,24 +60,23 @@ class _RefusedError(Exception):
         self.message = message
 
 
-async def _read(request: web.Request, encoding: otlp.Encoding) -> bytes:
-    """The body after gzip. aiohttp removes the content encoding and stops
-    at ``client_max_size`` bytes of the result."""
+class _FullError(Exception):
+    """The open requests of all agents hold too much memory."""
+
+
+async def _read(request: web.Request, encoding: otlp.Encoding, hold: Hold) -> bytes:
+    """The body after gzip. aiohttp removes the content encoding."""
     compressed = packed(request)
     too_large = _RefusedError(413, "the compressed body is above 8 MiB")
     if compressed and (request.content_length or 0) > MAX_COMPRESSED_BYTES:
         raise too_large
     try:
-        body = await request.read()
-    except web.HTTPRequestEntityTooLarge:
-        raise _RefusedError(413, "the body is above 32 MiB") from None
-    except (
-        aiohttp.ClientPayloadError,
-        web.RequestPayloadError,
-        HttpProcessingError,
-    ) as err:
-        msg = f"the body does not unpack: {type(err).__name__}"
-        raise _RefusedError(400, msg) from None
+        body = bytes(await read_body(request, hold, MAX_BODY_BYTES))
+    except BodyError as err:
+        if err.code == "rate_limited":
+            raise _FullError from None
+        status = 413 if err.code == "too_large" else 400
+        raise _RefusedError(status, err.message) from None
     if compressed and request.content.total_raw_bytes > MAX_COMPRESSED_BYTES:
         raise too_large
     if encoding == "json" and len(body) > MAX_JSON_BYTES:
@@ -82,7 +87,8 @@ async def _read(request: web.Request, encoding: otlp.Encoding) -> bytes:
 class TraceRoutes:
     """The routes of one channel."""
 
-    def __init__(self, traces: Traces, agent_of: AgentOf) -> None:
+    def __init__(self, traces: Traces, agent_of: AgentOf, bodies: Bodies) -> None:
+        self._bodies = bodies
         self._traces = traces
         self._agent_of = agent_of
         self._lock = asyncio.Lock()
@@ -110,18 +116,22 @@ class TraceRoutes:
                 msg = f"send {otlp.PROTOBUF_TYPE} or {otlp.JSON_TYPE}"
                 raise _RefusedError(400, msg)  # noqa: TRY301 - one error path
             if self._open >= MAX_OPEN:
-                # The count of the spans is not known without a decode.
-                if signal == "traces":
-                    self._traces.refuse(self._agent_of(request))
-                rejected, text = 0, "hagent: dropped: too many open trace requests"
+                rejected, text = self._drop(
+                    request, signal, "too many open trace requests"
+                )
             else:
                 self._open += 1
                 try:
                     async with self._lock:
-                        body = await _read(request, encoding)
-                        rejected, text = await self._take(
-                            request, body, encoding, signal
-                        )
+                        with self._bodies.hold() as hold:
+                            body = await _read(request, encoding, hold)
+                            rejected, text = await self._take(
+                                request, body, encoding, signal
+                            )
+                except _FullError:
+                    rejected, text = self._drop(
+                        request, signal, "the app holds too many request bytes"
+                    )
                 finally:
                     self._open -= 1
         except _RefusedError as err:
@@ -133,6 +143,15 @@ class TraceRoutes:
             return _error(shape, 500, "the channel failed", INTERNAL)
         data, kind = otlp.answer(signal, encoding, rejected, text)
         return web.Response(body=data, content_type=kind)
+
+    def _drop(
+        self, request: web.Request, signal: otlp.Signal, reason: str
+    ) -> tuple[int, str]:
+        """Drop a request with a 200. The count of its spans is not known
+        without a decode."""
+        if signal == "traces":
+            self._traces.refuse(self._agent_of(request))
+        return 0, f"hagent: dropped: {reason}"
 
     async def _take(
         self,

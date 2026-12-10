@@ -11,3 +11,12 @@
     error. Before, it gave no answer.
 - Machine agents: a large answer of the `mcp` port now arrives in full (at most
   8 MiB). Before, the app read only the first part, and the view got an error.
+- Machine agents: the open requests of all agents together hold at most 512 MiB
+  (`machine.held_mib`). The app parses one large JSON body at a time for all
+  agents. The default agent sends a call again when the app is full.
+- A service call or a command with 4 MiB or more for Home Assistant now fails
+  with `too_large`. Before, it closed the connection to Home Assistant for all
+  agents.
+- An event subscription that Home Assistant refuses no longer comes back at the
+  next connect. Before, one such subscription of a machine agent stopped each
+  later connect to Home Assistant.

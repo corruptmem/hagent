@@ -16,6 +16,8 @@ import re
 from dataclasses import dataclass
 from pathlib import Path
 
+from hagent_app.machine.bodies import MAX_TOTAL_BYTES, MIB
+
 # A host path that goes into a ``raw.lxc`` mount entry and into device
 # values. Only these characters, so that no value can add an entry.
 SAFE_PATH = re.compile(r"^/[A-Za-z0-9/_.-]+$")
@@ -79,6 +81,8 @@ class MachineConfig:
     - ``file_mib``, ``agent_files_gib``, ``install_files_gib``,
       ``agent_uploads_per_hour``: the limits of the attachments
       (design-machine section 5.7.8, TASK-210.16).
+    - ``held_mib``: the memory that the open channel requests of all agents
+      hold together (design-machine section 18.6, TASK-210.31).
     """
 
     incus_socket: str = "/var/lib/incus/unix.socket"
@@ -112,6 +116,7 @@ class MachineConfig:
     agent_files_gib: int = 1
     install_files_gib: int = 10
     agent_uploads_per_hour: int = 120
+    held_mib: int = MAX_TOTAL_BYTES // MIB
 
     def __post_init__(self) -> None:
         if self.idmap_end > 2**32 - 1:
@@ -153,6 +158,7 @@ class MachineConfig:
             "agent_files_gib",
             "install_files_gib",
             "agent_uploads_per_hour",
+            "held_mib",
         ):
             if getattr(self, name) <= 0:
                 msg = f"machine.{name} must be positive"

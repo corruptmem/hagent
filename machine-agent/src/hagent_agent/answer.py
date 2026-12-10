@@ -38,12 +38,17 @@ WAITS = (1.0, 2.0, 5.0, 10.0, 30.0, 30.0, 60.0, 60.0, 60.0)
 
 
 async def must_arrive[T](call: Callable[[], T]) -> T:
-    """Run ``call`` in a thread. Try again while the channel is not there."""
+    """Run ``call`` in a thread. Try again while the channel is not there, and
+    after ``rate_limited``: the requests of other agents can fill the memory
+    of the app."""
     for wait in WAITS:
         try:
             return await asyncio.to_thread(call)
-        except ChannelUnavailableError as err:
-            log.info("the channel does not answer (%s); retry in %.0f s", err, wait)
+        except ChannelError as err:
+            gone = isinstance(err, ChannelUnavailableError)
+            if not gone and err.code != "rate_limited":
+                raise
+            log.info("the channel refused a call (%s); retry in %.0f s", err, wait)
             await asyncio.sleep(wait)
     return await asyncio.to_thread(call)
 

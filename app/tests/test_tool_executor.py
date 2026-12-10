@@ -1796,6 +1796,26 @@ async def test_out_of_scope_call_never_reaches_ha_or_a_store(
 # ----------------------------------------------------- permitted calls
 
 
+async def test_a_call_too_large_for_ha_has_its_own_code(h: Harness) -> None:
+    """Each harness calls HA through the executor: a code agent and a pipeline
+    see this code, and the shared connection stays up (TASK-210.31)."""
+    agent = await h.agent(**CONTROL_KITCHEN)
+    h.reset()
+    call = {
+        "domain": "light",
+        "service": "turn_on",
+        "target": {"entity_id": "light.kitchen"},
+    }
+    data = {"effect": "\x7f" * (1024 * 1024)}
+    result = await h.call(agent, "ha.call_service", {**call, "data": data})
+    assert (result.ok, result.error_code) == (False, "too_large")
+    assert h.ha.commands_of("call_service") == []
+    entry = (await h.audit.entries(agent.id))[0]
+    assert entry.status == "error"
+    assert (await h.call(agent, "ha.call_service", call)).ok
+    assert h.client.connect_count == 1
+
+
 async def test_permitted_service_call_sends_explicit_entities(h: Harness) -> None:
     agent = await h.agent(**CONTROL_KITCHEN)
     h.reset()

@@ -42,7 +42,7 @@ from hagent_app.http.errors import ApiError
 from hagent_app.http.server import HttpServer
 from hagent_app.machine import bodies, otlp, trace_routes, trace_view, traces
 from hagent_app.machine import channel as channel_module
-from hagent_app.machine.bodies import BODIES, Bodies
+from hagent_app.machine.bodies import BODIES, Bodies, Total
 from hagent_app.machine.channel import ChannelServer, ChannelServices
 from hagent_app.machine.chat_api import chat_entries
 from hagent_app.machine.client_dir import ENV
@@ -168,6 +168,7 @@ class Env:
     api: TestClient[Any, Any]
     clock: Clock
     limits: dict[str, int] = field(default_factory=dict)
+    total: Total = field(default_factory=Total)
 
     async def call(  # noqa: PLR0913 - one HTTP call
         self,
@@ -300,6 +301,7 @@ async def env(providers_env: StartEnv) -> AsyncIterator[Env]:
     http = HttpServer(host="127.0.0.1", port=0)
     http.add_routes(MachineTraceApi(cast("Any", _Chat(db))).routes())
     api = TestClient(TestServer(http.make_app()))
+    total = Total()
     async with short_dir() as folder:
         server = ChannelServer(
             facts,
@@ -309,12 +311,15 @@ async def env(providers_env: StartEnv) -> AsyncIterator[Env]:
                 inbox=inbox,
                 messages=messages,
             ),
+            total,
         )
         for agent in (A, B):
             await server.open(agent, folder / f"{agent[:1]}.sock", None)
         await api.start_server()
         try:
-            yield Env(providers, upstream, folder, store, inbox, api, clock, limits)
+            yield Env(
+                providers, upstream, folder, store, inbox, api, clock, limits, total
+            )
         finally:
             await api.close()
             await server.close_all()
@@ -1188,6 +1193,28 @@ async def test_waiting_trace_requests_leave_the_other_calls_free(
     _, body = await env.get(f"/api/agents/{A}/machine/turns")
     counts = {d["reason"]: d["count"] for d in body["dropped_spans"]}
     assert counts == {"open_requests": 2}
+
+
+async def test_a_trace_past_the_limit_of_all_agents_is_dropped(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The trace bodies count with all other requests (TASK-210.31). An
+    exporter must not get a 429."""
+    monkeypatch.setattr(bodies, "SMALL_BYTES", 0)
+    total = env.total
+    total.limit = 1000
+    with Bodies(total=total).hold() as other:
+        other.resize(1000)
+        answer = await env.send(span(1))
+        assert answer.partial_success.error_message == (
+            "hagent: dropped: the app holds too many request bytes"
+        )
+    assert total.held == 0
+    assert not (await env.send(span(2))).partial_success.error_message
+    assert await env.count("spans") == 1
+    _, body = await env.get(f"/api/agents/{A}/machine/turns")
+    counts = {d["reason"]: d["count"] for d in body["dropped_spans"]}
+    assert counts == {"open_requests": 1}
 
 
 async def test_a_cancelled_call_leaves_no_trace_context() -> None:

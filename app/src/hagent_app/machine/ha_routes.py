@@ -22,7 +22,7 @@ from typing import TYPE_CHECKING, Any
 from aiohttp import WSMsgType, web
 
 from hagent_app import json_text
-from hagent_app.ha.client import HAError
+from hagent_app.ha.client import HAError, HATooLargeError
 from hagent_app.http.errors import json_response
 from hagent_app.machine.bodies import (
     BODIES,
@@ -452,6 +452,8 @@ class _Session:
             sub = await self._ha.subscribe_events(
                 handler, "state_changed" if entities else (event_type or None)
             )
+        except HATooLargeError as err:
+            raise HAFailure("too_large", str(err)) from None
         except (HAError, TimeoutError) as err:
             raise HAFailure("ha_unavailable", f"HA failed: {err}") from None
         # The lock keeps each event of the subscription after its result

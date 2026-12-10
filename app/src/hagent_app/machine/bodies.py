@@ -10,10 +10,16 @@ reader of this module:
 3. parses one body of an agent at a time, in a worker thread;
 4. counts the parsed value as held bytes until the request ends.
 
-``Bodies`` is one count of one agent. Each agent has two: one for its model
-calls and one for all other requests. So large open model calls do not stop
-its HA calls. A request past the limit gets ``rate_limited``. A request that
-is alone always fits, so no legitimate body gets a refusal for ever.
+``Bodies`` is one count of one agent. Each agent has one for its model calls
+and one for all other requests. So large open model calls do not stop its HA
+calls. The traces and the answers of the ``mcp`` port have their own counts.
+``Total`` is the count of all agents together, and the turn of the app to
+parse.
+
+A request past a limit gets ``rate_limited``. A request that is alone in a
+count always fits that count, so no legitimate body gets a refusal for ever.
+A small request (``SMALL_BYTES``) always fits the total, so a hostile agent
+cannot stop the small requests of the other agents.
 
 Each refusal is a ``BodyError``. Each path puts it into its own error shape
 (design-machine section 4).
@@ -23,7 +29,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-from collections.abc import Iterator
+from collections.abc import AsyncIterator, Iterator
 from typing import Any, Final
 
 import aiohttp
@@ -43,6 +49,13 @@ MAX_COMMAND_VALUES = 100_000
 # calls, and all other requests.
 MAX_MODEL_HELD_BYTES = 256 * MIB
 MAX_HELD_BYTES = 128 * MIB
+# The bytes that the requests of all agents hold together (the default of
+# ``machine.held_mib``). It is more than the two counts of one agent, so one
+# agent with only these requests cannot use all of it.
+MAX_TOTAL_BYTES = 512 * MIB
+# A request that holds at most this always fits the total. The 256 open
+# requests of one agent can pass the total by 16 MiB in this way.
+SMALL_BYTES = 64 * 1024
 # The memory of one parsed value (measured: 80 to 130 bytes), and the most
 # bytes of memory for one byte of text (a string with one emoji needs 4
 # bytes for each character).
@@ -73,33 +86,60 @@ class Hold:
 
     def resize(self, size: int) -> None:
         """Hold ``size`` bytes from now. Raise ``BodyError`` when the agent
-        then holds too much."""
-        others = self._bodies.held - self.size
-        if size > self.size and others and others + size > self._bodies.limit:
-            msg = "the open requests of the agent hold too much memory"
-            raise BodyError("rate_limited", msg)
-        self._bodies.held = others + size
+        or all agents then hold too much."""
+        bodies, total = self._bodies, self._bodies.total
+        others, rest = bodies.held - self.size, total.held - self.size
+        if size > self.size:
+            if others and others + size > bodies.limit:
+                msg = "the open requests of the agent hold too much memory"
+                raise BodyError("rate_limited", msg)
+            if rest and size > SMALL_BYTES and rest + size > total.limit:
+                msg = "the open requests of all agents hold too much memory"
+                raise BodyError("rate_limited", msg)
+        bodies.held, total.held = others + size, rest + size
         self.size = size
 
     async def parse(self, raw: bytes | bytearray, *, constants: bool = False) -> Any:
         """The value of one command. Raise ``BodyError``. This hold then
         counts the value and not the text. ``constants`` permits ``NaN`` and
         the infinities: the stores of the app write them as ``null``."""
-        async with self._bodies.turn:
-            value, count = await _load(raw, MAX_COMMAND_VALUES, constants)
+        async with self._bodies.turn(len(raw)):
+            value, count = await load(raw, MAX_COMMAND_VALUES, constants=constants)
             self.resize(len(raw) * TEXT_FACTOR + count * VALUE_BYTES)
         return value
 
 
-class Bodies:
-    """One count of held bytes of an agent, and its turn to parse."""
+class Total:
+    """The held bytes of all agents, and the turn of the app to parse."""
 
-    def __init__(self, limit: int = MAX_HELD_BYTES) -> None:
+    def __init__(self, limit: int = MAX_TOTAL_BYTES) -> None:
         self.limit = limit
         self.held = 0
-        # One body of the agent is in the parse at a time. The parse needs
-        # more memory than the body and the value together.
-        self.turn = asyncio.Lock()
+        self.lock = asyncio.Lock()
+
+
+class Bodies:
+    """One count of held bytes of an agent, and its turn to parse. Without
+    ``total``, the count stands alone (tests)."""
+
+    def __init__(self, limit: int = MAX_HELD_BYTES, total: Total | None = None) -> None:
+        self.limit = limit
+        self.held = 0
+        self.total = total or Total()
+        self._lock = asyncio.Lock()
+
+    @contextlib.asynccontextmanager
+    async def turn(self, size: int) -> AsyncIterator[None]:
+        """The turn to parse a text of ``size`` bytes. One text of the app is
+        in the parse at a time: the parse needs more memory than the text and
+        the value together. First comes the turn of this count, so many
+        waiting texts of one agent take one place in the line of the app. A
+        small text needs no turn: it does not wait for the large texts."""
+        if size <= INLINE_BYTES:
+            yield
+            return
+        async with self._lock, self.total.lock:
+            yield
 
     @contextlib.contextmanager
     def hold(self) -> Iterator[Hold]:
@@ -110,15 +150,11 @@ class Bodies:
             hold.resize(0)
 
 
-async def load(raw: bytes | bytearray, max_values: int) -> Any:
-    """The value of a JSON text of an agent. Raise ``BodyError``. The caller
-    has the turn of the agent."""
-    return (await _load(raw, max_values))[0]
-
-
-async def _load(
-    raw: bytes | bytearray, max_values: int, constants: bool = False
+async def load(
+    raw: bytes | bytearray, max_values: int, *, constants: bool = False
 ) -> tuple[Any, int]:
+    """The value of a JSON text of an agent, and its count of values. Raise
+    ``BodyError``. The caller has the turn (``Bodies.turn``)."""
     refuse = None if constants else json_text.refuse_constant
     try:
         if len(raw) <= INLINE_BYTES:
@@ -130,14 +166,26 @@ async def _load(
         raise BodyError("bad_request", "the body is not JSON") from None
 
 
+async def dump_size(raw: bytes | bytearray, count: int) -> int:
+    """``json_text.dump_size``, in a worker thread for a large text."""
+    if len(raw) <= INLINE_BYTES:
+        return json_text.dump_size(raw, count)
+    return await asyncio.to_thread(json_text.dump_size, raw, count)
+
+
 BODIES: Final = web.AppKey("bodies", Bodies)
 MODEL_BODIES: Final = web.AppKey("model_bodies", Bodies)
 HOLD: Final = web.RequestKey("hold", Hold)
 
 
 def packed(request: web.Request) -> bool:
-    """True when the body has a content encoding. aiohttp unpacks it."""
-    return request.headers.get("Content-Encoding", "identity").lower() != "identity"
+    """True when the body has a content encoding. aiohttp unpacks it. With
+    more than one header, aiohttp uses the last one, so each one counts."""
+    return any(
+        part.strip().lower() != "identity"
+        for value in request.headers.getall("Content-Encoding", ())
+        for part in value.split(",")
+    )
 
 
 async def read_body(request: web.Request, hold: Hold, max_bytes: int) -> bytearray:

@@ -261,6 +261,7 @@ guardrail.
 | `agent_files_gib` | 1 | The stored attachments of one agent. |
 | `install_files_gib` | 10 | The stored attachments of the install. |
 | `agent_uploads_per_hour` | 120 | The attachment uploads of one agent in one hour (runaway limit). |
+| `held_mib` | 512 | The memory that the open channel requests of all agents hold together. Past it, a request gets `rate_limited`. The app can use about 400 MiB more for a short time, and more for unfinished WebSocket messages. |
 
 ## 8. Check the install
 

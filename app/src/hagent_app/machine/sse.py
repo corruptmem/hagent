@@ -21,15 +21,17 @@ async def read_sse(
     lines: AsyncIterator[bytes],
     *,
     limit: int,
-    parse: Callable[[bytes], Awaitable[Any]],
+    parse: Callable[[bytearray], Awaitable[Any]],
 ) -> AsyncIterator[Any]:
     """The JSON data of each SSE event in ``lines``, from ``parse``. A
     comment line and an event without data give nothing. Raise ``SseError``
     for an event over ``MAX_EVENT_BYTES``, for more than ``MAX_EVENTS``
-    events and for a stream over ``limit`` bytes."""
+    events and for a stream over ``limit`` bytes.
+
+    The lines of one event go into one buffer: an object for each short line
+    would need far more memory than its bytes."""
     total = events = 0
-    data: list[bytes] = []
-    size = 0
+    data: bytearray | None = None
     async for raw in lines:
         total += len(raw)
         if total > limit:
@@ -37,13 +39,13 @@ async def read_sse(
             raise SseError(msg)
         line = raw.rstrip(b"\r\n")
         if not line:
-            if data:
+            if data is not None:
                 events += 1
                 if events > MAX_EVENTS:
                     msg = f"the stream sent more than {MAX_EVENTS} events"
                     raise SseError(msg)
-                yield await parse(b"\n".join(data))
-            data, size = [], 0
+                yield await parse(data)
+            data = None
             continue
         if line.startswith(b":"):
             continue
@@ -51,13 +53,16 @@ async def read_sse(
         if name != b"data":
             continue
         value = value.removeprefix(b" ")
-        size += len(value)
-        if size > MAX_EVENT_BYTES:
+        if data is None:
+            data = bytearray()
+        else:
+            data += b"\n"
+        data += value
+        if len(data) > MAX_EVENT_BYTES:
             msg = f"one event has more than {MAX_EVENT_BYTES} bytes"
             raise SseError(msg)
-        data.append(value)
-    if data:
-        yield await parse(b"\n".join(data))
+    if data is not None:
+        yield await parse(data)
 
 
 async def stream_lines(content: Any) -> AsyncIterator[bytes]:

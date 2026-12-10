@@ -39,6 +39,8 @@ from hagent_app.machine.bodies import (
     Bodies,
     BodyError,
     Hold,
+    Total,
+    dump_size,
     load,
     packed,
     read_body,
@@ -258,11 +260,18 @@ class ChannelServer:
     """The channel server: one HTTP site on one UNIX socket per machine.
 
     ``facts`` returns the facts of ``GET /self`` for an agent ID, or
-    ``None`` when the agent does not exist.
+    ``None`` when the agent does not exist. ``total`` counts the held bytes of
+    all channels together.
     """
 
-    def __init__(self, facts: Facts, services: ChannelServices | None = None) -> None:
+    def __init__(
+        self,
+        facts: Facts,
+        services: ChannelServices | None = None,
+        total: Total | None = None,
+    ) -> None:
         self._facts = facts
+        self._total = total or Total()
         self._services = services or ChannelServices()
         self._sites: dict[str, _Site] = {}
         # Two opens for one agent must not both pass the check: the second
@@ -288,8 +297,8 @@ class ChannelServer:
         )
         app[AGENT] = agent_id
         app[OPEN] = _Count()
-        app[BODIES] = Bodies()
-        app[MODEL_BODIES] = Bodies(MAX_MODEL_HELD_BYTES)
+        app[BODIES] = Bodies(total=self._total)
+        app[MODEL_BODIES] = Bodies(MAX_MODEL_HELD_BYTES, self._total)
         app[MODEL_SLOTS] = asyncio.Semaphore(MAX_MODEL_CALLS)
         app.router.add_get("/self", self._self)
         app.router.add_get("/self/scope", self._self_scope)
@@ -303,7 +312,9 @@ class ChannelServer:
         if services.ui is not None:
             UiRoutes(services.ui, channel_error, lambda r: r.app[AGENT]).add(app)
         if services.traces is not None:
-            TraceRoutes(services.traces, lambda r: r.app[AGENT]).add(app)
+            TraceRoutes(
+                services.traces, lambda r: r.app[AGENT], Bodies(total=self._total)
+            ).add(app)
         if services.messages is not None and services.inbox is not None:
             MessageRoutes(
                 services.messages,
@@ -502,12 +513,15 @@ class ChannelServer:
         """Read and check a model call. After it, ``hold`` counts only the
         bytes for the provider. Raise ``BodyError`` or ``RelayRefusal``."""
         raw = await read_body(request, hold, MAX_BODY_BYTES)
-        # One parsed body of the agent exists at a time. So the turn limits
-        # it, and not the held bytes.
-        async with request.app[MODEL_BODIES].turn:
-            body = await load(raw, json_text.MAX_VALUES)
+        # One large parsed body of the app exists at a time. So the turn
+        # limits it, and not the held bytes.
+        async with request.app[MODEL_BODIES].turn(len(raw)):
+            body, count = await load(raw, json_text.MAX_VALUES)
             if not isinstance(body, dict):
                 raise BodyError("bad_request", "the body is not an object")
+            # Before the dump: 1 byte of the agent can become 6 bytes.
+            hold.resize(await dump_size(raw, count))
+            del raw
             prepared = await relay.prepare(
                 family, request.app[AGENT], body, request.headers
             )

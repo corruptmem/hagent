@@ -524,3 +524,37 @@ async def test_the_event_filter_rules(env: Env) -> None:
     # An event that names no entity passes only for three types.
     assert event_passes(scope, {"event_type": "homeassistant_started", "data": {}})
     assert not event_passes(scope, {"event_type": "call_service", "data": {}})
+
+
+async def test_a_service_call_too_large_for_ha_is_refused(env: Env) -> None:
+    """A text below 4 MiB on the channel can be 6 times larger for HA. Such a
+    call closed the HA connection of all agents (TASK-210.31)."""
+    await env.rescope({"level": "control", "scope": {"entities": ["light.kitchen"]}})
+    path = "/ha/api/services/light/turn_on"
+    body = {"entity_id": "light.kitchen", "effect": "\x7f" * (1024 * 1024)}
+    connector = aiohttp.UnixConnector(path=str(env.sock))
+    async with aiohttp.ClientSession(connector=connector) as session:
+        raw = json.dumps(body, ensure_ascii=False).encode()
+        async with session.post(URL + path, data=raw) as response:
+            assert response.status == 413
+            assert (await response.json())["code"] == "too_large"
+            assert response.headers["x-should-retry"] == "false"
+        async with session.ws_connect(f"{URL}/ha/api/websocket") as ws:
+            await ws.receive_json()
+            await ws.send_json({"type": "auth", "access_token": "x"})
+            await ws.receive_json()
+            event = {"id": 1, "type": "subscribe_events"}
+            text = json.dumps(
+                {**event, "event_type": "\x7f" * (1024 * 1024)}, ensure_ascii=False
+            )
+            await ws.send_str(text)
+            answer = await ws.receive_json()
+            assert answer["success"] is False
+            assert answer["error"]["code"] == "invalid_format"
+    assert _service_calls(env) == []
+    rows = [r for r in await env.audit() if r["tool"] == "ha.call_service"]
+    assert [r["status"] for r in rows] == ["error"]
+    status, _, _ = await env.call("POST", path, {"entity_id": "light.kitchen"})
+    assert status == 200
+    assert env.h.client.connected
+    assert env.h.client.connect_count == 1

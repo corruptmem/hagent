@@ -148,6 +148,34 @@ def loads_bounded(raw: bytes) -> Any:
     return loads_counted(raw)[0]
 
 
+# The bytes of UTF-8 text that grow in ASCII JSON, and the growth of each.
+# DEL is 1 byte and becomes 6. The first byte of a character gives its size:
+# 2 and 3 bytes become 6 (one escape), and 4 bytes become 12 (two escapes).
+_GROWTH = (
+    (b"\x7f", 5),
+    (bytes(range(0xC0, 0xE0)), 4),
+    (bytes(range(0xE0, 0xF0)), 3),
+    (bytes(range(0xF0, 0xF8)), 8),
+)
+_PART = 256 * 1024
+# The most growth of one value outside its text: the space after a comma or a
+# colon, and a number such as ``1e15``, which becomes ``1000000000000000.0``.
+_VALUE_GROWTH = 16
+
+
+def dump_size(raw: bytes | bytearray, count: int) -> int:
+    """The most bytes that ``dumps`` writes for the value of the JSON text
+    ``raw`` with ``count`` values. It needs no parse and no dump: it adds the
+    growth of each character to the size of ``raw``. Other threads run between
+    two parts of the text."""
+    size = len(raw) + count * _VALUE_GROWTH
+    for start in range(0, len(raw), _PART):
+        part = raw[start : start + _PART]
+        for characters, growth in _GROWTH:
+            size += growth * (len(part) - len(part.translate(None, characters)))
+    return size
+
+
 def dumps(value: Any, **kwargs: Any) -> str:
     """``json.dumps`` with ``allow_nan=False``. Each non-finite float
     becomes ``null``."""

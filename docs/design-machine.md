@@ -1783,6 +1783,9 @@ Rules (OTLP specification 1.12.0, `docs/specification.md`):
   against the other open requests of the agent. Past the limit, the app does
   not read the request: `200` with the message "hagent: dropped: too many
   open trace requests".
+- The body counts with the open requests of all agents (section 6). Past that
+  limit, the app drops the request in the same way: `200` with the message
+  "hagent: dropped: the app holds too many request bytes".
 - The channel never answers `429` or `503` on this path. OTLP clients
   retry them, and a retry adds load in a loop. The limits drop spans
   with a 200.
@@ -2006,6 +2009,8 @@ reports an error. The outer shell reads the state after a stop error.
 | Channel request body | 32 MiB on `/llm/...` and `/otel/...`, 4 MiB on each other JSON path and for one HA WebSocket message | channel server | `too_large`; the WebSocket closes |
 | Values of one JSON body | 1,000,000 on `/llm/...`, 100,000 on each other JSON path; 100 levels; 400 characters for one number | channel server | `bad_request` |
 | Held bodies of one agent (section 18.6) | 256 MiB for the model calls, 128 MiB for all other requests. One request alone always fits. | channel server | `rate_limited` |
+| Held bodies of all agents together (section 18.6) | 512 MiB (`machine.held_mib`). A request that holds at most 64 KiB always fits, and so does one that is alone in the app. | channel server, MCP client of the app | `rate_limited`; `agent_error` for an `mcp` answer; a trace request is dropped with a `200` |
+| One command to HA | less than 4 MiB of ASCII JSON, for each harness | HA client of the app | `too_large` |
 | Model calls running at the same time | 16 | channel server | `rate_limited` |
 | HA calls | 600 in 60 s | channel server | `rate_limited` |
 | HA WebSocket connections | 32 | channel server | `rate_limited` |
@@ -2070,7 +2075,9 @@ Rules:
   after the deadline fails with `expired`.
 - **Result.** `POST /inbox/<id>/result` takes one JSON value. A result
   type `text` needs a text. With a `result_schema`, the channel checks
-  the value. A value that fails the check answers `bad_request` with the
+  the value. The body has at most 4 MiB (`too_large`) and 100,000 values
+  (`bad_request`), as each other command of the channel (section 6). A
+  value that fails the check answers `bad_request` with the
   first problem, and the item stays open until its deadline. So the agent
   can correct it. The result also acks the item. A second result fails
   with `conflict`. A result for another kind fails with `bad_request`.
@@ -3140,15 +3147,29 @@ option for each one:
   the depth before the parse. Each agent has two counts of held bytes: one
   for its model calls (256 MiB) and one for all other requests (128 MiB). So
   large open model calls do not stop its HA calls. The rules of a count:
+  - One more count covers all agents together (512 MiB, the option
+    `machine.held_mib`). It also has the trace bodies and the answers of the
+    `mcp` port. The two counts of one agent have 384 MiB, so one agent cannot
+    fill it with these requests alone. A request that holds at most 64 KiB
+    always fits this count. So the small requests of an agent pass while other
+    agents fill the count.
   - A body counts with the bytes that arrived. A parsed command then counts
     with 130 bytes for each value and 4 bytes for each byte of its text,
     until its request ends.
   - Past the limit, a request gets `rate_limited`. A request that is alone
     always fits.
-  - One body of each count is in the parse at a time.
+  - One body of the app is in the parse at a time. Each count has one place
+    in the line, so an agent with many bodies cannot fill the line. A body of
+    at most 16 KiB parses at once and does not wait. The trace decode has its
+    own line.
   - A model call takes its slot before the app reads the body. The app checks
     the call and writes the bytes for the provider. Then it drops the parsed
     body. An open call counts with the bytes for the provider.
+  - The app writes ASCII JSON for the provider. The character DEL has 1 byte
+    in the body and 6 bytes after the dump. An emoji grows 3 times. So the app
+    calculates the size after the dump from the text, and counts it before the
+    dump. The calculated size is never too small. It is at most 16 bytes too
+    large for each value, except when the text has escapes that become shorter.
   - `/otel/` has its own limit: the app reads one body of an agent at a time.
 
   A refusal has the error shape of its path. The HA WebSocket sends a result
@@ -3161,9 +3182,19 @@ option for each one:
   closes a WebSocket connection that gets a larger message. So the app could
   never send a larger service call to HA.
 
+  A text of 4 MiB on the channel can have 24 MiB for HA (DEL). Before, such a
+  call closed the HA connection of all agents. `HAClient.command` now makes the
+  text first. At 4 MiB or more, it sends nothing and raises
+  `HATooLargeError`. The channel and the tool executor answer `too_large`, so
+  a code agent and a pipeline get the same code. A subscription that fails
+  does not stay in the client. Before, the client sent it again at each
+  connect, and the connect failed each time.
+
   After a refusal, aiohttp reads the rest of the body. It also unpacks the
   rest of a gzip body: 4 MiB on the wire can be 4 GiB. So the app closes the
-  connection when the rest of a body has a content encoding.
+  connection when the rest of a body has a content encoding. With two
+  `Content-Encoding` headers, aiohttp uses the last one. So the app reads each
+  one.
 
   Measured on the development host, in one process, over the UNIX socket. "Stop"
   is the longest stop of the event loop. The provider and HA wait 6 s before
@@ -3175,22 +3206,42 @@ option for each one:
   | HA call, 24 MiB of empty lists | 655 MiB | 1.3 s | 1 MiB (`413`) | 0.00 s |
   | `/messages`, `/requests`, `/versions`, `/backup` or `/ports`, 8 MiB of empty lists | 221 to 223 MiB | 0.37 to 0.45 s | 1 MiB (`413`) | 0.00 s |
   | 4 open HA calls of 990,000 values | 294 MiB | 0.24 s | `400` each | 0.01 s |
-  | 16 open HA calls of 99,000 values | 115 MiB | 0.10 s | 75 MiB (9 pass, 7 get `429`) | 0.11 s |
-  | 16 unfinished model bodies of 31 MiB | 500 MiB | 0.02 s | 264 MiB (8 get `429`) | 0.03 s |
+  | 16 open HA calls of 99,000 values | 115 MiB | 0.10 s | 75 MiB (9 pass, 7 get `429`) | 0.09 s |
+  | 16 unfinished model bodies of 31 MiB | 500 MiB | 0.02 s | 264 MiB (8 get `429`) | 0.02 s |
   | 1 open model call of 990,000 values | 84 MiB | 0.28 s | 81 MiB | 0.15 s |
   | 8 open model calls of 990,000 values | more than 607 MiB, 1 fails at the cap | 1.1 s | 123 MiB | 0.23 s |
-  | 16 open model calls of 990,000 values | more than 780 MiB, 3 fail at the cap | 2.3 s | 164 MiB, all pass | 0.20 s |
+  | 16 open model calls of 990,000 values | more than 780 MiB, 3 fail at the cap | 2.3 s | 164 MiB, all pass | 0.17 s |
   | 4 open model calls with an image of 20 MiB | 281 MiB | 0.24 s | 142 MiB | 0.07 s |
-  | 16 open model calls with an image of 20 MiB | not measured | not measured | 328 MiB (12 pass, 4 get `429`) | 0.14 s |
-  | Model call, one string of 31 MiB, control characters | 129 MiB | 0.70 s | 100 MiB | 0.06 s |
+  | 16 open model calls with an image of 20 MiB | not measured | not measured | 308 MiB (12 pass, 4 get `429`) | 0.15 s |
+  | Model call, one string of 31 MiB, control characters | 129 MiB | 0.70 s | 72 MiB | 0.11 s |
   | The same with one emoji | 189 MiB | 0.48 s | 189 MiB | 0.18 s |
-  | Model call, 31 MiB of emoji | 251 MiB | 0.56 s | 250 MiB | 0.32 to 0.42 s |
-  | 32 WebSocket messages of 4 MiB, empty lists | 493 MiB | 1.2 s | 172 MiB | 0.11 s |
+  | Model call, 31 MiB of emoji | 251 MiB | 0.56 s | 220 MiB | 0.35 s |
+  | Model call, 31 MiB of DEL | not measured | not measured | 406 MiB | 0.68 s |
+  | 2 model calls, 31 MiB of DEL in each | not measured | not measured | 437 MiB (1 gets `429`) | 0.59 s |
+  | 4 model calls, 31 MiB of DEL in each | not measured | not measured | 499 MiB (3 get `429`) | 0.65 s |
+  | 32 WebSocket messages of 4 MiB, empty lists | 493 MiB | 1.2 s | 168 MiB | 0.09 s |
   | 1 WebSocket message with 170,000 `ping` commands | 47 MiB | 1.7 s | 12 MiB (refused) | 0.01 s |
   | 32 unfinished WebSocket messages of 4 MiB | 197 MiB | 0.07 s | 196 MiB | 0.11 s |
-  | `mcp` port, 8 SSE answers of 4 MiB, empty lists | 850 MiB | 1.4 s | 68 MiB (refused) | 0.08 s |
+  | `mcp` port, 8 SSE answers of 4 MiB, empty lists | 850 MiB | 1.4 s | 88 MiB (refused) | 0.09 s |
+  | `mcp` port, 8 SSE answers with lines of 2 bytes, 8 MiB in each | not measured | not measured | 55 MiB (refused) | 0.37 s |
   | Gzip body, 4 MiB on the wire and 4 GiB unpacked | 320 MiB | 1.2 s | 9 MiB (`413`) | 0.04 s |
-  | A mix of 80 requests: 32 WebSocket, 4 uploads, 14 model calls, 30 HA calls | not measured | not measured | 658 MiB | 0.66 s |
+  | Gzip body, 2 GiB unpacked, two `Content-Encoding` headers | not measured | not measured | 9 MiB (closed) | 0.02 s |
+  | A mix of 80 requests: 32 WebSocket, 4 uploads, 14 model calls, 30 HA calls | not measured | not measured | 599 MiB | 0.59 s |
+  | The same mix, DEL in 7 model calls | not measured | not measured | 750 MiB | 0.54 s |
+
+  Measured with more agents. Each agent sends the requests of the row:
+
+  | Agents | Requests of each agent | More | Stop |
+  |---|---|---|---|
+  | 2 | 8 unfinished model bodies of 31 MiB | 501 MiB | 0.02 s |
+  | 4 | 8 unfinished model bodies of 31 MiB | 527 MiB (16 get `429`) | 0.09 s |
+  | 2 | 8 open model calls with an image of 20 MiB | 388 MiB, all pass | 0.14 s |
+  | 4 | 8 open model calls with an image of 20 MiB | 576 MiB (25 pass, 7 get `429`) | 0.20 s |
+  | 4 | 2 model calls, 31 MiB of DEL in each | 748 MiB (6 get `429`) | 0.49 s |
+  | 2 | 16 open model calls of 990,000 values | 209 MiB, all pass | 0.33 s |
+  | 2 | 32 unfinished WebSocket messages of 4 MiB | 385 MiB | 0.10 s |
+  | 2 | The mix of 80 requests | 916 MiB | 0.88 s |
+  | 3 | The mix of 80 requests | 1,136 MiB, 6 calls fail at the cap | 1.1 s |
 
   The cap of the probe was 1.5 GB of address space. Before the change, 256
   open requests could hold 8 GB of unparsed bodies (calculated, not
@@ -3198,14 +3249,25 @@ option for each one:
 
   One string still stops the event loop for the time of its parse or its
   dump, because Python holds the interpreter lock for one string. The longest
-  measured stop for one string is 0.42 s, for 31 MiB of emoji.
+  measured stop for one string is 0.68 s, for 31 MiB of DEL.
 
   The memory of one agent is the sum of these parts: the two counts, one body
   in the parse for each count, the WebSocket messages that aiohttp holds (at
   most 4 MiB for each of 32 connections, and its copies), one body on
   `/otel/`, and the answers of the `mcp` port (8 requests of 8 MiB, and their
-  parsed values). The limits are for each agent. No limit covers all agents
-  together.
+  parsed values).
+
+  The count of all agents has these parts, except three: the WebSocket
+  messages that aiohttp holds, the part of an SSE event that did not arrive in
+  full, and the body in the parse with its copies. aiohttp gives no count of
+  the bytes of an unfinished WebSocket message. 32 connections of one agent can
+  hold about 196 MiB in this way (measured). This memory adds up over the
+  agents.
+
+  The default of 512 MiB is for a small HA host with 4 GiB of memory. The dump
+  of one model call needs at most about 400 MiB more for a short time
+  (measured: 406 MiB for one call with DEL). So the requests that count need at
+  most about 0.9 GiB (calculated).
 - **WebSocket.** The HA WebSocket has the trace context of its upgrade
   request. Each command on the connection has this context. An agent that
   wants the trace of one turn opens a connection for the turn, or uses the
@@ -3272,6 +3334,9 @@ option for each one:
 - **Steps.** A `shell` call and a skill load get a step. `post_message`,
   `ask_operator` and `request_ha_scope` get none, because the chat shows
   their result.
+- **Full app (TASK-210.31).** A final message, a result and an ack that get
+  `rate_limited` go out again after a wait. The requests of other agents can
+  fill the memory of the app.
 - **Runaway limits.** One turn has at most 500 model calls and 2 hours. The
   daily budget is the real limit.
 - **Skills.** A skill with `trusted: true` goes into the instructions with
