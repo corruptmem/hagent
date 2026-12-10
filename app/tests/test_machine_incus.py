@@ -651,6 +651,50 @@ async def test_stock_sdks_and_pydantic_ai_work_with_only_a_base_url(
     assert all(r["status"] != "ok" for r in rows[4:])
 
 
+async def test_a_full_disk_stops_writes_and_gets_the_reserve(live: Live) -> None:
+    """This test must run before a test that removes a version or a machine.
+    The btrfs quota of the whole pool does not hold while its qgroups are
+    inconsistent, and the revert test leaves them so (design-machine D3,
+    TASK-210.8). The host timer repairs this state each hour."""
+    found = await asyncio.to_thread(
+        subprocess.run,
+        ["/usr/bin/btrfs", "qgroup", "show", live.config.pool_dir],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert "inconsistent" not in found.stderr, (
+        "the qgroups of the pool were inconsistent before this test: run"
+        " 'btrfs quota rescan -w' on the pool, or wait for the host timer"
+    )
+    code, _, err = await sh(
+        live,
+        f"dd if=/dev/urandom of=/root/fill bs=1M count={(DISK_GIB + 1) * 1024} "
+        "status=none",
+    )
+    assert code != 0
+    # Incus writes the exec output log into the volume of the instance
+    # (containers/<name>/exec-output), so a full volume can cut the
+    # message of dd after its first bytes.
+    assert "quota" in err.lower() or "space" in err.lower() or err.startswith("dd:")
+    await live.machines.stop(AGENT)
+    result = await live.machines.start(AGENT)
+    assert await live.machines.state(AGENT) == "running"
+    await _wait_running(live)
+    data = await live.incus.instance(live.machine.name)
+    # The patch kept each device of the outer shell, and the forwarded
+    # port of the AG-UI test (TASK-210.5).
+    devices = set(data["devices"])
+    fixed = {"root", "hagent-opt", "hagent-meta", "hagent-channel"}
+    assert fixed <= devices
+    assert devices - fixed <= set(PORT_DEVICES)
+    # A full btrfs volume cannot start: Incus writes backup.yaml into it.
+    assert result.grew
+    reserve = live.config.root_size_bytes(reserve=True)
+    assert data["devices"]["root"]["size"] == f"{reserve}B"
+    await sh(live, "rm -f /root/fill")
+
+
 async def test_a_revert_shows_the_broken_version_at_mnt_broken(
     live: Live,
 ) -> None:
@@ -1016,35 +1060,6 @@ async def test_limits_stop_a_runaway_without_effect_on_the_app(live: Live) -> No
     code, out, _ = await sh(live, "curl -s -f http://127.0.0.1:3180/self")
     assert code == 0
     assert json.loads(out)["agent_id"] == AGENT
-
-
-async def test_a_full_disk_stops_writes_and_gets_the_reserve(live: Live) -> None:
-    code, _, err = await sh(
-        live,
-        f"dd if=/dev/urandom of=/root/fill bs=1M count={(DISK_GIB + 1) * 1024} "
-        "status=none",
-    )
-    assert code != 0
-    # Incus writes the exec output log into the volume of the instance
-    # (containers/<name>/exec-output), so a full volume can cut the
-    # message of dd after its first bytes.
-    assert "quota" in err.lower() or "space" in err.lower() or err.startswith("dd:")
-    await live.machines.stop(AGENT)
-    result = await live.machines.start(AGENT)
-    assert await live.machines.state(AGENT) == "running"
-    await _wait_running(live)
-    data = await live.incus.instance(live.machine.name)
-    # The patch kept each device of the outer shell, and the forwarded
-    # port of the AG-UI test (TASK-210.5).
-    devices = set(data["devices"])
-    fixed = {"root", "hagent-opt", "hagent-meta", "hagent-channel"}
-    assert fixed <= devices
-    assert devices - fixed <= set(PORT_DEVICES)
-    # A full btrfs volume cannot start: Incus writes backup.yaml into it.
-    assert result.grew
-    reserve = live.config.root_size_bytes(reserve=True)
-    assert data["devices"]["root"]["size"] == f"{reserve}B"
-    await sh(live, "rm -f /root/fill")
 
 
 async def test_the_idmap_and_the_socket_owner_survive_a_restart(live: Live) -> None:

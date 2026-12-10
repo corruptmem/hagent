@@ -7,7 +7,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-10 02:50'
-updated_date: '2026-12-10 12:36'
+updated_date: '2026-12-10 13:56'
 labels:
   - machine
 dependencies: []
@@ -25,7 +25,7 @@ The operator decided on 2026-12-10 that the app gives a machine agent all of its
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
 - [x] #1 docs/design-machine.md describes the directory, each file and its format, and when the app refreshes it
-- [ ] #2 The machine sees /hagent read-only; a write from the machine fails (test)
+- [x] #2 The machine sees /hagent read-only; a write from the machine fails (test)
 - [x] #3 A change of the brief, skills or scope in the definition shows in /hagent without a restart of the agent, within the refresh bound that the spec gives (test)
 - [x] #4 The default AGENTS.md of a new machine agent points at /hagent and says nothing else that the files already say
 - [ ] #5 The default agent of the image reads its brief and skills from /hagent (manual check on the VM, recorded in the notes)
@@ -83,4 +83,13 @@ Lead checks on the VM. This host has no Incus socket, so the Incus tests skipped
 6. AC 5 after TASK-210.19: the default agent reads its brief and its skills from /hagent.
 
 2026-12-10: merged into main (0811005b) after review and one fix round. Full check green. Open: AC 2 (real Incus tests on the VM: HAGENT_INCUS_TEST=1 test_machine_incus.py as root) and AC 5 (needs TASK-210.19). Not deployed.
+
+VM fix round (2026-12-10). All of app/tests/test_machine_incus.py passes on the VM: 24 passed in 158 s (Incus 6.0.4, kernel 6.12). AC 2: test_the_metadata_directory_is_read_only_and_updates_in_place passes. Root in the machine cannot write to /hagent and cannot mount it again as writable.
+- Cause 1: root can unmount /hagent and put a file there. LXC cannot mount a directory on a file (EINVAL in lxc.log), so the start fails. Incus then runs its own stop operation and refuses each write with 'Instance is busy'. The fallback without /hagent failed on this refusal, and the machine stayed down.
+- Fix 1: after a failed start, the app tries a refused write again each 0.5 s, at most 60 times. The same wait applies to the reserve after a full disk. The fake Incus reproduces the refusal. The new tests failed on the old code.
+- Cause 2: the pinned-base test made no metadata directory before its create. The app was correct: provision is the only create path, and it makes the directory first. The test now makes it too.
+- The unmount tests (a file and a symlink) use their own machine, so a failure cannot break the later tests.
+- The full-disk test failed in two VM runs after fix 1. The cause is the known qgroup limit of D3 (see TASK-210.8): a test run leaves the btrfs qgroups of the pool inconsistent, and then no disk limit holds. The test now runs before the revert test and checks the qgroup state first. A second run in the same hour fails at this check until the host timer repairs the state.
+- Open: the removal of a version can turn off the disk limit of every machine for up to one hour in production too. This needs a decision on a follow-up task.
+- Open: AC 5 (needs TASK-210.19).
 <!-- SECTION:NOTES:END -->
