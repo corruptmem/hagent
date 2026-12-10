@@ -134,7 +134,7 @@ def settings_view(component: SettingsComponent) -> dict[str, Any]:
 def setting_scopes() -> list[dict[str, Any]]:
     """The scopes of the settings (TASK-208.4): ``general`` first, then one
     for each registered harness, with the setting names of each, in display
-    order. The Settings screen shows one tab for each scope."""
+    order. The Settings screen shows one category for each scope."""
     scopes: list[dict[str, Any]] = [
         {"scope": "general", "title": "General", "settings": list(GENERAL_SETTINGS)}
     ]

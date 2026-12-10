@@ -6,7 +6,7 @@ import type { MemoryReport } from "../../api/types";
 import { AGENT_ID, DIAGNOSTICS, fakeApi } from "../../test/fakeApi";
 import { Diagnostics } from "./Diagnostics";
 
-// The Troubleshooting section of the settings (TASK-180, TASK-231.1).
+// The Troubleshooting card of the settings (TASK-180, TASK-231.1).
 
 const ok = (body: unknown) => ({ status: 200, body });
 
@@ -75,10 +75,7 @@ async function section() {
       <Diagnostics />
     </QueryClientProvider>,
   );
-  const legend = await screen.findByText("Troubleshooting", {
-    selector: "legend",
-  });
-  return legend.closest("fieldset") as HTMLElement;
+  return screen.findByRole("region", { name: "Troubleshooting" });
 }
 
 describe("Diagnostics", () => {
@@ -124,7 +121,9 @@ describe("Diagnostics", () => {
     expect(
       api.calls.some((c) => c.path.startsWith("/api/diagnostics/memory")),
     ).toBe(false);
-    await user.click(within(box).getByRole("button", { name: "Read memory" }));
+    await user.click(
+      within(box).getByRole("button", { name: "Take a memory snapshot" }),
+    );
     const table = await within(box).findByRole("table", {
       name: "Process memory",
     });

@@ -471,17 +471,39 @@ const storeRoute = createRoute({
   },
 });
 
-/** The tab of the Settings screen (TASK-208.4): "general" or the kind of
- * a harness. The screen opens the first tab for any other value. */
+/** The old URL of a settings tab: `/settings?tab=<scope>` (TASK-208.4). */
 function settingsSearch(search: Record<string, unknown>): { tab?: string } {
   const tab = searchText(search.tab);
   return tab ? { tab } : {};
 }
 
+// The settings (TASK-231.4). Each page has the URL
+// `/settings/<scope>/<page>`. A URL with no page, or with an unknown one,
+// opens the first page of the scope (see `Settings`).
 const settingsRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: "/settings",
   validateSearch: settingsSearch,
+  beforeLoad: ({ search }) => {
+    // eslint-disable-next-line @typescript-eslint/only-throw-error
+    throw search.tab
+      ? redirect({ to: "/settings/$scope", params: { scope: search.tab } })
+      : redirect({
+          to: "/settings/$scope/$page",
+          params: { scope: "general", page: "appearance" },
+        });
+  },
+});
+
+const settingsScopeRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/settings/$scope",
+  component: Settings,
+});
+
+const settingsPageRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/settings/$scope/$page",
   component: Settings,
 });
 
@@ -571,6 +593,8 @@ export const routeTree = rootRoute.addChildren([
   inspectTraceRoute,
   inspectRoute,
   settingsRoute,
+  settingsScopeRoute,
+  settingsPageRoute,
   healthRoute,
 ]);
 

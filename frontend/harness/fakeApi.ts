@@ -28,6 +28,7 @@ import {
 import {
   CATALOG,
   HA_USERS,
+  NOTIFY_SERVICES,
   KNOWLEDGE_STATUS,
   PIPELINE_VERSIONS,
   ROLLBACKS,
@@ -35,7 +36,6 @@ import {
   DIAGNOSTICS,
   MEMORY_REPORT,
   SETTINGS,
-  SETTINGS_HISTORY,
   SKILLS,
   STORES,
   itemHistory,
@@ -391,6 +391,7 @@ const GET: Route[] = [
   ],
   [/^api\/ha\/catalog$/, () => ok(CATALOG)],
   [/^api\/ha\/users$/, () => ok(HA_USERS)],
+  [/^api\/ha\/notify-services$/, () => ok(NOTIFY_SERVICES)],
   [/^api\/knowledge\/stores$/, () => ok({ stores: STORES })],
   [
     /^api\/knowledge\/stores\/(\w+)$/,
@@ -441,7 +442,6 @@ const GET: Route[] = [
   ],
   [/^api\/settings$/, () => ok(SETTINGS)],
   [/^api\/harnesses$/, () => ok(harnesses)],
-  [/^api\/settings\/history$/, () => ok({ entries: SETTINGS_HISTORY })],
   [/^api\/sandbox$/, () => ok(SANDBOX)],
   [/^api\/diagnostics$/, () => ok(DIAGNOSTICS)],
   [/^api\/diagnostics\/memory$/, () => ok(MEMORY_REPORT)],

@@ -19,5 +19,4 @@ export {
 } from "./useMediaQuery";
 export { useModalFocus } from "./useModalFocus";
 export { Icon, type IconName } from "./Icon";
-export { SectionIndex } from "./SectionIndex";
 export { TOAST_TIME, Toast, type ToastTone } from "./Toast";

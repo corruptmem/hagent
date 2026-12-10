@@ -18,6 +18,7 @@ the agent in the machine does.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import sqlite3
 from collections.abc import AsyncIterator, Sequence
@@ -766,7 +767,12 @@ async def test_concurrent_uploads_never_pass_a_limit(env: Env, limit: str) -> No
         nonlocal peak
         for _ in range(8):  # 2 MiB for each upload
             yield block
-            size = sum(p.stat().st_size for p in files._root.glob("*/*"))
+            size = 0
+            for p in files._root.glob("*/*"):
+                # A refused upload can delete its file between the glob
+                # and the stat.
+                with contextlib.suppress(FileNotFoundError):
+                    size += p.stat().st_size
             peak = max(peak, size)
             await asyncio.sleep(0)
 

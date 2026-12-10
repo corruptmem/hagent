@@ -4515,56 +4515,6 @@ a.agent-name:hover {
 
 /* ------------------------------------------------- Long forms (TASK-73) */
 
-/* A long form keeps a readable width. At a wide window, the index of its
- * sections stays in view on the right. */
-.section-layout.wide {
-  display: grid;
-  grid-template-columns: minmax(0, var(--hg-form-max-width)) 200px;
-  gap: var(--hg-space-6);
-  align-items: start;
-}
-
-.section-layout:not(.wide) .section-main {
-  max-width: var(--hg-form-max-width);
-}
-
-.section-index {
-  position: sticky;
-  top: var(--hg-space-4);
-  max-height: calc(100vh - 2 * var(--hg-space-4));
-  overflow-y: auto;
-  padding-left: var(--hg-space-3);
-  border-left: 1px solid var(--hg-color-divider);
-}
-
-.section-index ul {
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
-
-.section-index button.link {
-  display: block;
-  width: 100%;
-  padding: 3px 0;
-  color: var(--hg-color-text-muted);
-  font-size: var(--hg-font-size-s);
-}
-
-.section-index button.link:hover {
-  color: var(--hg-color-text);
-  text-decoration: none;
-}
-
-.section-main fieldset {
-  scroll-margin-top: var(--hg-space-4);
-}
-
-/* Help text under a field: smaller and quieter than the label. */
-.section-main .help {
-  line-height: 1.45;
-}
-
 /* At phone width the store tools are one compact row: their help texts
  * stay for a screen reader (aria-describedby) but take no room. */
 @media (max-width: 720px) {
@@ -5212,7 +5162,7 @@ main.main-chat .chat-thread {
   padding-top: calc(var(--hg-space-2) + env(safe-area-inset-top));
 }
 
-/* The segmented control of the report and the theme setting. */
+/* The segmented control of the report. */
 .segmented {
   display: inline-flex;
   gap: 2px;
@@ -5251,15 +5201,6 @@ main.main-chat .chat-thread {
     0 1px 2px var(--hg-shadow-color),
     0 0 0 1px var(--hg-color-border);
   color: var(--hg-color-text);
-}
-
-.theme-setting {
-  margin-bottom: var(--hg-space-4);
-}
-
-.theme-setting h2 {
-  margin: 0 0 var(--hg-space-2);
-  font-size: var(--hg-font-size-l);
 }
 
 /* The Report tab. */
@@ -7722,4 +7663,590 @@ button.status-button[aria-expanded="true"] {
   flex-wrap: wrap;
   align-items: center;
   gap: var(--hg-space-2);
+}
+
+/* ------------------------------------------------ Settings (TASK-231.4) */
+
+.settings-layout {
+  display: flex;
+  align-items: flex-start;
+  gap: 28px;
+}
+
+.settings-side {
+  flex: 0 0 220px;
+  min-width: 0;
+}
+
+.settings-content {
+  flex: 1 1 0;
+  min-width: 0;
+  max-width: 780px;
+}
+
+.settings-group + .settings-group {
+  margin-top: var(--hg-space-4);
+}
+
+.settings-group-title {
+  display: flex;
+  align-items: center;
+  gap: var(--hg-space-2);
+  height: 28px;
+  padding: 0 10px;
+  color: var(--hg-color-text-muted);
+  font-size: 12px;
+  font-weight: var(--hg-font-weight-semibold);
+  letter-spacing: 0.02em;
+}
+
+a.settings-link {
+  display: flex;
+  align-items: center;
+  height: 34px;
+  margin-top: 1px;
+  padding: 0 10px 0 34px;
+  border-radius: 8px;
+  color: var(--hg-color-nav-text);
+  text-decoration: none;
+}
+
+a.settings-link:hover {
+  background: var(--hg-color-neutral-tint);
+}
+
+a.settings-link[aria-current="page"] {
+  background: var(--hg-color-primary-tint);
+  color: var(--hg-color-text);
+  font-weight: var(--hg-font-weight-semibold);
+}
+
+button.settings-reset {
+  margin-top: var(--hg-space-5);
+}
+
+.card.setting-card {
+  padding: 0;
+}
+
+.setting-card-head {
+  display: flex;
+  align-items: center;
+  gap: var(--hg-space-1);
+  min-height: 50px;
+  padding: 10px 20px;
+  border-bottom: 1px solid var(--hg-color-divider);
+}
+
+.setting-card-head h2 {
+  margin: 0;
+  font-size: var(--hg-font-size-l);
+  font-weight: var(--hg-font-weight-semibold);
+}
+
+.setting-card-aside {
+  margin-left: auto;
+  color: var(--hg-color-text-muted);
+  font-size: var(--hg-font-size-s);
+}
+
+.setting-card-body {
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+  padding: 20px;
+}
+
+.setting-card-body > * {
+  margin: 0;
+}
+
+.setting-card-body > .visually-hidden {
+  margin: -1px;
+}
+
+.setting-card-foot {
+  display: flex;
+  justify-content: flex-end;
+  padding: 12px 20px;
+  border-top: 1px solid var(--hg-color-divider);
+}
+
+/* Why Save is off. */
+.setting-card-blocked {
+  flex: 1 1 0;
+  align-self: center;
+  min-width: 0;
+  margin-right: var(--hg-space-3);
+  color: var(--hg-color-error-text);
+  font-size: var(--hg-font-size-s);
+}
+
+.field.setting-field {
+  gap: 6px;
+  margin: 0;
+}
+
+.setting-label {
+  font-size: var(--hg-font-size-s);
+  font-weight: var(--hg-font-weight-semibold);
+}
+
+.setting-control {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--hg-space-2);
+}
+
+.setting-control > input,
+.setting-control > .key-box {
+  flex: 1 1 160px;
+  min-width: 0;
+}
+
+.setting-control > input[type="number"] {
+  max-width: 320px;
+}
+
+.setting-check {
+  display: flex;
+  align-items: center;
+  gap: var(--hg-space-1);
+}
+
+.setting-check > .checkbox {
+  margin: 0;
+}
+
+button.setting-action {
+  align-self: flex-start;
+}
+
+.key-box {
+  display: flex;
+  align-items: center;
+  gap: var(--hg-space-2);
+  min-height: var(--hg-control-height);
+  padding: 0 12px;
+  border: 1px solid var(--hg-color-divider);
+  border-radius: var(--hg-radius-m);
+  background: var(--hg-color-surface-sunken);
+  color: var(--hg-color-text-muted);
+}
+
+.key-box code {
+  overflow: hidden;
+  color: var(--hg-color-text);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.key-source {
+  margin-left: auto;
+  font-size: var(--hg-font-size-s);
+}
+
+/* Appearance: one tile with a small window for each theme. */
+.theme-tiles {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: var(--hg-space-4);
+}
+
+.theme-tile {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  cursor: pointer;
+}
+
+.theme-preview {
+  position: relative;
+  height: 96px;
+  overflow: hidden;
+  border-radius: 10px;
+  box-shadow: 0 0 0 1px var(--hg-color-border);
+}
+
+.theme-tile:has(input:checked) .theme-preview {
+  box-shadow: 0 0 0 2px var(--hg-color-primary-fill);
+}
+
+.theme-tile:has(input:focus-visible) .theme-preview {
+  outline: 2px solid var(--hg-color-focus);
+  outline-offset: 4px;
+}
+
+.theme-name {
+  display: flex;
+  align-items: center;
+  gap: var(--hg-space-2);
+}
+
+/* The previews show a theme, so their colours do not follow the theme. */
+.theme-window {
+  --w-bg: #f6f6f8;
+  --w-side: #f0f0f3;
+  --w-card: #fff;
+  --w-line: #dcdce2;
+  --w-text: #18181b;
+  --w-muted: #a1a1aa;
+  --w-primary: #5151cd;
+
+  position: absolute;
+  inset: 0;
+  display: flex;
+  background: var(--w-bg);
+}
+
+.theme-window-dark {
+  --w-bg: #1c1c21;
+  --w-side: #242429;
+  --w-card: #2f2f34;
+  --w-line: rgba(255, 255, 255, 0.16);
+  --w-text: #ededf1;
+  --w-muted: #85858f;
+  --w-primary: #6363dd;
+}
+
+/* System: the dark window covers the right half on a diagonal. */
+.theme-window-light + .theme-window-dark {
+  clip-path: polygon(62% 0, 100% 0, 100% 100%, 38% 100%);
+}
+
+.theme-window i {
+  display: block;
+  flex: none;
+  border-radius: 3px;
+}
+
+.theme-window-side {
+  display: flex;
+  flex: 0 0 26%;
+  flex-direction: column;
+  gap: 7px;
+  padding: 12px 8px;
+  border-right: 1px solid var(--w-line);
+  background: var(--w-side);
+}
+
+.theme-window-side i {
+  height: 5px;
+  background: var(--w-muted);
+}
+
+.theme-window-main {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px;
+}
+
+.theme-window-title {
+  width: 45%;
+  height: 6px;
+  background: var(--w-text);
+}
+
+i.theme-window-card {
+  flex: 1;
+  border: 1px solid var(--w-line);
+  background: var(--w-card);
+}
+
+.theme-window-button {
+  align-self: flex-end;
+  width: 28%;
+  height: 10px;
+  background: var(--w-primary);
+}
+
+/* A table of inputs in a card, with its add button below. */
+.setting-table {
+  overflow: hidden;
+  border: 1px solid var(--hg-color-divider);
+  border-radius: 10px;
+}
+
+.setting-table table.data {
+  width: 100%;
+  margin: 0;
+  table-layout: fixed;
+}
+
+.setting-table table.data :is(th, td) {
+  padding: 6px;
+}
+
+.setting-table table.data :is(th, td):first-child {
+  padding-left: 12px;
+}
+
+.setting-table th.num {
+  text-align: right;
+}
+
+.setting-table td :is(input, select) {
+  width: 100%;
+  min-width: 0;
+  padding-inline: 8px;
+}
+
+.setting-table td.num input {
+  padding-inline: 6px;
+  appearance: textfield;
+  text-align: right;
+}
+
+.setting-table input.mono {
+  font-family: var(--hg-font-family-code);
+  font-size: var(--hg-font-size-s);
+}
+
+.price-table th:first-child {
+  width: 26%;
+}
+
+/* Two lifetimes fit, for example "30m=18.75, 12h=37.5". */
+.price-table th:nth-child(6) {
+  width: 23.5%;
+}
+
+.label-table th:nth-child(1) {
+  width: 36%;
+}
+
+.label-table th:nth-child(2) {
+  width: 18%;
+}
+
+.setting-table th:last-child {
+  width: 48px;
+}
+
+.setting-table-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--hg-space-3);
+  padding: 10px 12px;
+  color: var(--hg-color-text-muted);
+  font-size: var(--hg-font-size-s);
+}
+
+.settings-content button.icon-button {
+  width: 32px;
+  min-height: 32px;
+  padding: 0;
+  border-color: transparent;
+  background: transparent;
+  box-shadow: none;
+  color: var(--hg-color-text-muted);
+}
+
+.settings-content button.icon-button:hover {
+  background: var(--hg-color-error-tint);
+  color: var(--hg-color-error-text);
+}
+
+/* Notification targets. */
+.target-list {
+  margin: 0;
+  padding: 0;
+  border: 1px solid var(--hg-color-divider);
+  border-radius: 10px;
+  list-style: none;
+}
+
+.target-list li,
+.target-matches li {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 8px 12px;
+}
+
+.target-list li + li {
+  border-top: 1px solid var(--hg-color-divider);
+}
+
+.target-mark {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  border-radius: 8px;
+  background: var(--hg-color-neutral-tint);
+  font-size: var(--hg-font-size-s);
+  font-weight: var(--hg-font-weight-semibold);
+}
+
+.target-mark.target-person {
+  border-radius: var(--hg-radius-pill);
+  background: var(--hg-color-primary-tint-strong);
+}
+
+.target-text {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.target-name {
+  overflow-wrap: anywhere;
+}
+
+.target-detail {
+  color: var(--hg-color-text-muted);
+  font-size: var(--hg-font-size-xs);
+}
+
+.target-empty {
+  margin: 0;
+  color: var(--hg-color-text-muted);
+  font-size: var(--hg-font-size-s);
+}
+
+.target-search {
+  display: flex;
+  flex-direction: column;
+  gap: var(--hg-space-2);
+}
+
+.target-search input {
+  width: 100%;
+}
+
+.target-matches {
+  max-height: 300px;
+  margin: 0;
+  padding: 4px;
+  overflow-y: auto;
+  border: 1px solid var(--hg-color-border);
+  border-radius: 10px;
+  list-style: none;
+}
+
+.target-matches li {
+  border-radius: 7px;
+  cursor: pointer;
+}
+
+.target-matches li:is([aria-selected="true"], :hover) {
+  background: var(--hg-color-primary-tint);
+}
+
+.target-add {
+  color: var(--hg-color-text-muted);
+  font-size: var(--hg-font-size-s);
+}
+
+@media (max-width: 720px) {
+  .settings-layout {
+    flex-direction: column;
+    align-items: stretch;
+    gap: var(--hg-space-4);
+  }
+
+  /* The page selector, then the page, then Reset all settings. */
+  .settings-side {
+    display: contents;
+  }
+
+  .settings-nav select {
+    width: 100%;
+  }
+
+  .settings-content {
+    flex: none;
+    max-width: none;
+  }
+
+  button.settings-reset {
+    order: 1;
+    margin-top: 0;
+  }
+
+  .setting-card-head {
+    padding-inline: 16px;
+  }
+
+  .setting-card-body {
+    padding: 16px;
+  }
+
+  .setting-control {
+    justify-content: flex-end;
+  }
+
+  .setting-control > :is(input, input[type="number"], .key-box) {
+    flex-basis: 100%;
+    max-width: none;
+  }
+
+  .theme-tiles {
+    gap: var(--hg-space-2);
+  }
+
+  .theme-name {
+    min-height: 44px;
+  }
+
+  .settings-content button.icon-button {
+    width: 44px;
+    min-height: 44px;
+  }
+
+  /* Each row of a table of inputs is a block with its labels. */
+  .setting-table :is(table, tbody).data,
+  .setting-table tbody {
+    display: block;
+  }
+
+  .setting-table thead {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+
+  .setting-table tbody tr {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    align-items: end;
+    gap: var(--hg-space-2);
+    padding: 12px;
+    border-bottom: 1px solid var(--hg-color-divider);
+  }
+
+  .setting-table table.data td,
+  .setting-table table.data td:first-child {
+    display: block;
+    height: auto;
+    padding: 0;
+    border: 0;
+    text-align: left;
+  }
+
+  .setting-table td[data-label]::before {
+    display: block;
+    margin-bottom: 4px;
+    color: var(--hg-color-text-muted);
+    font-size: var(--hg-font-size-xs);
+    content: attr(data-label);
+  }
+
+  .setting-table :is(td.col-model, td.col-note, td[colspan]) {
+    grid-column: 1 / -1;
+  }
+
+  .setting-table td.col-remove {
+    grid-column: 2;
+    justify-self: end;
+  }
 }

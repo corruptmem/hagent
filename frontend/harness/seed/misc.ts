@@ -2,6 +2,7 @@ import type {
   Catalog,
   HandlerStats,
   HaUsers,
+  NotifyServices,
   Item,
   ItemContent,
   ItemVersion,
@@ -13,7 +14,6 @@ import type {
   RuleSummary,
   SandboxStatus,
   SettingValues,
-  SettingsHistoryEntry,
   SettingsResponse,
   SettingsScope,
   Skill,
@@ -810,6 +810,9 @@ const SETTING_DEFAULTS: SettingValues = {
   pipeline_retention: { turn_days: 30, turns_per_agent: 500 },
   database_warning_mb: 4096,
   stall_threshold_ms: 500,
+  sandbox_memory_guard: { min_available_mb: 256, pressure_percent: 20 },
+  pin_notify: { users: [], services: [] },
+  model_labels: {},
 };
 
 /** The general settings (TASK-208.4); each other setting belongs to the
@@ -827,6 +830,7 @@ const GENERAL_SETTINGS = [
   "database_warning_mb",
   "sandbox_memory_guard",
   "stall_threshold_ms",
+  "model_labels",
 ];
 
 /** The scopes of the settings, as `GET api/settings` gives them. */
@@ -871,6 +875,22 @@ export const SETTINGS: SettingsResponse = {
   settings: {
     ...stored({}),
     "code.daily_budget_usd": 8,
+    low_credit_threshold_usd: 10,
+    price_overrides: {
+      "openai:gpt-6-luna": { input: 1.25, output: 10, cache_read: 0.13 },
+      "openrouter:vendor/model-large": {
+        input: 15,
+        output: 75,
+        cache_read: 1.5,
+        cache_write: 18.75,
+        cache_write_lifetimes: { "5m": 18.75, "1h": 30 },
+      },
+    },
+    pin_notify: { users: ["user-1"], services: ["persistent_notification"] },
+    model_labels: {
+      "openai:gpt-6-luna": { tier: "light", note: "Fast and cheap" },
+    },
+    sandbox_memory_guard: { min_available_mb: 512, pressure_percent: null },
     "pipeline.decision_models": [
       { provider: "openrouter", model: "vendor/model-mini" },
     ],
@@ -879,45 +899,6 @@ export const SETTINGS: SettingsResponse = {
   scopes: SCOPES,
   built_in_decision_models: [{ provider: "openai", model: "gpt-5-mini" }],
 };
-
-export const SETTINGS_HISTORY: SettingsHistoryEntry[] = [
-  {
-    id: 3,
-    changed_at: ago(2 * DAY),
-    actor: { kind: "person", id: "user-1" },
-    action: "change",
-    names: ["code.daily_budget_usd"],
-    before: { ...SETTINGS.settings, "code.daily_budget_usd": null },
-    after: SETTINGS.settings,
-    keys_before: { openai: true, openrouter: true, anthropic: false },
-    keys_after: { openai: true, openrouter: true, anthropic: false },
-    restored_from: null,
-  },
-  {
-    id: 2,
-    changed_at: ago(9 * DAY),
-    actor: { kind: "person", id: "user-1" },
-    action: "change",
-    names: ["pipeline.decision_models"],
-    before: { ...SETTINGS.settings, "pipeline.decision_models": null },
-    after: SETTINGS.settings,
-    keys_before: { openai: true, openrouter: true, anthropic: false },
-    keys_after: { openai: true, openrouter: true, anthropic: false },
-    restored_from: null,
-  },
-  {
-    id: 1,
-    changed_at: ago(20 * DAY),
-    actor: { kind: "person", id: "user-1" },
-    action: "key_set",
-    names: [],
-    before: SETTINGS.settings,
-    after: SETTINGS.settings,
-    keys_before: { openai: false, openrouter: true, anthropic: false },
-    keys_after: { openai: true, openrouter: true, anthropic: false },
-    restored_from: null,
-  },
-];
 
 export const SANDBOX: SandboxStatus = {
   available: true,
@@ -1081,13 +1062,32 @@ export const HA_USERS: HaUsers = {
       name: "Resident A",
       username: "resident_a",
       is_admin: true,
+      person: true,
     },
     {
       id: "user-2",
       name: "Resident B",
       username: "resident_b",
       is_admin: false,
+      person: true,
     },
+    // The account of a service: no person links it.
+    {
+      id: "user-3",
+      name: "Example service",
+      username: "example_service",
+      is_admin: true,
+      person: false,
+    },
+  ],
+};
+
+export const NOTIFY_SERVICES: NotifyServices = {
+  stale: false,
+  services: [
+    "notify.mobile_app_phone_a",
+    "notify.mobile_app_phone_b",
+    "notify.persistent_notification",
   ],
 };
 

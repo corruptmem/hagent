@@ -456,6 +456,40 @@ async def test_anthropic_output_limits(env: Env) -> None:
     assert limits() == (32_000, 16_000)
 
 
+async def test_settings_without_ui_come_from_the_options(tmp_path: Path) -> None:
+    """TASK-231.4: the UI has no field for these settings. The value of the
+    app options applies, with no stored setting."""
+    options = {
+        "openrouter_anthropic_first_party": False,
+        "anthropic_max_output_tokens": 20_000,
+        "compaction_max_output_tokens": 8_000,
+        "cache_lifetime_overrides": {
+            "openai:test-model": {"form": "openai_ttl", "lifetimes": {"12h": 2.5}}
+        },
+        "anthropic_api_key": "sk-ant-test-0005-abcd",
+    }
+    env, db = await _start(tmp_path / "options", options, {})
+    try:
+        _, body = await env.request("GET", "/api/settings")
+        for name in (
+            "openrouter_anthropic_first_party",
+            "anthropic_max_output_tokens",
+            "compaction_max_output_tokens",
+            "cache_lifetime_overrides",
+        ):
+            assert body["settings"][name] is None
+        relayed = env.providers.chat_model(
+            "openrouter", "anthropic/claude-opus-5.5", agent_id=None
+        )
+        assert (relayed.settings or {}).get("openrouter_provider") is None
+        direct = env.providers.chat_model("anthropic", "claude-opus-5-5", agent_id=None)
+        assert (direct.settings or {}).get("max_tokens") == 20_000
+        assert direct._compaction_max_output_tokens == 8_000
+        assert env.providers.cache_table.supported("openai", "test-model") == ("12h",)
+    finally:
+        await _stop(env, db)
+
+
 @pytest.mark.parametrize(
     "body",
     [

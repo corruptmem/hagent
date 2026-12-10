@@ -1,14 +1,10 @@
 import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
-import type {
-  SettingValues,
-  SettingsHistoryEntry,
-  SettingsResponse,
-} from "../api/types";
-import { fakeApi, type Call } from "../test/fakeApi";
-import { renderApp } from "../test/render";
-import { settingsBody, stored } from "../test/settings";
+import type { SettingValues, SettingsResponse } from "../../api/types";
+import { fakeApi, type Call } from "../../test/fakeApi";
+import { renderApp } from "../../test/render";
+import { settingsBody } from "../../test/settings";
 
 const ok = (body: unknown) => ({ status: 200, body });
 
@@ -91,14 +87,11 @@ const CHANGED = {
 function settingsApi(
   data: SettingsResponse,
   extra: (call: Call) => unknown = () => undefined,
-  history: SettingsHistoryEntry[] = [],
 ) {
   return fakeApi((call) => {
     const special = extra(call);
     if (special) return special as { status: number; body: unknown };
     if (call.method === "GET" && call.path === "/api/settings") return ok(data);
-    if (call.method === "GET" && call.path.startsWith("/api/settings/history"))
-      return ok({ entries: history });
     if (call.method === "GET" && call.path === "/api/knowledge/settings")
       return ok({ embedding: null });
     if (call.method === "GET" && call.path === "/api/knowledge/status")
@@ -109,15 +102,15 @@ function settingsApi(
   });
 }
 
-/** Open the settings on the tab `tab` (the general tab by default). */
-async function openSettings(tab?: string) {
-  renderApp(tab ? `/settings?tab=${tab}` : "/settings");
-  await screen.findByRole("heading", { name: "Settings" });
-  if (tab) {
-    await screen.findByRole("link", { name: "Pipeline", current: "page" });
-  } else {
-    await screen.findByText("Providers and API keys");
-  }
+/** Open one page of the settings. */
+async function openSettings(scope: string, page: string) {
+  renderApp(`/settings/${scope}/${page}`);
+  await screen.findByRole("button", { name: "Reset all settings" });
+  await waitFor(() => {
+    expect(
+      document.querySelector(".settings-content :is(.card, fieldset)"),
+    ).not.toBeNull();
+  });
 }
 
 function dialog() {
@@ -127,7 +120,7 @@ function dialog() {
 describe("settings defaults", () => {
   it("marks modified settings and shows the defaults in the help text", async () => {
     settingsApi(makeSettings(CHANGED));
-    await openSettings("pipeline");
+    await openSettings("pipeline", "budget");
     expect(
       screen.getByRole("button", {
         name: "Reset Harness budget (USD per day) to default",
@@ -140,17 +133,11 @@ describe("settings defaults", () => {
     ).toBeNull();
     expect(screen.getByText(/^Default: 5\.$/)).toBeInTheDocument();
     expect(screen.getByText(/^Default: 0\.5\.$/)).toBeInTheDocument();
-    expect(
-      screen.getByRole("button", {
-        name: "Reset Default CPU time (seconds) to default",
-      }),
-    ).toBeInTheDocument();
-    expect(screen.getByText(/^Default: 30\.$/)).toBeInTheDocument();
   });
 
   it("does not mark a stored value that equals its default", async () => {
     settingsApi(makeSettings({ daily_budget_usd: 5 }));
-    await openSettings("pipeline");
+    await openSettings("pipeline", "budget");
     expect(screen.queryByText("Modified")).toBeNull();
   });
 
@@ -160,14 +147,13 @@ describe("settings defaults", () => {
         ? ok(makeSettings({ sandbox_limits: CHANGED.sandbox_limits }))
         : undefined,
     );
-    await openSettings("pipeline");
+    await openSettings("pipeline", "budget");
     await userEvent.click(
       screen.getByRole("button", {
         name: "Reset Harness budget (USD per day) to default",
       }),
     );
     expect(dialog()).toHaveTextContent("daily_budget_usd: 3 → 5");
-    expect(dialog()).toHaveTextContent("settings history");
     await userEvent.click(
       within(dialog()).getByRole("button", { name: "Reset" }),
     );
@@ -184,7 +170,7 @@ describe("settings defaults", () => {
     const api = settingsApi(makeSettings(CHANGED), (call) =>
       call.method === "PATCH" ? ok(makeSettings()) : undefined,
     );
-    await openSettings("pipeline");
+    await openSettings("pipeline", "sandbox");
     await userEvent.click(
       screen.getByRole("button", {
         name: "Reset Default CPU time (seconds) to default",
@@ -213,7 +199,7 @@ describe("settings defaults", () => {
       makeSettings({ ...CHANGED, agent_daily_budget_usd: 1 }),
       (call) => (call.method === "POST" ? ok(makeSettings()) : undefined),
     );
-    await openSettings("pipeline");
+    await openSettings("pipeline", "budget");
     await userEvent.click(
       screen.getByRole("button", {
         name: "Reset the section Budgets to default",
@@ -256,7 +242,7 @@ describe("settings defaults", () => {
         });
       return ok(makeSettings());
     });
-    await openSettings();
+    await openSettings("general", "appearance");
     await userEvent.click(
       screen.getByRole("button", { name: "Reset all settings" }),
     );
@@ -297,7 +283,7 @@ describe("settings defaults", () => {
           : ok(makeSettings())
         : undefined,
     );
-    await openSettings();
+    await openSettings("general", "providers");
     await userEvent.click(
       screen.getByRole("button", { name: "Reset all settings" }),
     );
@@ -318,47 +304,9 @@ describe("settings defaults", () => {
     });
   });
 
-  it("undoes a reset from the settings history", async () => {
-    const entry: SettingsHistoryEntry = {
-      id: 7,
-      changed_at: "2026-11-21T10:00:00+00:00",
-      actor: { kind: "person", id: null },
-      action: "reset",
-      names: ["pipeline.daily_budget_usd"],
-      before: { ...stored(), "pipeline.daily_budget_usd": 3 },
-      after: stored(),
-      keys_before: { openai: false, openrouter: false, anthropic: false },
-      keys_after: { openai: false, openrouter: false, anthropic: false },
-      restored_from: null,
-    };
-    const api = settingsApi(
-      makeSettings(),
-      (call) =>
-        call.method === "POST" ? ok(makeSettings(CHANGED)) : undefined,
-      [entry],
-    );
-    await openSettings();
-    await userEvent.click(
-      await screen.findByRole("button", { name: "Undo change 7" }),
-    );
-    expect(dialog()).toHaveTextContent(
-      "pipeline.daily_budget_usd: default → 3",
-    );
-    await userEvent.click(
-      within(dialog()).getByRole("button", { name: "Undo" }),
-    );
-    await waitFor(() => {
-      expect(api.calls).toContainEqual({
-        method: "POST",
-        path: "/api/settings/history/7/restore",
-        body: { to: "before" },
-      });
-    });
-  });
-
   it("reaches the reset actions with the keyboard", async () => {
     settingsApi(makeSettings(CHANGED));
-    await openSettings("pipeline");
+    await openSettings("pipeline", "budget");
     const user = userEvent.setup();
     const target = screen.getByRole("button", {
       name: "Reset Harness budget (USD per day) to default",
@@ -374,18 +322,14 @@ describe("settings defaults", () => {
     expect(document.activeElement).toBe(target);
   });
 
-  it("marks a key set here and removes it only after a confirmation", async () => {
+  it("removes a key set here only after a confirmation", async () => {
     const api = settingsApi(makeSettings({}, "settings"), (call) =>
       call.method === "DELETE" ? ok(makeSettings()) : undefined,
     );
-    await openSettings();
+    await openSettings("general", "providers");
     const form = screen.getByRole("form", { name: "OpenAI API key" });
-    expect(within(form).getByText("Modified")).toBeInTheDocument();
-    expect(
-      within(form).getByText(/^Default: the key from the app options\.$/),
-    ).toBeInTheDocument();
     await userEvent.click(
-      within(form).getByRole("button", { name: "Remove key" }),
+      within(form).getByRole("button", { name: "Remove the OpenAI key" }),
     );
     expect(api.calls.some((c) => c.method === "DELETE")).toBe(false);
     const box = screen.getByRole("dialog", { name: "Remove the OpenAI key" });
@@ -407,7 +351,7 @@ describe("settings defaults", () => {
       makeSettings({ review_prompt: "Own review prompt." }),
       (call) => (call.method === "POST" ? ok(makeSettings()) : undefined),
     );
-    await openSettings("pipeline");
+    await openSettings("pipeline", "prompts");
     expect(
       screen.queryByRole("button", {
         name: "Reset Summary instructions to default",
@@ -435,7 +379,7 @@ describe("settings defaults", () => {
     settingsApi(
       makeSettings({ summary_instructions: DEFAULTS.summary_instructions }),
     );
-    await openSettings("pipeline");
+    await openSettings("pipeline", "prompts");
     expect(
       screen.getByRole("button", {
         name: "Reset Summary instructions to default",

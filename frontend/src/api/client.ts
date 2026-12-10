@@ -49,6 +49,7 @@ import type {
   Diff,
   EmbeddingModel,
   HaUsers,
+  NotifyServices,
   Item,
   ItemContent,
   ItemVersion,
@@ -57,7 +58,6 @@ import type {
   StoreFolderSort,
   Provider,
   ReasoningEffort,
-  SettingsHistoryEntry,
   SettingsResetPreview,
   SettingsResponse,
   Skill,
@@ -305,6 +305,8 @@ export const api = {
   testInvocation: (id: string, body: TestRequest) =>
     request<TestResponse>("POST", `${agentPath(id)}/test`, body),
   haUsers: () => request<HaUsers>("GET", "api/ha/users"),
+  notifyServices: () =>
+    request<NotifyServices>("GET", "api/ha/notify-services"),
 
   // Knowledge stores
   listStores: () =>
@@ -471,17 +473,6 @@ export const api = {
       ...body,
       preview: true,
     }),
-  settingsHistory: (limit = 20) =>
-    request<{ entries: SettingsHistoryEntry[] }>(
-      "GET",
-      `api/settings/history?limit=${limit}`,
-    ).then((r) => r.entries),
-  restoreSettings: (entryId: number, to: "before" | "after") =>
-    request<SettingsResponse>(
-      "POST",
-      `api/settings/history/${entryId}/restore`,
-      { to },
-    ),
   setKey: (provider: Provider, key: string) =>
     request<SettingsResponse>("PUT", `api/settings/keys/${provider}`, { key }),
   deleteKey: (provider: Provider) =>
