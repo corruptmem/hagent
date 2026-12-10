@@ -11,8 +11,8 @@ import {
 export const ANY_MODEL = "*";
 
 /** The entries that the app takes: `ENTRY_PATTERN` of
- * `providers/allowed_models.py`. */
-const ENTRY = /^(?:[a-z0-9_*?[\]!-]+\/\S+|[^\s/]*\*[^\s/]*)$/;
+ * `providers/allowed_models.py`. An entry with no `/` starts with `*`. */
+const ENTRY = /^(?:[a-z0-9_*?[\]!-]+\/\S+|\*[^\s/]*)$/;
 
 /** What a typed text gives: a value, or why it gives none. */
 export type Parsed<T> = { value: T } | { problem: string };

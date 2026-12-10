@@ -1584,11 +1584,12 @@ export const NOTES = {
     `This model sends store texts, the agent history and HA entity names to ${provider}, at a cost.`,
   embeddingReindex:
     "The model applies to all agent types. A change starts a full re-index in the background.",
+  dimensionsInvalid: "Dimensions must be a whole number of 1 or more.",
   modelAdd: "Add a model or pattern",
   decisionAdd: "Add a model",
   modelListed: "The list already has this entry.",
   patternInvalid:
-    "Write <provider>/<model>, for example openai/gpt-6-*, or a pattern with *.",
+    "Write <provider>/<model>, for example openai/gpt-6-*, or a pattern that starts with *, for example *claude*.",
   decisionModelInvalid:
     "Write <provider>:<model>, for example openrouter:typesafe/jev-1.14. The provider is openai or openrouter.",
   notifyTargets: "Notification targets",

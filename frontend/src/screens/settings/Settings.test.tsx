@@ -222,6 +222,94 @@ describe("settings", () => {
     ]);
   });
 
+  it("refuses dimensions that are no positive whole number", async () => {
+    const api = settingsApi((call) =>
+      call.path === "/api/knowledge/settings"
+        ? ok(
+            call.method === "PUT"
+              ? { embedding: call.body }
+              : {
+                  embedding: {
+                    provider: "openai",
+                    model: "text-embedding-3-small",
+                    dimensions: 512,
+                  },
+                },
+          )
+        : undefined,
+    );
+    await openSettings("code", "knowledge");
+    const box = await screen.findByLabelText("Dimensions");
+    const save = screen.getByRole("button", { name: /^Save and re-index/ });
+    expect(box).toHaveValue("512");
+    for (const bad of ["12e", "0", "-5", "1.5", "many"]) {
+      await userEvent.clear(box);
+      await userEvent.type(box, bad);
+      expect(box).toBeInvalid();
+      expect(screen.getByText(/^Dimensions must be/)).toBeVisible();
+      expect(save).toBeDisabled();
+    }
+    await userEvent.clear(box);
+    await userEvent.type(box, "256");
+    expect(box).toBeValid();
+    expect(screen.queryByText(/^Dimensions must be/)).toBeNull();
+    await userEvent.click(save);
+    await waitFor(() => {
+      expect(api.calls.filter((c) => c.method === "PUT")).toEqual([
+        expect.objectContaining({
+          body: {
+            embedding: {
+              provider: "openai",
+              model: "text-embedding-3-small",
+              dimensions: 256,
+            },
+          },
+        }),
+      ]);
+    });
+  });
+
+  it("blocks the refusal fallback controls during a save", async () => {
+    settingsApi((call) =>
+      call.path === "/api/settings"
+        ? ok(
+            makeSettings({
+              defaults: {
+                refusal_fallback_model: { provider: "openai", model: "gpt-6" },
+              },
+            }),
+          )
+        : undefined,
+    );
+    // The save waits until the test lets it go.
+    let release = () => {};
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const answer = globalThis.fetch;
+    vi.stubGlobal("fetch", async (...args: Parameters<typeof fetch>) => {
+      if (args[1]?.method === "PATCH") await gate;
+      return answer(...args);
+    });
+    await openSettings("code", "models");
+    const form = within(
+      await screen.findByRole("form", { name: "Refusal fallback model" }),
+    );
+    const controls = [
+      form.getByRole("checkbox", { name: "Use a refusal fallback model" }),
+      form.getByLabelText("Refusal fallback provider"),
+      form.getByLabelText("Refusal fallback model"),
+    ];
+    for (const control of controls) expect(control).toBeEnabled();
+    await userEvent.type(must(controls[2]), "-mini");
+    await userEvent.click(form.getByRole("button", { name: /^Save/ }));
+    for (const control of controls) expect(control).toBeDisabled();
+    release();
+    await waitFor(() => {
+      for (const control of controls) expect(control).toBeEnabled();
+    });
+  });
+
   it("shows the refusal fallback model and turns it off", async () => {
     const fallback = {
       provider: "openrouter" as const,
@@ -392,12 +480,20 @@ describe("settings", () => {
     expect(chips()).toEqual(["*any model"]);
     expect(form.queryByRole("button", { name: /^Remove/ })).toBeNull();
 
-    await userEvent.type(box, "gpt-6{Enter}");
-    expect(form.getByRole("alert")).toHaveTextContent("<provider>/<model>");
+    // With no provider, only a "*" at the start can match a model.
+    for (const bad of ["gpt-6", "gpt-6*", "claude-*", "other:gpt-6-*"]) {
+      await userEvent.type(box, `${bad}{Enter}`);
+      expect(form.getByRole("alert")).toHaveTextContent("starts with *");
+      expect(chips()).toEqual(["*any model"]);
+      await userEvent.clear(box);
+    }
+    await userEvent.type(box, "*claude*{Enter}");
+    expect(chips()).toEqual(["*claude*"]);
+    await userEvent.click(form.getByRole("button", { name: /^Remove/ }));
     expect(chips()).toEqual(["*any model"]);
-    await userEvent.clear(box);
     // Enter adds a chip. It saves nothing. A first pattern replaces "*".
-    await userEvent.type(box, "openai/gpt-6-*{Enter}");
+    // The box changes the ":" after a provider to "/".
+    await userEvent.type(box, "openai:gpt-6-*{Enter}");
     expect(chips()).toEqual(["OpenAIgpt-6-*"]);
     await userEvent.type(box, "openai/gpt-6-*{Enter}");
     expect(form.getByRole("alert")).toHaveTextContent("already");
@@ -1277,6 +1373,35 @@ describe("fields that save themselves", () => {
       ).toBeNull();
     },
   );
+
+  it("stores null for a number that equals the default", async () => {
+    const api = storeApi({
+      stall_threshold_ms: 700,
+      sandbox_memory_guard: { min_available_mb: 512, pressure_percent: 40 },
+    });
+    await openSettings("general", "system");
+    for (const [label, typed] of [
+      ["Report a stall after (ms)", "500"],
+      ["Reserved memory (MiB)", "256"],
+    ] as const) {
+      const field = within(screen.getByRole("form", { name: label }));
+      const input = field.getByLabelText(label);
+      await userEvent.clear(input);
+      await userEvent.type(input, `${typed}{Enter}`);
+      await waitFor(() => {
+        expect(
+          field.queryByRole("button", { name: /^Revert to default/ }),
+        ).toBeNull();
+      });
+      expect(input).toHaveValue(Number(typed));
+    }
+    expect(patches(api)).toEqual([
+      { stall_threshold_ms: null },
+      {
+        sandbox_memory_guard: { min_available_mb: null, pressure_percent: 40 },
+      },
+    ]);
+  });
 
   it("keeps the other field of the memory guard", async () => {
     const api = storeApi({

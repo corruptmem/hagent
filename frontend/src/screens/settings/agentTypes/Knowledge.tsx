@@ -101,11 +101,13 @@ function EmbeddingCard({
     current?.dimensions ? String(current.dimensions) : "",
   );
   const [turnOff, setTurnOff] = useState(false);
+  const length = dimensions.trim();
+  const badLength = length !== "" && !/^0*[1-9]\d*$/.test(length);
   const draft: EmbeddingModel | null = model.trim()
     ? {
         provider,
         model: model.trim(),
-        ...(dimensions ? { dimensions: Number(dimensions) } : {}),
+        ...(length && !badLength ? { dimensions: Number(length) } : {}),
       }
     : null;
   const changed =
@@ -126,6 +128,7 @@ function EmbeddingCard({
       save={{
         label: "Save and re-index",
         dirty: changed,
+        blocked: badLength ? NOTES.dimensionsInvalid : undefined,
         busy: save.isPending,
         error: save.error,
         onSave: () => {
@@ -177,8 +180,12 @@ function EmbeddingCard({
         <input
           id="embedding.dimensions"
           aria-describedby={helpId("embedding.dimensions")}
-          type="number"
-          min={1}
+          // A number input gives an empty text for "12e", and an empty text
+          // means the model default. A text input keeps what was typed.
+          type="text"
+          inputMode="numeric"
+          autoComplete="off"
+          aria-invalid={badLength}
           placeholder="Model default"
           value={dimensions}
           onChange={(e) => {

@@ -193,7 +193,8 @@ export function SelfSaving({
 }
 
 /**
- * A number that saves itself. An empty field also means the default.
+ * A number that saves itself. An empty field also means the default. A
+ * number that equals the default stores null, so a later default applies.
  * `change` makes the settings change from the new value (null: the
  * default) and the newest stored settings.
  */
@@ -219,7 +220,7 @@ export function NumberSetting({
   const current = numberText(stored ?? defaultValue);
   const value = draft ?? current;
   const send = (next: number | null) => {
-    patch.mutate(change(next), {
+    patch.mutate(change(next === defaultValue ? null : next), {
       onSuccess: () => {
         setDraft(null);
       },

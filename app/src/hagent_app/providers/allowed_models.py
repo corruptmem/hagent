@@ -11,8 +11,9 @@ Terms:
 - **Entry**: one pattern of the list. ``fnmatch`` rules apply, case
   sensitive: ``*`` matches any text (also ``/``), ``?`` matches one
   character. Examples: ``*`` (each model), ``openai/*``,
-  ``openrouter/anthropic/claude-*``. An entry with no ``/`` needs a ``*``,
-  because each model key holds a ``/``.
+  ``openrouter/anthropic/claude-*``. An entry with no ``/`` must start
+  with ``*``, for example ``*claude*``. Each model key starts with a
+  provider and a ``/``, so ``claude-*`` can never match.
 
 Rules:
 
@@ -51,8 +52,9 @@ if TYPE_CHECKING:
     from hagent_app.agents.definition import AgentDefinition
 
 # One entry: a provider pattern, a slash and a model pattern, or a pattern
-# with a ``*`` that can match the slash. No spaces.
-ENTRY_PATTERN = r"^(?:[a-z0-9_*?\[\]!-]+/\S+|[^\s/]*\*[^\s/]*)$"
+# that starts with a ``*``, which can match the provider and the slash. No
+# spaces.
+ENTRY_PATTERN = r"^(?:[a-z0-9_*?\[\]!-]+/\S+|\*[^\s/]*)$"
 MAX_ENTRIES = 200
 DEFAULT_ALLOWED_MODELS: tuple[str, ...] = ("*",)
 

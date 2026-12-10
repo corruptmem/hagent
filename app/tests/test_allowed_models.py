@@ -77,10 +77,39 @@ def test_the_setting_takes_patterns_with_no_price_limit() -> None:
     assert patch.changes() == {"code.allowed_models": patterns}
     none = parse_patch({"pipeline.allowed_models": None})
     assert none.changes() == {"pipeline.allowed_models": None}
-    # A name with no "/" and no "*" can never match a model key.
-    for bad in (["gpt-6"], ["openai/ gpt"], [""], [{"provider": "openai"}]):
-        with pytest.raises(SettingsPatchError):
-            parse_patch({"code.allowed_models": bad})
+
+
+@pytest.mark.parametrize(
+    "entry",
+    [
+        # With no "/", only a "*" at the start can match the provider.
+        "gpt-6",
+        "gpt-6*",
+        "claude-*",
+        "openai:gpt-6-*",
+        "openai*",
+        "openai/ gpt",
+        "* claude",
+        "",
+        {"provider": "openai"},
+    ],
+)
+def test_the_setting_refuses_an_entry_that_is_no_pattern(entry: object) -> None:
+    with pytest.raises(SettingsPatchError):
+        parse_patch({"code.allowed_models": ["openai/*", entry]})
+
+
+def test_the_setting_takes_each_entry_that_an_older_version_stored() -> None:
+    """Before TASK-231.5 each entry held a provider and a "/". A save of a
+    list from before the upgrade must not fail."""
+    patterns = [
+        "openai/gpt-6",
+        "openrouter/anthropic/claude-*",
+        "openrouter/vendor/model:free",
+        "my-provider_2/[ab]?",
+    ]
+    patch = parse_patch({"code.allowed_models": patterns})
+    assert patch.changes() == {"code.allowed_models": patterns}
 
 
 @pytest.mark.parametrize(

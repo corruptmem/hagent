@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-10 02:51'
-updated_date: '2026-12-10 06:10'
+updated_date: '2026-12-10 10:34'
 labels:
   - frontend
   - app
@@ -25,7 +25,7 @@ Each agent type (Code, Pipeline, Machine) gets its own pages: Budget, Models, Sk
 <!-- AC:BEGIN -->
 - [x] #1 Allowed models take wildcard patterns; an empty list migrates to ['*'] (test)
 - [x] #2 Job models show as a table and edit in place (test)
-- [x] #3 Each agent type shows only the pages that it uses; Machine shows Budget
+- [x] #3 Each agent type shows only the pages that it uses; Machine shows Budget and Models
 - [x] #4 Knowledge shows the three tiles for the stores of that agent type
 <!-- AC:END -->
 
@@ -50,4 +50,9 @@ Machine keeps the Models page. The relay checks allowed_models for each machine 
 Knowledge: GET api/knowledge/status takes kind. The waiting texts are those of one agent type. The app still has one embedding model for all agent types. A model for each type needs an ADR and its own task.
 Skills: the finder of TASK-230 goes above the list. The page shows no search now.
 Checks: ruff and strict mypy on the changed app files, 147 tests of the touched app files, npm run check (723 tests). Screenshots of each page at 1440 and 390 px: no overflow, no small touch target.
+
+Lead decision on acceptance criterion 3: Machine keeps the Models page, so the criterion now says Budget and Models. The model relay and GET /self read machine.allowed_models. Without the page, an operator cannot see or change a setting that the app applies. This decision replaces the words 'machine agents have no allowed-models setting' in the description.
+Fix round after the review. S1: an allowed-models entry with no '/' must start with '*', in the app and in the UI. The app now refuses gpt-6*, claude-*, openai:gpt-6-* and openai*. The UI still changes openai:gpt-6-* to openai/gpt-6-*. Each entry that an older version stored stays valid, and the read path does not check the pattern.
+N1: a number that equals the default stores null. N2: Dimensions refuses a value that is not a positive whole number, and Save stays off. N3: the refusal fallback controls are disabled during a save. N4: docs/api.md says which texts count for no kind.
+Checks of the fix round: ruff, ruff format and strict mypy on the changed app files; test_allowed_models.py (41 tests); npm run check (726 tests). The new tests fail without the fixes.
 <!-- SECTION:NOTES:END -->

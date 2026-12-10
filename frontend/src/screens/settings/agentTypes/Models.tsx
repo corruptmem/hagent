@@ -188,6 +188,7 @@ function RefusalFallback({ data }: { data: ScopedSettings }) {
             type="checkbox"
             aria-describedby={helpId(path)}
             checked={value.on}
+            disabled={patch.isPending}
             onChange={(e) => {
               setDraft({ ...value, on: e.target.checked });
             }}
@@ -203,7 +204,7 @@ function RefusalFallback({ data }: { data: ScopedSettings }) {
         <select
           aria-label="Refusal fallback provider"
           aria-describedby={helpId(path)}
-          disabled={!value.on}
+          disabled={!value.on || patch.isPending}
           value={value.provider}
           onChange={(e) => {
             // A model ID of one provider is no model ID of another.
@@ -225,7 +226,7 @@ function RefusalFallback({ data }: { data: ScopedSettings }) {
           aria-describedby={helpId(path)}
           className="mono"
           list="refusal-fallback-models"
-          disabled={!value.on}
+          disabled={!value.on || patch.isPending}
           value={value.model}
           onChange={(e) => {
             setDraft({ ...value, model: e.target.value });
