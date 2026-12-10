@@ -505,13 +505,16 @@ async def _inbox(env: Env, agent: Agent) -> list[tuple[str, Any]]:
     return [(r["kind"], json.loads(r["data"]).get("fields")) for r in rows]
 
 
-async def _files_at(env: Env, agent: Agent, version: int) -> None:
-    """Wait until ``/hagent`` shows ``version``. A wake comes just after."""
-    path = env.root / "meta" / f"hagent-{agent.id}" / "permissions.json"
-    await wait_until(
-        lambda: json.loads(path.read_text())["definition_version"] >= version
-    )
-    await asyncio.sleep(0.2)
+async def _compared(env: Env, agent: Agent, version: int) -> None:
+    """Wait until the app compared ``version`` for a wake. The mark moves in
+    the transaction that puts the wake."""
+    sql = "SELECT version FROM machine_wake_marks WHERE agent_id = ?"
+    async with asyncio.timeout(10):
+        while True:
+            rows = await env.db(sql, agent.id)
+            if rows and rows[0]["version"] >= version:
+                return
+            await asyncio.sleep(0.01)
 
 
 async def test_an_approval_puts_only_the_decision_into_the_inbox(env: Env) -> None:
@@ -520,7 +523,7 @@ async def test_an_approval_puts_only_the_decision_into_the_inbox(env: Env) -> No
     agent = await env.agent()
     found = await env.ask(agent, read={"entities": ["light.hall"]})
     assert (await env.decide(agent, found, "approve"))[0] == 200
-    await _files_at(env, agent, 2)
+    await _compared(env, agent, 2)
     assert await _inbox(env, agent) == [("request_decision", None)]
 
 
@@ -542,7 +545,7 @@ async def test_an_approval_hides_no_edit_of_the_operator(env: Env, first: str) -
         assert (await env.decide(agent, found, "approve"))[0] == 200
         if first == "approval":
             await edit()
-    await _files_at(env, agent, 3)
+    await _compared(env, agent, 3)
     assert await _inbox(env, agent) == [
         ("request_decision", None),
         ("wake", ["operator_instructions"]),

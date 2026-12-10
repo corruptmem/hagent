@@ -515,7 +515,7 @@ changed:
 
 | Change | When the files show it |
 |---|---|
-| A new definition version: the brief, the skills, the scope, the peers, the outputs or the budget. This includes an approved harness request (section 5.10). | After the app saved the machine version (section 11.1), and before the `definition_changed` wake goes into the inbox. At most 60 s after the change. |
+| A new definition version: the brief, the skills, the scope, the peers, the outputs or the budget. This includes an approved harness request (section 5.10). | After the app saved the machine version (section 11.1), and before the `definition_changed` wake goes into the inbox. At most 60 s after the change. An approved request has no wake: its item can come before the files (below). |
 | A new version of a skill with no pinned version, a trigger, a managed output, the name of a peer, the default budget | At most 60 s after the change |
 | The machine starts, also after a revert | Before the start |
 

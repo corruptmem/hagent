@@ -1018,15 +1018,15 @@ async def _wakes(env: Env, agent_id: str) -> list[tuple[int, list[str]]]:
 
 
 async def _settled(env: Env, agent: Agent, version: int) -> None:
-    """Wait until the app handled ``version``: its machine version is there
-    and the step of the agent ended. The wake comes just after it."""
-    await wait_until(lambda: not env.machine._agent_lock(agent.id).locked())
-    path = Path(env.machine._machines().config.root_dir) / "meta"
-    budget = path / f"hagent-{agent.id}" / "budget.json"
-    await wait_until(
-        lambda: json.loads(budget.read_text())["definition_version"] >= version
-    )
-    await asyncio.sleep(0.2)
+    """Wait until the app compared ``version``. The mark moves in the
+    transaction that puts the wake."""
+    sql = "SELECT version FROM machine_wake_marks WHERE agent_id = ?"
+    async with asyncio.timeout(10):
+        while True:
+            row = await env.h.db.run(lambda c: c.execute(sql, (agent.id,)).fetchone())
+            if row is not None and row["version"] >= version:
+                return
+            await asyncio.sleep(0.01)
 
 
 def _with(agent: Agent, **changes: Any) -> AgentDefinition:
@@ -1083,13 +1083,14 @@ async def test_a_change_just_before_a_stop_wakes_the_agent_after_the_start(
 
 
 async def test_a_full_inbox_delays_the_wake(
-    env: Env, monkeypatch: pytest.MonkeyPatch
+    env: Env, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
     agent = await env.machine_agent()
     monkeypatch.setattr(inbox, "MAX_WAITING_ITEMS", 0)
     brief = _with(agent, operator_instructions="Keep the logs short.")
     await env.h.agents.update(agent.id, brief)
-    await _settled(env, agent, 2)
+    refused = "no definition wake item"
+    await wait_until(lambda: any(refused in r.getMessage() for r in caplog.records))
     assert await _wakes(env, agent.id) == []
     monkeypatch.undo()
     await env.h.agents.set_enabled(agent.id, False)

@@ -169,9 +169,11 @@ TOOLS: list[Tool[Turn]] = [
 
 
 def end_silently(ctx: RunContext[Turn]) -> None:
-    """End the turn and post nothing. Use it when the operator needs to know
+    """End the turn with no more text. Use it when the operator needs to know
     nothing new: nothing changed for them, or a message of this turn told
-    them already. Nobody sees a text that you write beside this call.
+    them already. When nobody waits for an answer, the chat shows nothing, also
+    not a text that you write beside this call. When the operator waits for an
+    answer, write the answer first: the text of the turn is the answer.
     """
     turn = ctx.deps
     # A text that is there is the answer. A refusal makes the model write it
