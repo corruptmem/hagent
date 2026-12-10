@@ -533,7 +533,8 @@ class ModelRelay:
 
     def model_problem(self, key: str, agent_id: str) -> str | None:
         """Why the agent cannot call the model ``key`` (``provider/model``)
-        now, or None when it can. The same checks as ``forward``."""
+        now, or None when it can. The key, provider and model checks of
+        ``forward``; ``forward`` also refuses a model with no price."""
         provider, sep, model = key.partition("/")
         if not sep or not model or provider not in PROVIDERS:
             return f"{key!r} is not a provider/model key"

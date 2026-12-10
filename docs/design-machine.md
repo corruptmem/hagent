@@ -645,8 +645,9 @@ budget day from the meter (TASK-210.4).
   when the agent can call the model now. Else it names the cause: the
   provider has no key, `allowed_models` does not allow the model, the app
   does not know the model, or the model providers of the app have not
-  started. The relay gives the cause from the same checks as a model call
-  (TASK-210.12).
+  started. The relay gives the cause from the key, provider and model
+  checks of a model call (TASK-210.12). A model with no known price
+  passes here; a call to it fails with `model_not_allowed` and the cause.
 - `models` lists the model keys that the agent may call now: the models
   of the catalogue that `allowed_models` of the machine harness allows,
   for each provider with a key. The chat model comes first. The list

@@ -7,7 +7,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-10 00:11'
-updated_date: '2026-12-10 01:06'
+updated_date: '2026-12-10 01:09'
 labels:
   - machine
   - deploy
@@ -49,8 +49,8 @@ VM (first build): a machine agent runs. From inside the machine: the in-scope en
 Review fixes (2026-12-10):
 - S1. The review found the pool read-write in the app container: ro applies only to the top mount of a recursive bind. Podman 5.4.2 rejects rro. Changed: the drop-in mounts /var/lib/incus read-only and not recursive (bind), and the pool /var/lib/incus/storage-pools/machines read-only by itself. No propagation option. The unit has Wants= and After= incus.service, so Incus mounts the pool before the app starts. test_machine_deploy.py checks ro+bind, a separate ro pool mount and no propagation option; the old drop-in fails these checks.
 - Proved on the VM (probe container, then the real unit): each of /var/lib/incus, the pool, containers/, containers-snapshots/ and a snapshot rootfs refuses a write. The socket answers 200 after a restart of incus.socket and after a restart of incus. With incus.service and incus.socket stopped and the pool unmounted, a start of hagent alone started Incus, and the container got the btrfs pool. A snapshot made after an Incus restart shows in the container.
-- S2. The README now says what happens when Incus stops: the app does not check Incus again. A stop of incus-startup.service while Incus runs (a restart of incus.socket does this) stops each machine, and the app does not start them again. Restart the app after it.
-- S3. GET /self has chat_model {key, problem}. The relay gives problem from the same checks as a call (no key, not allowed, not known, providers not started). With a problem, models is empty. The default agent uses only chat_model and answers 503 no model with the cause. Tests: test_machine_harness.py, test_machine_models.py, machine-agent tests.
+- S2. The README now says what happens when Incus stops: the app does not check Incus again. A stop of incus-startup.service while Incus runs (a restart of incus.socket does this) stops each machine (/usr/libexec/incus/shutdown runs incusd shutdown). The app starts a stopped machine again only at the next invocation of its agent (ensure). Restart the app to start each enabled machine at once.
+- S3. GET /self has chat_model {key, problem}. The relay gives problem from the key, provider and model checks of a call (no key, not allowed, not known, providers not started). With a problem, models is empty. The default agent uses only chat_model and answers 503 no model with the cause. Tests: test_machine_harness.py, test_machine_models.py, machine-agent tests.
 - N1, N2: unit comment corrected; the standalone README says that a host without Incus needs the drop-in removed.
 - Report 500: SUMMARY_PATHS had no machine path (KeyError machine). Added machine. The path filter of the API and the manage tool now accept conversation and machine. The report screen shows machine in the chart, legend, row label and the Turns tile. Other queries use path_sql or stored_path; the raw path reads in pipeline/rollback.py and backtest/runner.py read only pipeline agents.
 - VM (image of f817d06c): the summary returns 200 with machine counts. A new machine agent was created, stopped, started, got a definition-change version, exported (200, 133 MB) and deleted. The test machine agent answered a chat with the state of sun.sun.
