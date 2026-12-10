@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-10 22:10'
-updated_date: '2026-12-10 22:43'
+updated_date: '2026-12-10 23:45'
 labels:
   - frontend
 dependencies: []
@@ -22,9 +22,35 @@ The screens of TASK-231.1 to 231.5 have the layout of the design boards, but not
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Each screen in dark mode has the background of the boards, with no visible bands and no repaint on a scroll (screenshots beside the boards)
-- [ ] #2 The cards, panels, menus and popovers have the glass style of the boards; text keeps a contrast of at least 4.5 to 1 on each of them (measured)
-- [ ] #3 The top bar, the sign-in or start page and the browser tab show the new logo
-- [ ] #4 A long chat still scrolls with no dropped frames that the old style did not have (measurement), and the light theme stays readable
-- [ ] #5 The home page with no agents, with agents and with the open menu matches its board in look and layout (screenshots at 1440 and 390 px)
+- [x] #1 Each screen in dark mode has the background of the boards, with no visible bands and no repaint on a scroll (screenshots beside the boards)
+- [x] #2 The cards, panels, menus and popovers have the glass style of the boards; text keeps a contrast of at least 4.5 to 1 on each of them (measured)
+- [x] #3 The top bar, the sign-in or start page and the browser tab show the new logo
+- [x] #4 A long chat still scrolls with no dropped frames that the old style did not have (measurement), and the light theme stays readable
+- [x] #5 The home page with no agents, with agents and with the open menu matches its board in look and layout (screenshots at 1440 and 390 px)
 <!-- AC:END -->
+
+## Implementation Plan
+
+<!-- SECTION:PLAN:BEGIN -->
+1. Measure the scroll of a chat of 300 turns on the old style. Render the boards beside the app and list the differences.
+2. Background: compare the board image (AVIF, WebP) with gradients and grain. Use one fixed layer (body::before).
+3. Tokens: one token group for each surface kind of the boards: hero glass (home), card (0.88 fill), form card, tile, field, menu, popover. Keep opaque equivalents for contrast.test.ts. Remove the frosted rules of TASK-162.
+4. Blur only for the top bar, the composer, the pin bar, the home card and the side panel.
+5. Logo: SVG component and favicon, also in the start page.
+6. Critical Reply button in red. Composer controls at phone width.
+7. Contrast script over the lightest pixel of the background. Measure the scroll again. Screenshots and report.
+<!-- SECTION:PLAN:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+The boards have three kinds of surface, not one. Only the home card is glass with a radius of 20 px. Other cards have an almost opaque fill and a radius of 12 px. The app follows the boards.
+The background is CSS gradients with a grain tile, not the image. It is within 2 levels of 255 of the board at 40 sample points. The fixed layer had 0 paints during a scroll of 60 steps on three screens.
+Contrast: 6770 visible texts in 34 views, both schemes, 1440 and 390 px. Each text is at 4.5:1 or more (3:1 for large text).
+Scroll of a chat of 300 turns, 4 times CPU slowdown, 6 alternating runs: median 151 frames in 5 s before, 198 after. Frames over 34 ms: 28.5 before, 21 after.
+The dim greys of the boards are below 4.5:1, so the muted text is lighter than on the boards. Fields keep the 3:1 border.
+No sign-in page exists. The start page is the agents list.
+npm run check passes. The six structure tests pass.
+
+Correction of the two measurements above. Paint: the background layer has at most 1 paint with 0, 60 and 240 scroll steps, on four screens. The start of the recorder causes that paint, not the scroll. In the chat, the layer of the transcript paints during a scroll, not the background. Contrast: the script measured 36 views. It skips disabled controls and takes the 4th percentile of the pixels. It could not hide two texts, and a separate measurement gives these values: Reply 7.2 dark and 7.5 light, the moving text of a running step 6.2 dark and 5.5 light at its dimmest colour.
+<!-- SECTION:NOTES:END -->

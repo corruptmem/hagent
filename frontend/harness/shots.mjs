@@ -44,6 +44,7 @@ const SCREENS = [
   ],
   ["agents-empty", "agents?empty=1"],
   ["agent-new", "agents/new"],
+  ["agent-new-code", "agents/new/code"],
   ["agent-new-pipeline", "agents/new/pipeline"],
   ["agent-new-machine", "agents/new/machine"],
   ["knowledge", "knowledge"],
@@ -399,7 +400,18 @@ for (const scheme of schemes) {
       const hits = scheme === schemes[0];
       // The screenshot comes first: the tap test scrolls the boxes.
       const file = `${out}/${name}-${width}-${scheme}.png`;
+      // The window grows to the height of the page: the fixed background
+      // then fills the capture.
+      const size = page.viewportSize();
+      const tall = await page.evaluate(
+        () => document.documentElement.scrollHeight,
+      );
+      if (tall > size.height) {
+        await page.setViewportSize({ width, height: tall });
+        await page.waitForTimeout(200);
+      }
       await page.screenshot({ path: file, fullPage: true });
+      if (tall > size.height) await page.setViewportSize(size);
       const audit = phone ? await page.evaluate(auditPage, { hits }) : {};
       report.push({ name, width, scheme, overflow, navOverflow, ...audit });
       if (phone) {

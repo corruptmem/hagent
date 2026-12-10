@@ -165,12 +165,13 @@ describe.each([
           c(`--hg-card-${tone}-${stop}`),
           4.5,
         ]);
-  pairs.push([
-    "ask card button",
-    c("--hg-card-ask-on-fill"),
-    c("--hg-card-ask-fill"),
-    4.5,
-  ]);
+  for (const tone of ["ask", "critical"])
+    pairs.push([
+      `${tone} card button`,
+      c(`--hg-card-${tone}-on-fill`),
+      c(`--hg-card-${tone}-fill`),
+      4.5,
+    ]);
 
   it.each(pairs)("%s", (_label, fg, back, min) => {
     expect(ratio(fg, back)).toBeGreaterThanOrEqual(min);
@@ -179,4 +180,40 @@ describe.each([
   it("keeps the decorative divider visible", () => {
     expect(ratio(on("--hg-color-divider", card), card)).toBeGreaterThan(1.1);
   });
+});
+
+// The translucent fills of the dark scheme (TASK-231.7) over the lightest
+// place of the page: the centre of the blue field, with a dot of the grid.
+// The strongest point of the grain lies on the fill.
+describe("dark surfaces over the lightest place of the page", () => {
+  const field: Rgb = [38, 38, 58];
+  const grain = "rgba(255, 255, 255, 0.0157)";
+  const page = over(grain, over("rgba(255, 255, 255, 0.06)", field));
+  const fill = (name: string) => {
+    const value = dark[name] ?? "";
+    const colour = /(rgba\([^)]+\)|#[0-9a-f]{6})\s*$/.exec(value)?.[1];
+    if (!colour) throw new Error(`no plain colour in ${name}: ${value}`);
+    return over(grain, over(colour, page));
+  };
+  const card = fill("--hg-card-fill");
+
+  const surfaces: [string, Rgb][] = [
+    ["page", page],
+    ["glass", fill("--hg-glass-fill")],
+    ["card", card],
+    ["menu", fill("--hg-menu-fill")],
+    ["popover", fill("--hg-popover-fill")],
+    ["bubble", fill("--hg-bubble")],
+    ["button on a card", over(dark["--hg-button-fill-hover"], card)],
+    ["tile on a card", over(dark["--hg-tile-fill"], card)],
+  ];
+  const texts = ["text", "text-muted", "primary-text", "error-text"];
+
+  it.each(surfaces.flatMap(([on, back]) => texts.map((t) => [t, on, back])))(
+    "%s on %s",
+    (text, _on, back) => {
+      const colour = rgb(dark[`--hg-color-${text as string}`]);
+      expect(ratio(colour, back as Rgb)).toBeGreaterThanOrEqual(4.5);
+    },
+  );
 });

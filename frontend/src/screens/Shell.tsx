@@ -17,7 +17,7 @@ import {
 } from "react";
 import { agentQuery, agentsQuery, costQuery } from "../api/queries";
 import type { AgentSummary } from "../api/types";
-import { Icon } from "../components/ui";
+import { Icon, Logo } from "../components/ui";
 import { useChangeEvents } from "../events";
 import { StatusPill } from "./health/StatusPill";
 import { formatUsd } from "./inspect/format";
@@ -61,11 +61,8 @@ function TopBar() {
     <header className="topbar">
       <div className="topbar-start">
         <Link to="/agents" className="brand" aria-label="hagent: all agents">
-          <span className="brand-mark" aria-hidden="true" />
+          <Logo />
         </Link>
-        <span className="topbar-slash" aria-hidden="true">
-          /
-        </span>
         <AgentMenu agentId={agentId} />
       </div>
       {agentId ? <AgentTabs agentId={agentId} /> : <span />}
@@ -78,7 +75,7 @@ function TopBar() {
           aria-label="Settings"
           title="Settings"
         >
-          <Icon name="settings" size={18} />
+          <Icon name="settings" size={20} />
         </Link>
       </div>
     </header>

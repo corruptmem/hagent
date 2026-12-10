@@ -1,5 +1,7 @@
 // The entry of the screenshot harness: the real UI against the fake API
 // of fakeApi.ts. Run it with `npm run harness` (see harness/README.md).
+import interUrl from "@fontsource-variable/inter/files/inter-latin-wght-normal.woff2?url";
+import monoUrl from "@fontsource-variable/jetbrains-mono/files/jetbrains-mono-latin-wght-normal.woff2?url";
 import { answer } from "./fakeApi";
 
 const realFetch = window.fetch.bind(window);
@@ -89,4 +91,17 @@ class QuietSocket extends EventTarget {
 }
 window.WebSocket = QuietSocket as unknown as typeof WebSocket;
 
-void import("../src/main");
+// The faces have font-display: optional, and the development server does
+// not cache them. Load the two faces first, so that each capture has them.
+void Promise.allSettled([
+  new FontFace("Inter Variable", `url(${interUrl})`, {
+    weight: "100 900",
+  }).load(),
+  new FontFace("JetBrains Mono Variable", `url(${monoUrl})`, {
+    weight: "100 800",
+  }).load(),
+]).then((faces) => {
+  for (const face of faces)
+    if (face.status === "fulfilled") document.fonts.add(face.value);
+  return import("../src/main");
+});

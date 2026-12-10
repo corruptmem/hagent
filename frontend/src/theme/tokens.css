@@ -84,30 +84,56 @@
   --hg-card-critical-edge: rgba(180, 35, 50, 0.35);
   --hg-card-critical-text: #3f0d12;
   --hg-card-critical-label: #a01c2b;
+  --hg-card-critical-fill: #c02a39;
+  --hg-card-critical-on-fill: #ffffff;
 
   /* The panel of the machine chat. */
+  --hg-bubble: rgba(91, 91, 214, 0.18);
+  --hg-bubble-edge: rgba(91, 91, 214, 0.2);
   --hg-panel-1: rgba(236, 236, 250, 0.92);
   --hg-panel-2: rgba(250, 250, 253, 0.94);
+  --hg-panel-3: rgba(250, 250, 253, 0.94);
   --hg-panel-edge: rgba(91, 91, 214, 0.2);
+  --hg-panel-tile: var(--hg-color-primary-fill);
+  --hg-panel-tile-text: var(--hg-color-on-primary);
+
+  /* The fill of each kind of surface. The light scheme has solid fills. */
+  --hg-card-fill: var(--hg-color-surface);
+  --hg-menu-fill: var(--hg-color-surface-raised);
+  --hg-popover-fill: var(--hg-color-surface-raised);
+  --hg-tile-fill: var(--hg-color-surface-sunken);
+  --hg-step-fill: var(--hg-color-surface-sunken);
+  --hg-track-fill: var(--hg-color-surface-sunken);
+  --hg-selected-fill: var(--hg-color-surface);
+  --hg-icon-tile: var(--hg-color-primary-tint);
+  --hg-icon-tile-shadow: none;
+  --hg-aside-fill: var(--hg-color-surface-sunken);
+  --hg-field-fill: var(--hg-color-surface);
+  --hg-field-shadow: none;
+  --hg-primary-glow-fill: var(--hg-color-primary-fill);
+  --hg-primary-glow: 0 1px 2px var(--hg-shadow-color);
+  --hg-button-fill: var(--hg-color-surface);
+  --hg-button-fill-hover: var(--hg-color-surface-sunken);
 
   color-scheme: light;
 }
 
 :root[data-scheme="dark"] {
-  /* TASK-162: the frosted dark theme of the design boards. A neutral grey,
-   * one step lighter than before, with glass surfaces. The tokens hold
-   * the opaque colour of each glass surface over the page, for the
-   * contrast check; styles.css ("Frosted dark theme") paints the glass. */
+  /* TASK-231.7: the dark theme of the design canvas. The page has a blue
+   * field, an amber field and a dot grid. The surfaces are translucent.
+   * The --hg-color-surface tokens hold the opaque colour of each
+   * translucent fill over the lightest place of the page, for the contrast
+   * check. The --hg-*-fill tokens hold the real fills. */
   --hg-color-bg: #1c1c21;
-  --hg-color-surface: #2f2f34;
+  --hg-color-surface: #2b2b31;
   --hg-color-surface-raised: #323238;
-  --hg-color-surface-sunken: #2b2b2f;
-  --hg-color-surface-code: #242429;
-  --hg-color-nav-bg: #222227;
+  --hg-color-surface-sunken: #232328;
+  --hg-color-surface-code: #212126;
+  --hg-color-nav-bg: #24242c;
   --hg-color-nav-text: #d4d4dc;
 
   --hg-color-text: #ededf1;
-  --hg-color-text-muted: #b0b0ba;
+  --hg-color-text-muted: #b8b8c2;
   --hg-color-text-disabled: #85858f;
 
   --hg-color-primary: #8282ee;
@@ -119,23 +145,23 @@
   --hg-color-primary-tint-strong: rgba(130, 130, 238, 0.2);
   --hg-color-hover: rgba(255, 255, 255, 0.07);
 
-  --hg-color-error: #f06470;
-  --hg-color-error-text: #f58a93;
-  --hg-color-error-tint: rgba(240, 100, 112, 0.14);
-  --hg-color-warning: #f0a830;
-  --hg-color-warning-text: #f3c172;
-  --hg-color-warning-tint: rgba(240, 168, 48, 0.16);
-  --hg-color-success: #4cc47e;
-  --hg-color-success-text: #6fd697;
-  --hg-color-success-tint: rgba(76, 196, 126, 0.16);
+  --hg-color-error: #eb6263;
+  --hg-color-error-text: #f8a5a5;
+  --hg-color-error-tint: rgba(235, 98, 99, 0.14);
+  --hg-color-warning: #e9c46a;
+  --hg-color-warning-text: #f0cf85;
+  --hg-color-warning-tint: rgba(233, 196, 106, 0.14);
+  --hg-color-success: #5cc98a;
+  --hg-color-success-text: #8fe0b5;
+  --hg-color-success-tint: rgba(143, 224, 181, 0.14);
   --hg-color-info: #5aa6f0;
-  --hg-color-info-text: #8cc2f6;
+  --hg-color-info-text: #a3cff9;
   --hg-color-info-tint: rgba(90, 166, 240, 0.14);
-  --hg-color-neutral-tint: rgba(255, 255, 255, 0.08);
+  --hg-color-neutral-tint: rgba(255, 255, 255, 0.07);
   --hg-color-accent-text: #ee8acb;
 
-  --hg-color-divider: rgba(255, 255, 255, 0.09);
-  --hg-color-border: rgba(255, 255, 255, 0.16);
+  --hg-color-divider: rgba(255, 255, 255, 0.08);
+  --hg-color-border: rgba(255, 255, 255, 0.12);
   --hg-color-border-control: #80808c;
   --hg-color-focus: #a9a9f6;
 
@@ -160,21 +186,66 @@
   --hg-card-critical-edge: rgba(255, 138, 138, 0.35);
   --hg-card-critical-text: #fff0f0;
   --hg-card-critical-label: #ff9a9a;
+  --hg-card-critical-fill: #eb6263;
+  --hg-card-critical-on-fill: #1c1c21;
+  --hg-bubble: rgba(99, 99, 221, 0.22);
+  --hg-bubble-edge: rgba(169, 169, 246, 0.25);
   --hg-panel-1: rgba(70, 70, 120, 0.34);
-  --hg-panel-2: rgba(34, 34, 46, 0.72);
+  --hg-panel-2: rgba(40, 40, 58, 0.42);
+  --hg-panel-3: rgba(30, 30, 38, 0.5);
   --hg-panel-edge: rgba(169, 169, 246, 0.16);
+  --hg-panel-tile: linear-gradient(
+    135deg,
+    rgba(99, 99, 221, 0.38),
+    rgba(169, 138, 240, 0.16)
+  );
+  --hg-panel-tile-text: #d4d4ff;
 
-  /* The glass fills and edges. A popover is near solid (0.92). */
-  --hg-glass-surface: rgba(255, 255, 255, 0.085);
-  --hg-glass-sunken: rgba(255, 255, 255, 0.065);
-  --hg-glass-raised: rgba(50, 50, 58, 0.92);
-  --hg-glass-edge:
-    inset 0 1px 0 rgba(255, 255, 255, 0.14),
-    inset 0 0 0 0.5px rgba(255, 255, 255, 0.16), 0 10px 30px rgba(0, 0, 0, 0.25);
-  --hg-glass-pop:
-    inset 0 1px 0 rgba(255, 255, 255, 0.16), 0 24px 60px rgba(0, 0, 0, 0.5),
-    0 0 0 0.5px rgba(255, 255, 255, 0.2);
-  --hg-glass-blur: blur(24px) saturate(1.4);
+  /* The grain: one tile of white points with an alpha from 0 to 4 of 255.
+   * It hides the colour steps of the page and gives the glass its texture. */
+  --hg-grain: url("./grain.webp");
+
+  /* Glass: for the few boxes that blur the page behind them. */
+  --hg-glass-fill: rgba(255, 255, 255, 0.07);
+  --hg-glass-border: 1px solid rgba(255, 255, 255, 0.14);
+  --hg-glass-radius: 20px;
+  --hg-glass-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.12), 0 20px 50px rgba(0, 0, 0, 0.35);
+  --hg-glass-blur: blur(22px) saturate(150%);
+
+  /* Cards: the fill, the grain and the edge, with no blur. */
+  --hg-card-fill: var(--hg-grain), rgba(42, 42, 47, 0.88);
+  --hg-card-border: 1px solid rgba(255, 255, 255, 0.08);
+  --hg-elevation-card:
+    inset 0 1px 0 rgba(255, 255, 255, 0.04), 0 8px 24px rgba(0, 0, 0, 0.18);
+
+  /* Menus are opaque. Popovers are near opaque (0.97). */
+  --hg-menu-fill: #323238;
+  --hg-popover-fill: rgba(38, 38, 44, 0.97);
+  --hg-elevation-menu:
+    0 0 0 1px rgba(255, 255, 255, 0.16), 0 18px 40px rgba(0, 0, 0, 0.45);
+
+  /* The boxes on a card. */
+  --hg-tile-fill: rgba(0, 0, 0, 0.18);
+  --hg-step-fill: rgba(255, 255, 255, 0.03);
+  --hg-track-fill: rgba(0, 0, 0, 0.25);
+  --hg-selected-fill: rgba(255, 255, 255, 0.1);
+  --hg-icon-tile: linear-gradient(
+    145deg,
+    rgba(255, 255, 255, 0.12),
+    rgba(255, 255, 255, 0.03)
+  );
+  --hg-icon-tile-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.22), 0 8px 20px rgba(0, 0, 0, 0.25);
+  --hg-aside-fill: rgba(34, 34, 39, 0.7);
+  --hg-field-fill: rgba(0, 0, 0, 0.22);
+  --hg-field-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.25);
+  --hg-primary-glow-fill: linear-gradient(180deg, #6b6be2, #5a5ad6);
+  --hg-primary-glow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.22),
+    0 0 0 1px rgba(169, 169, 246, 0.35), 0 6px 18px rgba(99, 99, 221, 0.38);
+  --hg-button-fill: rgba(255, 255, 255, 0.04);
+  --hg-button-fill-hover: rgba(255, 255, 255, 0.09);
 
   color-scheme: dark;
 }
@@ -215,7 +286,7 @@
   /* Radius. */
   --hg-radius-s: 4px;
   --hg-radius-m: 6px;
-  --hg-radius-card: 10px;
+  --hg-radius-card: 12px;
   --hg-radius-dialog: 14px;
   --hg-radius-pill: 9999px;
 
@@ -235,7 +306,7 @@
   --hg-control-height: 36px;
   --hg-control-height-s: 28px;
   --hg-nav-width: 216px;
-  --hg-content-max-width: 1240px;
+  --hg-content-max-width: 1200px;
   --hg-form-max-width: 760px;
 }
 

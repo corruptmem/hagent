@@ -116,7 +116,7 @@ export const PANELS: readonly PanelSpec[] = [
     name: "pins",
     title: "Pins",
     hint: "Open pins: notices, questions, requests",
-    icon: "M9 4h6l-1 6 3 3H7l3-3zM12 13v8",
+    icon: "M15 3l6 6-3 1-4 4 1 5-2 2-4-6-6 6M9 9l4-4",
     content: load(() => import("./PinsPanel")),
   },
 ];

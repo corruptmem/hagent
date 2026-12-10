@@ -468,24 +468,38 @@ the HA frontend, but it follows the light or dark mode of HA.
    System follows steps 1 and 2. A blocked storage keeps the setting for
    the page only.
 
-The **dark scheme** is a frosted theme (TASK-162). The page is a neutral
-grey with soft colour glows, a faint dot grid and a grain layer. The
-glows, the dot grid and the grain are one fixed layer (`body::before`)
-with no blend mode, so that a scroll does not paint the page again. The
-layer takes no pointer event. Cards are **glass**: a translucent fill, a
-thin light edge and a light top edge. Only a box that floats over the
-moving chat also has a backdrop blur: the top bar, the tab pill, the pin
-bar, the composer, the popovers and the menus. A card, a pill, a step
-bar or a bubble in the chat has no blur, because hundreds of blur layers
-make the scroll of a long transcript slow. The tokens
-in `tokens.css` hold the opaque colour of each glass surface over the
-page, so that `contrast.test.ts` checks the real contrast. The section
-"Frosted dark theme" at the end of `styles.css` paints the glass with the
-`--hg-glass-*` tokens. A popover or a menu has a near-solid fill (0.92),
-because a popover inside a blurred box cannot blur the page. The status
-popover is opaque. The selector `.card` makes every card of the app glass
-in the dark scheme, not only the cards of the chat. The light scheme has
-no glass.
+The **dark scheme** has the look of the design canvas (TASK-231.7). The
+page is a neutral grey (`#1c1c21`) with a soft blue field, a soft amber
+field and a dot grid of 22 px. The fields are CSS gradients. Each gradient
+has nine stops on a cosine curve, so that it has no visible edge. The
+**grain** (`src/theme/grain.webp`) is a tile of 112 px with white points of
+an alpha of 0 to 4 of 255. It hides the steps between two grey levels. The
+grain, the grid and the fields are one fixed layer (`body::before`) with no
+blend mode, so that a scroll does not paint the page again. The layer takes
+no pointer event.
+
+The section "The look of the design canvas" at the end of `styles.css` has
+the rules of the dark scheme. The surfaces have three kinds:
+
+- **Glass** is a translucent fill with grain, a light edge, a radius of
+  20 px and a backdrop blur. Only the table and the empty card of the
+  agents list have it. The top bar and the pin bar also have a blur.
+- A **card**, a table, a panel and the composer have an almost opaque fill
+  and a thin light edge. They have no blur, because many blur layers make
+  the scroll of a long transcript slow.
+- A **menu** and a **popover** are opaque or almost opaque, with a deep
+  shadow.
+
+The shared rules take each fill from a token (`--hg-card-fill`,
+`--hg-menu-fill` and so on). The light scheme gives these tokens its solid
+colours, so it has no glass. To change a surface, change its token, not the
+screen. The `--hg-color-surface*` tokens hold the opaque colour of each
+surface over the page. `contrast.test.ts` checks the text on them, and on
+the translucent fills over the lightest place of the page.
+
+The **logo** is the `Logo` component: a white house with two eyes on
+violet, in the same colours in both schemes. `public/favicon.svg` is the
+same drawing for the browser tab. `Logo.test.tsx` fails when the two differ.
 
 The UI bundles two variable fonts from the npm packages
 `@fontsource-variable/inter` and `@fontsource-variable/jetbrains-mono`
@@ -519,7 +533,8 @@ unexpected layout movement.
 | Diff      | `--hg-color-diff-add`, `-diff-del`, `-diff-hunk`                                                                                                |
 | Type      | `--hg-font-family`, `--hg-font-family-code`, `--hg-font-size-{xs,s,m,l,xl,2xl,code}`, `--hg-font-weight-{normal,medium,semibold,bold}`          |
 | Spacing   | `--hg-space-1` to `--hg-space-6` (4, 8, 12, 16, 24, 32 px)                                                                                      |
-| Radius    | `--hg-radius-s` (4), `-m` (6), `-card` (10), `-dialog` (14), `-pill`                                                                            |
+| Radius    | `--hg-radius-s` (4), `-m` (6), `-card` (12), `-dialog` (14), `-pill`                                                                            |
+| Fill      | `--hg-{card,menu,popover,tile,step,track,selected,icon-tile,aside,field,button}…` (backgrounds), `--hg-glass-*`, `--hg-grain` (dark only)       |
 | Elevation | `--hg-card-border`, `--hg-elevation-card`, `--hg-elevation-menu`, `--hg-elevation-dialog`                                                       |
 | Motion    | `--hg-duration-fast`, `--hg-duration`, `--hg-easing`. `prefers-reduced-motion` sets each duration to 0. See "Motion".                           |
 | Size      | `--hg-control-height` (36), `--hg-control-height-s` (28), `--hg-nav-width`, `--hg-content-max-width`, `--hg-form-max-width`                     |
@@ -821,6 +836,9 @@ machine agent has one (`src/harnesses/machine/`, TASK-210.22).
   its panel and does no action: `PANEL_TITLES` holds no name of an action.
   Code, a path, the label of a link and an unknown word stay text. The
   Markdown component makes the links only inside `MarkdownCommands`.
+- The options of the harness (`ComposerTools.tsx`) stand in the tool row of
+  the message box. At phone width they have their own row above the tools,
+  and that row scrolls sideways.
 - The pins button is the top bar part of the harness (`topBar` in the
   registry). It is red when an open pin is `critical`.
 - `entries.ts` groups the entries into rows. The time and the cost of a turn
