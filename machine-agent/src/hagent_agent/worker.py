@@ -7,7 +7,8 @@
   them.
 - The agent renews the leases of the items that it holds. After a stop or a
   crash, the items come back soon.
-- An operator message always gets an answer, also after a failure. Another
+- An operator message, an answer and a decision on a request always get an
+  answer, also after a failure. Another
   item that fails goes back to the inbox. After 5 attempts the app marks it
   as failed, and Report shows it. So a failure that repeats never fills the
   chat.
@@ -52,8 +53,9 @@ PARK_LEASE = 600
 PARK_ROUNDS = 10
 FIRST_WAIT = 1.0
 LAST_WAIT = 30.0
-# The kinds that the operator waits for.
-REPLY_KINDS = frozenset({"message", "answer"})
+# The kinds that the operator waits for. After a decision on a request, they
+# can wait for the work that needed it.
+REPLY_KINDS = frozenset({"message", "answer", "request_decision"})
 # The keys that name a trigger, as the app merges its queued triggers.
 TRIGGER_KEYS = ("trigger_id", "schedule_id", "subscription_id", "review", "input")
 
@@ -247,6 +249,8 @@ class Worker:
         if item.id not in self._ended:
             await self._turns.chat(item, reply=item.kind in REPLY_KINDS)
             await asyncio.to_thread(self._ended.add, item.id)
+        # After the mark of the end: a second attempt must show the same change.
+        await self._turns.settle(item)
         await self._ack(item.ack)
 
     async def _ack(self, ack: Callable[[], None]) -> None:

@@ -230,21 +230,20 @@ def tell_operator(
     return Post(text, title=title, pin=pin, notify=notify) if text else None
 
 
-def _plain_text(ctx: RunContext[Turn], text: str) -> None:
+def _plain_text(ctx: RunContext[Turn], text: str) -> Post:
     """A plain text in a turn that nobody waits for. A model writes one by
-    habit, so it does not go to the chat: the model must choose an end. After
-    the last try the turn ends silently. A failure would run its work again."""
+    habit, so the model must first choose an end. The text of the last try
+    goes to the chat: a lost message is worse than one too many."""
     if ctx.retry < ctx.max_retries:
         msg = (
-            "Nobody sees this text. When the operator must know something new,"
-            " call `tell_operator`. Else call `end_silently`."
+            "This text did not reach the operator. When it tells them something"
+            " new, for example a result, a problem or a change that you made,"
+            " send it now with `tell_operator`. When it only says that nothing"
+            " happened, call `end_silently`."
         )
         raise ModelRetry(msg)
-    log.warning(
-        "%s ends silently: the model chose no end. Its text: %.500s",
-        ctx.deps.item.id,
-        text,
-    )
+    log.warning("%s: the model chose no end, so its text posts", ctx.deps.item.id)
+    return Post(text.strip())
 
 
 SILENT_END = ToolOutput(end_silently, name="end_silently")

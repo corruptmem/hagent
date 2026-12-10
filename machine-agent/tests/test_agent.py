@@ -41,7 +41,17 @@ from pydantic_ai_harness.compaction import pin
 from hagent_agent import answer, metadata, shell, telemetry, worker
 from hagent_agent.history import EndedItems, History, after_failure
 from hagent_agent.models import NoModelError, build_model, model_client, model_key
-from hagent_agent.prompts import NEW_SCOPE, NOBODY_WAITS, prompt
+from hagent_agent.prompts import (
+    APPROVED,
+    MAX_BRIEFS,
+    NEW_DEFINITION,
+    NEW_SCOPE,
+    NOBODY_WAITS,
+    REFUSED,
+    SAME_BRIEF,
+    brief_change,
+    prompt,
+)
 from hagent_agent.settings import Settings
 from hagent_agent.turns import Turns, starter_instructions
 from hagent_agent.worker import Worker
@@ -501,8 +511,7 @@ async def test_an_item_waits_for_the_budget_or_a_model(
     if change == "model":
         fake.facts["chat_model"]["problem"] = "the provider is not set up"
     model = FakeModel(lambda *_: SPENT)
-    data = {"decision": "approved"}
-    first = fake.put("request_decision", data, cause="request")
+    first = fake.put("peer", {"text": "first"})
     # More items than the agent holds at one time.
     others = [fake.put("peer", {"text": f"{n}"}) for n in range(worker.MAX_HELD + 2)]
     async with _running(settings, fake, model):
@@ -622,8 +631,9 @@ async def test_a_decision_and_a_new_definition_run_to_the_ack(
     # decision has the answer, and it goes to the chat one time, also when the
     # response of the post gets lost.
     fake.lost_posts = 1
-    script: Script = lambda *_: _tell("It is 4 degrees.")  # noqa: E731
-    model = await _do(settings, fake, script, decision)
+    model = await _do(settings, fake, lambda *_: "It is 4 degrees.", decision)
+    assert len(model.seen) == 1
+    assert "tell_operator" not in _tools(model.info[0])
     (message,) = fake.posted()
     assert message["text"] == "It is 4 degrees."
     assert message["in_reply_to"] == message["started_by"] == decision
@@ -639,11 +649,14 @@ async def test_a_decision_and_a_new_definition_run_to_the_ack(
     assert after.endswith("Only for the greenhouse.")
     # No wake follows an approval, so the prompt says where the scope is.
     assert NEW_SCOPE in after
+    assert APPROVED in after
     denied = fake.put(
         "request_decision", {"decision": "denied", "version": None}, cause="request"
     )
-    silent = await _do(settings, fake, lambda *_: SILENT, denied)
-    assert NEW_SCOPE not in _prompts(silent.seen[0])[-1]
+    refused = await _do(settings, fake, lambda *_: "I cannot read it.", denied)
+    text = _prompts(refused.seen[0])[-1]
+    assert (NEW_SCOPE in text, APPROVED in text, REFUSED in text) == (0, 0, 1)
+    posted = fake.posted()
 
     (settings.metadata / ".gen-1" / "brief.md").write_text("Keep the house cool.")
     event = {"event": "definition_changed", "version": 2}
@@ -659,12 +672,157 @@ async def test_a_decision_and_a_new_definition_run_to_the_ack(
     assert "Keep the house cool." in instructions
     assert "warm" not in instructions
     # The wake posts nothing, and the next turn takes its history.
-    assert fake.posted() == [message]
+    assert fake.posted() == posted
     later = fake.put("message", {"text": "Thanks."})
     model = await _do(settings, fake, lambda *_: "Fine.", later)
     prompts = _prompts(model.seen[0])
-    assert [NOBODY_WAITS in p for p in prompts] == [True, True, True, False]
-    assert [m["text"] for m in fake.posted()] == ["It is 4 degrees.", "Fine."]
+    assert [NOBODY_WAITS in p for p in prompts] == [False, False, True, False]
+    texts = [m["text"] for m in fake.posted()]
+    assert texts == ["It is 4 degrees.", "I cannot read it.", "Fine."]
+
+
+async def test_a_decision_turn_that_fails_tells_its_cause(settings: Settings) -> None:
+    fake = FakeChannel()
+    item = fake.put("request_decision", {"decision": "approved", "version": 2})
+    await _do(settings, fake, lambda *_: ModelHTTPError(500, "m", None), item)
+    (message,) = fake.posted()
+    assert "the model call failed (500)" in message["text"]
+    assert message["in_reply_to"] == item
+
+
+# ------------------------------------------------------- a change of the brief
+
+OLD = "Report each day at 08:00."
+NEW = "Report each day at 09:30."
+
+
+def _changed(fake: FakeChannel, brief: str, *fields: str) -> str:
+    fake.facts["operator_instructions"] = brief
+    names = list(fields) or ["operator_instructions"]
+    event = {"event": "definition_changed", "version": 2, "fields": names}
+    return fake.put("wake", event, cause="app", cause_text="The definition changed")
+
+
+async def test_a_wake_shows_the_old_and_the_new_brief(
+    settings: Settings, tmp_path: Path
+) -> None:
+    """The case of the VM: a timer must follow the brief. The script acts only
+    on a difference that its prompt shows."""
+    timer = tmp_path / "report.timer"
+    timer.write_text("08:00")
+
+    def script(messages: list[ModelMessage], _info: AgentInfo) -> Reply:
+        if _returned(messages) is not None:
+            return _tell("The report runs at 09:30 now.")
+        text = _prompts(messages)[-1]
+        assert text.index(OLD) < text.index(NEW) < text.index(NEW_DEFINITION)
+        # The brief is text of the operator.
+        assert OLD not in text[text.index("<data") : text.index("</data>")]
+        return {"shell": {"command": f"echo 09:30 > {timer}", "summary": "Set it"}}
+
+    fake = FakeChannel()
+    fake.facts["operator_instructions"] = OLD
+    await _do(settings, fake, lambda *_: "Hi.", fake.put("message", {"text": "Hi"}))
+    item = _changed(fake, NEW)
+    await _do(settings, fake, script, item)
+    assert timer.read_text() == "09:30\n"
+    assert fake.posted()[-1]["text"] == "The report runs at 09:30 now."
+
+    # The next wake came for the same brief.
+    same = await _do(settings, fake, lambda *_: SILENT, _changed(fake, NEW))
+    text = _prompts(same.seen[0])[-1]
+    assert SAME_BRIEF in text
+    assert OLD not in text
+    # Another setting changed: the item names it.
+    other = await _do(settings, fake, lambda *_: SILENT, _changed(fake, NEW, "skills"))
+    text = _prompts(other.seen[0])[-1]
+    assert SAME_BRIEF not in text
+    assert '"skills"' in text
+
+
+async def test_a_wake_without_an_earlier_brief_shows_the_new_one(
+    settings: Settings,
+) -> None:
+    fake = FakeChannel()
+    model = await _do(settings, fake, lambda *_: SILENT, _changed(fake, NEW))
+    text = _prompts(model.seen[0])[-1]
+    assert f"[Your brief now:]\n\n{NEW}" in text
+    assert "before the change" not in text
+
+
+async def test_a_message_before_the_wake_does_not_hide_the_change(
+    settings: Settings,
+) -> None:
+    fake = FakeChannel()
+    fake.facts["operator_instructions"] = OLD
+    await _do(settings, fake, lambda *_: "Hi.", fake.put("message", {"text": "Hi"}))
+    fake.facts["operator_instructions"] = NEW
+    await _do(settings, fake, lambda *_: "Hi.", fake.put("message", {"text": "Hi"}))
+    model = await _do(settings, fake, lambda *_: SILENT, _changed(fake, NEW))
+    assert OLD in _prompts(model.seen[0])[-1]
+
+
+@pytest.mark.parametrize("end", ["crash", "told"])
+async def test_a_second_attempt_shows_the_same_change(
+    settings: Settings, end: str
+) -> None:
+    fake = FakeChannel()
+    fake.facts["operator_instructions"] = OLD
+    await _do(settings, fake, lambda *_: "Hi.", fake.put("message", {"text": "Hi"}))
+    item = _changed(fake, NEW)
+
+    def script(_messages: list[ModelMessage], _info: AgentInfo) -> Reply:
+        # The app goes away: the message of the turn does not arrive.
+        fake.down = 1000
+        return _tell("Done.") if end == "told" else ModelHTTPError(500, "m", None)
+
+    first = FakeModel(script)
+    ready = settings.state / "ready-answers.json"
+    async with _running(settings, fake, first):
+        await _until(lambda: 0 < fake.down < 990)
+        if end == "told":
+            await _until(lambda: item in ready.read_text())
+    fake.down = 0
+    fake.items[item]["state"] = "queued"
+    again = await _do(settings, fake, lambda *_: SILENT, item)
+    if end == "crash":
+        assert OLD in _prompts(again.seen[0])[-1]
+    else:
+        assert again.seen == []
+    # The item ended, so the next wake compares with the new brief.
+    later = await _do(settings, fake, lambda *_: SILENT, _changed(fake, "Rest."))
+    text = _prompts(later.seen[0])[-1]
+    assert OLD not in text
+    assert f"{NEW}\n\n[Your brief now:]\n\nRest." in text
+
+
+def test_a_long_brief_shows_only_its_changed_lines() -> None:
+    lines = [f"Rule {n}: keep room {n} warm." for n in range(3000)]
+    before = "\n".join([*lines, OLD])
+    text = brief_change(before, "\n".join([*lines, NEW]))
+    assert f"-{OLD}\n+{NEW}" in text
+    assert len(text) < 500
+    assert len(brief_change(before, "x" * 100_000)) < MAX_BRIEFS + 200
+    assert len(brief_change(None, before)) < 200
+
+
+async def test_brief_changes_do_not_grow_the_history_without_a_bound(
+    settings: Settings,
+) -> None:
+    small = Settings(
+        instructions=settings.instructions,
+        state=settings.state,
+        metadata=settings.metadata,
+        history_tokens=8000,
+    )
+    fake = FakeChannel()
+    sizes = []
+    for n in range(12):
+        item = _changed(fake, f"Brief {n}. " + "word " * 1400)
+        await _do(small, fake, lambda *_: SILENT, item)
+        sizes.append((small.state / "threads" / "chat.json").stat().st_size)
+    assert max(sizes[6:]) <= max(sizes[:6]) * 1.1
+    assert max(sizes) < 80_000
 
 
 async def test_a_wake_with_something_to_tell_posts_only_that(
@@ -984,19 +1142,22 @@ async def test_a_plain_text_in_a_quiet_turn_goes_back_to_the_model(
     def script(messages: list[ModelMessage], _info: AgentInfo) -> Reply:
         if len(messages) == 1:
             return "It is cold."
-        assert "Nobody sees this text" in str(messages[-1])
+        assert "did not reach the operator" in str(messages[-1])
         return _tell("It is cold.", title="Cold")
 
     model = await _do(settings, fake, script, item)
     assert len(model.seen) == 2
     assert [m["title"] for m in fake.posted()] == ["Cold"]
 
-    # A model that only writes text ends its turn with nothing in the chat.
+    # A model that only writes text: its last text is one message.
     second = fake.put("trigger", {"trigger": {}}, cause="schedule")
-    model = await _do(settings, fake, lambda *_: "No action required.", second)
+    texts = iter(["It leaks.", "Water!", " The sink leaks. "])
+    model = await _do(settings, fake, lambda *_: next(texts), second)
     assert len(model.seen) == 3
     assert fake.items[second]["attempt"] == 1
-    assert len(fake.posted()) == 1
+    assert len(fake.posted()) == 2
+    assert fake.posted()[-1]["text"] == "The sink leaks."
+    assert fake.posted()[-1]["in_reply_to"] == second
     # The next turn can take this history.
     third = fake.put("message", {"text": "Hi"})
     await _do(settings, fake, lambda *_: "Hello.", third)

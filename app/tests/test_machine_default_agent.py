@@ -31,6 +31,7 @@ PROJECT = Path(__file__).parents[2] / "machine-agent"
 PYTHON = PROJECT / ".venv/bin/python"
 ANSWER = "The machine runs. " * 40
 TOLD = "It is 4 degrees."
+RESULT = "The garden has 4 degrees."
 
 
 @pytest.fixture(scope="module")
@@ -254,18 +255,22 @@ async def test_the_agent_replies_to_an_answer_and_ends_an_invocation(
     assert any(b"Is the tank full?" in r.content for r in env.upstream.seen)
 
 
-async def test_a_decision_turn_tells_the_operator_and_a_wake_stays_silent(
+async def test_a_decision_gets_an_answer_and_a_quiet_turn_chooses_its_end(
     env: Env,  # noqa: F811
     python: Path,
     tmp_path: Path,
 ) -> None:
-    """TASK-210.34: the real channel takes the message of a turn that nobody
-    waits for, and the provider API takes a history with ``end_silently``."""
+    """TASK-210.34: the real channel takes the answer to a decision and the
+    message of a turn that nobody waits for. The provider API takes a history
+    with both ends of such a turn."""
 
     def reply(request: httpx2.Request) -> httpx2.Response:
         body = json.loads(request.content)
         assert body["tool_choice"] == "auto"
         names = {t["function"]["name"] for t in body["tools"]}
+        if "request_decision" in json.dumps(body["messages"][-1]):
+            assert "tell_operator" not in names
+            return _sse({"role": "assistant", "content": RESULT}, finish="stop")
         assert "post_message" not in names
         found = _chat_reply()
         wake = "definition_changed" in json.dumps(body["messages"][-1])
@@ -289,25 +294,26 @@ async def test_a_decision_turn_tells_the_operator_and_a_wake_stays_silent(
         await env.inbox.put(A, kind, cause, kind, data)
         for kind, cause, data in (
             ("wake", "app", event),
+            ("peer", "peer", {"text": "It is cold."}),
             ("request_decision", "request", decision),
         )
     ]
     sql = "SELECT COUNT(*) FROM machine_inbox WHERE state = 'acked'"
 
     async def ended() -> bool:
-        return bool(await env.one(sql) == 2)
+        return bool(await env.one(sql) == 3)
 
     async with _agent(python, env.folder, tmp_path):
         await _until(ended)
     _, raw, _ = await env.call("GET", "/messages")
-    (message,) = json.loads(raw)["messages"]
+    message, answer = json.loads(raw)["messages"]
     assert items[1].item is not None
+    assert items[2].item is not None
+    assert (answer["text"], answer["in_reply_to"]) == (RESULT, items[2].item.id)
     assert message["in_reply_to"] == message["started_by"] == items[1].item.id
     assert (message["state"], message["text"]) == ("final", TOLD)
     assert (message["title"], message["pin"]["open"]) == ("Outdoor", True)
-    # The second call has the silent end of the first turn in its history.
-    second = env.upstream.body()["messages"]
-    assert [m["role"] for m in second if m["role"] in {"assistant", "tool"}] == [
-        "assistant",
-        "tool",
-    ]
+    # The last call has the ends of the two quiet turns in its history.
+    last = env.upstream.body()["messages"]
+    roles = [m["role"] for m in last if m["role"] in {"assistant", "tool"}]
+    assert roles == ["assistant", "tool"] * 2

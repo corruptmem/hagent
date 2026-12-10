@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-10 16:16'
-updated_date: '2026-12-10 19:18'
+updated_date: '2026-12-10 19:31'
 labels:
   - machine
 dependencies: []
@@ -79,4 +79,6 @@ Quiet end (branch machine-quiet-end, not merged, not deployed).
 - Checks: check-machine-agent (77 tests), the end-to-end test with the real agent process, and the touched app tests pass. The full mise run check did not run. AC 2 needs the VM test with a real model.
 
 After a self review: ask_operator does not end a quiet turn. A test shows that a model that asks again and again stops at the 20 open pins. check-machine-agent has 78 tests now. Each app test that uses machine_messages passes after the migration.
+
+Fix round after a VM test with gpt-5-mini (branch machine-quiet-end): a request_decision is a reply turn, so its plain text is the answer. A wake shows the brief of the last check and the new brief (brief.json in the state folder). The third plain text of a quiet turn posts as one message. check-machine-agent has 86 tests. The VM test must run again for AC 1 and AC 2.
 <!-- SECTION:NOTES:END -->

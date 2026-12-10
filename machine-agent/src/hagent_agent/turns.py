@@ -6,7 +6,7 @@ import asyncio
 import json
 import logging
 from collections.abc import AsyncIterable, Callable, Mapping
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from importlib import resources
 from pathlib import Path
@@ -31,7 +31,7 @@ from pydantic_ai_harness.compaction import (
 
 from hagent_agent import metadata
 from hagent_agent.answer import Answer, Post, must_arrive
-from hagent_agent.history import History, ReadyAnswers, after_failure
+from hagent_agent.history import Briefs, History, ReadyAnswers, after_failure
 from hagent_agent.models import (
     BlockedError,
     CallState,
@@ -112,6 +112,14 @@ def build_agent(settings: Settings) -> Agent[Turn, str]:
     return agent
 
 
+@dataclass(frozen=True, slots=True)
+class Basis:
+    """What a run starts from: ``GET /self`` and the brief."""
+
+    facts: Mapping[str, Any]
+    brief: str
+
+
 def _output(data: Mapping[str, Any]) -> tuple[Any, bool]:
     """The output type of an invocation, and true when the model must write
     the result as JSON text."""
@@ -146,14 +154,22 @@ class Turns:
         self._agent = build_agent(settings)
         self._history = History(settings.state)
         self._ready = ReadyAnswers(settings.state)
+        self._briefs = Briefs(settings.state)
 
     async def state(self) -> CallState:
         """What decides now if a model call can work."""
         facts = await asyncio.to_thread(self._channel.facts)
         return call_state(self._settings, facts)
 
-    async def _run(
+    async def _basis(self) -> Basis:
+        """Read again for each run: the operator can change it at any time."""
+        facts = await asyncio.to_thread(self._channel.facts)
+        brief = await asyncio.to_thread(metadata.brief, self._settings.metadata, facts)
+        return Basis(facts, brief)
+
+    async def _run(  # noqa: PLR0913 - the parts of one run
         self,
+        basis: Basis,
         turn: Turn,
         text: str,
         history: list[ModelMessage],
@@ -162,22 +178,21 @@ class Turns:
         seconds: float | None = None,
     ) -> tuple[Any, list[ModelMessage]]:
         """One run. Raise ``BlockedError`` when no model call works now."""
-        facts = await asyncio.to_thread(self._channel.facts)
         try:
             return await self._run_with(
-                facts, turn, text, history, output=output, seconds=seconds
+                basis, turn, text, history, output=output, seconds=seconds
             )
         except (NoModelError, ModelHTTPError) as err:
             if isinstance(err, ModelHTTPError) and err.status_code != PAYMENT_REQUIRED:
                 raise
             # The state from before the run: a change during the run then
             # counts as a change.
-            state = call_state(self._settings, facts)
+            state = call_state(self._settings, basis.facts)
             raise BlockedError(cause_of(err), state) from err
 
     async def _run_with(  # noqa: PLR0913 - the parts of one run
         self,
-        facts: Mapping[str, Any],
+        basis: Basis,
         turn: Turn,
         text: str,
         history: list[ModelMessage],
@@ -185,13 +200,9 @@ class Turns:
         output: Any,
         seconds: float | None,
     ) -> tuple[Any, list[ModelMessage]]:
-        """Each run takes the facts, the brief and the skills again, because
-        the operator can change them at any time."""
-        model = self._models(model_key(self._settings, facts))
-        folder = self._settings.metadata
-        brief = await asyncio.to_thread(metadata.brief, folder, facts)
-        skills, note = await asyncio.to_thread(metadata.skills, folder)
-        extra = [f"# Brief of the operator\n\n{brief}"] if brief else []
+        model = self._models(model_key(self._settings, basis.facts))
+        skills, note = await asyncio.to_thread(metadata.skills, self._settings.metadata)
+        extra = [f"# Brief of the operator\n\n{basis.brief}"] if basis.brief else []
         extra += [f"{SKILLS_HEAD}\n\n{note}"] if note else []
 
         # Only an answer that must come grows in the chat as a draft.
@@ -230,11 +241,20 @@ class Turns:
             return
         turn = Turn(self._channel, item, answer, reply=reply)
         history = await asyncio.to_thread(self._history.load)
-        text = prompt(item, question=await self._question(item))
+        question = await self._question(item)
+        basis = await self._basis()
+        before = self._briefs.last
+        text = prompt(item, question=question, before=before, brief=basis.brief)
+        if item.kind == "wake" or before is None:
+            # Another turn can use a new brief before its wake, but it does not
+            # check the change. So the wake must still show it.
+            await asyncio.to_thread(self._briefs.show, item.id, basis.brief)
         with capture_run_messages() as seen:
             try:
                 output = REPLY_OUTPUT if reply else QUIET_OUTPUT
-                said, messages = await self._run(turn, text, history, output=output)
+                said, messages = await self._run(
+                    basis, turn, text, history, output=output
+                )
             except Exception as err:
                 failure = f"I could not finish this. Cause: {cause_of(err)}."
                 if not seen and isinstance(err, ChannelError):
@@ -265,6 +285,10 @@ class Turns:
                 return
             answer.take("")
         await self._finish(answer, item, Post(answer.whole(note)))
+
+    async def settle(self, item: Item) -> None:
+        """Call it when ``item`` ended: its turn checked the brief."""
+        await asyncio.to_thread(self._briefs.settle, item.id)
 
     async def _answered(self, answer: Answer, item: Item) -> bool:
         """End the work of an earlier attempt. True when its answer is in the
@@ -326,7 +350,12 @@ class Turns:
         history: list[ModelMessage] = []
         for left in reversed(range(RESULT_TRIES)):
             value, history = await self._run(
-                turn, text, history, output=output, seconds=_seconds_left(item.deadline)
+                await self._basis(),
+                turn,
+                text,
+                history,
+                output=output,
+                seconds=_seconds_left(item.deadline),
             )
             try:
                 result = _json(value) if as_json else value

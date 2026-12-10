@@ -288,15 +288,15 @@ Section 18.7 gives the build notes:
 
 - It has no AG-UI code and declares no port. Its loop reads the inbox with
   a long poll (`GET /inbox?wait=60`), handles each item and acks it.
-- For an operator message, it runs one Pydantic AI agent run and posts
-  the answer as a message with `in_reply_to` (the operator message) and
-  `started_by` (the inbox item). A long answer goes out as a draft that
-  grows.
+- For an operator message, an answer or a decision on a request, it runs
+  one Pydantic AI agent run and posts the answer as a message with
+  `in_reply_to` and `started_by` set to this item. A long answer goes out
+  as a draft that grows.
 - Before each tool call, it posts a step message with a short summary of
   the call (section 5.7.3).
-- For each other item of the chat, for example a trigger or a request
-  decision, the model ends the turn with one message for the operator or
-  with nothing (section 18.7).
+- For each other item of the chat, for example a trigger or a wake, the
+  model ends the turn with one message for the operator or with nothing
+  (section 18.7).
 - For an invocation item, it posts the result to
   `POST /inbox/<id>/result` (section 7.1).
 - It keeps the history of the chat in its machine
@@ -3419,7 +3419,7 @@ option for each one:
   line with the cause, and the next turn does not know this one. The process
   still has the ended items and the ready answers in its memory.
 - **No budget or no model.** HTTP 402 and a chat model that is not callable
-  stop each model call. An operator message gets an answer with the cause.
+  stop each model call. A reply turn gives an answer with the cause.
   Each other item of the chat waits in the agent. The agent renews its lease,
   so the wait costs no attempt. It reads `GET /self` every 30 s. The items
   go on when the budget day, the daily budget or the chat model changes. A
@@ -3430,15 +3430,15 @@ option for each one:
 - **Question of an answer.** The prompt of an `answer` item holds the
   `cause_text`, the question and its choices. The agent reads the question
   with `GET /messages/<id>`, because the history does not always hold it.
-- **Failure.** An operator message always gets an answer. After a failure,
+- **Failure.** An item of a reply turn always gets an answer. After a failure,
   the answer names the cause, and the item is acked. After another failure
   than a missing budget or model, each other item goes back with a lease of
   600 s. After 5 attempts the app marks it as `failed`.
   So a failure that repeats does not fill the chat. A failed invocation
   gets no result, and its deadline ends it.
 - **Two kinds of turn (TASK-210.34).** The operator waits for the end of a
-  **reply turn**: an operator message or an answer. The whole text of the
-  run is the answer. Nobody waits for the end of a **quiet turn**: each
+  **reply turn**: an operator message, an answer or a `request_decision`.
+  The whole text of the run is the answer, and a failure is an answer too. Nobody waits for the end of a **quiet turn**: each
   other item of the chat. The text of the model does not go to the chat. The
   model ends the turn with one of two output tools:
   - `tell_operator(text, title, pin, notify)` posts one message, with
@@ -3447,6 +3447,32 @@ option for each one:
 
   The prompt of each quiet turn names both ends. So the rule also holds when
   the agent changed its file of instructions.
+- **A decision is a reply turn (TASK-210.34).** The operator decided a moment
+  ago and can wait for the work that needed the access. On the VM, the model
+  wrote the correct result as plain text after an approval, and a quiet turn
+  lost it. The prompt of an approval asks for this work and its result. The
+  prompt of a denied or expired request asks what the agent cannot do. With a
+  spent budget or no callable model, the answer names the cause. The item does
+  not wait for the budget, so the operator must ask again.
+- **Change of the brief (TASK-210.34).** The prompt of a `wake` shows the
+  brief of the last check and the new brief, as text of the operator. On the
+  VM, the model saw only the name of the changed field, and it ended the turn
+  with no look at its timer.
+  - The file `brief.json` in the state folder holds the brief of the last
+    check. A wake that ended sets it. When the file has no brief, the first
+    turn of any kind sets it. A message turn after that does not set it: it
+    can use a new brief before the wake, but it does not check the change.
+  - The agent writes the new value after it marks the item as ended. So a
+    second attempt shows the same change, also after a crash.
+  - With no brief in the file, the prompt shows only the new brief. When the
+    brief is the same as at the last check, the prompt says so.
+  - A `reverted` wake shows the difference too. The revert also brings back
+    the older `brief.json`.
+  - For each other setting, the prompt names only the field.
+  - Two briefs with more than 16,000 characters together show only their
+    changed lines, at most 16,000 characters. The compaction never cuts the
+    prompt of the running turn. After the turn, the limit of the history
+    applies to this prompt as to each other one.
 - **One message for each quiet turn (TASK-210.34).** A quiet turn does not
   have the tool `post_message`. `tell_operator` is the only message tool, and
   it ends the turn. So the tools of a quiet turn post at most one message.
@@ -3478,12 +3504,12 @@ option for each one:
   forces a tool call: its requests have `tool_choice: auto`. Some
   models refuse a forced call (for example Claude Opus 5.5, and older Claude
   models with thinking). A model that must call a tool can also repeat it. So
-  a model can write plain text in a quiet turn. The agent does not post this
-  text. It tells the model that nobody sees the text, and names the two ends.
-  After the third text, the turn ends silently. The log has the first 500
-  characters, and the history has the whole text. The item does not fail,
-  because a new run would do the same work again. An empty response is a
-  silent end at once.
+  a model can write plain text in a quiet turn. The agent does not post the
+  first two texts. It tells the model that the text did not reach the
+  operator, and asks for `tell_operator` when the text has something new. The
+  third text goes to the chat as the one message of the turn: a lost message
+  is worse than one message too many. The item does not fail, because a new
+  run would do the same work again. An empty response is a silent end at once.
 - **Silent end of a reply turn (TASK-210.34).** A reply turn refuses
   `end_silently` while the run has no text. With a text, the turn ends and
   the text is the answer: after a refusal, the model writes the same answer

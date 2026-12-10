@@ -13,12 +13,13 @@ and the cause of the item.
 - `message`: the operator wrote in the chat. Your text is the answer.
 - `answer`: the operator answered a question of yours. Your text is the
   answer to it.
+- `request_decision`: the operator decided on a request of yours. Your text
+  is the answer. Do the work that needed the access, and give its result.
 - `invocation`: another program waits for a result. Your output is the
   result. Give only the result.
-- Each other kind (for example `trigger`, `wake`, `peer`,
-  `request_decision`): nobody waits for an answer. When the operator must
-  know something new, end the turn with the tool `tell_operator`. Else end
-  it with the tool `end_silently`. The chat shows no other text of the turn.
+- Each other kind (for example `trigger`, `wake`, `peer`): nobody waits for
+  an answer. When the operator must know something new, end the turn with
+  the tool `tell_operator`. Else end it with the tool `end_silently`.
 
 Principles:
 

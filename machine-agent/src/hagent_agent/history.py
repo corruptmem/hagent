@@ -145,6 +145,38 @@ class EndedItems:
         _try_write(self._path, self._ids)
 
 
+class Briefs:
+    """The brief that the agent checked last, so a wake can show what changed.
+
+    ``show`` notes the brief of a running turn. ``settle`` makes it the last
+    one when the item ended. So a second attempt of the item shows the same
+    change, also after a crash."""
+
+    def __init__(self, folder: Path) -> None:
+        self._path = folder / "brief.json"
+        found = _read_json(self._path)
+        data = found if isinstance(found, dict) else {}
+        last, item, shown = (data.get(k) for k in ("last", "item", "shown"))
+        self.last: str | None = last if isinstance(last, str) else None
+        self._shown: tuple[str, str] | None = (
+            (item, shown) if isinstance(item, str) and isinstance(shown, str) else None
+        )
+
+    def show(self, item_id: str, brief: str) -> None:
+        if self._shown != (item_id, brief):
+            self._shown = (item_id, brief)
+            self._save()
+
+    def settle(self, item_id: str) -> None:
+        if self._shown is not None and self._shown[0] == item_id:
+            self.last, self._shown = self._shown[1], None
+            self._save()
+
+    def _save(self) -> None:
+        item, shown = self._shown or (None, None)
+        _try_write(self._path, {"last": self.last, "item": item, "shown": shown})
+
+
 def _ready_post(value: Any) -> Post:
     """The stored form of a ready answer. Image 3 and older wrote only the
     text."""
