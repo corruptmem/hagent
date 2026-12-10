@@ -748,6 +748,39 @@ async def test_the_chat_response_says_that_the_message_waits(wenv: Env) -> None:
         await router.stop()
 
 
+async def test_the_chat_response_waits_for_the_reason(
+    wenv: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """TASK-232: the ticket of a waiting message exists before its reason.
+    A response in this moment must not say ``pending`` with no reason."""
+    agent = await wenv.agent()
+    wenv.starter.gate = asyncio.Event()
+    await wenv.waker.trigger(agent.id, {"id": "r1"})
+    await wenv.waker.tick()
+    await wait_until(lambda: bool(wenv.starter.turns))
+    start, looks = wenv.waker.maybe_start, []
+
+    async def slow_start(agent_id: str) -> Any:
+        looks.append([w.reason for w in wenv.waker._chats.values()])
+        await asyncio.sleep(0.3)
+        return await start(agent_id)
+
+    monkeypatch.setattr(wenv.waker, "maybe_start", slow_start)
+    router = make_router(turns=None)
+    router.code = ChatCode(wenv.waker)
+    await router.start(_ctx(wenv.db, wenv.base))
+    try:
+        chat = await _chat_component(wenv, router)
+        sent = await chat.send(agent.id, "hello")
+        assert looks[0] == [None]
+        assert sent["turn"]["state"] == "pending"
+        assert "joins it before its next model request" in sent["turn"]["reason"]
+        wenv.starter.gate.set()
+        await wait_until(lambda: len(wenv.starter.turns) == 2)
+    finally:
+        await router.stop()
+
+
 async def test_a_turn_that_the_budget_stops_does_not_drop_the_message(
     wenv: Env,
 ) -> None:

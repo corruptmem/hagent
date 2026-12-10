@@ -1,9 +1,11 @@
 ---
 id: TASK-232
 title: 'Flaky test: test_the_chat_response_says_that_the_message_waits'
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - '@claude'
 created_date: '2026-12-10 15:45'
+updated_date: '2026-12-10 23:09'
 labels:
   - test
   - flaky
@@ -19,6 +21,12 @@ Failed once in the full check on 2026-12-10 after the TASK-210.19 merge (sent['t
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 The race is named in the notes
+- [x] #1 The race is named in the notes
 - [ ] #2 The test passes 50 runs in a row under the full suite load
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+2026-12-10 lead: the race is in the product. ChatWakes.chat makes the ticket of the message, then saves the wake and calls maybe_start, and only then sets the reason. ChatComponent._code_turn looks at the ticket each few milliseconds, so it could return 'pending' with no reason. Now it looks again until the reason is there, at most 2 s as before. A new test holds the gap open; it fails with the old code. 50 runs of both tests with 4 busy processes pass.
+<!-- SECTION:NOTES:END -->
