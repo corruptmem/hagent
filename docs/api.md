@@ -3300,9 +3300,12 @@ older entries exist, else null.
 - A question has `choices` (`[{"id", "label"}]`) and `question`:
   `{"state", "answer"}`. `state` is `open`, `answered`, `expired` or
   `withdrawn`.
-- `notice` is `none`, `sent`, `limited` (the runaway limit of the pin
-  notices held it back) or `downgraded` (`notify: "critical"` went out
-  as a normal notice: the definition has no `machine.notify_critical`).
+- `notice` is `none`, `sent` (the notice goes to the targets of
+  `pin_notify`; a later send problem is only in the log), `no_target`
+  (`pin_notify` names no user and no service, so nothing went out),
+  `limited` (the runaway limit of the pin notices held it back) or
+  `downgraded` (`notify: "critical"` went out as a normal notice: the
+  definition has no `machine.notify_critical`).
 - An operator message has `role` `operator` and `kind` `message` or
   `answer`. `failed` is true when its item failed (the agent did not
   take it).

@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-10 16:16'
-updated_date: '2026-12-10 18:57'
+updated_date: '2026-12-10 19:31'
 labels:
   - machine
 dependencies: []
@@ -43,6 +43,8 @@ TASK-210.19 AC 2 on the VM (2026-12-10, gpt-5-mini, agent 'Machine AC2 210.19', 
 5. Docs (3.5, 5.9, 5.11.6, 11, 18.7, api.md), changes/TASK-210.34.md, tests, report.
 
 6. Fix round after the review: a stored version mark for the definition wake (each version since the mark, also after a restart; a version of an approved request gives no wake), the silent end of a reply turn that has text, no repeat of a post_message text, an empty end as a silent end, the curlrc of XDG_CONFIG_HOME, and the limits of AC 4 and AC 5 in the documents.
+
+7. Quiet end (AC 2, branch machine-quiet-end): in a turn that nobody waits for, the tool tell_operator (text, title, pin, notify) is the only message tool and ends the turn; post_message is hidden. Plain text goes back to the model with the two ends and ends the turn silently after the last try. The ready answer keeps the title, the pin and the notice. A notice with no target gets the value no_target (migration of the CHECK). IMAGE_VERSION 4.
 <!-- SECTION:PLAN:END -->
 
 ## Implementation Notes
@@ -71,4 +73,16 @@ Fix round after the review (branch machine-agent-findings, not merged, not deplo
 2026-12-10 VM release (main 847a07c7, app 0.6.0, image 3, fingerprint d9a7b0c87ab8, alias moved, image 2 kept as hagent-default-v2; data copy /var/lib/hagent.bak-20261210-pre21031; both machines updated). With gpt-5-mini: a request for sensor.sun_next_rising, approved, and the decision turn posted the state one time (AC 1). A change of only 'instructions' gave no wake (AC 3). The timeline shows cost and model calls (AC 4). A read with curl gave ha_calls 1 (AC 5). The update itself woke no agent.
 AC 2 fails: a brief change that needs no work gave 2 messages. A new prompt gave 2 silent of 4. A trial with the tools tell_operator and end_silently gave one turn with 7 post_message calls, each with a notice. The VM has no notice target, so no phone got one, but the app said 'sent'. Next: branch machine-quiet-end, one way to the chat in a turn that nobody waits for. The test agent is off.
 Incus note: 'incus snapshot create' reads stdin in a script; use </dev/null.
+
+Quiet end (branch machine-quiet-end, not merged, not deployed).
+- A turn that nobody waits for has tell_operator (text, title, pin, notify) in place of post_message. The tool ends the turn, so the message tools post at most one message.
+- Plain text in such a turn goes back to the model 2 times. The third text ends the turn silently. The item does not fail. No turn forces a tool call.
+- ready-answers.json keeps the title, the pin and the notice level. The agent reads the older form too. A refused pin does not stop the message.
+- notice has the new value no_target. A migration widens the CHECK of machine_messages.
+- IMAGE_VERSION is 4. Design-machine 18.7 states the limits and the cost of the prompt cache.
+- Checks: check-machine-agent (77 tests), the end-to-end test with the real agent process, and the touched app tests pass. The full mise run check did not run. AC 2 needs the VM test with a real model.
+
+After a self review: ask_operator does not end a quiet turn. A test shows that a model that asks again and again stops at the 20 open pins. check-machine-agent has 78 tests now. Each app test that uses machine_messages passes after the migration.
+
+Fix round after a VM test with gpt-5-mini (branch machine-quiet-end): a request_decision is a reply turn, so its plain text is the answer. A wake shows the brief of the last check and the new brief (brief.json in the state folder). The third plain text of a quiet turn posts as one message. check-machine-agent has 86 tests. The VM test must run again for AC 1 and AC 2.
 <!-- SECTION:NOTES:END -->

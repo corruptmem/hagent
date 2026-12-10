@@ -67,7 +67,10 @@ def post(  # noqa: PLR0913 - the fields of a message
     title: str | None = None,
     notify: Notify | None = None,
 ) -> Message:
-    """Post a message to the operator chat."""
+    """Post a message to the operator chat. ``raw["notice"]`` says what
+    happened with the notice: ``sent``, ``limited``, ``downgraded``,
+    ``no_target`` (the operator set no target for notices, so none went out) or
+    ``none``."""
     return channel().post(
         text,
         in_reply_to=in_reply_to,

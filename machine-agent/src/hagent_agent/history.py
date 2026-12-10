@@ -6,8 +6,8 @@ import contextlib
 import json
 import logging
 import os
-from collections.abc import Sequence
-from dataclasses import replace
+from collections.abc import Mapping, Sequence
+from dataclasses import asdict, replace
 from pathlib import Path
 from typing import Any
 
@@ -22,6 +22,8 @@ from pydantic_ai.messages import (
     ToolCallPart,
     UserPromptPart,
 )
+
+from hagent_agent.answer import Post
 
 log = logging.getLogger(__name__)
 # The ended items that the agent remembers.
@@ -143,6 +145,52 @@ class EndedItems:
         _try_write(self._path, self._ids)
 
 
+class Briefs:
+    """The brief that the agent checked last, so a wake can show what changed.
+
+    ``show`` notes the brief of a running turn. ``settle`` makes it the last
+    one when the item ended. So a second attempt of the item shows the same
+    change, also after a crash."""
+
+    def __init__(self, folder: Path) -> None:
+        self._path = folder / "brief.json"
+        found = _read_json(self._path)
+        data = found if isinstance(found, dict) else {}
+        last, item, shown = (data.get(k) for k in ("last", "item", "shown"))
+        self.last: str | None = last if isinstance(last, str) else None
+        self._shown: tuple[str, str] | None = (
+            (item, shown) if isinstance(item, str) and isinstance(shown, str) else None
+        )
+
+    def show(self, item_id: str, brief: str) -> None:
+        if self._shown != (item_id, brief):
+            self._shown = (item_id, brief)
+            self._save()
+
+    def settle(self, item_id: str) -> None:
+        if self._shown is not None and self._shown[0] == item_id:
+            self.last, self._shown = self._shown[1], None
+            self._save()
+
+    def _save(self) -> None:
+        item, shown = self._shown or (None, None)
+        _try_write(self._path, {"last": self.last, "item": item, "shown": shown})
+
+
+def _ready_post(value: Any) -> Post:
+    """The stored form of a ready answer. Image 3 and older wrote only the
+    text."""
+    if not isinstance(value, Mapping):
+        return Post(str(value))
+    title, notify = value.get("title"), value.get("notify")
+    return Post(
+        str(value.get("text") or ""),
+        title=None if title is None else str(title),
+        pin=value.get("pin") is True,
+        notify=notify if notify in ("normal", "critical") else None,
+    )
+
+
 class ReadyAnswers:
     """The answers that are ready but not in the chat yet, by item ID. When
     the channel is away for a long time, the item comes back. The agent then
@@ -151,21 +199,24 @@ class ReadyAnswers:
     def __init__(self, folder: Path) -> None:
         self._path = folder / "ready-answers.json"
         found = _read_json(self._path)
-        self._texts: dict[str, str] = (
-            {str(k): str(v) for k, v in found.items()}
+        self._posts: dict[str, Post] = (
+            {str(k): _ready_post(v) for k, v in found.items()}
             if isinstance(found, dict)
             else {}
         )
 
-    def get(self, item_id: str) -> str | None:
-        return self._texts.get(item_id)
+    def get(self, item_id: str) -> Post | None:
+        return self._posts.get(item_id)
 
-    def add(self, item_id: str, text: str) -> None:
+    def add(self, item_id: str, post: Post) -> None:
         # An item that the app gave up never comes back: drop the oldest.
-        kept = list(self._texts.items())[-(MAX_READY - 1) :]
-        self._texts = {**dict(kept), item_id: text}
-        _try_write(self._path, self._texts)
+        kept = list(self._posts.items())[-(MAX_READY - 1) :]
+        self._posts = {**dict(kept), item_id: post}
+        self._save()
 
     def remove(self, item_id: str) -> None:
-        if self._texts.pop(item_id, None) is not None:
-            _try_write(self._path, self._texts)
+        if self._posts.pop(item_id, None) is not None:
+            self._save()
+
+    def _save(self) -> None:
+        _try_write(self._path, {k: asdict(p) for k, p in self._posts.items()})
