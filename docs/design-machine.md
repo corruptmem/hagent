@@ -767,6 +767,29 @@ Rules:
 - `exclude` holds at most 100 absolute glob patterns in the machine.
   The exclusions apply to the export only, not to versions.
 
+### 5.9 The definition fields that the machine path reads (TASK-210.13)
+
+The machine runs its own loop, tools and memory. So the outer shell and
+the surface read only a few fields of the agent definition. The descriptor
+of the machine harness lists them in `shown_fields`, the whitelist of the
+definition view. `app/tests/test_machine_fields.py` proves each read.
+
+| Field | Reader |
+|---|---|
+| `name`, `kind` | `GET /self`; the router picks the harness by the kind. |
+| `models.chat` | `GET /self` lists it first. The default agent takes the first model at each run. The machine screen shows it, and the operator changes it there. |
+| `tools.ha.level`, `tools.ha.scope.*`, `tools.ha.services`, `inputs.*`, `outputs` | The HA path of the channel (section 5.2) and `GET /self/scope`. |
+| `peers.send_to`, `peers.accept_from` | `GET /self`. The peer check of a message to the machine reads `accept_from`. |
+| `peers.max_depth`, `peers.max_per_hour` | The peer check of a message to the machine: the lower limit of the two agents applies. |
+| `budget.daily_usd` | The meter, for each model call of the channel. |
+| `concurrency.*` | The router: the queue of the agent. |
+| `on_failure.*` | The router: the result of an invocation that the machine cannot take (section 7.2). |
+
+The operator instructions have their own control. The machine harness
+does not take `scheduling`, `tool_results` or `models.cache_lifetime`:
+the machine creates no schedules, has no tool results and makes no call
+through the app models. A stored value of these fields gets its default.
+
 ## 6. Limits
 
 The budget is the guardrail. The limits below only stop a runaway, so
