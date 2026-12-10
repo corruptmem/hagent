@@ -161,6 +161,7 @@
         "peers.accept_from",
         "peers.max_depth",
         "peers.max_per_hour",
+        "assist.enabled",
         "budget.daily_usd",
         "concurrency.mode",
         "concurrency.queue_size",

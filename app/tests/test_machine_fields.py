@@ -24,7 +24,12 @@ from hagent_app.peers.service import PeerError
 from hagent_app.providers.service import _definition_budgets
 from hagent_app.router import InvocationRequest
 from hagent_app.router import store as router_store
-from hagent_app.router.component import _Lane, _set_merge, fallback_result
+from hagent_app.router.component import (
+    _agent_refusal,
+    _Lane,
+    _set_merge,
+    fallback_result,
+)
 from hagent_app.router.models import InvocationResult
 from helpers.home import DEV_BEDROOM
 from helpers.wait import wait_until
@@ -127,6 +132,19 @@ async def _budget(env: Env) -> Pair:
     first = await env.h.agent(kind="machine", budget__daily_usd=0.25)
     second = await env.h.agent(kind="machine", budget__daily_usd=0.75)
     return await lookup(first.id), await lookup(second.id)
+
+
+async def _assist(env: Env) -> Pair:
+    """The router check of an Assist request: refused while Assist is off,
+    else it goes to the machine harness."""
+    first = await env.h.agent(kind="machine")
+    second = await env.h.agent(kind="machine", assist__enabled=True)
+    return tuple(  # type: ignore[return-value]
+        _agent_refusal(
+            a, InvocationRequest(a.id, "assist", text="hi", conversation_id="c1")
+        )
+        for a in (first, second)
+    )
 
 
 def _request(agent: Agent) -> InvocationRequest:
@@ -313,6 +331,7 @@ PROBES: dict[str, Probe] = {
     "peers.accept_from": _accept_from,
     "peers.max_depth": _peer_limit("max_depth", 1),
     "peers.max_per_hour": _peer_limit("max_per_hour", 1),
+    "assist.enabled": _assist,
     "budget.daily_usd": _budget,
     "concurrency.mode": _queue(mode="single"),
     "concurrency.queue_size": _queue(queue_size=3),

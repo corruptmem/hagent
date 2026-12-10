@@ -160,6 +160,10 @@ MACHINE_SHOWN_FIELDS = (
     "peers.accept_from",
     "peers.max_depth",
     "peers.max_per_hour",
+    # The router refuses an Assist request unless Assist is on; the machine
+    # harness takes it as an invocation. HA gets the flag in the agent
+    # snapshot.
+    "assist.enabled",
     # The meter reads the daily budget for each model call of the channel.
     "budget.daily_usd",
     # The router reads the queue settings and the on-failure result.

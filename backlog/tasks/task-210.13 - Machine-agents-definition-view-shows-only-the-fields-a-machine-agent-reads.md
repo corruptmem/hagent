@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-10 00:44'
-updated_date: '2026-12-10 01:09'
+updated_date: '2026-12-10 01:12'
 labels:
   - machine
   - frontend
@@ -54,4 +54,6 @@ On the VM (2026-12-10) the definition view of a machine agent shows many code an
 - Not done: no UI run on the VM. Keep In Progress until the lead checks it after the merge.
 
 Second merge of machine-deploy at 183ba54b (the fix-210.12 commits: S3, /self chat_model). After it, the touched pytest files pass (66) and npm run check passes (691). The first note named aea4658c; the first merge took 0066f151.
+
+After review: added assist.enabled to the machine whitelist. The router reads it for each agent (_agent_refusal), and MachineHarness takes an Assist request as an invocation. Probe: assist_off versus None. Read-only GET of the VM agent: scheduling, tool_results and models.cache_lifetime hold the defaults, so the next load drops no operator value. test_machine_fields + test_harnesses_api: 44 passed; strict mypy passes; vitest definition + harnesses: 39 passed.
 <!-- SECTION:NOTES:END -->

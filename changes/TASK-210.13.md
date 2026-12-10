@@ -1,8 +1,8 @@
 - Machine agents: the definition view shows only the fields that the
   machine path reads (TASK-210.13). These fields are the name, the kind,
-  the chat model, the HA scope, the inputs, the outputs, the peers, the
-  daily budget, the concurrency and the on-failure result. Before, it
-  showed most code and pipeline settings.
+  the chat model, the HA scope, the inputs, the outputs, the peers,
+  Assist, the daily budget, the concurrency and the on-failure result.
+  Before, it showed most code and pipeline settings.
 - Machine agents: the Code tab shows the chat model, and the operator can
   change it there (TASK-210.13). The default agent uses the new model from
   its next run. Each change saves a machine version first, as each

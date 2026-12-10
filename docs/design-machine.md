@@ -792,6 +792,7 @@ definition view. `app/tests/test_machine_fields.py` proves each read.
 | `tools.ha.level`, `tools.ha.scope.*`, `tools.ha.services`, `inputs.*`, `outputs` | The HA path of the channel (section 5.2) and `GET /self/scope`. |
 | `peers.send_to`, `peers.accept_from` | `GET /self`. The peer check of a message to the machine reads `accept_from`. |
 | `peers.max_depth`, `peers.max_per_hour` | The peer check of a message to the machine: the lower limit of the two agents applies. |
+| `assist.enabled` | The router refuses an Assist request while it is off. Else the machine harness takes the request as an invocation. HA gets the flag in the agent snapshot. |
 | `budget.daily_usd` | The meter, for each model call of the channel. |
 | `concurrency.*` | The router: the queue of the agent. |
 | `on_failure.*` | The router: the result of an invocation that the machine cannot take (section 7.2). |
