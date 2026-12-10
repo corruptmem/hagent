@@ -70,7 +70,9 @@ class FakeClient:
     def add_disconnect_listener(self, listener: Listener) -> None:
         self.disconnects.append(listener)
 
-    async def subscribe_events(self, handler: Any, event_type: str) -> Any:
+    async def subscribe_events(
+        self, handler: Any, event_type: str, *, on_refused: Any = None
+    ) -> Any:
         return _Sub()
 
     async def get_states(self) -> list[dict[str, Any]]:

@@ -77,7 +77,7 @@ from types import MappingProxyType
 from typing import Any, Protocol
 
 from hagent_app.config import ConfigError
-from hagent_app.ha.client import Event, HAClient, Subscription
+from hagent_app.ha.client import Event, HAClient, HAError, Subscription
 
 _LOG = logging.getLogger(__name__)
 
@@ -252,6 +252,9 @@ class StateCache:
         self._held: list[Event] | None = None
         self._ready = asyncio.Event()
         self._sub: Subscription | None = None
+        # True after HA refused the subscription: the next load subscribes
+        # again before it reads the states.
+        self._refused = False
         self._synced = False
 
     @property
@@ -442,14 +445,31 @@ class StateCache:
         """Subscribe to state changes and load the states on each connect."""
         self._client.add_connect_listener(self._reload)
         self._client.add_disconnect_listener(self._on_disconnect)
-        self._sub = await self._client.subscribe_events(self._on_event, "state_changed")
+        await self._subscribe()
         if self._refresh_seconds > 0:
             self._refresh_task = asyncio.create_task(self._refresh_loop())
         if self._client.connected:
             await self._reload()
 
+    async def _subscribe(self) -> None:
+        self._sub = await self._client.subscribe_events(
+            self._on_event, "state_changed", on_refused=self._on_refused
+        )
+        self._refused = False
+
+    def _on_refused(self, _sub: Subscription, err: HAError) -> None:
+        """HA refused the subscription after a connect. Without it, the cache
+        gets no changes, so it must not say that it is current. The load
+        after the connect subscribes again; when that fails too, the retry
+        repeats it, as for each other failure of a load."""
+        self._sub = None
+        self._refused = True
+        self._synced = False
+        _LOG.error("the state cache gets no state changes from HA: %s", err)
+
     async def stop(self) -> None:
         """Remove the subscription and stop the refresh and the retry."""
+        self._refused = False
         if self._bound_timer is not None:
             self._bound_timer.cancel()
             self._bound_timer = None
@@ -489,6 +509,8 @@ class StateCache:
         self._synced = False
         self._held = []
         try:
+            if self._refused:
+                await self._subscribe()
             raw = await self._client.get_states()
             states = {}
             for item in raw:

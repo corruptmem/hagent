@@ -36,6 +36,25 @@ the reason code, and code and pipeline agents work as before.
 A pool in a file on the root disk gives the log warning
 `pool_on_root_disk`. The harness stays available.
 
+## The memory of the host
+
+The smallest supported host has 2 GiB of memory. This value is a calculation:
+no test ran on such a host. Use 4 GiB or more when you can.
+
+The app limits the memory that the open requests of all machine agents hold
+together (`held_mib` in section 7). The default depends on the memory of the
+host:
+
+| Memory of the host | Default of `held_mib` |
+|---|---|
+| 2 GiB | 170 |
+| 3 GiB | 341 |
+| 4 GiB or more | 512 |
+
+Linux reports a little less memory than the host has. So the real default can
+be up to 20 MiB lower. The app can use about 400 MiB more than `held_mib` for a
+short time. On a host with 2 GiB, run one machine and set `memory_mib` to 512.
+
 ## 1. Install Incus
 
 ```sh
@@ -261,7 +280,7 @@ guardrail.
 | `agent_files_gib` | 1 | The stored attachments of one agent. |
 | `install_files_gib` | 10 | The stored attachments of the install. |
 | `agent_uploads_per_hour` | 120 | The attachment uploads of one agent in one hour (runaway limit). |
-| `held_mib` | 512 | The memory that the open channel requests of all agents hold together. Past it, a request gets `rate_limited`. The app can use about 400 MiB more for a short time. |
+| `held_mib` | 128 to 512, from the memory of the host | The memory that the open channel requests of all agents hold together. The default is a sixth of the memory above 1 GiB. A lower memory limit of the app container counts as the memory of the host. One agent can hold half of it. Past a limit, a request gets `rate_limited`. The app can use about 400 MiB more for a short time. |
 
 ## 8. Check the install
 

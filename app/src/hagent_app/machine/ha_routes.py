@@ -41,6 +41,7 @@ from hagent_app.machine.ha_api import (
     split_target,
     state_data,
 )
+from hagent_app.tools.store_tools import UNFILTERED_EVENT_TYPES
 
 if TYPE_CHECKING:
     from hagent_app.ha.client import HAClient, Subscription
@@ -73,8 +74,8 @@ WS_CODES: Mapping[str, str] = {
 MAX_SUBSCRIPTIONS = 200
 # The open WebSocket connections of one agent. aiohttp holds at most one
 # message of each connection before the app reads it, and gives no count of its
-# bytes. So each connection holds the size of one message in the count of all
-# agents. With 16 connections, one agent does not fill that count.
+# bytes. So each connection holds the size of one message in the share of the
+# agent and in the count of all agents.
 MAX_WEBSOCKETS = 16
 # The commands of one message between two pauses: other requests run then.
 COMMANDS_PER_PAUSE = 100
@@ -245,7 +246,7 @@ class HARoutes:
         self._websockets += 1
         bodies = request.app[BODIES]
         try:
-            with Bodies(total=bodies.total).hold() as reserve:
+            with Bodies(bodies.share).hold(reserve=True) as reserve:
                 reserve.resize(MAX_COMMAND_BYTES)
                 return await self._serve(request, agent_id, bodies)
         except BodyError as err:
@@ -297,6 +298,8 @@ class _Session:
         self._send_lock = asyncio.Lock()
         # The entity filter of each ``subscribe_entities`` (None: each).
         self._wanted: dict[int, set[str] | None] = {}
+        # The tasks that tell the machine about a refused subscription.
+        self._refusals: set[asyncio.Task[None]] = set()
         # The task that ends the subscriptions after a queue overflow.
         self._overflow: asyncio.Task[None] | None = None
 
@@ -357,6 +360,7 @@ class _Session:
         self._subs.clear()
         if self._overflow is not None:
             await gather_quietly(self._overflow)
+        await gather_quietly(*self._refusals)
         if self._sender is not None:
             await gather_quietly(self._sender)
         with contextlib.suppress(Exception):
@@ -441,6 +445,11 @@ class _Session:
     ) -> None:
         if not isinstance(msg_id, int):
             raise HAFailure("bad_request", "a subscription needs an integer id")
+        if event_type is not None and not isinstance(event_type, str):
+            raise HAFailure("bad_request", "event_type must be a text")
+        if event_type in UNFILTERED_EVENT_TYPES:
+            msg = f"HA refuses a subscription to {event_type} events with no filter"
+            raise HAFailure("bad_request", msg)
         if len(self._subs) >= MAX_SUBSCRIPTIONS:
             msg = f"more than {MAX_SUBSCRIPTIONS} subscriptions on one connection"
             raise HAFailure("rate_limited", msg)
@@ -459,9 +468,17 @@ class _Session:
             except asyncio.QueueFull:
                 self._overflowed()
 
+        def refused(sub: Subscription, err: HAError) -> None:
+            # The result of the subscribe has the lock first, if it waits.
+            task = asyncio.create_task(self._end_refused(msg_id, sub, err))
+            self._refusals.add(task)
+            task.add_done_callback(self._refusals.discard)
+
         try:
             sub = await self._ha.subscribe_events(
-                handler, "state_changed" if entities else (event_type or None)
+                handler,
+                "state_changed" if entities else (event_type or None),
+                on_refused=refused,
             )
         except HATooLargeError as err:
             raise HAFailure("too_large", str(err)) from None
@@ -491,6 +508,18 @@ class _Session:
                 await self._send_unlocked(
                     {"id": msg_id, "type": "event", "event": {"a": added}}
                 )
+
+    async def _end_refused(self, msg_id: int, sub: Subscription, err: HAError) -> None:
+        """HA refused a subscription after a connect: the machine gets an
+        error result for its ID (section 4.2)."""
+        async with self._send_lock:
+            if self._subs.get(msg_id) is not sub:
+                return
+            del self._subs[msg_id]
+            self._wanted.pop(msg_id, None)
+            text = f"HA refused the subscription: {err}"[:300]
+            with contextlib.suppress(Exception):
+                await self._send_unlocked(_error_result(msg_id, "upstream_error", text))
 
     def _overflowed(self) -> None:
         """The event queue is full: end each subscription once (section 4.2)."""

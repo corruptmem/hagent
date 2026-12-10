@@ -2666,6 +2666,15 @@ async def test_admin_event_subscription_is_strict(h: Harness) -> None:
     }
     result = await h.call(agent, "self.create", {"kind": "trigger", "spec": spec})
     assert result.error_code == "invalid_spec"
+    # HA refuses these (TASK-210.31).
+    for event_type, code in (
+        ("state_reported", "event_not_permitted"),
+        (["a"], "invalid_spec"),
+        (7, "invalid_spec"),
+    ):
+        bad = {"type": "event", "event_type": event_type}
+        result = await h.call(agent, "self.create", {"kind": "trigger", "spec": bad})
+        assert result.error_code == code
 
 
 async def test_state_cache_resync_permits_calls_again(h: Harness) -> None:

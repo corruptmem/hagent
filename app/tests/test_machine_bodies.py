@@ -36,6 +36,7 @@ from hagent_app.machine.bodies import (
     Total,
 )
 from hagent_app.machine.channel import ChannelServer, ChannelServices
+from hagent_app.machine.config import MAX_HELD_MIB, MIN_HELD_MIB
 from helpers.fake_incus import short_dir
 from helpers.providers_env import ProvidersEnv
 from helpers.wait import wait_until
@@ -437,13 +438,109 @@ async def test_the_limits_of_an_open_channel(env: Env) -> None:
             second.resize(limit + 1)
     with env.models.hold() as a, env.bodies.hold() as b, other.hold() as c:
         a.resize(256 * MIB)
-        b.resize(128 * MIB)
-        c.resize(128 * MIB)
-        with pytest.raises(BodyError, match="of all agents") as info:
-            c.resize(128 * MIB + 1)
+        # Half of the total for one agent, but a small request passes.
+        with pytest.raises(BodyError, match="of the agent") as info:
+            b.resize(bodies_module.SMALL_BYTES + 1)
         assert info.value.code == "rate_limited"
-        assert env.total.held == 512 * MIB
+        b.resize(bodies_module.SMALL_BYTES)
+        b.resize(0)
+        # Alone in its count, so only the total can refuse it.
+        c.resize(128 * MIB)
+        with Bodies(env.total.share("c" * 32)).hold() as d:
+            d.resize(128 * MIB)
+            with pytest.raises(BodyError, match="of all agents") as info:
+                d.resize(128 * MIB + 1)
+            assert info.value.code == "rate_limited"
+            assert env.total.held == 512 * MIB
     assert env.total.held == 0
+    assert ha_routes.MAX_WEBSOCKETS == 16
+
+
+async def test_all_counts_of_one_agent_have_one_limit(env: Env) -> None:
+    """S1: the traces, the ``mcp`` answers and the WebSockets count in the
+    share too. Other agents keep their half."""
+    share = env.total.share(AGENT)
+    assert env.bodies.share is env.models.share is share
+    assert share.limit == 256 * MIB
+    with (
+        env.models.hold() as model,
+        env.bodies.hold() as command,
+        Bodies(share).hold() as trace,
+        Bodies(share).hold(reserve=True) as socket,
+    ):
+        model.resize(120 * MIB)
+        command.resize(100 * MIB)
+        trace.resize(31 * MIB)
+        socket.resize(4 * MIB)
+        assert share.held == 255 * MIB
+        for hold in (model, command, trace):
+            with pytest.raises(BodyError, match="of the agent"):
+                hold.resize(hold.size + 2 * MIB)
+        with (
+            Bodies(share).hold(reserve=True) as second,
+            pytest.raises(BodyError, match="of the agent"),
+        ):
+            second.resize(4 * MIB)
+        with Bodies(env.total.share(OTHER)).hold() as other:
+            other.resize(256 * MIB)
+    assert (share.held, share.reserved, env.total.held) == (0, 0, 0)
+
+
+@pytest.mark.parametrize("held_mib", [MIN_HELD_MIB, MAX_HELD_MIB])
+def test_one_agent_can_send_the_largest_model_call(held_mib: int) -> None:
+    """32 MiB of DEL and 1,000,000 values, with each WebSocket open."""
+    total = Total(held_mib * MIB)
+    share = total.share(AGENT)
+    largest = 6 * 32 * MIB + 16 * json_text.MAX_VALUES
+    with contextlib.ExitStack() as stack:
+        for _ in range(ha_routes.MAX_WEBSOCKETS):
+            stack.enter_context(Bodies(share).hold(reserve=True)).resize(4 * MIB)
+        call = stack.enter_context(Bodies(share, total.limit // 2).hold())
+        call.resize(32 * MIB)
+        call.resize(largest)
+        # It is not alone next to another large request.
+        with Bodies(share).hold() as other, pytest.raises(BodyError):
+            other.resize(MIB)
+    assert total.held == share.reserved == 0
+    # With another agent, a call with no text that grows still passes.
+    with (
+        Bodies(total.share(OTHER)).hold(reserve=True) as socket,
+        Bodies(share).hold() as call,
+    ):
+        socket.resize(4 * MIB)
+        call.resize(32 * MIB + 16 * json_text.MAX_VALUES)
+
+
+async def test_an_upload_that_stops_ends(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """S1: its bytes stayed until the agent closed the connection. A slow
+    upload with new parts goes on."""
+    assert bodies_module.IDLE_SECONDS == 30
+    monkeypatch.setattr(bodies_module, "IDLE_SECONDS", 0.4)
+
+    async def stops() -> AsyncIterator[bytes]:
+        yield b" " * MIB
+        await asyncio.Event().wait()
+
+    async def slow() -> AsyncIterator[bytes]:
+        for part in (b'{"a"', b": ", b'"b', b'"', b"}"):
+            yield part
+            await asyncio.sleep(0.15)
+
+    for path in ("/messages", HA_CALL, CHAT):
+        async with (
+            asyncio.timeout(10),
+            env.session() as session,
+            session.post(URL + path, data=stops()) as answer,
+        ):
+            assert answer.status == 400
+            body = await answer.json()
+            code, text = _refusal(path, body, answer.headers)
+        assert code == "bad_request"
+        assert "no new part of the body" in text
+        assert env.total.held == 0
+    assert (await env.call("POST", "/requests", slow()))[0] == 201
 
 
 async def test_all_agents_have_one_limit_together(env: Env) -> None:
@@ -472,11 +569,15 @@ async def test_all_agents_have_one_limit_together(env: Env) -> None:
 async def test_the_websockets_count_with_all_agents(env: Env) -> None:
     """aiohttp holds an unfinished message of 4 MiB, and no count shows it."""
     await env.open_other()
-    env.total.limit = 8 * MIB
+    env.total.limit = 16 * MIB
     url = f"{URL}/ha/api/websocket"
     async with env.session() as first, env.session(OTHER) as second:
         sockets = [await first.ws_connect(url) for _ in range(2)]
         assert (env.total.held, env.bodies.held) == (8 * MIB, 0)
+        # Half of the total is the limit of one agent.
+        async with first.get(url) as answer:
+            assert answer.status == 429
+        env.total.limit = 8 * MIB
         async with second.get(url) as answer:
             assert answer.status == 429
             assert (await answer.json())["code"] == "rate_limited"
@@ -752,7 +853,7 @@ async def test_the_lines_of_an_sse_event_need_only_their_bytes() -> None:
 async def test_the_mcp_answers_count_with_all_agents(mcp: Mcp) -> None:
     total = mcp.endpoints._total
     total.limit = MIB
-    with Bodies(total=total).hold() as other:
+    with Bodies(total.share(OTHER)).hold() as other:
         other.resize(MIB)
         mcp.answer = lambda: web.Response(body=b"[" + b" " * 100_000 + b"]")
         with pytest.raises(endpoint.EndpointError, match="of all agents"):

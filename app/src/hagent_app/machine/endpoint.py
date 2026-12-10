@@ -100,7 +100,7 @@ class Endpoints:
             msg = "the agent has no mcp port"
             raise EndpointBusyError(msg)
         answers = self._answers.setdefault(
-            agent_id, _Answers(Bodies(total=self._total))
+            agent_id, _Answers(Bodies(self._total.share(agent_id)))
         )
         if answers.calls >= MAX_MCP_CALLS:
             msg = f"more than {MAX_MCP_CALLS} requests to the mcp port are open"

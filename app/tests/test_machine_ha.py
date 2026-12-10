@@ -24,6 +24,7 @@ from hagent_app.machine import ha_api, ha_routes
 from hagent_app.machine.channel import ChannelServer, ChannelServices
 from hagent_app.machine.ha_api import HAGateway, HAServices, event_passes
 from hagent_app.tools.scope import agent_scope
+from helpers.fake_ha import FakeCommandError
 from helpers.fake_incus import short_dir
 from helpers.tools import Harness, harness
 from helpers.wait import wait_until
@@ -461,6 +462,57 @@ async def test_an_ha_failure_in_subscribe_keeps_the_connection(
         assert result["error"]["code"] == "home_assistant_error"
         await ws.send_json({"id": 2, "type": "ping"})
         assert await ws.receive_json() == {"id": 2, "type": "pong"}
+
+
+async def test_a_subscription_that_ha_refuses_later_ends_with_an_error(
+    env: Env,
+) -> None:
+    """B1: the agent had ``success: true`` and got no events."""
+
+    def refuse(_ha: Any, msg: dict[str, Any]) -> None:
+        if msg.get("event_type") == "timer.finished":
+            raise FakeCommandError("unauthorized", "Unauthorized")
+
+    connector = aiohttp.UnixConnector(path=str(env.sock))
+    async with (
+        aiohttp.ClientSession(connector=connector) as session,
+        session.ws_connect(f"{URL}/ha/api/websocket") as ws,
+    ):
+        await _auth(ws)
+        for msg_id, event_type in ((1, "timer.finished"), (2, "state_changed")):
+            command = {"id": msg_id, "type": "subscribe_events"}
+            await ws.send_json({**command, "event_type": event_type})
+            assert (await _result(ws, msg_id))["success"] is True
+        env.h.ha.handlers["subscribe_events"] = refuse
+        count = env.h.client.connect_count
+        await env.h.ha.restart()
+        env.h.ha.up()
+        ended = await asyncio.wait_for(_result(ws, 1), 5)
+        assert ended["success"] is False
+        assert ended["error"]["code"] == "home_assistant_error"
+        assert "HA refused the subscription: unauthorized" in ended["error"]["message"]
+        # The other subscription works, and HA is back for all agents.
+        await wait_until(lambda: env.h.client.connect_count == count + 1)
+        await wait_until(lambda: not env.h.registry.stale)
+    del env.h.ha.handlers["subscribe_events"]
+
+
+async def test_a_subscription_that_ha_never_accepts_does_not_reach_ha(
+    env: Env,
+) -> None:
+    connector = aiohttp.UnixConnector(path=str(env.sock))
+    async with (
+        aiohttp.ClientSession(connector=connector) as session,
+        session.ws_connect(f"{URL}/ha/api/websocket") as ws,
+    ):
+        await _auth(ws)
+        for msg_id, bad in enumerate(("state_reported", 7, 0, False, {}, ["a"]), 1):
+            command = {"id": msg_id, "type": "subscribe_events", "event_type": bad}
+            await ws.send_json(command)
+            result = await _result(ws, msg_id)
+            assert result["success"] is False
+            assert result["error"]["code"] == "invalid_format"
+    assert env.h.ha.commands_of("subscribe_events") == []
 
 
 async def test_a_slow_reader_loses_its_subscriptions_once(

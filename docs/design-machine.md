@@ -605,7 +605,8 @@ Rules:
     shape. The channel keeps the `event:` line of each Anthropic frame,
     because the Anthropic SDK drops frames without it.
   - HA WebSocket subscription: the channel ends the subscription with a
-    result message `success: false`.
+    result message `success: false`. This also occurs when HA refuses the
+    subscription after HA starts again.
 - **The HA REST error body** is `{"message": "<text>", "code": "<code>"}`.
   HA Core sends `{"message": ...}` and adds the optional field `code`
   (`HomeAssistantView.json_message`, checked in HA Core 2026.10 by
@@ -786,7 +787,7 @@ WebSocket (`/ha/api/websocket`):
 | `get_states` | As `GET /ha/api/states`. | filter |
 | `get_services` | As `GET /ha/api/services`. | filter |
 | `call_service` (with `return_response`) | `{"context", "response"?}` | the full service check |
-| `subscribe_events` (with or without `event_type`) | Events. | each event is filtered (below) |
+| `subscribe_events` (with or without `event_type`) | Events. `invalid_format` for an `event_type` that is not a text, and for `state_reported`: HA refuses it. | each event is filtered (below) |
 | `subscribe_entities` | State changes in the compressed HA form. | filter |
 | `unsubscribe_events` | Result. | own subscriptions only |
 | `config/entity_registry/list`, `config/device_registry/list`, `config/area_registry/list` | The registry entries. | entities in the read scope, and the devices and areas of those entities |
@@ -2008,8 +2009,9 @@ reports an error. The outer shell reads the state after a stop error.
 | Open channel requests | 256 | channel server | `rate_limited` |
 | Channel request body | 32 MiB on `/llm/...` and `/otel/...`, 4 MiB on each other JSON path and for one HA WebSocket message | channel server | `too_large`; the WebSocket closes |
 | Values of one JSON body | 1,000,000 on `/llm/...`, 100,000 on each other JSON path; 100 levels; 400 characters for one number | channel server | `bad_request` |
-| Held bodies of one agent (section 18.6) | 256 MiB for the model calls, 128 MiB for all other requests. One request alone always fits. | channel server | `rate_limited` |
-| Held bodies of all agents together (section 18.6) | 512 MiB (`machine.held_mib`). A request that holds at most 64 KiB always fits, and so does one that is alone in the app. | channel server, MCP client of the app | `rate_limited`; `agent_error` for an `mcp` answer; a trace request is dropped with a `200` |
+| Wait for the next part of a request body | 30 s | channel server | `bad_request` |
+| Held bodies of one agent (section 18.6) | Half of the limit for all agents, for all its requests and WebSockets together. Also half for the model calls, and a quarter for all other requests. With 512 MiB: 256, 256 and 128 MiB. One request alone always fits. | channel server, MCP client of the app | `rate_limited` |
+| Held bodies of all agents together (section 18.6) | 128 to 512 MiB, from the memory of the host (`machine.held_mib` sets another value). A request that holds at most 64 KiB always fits, and so does one that is alone in the app. | channel server, MCP client of the app | `rate_limited`; `agent_error` for an `mcp` answer; a trace request is dropped with a `200` |
 | One command to HA | less than 4 MiB of ASCII JSON, for each harness | HA client of the app | `too_large` |
 | Model calls running at the same time | 16 | channel server | `rate_limited` |
 | HA calls | 600 in 60 s | channel server | `rate_limited` |
@@ -3145,15 +3147,31 @@ option for each one:
 - **Memory of the JSON bodies (TASK-210.31).** `machine/bodies.py` reads the
   JSON body of each channel path, except `/otel/`. It counts the values and
   the depth before the parse. Each agent has two counts of held bytes: one
-  for its model calls (256 MiB) and one for all other requests (128 MiB). So
-  large open model calls do not stop its HA calls. The rules of a count:
-  - One more count covers all agents together (512 MiB, the option
+  for its model calls and one for all other requests. The rules of a count:
+  - One more count, the **Total**, covers all agents together (the option
     `machine.held_mib`). It also has the trace bodies, the answers of the
-    `mcp` port and the open HA WebSocket connections. The two counts of one agent have 384 MiB, so one agent cannot
-    fill it with these requests alone. A request that holds at most 64 KiB
-    always fits this count. A parsed text counts 4 times, so this is a text of
-    at most 16 KiB. So the small requests of an agent pass while other
-    agents fill the count.
+    `mcp` port and the open HA WebSocket connections.
+  - The **share** is the sum of all these counts for one agent. Its limit is
+    half of the Total. So one agent cannot take the memory of the others.
+  - The limit of the model calls is half of the Total, and the limit of the
+    other requests is a quarter. With a Total of 512 MiB, these are 256 MiB and
+    128 MiB.
+  - A request that holds at most 64 KiB always fits the share and the Total. A
+    parsed text counts 4 times, so this is a text of at most 16 KiB. So the
+    small requests of an agent pass while its model calls or other agents fill
+    the count.
+  - Half of the Total is enough for the largest model call when the Total is
+    512 MiB. The worst call has 32 MiB of DEL and 1,000,000 values. It counts
+    with 208 MiB (see the dump below).
+  - With a smaller Total, the worst call is larger than the share. It still
+    passes when the agent has no other large request open. The open WebSockets
+    of the agent do not count as other requests for this rule. Another agent
+    with a large request or an open WebSocket can stop the worst call. A call
+    with text that does not grow needs at most 48 MiB. It fits the share of the
+    smallest default (64 MiB).
+  - An upload ends with `bad_request` after 30 s with no new part. Before, its
+    bytes counted until the agent closed the connection. An agent that sends
+    one byte in each 30 s can still hold its share.
   - A body counts with the bytes that arrived. A parsed command then counts
     with 130 bytes for each value and 4 bytes for each byte of its text,
     until its request ends.
@@ -3187,9 +3205,28 @@ option for each one:
   call closed the HA connection of all agents. `HAClient.command` now makes the
   text first. At 4 MiB or more, it sends nothing and raises
   `HATooLargeError`. The channel and the tool executor answer `too_large`, so
-  a code agent and a pipeline get the same code. A subscription that fails
-  does not stay in the client. Before, the client sent it again at each
-  connect, and the connect failed each time.
+  a code agent and a pipeline get the same code.
+
+  All agents share one HA connection, and the client subscribes again after
+  each connect. Before, one subscription that HA refused closed the connection
+  each time, and no agent got HA back. The rules now:
+
+  - HA can refuse a subscription during the call or after a connect. The client
+    then drops only this one. After a connect, it tells the owner.
+  - A call that raises leaves nothing in the client. This includes a late
+    answer and a cancel.
+  - A connection error or a timeout in the setup closes the connection, as
+    before. No subscription gets lost. The wait before the next connect starts
+    at 1 s and doubles up to 30 s.
+  - The channel sends a result with `success: false` for the ID. It refuses
+    `state_reported` and an `event_type` that is not a text before HA sees them.
+  - The scheduler logs the refusal and continues with the other triggers. The
+    trigger stays in the database. Its last event has the outcome `denied` and
+    the detail `ha_refused: ...`, and the Triggers view shows the outcome. The
+    scheduler tries once more at each connect.
+  - The state cache and the registry stay not current until HA accepts their
+    subscription. They try again with the retry of a failed load. The scope
+    checks refuse each call that needs this data.
 
   After a refusal, aiohttp reads the rest of the body. It also unpacks the
   rest of a gzip body: 4 MiB on the wire can be 4 GiB. So the app closes the
@@ -3254,13 +3291,14 @@ option for each one:
 
   One string still stops the event loop for the time of its parse or its
   dump, because Python holds the interpreter lock for one string. The longest
-  measured stop for one string is 0.68 s, for 31 MiB of DEL.
+  measured stop for one string is 0.68 s, for 31 MiB of DEL. This stop is
+  accepted (decision of 2026-12-10). One large text of the app is in the parse
+  at a time, so the stops of many agents do not add up in one stop.
 
   aiohttp gives no count of the bytes of an unfinished WebSocket message. So
-  each open HA WebSocket holds 4 MiB, the size of one message, in the count of
-  all agents. An agent can have 16 connections. With its two counts, this is
-  448 MiB, so one agent cannot fill the count in this way. An upgrade past the
-  limit gets `rate_limited`.
+  each open HA WebSocket holds 4 MiB, the size of one message, in the share of
+  the agent and in the Total. An agent can have 16 connections. An upgrade past
+  a limit gets `rate_limited`.
 
   These parts are not in the count:
 
@@ -3272,8 +3310,14 @@ option for each one:
   - The part of an SSE event that did not arrive in full: at most 8 MiB for each
     of the 8 requests to the `mcp` port of an agent.
 
-  The default of 512 MiB is for a small HA host with 4 GiB of memory. The
-  largest measured use is 891 MiB, for 3 agents with the mix.
+  The app calculates the default of the Total from the memory of the host: a
+  sixth of the memory above 1 GiB, at least 128 MiB and at most 512 MiB. This is
+  512 MiB for 4 GiB and 170 MiB for 2 GiB. When the container has a lower memory
+  limit (cgroup), the app uses that limit. An explicit `machine.held_mib` wins.
+
+  The measurements above used a Total of 512 MiB and no share limit. The largest
+  measured use is 891 MiB, for 3 agents with the mix. No measurement exists for
+  a host with 2 GiB.
 - **WebSocket.** The HA WebSocket has the trace context of its upgrade
   request. Each command on the connection has this context. An agent that
   wants the trace of one turn opens a connection for the turn, or uses the

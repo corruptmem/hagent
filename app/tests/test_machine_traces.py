@@ -1203,7 +1203,7 @@ async def test_a_trace_past_the_limit_of_all_agents_is_dropped(
     monkeypatch.setattr(bodies, "SMALL_BYTES", 0)
     total = env.total
     total.limit = 1000
-    with Bodies(total=total).hold() as other:
+    with Bodies(total.share("o" * 32)).hold() as other:
         other.resize(1000)
         answer = await env.send(span(1))
         assert answer.partial_success.error_message == (

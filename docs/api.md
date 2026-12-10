@@ -7768,6 +7768,11 @@ TASK-160. The route `api/inspect/schedules` is gone (404).
   ID in `agent.toml` of a code agent, else `null`.
 - `next_due_at` is the next run of an enabled time trigger, else `null`.
 - `last_run` is for a time trigger, `last_event` for an event trigger.
+- When HA refuses the event type of a trigger, `last_event` has the outcome
+  `denied` and a `detail` that starts with `ha_refused:`. The trigger stays
+  enabled and gets no events. The app tries again at each connect to HA. The
+  answers of `self.create`, `self.update` and `self.list` then have `error`
+  with the reason in the trigger.
 - `runs` and `events` list the newest 50 trigger runs and events (design
   section 12). A run of a conversation delivery has the source `review`.
   Runs of the minimum wake-up from before TASK-160 have no `item_id`.

@@ -11,15 +11,19 @@ reader of this module:
 4. counts the parsed value as held bytes until the request ends.
 
 ``Bodies`` is one count of one agent. Each agent has one for its model calls
-and one for all other requests. So large open model calls do not stop its HA
-calls. The traces and the answers of the ``mcp`` port have their own counts.
+and one for all other requests. The traces and the answers of the ``mcp`` port
+have their own counts. ``Share`` is the sum of all counts of one agent, and
+half of the total is its limit: one agent cannot take the memory of the others.
 ``Total`` is the count of all agents together, and the turn of the app to
 parse.
 
 A request past a limit gets ``rate_limited``. A request that is alone in a
 count always fits that count, so no legitimate body gets a refusal for ever.
-A small request (``SMALL_BYTES``) always fits the total, so a hostile agent
-cannot stop the small requests of the other agents.
+The open HA WebSockets of the same agent do not change this: they stay open, so
+the agent cannot wait for their end. A small request (``SMALL_BYTES``) always
+fits the share and the total. So a hostile agent cannot stop the small requests
+of the other agents, and large open model calls do not stop the HA calls of
+their agent.
 
 Each refusal is a ``BodyError``. Each path puts it into its own error shape
 (design-machine section 4).
@@ -29,6 +33,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import weakref
 from collections.abc import AsyncIterator, Iterator
 from typing import Any, Final
 
@@ -45,16 +50,21 @@ MAX_BODY_BYTES = 32 * MIB
 # limit for a WebSocket message.
 MAX_COMMAND_BYTES = 4 * MIB
 MAX_COMMAND_VALUES = 100_000
-# The bytes that the open requests of one agent hold together: the model
-# calls, and all other requests.
-MAX_MODEL_HELD_BYTES = 256 * MIB
-MAX_HELD_BYTES = 128 * MIB
-# The bytes that the requests of all agents hold together (the default of
-# ``machine.held_mib``). It is more than the two counts of one agent, so one
-# agent with only these requests cannot use all of it.
+# The bytes that the requests of all agents hold together: the largest default
+# of ``machine.held_mib`` (``config.default_held_mib``).
 MAX_TOTAL_BYTES = 512 * MIB
-# A request that holds at most this always fits the total. The 256 open
-# requests of one agent can pass the total by 16 MiB in this way.
+# The parts of the total: the sum of all counts of one agent, its model calls,
+# and each other count of it. With 512 MiB, half is enough for the largest model
+# call: 32 MiB of text that grows 6 times, and 16 bytes for each of 1,000,000
+# values, is 208 MiB.
+SHARE_PART = 2
+MODEL_PART = 2
+OTHER_PART = 4
+# The longest wait for the next part of a body. The bytes of an upload count
+# until it ends, so an upload that stops must end.
+IDLE_SECONDS = 30.0
+# A request that holds at most this always fits the share and the total. The
+# 256 open requests of one agent can pass them by 16 MiB in this way.
 SMALL_BYTES = 64 * 1024
 # The memory of one parsed value (measured: 80 to 130 bytes), and the most
 # bytes of memory for one byte of text (a string with one emoji needs 4
@@ -78,25 +88,36 @@ class BodyError(Exception):
 
 
 class Hold:
-    """The held bytes of one request or one WebSocket command."""
+    """The held bytes of one request or one WebSocket command. With
+    ``reserve``, the bytes of an open WebSocket connection."""
 
-    def __init__(self, bodies: Bodies) -> None:
+    def __init__(self, bodies: Bodies, *, reserve: bool = False) -> None:
         self._bodies = bodies
+        self._reserve = reserve
         self.size = 0
 
     def resize(self, size: int) -> None:
         """Hold ``size`` bytes from now. Raise ``BodyError`` when the agent
         or all agents then hold too much."""
-        bodies, total = self._bodies, self._bodies.total
-        others, rest = bodies.held - self.size, total.held - self.size
+        bodies, share, total = self._bodies, self._bodies.share, self._bodies.total
+        others, own = bodies.held - self.size, share.held - self.size
+        rest = total.held - self.size
         if size > self.size:
-            if others and others + size > bodies.limit:
+            # What the agent holds when the request is alone.
+            idle = 0 if self._reserve else share.reserved
+            large = size > SMALL_BYTES
+            if (others and others + size > bodies.limit) or (
+                large and own > idle and own + size > share.limit
+            ):
                 msg = "the open requests of the agent hold too much memory"
                 raise BodyError("rate_limited", msg)
-            if rest and size > SMALL_BYTES and rest + size > total.limit:
+            if large and rest > idle and rest + size > total.limit:
                 msg = "the open requests of all agents hold too much memory"
                 raise BodyError("rate_limited", msg)
-        bodies.held, total.held = others + size, rest + size
+        bodies.held, share.held = others + size, own + size
+        total.held = rest + size
+        if self._reserve:
+            share.reserved += size - self.size
         self.size = size
 
     async def parse(self, raw: bytes | bytearray, *, constants: bool = False) -> Any:
@@ -116,16 +137,43 @@ class Total:
         self.limit = limit
         self.held = 0
         self.lock = asyncio.Lock()
+        # A share lives as long as a count of its agent.
+        self._shares: weakref.WeakValueDictionary[str, Share] = (
+            weakref.WeakValueDictionary()
+        )
+
+    def share(self, agent_id: str) -> Share:
+        """The one share of ``agent_id``."""
+        found = self._shares.get(agent_id)
+        if found is None:
+            found = self._shares[agent_id] = Share(self)
+        return found
+
+
+class Share:
+    """The sum of all counts of one agent. ``reserved`` is the part of its
+    open WebSocket connections."""
+
+    def __init__(self, total: Total) -> None:
+        self.total = total
+        self.held = 0
+        self.reserved = 0
+
+    @property
+    def limit(self) -> int:
+        return self.total.limit // SHARE_PART
 
 
 class Bodies:
-    """One count of held bytes of an agent, and its turn to parse. Without
-    ``total``, the count stands alone (tests)."""
+    """One count of held bytes of an agent, and its turn to parse. The default
+    limit is a quarter of the total. Without ``share``, the count stands alone
+    (tests)."""
 
-    def __init__(self, limit: int = MAX_HELD_BYTES, total: Total | None = None) -> None:
-        self.limit = limit
+    def __init__(self, share: Share | None = None, limit: int | None = None) -> None:
+        self.share = share or Share(Total())
+        self.total = self.share.total
+        self.limit = self.total.limit // OTHER_PART if limit is None else limit
         self.held = 0
-        self.total = total or Total()
         self._lock = asyncio.Lock()
 
     @contextlib.asynccontextmanager
@@ -142,8 +190,8 @@ class Bodies:
             yield
 
     @contextlib.contextmanager
-    def hold(self) -> Iterator[Hold]:
-        hold = Hold(self)
+    def hold(self, *, reserve: bool = False) -> Iterator[Hold]:
+        hold = Hold(self, reserve=reserve)
         try:
             yield hold
         finally:
@@ -192,7 +240,8 @@ async def read_body(request: web.Request, hold: Hold, max_bytes: int) -> bytearr
     """The body of a channel request. ``hold`` counts its bytes.
 
     It does not use ``request.read``: that function keeps the body until the
-    request ends."""
+    request ends. A body with no new part for ``IDLE_SECONDS`` is a
+    ``bad_request``: an SDK sends a request again after a 408."""
     too_large = BodyError(
         "too_large", f"the request body is above {max_bytes // MIB} MiB"
     )
@@ -201,7 +250,11 @@ async def read_body(request: web.Request, hold: Hold, max_bytes: int) -> bytearr
     body = bytearray()
     request.content.set_read_chunk_size(READ_BYTES)
     try:
-        while chunk := await request.content.readany():
+        while True:
+            async with asyncio.timeout(IDLE_SECONDS):
+                chunk = await request.content.readany()
+            if not chunk:
+                break
             if len(body) + len(chunk) > max_bytes:
                 raise too_large
             hold.resize(len(body) + len(chunk))
@@ -212,6 +265,9 @@ async def read_body(request: web.Request, hold: Hold, max_bytes: int) -> bytearr
         HttpProcessingError,
     ) as err:
         msg = f"the body does not unpack: {type(err).__name__}"
+        raise BodyError("bad_request", msg) from None
+    except TimeoutError:
+        msg = f"no new part of the body arrived for {IDLE_SECONDS:g} s"
         raise BodyError("bad_request", msg) from None
     return body
 

@@ -34,8 +34,8 @@ from hagent_app.machine.bodies import (
     BODIES,
     HOLD,
     MAX_BODY_BYTES,
-    MAX_MODEL_HELD_BYTES,
     MODEL_BODIES,
+    MODEL_PART,
     Bodies,
     BodyError,
     Hold,
@@ -297,8 +297,9 @@ class ChannelServer:
         )
         app[AGENT] = agent_id
         app[OPEN] = _Count()
-        app[BODIES] = Bodies(total=self._total)
-        app[MODEL_BODIES] = Bodies(MAX_MODEL_HELD_BYTES, self._total)
+        share = self._total.share(agent_id)
+        app[BODIES] = Bodies(share)
+        app[MODEL_BODIES] = Bodies(share, self._total.limit // MODEL_PART)
         app[MODEL_SLOTS] = asyncio.Semaphore(MAX_MODEL_CALLS)
         app.router.add_get("/self", self._self)
         app.router.add_get("/self/scope", self._self_scope)
@@ -312,9 +313,7 @@ class ChannelServer:
         if services.ui is not None:
             UiRoutes(services.ui, channel_error, lambda r: r.app[AGENT]).add(app)
         if services.traces is not None:
-            TraceRoutes(
-                services.traces, lambda r: r.app[AGENT], Bodies(total=self._total)
-            ).add(app)
+            TraceRoutes(services.traces, lambda r: r.app[AGENT], Bodies(share)).add(app)
         if services.messages is not None and services.inbox is not None:
             MessageRoutes(
                 services.messages,

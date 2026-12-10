@@ -12,6 +12,9 @@ The client runs a background task that keeps the connection open:
 - After each connect, it subscribes again to every registered subscription.
   Then it calls the connect listeners. The state cache uses a connect
   listener to load all states again.
+- When HA refuses a subscription after a connect, the client drops only that
+  one and tells its owner (``on_refused``). All agents share the connection,
+  so one bad subscription must not close it.
 
 Event handlers are plain functions. The reader task calls them in arrival
 order. A handler must be fast and must not block. A handler that needs I/O
@@ -39,6 +42,8 @@ _LOG = logging.getLogger(__name__)
 type Event = dict[str, Any]
 type EventHandler = Callable[[Event], None]
 type Listener = Callable[[], Awaitable[None]]
+# The owner of a subscription learns that HA refused it after a connect.
+type RefusedHandler = Callable[[Subscription, HAError], None]
 
 DEFAULT_TIMEOUT = 30.0
 HEARTBEAT = 30.0
@@ -99,10 +104,12 @@ class Subscription:
         client: HAClient,
         handler: EventHandler,
         event_type: str | None,
+        on_refused: RefusedHandler | None = None,
     ) -> None:
         self._client = client
         self.handler = handler
         self.event_type = event_type
+        self.on_refused = on_refused
         self.ha_id: int | None = None
 
     async def unsubscribe(self) -> None:
@@ -258,7 +265,11 @@ class HAClient:
     # Subscriptions
 
     async def subscribe_events(
-        self, handler: EventHandler, event_type: str | None = None
+        self,
+        handler: EventHandler,
+        event_type: str | None = None,
+        *,
+        on_refused: RefusedHandler | None = None,
     ) -> Subscription:
         """Register an event subscription and return it.
 
@@ -266,17 +277,24 @@ class HAClient:
         subscribes after the next connect. ``event_type=None`` means all
         events. If the connection closes during the subscribe, the client
         subscribes after the next connect, and this method does not raise.
+
+        When this method raises, the client keeps nothing: the caller has no
+        object to remove it with.
+
+        HA can refuse the subscription after a later connect. The client then
+        drops it and calls ``on_refused(subscription, error)`` before the
+        connect listeners. It is a plain function and must be fast, as a
+        handler.
         """
-        sub = Subscription(self, handler, event_type)
+        sub = Subscription(self, handler, event_type, on_refused)
         self._subs.append(sub)
         if self._ws is not None and not self._ws.closed:
             try:
                 await self._send_subscribe(sub)
             except HAConnectionError as err:
                 _LOG.info("subscribe deferred to the next connect: %s", err)
-            except HACommandError, HATooLargeError:
-                # HA never accepts it. Without this, each later connect sends
-                # it again, fails and closes the connection.
+            except BaseException:
+                # Refused, no answer in time, or a cancel.
                 self._subs.remove(sub)
                 raise
         return sub
@@ -313,6 +331,8 @@ class HAClient:
     async def _run(self) -> None:
         delay = self._backoff_initial
         while True:
+            # ``delay`` starts again only after a setup that worked. Else a
+            # setup that always fails would connect without a wait.
             try:
                 ws = await self._connect()
             except HAAuthError as err:
@@ -321,9 +341,9 @@ class HAClient:
             except (HAError, aiohttp.ClientError, OSError, TimeoutError) as err:
                 _LOG.warning("cannot connect to HA: %s", err)
             else:
-                delay = self._backoff_initial
-                await self._serve(ws)
-                continue
+                if await self._serve(ws):
+                    delay = self._backoff_initial
+                    continue
             await asyncio.sleep(delay)
             delay = min(delay * 2, self._backoff_max)
 
@@ -353,7 +373,10 @@ class HAClient:
         self.ha_version = reply.get("ha_version")
         return ws
 
-    async def _serve(self, ws: aiohttp.ClientWebSocketResponse) -> None:
+    async def _serve(self, ws: aiohttp.ClientWebSocketResponse) -> bool:
+        """Use the connection until it closes. Return true when its setup
+        worked."""
+        count = self.connect_count
         self._ws = ws
         self._next_id = 1
         self._by_ha_id.clear()
@@ -374,13 +397,18 @@ class HAClient:
                 await ws.close()
         _LOG.warning("connection to HA closed")
         await self._notify(self._disconnect_listeners)
+        return self.connect_count > count
 
     async def _on_connect(self, ws: aiohttp.ClientWebSocketResponse) -> None:
         try:
             for sub in list(self._subs):
                 # A subscribe_events call during setup subscribes on its own.
-                if sub.ha_id is None:
+                if sub.ha_id is not None or sub not in self._subs:
+                    continue
+                try:
                     await self._send_subscribe(sub)
+                except (HACommandError, HATooLargeError) as err:
+                    self._refused(sub, err)
             self.connect_count += 1
             self._connected.set()
             _LOG.info("connected to HA %s", self.ha_version)
@@ -388,6 +416,21 @@ class HAClient:
         except HAError, TimeoutError:
             _LOG.exception("setup after connect failed; reconnecting")
             await ws.close()
+
+    def _refused(self, sub: Subscription, err: HAError) -> None:
+        """Drop a subscription that HA refused, and tell its owner."""
+        if sub not in self._subs:
+            return  # The owner removed it during the subscribe.
+        self._subs.remove(sub)
+        _LOG.warning(
+            "HA refused the subscription to %.100r: %.300s", sub.event_type, err
+        )
+        if sub.on_refused is None:
+            return
+        try:
+            sub.on_refused(sub, err)
+        except Exception:
+            _LOG.exception("the owner of a refused subscription failed")
 
     async def _notify(self, listeners: list[Listener]) -> None:
         for listener in list(listeners):

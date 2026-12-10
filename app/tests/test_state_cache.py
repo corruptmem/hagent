@@ -11,6 +11,7 @@ from hagent_app.config import Config, ConfigError
 from hagent_app.ha import HAClient, StateCache
 from hagent_app.ha.client import HAError
 from hagent_app.ha.state_cache import StatesConfig
+from hagent_app.tools.registry import HARegistry
 from helpers.fake_ha import FakeCommandError, FakeHA, make_context
 from helpers.wait import wait_until
 
@@ -424,3 +425,69 @@ async def test_refresh_failures_log_a_warning_then_rate_limit(
     assert "failed 8 times" in warnings[-1]
     recovered = [r.getMessage() for r in records if r.levelno == logging.INFO]
     assert recovered == ["last_reported refresh works again after 9 failures"]
+
+
+# --------------------------------------- a refused subscription (TASK-210.31)
+
+
+def _refuse(event_type: str, fake_ha: FakeHA) -> None:
+    def handler(_ha: FakeHA, msg: dict[str, Any]) -> None:
+        if msg.get("event_type") == event_type:
+            raise FakeCommandError("unauthorized", "Unauthorized")
+
+    fake_ha.handlers["subscribe_events"] = handler
+
+
+async def test_a_cache_with_no_subscription_is_stale_until_ha_accepts_it(
+    fake_ha: FakeHA,
+    cache: StateCache,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """The states load, but no change arrives: the cache must not say that it
+    is current."""
+    monkeypatch.setattr("hagent_app.ha.state_cache.RETRY_FIRST_SECONDS", 0.05)
+    _refuse("state_changed", fake_ha)
+    await fake_ha.restart()
+    fake_ha.up()
+    await wait_until(lambda: cache._client.connect_count == 2)
+    await wait_until(lambda: len(fake_ha.commands_of("subscribe_events")) >= 4)
+    assert cache._client.connected
+    assert cache.stale
+    assert "the state cache gets no state changes from HA" in caplog.text
+    del fake_ha.handlers["subscribe_events"]
+    await wait_until(lambda: not cache.stale)
+    await fake_ha.set_state("light.one", "on")
+    await wait_until(lambda: cache.get("light.one").state == "on")  # type: ignore[union-attr]
+    assert fake_ha.connections_accepted == 2
+
+
+async def test_a_registry_with_a_refused_subscription_is_stale(
+    fake_ha: FakeHA, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The scope checks use the registry, so it must not be wrong in
+    silence."""
+    monkeypatch.setattr("hagent_app.tools.registry.RETRY_FIRST_SECONDS", 0.05)
+    client = HAClient(fake_ha.url, fake_ha.token, **FAST)
+    registry = HARegistry(client)
+    await registry.start()
+    await client.start()
+    try:
+        await wait_until(lambda: not registry.stale)
+        _refuse("area_registry_updated", fake_ha)
+        await fake_ha.restart()
+        fake_ha.up()
+        await wait_until(lambda: client.connect_count == 2 and registry.load_failed)
+        assert client.connected
+        assert registry.stale
+        assert not registry.synced
+        assert "no area_registry_updated events from HA" in caplog.text
+        del fake_ha.handlers["subscribe_events"]
+        await wait_until(lambda: not registry.stale)
+        count = registry.reload_count
+        await fake_ha.registry_updated("area")
+        await wait_until(lambda: registry.reload_count > count)
+        assert fake_ha.connections_accepted == 2
+    finally:
+        await registry.stop()
+        await client.stop()

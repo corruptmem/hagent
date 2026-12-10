@@ -64,6 +64,7 @@ from apscheduler.triggers.interval import IntervalTrigger
 from hagent_app.agents import Agent, AgentReader
 from hagent_app.common.author import change_author
 from hagent_app.common.reviews import REVIEW_KEY, TRIGGER_REVIEW, WAKE_UP_SOURCE
+from hagent_app.ha.client import HACommandError, HATooLargeError
 from hagent_app.harness.descriptor import Feature, has
 from hagent_app.http.events import ChangeEvent, ChangeEvents
 from hagent_app.own_writes import Classified, OwnWriteTracker
@@ -93,7 +94,7 @@ from hagent_app.tools.stores import (
 
 if TYPE_CHECKING:
     from hagent_app.app import AppContext
-    from hagent_app.ha.client import Subscription
+    from hagent_app.ha.client import HAError, Subscription
     from hagent_app.storage import Database
     from hagent_app.tools import ToolsComponent
 
@@ -108,6 +109,8 @@ type ConversationSink = Callable[[Agent, dict[str, Any]], Awaitable[None]]
 JOB_FUNC = "hagent_app.scheduler.component:fire_job"
 TICK_SECONDS = 0.5
 PRUNE_SECONDS = 3600.0
+# The wait before a new subscribe when HA did not answer the last one.
+SYNC_RETRY_SECONDS = 60
 _CATCH_UP_LIMIT = 100_000
 # The wait for the job store writer at the stop. It must stay below the
 # stop budget of a component (``app.COMPONENT_STOP_SECONDS``, 5 s).
@@ -326,6 +329,8 @@ class _Sub:
     # the buffer is held, and ``extra`` counts the changes that it dropped.
     held: bool = False
     extra: int = 0
+    # The reason why HA refused the event type, when a record has it.
+    refused: str | None = None
 
 
 class _CallObserver:
@@ -537,6 +542,12 @@ class SchedulerComponent:
         self._subs: dict[str, _Sub] = {}
         self._by_entity: dict[str, set[str]] = {}
         self._ha_subs: dict[str, Subscription] = {}
+        # The event types that HA refused, with the reason. The next connect
+        # tries them again.
+        self._refused: dict[str, str] = {}
+        # When the next tick subscribes again, after HA did not answer.
+        self._sync_at: float | None = None
+        self._listening = False
         self._ha_lock = asyncio.Lock()
         self._queue: asyncio.Queue[Mapping[str, Any]] = asyncio.Queue()
         self._tasks: set[asyncio.Task[Any]] = set()
@@ -591,6 +602,11 @@ class SchedulerComponent:
         await self._reconcile()
         await self._catch_up()
         self._scheduler.resume()
+        if not self._listening:
+            # Before the first subscribe, so that no refusal gets lost. The
+            # client has no call to remove a listener.
+            self._listening = True
+            ctx.ha.add_connect_listener(self._on_connect)
         for item in await self._db.run(store.list_items):
             if item.enabled and _is_event(item):
                 self._index(item)
@@ -626,6 +642,8 @@ class SchedulerComponent:
                 with contextlib.suppress(Exception):
                     await self._ctx.ha.unsubscribe(ha_sub)
         self._ha_subs.clear()
+        self._refused.clear()
+        self._sync_at = None
         if self._scheduler is not None:
             self._scheduler.shutdown(wait=False)
             self._scheduler = None
@@ -1236,6 +1254,9 @@ class SchedulerComponent:
             data["next_run_at"] = None if next_run is None else _iso(next_run)
         else:
             data["debounce_seconds"] = self._debounce(item.agent_id, item.spec)
+            refused = self._refused.get(event_type_of(item.spec))
+            if refused is not None and item.enabled:
+                data["error"] = f"HA refuses this event type: {refused}"
         return data
 
     async def list_public(self, agent_id: str, kind: str) -> list[dict[str, Any]]:
@@ -1495,8 +1516,12 @@ class SchedulerComponent:
                 if not ids:
                     del self._by_entity[entity_id]
 
-    async def _sync_ha(self) -> None:
-        """Hold one HA event subscription for each event type in use."""
+    async def _sync_ha(self, *, again: bool = False) -> None:
+        """Hold one HA event subscription for each event type in use.
+
+        HA can refuse an event type. That must not stop the other triggers
+        or the app start, so it is a log line and a ``denied`` event of each
+        trigger with the type. ``again`` tries the refused types again."""
         if self._ctx is None:
             return
         ha = self._ctx.ha
@@ -1506,10 +1531,72 @@ class SchedulerComponent:
             for event_type in list(self._ha_subs):
                 if event_type not in wanted:
                     await ha.unsubscribe(self._ha_subs.pop(event_type))
+            for event_type in set(self._refused) - wanted:
+                del self._refused[event_type]
             for event_type in sorted(wanted - set(self._ha_subs)):
-                self._ha_subs[event_type] = await ha.subscribe_events(
-                    self._on_event, event_type
+                if event_type in self._refused and not again:
+                    continue
+                try:
+                    self._ha_subs[event_type] = await ha.subscribe_events(
+                        self._on_event, event_type, on_refused=self._on_refused
+                    )
+                except TimeoutError:
+                    # The type can be good, so a later tick tries it again.
+                    self._sync_at = self._monotonic() + SYNC_RETRY_SECONDS
+                    _LOG.warning(
+                        "HA did not answer the subscription to %s events; the "
+                        "scheduler tries again in %d s",
+                        event_type,
+                        SYNC_RETRY_SECONDS,
+                    )
+                    break
+                except (HACommandError, HATooLargeError) as err:
+                    self._refused[event_type] = f"{err}"[:300]
+                    _LOG.error(
+                        "HA refuses the subscription to %s events: %s",
+                        event_type,
+                        self._refused[event_type],
+                    )
+                else:
+                    self._refused.pop(event_type, None)
+            await self._record_refused()
+
+    def _on_refused(self, ha_sub: Subscription, _err: HAError) -> None:
+        """HA refused a subscription after a connect. ``_on_connect`` comes
+        next: it tries once more and records the refusal."""
+        for event_type, found in list(self._ha_subs.items()):
+            if found is ha_sub:
+                del self._ha_subs[event_type]
+
+    async def _on_connect(self) -> None:
+        if self._ctx is not None:
+            # A task: a slow answer must not hold the other listeners.
+            self._spawn(self._sync_ha(again=True))
+
+    async def _record_refused(self) -> None:
+        """Record the refusal once for each trigger that gets no events. The
+        triggers view shows it as the last event of the trigger."""
+        rows = []
+        for sub in self._subs.values():
+            reason = self._refused.get(sub.event_type)
+            if reason is not None and sub.refused != reason:
+                rows.append(
+                    store.EventRow(
+                        subscription_id=sub.item_id,
+                        agent_id=sub.agent_id,
+                        event_type=sub.event_type,
+                        entity_id=None,
+                        context_id=None,
+                        origin="external",
+                        origin_agent_id=None,
+                        received_at=_iso(self._clock()),
+                        outcome="denied",
+                        detail=f"ha_refused: {reason}",
+                    )
                 )
+            sub.refused = reason
+        if rows:
+            await self._db.run(lambda c: store.insert_events(c, rows))
 
     def _on_event(self, event: Mapping[str, Any]) -> None:
         """The HA event handler. It must be fast, so it only queues."""
@@ -1529,6 +1616,9 @@ class SchedulerComponent:
             await asyncio.sleep(TICK_SECONDS)
             if self.tracker is not None:
                 self.handle_classified(self.tracker.tick())
+            if self._sync_at is not None and self._monotonic() >= self._sync_at:
+                self._sync_at = None
+                self._spawn(self._sync_ha())
             if self._monotonic() - last_prune > PRUNE_SECONDS:
                 last_prune = self._monotonic()
                 await self._prune()

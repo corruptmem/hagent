@@ -16,6 +16,7 @@ import re
 from dataclasses import dataclass
 from pathlib import Path
 
+from hagent_app.common.host_memory import memory_limit
 from hagent_app.machine.bodies import MAX_TOTAL_BYTES, MIB
 
 # A host path that goes into a ``raw.lxc`` mount entry and into device
@@ -23,6 +24,23 @@ from hagent_app.machine.bodies import MAX_TOTAL_BYTES, MIB
 SAFE_PATH = re.compile(r"^/[A-Za-z0-9/_.-]+$")
 # The size of the isolated user ID range of one machine (Incus default).
 IDMAP_SIZE = 65536
+
+# The default of ``held_mib``. The system, the app and a machine get 1 GiB first.
+# A sixth of the rest gives 512 MiB for 4 GiB and 170 MiB for 2 GiB. The real
+# peak of the app is higher than this count (design-machine section 18.6).
+MIN_HELD_MIB = 128
+MAX_HELD_MIB = MAX_TOTAL_BYTES // MIB
+_OTHER_USE_MIB = 1024
+_HELD_PART = 6
+
+
+def default_held_mib(memory: int | None) -> int:
+    """The default of ``held_mib`` for a host with ``memory`` bytes. The
+    minimum still takes one model call of 32 MiB with no text that grows, next
+    to the open WebSocket connections of its agent. An unknown memory gives the
+    minimum."""
+    free = 0 if memory is None else memory // MIB - _OTHER_USE_MIB
+    return min(max(free // _HELD_PART, MIN_HELD_MIB), MAX_HELD_MIB)
 
 
 @dataclass(frozen=True, slots=True)
@@ -82,7 +100,8 @@ class MachineConfig:
       ``agent_uploads_per_hour``: the limits of the attachments
       (design-machine section 5.7.8, TASK-210.16).
     - ``held_mib``: the memory that the open channel requests of all agents
-      hold together (design-machine section 18.6, TASK-210.31).
+      hold together (design-machine section 18.6, TASK-210.31). The default
+      0 calculates it from the memory of the host (``default_held_mib``).
     """
 
     incus_socket: str = "/var/lib/incus/unix.socket"
@@ -116,12 +135,14 @@ class MachineConfig:
     agent_files_gib: int = 1
     install_files_gib: int = 10
     agent_uploads_per_hour: int = 120
-    held_mib: int = MAX_TOTAL_BYTES // MIB
+    held_mib: int = 0
 
     def __post_init__(self) -> None:
         if self.idmap_end > 2**32 - 1:
             msg = "machine.idmap_base_first + idmap_slots * 65536 is above 2^32 - 1"
             raise ValueError(msg)
+        if not self.held_mib:
+            object.__setattr__(self, "held_mib", default_held_mib(memory_limit()))
         if not SAFE_PATH.match(self.root_dir):
             msg = f"machine.root_dir is not a safe absolute path: {self.root_dir!r}"
             raise ValueError(msg)
