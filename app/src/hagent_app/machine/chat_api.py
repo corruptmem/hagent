@@ -134,6 +134,8 @@ def chat_entries(
             if (trace_id := _trace_id(item_of(r.get("started_by")), r.get("trace")))
         ],
     )
+    # The loop takes the cursor out of each row, so read it first.
+    next_cursor = rows[-1]["cursor"] if more and rows else None
     entries: list[dict[str, Any]] = []
     last_at = None if older is None else older["created_at"]
     seen: set[str] = set()
@@ -192,7 +194,7 @@ def chat_entries(
     entries.reverse()
     return {
         "entries": entries,
-        "next_cursor": rows[-1]["cursor"] if more and rows else None,
+        "next_cursor": next_cursor,
     }
 
 
