@@ -295,8 +295,8 @@ Section 18.7 gives the build notes:
 - Before each tool call, it posts a step message with a short summary of
   the call (section 5.7.3).
 - For each other item of the chat, for example a trigger or a request
-  decision, it posts the text that ends the turn. The model can also end
-  the turn with no text (section 18.7).
+  decision, the model ends the turn with one message for the operator or
+  with nothing (section 18.7).
 - For an invocation item, it posts the result to
   `POST /inbox/<id>/result` (section 7.1).
 - It keeps the history of the chat in its machine
@@ -329,7 +329,8 @@ Section 18.7 gives the build notes:
 - The tool `shell` runs one command with `bash -lc` as root. The time
   limit is 120 s by default, at most 600 s. Each output stream is cut
   after 16 KiB. The tools `post_message`, `ask_operator` and
-  `request_ha_scope` call the client library.
+  `request_ha_scope` call the client library. A turn that nobody waits for
+  has `tell_operator` in place of `post_message` (section 18.7).
 
 **Client library (TASK-210.19).** The image holds a small Python library,
 `hagent_machine`, for the agent and for code that the agent writes. It
@@ -1062,7 +1063,7 @@ the management routes and what the UI shows.
 | `question` | `null` when `choices` is `null`. Else `{"state": "open" | "answered" | "expired" | "withdrawn", "answer": null | {"choice": "<id>", "text": "<optional text>", "user_id": "<HA user ID or null>", "at": "<time>"}}`. |
 | `pin` | `null`, or the pin of the message: `{"id": "<32 hex>", "open": true}`. |
 | `notify` | `null`, `normal` or `critical` (section 5.7.5). |
-| `notice` | What the app did with the notice: `none`, `sent`, `limited` (the runaway limit held it back), `downgraded` (`critical` went out as `normal`, because `machine.notify_critical` is off, section 5.7.5). |
+| `notice` | What the app did with the notice: `none`, `sent` (it goes to the targets of `pin_notify`; a later send problem is only in the log), `no_target` (`pin_notify` names no user and no service, so nothing went out), `limited` (the runaway limit held it back), `downgraded` (`critical` went out as `normal`, because `machine.notify_critical` is off, section 5.7.5). |
 | `expires_at` | The time at which an open question expires, or `null`. |
 | `trace` | The trace context of the request that posted the message (header `traceparent`), or `null`. |
 | `attachments` | 0 to 10 file references (section 5.7.8). |
@@ -1189,6 +1190,9 @@ setting `pin_notify` (`pins/notify.py`, `pins/phones.py`).
 - The runaway limit of the pins applies: at most 10 notices for each
   agent in one hour, for pins, questions and `notify` together. Above
   the limit the message posts, and `notice` is `limited`.
+- When `pin_notify` names no user and no service, the message posts and
+  `notice` is `no_target` (TASK-210.34). Such a notice does not count
+  against the runaway limit.
 - `notify: "critical"` asks for a notice that passes Do Not Disturb. It
   goes only to the phone targets (`users` of `pin_notify`), with the
   critical keys of the HA Companion app in `data` (checked on
@@ -3432,27 +3436,72 @@ option for each one:
   600 s. After 5 attempts the app marks it as `failed`.
   So a failure that repeats does not fill the chat. A failed invocation
   gets no result, and its deadline ends it.
-- **Text of a run (TASK-210.34).** For an operator message or an answer,
-  the answer is the whole text of the run. For each other item of the chat,
-  the agent posts only the text that ends the turn, with `in_reply_to` and
-  `started_by` set to the item. The text goes out once, through the same
-  protections as an answer ("No second answer" and "Ready answers"). It is
-  never a draft, because the model can still end with no text.
-- **No repeat of a message (TASK-210.34).** When the text of a turn is
-  equal to a text that `post_message` posted in the same turn, the agent
-  does not post it again. This also holds for an operator message: the
-  operator has the answer, and `reply` of the invocation is `null`
-  (section 7.1). The agent does not find a repeat in other words.
-- **Silent end (TASK-210.34).** The output tool `end_silently` ends a turn
-  with no text, and the agent posts nothing. A turn that the operator waits
-  for refuses this tool while the run has no text. With a text, the turn
-  ends and the text is the answer: after a refusal, the model writes the
-  same answer again. In a turn that nobody waits for, an empty response of
-  the model is a silent end too. The prompt of each item that nobody waits for
-  names both ends. So the rule also holds when the agent changed its file
-  of instructions. The first real run showed the need: the model wrote "No
-  action required" after each change of the definition, and its answer
-  after an approved request went nowhere.
+- **Two kinds of turn (TASK-210.34).** The operator waits for the end of a
+  **reply turn**: an operator message or an answer. The whole text of the
+  run is the answer. Nobody waits for the end of a **quiet turn**: each
+  other item of the chat. The text of the model does not go to the chat. The
+  model ends the turn with one of two output tools:
+  - `tell_operator(text, title, pin, notify)` posts one message, with
+    `in_reply_to` and `started_by` set to the item.
+  - `end_silently` posts nothing.
+
+  The prompt of each quiet turn names both ends. So the rule also holds when
+  the agent changed its file of instructions.
+- **One message for each quiet turn (TASK-210.34).** A quiet turn does not
+  have the tool `post_message`. `tell_operator` is the only message tool, and
+  it ends the turn. So the tools of a quiet turn post at most one message.
+  When one response holds more than one `tell_operator` call, the first call
+  counts. On the VM, a model called `post_message` 7 times in one quiet turn,
+  with the same content in other words. Three limits stay:
+  - `ask_operator` and `request_ha_scope` stay in a quiet turn, and they do
+    not end it. The limits are 20 open pins and 10 notices in one hour.
+  - A command in the tool `shell` can call `POST /messages`. Programs of the
+    agent need this route, so the channel does not refuse it.
+  - The model can call `post_message` although it is not there, because the
+    history names it. It then gets the list of its tools. The third such call
+    fails the run, and the item comes back later ("Failure").
+- **What a quiet turn loses (TASK-210.34).** The agent cannot send a message
+  before a long piece of work and then go on. The operator sees the steps of
+  the turn in that time. The agent cannot send two messages in one turn, for
+  example one with a pin and one without. The model also does not learn the
+  message ID or the value of `notice`, because the turn is over. A reply turn
+  and an invocation keep `post_message`. In an invocation, the output goes to
+  the caller, so the model has no other way to the operator.
+- **Protections of the message (TASK-210.34).** The message of
+  `tell_operator` goes out once, through the same protections as an answer
+  ("No second answer" and "Ready answers"). `ready-answers.json` also keeps
+  the title, the pin and the notice level, so they survive a crash. The agent
+  still reads the older form of this file, which holds only the text. When
+  the app refuses the pin with `rate_limited`, for example past 20 open pins,
+  the agent posts the message without the pin and asks for a notice.
+- **Plain text in a quiet turn (TASK-210.34).** The agent never forces a tool
+  call: the request has `tool_choice: auto` in both kinds of turn. Some
+  models refuse a forced call (for example Claude Opus 5.5, and older Claude
+  models with thinking). A model that must call a tool can also repeat it. So
+  a model can write plain text in a quiet turn. The agent does not post this
+  text. It tells the model that nobody sees the text, and names the two ends.
+  After the third text, the turn ends silently. The log has the first 500
+  characters, and the history has the whole text. The item does not fail,
+  because a new run would do the same work again. An empty response is a
+  silent end at once.
+- **Silent end of a reply turn (TASK-210.34).** A reply turn refuses
+  `end_silently` while the run has no text. With a text, the turn ends and
+  the text is the answer: after a refusal, the model writes the same answer
+  again.
+- **No repeat of a message (TASK-210.34).** When the answer of a reply turn
+  is equal to a text that `post_message` posted in the same turn, the agent
+  does not post it again. The operator has the answer, and `reply` of the
+  invocation is `null` (section 7.1). The agent does not find a repeat in
+  other words.
+- **Prompt cache (TASK-210.34).** The two kinds of turn differ in one tool:
+  `post_message` or `tell_operator`. A provider caches a prompt from its
+  start, and the tools come before the history. So the first model call after
+  a change of the kind reads the history without the cache. The next calls of
+  the same turn use the cache again. The history is at most about 60,000
+  tokens (`HAGENT_AGENT_HISTORY_TOKENS`). For a model with an input price of
+  0.25 USD for 1 million tokens, one such call costs at most about 0.015 USD.
+  The agent sets no cache marks for Anthropic, so an Anthropic model caches
+  nothing in both cases. The project accepts this cost.
 - **Calls that count under a turn (TASK-210.34).** In the tool `shell`,
   only curl and `hagent_machine` send the trace context with no work of
   the model (section 5.11.6). Each other HTTP client must send the header

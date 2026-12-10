@@ -6,6 +6,7 @@ import asyncio
 import json
 import logging
 from collections.abc import AsyncIterable, Callable, Mapping
+from dataclasses import replace
 from datetime import UTC, datetime
 from importlib import resources
 from pathlib import Path
@@ -29,7 +30,7 @@ from pydantic_ai_harness.compaction import (
 )
 
 from hagent_agent import metadata
-from hagent_agent.answer import Answer, must_arrive
+from hagent_agent.answer import Answer, Post, must_arrive
 from hagent_agent.history import History, ReadyAnswers, after_failure
 from hagent_agent.models import (
     BlockedError,
@@ -40,7 +41,14 @@ from hagent_agent.models import (
 )
 from hagent_agent.prompts import prompt
 from hagent_agent.settings import Settings
-from hagent_agent.tools import CHAT_OUTPUT, TOOLS, EmptyEnd, Steps, Turn
+from hagent_agent.tools import (
+    QUIET_OUTPUT,
+    REPLY_OUTPUT,
+    TOOLS,
+    EmptyEnd,
+    Steps,
+    Turn,
+)
 from hagent_machine import Channel, ChannelError, ChannelUnavailableError, Item
 
 log = logging.getLogger(__name__)
@@ -214,9 +222,9 @@ class Turns:
     async def chat(self, item: Item, *, reply: bool) -> None:
         """A turn of the chat. With ``reply``, the operator waits: the whole
         text of the model is the answer, and a failure is an answer too.
-        Without it, only the text that ends the turn goes to the chat, the
-        model can end with no text, and a failure raises. A text that
-        ``post_message`` posted in the turn does not go out again."""
+        Without it, the model ends with ``tell_operator`` or with nothing,
+        and a failure raises. A reply never repeats a text that
+        ``post_message`` posted in the turn."""
         answer = Answer(self._channel, item.id, again=item.attempt > 1)
         if await self._answered(answer, item):
             return
@@ -225,9 +233,8 @@ class Turns:
         text = prompt(item, question=await self._question(item))
         with capture_run_messages() as seen:
             try:
-                said, messages = await self._run(
-                    turn, text, history, output=CHAT_OUTPUT
-                )
+                output = REPLY_OUTPUT if reply else QUIET_OUTPUT
+                said, messages = await self._run(turn, text, history, output=output)
             except Exception as err:
                 failure = f"I could not finish this. Cause: {cause_of(err)}."
                 if not seen and isinstance(err, ChannelError):
@@ -242,19 +249,22 @@ class Turns:
                 if not reply or isinstance(err, ChannelError):
                     raise
                 log.warning("the turn of %s failed: %r", item.id, err)
-                await self._finish(answer, item, failure, note)
+                await self._finish(answer, item, Post(answer.whole(failure, note)))
                 return
         note = await self._save(messages)
         if not reply:
-            if not (said or "").strip():
+            if said is None:
                 return
-            answer.take(said)
+            answer.take(said.text)
+            said = replace(said, text=answer.whole(note))
+            await self._finish(answer, item, said)
+            return
         if answer.repeats:
             # The chat has this text: ``post_message`` posted it.
             if not note:
                 return
             answer.take("")
-        await self._finish(answer, item, note)
+        await self._finish(answer, item, Post(answer.whole(note)))
 
     async def _answered(self, answer: Answer, item: Item) -> bool:
         """End the work of an earlier attempt. True when its answer is in the
@@ -267,11 +277,10 @@ class Turns:
         await asyncio.to_thread(self._ready.remove, item.id)
         return True
 
-    async def _finish(self, answer: Answer, item: Item, *extra: str) -> None:
+    async def _finish(self, answer: Answer, item: Item, post: Post) -> None:
         """Post the answer. Keep it until the channel took it."""
-        text = answer.whole(*extra)
-        await asyncio.to_thread(self._ready.add, item.id, text)
-        await answer.finish(text)
+        await asyncio.to_thread(self._ready.add, item.id, post)
+        await answer.finish(post)
         await asyncio.to_thread(self._ready.remove, item.id)
 
     async def _save(self, messages: list[ModelMessage]) -> str:

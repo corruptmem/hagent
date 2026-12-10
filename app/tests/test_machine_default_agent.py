@@ -30,6 +30,7 @@ from test_machine_traces import MODEL, A, Env, env  # noqa: F401
 PROJECT = Path(__file__).parents[2] / "machine-agent"
 PYTHON = PROJECT / ".venv/bin/python"
 ANSWER = "The machine runs. " * 40
+TOLD = "It is 4 degrees."
 
 
 @pytest.fixture(scope="module")
@@ -258,26 +259,27 @@ async def test_a_decision_turn_tells_the_operator_and_a_wake_stays_silent(
     python: Path,
     tmp_path: Path,
 ) -> None:
-    """TASK-210.34: the real channel takes the text of a turn that nobody
+    """TASK-210.34: the real channel takes the message of a turn that nobody
     waits for, and the provider API takes a history with ``end_silently``."""
 
     def reply(request: httpx2.Request) -> httpx2.Response:
         body = json.loads(request.content)
+        assert body["tool_choice"] == "auto"
+        names = {t["function"]["name"] for t in body["tools"]}
+        assert "post_message" not in names
         found = _chat_reply()
+        wake = "definition_changed" in json.dumps(body["messages"][-1])
+        name = "end_silently" if wake else "tell_operator"
+        told = {"text": TOLD, "title": "Outdoor", "pin": True, "notify": "normal"}
+        assert name in names
+        call = {
+            "id": "call-1",
+            "type": "function",
+            "function": {"name": name, "arguments": json.dumps({} if wake else told)},
+        }
         choice = found["choices"][0]
-        if "definition_changed" in json.dumps(body["messages"][-1]):
-            (tool,) = [
-                t["function"]
-                for t in body["tools"]
-                if t["function"]["name"] == "end_silently"
-            ]
-            call = {
-                "id": "call-1",
-                "type": "function",
-                "function": {"name": tool["name"], "arguments": "{}"},
-            }
-            choice["message"] = {"role": "assistant", "tool_calls": [call]}
-            choice["finish_reason"] = "tool_calls"
+        choice["message"] = {"role": "assistant", "tool_calls": [call]}
+        choice["finish_reason"] = "tool_calls"
         return _json(200, found)
 
     env.upstream.reply = reply
@@ -301,7 +303,8 @@ async def test_a_decision_turn_tells_the_operator_and_a_wake_stays_silent(
     (message,) = json.loads(raw)["messages"]
     assert items[1].item is not None
     assert message["in_reply_to"] == message["started_by"] == items[1].item.id
-    assert message["state"] == "final"
+    assert (message["state"], message["text"]) == ("final", TOLD)
+    assert (message["title"], message["pin"]["open"]) == ("Outdoor", True)
     # The second call has the silent end of the first turn in its history.
     second = env.upstream.body()["messages"]
     assert [m["role"] for m in second if m["role"] in {"assistant", "tool"}] == [

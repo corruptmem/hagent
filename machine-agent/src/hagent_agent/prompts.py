@@ -14,13 +14,13 @@ from typing import Any
 
 from hagent_machine import Item
 
-# The text that ends such a turn goes to the chat, so the model must know how to
-# end a turn without one. It stands in the prompt, because the agent can change
-# its file of instructions.
+# The model must know the two ends of such a turn. They stand in the prompt,
+# because the agent can change its file of instructions.
 NOBODY_WAITS = (
-    "[Nobody waits for an answer to this item. Do the work that it needs. When"
-    " the operator must know something, end with a text: the chat shows it."
-    " Else end with the tool `end_silently`.]"
+    "[Nobody waits for an answer to this item. Do the work that it needs. Then"
+    " end with the tool `tell_operator` when the operator must know something"
+    " new. Else end with the tool `end_silently`. The chat shows no other text"
+    " of this turn.]"
 )
 
 # The item names only the parts of the request. An approval can change more, for
@@ -28,6 +28,16 @@ NOBODY_WAITS = (
 NEW_SCOPE = (
     "[The new Home Assistant scope applies now. `GET /self/scope` on the channel"
     " gives the whole scope.]"
+)
+
+# The bare event reads as news for the operator, but the operator made the
+# change. So the prompt says who knows what, and which work is left.
+NEW_DEFINITION = (
+    "[The operator changed your settings, so they know about the change. Your"
+    " instructions hold the new brief already: you need not look for it. Check that"
+    " your timers, services and files still fit it, and change what does not."
+    " Tell the operator only about a change that you made or a problem that"
+    " you found. When there is none, end with `end_silently`.]"
 )
 
 
@@ -108,6 +118,8 @@ def _other(item: Item) -> list[str]:
     parts = [NOBODY_WAITS, frame(item.kind, {"cause_text": item.cause_text, **data})]
     if item.kind == "request_decision" and data.get("version") is not None:
         parts.append(NEW_SCOPE)
+    if item.kind == "wake" and data.get("event") == "definition_changed":
+        parts.append(NEW_DEFINITION)
     if note:
         parts.append(f"The operator writes about this decision:\n{note}")
     return parts

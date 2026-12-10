@@ -11,9 +11,9 @@ import logging
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
-from typing import Any, Literal
+from typing import Any
 
-from pydantic_ai import ModelRetry, RunContext, Tool, ToolOutput
+from pydantic_ai import ModelRetry, RunContext, TextOutput, Tool, ToolOutput
 from pydantic_ai.capabilities import AbstractCapability
 from pydantic_ai.messages import (
     ModelResponse,
@@ -25,8 +25,9 @@ from pydantic_ai.models import ModelRequestContext
 from pydantic_ai.tools import ToolDefinition
 
 from hagent_agent import shell
-from hagent_agent.answer import Answer
+from hagent_agent.answer import Answer, Post
 from hagent_machine import Channel, ChannelError, Item, traceparent
+from hagent_machine.channel import Notify
 
 log = logging.getLogger(__name__)
 
@@ -41,6 +42,20 @@ class Turn:
     item: Item
     answer: Answer | None = None
     reply: bool = False
+
+    @property
+    def quiet(self) -> bool:
+        """True in a turn of the chat that nobody waits for."""
+        return self.answer is not None and not self.reply
+
+
+# What the model reads about a notice that did not go out as it asked.
+NOTICES = {
+    "limited": "limited: too many notices in the last hour, so none went out",
+    "downgraded": "downgraded: it went out as a normal notice",
+    "no_target": "no_target: the operator set no target for notices, so none went out",
+    "none": "none went out",
+}
 
 
 async def _ask_channel(call: Callable[[], str]) -> str:
@@ -75,12 +90,11 @@ async def post_message(
     text: str,
     title: str | None = None,
     pin: bool = False,
-    notify: Literal["normal", "critical"] | None = None,
+    notify: Notify | None = None,
 ) -> str:
-    """Post a message to the operator chat now, apart from the text that ends
-    the turn. Use it for a pin, for a notice, or for a message before the end
-    of a long turn. The chat also shows the text that ends the turn, so do not
-    repeat a message there.
+    """Post a message to the operator chat now, apart from your answer. Use it
+    for a pin, for a notice, or for a message before the end of a long turn.
+    The chat also shows your answer, so do not repeat a message there.
 
     Args:
         text: The message, as Markdown.
@@ -95,8 +109,9 @@ async def post_message(
         found = channel.post(text, title=title, pin=pin, notify=notify)
         if ctx.deps.answer is not None:
             ctx.deps.answer.told.append(text)
-        notice = found.raw.get("notice")
-        return f"Posted {found.id}." + (f" Notice: {notice}." if notify else "")
+        notice = str(found.raw.get("notice") or "none")
+        told = f" Notice: {NOTICES.get(notice, notice)}." if notify or pin else ""
+        return f"Posted {found.id}.{told}"
 
     return await _ask_channel(call)
 
@@ -160,9 +175,17 @@ async def request_ha_scope(
     return await _ask_channel(call)
 
 
+async def _not_quiet(
+    ctx: RunContext[Turn], tool_def: ToolDefinition
+) -> ToolDefinition | None:
+    """Hide a tool in a turn that nobody waits for. There ``tell_operator`` is
+    the only way to send a message, and it ends the turn."""
+    return None if ctx.deps.quiet else tool_def
+
+
 TOOLS: list[Tool[Turn]] = [
     Tool(run_shell, name="shell"),
-    Tool(post_message),
+    Tool(post_message, prepare=_not_quiet),
     Tool(ask_operator),
     Tool(request_ha_scope),
 ]
@@ -183,10 +206,58 @@ def end_silently(ctx: RunContext[Turn]) -> None:
         raise ModelRetry(msg)
 
 
-# How a turn of the chat ends: with a text for the operator, or with nothing.
-# Each turn gets the same outputs, so the tool list of the model stays the
-# same and the prompt cache of the provider keeps its value.
-CHAT_OUTPUT = [str, ToolOutput(end_silently, name="end_silently")]
+def tell_operator(
+    text: str,
+    title: str | None = None,
+    pin: bool = False,
+    notify: Notify | None = None,
+) -> Post | None:
+    """End the turn with one message to the operator. Use it when the operator
+    learns something that they do not know and that matters to them: a result
+    that they wait for, a problem, or a change that you made. A check that
+    found nothing is no such message: use `end_silently` then. The turn ends
+    with this call, so do the work first and put everything into this message.
+
+    Args:
+        text: The message, as Markdown.
+        title: A short title. A pin and a notice show it.
+        pin: Keep the message at the top of the chat until somebody unpins it.
+        notify: Also send a notice to the phone of the operator. `critical`
+            passes Do Not Disturb. Use it only for danger.
+    """
+    title = (title or "").strip() or None
+    text = text.strip() or title or ""
+    return Post(text, title=title, pin=pin, notify=notify) if text else None
+
+
+def _plain_text(ctx: RunContext[Turn], text: str) -> None:
+    """A plain text in a turn that nobody waits for. A model writes one by
+    habit, so it does not go to the chat: the model must choose an end. After
+    the last try the turn ends silently. A failure would run its work again."""
+    if ctx.retry < ctx.max_retries:
+        msg = (
+            "Nobody sees this text. When the operator must know something new,"
+            " call `tell_operator`. Else call `end_silently`."
+        )
+        raise ModelRetry(msg)
+    log.warning(
+        "%s ends silently: the model chose no end. Its text: %.500s",
+        ctx.deps.item.id,
+        text,
+    )
+
+
+SILENT_END = ToolOutput(end_silently, name="end_silently")
+# How a turn ends when the operator waits: the text of the model is the answer.
+REPLY_OUTPUT = [str, SILENT_END]
+# How a turn ends when nobody waits. ``TextOutput`` keeps the tool choice of the
+# provider free: not each model permits a forced one, and a model that must call
+# a tool can call the same one again and again.
+QUIET_OUTPUT = [
+    ToolOutput(tell_operator, name="tell_operator"),
+    SILENT_END,
+    TextOutput(_plain_text),
+]
 
 
 def step_text(tool: str, args: Mapping[str, Any]) -> str | None:
@@ -214,10 +285,8 @@ class EmptyEnd(AbstractCapability[Turn]):
         response: ModelResponse,
     ) -> ModelResponse:
         del request_context
-        turn = ctx.deps
         if (
-            turn.answer is None
-            or turn.reply
+            not ctx.deps.quiet
             # A cut or refused response is a failure, not an end.
             or response.finish_reason in {"length", "content_filter", "error"}
             or response.state != "complete"

@@ -214,15 +214,22 @@ class PinsComponent:
         level: str,
     ) -> str:
         """The notice of a machine message (design-machine section 5.7.5).
-        Return the notice state: ``none`` (no notifier), ``limited`` (the
-        runaway guard held it back), ``downgraded`` (``critical`` went out
-        as ``normal``: the agent has no ``machine.notify_critical``) or
-        ``sent``. Critical notices count against the same guard."""
+        Return the notice state: ``none`` (no notifier), ``no_target`` (the
+        setting ``pin_notify`` names nobody, so nothing goes out),
+        ``limited`` (the runaway guard held it back), ``downgraded``
+        (``critical`` went out as ``normal``: the agent has no
+        ``machine.notify_critical``) or ``sent`` (it goes to the targets; a
+        later send problem is only in the log). Critical notices count
+        against the same guard. A notice with no target does not count."""
         if self.notifier is None or self._reader is None:
             return "none"
         agent = await self._reader.get(agent_id)
         if agent is None:
             return "none"
+        if self.targets is not None:
+            targets = self.targets()
+            if not targets.users and not targets.services:
+                return "no_target"
         if not self._may_notify(agent_id):
             _LOG.warning(
                 "message %s of agent %s: no notice, the agent sent %d notices "
