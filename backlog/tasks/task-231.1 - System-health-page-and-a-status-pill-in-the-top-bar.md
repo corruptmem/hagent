@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-10 02:51'
-updated_date: '2026-12-10 04:02'
+updated_date: '2026-12-10 04:17'
 labels:
   - frontend
   - app
@@ -73,4 +73,6 @@ Fix round after the review (commit 4581e829):
 - Settings: no Troubleshooting intro. useChangeEvents returns no status.
 - Not done (lead decision): review items 4 and 7.
 - Checks: pytest test_diagnostics, test_http_server, test_host_guard, test_changelog: 64 passed. ruff and strict mypy on the changed files: clean. npm run check: 706 tests passed.
+
+2026-12-10: merged into main (414e0e37); full check green (5808 app tests, 706 frontend, integration). Not deployed yet.
 <!-- SECTION:NOTES:END -->
