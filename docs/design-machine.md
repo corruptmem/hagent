@@ -1348,12 +1348,15 @@ Request object:
 - `decision` is `null`, or `{"by": "<HA user ID or operator>", "at":
   "<time>", "note": "<text or null>", "version": <definition version or
   null>, "granted": <ha or null>, "not_granted": <ha or null>}`.
-  `granted` and `not_granted` have the shape of `ha`. For `approved`,
-  `granted` is the whole request and `not_granted` has empty lists. For
-  `partially_approved`, `granted` is the part that the operator approved,
-  and `not_granted` is the rest of the request. Its `level` is the
-  requested level when the operator lowered the level, else `null`. For
-  `denied` and `expired`, both are `null`.
+  `granted` and `not_granted` have the shape of `ha`, with one change:
+  the `level` of `not_granted` can be `null`. For `approved`, `granted`
+  is the whole request, and `not_granted` has empty lists and the level
+  `null`. For `partially_approved`, `granted` is the part that the
+  operator approved, and `not_granted` is the rest of the request. The
+  `level` of `not_granted` is the requested level when the operator
+  lowered the level, else `null`. An entity or domain of `ha.control`
+  that the operator granted for read only is in `granted.read` and also
+  in `not_granted.control`. For `denied` and `expired`, both are `null`.
 
 Routes:
 
@@ -1445,12 +1448,22 @@ The chat and the decision:
     full approval: the state is `approved`.
 - **Approve.** The app saves the grant as a new definition version
   through the normal definition save, with the author `operator`. A
-  partial grant goes through the same save. The note of the version is
-  "harness request req-<ID>" for a full approval, and "harness request
-  req-<ID>, partly approved: granted <n> of <m> parts" for a partial
-  approval. A part is one entity, domain or service, or the level. The
-  request object holds the full lists of `granted` and `not_granted`,
-  so the note stays short. The normal rules apply: the validation, the
+  partial grant goes through the same save. The table `agent_versions`
+  has no note and no author today. TASK-210.17 adds `note` (at most 2000
+  characters) and `request_id` to a version, and the versions view shows
+  both. The note names the parts:
+  - full approval: "Harness request req-<ID>, approved. Granted:
+    <parts>."
+  - partial approval: "Harness request req-<ID>, partly approved.
+    Granted: <parts>. Not granted: <parts>."
+  - A part is an entity ID, a domain (`light.*`), a service name, or the
+    level ("control level"). An entity of `ha.control` that the operator
+    granted for read only shows as "<entity ID> (read only)".
+  - When the note is longer than 2000 characters, the app cuts each list
+    and ends it with "and <n> more". The request object, which
+    `request_id` names, holds the full lists.
+
+  The normal rules apply: the validation, the
   machine version before a definition change (section 11.1) and the
   clear of the scope cache (section 5.2). When the save fails the
   validation, the request stays open and the operator gets the error.
@@ -1539,12 +1552,13 @@ message store of the agent (section 1, "Message store").
   `gen_ai.input.messages`, `gen_ai.output.messages` and
   `gen_ai.system_instructions`. The GenAI conventions give each one as a
   JSON array: of messages, or of instruction parts. Each array element
-  is one stored item. The last attribute is an addition of this spec to
+  is one model message in the store. An instruction part counts as one
+  model message. The last attribute is an addition of this spec to
   decision D9: the system instructions are long, and each model call
   sends them again.
-- **Content address.** The address of an item is `sha256:` and the
-  lowercase hex SHA-256 of its canonical JSON: UTF-8, keys sorted, no
-  whitespace, no ASCII escapes (Python `json.dumps(item, sort_keys=True,
+- **Content address.** The address of a model message is `sha256:` and
+  the lowercase hex SHA-256 of its canonical JSON: UTF-8, keys sorted, no
+  whitespace, no ASCII escapes (Python `json.dumps(message, sort_keys=True,
   separators=(",", ":"), ensure_ascii=False)`).
 - **Store.** One row for each agent and address: the address, the
   canonical JSON and its size. The store is per agent. Two agents never
@@ -1556,21 +1570,22 @@ message store of the agent (section 1, "Message store").
   `hagent.refs.system_instructions`. Example:
   `"hagent.refs.input_messages": ["sha256:9f2c…", "sha256:41ab…"]`. The
   app drops each attribute with one of these names that the agent sends.
-- **Write.** The app writes the items, the span and its references in
-  one transaction. An item that the store already holds adds no row.
+- **Write.** The app writes the model messages, the span and its
+  references in one transaction. A model message that the store already
+  holds adds no row.
 - **Other forms.** A value of these attributes that is not a JSON array
   stays a normal attribute, with the 8 KiB cut.
 - **Size rules.** The 8 KiB cut, the 128 attributes and the 64 KiB span
-  limit apply to the span without the stored items. A reference array
-  holds at most 10,000 addresses; the app cuts the rest and adds
-  `hagent.truncated: true`. No item has a size limit of its own. The
+  limit apply to the span without the stored model messages. A reference
+  array holds at most 10,000 addresses; the app cuts the rest and adds
+  `hagent.truncated: true`. A model message has no size limit of its own. The
   request body limit (32 MiB) and the store limits of section 5.11.3
   bound it.
 - **Rebuild.** The trace route (section 18.1) returns the spans with
   their reference arrays, and one map `messages` from each address of
-  the trace to its item. The trace view rebuilds the full list of a
-  model call from the addresses, in order. Each item is in the answer
-  once, also when 20 model calls refer to it. An address that the store
+  the trace to its model message. The trace view rebuilds the full list
+  of a model call from the addresses, in order. Each model message is in
+  the answer once, also when 20 model calls refer to it. An address that the store
   no longer holds shows as "removed".
 
 #### 5.11.3 Limits and retention
@@ -1586,11 +1601,11 @@ message store of the agent (section 1, "Message store").
 The message store follows the spans. The app keeps one reference row for
 each span and address. When the app deletes a span (for the retention,
 for a limit, or for a replace), it deletes its reference rows. Then it
-deletes each item of the agent that no kept span refers to, in the same
-transaction. An item counts once in the size of the agent, however many
-spans refer to it. For a size limit, the app deletes the oldest trace,
-then the items that lost their last reference, and then checks the size
-again.
+deletes each model message of the agent that no kept span refers to, in
+the same transaction. A model message counts once in the size of the
+agent, however many spans refer to it. For a size limit, the app deletes
+the oldest trace, then the model messages that lost their last
+reference, and then checks the size again.
 
 The machine harness settings hold the values (`trace_retention_days`, 1
 to 90, and the limits). TASK-210.18 adds these settings. Each limit only stops a runaway. Report shows the
@@ -2092,8 +2107,9 @@ add to them:
   TASK-210.16.
 - **Definition change (TASK-210.16).** A saved definition change puts a
   `wake` item with `event: "definition_changed"`, the new `version` and
-  the names of the changed fields into the inbox. An approved harness
-  request gives a `request_decision` item in its place (section 5.10).
+  the names of the changed fields into the inbox. An approved or
+  partially approved harness request gives a `request_decision` item in
+  its place (section 5.10).
 - **Device removal.** Incus removes a device only with a PUT of the
   whole instance. The client reads the instance, drops only
   `/mnt/broken` (or a port device), checks the other devices against the
@@ -2296,8 +2312,9 @@ A later task can add a path when two agents need it.
 
 ## 17. Open decisions
 
-The operator decides these. Each option fits this spec. The rules that
-depend on a decision are listed for each option.
+The operator decided each of these. The list records each decision. For
+D1, D2, D3, D6, D7, D10 and D11, the options stay, with the rules that
+depend on each option.
 
 Decided on 2026-12-09:
 
@@ -2500,7 +2517,7 @@ the whole request makes now (section 5.10). A decided request keeps
 | Route | Body | Response |
 |---|---|---|
 | `GET api/agents/{id}/machine/turns/{trace_id}` | none | `200` with `<turn>` (section 18.2) |
-| `GET api/inspect/traces/{trace_id}?agent_id=<id>` | none | `200` with `{"trace_id", "agent_id", "spans": [<span>], "messages": {"sha256:<hex>": <item>}, "records": [<app record>], "dropped": <count>}`: the spans as a tree (each span has `children`), the model content of the trace once for each address (section 5.11.2), and the app records linked by span ID. 404 `trace_not_found`. |
+| `GET api/inspect/traces/{trace_id}?agent_id=<id>` | none | `200` with `{"trace_id", "agent_id", "spans": [<span>], "messages": {"sha256:<hex>": <model message>}, "records": [<app record>], "dropped": <count>}`: the spans as a tree (each span has `children`), the model content of the trace once for each address (section 5.11.2), and the app records linked by span ID. 404 `trace_not_found`. |
 
 A `<span>` has `span_id`, `parent_span_id`, `name`, `kind`, `start`,
 `end`, `status`, `attributes` (with the `hagent.refs.*` arrays of section
