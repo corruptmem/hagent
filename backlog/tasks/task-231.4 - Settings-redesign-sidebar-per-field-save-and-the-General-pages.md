@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-10 02:51'
-updated_date: '2026-12-10 04:39'
+updated_date: '2026-12-10 05:06'
 labels:
   - frontend
 dependencies: []
@@ -21,10 +21,10 @@ Rebuild Settings with a sidebar of categories. General has Appearance (first), P
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 The sidebar shows the categories in the design order; each page has a stable URL
-- [ ] #2 Per-field Save and Revert to default work for each field that saves itself (test)
-- [ ] #3 Notification targets add and remove people and notify services; system users are not offered (test)
-- [ ] #4 The prompt cache page, output limits and settings history are gone from the UI; their config settings still work (test)
+- [x] #1 The sidebar shows the categories in the design order; each page has a stable URL
+- [x] #2 Per-field Save and Revert to default work for each field that saves itself (test)
+- [x] #3 Notification targets add and remove people and notify services; system users are not offered (test)
+- [x] #4 The prompt cache page, output limits and settings history are gone from the UI; their config settings still work (test)
 <!-- AC:END -->
 
 ## Implementation Plan
@@ -39,3 +39,23 @@ Rebuild Settings with a sidebar of categories. General has Appearance (first), P
 7. Remove from the UI: prompt cache table, overrides and routing, output limits, budget of calls of no agent, settings history. The API and the options stay. A test proves that the option values still apply.
 8. Tests, help texts, README, docs/api.md, CHANGELOG fragment, screenshots, report.
 <!-- SECTION:PLAN:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Built on branch ui-settings, commit cee6b922. The task stays In Progress.
+
+Evidence:
+- AC 1: Settings.test.tsx, 'settings sidebar': the order of the categories and pages, the URL of each page and the redirects of the old URLs.
+- AC 2: Settings.test.tsx, 'fields that save themselves': Save and Revert to default of each of the five number fields, and the memory guard that keeps its other field.
+- AC 3: Settings.test.tsx, 'notification targets'. test_ha_catalog.py: test_users_marks_the_users_of_a_person, test_notify_services_lists_only_direct_services.
+- AC 4: Settings.test.tsx, 'has no field for the settings without a UI, and no save sends them'. test_settings.py: test_settings_without_ui_come_from_the_options.
+
+Decisions:
+- The category order is the order of the API and of the board: General, Pipeline, Code, Machine.
+- The search offers only users that a person entity links.
+- The pages of the agent types hold the old sections. TASK-231.5 rebuilds them. The embedding model is on their Knowledge page.
+- Model labels are on the Pricing page. No board shows them.
+
+Open: the schema of hagent/config.yaml does not list the settings that left the UI. On an HA app install, only the API can change them.
+<!-- SECTION:NOTES:END -->
