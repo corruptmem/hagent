@@ -3,9 +3,11 @@ id: TASK-210.21
 title: >-
   Machine metadata directory: a read-only /hagent directory with the brief,
   skills and permissions
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - '@claude'
 created_date: '2026-12-10 02:50'
+updated_date: '2026-12-10 11:13'
 labels:
   - machine
 dependencies: []
