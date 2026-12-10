@@ -3474,8 +3474,8 @@ option for each one:
   still reads the older form of this file, which holds only the text. When
   the app refuses the pin with `rate_limited`, for example past 20 open pins,
   the agent posts the message without the pin and asks for a notice.
-- **Plain text in a quiet turn (TASK-210.34).** The agent never forces a tool
-  call: the request has `tool_choice: auto` in both kinds of turn. Some
+- **Plain text in a quiet turn (TASK-210.34).** A turn of the chat never
+  forces a tool call: its requests have `tool_choice: auto`. Some
   models refuse a forced call (for example Claude Opus 5.5, and older Claude
   models with thinking). A model that must call a tool can also repeat it. So
   a model can write plain text in a quiet turn. The agent does not post this
@@ -3507,12 +3507,13 @@ option for each one:
   the model (section 5.11.6). Each other HTTP client must send the header
   `traceparent` itself. Without it, its Home Assistant calls count outside
   the turn. The project accepts this limit.
-- **Drafts.** An answer becomes a draft at 400 characters. It changes at
-  most once each second. When the app cuts a draft after 10 minutes with no
-  change, the agent posts the whole answer as a new message.
+- **Drafts.** Only a reply turn makes a draft. An answer becomes a draft at
+  400 characters. It changes at most once each second. When the app cuts a
+  draft after 10 minutes with no change, the agent posts the whole answer as
+  a new message.
 - **Steps.** A `shell` call and a skill load get a step. `post_message`,
-  `ask_operator` and `request_ha_scope` get none, because the chat shows
-  their result.
+  `tell_operator`, `ask_operator` and `request_ha_scope` get none, because
+  the chat shows their result. `end_silently` gets none too.
 - **Full app (TASK-210.31).** A final message, a result and an ack that get
   `rate_limited` go out again after a wait. The requests of other agents can
   fill the memory of the app.

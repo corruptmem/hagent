@@ -936,11 +936,41 @@ async def test_post_message_in_a_quiet_turn_never_posts(settings: Settings) -> N
 
     # A model that never stops ends the run, not the chat.
     second = fake.put("trigger", {"trigger": {}}, cause="schedule")
-    endless = Repeats("post_message")
+    script = lambda *_: {"post_message": {"text": "It is cold."}}  # noqa: E731
+    endless = FakeModel(script)
     async with _running(settings, fake, endless):
         await _until(lambda: 600 in _leases(fake, second))
-    assert len(endless.seen) <= 3
+    assert len(endless.seen) == 3
     assert len(fake.posted()) == 1
+
+
+async def test_a_model_that_asks_again_and_again_stops_at_the_pin_limit(
+    settings: Settings,
+) -> None:
+    """``ask_operator`` does not end a quiet turn. The app limits the open
+    pins, and the model reads the refusal."""
+    fake = FakeChannel()
+    original = fake._route
+
+    def route(method: str, path: str, body: Any) -> httpx2.Response:
+        if path == "/messages" and len(fake.posted()) >= 20:
+            error = {"code": "rate_limited", "message": "20 open pins"}
+            return httpx2.Response(429, json={"error": error})
+        return original(method, path, body)
+
+    fake._route = route  # type: ignore[method-assign]
+
+    def script(messages: list[ModelMessage], _info: AgentInfo) -> Reply:
+        if "rate_limited" in (_returned(messages) or ""):
+            return SILENT
+        ask = {"title": "Heat", "question": "Heat now?", "choices": ["Yes", "No"]}
+        return {"ask_operator": ask}
+
+    item = fake.put("trigger", {"trigger": {}}, cause="schedule")
+    model = await _do(settings, fake, script, item)
+    # 20 questions, the refused one and the end.
+    assert len(model.seen) == 22
+    assert len(fake.posted()) == 20
 
 
 async def test_a_plain_text_in_a_quiet_turn_goes_back_to_the_model(

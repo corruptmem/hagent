@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-10 16:16'
-updated_date: '2026-12-10 19:11'
+updated_date: '2026-12-10 19:18'
 labels:
   - machine
 dependencies: []
@@ -77,4 +77,6 @@ Quiet end (branch machine-quiet-end, not merged, not deployed).
 - notice has the new value no_target. A migration widens the CHECK of machine_messages.
 - IMAGE_VERSION is 4. Design-machine 18.7 states the limits and the cost of the prompt cache.
 - Checks: check-machine-agent (77 tests), the end-to-end test with the real agent process, and the touched app tests pass. The full mise run check did not run. AC 2 needs the VM test with a real model.
+
+After a self review: ask_operator does not end a quiet turn. A test shows that a model that asks again and again stops at the 20 open pins. check-machine-agent has 78 tests now. Each app test that uses machine_messages passes after the migration.
 <!-- SECTION:NOTES:END -->
