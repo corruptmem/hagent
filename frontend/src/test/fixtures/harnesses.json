@@ -22,6 +22,7 @@
       ],
       "other_fields": [
         "library_skills",
+        "machine.notify_critical",
         "models.jobs",
         "operator_instructions"
       ],
@@ -73,6 +74,7 @@
         "budget.max_tokens",
         "budget.max_tool_calls",
         "concurrency",
+        "machine.notify_critical",
         "models.cache_lifetime",
         "models.summary",
         "on_failure",
@@ -124,9 +126,10 @@
     {
       "kind": "machine",
       "title": "Machine",
-      "features": [],
+      "features": ["pins"],
       "definition_fields": [
         "concurrency",
+        "machine.notify_critical",
         "on_failure",
         "operator_instructions"
       ],
@@ -167,7 +170,8 @@
         "concurrency.coalesce_sources",
         "concurrency.coalesce_max_changes",
         "on_failure.mode",
-        "on_failure.value"
+        "on_failure.value",
+        "machine.notify_critical"
       ],
       "tabs": ["machine"],
       "commands": [],

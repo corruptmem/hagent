@@ -55,6 +55,9 @@ class PhoneMessage:
     tag: str
     title: str
     message: str
+    # More keys of the ``data`` field of the notify call, for example the
+    # critical keys of a machine notice (TASK-210.16).
+    data: Mapping[str, Any] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -196,7 +199,7 @@ class MobileAppPhones:
                     {
                         "title": message.title,
                         "message": message.message,
-                        "data": {"tag": message.tag},
+                        "data": {**(message.data or {}), "tag": message.tag},
                     },
                 )
             except (HAError, TimeoutError) as err:

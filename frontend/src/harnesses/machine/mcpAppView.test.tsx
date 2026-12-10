@@ -13,7 +13,7 @@ import { act, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { AGENT_ID, fakeApi } from "../../test/fakeApi";
 import { McpAppView } from "./McpAppView";
-import { viewHtml } from "./runItems";
+import { viewHtml } from "./mcpView";
 
 const SANDBOX = "http://hagent.test:18000";
 const PROXY = `${SANDBOX}/view-proxy?t=abc`;

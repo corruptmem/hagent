@@ -56,7 +56,6 @@ from hagent_app.machine.versions import (
     snapshot_name,
 )
 from hagent_app.storage import Database
-from helpers.fake_agui import FakeAgent, fake_agui
 from helpers.fake_incus import FakeIncus, fake_incus, short_dir
 from helpers.router import make_router
 from helpers.tools import harness
@@ -632,7 +631,6 @@ def test_the_export_applies_the_exclusions_and_never_follows_a_link(
 class Env:
     machine: MachineComponent
     fake: FakeIncus
-    agent: FakeAgent
     api: TestClient[Any, Any]
     h: Any
 
@@ -655,13 +653,6 @@ class Env:
         await wait_until(
             lambda: self.fake.instances.get(name, {}).get("status") == "Running"
         )
-        status, body = await self.channel(
-            agent.id,
-            "PUT",
-            "/ports/chat",
-            {"port": self.agent.port, "mode": "agui", "path": "/agui"},
-        )
-        assert status == 201, body
         return cast("Agent", agent)
 
 
@@ -670,7 +661,6 @@ async def env(tmp_path: Path) -> AsyncIterator[Env]:
     async with (
         short_dir() as folder,
         fake_incus(folder) as fake,
-        fake_agui() as endpoint,
         harness(tmp_path) as h,
     ):
         root = folder / "m"
@@ -697,12 +687,10 @@ async def env(tmp_path: Path) -> AsyncIterator[Env]:
         http.add_routes(machine.routes())
         await machine.start(ctx)
         await router.start(ctx)
-        assert machine.endpoints is not None
-        machine.endpoints.wait_seconds = 0.3
         api: TestClient[Any, Any] = TestClient(TestServer(http.make_app()))
         await api.start_server()
         try:
-            yield Env(machine, fake, endpoint, api, h)
+            yield Env(machine, fake, api, h)
         finally:
             await api.close()
             await router.stop()
@@ -747,16 +735,13 @@ async def test_the_operator_reverts_from_the_management_api(env: Env) -> None:
     result = await response.json()
     assert result["broken_mounted"] is True
     assert result["started"] is True
-    # The wake run reaches the agui port with the reverted event.
-    await wait_until(
-        lambda: any(
-            i["forwardedProps"]["hagent"]["source"] == "wake" for i in env.agent.inputs
-        )
-    )
-    wake = next(
-        i for i in env.agent.inputs if i["forwardedProps"]["hagent"]["source"] == "wake"
-    )
-    event = wake["forwardedProps"]["hagent"]["event"]
+    # The agent finds a wake item with the reverted event in its inbox
+    # (TASK-210.16).
+    status, body = await env.channel(agent.id, "GET", "/inbox?wait=5")
+    assert status == 200, body
+    (wake,) = [i for i in body["items"] if i["kind"] == "wake"]
+    assert wake["cause"] == "revert"
+    event = wake["data"]
     assert event["version"] == saved["id"]
     assert event["broken_version"] == result["broken_version"]
     assert event["broken_mounted"] is True
@@ -962,30 +947,34 @@ async def test_a_definition_change_after_a_restart_saves_a_version(
     await wait_until(lambda: len(_snaps(env, agent.id)) == 1)
 
 
-async def test_the_wake_run_is_not_sent_twice_after_a_headers_timeout(
-    env: Env, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Review N4: after a headers timeout the agent can have taken the run,
-    so the app sends no second wake run. A connect fault gets more tries."""
-    from hagent_app.machine import component as component_mod  # noqa: PLC0415
-    from hagent_app.machine.endpoint import (  # noqa: PLC0415
-        EndpointBusyError,
-        EndpointTakenError,
-    )
+async def test_a_definition_change_puts_one_wake_item(env: Env) -> None:
+    """TASK-210.16: a new definition version puts one ``wake`` item with the
+    names of the changed fields. A turn off and on keeps the version: no
+    second item."""
+    agent = await env.machine_agent()
+    data = json.loads(agent.definition.to_json())
+    data["operator_instructions"] = "Keep the logs short."
+    await env.h.agents.update(agent.id, AgentDefinition.from_json(json.dumps(data)))
+    await env.h.agents.set_enabled(agent.id, False)
+    await env.h.agents.set_enabled(agent.id, True)
 
-    monkeypatch.setattr(component_mod, "WAKE_RETRY_SECONDS", (0.0, 0.0))
-    calls: list[str] = []
-    errors: list[Exception] = []
+    async def wakes() -> list[dict[str, Any]]:
+        status, body = await env.channel(agent.id, "GET", "/inbox?lease=30")
+        assert status == 200, body
+        return [i for i in body["items"] if i["kind"] == "wake"]
 
-    async def deliver(agent_id: str, **_: Any) -> Any:
-        calls.append(agent_id)
-        raise errors.pop(0)
+    found: list[dict[str, Any]] = []
 
-    monkeypatch.setattr(env.machine, "deliver", deliver)
-    errors.append(EndpointTakenError("no headers"))
-    await env.machine._wake_reverted("a1", {"event": "reverted"})
-    assert calls == ["a1"]
-    calls.clear()
-    errors.extend([EndpointBusyError("no port"), EndpointTakenError("no headers")])
-    await env.machine._wake_reverted("a1", {"event": "reverted"})
-    assert calls == ["a1", "a1"]
+    async def one() -> bool:
+        found.extend(await wakes())
+        return bool(found)
+
+    for _ in range(100):
+        if await one():
+            break
+        await asyncio.sleep(0.05)
+    (wake,) = found
+    assert wake["data"]["event"] == "definition_changed"
+    assert "operator_instructions" in wake["data"]["fields"]
+    await asyncio.sleep(0.2)
+    assert await wakes() == []

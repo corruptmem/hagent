@@ -1,4 +1,4 @@
-"""The machine harness as the router sees it (TASK-210.3, TASK-210.5).
+"""The machine harness as the router sees it (TASK-210.3, TASK-210.16).
 
 The app binds ``MachineHarness`` only when the availability check passed
 (design-machine section 14). Without it, the router refuses each
@@ -9,61 +9,77 @@ starts it while the agent is on, stops it when the agent is turned off,
 and removes it with the agent (``changed``). Each change converges the
 machine to the agent as it is at that time.
 
-Delivery goes over AG-UI on the ``agui`` port of the agent (section 7.1).
-Each invocation is one run:
+Delivery goes through the inbox (design-machine section 7.1). Each
+invocation puts one inbox item into the inbox of the agent. The agent
+reads it from the channel. The steps of ``run``:
 
-- a chat message runs in the operator thread of the agent;
-- each other invocation gets a thread of its own, and the invocation data
-  goes in as one user message in a data frame;
-- the result is the ``CUSTOM`` event ``hagent.result``, else the text of
-  the last assistant message. With ``result_schema``, a result that fails
-  the schema ends the invocation with ``invalid_result``;
-- ``RUN_ERROR`` ends the invocation with the error of the event;
-- a port that does not answer in 60 s ends the invocation with the
-  fallback result and the code ``machine_busy``.
+1. Put the item. A restarted chat invocation finds its item again.
+2. Release the lane of the router: the next chat message or trigger goes
+   into the inbox at once, so the chat stays usable and triggers merge.
+3. Start the machine if it does not run.
+4. Wait for the end of the item: the ack, the result, the deadline or
+   the failure.
 
 The invocation ends with the path ``machine``.
 """
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass
+from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any, Protocol
 
-from hagent_app import json_text
 from hagent_app.harness.interface import AgentChange, BaseHarness, HarnessRun
 from hagent_app.harness.kinds import MACHINE
 from hagent_app.json_schema import SchemaRefusedError, safe_validator, schema_errors
-from hagent_app.machine import agui
-from hagent_app.machine.endpoint import EndpointBusyError
+from hagent_app.machine.inbox import Inbox, InboxError, Item
+from hagent_app.router.models import PEER_KEY
 
 if TYPE_CHECKING:
     from hagent_app.agents import Agent
     from hagent_app.harness.descriptor import HarnessDescriptor
+    from hagent_app.machine.messages import Messages
     from hagent_app.router.models import InvocationRequest, InvocationResult
 
 _LOG = logging.getLogger(__name__)
 
-# The code of an invocation that the machine cannot take yet
+# The code of an invocation that the machine did not take in time
 # (design-machine section 4.2).
 MACHINE_BUSY = "machine_busy"
+INBOX_FULL = "inbox_full"
+INBOX_FAILED = "inbox_failed"
+NO_RESULT = "no_result"
 # The machine harness does not take Assist requests yet: Assist is not
 # designed for machines (no thread for each conversation).
 MACHINE_ASSIST_UNSUPPORTED = "machine_assist_unsupported"
 PATH = "machine"
-# The router sources and the AG-UI source of section 7.1.
-_SOURCES = {
-    "chat": "chat",
-    "schedule": "trigger",
-    "event": "trigger",
-    "review": "trigger",
-    "input": "trigger",
-    "peer": "peer",
-    "system": "wake",
+# The router sources of each item kind (section 7.1).
+TRIGGER_SOURCES = {
+    "schedule": "Schedule",
+    "event": "Event",
+    "review": "Review",
+    "input": "Input change",
 }
-# The caller keys that go to the agent with a trigger or a peer message.
-_TRIGGER_KEYS = ("trigger", "schedule", "subscription", "review", "input")
+INVOCATION_SOURCES = frozenset({"invoke", "ai_task", "ai_task_evaluate", "parent"})
+# The caller keys that name a trigger (``data.trigger`` of a trigger item).
+_TRIGGER_KEYS = (
+    "trigger",
+    "trigger_id",
+    "schedule",
+    "schedule_id",
+    "subscription",
+    "subscription_id",
+    "review",
+    "input",
+)
+# Keys of the caller data that only the router reads.
+_INTERNAL_KEYS = frozenset({"after_invocation", "chat", "draft"})
+MAX_PEER_TEXT = 4000
+DEFAULT_INVOCATION_SECONDS = 60
 
 
 class MachineRuntime(Protocol):
@@ -83,56 +99,30 @@ class MachineRuntime(Protocol):
         gets a machine version first (TASK-210.7)."""
         ...
 
-    async def deliver(  # noqa: PLR0913
-        self,
-        agent_id: str,
-        *,
-        thread: str,
-        text: str,
-        hagent: dict[str, Any],
-        invocation_id: str,
-        source: str,
-    ) -> agui.RunState:
-        """Run one AG-UI run on the ``agui`` port. Raise
-        ``EndpointBusyError`` when the port does not answer."""
+    def delivery(self) -> Delivery | None:
+        """The inbox and the messages, or ``None`` before the start."""
         ...
 
 
-def agui_source(request: InvocationRequest) -> str:
-    """The AG-UI source of section 7.1 for a router source."""
-    return _SOURCES.get(request.source, "invoke")
+@dataclass(frozen=True, slots=True)
+class Delivery:
+    """The services of the delivery through the inbox."""
+
+    inbox: Inbox
+    messages: Messages
+    invocation_seconds: Callable[[], int] = lambda: DEFAULT_INVOCATION_SECONDS
 
 
-def run_text(request: InvocationRequest) -> str:
-    """The user message of the run. A chat message is the operator text.
-    Each other invocation sends its text and data as one data frame: a
-    JSON object, so the agent code can read it."""
-    if request.source == "chat":
-        return request.text or ""
-    frame: dict[str, Any] = {"source": request.source}
-    if request.text is not None:
-        frame["text"] = request.text
-    if request.data:
-        frame["data"] = dict(request.data)
-    return json_text.dumps(frame, ensure_ascii=False, default=str)
+@dataclass(frozen=True, slots=True)
+class ItemSpec:
+    """The inbox item of one invocation."""
 
-
-def hagent_props(
-    request: InvocationRequest, invocation_id: str, source: str
-) -> dict[str, Any]:
-    """``forwardedProps.hagent`` of section 7.1."""
-    caller = dict(request.caller)
-    trigger = {k: caller[k] for k in _TRIGGER_KEYS if k in caller} or None
-    peer = caller.get("peer") if source == "peer" else None
-    return {
-        "source": source,
-        "invocation_id": invocation_id,
-        "result_schema": (
-            None if request.result_schema is None else dict(request.result_schema)
-        ),
-        "trigger": trigger if source == "trigger" else None,
-        "peer": peer if isinstance(peer, dict) else None,
-    }
+    kind: str
+    cause: str
+    cause_text: str
+    data: dict[str, Any]
+    merge_key: str | None = None
+    deadline: bool = False
 
 
 def result_problem(schema: Any, result: Any) -> str | None:
@@ -148,11 +138,141 @@ def result_problem(schema: Any, result: Any) -> str | None:
     return f"{where}: {first.message}"
 
 
+def item_result_problem(item: Item, value: Any) -> str | None:
+    """The result check of an invocation item (section 7.1): a result type
+    ``text`` needs text; a result schema must hold."""
+    schema = item.data.get("result_schema")
+    if schema is not None:
+        return result_problem(schema, value)
+    if item.data.get("result_type") == "text" and not isinstance(value, str):
+        return "the result type of the agent is text: send a JSON string"
+    return None
+
+
+def _caller(request: InvocationRequest) -> dict[str, Any]:
+    return {k: v for k, v in request.caller.items() if k not in _INTERNAL_KEYS}
+
+
+def _merge_key(request: InvocationRequest) -> str | None:
+    caller = request.caller
+    for key in ("trigger_id", "schedule_id", "subscription_id"):
+        value = caller.get(key)
+        if isinstance(value, str | int):
+            return f"{request.source}:{key}:{value}"
+    if "review" in caller:
+        return f"{request.source}:review:{json.dumps(caller['review'], sort_keys=True)}"
+    if "input" in caller:
+        return f"{request.source}:input:{json.dumps(caller['input'], sort_keys=True)}"
+    return None
+
+
+def _trigger_text(request: InvocationRequest) -> str:
+    title = TRIGGER_SOURCES.get(request.source, "Trigger")
+    caller = request.caller
+    schedule = request.data.get("schedule")
+    note = schedule.get("note") if isinstance(schedule, Mapping) else None
+    name = note or caller.get("trigger_id") or caller.get("subscription_id")
+    return f"{title} '{name}'" if name else title
+
+
+def item_spec(  # noqa: PLR0911 - one return for each kind
+    request: InvocationRequest, result_type: str
+) -> ItemSpec | None:
+    """The inbox item of a request (section 7.1), or ``None`` for a source
+    that the harness refuses."""
+    source = request.source
+    caller = request.caller
+    if source == "chat":
+        answer = caller.get("answer")
+        if isinstance(answer, Mapping):
+            return ItemSpec(
+                "answer",
+                "operator",
+                f"Answer to '{answer.get('title') or 'a question'}'",
+                {
+                    "message_id": answer.get("message_id"),
+                    "choice": answer.get("choice"),
+                    "text": answer.get("text"),
+                    "user_id": answer.get("user_id"),
+                },
+            )
+        reply = caller.get("reply_to")
+        in_reply_to = None
+        if isinstance(reply, Mapping):
+            in_reply_to = {
+                "id": reply.get("message_id"),
+                "title": reply.get("title"),
+                "quote": reply.get("quote"),
+            }
+        return ItemSpec(
+            "message",
+            "operator",
+            "Operator message",
+            {
+                "text": request.text or "",
+                "options": dict(caller.get("options") or {}),
+                "options_version": int(caller.get("options_version") or 0),
+                "attachments": list(caller.get("attachments") or []),
+                "in_reply_to": in_reply_to,
+                "user_id": caller.get("user_id"),
+            },
+        )
+    if source in TRIGGER_SOURCES:
+        trigger = {k: v for k, v in _caller(request).items() if k in _TRIGGER_KEYS}
+        return ItemSpec(
+            "trigger",
+            source,
+            _trigger_text(request),
+            {"trigger": trigger, "data": dict(request.data)},
+            merge_key=_merge_key(request),
+        )
+    if source == "peer":
+        block = caller.get(PEER_KEY)
+        sender = block if isinstance(block, Mapping) else {}
+        name = sender.get("agent_name")
+        return ItemSpec(
+            "peer",
+            "peer",
+            f"Message from {name}" if name else "Peer message",
+            {
+                "sender": {"agent_id": sender.get("agent_id"), "name": name},
+                "text": (request.text or "")[:MAX_PEER_TEXT],
+            },
+        )
+    if source == "system":
+        return ItemSpec(
+            "wake",
+            "app",
+            "Wake by the app",
+            {"event": "app", "data": dict(request.data)},
+        )
+    if source in INVOCATION_SOURCES:
+        return ItemSpec(
+            "invocation",
+            "invocation",
+            f"Invocation ({source})",
+            {
+                "source": source,
+                "text": request.text,
+                "data": dict(request.data),
+                "result_schema": (
+                    None
+                    if request.result_schema is None
+                    else dict(request.result_schema)
+                ),
+                "result_type": result_type,
+            },
+            deadline=True,
+        )
+    return None
+
+
 class MachineHarness(BaseHarness):
     """The machine harness."""
 
     def __init__(self, runtime: MachineRuntime) -> None:
         self._runtime = runtime
+        self.now: Callable[[], datetime] = lambda: datetime.now().astimezone()
 
     @property
     # ty: the base has a writable attribute; this harness has a fixed descriptor.
@@ -170,65 +290,124 @@ class MachineHarness(BaseHarness):
                 MACHINE_ASSIST_UNSUPPORTED,
                 "A machine agent does not take Assist requests yet.",
             )
+        if item_spec(request, "none") is None:
+            return (
+                "not_supported",
+                f"A machine agent does not take {request.source} invocations.",
+            )
         return None
 
-    async def run(self, run: HarnessRun) -> InvocationResult:
-        agent_id = run.agent.id
+    def resumes(self, request: InvocationRequest) -> bool:
+        """A chat message waits for its item across an app restart: the
+        item is a database row, so the run finds it again."""
+        return request.source == "chat"
+
+    async def run(  # noqa: PLR0911, PLR0912 - one end for each item state
+        self, run: HarnessRun
+    ) -> InvocationResult:
+        agent = run.agent
         request = run.request
-        try:
-            await self._runtime.ensure(agent_id)
-        except Exception as err:
-            _LOG.exception("machine of agent %s did not start", agent_id)
+        delivery = self._runtime.delivery()
+        if delivery is None:
             return await run.fallback(
-                "runtime_unavailable", error=f"the machine did not start: {err}"
+                "runtime_unavailable", error="the machine harness does not run"
             )
-        source = agui_source(request)
-        thread = (
-            agui.thread_id(agent_id)
-            if source == "chat"
-            else f"hagent-invocation-{run.invocation_id}"
-        )
-        try:
-            state = await self._runtime.deliver(
-                agent_id,
-                thread=thread,
-                text=run_text(request),
-                hagent=hagent_props(request, run.invocation_id, source),
-                invocation_id=run.invocation_id,
-                source=source,
+        spec = item_spec(request, agent.definition.result.type)
+        if spec is None:
+            return await run.refuse(
+                "not_supported",
+                f"A machine agent does not take {request.source} invocations.",
             )
-        except EndpointBusyError as err:
-            return await run.fallback(
-                "runtime_unavailable", error=f"{MACHINE_BUSY}: {err}"
-            )
-        if state.status == "error":
-            return await run.finish(
-                "error",
-                path=PATH,
-                error_code=state.error_code or "run_error",
-                error=state.error or "the run failed",
-            )
-        if state.status == "interrupted":
-            # The answer of the operator goes in ``resume`` of a later run.
-            # Pins for interrupts are not built yet (TASK-210.5 notes).
-            return await run.finish(
-                "error",
-                path=PATH,
-                error_code="interrupted",
-                error="the run waits for the operator: "
-                + json.dumps([i.get("reason") for i in state.interrupts]),
-            )
-        result = state.outcome()
-        if request.result_schema is not None:
-            problem = result_problem(request.result_schema, result)
-            if problem is not None:
+        item = await delivery.inbox.of_invocation(run.invocation_id)
+        if item is None:
+            deadline = None
+            if spec.deadline:
+                seconds = delivery.invocation_seconds()
+                deadline = self.now() + timedelta(seconds=seconds)
+            try:
+                put = await delivery.inbox.put(
+                    agent.id,
+                    spec.kind,
+                    spec.cause,
+                    spec.cause_text,
+                    spec.data,
+                    invocation_id=run.invocation_id,
+                    deadline=deadline,
+                    merge_key=spec.merge_key,
+                )
+            except InboxError as err:
+                if spec.kind == "invocation":
+                    return await run.fallback(
+                        "runtime_unavailable", error=f"{INBOX_FULL}: {err.message}"
+                    )
+                return await run.refuse(err.code, err.message)
+            if put.item is None:
                 return await run.finish(
                     "error",
                     path=PATH,
-                    error_code="invalid_result",
-                    error=f"the result does not match the schema: {problem}",
+                    error_code=INBOX_FULL,
+                    error="the inbox is full: the item was dropped",
                 )
-        return await run.finish("ok", path=PATH, result=result)
+            if put.merged:
+                # The trigger merged into a waiting item: that item and its
+                # invocation carry the work (section 7.1).
+                return await run.finish("ok", path=PATH, result=None)
+            item = put.item
+            files = [
+                str(f.get("id"))
+                for f in spec.data.get("attachments") or []
+                if isinstance(f, Mapping)
+            ]
+            if files:
+                try:
+                    await delivery.messages.attach_operator(agent.id, files, item.id)
+                except Exception:
+                    _LOG.exception("cannot mark the files of %s as used", item.id)
+        # The item is in the inbox: the next message or trigger of the
+        # lane may go in now.
+        run.release()
+        ended_future = delivery.inbox.wait_end(item)
+        try:
+            await self._runtime.ensure(agent.id)
+        except Exception as err:
+            _LOG.exception("machine of agent %s did not start", agent.id)
+            delivery.inbox.forget(item, ended_future)
+            # The item stays in the inbox: the agent reads it when its
+            # machine runs again.
+            return await run.fallback(
+                "runtime_unavailable", error=f"the machine did not start: {err}"
+            )
+        try:
+            ended = await ended_future
+        except asyncio.CancelledError:
+            delivery.inbox.forget(item, ended_future)
+            raise
+        if ended.state == "failed":
+            return await run.finish(
+                "error",
+                path=PATH,
+                error_code=INBOX_FAILED,
+                error=f"the agent did not ack {item.id} after 5 attempts",
+            )
+        if ended.state == "expired":
+            return await run.fallback(
+                "runtime_unavailable",
+                error=f"{MACHINE_BUSY}: the agent posted no result before the deadline",
+            )
+        if spec.kind == "invocation":
+            latest = await delivery.inbox.get(agent.id, item.id)
+            if latest is None or not latest.has_result:
+                return await run.finish(
+                    "error",
+                    path=PATH,
+                    error_code=NO_RESULT,
+                    error=f"the agent acked {item.id} with no result",
+                )
+            return await run.finish("ok", path=PATH, result=latest.result)
+        if spec.kind in ("message", "answer"):
+            reply = await delivery.messages.reply_text(agent.id, item.id)
+            return await run.finish("ok", path=PATH, result=reply)
+        return await run.finish("ok", path=PATH, result=None)
 
     async def changed(self, change: AgentChange) -> None:
         # The runtime reads the agent again under the lock of the agent, so

@@ -47,6 +47,8 @@ export const SECTIONS: Section[] = [
     ],
   },
   { id: "peers", title: SECTION.peers, prefixes: ["peers"] },
+  // The notices of a machine agent (TASK-210.16).
+  { id: "notices", title: SECTION.notices, prefixes: ["machine"] },
   {
     id: "knowledge",
     title: SECTION.knowledge,

@@ -92,8 +92,15 @@ class ChatApi:
                 400, "invalid_body", f"text has more than {MAX_TEXT} characters"
             )
         choice = model_choice.parse(body) if isinstance(body, dict) else None
+        # The fields of a message to a machine agent (TASK-210.16). Another
+        # kind ignores them.
+        machine = {
+            k: body[k]
+            for k in ("in_reply_to", "options", "attachments")
+            if isinstance(body, dict) and body.get(k) is not None
+        }
         sent = await self._component.send(
-            request.match_info["agent_id"], text, choice=choice
+            request.match_info["agent_id"], text, choice=choice, machine=machine
         )
         return self._json(sent, status=202)
 

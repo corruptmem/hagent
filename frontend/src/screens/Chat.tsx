@@ -1,4 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
+import { Suspense, createElement } from "react";
+import { chatViewOf } from "../harnesses/registry";
+import { Loading } from "../components/ui";
 import { hasFeature, useAgentHarness } from "../harnesses/descriptors";
 import { agentQuery } from "../api/queries";
 import { ErrorMessage } from "../components/ErrorMessage";
@@ -48,6 +51,8 @@ export function Chat({
   // one persistent conversation shows its conversation turns.
   const { harness, error } = useAgentHarness(agentId);
   const conversation = hasFeature(harness, "conversation");
+  // A harness with a chat view of its own shows it (TASK-210.16).
+  const harnessChat = chatViewOf(harness?.kind);
   const action = useChatAction(agentId);
   const docked = useMediaQuery(SIDE_PANEL_QUERY);
   const onCommand = (command: SlashCommand) => {
@@ -103,6 +108,16 @@ export function Chat({
           error ? (
             <ErrorMessage error={error} />
           ) : null
+        ) : harnessChat ? (
+          <Suspense fallback={<Loading />}>
+            {createElement(harnessChat, {
+              key: agentId,
+              agentId,
+              disabled: off,
+              agentLoading,
+              onCommand,
+            })}
+          </Suspense>
         ) : conversation ? (
           <Transcript
             key={agentId}

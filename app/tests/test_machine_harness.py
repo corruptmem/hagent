@@ -433,13 +433,18 @@ async def test_an_invocation_starts_the_machine(env: Env) -> None:
     # A machine that stopped by itself starts again for an invocation.
     await env.machine.halt(agent.id)
     assert _status(env, agent.id) == "Stopped"
-    result = await env.router.invoke(InvocationRequest(agent.id, "schedule"))
-    # Delivery over AG-UI comes with TASK-210.5: the invocation ends with
-    # the fallback result, and the reason names the missing endpoint.
-    assert result.path == "fallback"
-    assert result.fallback_reason == "runtime_unavailable"
-    assert "machine_busy" in (result.error or "")
-    assert _status(env, agent.id) == "Running"
+    handle = await env.router.submit(InvocationRequest(agent.id, "schedule"))
+    await wait_until(lambda: _status(env, agent.id) == "Running")
+    # The invocation is an inbox item (TASK-210.16): it ends when the agent
+    # acks the item.
+    inbox = env.machine.inbox
+    assert inbox is not None
+    read = await inbox.read(agent.id, wait=5, limit=10, lease=60)
+    (item,) = read.items
+    assert item.kind == "trigger"
+    await inbox.ack(agent.id, [item.id])
+    result = await asyncio.wait_for(handle.result(), 10)
+    assert (result.status, result.path) == ("ok", "machine")
 
 
 async def test_without_prerequisites_nothing_binds(unavailable: Env) -> None:

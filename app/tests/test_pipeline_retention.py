@@ -19,6 +19,7 @@ import time
 import uuid
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -317,58 +318,66 @@ async def test_a_running_turn_of_a_deleted_agent_waits(db: Database) -> None:
     assert report.done_agents == [gone]
 
 
-def add_machine_run(
-    conn: sqlite3.Connection, agent_id: str, *, status: str = "finished"
-) -> str:
-    run_id = uuid.uuid4().hex
+def add_inbox_item(
+    conn: sqlite3.Connection, agent_id: str, *, ended: str | None = None
+) -> None:
+    state = "queued" if ended is None else "acked"
     conn.execute(
-        "INSERT INTO machine_runs (id, agent_id, thread_id, source, status,"
-        " started_at) VALUES (?, ?, 't', 'agent', ?, ?)",
-        (run_id, agent_id, status, at(0.01)),
+        "INSERT INTO machine_inbox (agent_id, kind, cause, cause_text, state,"
+        " attempt, trace_id, span_id, data, created_at, updated_at, ended_at)"
+        " VALUES (?, 'wake', 'app', 'x', ?, 0, 't', 's', '{}', ?, ?, ?)",
+        (agent_id, state, at(40), at(40), ended),
     )
-    conn.executemany(
-        "INSERT INTO machine_run_events (run_id, seq, at, type, event)"
-        " VALUES (?, ?, ?, 'RAW', '{}')",
-        [(run_id, seq, at(0.01)) for seq in range(4)],
-    )
-    return run_id
 
 
-async def test_the_machine_runs_of_a_deleted_agent_go(db: Database) -> None:
-    """S3: the AG-UI runs of a deleted machine agent go, after a running
-    run ends. The runs of a live agent stay."""
+async def test_the_machine_rows_of_a_deleted_agent_go(db: Database) -> None:
+    """S3 (TASK-210.16): the inbox and the options of a deleted machine
+    agent go. The rows of a live agent stay."""
     gone = await make_agent(db, "Gone")
     live = await make_agent(db, "Live")
-    running = await db.run(lambda c: add_machine_run(c, gone, status="running"))
-    await db.run(lambda c: add_machine_run(c, gone))
-    await db.run(lambda c: add_machine_run(c, live))
+
+    def seed(conn: sqlite3.Connection, agent_id: str) -> None:
+        add_inbox_item(conn, agent_id)
+        conn.execute(
+            "INSERT INTO machine_options (agent_id, options, version,"
+            " updated_at) VALUES (?, '[]', 1, ?)",
+            (agent_id, at(0.01)),
+        )
+
+    for agent_id in (gone, live):
+        await db.run(partial(seed, agent_id=agent_id))
     await delete_agent(db, gone)
 
     def count(conn: sqlite3.Connection, agent_id: str) -> tuple[int, int]:
-        runs = conn.execute(
-            "SELECT COUNT(*) FROM machine_runs WHERE agent_id = ?", (agent_id,)
-        ).fetchone()[0]
-        events = conn.execute(
-            "SELECT COUNT(*) FROM machine_run_events e JOIN machine_runs r"
-            " ON r.id = e.run_id WHERE r.agent_id = ?",
-            (agent_id,),
-        ).fetchone()[0]
-        return runs, events
-
-    report = await prune(db, POLICY, NOW, pause=0)
-    assert report.deleted["machine_run_events"] == 4
-    assert report.deleted["machine_runs"] == 1
-    assert report.done_agents == []
-    assert await db.run(lambda c: count(c, gone)) == (1, 4)
-    await db.run(
-        lambda c: c.execute(
-            "UPDATE machine_runs SET status = 'error' WHERE id = ?", (running,)
+        return (
+            conn.execute(
+                "SELECT COUNT(*) FROM machine_inbox WHERE agent_id = ?", (agent_id,)
+            ).fetchone()[0],
+            conn.execute(
+                "SELECT COUNT(*) FROM machine_options WHERE agent_id = ?",
+                (agent_id,),
+            ).fetchone()[0],
         )
-    )
+
     report = await prune(db, POLICY, NOW, pause=0)
     assert report.done_agents == [gone]
     assert await db.run(lambda c: count(c, gone)) == (0, 0)
-    assert await db.run(lambda c: count(c, live)) == (1, 4)
+    assert await db.run(lambda c: count(c, live)) == (1, 1)
+
+
+async def test_ended_inbox_items_go_after_30_days(db: Database) -> None:
+    """An ended inbox item goes ``INBOX_DAYS`` after its end. A waiting
+    item stays."""
+    agent = await make_agent(db, "Box")
+    await db.run(lambda c: add_inbox_item(c, agent, ended=at(31)))
+    await db.run(lambda c: add_inbox_item(c, agent, ended=at(29)))
+    await db.run(lambda c: add_inbox_item(c, agent))
+    report = await prune(db, POLICY, NOW, pause=0)
+    assert report.deleted["machine_inbox"] == 1
+    states = await db.run(
+        lambda c: c.execute("SELECT state FROM machine_inbox ORDER BY id").fetchall()
+    )
+    assert [r[0] for r in states] == ["acked", "queued"]
 
 
 async def test_the_records_go_in_windows(

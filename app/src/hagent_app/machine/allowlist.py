@@ -151,8 +151,11 @@ def _channel(device: Mapping[str, Any], paths: MachinePaths) -> bool:
 
 # The modes of the ports that the outer shell forwards (TASK-210.5), and
 # the port range of section 8. ``ports.py`` holds the same rules for the
-# declaration; the allowlist checks them again before Incus.
-PORT_MODES = ("agui", "mcp")
+# declaration; the allowlist checks them again before Incus. The mode
+# ``agui`` is removed (TASK-210.16): the outer shell only removes its
+# device (``RETIRED_DEVICES``).
+PORT_MODES = ("mcp",)
+RETIRED_PORT_MODES = ("agui",)
 _PORT_TCP = re.compile(r"^tcp:127\.0\.0\.1:([1-9][0-9]{3,4})$")
 
 
@@ -224,6 +227,11 @@ DEVICES: Mapping[str, Callable[[Mapping[str, Any], MachinePaths], bool]] = {
 # The port devices: a patch may add them, a create never has them.
 PORT_DEVICES: Mapping[str, Callable[[Mapping[str, Any], MachinePaths], bool]] = {
     f"hagent-port-{mode}": _port(mode) for mode in PORT_MODES
+}
+# The devices of removed port modes: the outer shell removes them at the
+# start of a machine, and never adds them.
+RETIRED_DEVICES: Mapping[str, Callable[[Mapping[str, Any], MachinePaths], bool]] = {
+    f"hagent-port-{mode}": _port(mode) for mode in RETIRED_PORT_MODES
 }
 # The devices that a patch may add and that the outer shell may remove
 # again (TASK-210.7). A create never has them.

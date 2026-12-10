@@ -1,10 +1,12 @@
 """The ports of a machine agent (design-machine sections 5.6, 7.3 and 8).
 
 The agent declares each port through the channel path ``/ports``. This
-module serves the reserved modes ``agui`` and ``mcp`` (TASK-210.5): the
-app connects to them for chat, invocations and MCP Apps views. The other
-modes (``ui``, ``api``, ``a2a``, ``webhook``) come with TASK-210.6. Until
-then a declaration of such a mode gets ``not_supported``.
+module serves the reserved mode ``mcp`` (TASK-210.5): the app connects to
+it for MCP Apps views. The chat and the invocations go through the inbox
+(TASK-210.16): the mode ``agui`` of the first spec is removed, and a
+declaration of it gets ``bad_request``. The other modes (``ui``, ``api``,
+``a2a``, ``webhook``) come with TASK-210.6. Until then a declaration of
+such a mode gets ``not_supported``.
 
 For each declared port the outer shell adds one Incus proxy device with
 ``bind=host``. It listens on a UNIX socket in the host directory of the
@@ -35,7 +37,9 @@ MAX_PORTS = 16
 MAX_TITLE = 120
 MAX_PATH = 256
 # The modes that this task serves. A machine has at most one port of each.
-INBOUND_MODES = ("agui", "mcp")
+INBOUND_MODES = ("mcp",)
+# The mode of the first spec that ADR 2026-12-10 removed.
+REMOVED_MODES = frozenset({"agui"})
 # The modes of TASK-210.6.
 LATER_MODES = frozenset({"ui", "api", "a2a", "webhook"})
 
@@ -99,6 +103,12 @@ def parse(name: str, body: Any) -> Port:
     if mode in LATER_MODES:
         msg = f"the port mode {mode!r} is not built yet (TASK-210.6)"
         raise PortError("not_supported", msg)
+    if mode in REMOVED_MODES:
+        msg = (
+            f"the port mode {mode!r} is removed: the agent reads its chat and"
+            " invocations from /inbox"
+        )
+        raise PortError("bad_request", msg)
     if mode not in INBOUND_MODES:
         modes = ", ".join((*INBOUND_MODES, *sorted(LATER_MODES)))
         raise PortError("bad_request", f"mode must be one of: {modes}")

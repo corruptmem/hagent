@@ -1,10 +1,8 @@
 import { plainLine } from "./plainLine";
 import { reviewWords } from "../inspect/reviewText";
-import { Suspense, memo, useContext, useState, type ReactNode } from "react";
+import { memo, useState, type ReactNode } from "react";
 import type {
-  AguiRun,
   BudgetWait,
-  ChatAgentRun,
   ChatEntry,
   ChatEpochMarker,
   ChatMessage,
@@ -24,7 +22,6 @@ import { CodeBlock, LazyDetails, StatusChip } from "../../components/ui";
 import { NOTES } from "../../help";
 import { InvocationLink } from "../inspect/common";
 import { chatTime, formatUsd, when } from "../inspect/format";
-import { RunViewContext } from "./runView";
 
 /** The words of an epoch reason in the timeline. */
 const REASON: Record<string, string> = {
@@ -53,7 +50,6 @@ const TOOLS_SHOWN = 3;
 /** One entry of the timeline: a chat message, a system row or an epoch. */
 function EntryRow({ entry }: { entry: ChatEntry }) {
   if (entry.type === "epoch") return <EpochRow marker={entry} />;
-  if (entry.type === "run") return <AgentRunRow run={entry} />;
   if (entry.source === "fork") {
     return <ForkRow message={entry} />;
   }
@@ -139,7 +135,7 @@ function MessageRow({ message }: { message: ChatMessage }) {
       <div className={`chat-bubble agent status-${message.status}`}>
         <span className="visually-hidden">Agent: </span>
         <ToolCalls calls={message.tool_calls} />
-        <RunsOrReply message={message} />
+        <Reply message={message} />
         <div className="chat-meta chat-foot">
           <TurnStatus
             status={message.status}
@@ -247,7 +243,7 @@ function SystemRow({ message }: { message: ChatMessage }) {
             </div>
           ) : null}
           <ToolCalls calls={message.tool_calls} />
-          <RunsOrReply message={message} />
+          <Reply message={message} />
           <div className="chat-meta">
             <span>
               {message.path === "rule" ? "Answered by a rule" : "Agent turn"}
@@ -350,69 +346,6 @@ function StartedForks({ calls }: { calls: ChatToolCall[] }) {
         </li>
       ))}
     </ul>
-  );
-}
-
-/**
- * The AG-UI runs of an invocation in the run view of the harness
- * (TASK-210.5), else the plain reply. A harness without a run view, or a
- * chat entry without runs, shows the reply.
- */
-function RunsOrReply({ message }: { message: ChatMessage }) {
-  const { agentId, view: View } = useContext(RunViewContext);
-  const runs = message.runs ?? [];
-  if (!View || runs.length === 0) return <Reply message={message} />;
-  return (
-    <Suspense fallback={<Reply message={message} />}>
-      <View agentId={agentId} runs={runs} />
-    </Suspense>
-  );
-}
-
-/** The words of the status of a run. */
-const RUN_STATUS: Record<AguiRun["status"], string> = {
-  running: "Running",
-  finished: "Done",
-  error: "Failed",
-  interrupted: "Waits for you",
-};
-
-/**
- * A run that the agent started itself (`POST /ui/events`, TASK-210.5): a
- * message of the agent with no message of the operator before it. Its
- * text is model text.
- */
-function AgentRunRow({ run }: { run: ChatAgentRun }) {
-  const { agentId, view: View } = useContext(RunViewContext);
-  const text = run.items
-    .filter((i) => i.kind === "text")
-    .map((i) => i.text)
-    .join("\n\n");
-  const plain = <Markdown text={text} />;
-  return (
-    <div className="chat-message chat-agent-run">
-      <div className={`chat-bubble agent run-${run.status}`}>
-        <span className="visually-hidden">Agent: </span>
-        <span className="chat-run-origin muted">Started by the agent</span>
-        {View ? (
-          <Suspense fallback={plain}>
-            <View agentId={agentId} runs={[run]} />
-          </Suspense>
-        ) : (
-          plain
-        )}
-        <div className="chat-meta chat-foot">
-          {run.status === "finished" ? (
-            <span className="visually-hidden">Done</span>
-          ) : (
-            <StatusChip tone={run.status === "error" ? "error" : "info"}>
-              {RUN_STATUS[run.status]}
-            </StatusChip>
-          )}
-          <Clock value={run.started_at} />
-        </div>
-      </div>
-    </div>
   );
 }
 

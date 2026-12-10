@@ -1246,7 +1246,9 @@ Limits and storage:
 - A file that no message lists after 24 hours goes.
 - The pipeline retention deletes the files of a message with the
   message, and all files of a deleted agent.
-- The machine harness settings hold the limits (TASK-210.16 adds them).
+- The `machine` section of the app options holds the limits (TASK-210.16,
+  section 18.4): `file_mib`, `agent_files_gib`, `install_files_gib` and
+  `agent_uploads_per_hour`.
 
 The composer has an attach button. Each chosen file shows as a chip with
 its name, its size and a remove button, until the operator sends the
@@ -2609,3 +2611,46 @@ section 5.11.2), and the token counts reported by the agent. App
 records under a span show their own values: the cost of a model call,
 the scope decision of an HA call. A banner says that the spans come from
 the agent and are not checked.
+
+### 18.4 Build notes of TASK-210.16
+
+The spec was silent on these points. The build chose the simplest safe
+option for each one:
+
+- **Merged trigger.** A trigger that merges into a waiting item ends its
+  own invocation at once with the status `ok` and the result null. The
+  invocation of the waiting item carries the work.
+- **Ack without a result.** An agent can ack an `invocation` item with
+  no result. The invocation then ends with the error `no_result`.
+- **A machine that does not start.** The invocation falls back with
+  `runtime_unavailable`. The item stays in the inbox, and the agent reads
+  it when its machine runs again.
+- **Unpin of a question.** An operator unpin of the pin of an open
+  question withdraws the question. A pin reply with `unpin` does the
+  same.
+- **Reply to another agent.** A message with `in_reply_to` that names a
+  message or item of another agent gets 404 `not_found`, as each other
+  call on a record of another agent.
+- **Removed paths.** `/ui/*` answers `not_supported` with the status of
+  section 4.2 (404). The port mode `agui` answers 400 `bad_request`. The
+  outer shell removes an old `hagent-port-agui` device at the next start
+  of the machine, and the migration deletes the `agui` port rows.
+- **Run tables.** The migration drops `machine_runs` and
+  `machine_run_events`. The AG-UI runs had no other reader.
+- **Limits.** The deadline of an invocation item and the limits of
+  section 5.7.8 are options of the `machine` section of the app
+  options: `invocation_seconds` (60), `file_mib` (25),
+  `agent_files_gib` (1), `install_files_gib` (10) and
+  `agent_uploads_per_hour` (120). Section 5.7.8 first named the harness
+  settings. The build put them with the other machine limits in the
+  install options: they protect the disk of the host, and the settings
+  screen of the harness does not exist yet (TASK-231). A later task can
+  move them.
+- **Retention.** An ended inbox item goes 30 days after its end. A drop
+  count goes after 24 hours. The rows of a deleted agent go with the
+  agent. The pin store keeps the text of a message, and the code
+  retention deletes it; the machine fields of the message go after it.
+- **Turn cost.** `turn.cost_usd` and `turn.model_calls` are null until
+  TASK-210.18 links the traces.
+- **Not in this task.** `request` entries come with TASK-210.17, and the
+  `/self` routes and the new default agent with TASK-210.19.

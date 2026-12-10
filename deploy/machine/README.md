@@ -234,6 +234,11 @@ guardrail.
 | `version_days` | 30 | The days that a definition-change version and a broken version stay. |
 | `version_agent_saves` | 60 | The agent saves in one day (runaway limit). |
 | `version_schedule_hours` | 24 | The time between two daily versions. |
+| `invocation_seconds` | 60 | The deadline of an invocation through the inbox, 5 to 600. A result after it fails, and the invocation gets the fallback result with `machine_busy`. |
+| `file_mib` | 25 | The largest attachment. |
+| `agent_files_gib` | 1 | The stored attachments of one agent. |
+| `install_files_gib` | 10 | The stored attachments of the install. |
+| `agent_uploads_per_hour` | 120 | The attachment uploads of one agent in one hour (runaway limit). |
 
 ## 8. Check the install
 

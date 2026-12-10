@@ -22,6 +22,7 @@ import aiohttp
 
 from hagent_app.machine.allowlist import (
     EXTRA_DEVICES,
+    RETIRED_DEVICES,
     SNAPSHOT_NAME,
     ForbiddenConfigError,
     MachinePaths,
@@ -225,7 +226,7 @@ class IncusClient:
         other devices must still pass the allowlist. False when the device
         was not there."""
         self._target(name, paths, "device removal")
-        if device not in EXTRA_DEVICES:
+        if device not in EXTRA_DEVICES and device not in RETIRED_DEVICES:
             msg = f"the device {device!r} is not one that the outer shell removes"
             raise ForbiddenConfigError(msg)
         path = f"/1.0/instances/{quote(name)}"

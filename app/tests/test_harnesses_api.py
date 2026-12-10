@@ -58,7 +58,13 @@ async def test_the_route_lists_each_harness(api: Api) -> None:  # noqa: F811
         "tool_results",
     ]
     assert code["other_fields"] == sorted(
-        ["budget.max_tokens", "budget.max_tool_calls", "models.summary", *runtime]
+        [
+            "budget.max_tokens",
+            "budget.max_tool_calls",
+            "machine.notify_critical",
+            "models.summary",
+            *runtime,
+        ]
     )
     assert pipeline["definition_fields"] == sorted(
         ["budget.max_tokens", "budget.max_tool_calls", "models.summary", *runtime]
@@ -75,6 +81,7 @@ async def test_the_route_lists_each_harness(api: Api) -> None:  # noqa: F811
     # router reads for it (TASK-210.13).
     assert machine["definition_fields"] == [
         "concurrency",
+        "machine.notify_critical",
         "on_failure",
         "operator_instructions",
     ]

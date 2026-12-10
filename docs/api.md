@@ -3187,45 +3187,205 @@ with `type` `epoch` marks the start of a history epoch.
 Errors: 400 `invalid_query` when `limit` or `before` is not valid, or
 when the cursor names no invocation of the agent; 404 `agent_not_found`.
 
-#### AG-UI runs of a machine agent
+#### Chat of a machine agent
 
-> TASK-210.16 replaces this section. ADR 2026-12-10 removes AG-UI: the
-> chat of a machine agent becomes messages, steps and an inbox
-> (`design-machine.md` sections 5.7, 7.1 and 18).
+A machine agent has no AG-UI chat (ADR 2026-12-10, TASK-210.16). Its
+chat is **messages** and an **inbox** (`design-machine.md` sections 5.7,
+7.1 and 18):
 
-A machine agent answers over AG-UI (TASK-210.5, design-machine section
-9). Its invocations have the path `machine`. A `turn` entry of such an
-agent has the field `runs`: the AG-UI runs of the invocation, oldest
-first. A run that the agent started itself (channel path `POST
-/ui/events`) is an entry of the type `run`, with `created_at` (the start
-of the run) for its place in the timeline.
+- A **message** is a text that the agent posts through its channel. A
+  message can be a **draft** (its text grows until the agent makes it
+  final), a **step** (one line of progress), or a **question** (a pin
+  with 2 to 6 choices).
+- The **inbox** holds the work for the agent: operator messages, answers,
+  triggers, peer messages, invocations and wakes. Each one is an **inbox
+  item**. The agent reads items with a lease and acks them.
+
+A chat message to a machine agent (`POST api/agents/{id}/chat/messages`)
+becomes a `message` item. The invocation of the message ends when the
+item ends. Its result is the text of the last agent message in reply to
+the item, or null. The timeline route still lists the invocation; the
+chat view reads `GET api/agents/{id}/machine/chat` instead.
+
+The routes in this section answer 404 `agent_not_found` for an unknown
+agent and 404 `not_found` for an agent of another harness.
+
+##### Send a message to a machine agent
+
+`POST api/agents/{id}/chat/messages`
 
 ```json
-{"type": "run", "created_at": "2026-12-09T10:00:00+00:00",
- "run_id": "<run ID>", "thread_id": "hagent-chat-<agent ID>",
- "invocation_id": null, "source": "agent", "status": "finished",
- "started_at": "2026-12-09T10:00:00+00:00",
- "finished_at": "2026-12-09T10:00:02+00:00", "error": null,
- "event_count": 6, "bytes": 812,
- "items": [{"kind": "text", "message_id": "m1", "role": "assistant",
-            "text": "The tank is full."}]}
+{"text": "Check the hall.", "in_reply_to": "post-<32 hex>",
+ "options": {"depth": "deep"}, "attachments": ["file-<32 hex>"]}
 ```
 
-- `source` is `chat`, `invoke`, `trigger`, `wake` or `peer` for a run of
-  an invocation, and `agent` for a run that the agent started.
-- `status` is `running`, `finished`, `error` or `interrupted`.
-- `items` are the events of the run, folded. `kind` is `text`,
-  `reasoning`, `tool` (`tool_call_id`, `name`, `args`, `result`, `done`),
-  `activity` (`activity_type`, `content`; MCP Apps views have
-  `activity_type` `mcp-apps`), `step`, `state`, `custom`, `error`
-  (`message`, `code`) or `interrupt` (the fields of the AG-UI interrupt,
-  for example `id` and `reason`).
+- `in_reply_to`: optional, a message of the agent. The item quotes it.
+- `options`: optional, values of the message options that the agent
+  declared (see "Message options"). The app adds the default of each
+  missing key.
+- `attachments`: optional, at most 10 operator files from
+  `POST .../machine/files` that no message uses yet.
+- `model` and `reasoning_effort`: refused with 400 `bad_request`.
 
-The Inspect trace of an invocation has the field `agui_runs`: its runs
-with `input` (the RunAgentInput), `result` and `events` (each recorded
-AG-UI event as JSON, in order; at most the first events of a long run).
-`GET api/inspect/agui-runs/{run_id}` gives one run with its events, also a
-run that the agent started. An unknown run ID gives 404 `run_not_found`.
+The answer (202):
+
+```json
+{"invocation_id": "<32 hex>", "item_id": "inbox-1234",
+ "options": {"depth": "deep", "dry": false}}
+```
+
+`item_id` is null when the invocation ended before the item was put, for
+example when the app refused it.
+
+Errors: 400 `invalid_body`, `bad_request` or `invalid_options`; 404
+`agent_not_found`; 409 `agent_off`; 409 `inbox_full` (the inbox holds
+1000 waiting items); 429 `queue_full`; 503 `not_ready`.
+
+##### Read the chat
+
+`GET api/agents/{id}/machine/chat?before=<cursor>&limit=<n>`
+
+Returns one page of entries, newest first. `limit` is 1 to 200 (default
+50). `next_cursor` is the `cursor` of the oldest entry of the page when
+older entries exist, else null.
+
+```json
+{"agent_id": "<agent ID>",
+ "entries": [
+   {"type": "message", "cursor": "<time>~post-<32 hex>", "id": "post-<32 hex>",
+    "role": "agent", "kind": "text", "text": "The hall is at 19.5 °C.",
+    "state": "final", "title": null, "in_reply_to": "inbox-1234",
+    "started_by": "inbox-1234", "choices": null, "question": null,
+    "pin": null, "notify": null, "notice": "none", "expires_at": null,
+    "trace": {"trace_id": "<32 hex>", "span_id": "<16 hex>"},
+    "attachments": [], "created_at": "...", "updated_at": "...",
+    "turn": {"trace_id": "<32 hex>", "item_id": "inbox-1234",
+             "cause": "operator", "cause_text": "Operator message",
+             "started_at": "...", "ended_at": "...",
+             "cost_usd": null, "model_calls": null}},
+   {"type": "step", "cursor": "...", "id": "post-<32 hex>",
+    "text": "Read 3 sensors", "at": "...", "trace": null, "turn": {...}},
+   {"type": "divider", "cause": "schedule",
+    "cause_text": "Schedule 'Morning check'", "at": "...",
+    "item_id": "inbox-1200"},
+   {"type": "message", "cursor": "<time>~inbox-<20 digits>",
+    "id": "inbox-1234", "role": "operator", "kind": "message",
+    "text": "Check the hall.", "options": {"depth": "deep"},
+    "chips": [{"key": "depth", "label": "Depth", "value_label": "Deep"}],
+    "failed": false, "created_at": "..."}],
+ "next_cursor": null}
+```
+
+- An agent message has `role` `agent`. `state` is `draft`, `final` or
+  `cut` (the draft stopped: the machine stopped, or the agent did not
+  extend it for 10 minutes).
+- A question has `choices` (`[{"id", "label"}]`) and `question`:
+  `{"state", "answer"}`. `state` is `open`, `answered`, `expired` or
+  `withdrawn`.
+- `notice` is `none`, `sent`, `limited` (the runaway limit of the pin
+  notices held it back) or `downgraded` (`notify: "critical"` went out
+  as a normal notice: the definition has no `machine.notify_critical`).
+- An operator message has `role` `operator` and `kind` `message` or
+  `answer`. `failed` is true when its item failed (the agent did not
+  take it).
+- A `divider` marks the start of a turn that an operator message did not
+  cause, after a gap of more than 30 minutes.
+- `turn.cost_usd` and `turn.model_calls` are null until TASK-210.18 adds
+  the traces.
+
+Errors: 400 `invalid_query`.
+
+##### Answer a question
+
+`POST api/agents/{id}/machine/messages/{message_id}/answer`
+
+```json
+{"choice": "yes", "text": "For 1 hour."}
+```
+
+`choice` is the `id` of a choice. `text` is optional, at most 2000
+characters. The app puts an `answer` item into the inbox, marks the
+question `answered`, and unpins its pin. It returns the message (200).
+
+Errors: 400 `bad_request` (no such choice); 404 `not_found`; 409
+`conflict` (answered or withdrawn); 409 `expired`.
+
+An operator unpin of the pin of an open question (`POST
+api/agents/{id}/pins/{pin_id}/unpin`, or a pin reply with `unpin`)
+withdraws the question. A pin reply to a message of a machine agent is
+an operator message with `in_reply_to`.
+
+##### Inbox items
+
+`GET api/agents/{id}/machine/inbox?state=<state>&limit=<n>`
+
+Returns `{"items": [<item>]}`, newest first, for Inspect. `state` is
+optional: `queued`, `leased`, `acked`, `expired` or `failed`. `limit` is
+1 to 200 (default 50).
+
+```json
+{"id": "inbox-1234", "kind": "message", "cause": "operator",
+ "cause_text": "Operator message", "created_at": "...", "state": "leased",
+ "attempt": 1, "lease_until": "...", "deadline": null,
+ "invocation_id": "<32 hex>", "traceparent": "00-<32 hex>-<16 hex>-01",
+ "data": {"text": "Check the hall.", "options": {}, "options_version": 0,
+          "attachments": [], "in_reply_to": null, "user_id": null}}
+```
+
+`kind` is `message`, `answer`, `trigger`, `peer`, `invocation`,
+`question_expired` or `wake`. The Inspect trace of an invocation of a
+machine agent (`GET api/inspect/invocations/{id}`) has the field
+`inbox_items`: the item of the invocation, or an empty list.
+
+##### Message options
+
+`GET api/agents/{id}/machine/options`
+
+Returns the controls that the agent declared for the composer:
+
+```json
+{"options": [
+   {"key": "depth", "type": "choice", "label": "Depth", "default": "quick",
+    "choices": [{"value": "quick", "label": "Quick"},
+                {"value": "deep", "label": "Deep"}]},
+   {"key": "dry", "type": "toggle", "label": "Dry run", "default": false}],
+ "version": 3, "updated_at": "..."}
+```
+
+An agent with no declaration has `{"options": [], "version": 0}`.
+
+##### Attachments
+
+`POST api/agents/{id}/machine/files` takes `multipart/form-data` with
+one part `file`. It returns the file reference (201):
+
+```json
+{"id": "file-<32 hex>", "name": "plan.pdf", "size": 48213,
+ "content_type": "application/pdf", "sha256": "<64 hex>",
+ "origin": "operator", "created_at": "..."}
+```
+
+`GET api/agents/{id}/machine/files/{file_id}` returns the content as a
+download, with `Content-Disposition: attachment`,
+`X-Content-Type-Options: nosniff` and `Content-Security-Policy:
+sandbox`. A file of another agent is 404 `not_found`.
+
+Errors: 400 `bad_request`; 413 `too_large` (the file is larger than
+`machine.file_mib`, or the files of the agent or of the installation
+pass `machine.agent_files_gib` or `machine.install_files_gib`). The app
+deletes a file that no message uses after 24 hours.
+
+##### Notices of machine messages
+
+An agent message with `pin: true`, `choices` or `notify` sends a notice
+through the pin notices (setting `pin_notify`). The tag is
+`hagent_pin_<pin ID>` for a pinned message and `hagent_msg_<message
+ID>` for a message with no pin. `notify: "critical"` goes to the phones
+of the users with the critical keys of the HA Companion app (iOS
+`push.interruption-level: critical`; Android `ttl: 0`, `priority:
+high`, `channel: alarm_stream`) only when the definition sets
+`machine.notify_critical: true`. The `services` targets get a normal
+notice. Critical notices count against the same runaway limit.
 
 #### Send a message
 
@@ -3488,9 +3648,9 @@ The body is optional (default `false`). The app saves the current state
 as the broken version, stops the machine, restores the version (newer
 versions stay), mounts the broken version read-only at `/mnt/broken`
 when `mount_broken` is true, and starts the machine when the agent is
-on. Then it sends the agent an AG-UI run with the source `wake` and the
-event `reverted`. TASK-210.16 replaces this run with a `wake` item in the
-inbox of the agent (`design-machine.md` section 11.1). The answer:
+on. Then it puts a `wake` item with the cause `revert` and the
+`reverted` event into the inbox of the agent (TASK-210.16,
+`design-machine.md` section 11.1). The answer:
 
 ```json
 {"version": "agent-20261209t120000z-a1b2c3",

@@ -1,0 +1,385 @@
+"""The management routes of the machine chat (design-machine section 18,
+TASK-210.16).
+
+- ``GET api/agents/{id}/machine/chat``: the chat entries, newest first.
+- ``POST api/agents/{id}/machine/messages/{message_id}/answer``: the
+  answer of the operator to a question.
+- ``GET api/agents/{id}/machine/inbox``: the inbox items, for Inspect.
+- ``GET api/agents/{id}/machine/options``: the message options.
+- ``POST api/agents/{id}/machine/files``, ``GET .../files/{file_id}``: the
+  attachments of operator messages.
+
+The ``IngressGuard`` middleware checks every request first, as for every
+other management route. An unknown agent answers 404 ``agent_not_found``,
+an agent of another harness 404 ``not_found``.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import sqlite3
+from collections.abc import AsyncIterator, Callable
+from datetime import datetime, timedelta
+from typing import TYPE_CHECKING, Any
+from urllib.parse import quote
+
+from aiohttp import BodyPartReader, web
+
+from hagent_app import json_text
+from hagent_app.harness.kinds import MACHINE
+from hagent_app.http.errors import ApiError, json_response, read_json
+from hagent_app.http.users import SUPERVISOR_ADDRESS, USER_HEADER
+from hagent_app.machine import inbox as inbox_rows
+from hagent_app.machine import messages as message_rows
+from hagent_app.machine import options as option_rows
+from hagent_app.machine.files import FileError
+from hagent_app.machine.messages import MessageError
+
+if TYPE_CHECKING:
+    from hagent_app.chat.component import ChatComponent
+    from hagent_app.machine.component import MachineComponent
+
+_AGENT = "{agent_id:[a-f0-9]{32}}"
+_BASE = f"/api/agents/{_AGENT}/machine"
+REDACTED = "[redacted]"
+DEFAULT_LIMIT = 50
+MAX_LIMIT = 200
+_LIMIT = re.compile(r"[0-9]{1,3}")
+_CURSOR = re.compile(r"[0-9T:.+-]{10,40}~(post-[0-9a-f]{32}|inbox-[0-9]{20})")
+# The gap before a cause divider (decision D11).
+DIVIDER_GAP = timedelta(minutes=30)
+ITEM_STATES = frozenset({*inbox_rows.WAITING, *inbox_rows.ENDED})
+_STATUS = {
+    "not_found": 404,
+    "bad_request": 400,
+    "conflict": 409,
+    "expired": 409,
+    "too_large": 413,
+    "rate_limited": 429,
+}
+
+
+def _error(err: MessageError | FileError) -> ApiError:
+    return ApiError(_STATUS.get(err.code, 400), err.code, err.message)
+
+
+def _turn(item: inbox_rows.Item | None, trace: dict[str, Any] | None) -> dict[str, Any]:
+    """The ``turn`` of an agent message (section 18.2). The cost of a turn
+    comes from its traces (TASK-210.18): ``null`` until then."""
+    if item is None:
+        return {
+            "trace_id": None if trace is None else trace.get("trace_id"),
+            "item_id": None,
+            "cause": "agent",
+            "cause_text": "Started by the agent",
+            "started_at": None,
+            "ended_at": None,
+            "cost_usd": None,
+            "model_calls": None,
+        }
+    return {
+        "trace_id": item.trace_id,
+        "item_id": item.id,
+        "cause": item.cause,
+        "cause_text": item.cause_text,
+        "started_at": item.created_at,
+        "ended_at": item.ended_at,
+        "cost_usd": None,
+        "model_calls": None,
+    }
+
+
+def chat_entries(
+    conn: sqlite3.Connection,
+    agent_id: str,
+    before: tuple[str, str] | None,
+    limit: int,
+) -> dict[str, Any]:
+    """One page of the chat entries, newest first (section 18.2)."""
+    rows = message_rows.chat_rows(
+        conn, agent_id, after=None, before=before, limit=limit + 1, newest_first=True
+    )
+    more = len(rows) > limit
+    # One older row tells whether the oldest entry of the page needs a
+    # divider.
+    older = rows[limit] if more else None
+    rows = rows[:limit]
+    declaration = option_rows.read(conn, agent_id)
+    items: dict[str, inbox_rows.Item | None] = {}
+
+    def item_of(ident: Any) -> inbox_rows.Item | None:
+        if not isinstance(ident, str) or ident == message_rows.AGENT_STARTED:
+            return None
+        if ident not in items:
+            items[ident] = inbox_rows.get_item(conn, agent_id, ident)
+        return items[ident]
+
+    entries: list[dict[str, Any]] = []
+    last_at = None if older is None else older["created_at"]
+    seen: set[str] = set()
+    for row in reversed(rows):
+        cursor = row.pop("cursor")
+        if row["role"] == "operator":
+            if row["kind"] == "message":
+                row["chips"] = declaration.chips(row.get("options") or {})
+            row["failed"] = row.get("item_state") == "failed"
+            entries.append({"type": "message", "cursor": cursor, **row})
+            last_at = row["created_at"]
+            continue
+        item = item_of(row.get("started_by"))
+        turn = _turn(item, row.get("trace"))
+        if (
+            item is not None
+            and item.cause != "operator"
+            and item.id not in seen
+            and _gap(last_at, row["created_at"])
+        ):
+            entries.append(
+                {
+                    "type": "divider",
+                    "cause": item.cause,
+                    "cause_text": item.cause_text,
+                    "at": item.created_at,
+                    "item_id": item.id,
+                }
+            )
+        if item is not None:
+            seen.add(item.id)
+        if row["kind"] == "step":
+            entries.append(
+                {
+                    "type": "step",
+                    "cursor": cursor,
+                    "id": row["id"],
+                    "text": row["text"],
+                    "at": row["created_at"],
+                    "trace": row["trace"],
+                    "turn": turn,
+                }
+            )
+        else:
+            entries.append({"type": "message", "cursor": cursor, **row, "turn": turn})
+        last_at = row["created_at"]
+    entries.reverse()
+    return {
+        "entries": entries,
+        "next_cursor": rows[-1]["cursor"] if more and rows else None,
+    }
+
+
+def _gap(last: str | None, now: str) -> bool:
+    if last is None:
+        return True
+    try:
+        gap = datetime.fromisoformat(now).timestamp() - (
+            datetime.fromisoformat(last).timestamp()
+        )
+        return gap > DIVIDER_GAP.total_seconds()
+    except ValueError:
+        return False
+
+
+class MachineChatApi:
+    """The routes. ``machine`` serves the services; ``chat`` takes the
+    answer of a question as a chat message (section 5.7.4)."""
+
+    def __init__(
+        self,
+        machine: MachineComponent,
+        chat: ChatComponent,
+        *,
+        secrets: Callable[[], list[str]] = list,
+        trust_any_peer: Callable[[], bool] = lambda: False,
+    ) -> None:
+        self._machine = machine
+        self._chat = chat
+        self._secrets = secrets
+        self._trust_any_peer = trust_any_peer
+
+    def routes(self) -> list[web.RouteDef]:
+        return [
+            web.get(f"{_BASE}/chat", self.chat),
+            web.post(
+                f"{_BASE}/messages/{{message_id:post-[0-9a-f]{{32}}}}/answer",
+                self.answer,
+            ),
+            web.get(f"{_BASE}/inbox", self.inbox),
+            web.get(f"{_BASE}/options", self.options),
+            web.post(f"{_BASE}/files", self.upload),
+            web.get(f"{_BASE}/files/{{file_id:file-[0-9a-f]{{32}}}}", self.download),
+        ]
+
+    # ------------------------------------------------------------ helpers
+
+    def _json(self, data: Any, status: int = 200) -> web.Response:
+        text = json_text.dumps(data, ensure_ascii=False, default=str)
+        for secret in self._secrets():
+            if secret:
+                text = text.replace(json.dumps(secret)[1:-1], REDACTED)
+        return json_response(text=text, status=status)
+
+    def _user(self, request: web.Request) -> str | None:
+        if request.remote != SUPERVISOR_ADDRESS and not self._trust_any_peer():
+            return None
+        value = request.headers.get(USER_HEADER, "").strip()
+        return value or None
+
+    async def _agent(self, request: web.Request) -> str:
+        agent_id = request.match_info["agent_id"]
+        agent = await self._chat.agent(agent_id)
+        if not MACHINE.owns(agent.definition):
+            raise ApiError(404, "not_found", "the agent is not a machine agent")
+        return agent_id
+
+    def _parts(self) -> MachineComponent:
+        machine = self._machine
+        if machine.messages is None or machine.inbox is None:
+            raise ApiError(503, "not_ready", "the machine harness does not run")
+        return machine
+
+    @staticmethod
+    def _limit(request: web.Request) -> int:
+        raw = request.query.get("limit", str(DEFAULT_LIMIT))
+        if not _LIMIT.fullmatch(raw) or not 1 <= int(raw) <= MAX_LIMIT:
+            raise ApiError(400, "invalid_query", f"limit must be 1 to {MAX_LIMIT}")
+        return int(raw)
+
+    # ------------------------------------------------------------ routes
+
+    async def chat(self, request: web.Request) -> web.Response:
+        """GET: one page of the chat entries, newest first."""
+        agent_id = await self._agent(request)
+        self._parts()
+        limit = self._limit(request)
+        before = None
+        cursor = request.query.get("before")
+        if cursor is not None:
+            if not _CURSOR.fullmatch(cursor):
+                raise ApiError(400, "invalid_query", "before must be a cursor")
+            at, _, ident = cursor.partition("~")
+            before = (at, ident)
+        page = await self._chat.db().run(
+            lambda c: chat_entries(c, agent_id, before, limit)
+        )
+        return self._json({"agent_id": agent_id, **page})
+
+    async def answer(self, request: web.Request) -> web.Response:
+        """POST: the answer of the operator to a question."""
+        agent_id = await self._agent(request)
+        machine = self._parts()
+        messages = machine.messages
+        assert messages is not None  # noqa: S101 - _parts checks it
+        body = await read_json(request)
+        if not isinstance(body, dict):
+            raise ApiError(400, "bad_request", "the body must be an object")
+        message_id = request.match_info["message_id"]
+        user = self._user(request)
+        try:
+            question, choice = await messages.claim_answer(
+                agent_id, message_id, body.get("choice"), body.get("text"), user
+            )
+        except MessageError as err:
+            raise _error(err) from None
+        extra = body.get("text") or None
+        text = choice["label"] + (f"\n\n{extra}" if extra else "")
+        try:
+            sent = await self._chat.send(
+                agent_id,
+                text,
+                machine={
+                    "user_id": user,
+                    "answer": {
+                        "message_id": message_id,
+                        "title": question.get("title"),
+                        "choice": choice,
+                        "text": extra,
+                        "user_id": user,
+                    },
+                },
+            )
+        except BaseException:
+            await messages.unclaim_answer(agent_id, message_id)
+            raise
+        found = await messages.answered(
+            agent_id, message_id, sent["invocation_id"], text, user
+        )
+        return self._json(found)
+
+    async def inbox(self, request: web.Request) -> web.Response:
+        """GET: the inbox items of the agent, newest first (Inspect)."""
+        agent_id = await self._agent(request)
+        self._parts()
+        state = request.query.get("state")
+        if state is not None and state not in ITEM_STATES:
+            raise ApiError(400, "invalid_query", "state is not an item state")
+        limit = self._limit(request)
+        items = await self._chat.db().run(
+            lambda c: inbox_rows.list_items(c, agent_id, state=state, limit=limit)
+        )
+        return self._json({"items": [i.to_json() for i in items]})
+
+    async def options(self, request: web.Request) -> web.Response:
+        """GET: the message options of the agent (section 5.7.7)."""
+        agent_id = await self._agent(request)
+        machine = self._parts()
+        assert machine.options is not None  # noqa: S101 - started together
+        found = await machine.options.get(agent_id)
+        return self._json(found.to_json())
+
+    async def upload(self, request: web.Request) -> web.Response:
+        """POST: one file of the operator, ``multipart/form-data`` with one
+        part ``file``."""
+        agent_id = await self._agent(request)
+        machine = self._parts()
+        files = machine.files
+        assert files is not None  # noqa: S101 - started together
+        try:
+            reader = await request.multipart()
+        except ValueError, AssertionError:
+            raise ApiError(
+                400, "bad_request", "send multipart/form-data with a part 'file'"
+            ) from None
+        part = await reader.next()
+        while part is not None and getattr(part, "name", None) != "file":
+            part = await reader.next()
+        if part is None or not isinstance(part, BodyPartReader):
+            raise ApiError(400, "bad_request", "the body has no part 'file'")
+
+        async def chunks() -> AsyncIterator[bytes]:
+            while chunk := await part.read_chunk(64 * 1024):
+                yield chunk
+
+        try:
+            ref = await files.store(
+                agent_id,
+                "operator",
+                part.filename or "file",
+                part.headers.get("Content-Type"),
+                chunks(),
+            )
+        except FileError as err:
+            raise _error(err) from None
+        return self._json(ref, status=201)
+
+    async def download(self, request: web.Request) -> web.StreamResponse:
+        """GET: one file as a download. It never runs as a page on the
+        origin of the UI (section 5.7.8)."""
+        agent_id = await self._agent(request)
+        machine = self._parts()
+        files = machine.files
+        assert files is not None  # noqa: S101 - started together
+        try:
+            found = await files.get(agent_id, request.match_info["file_id"])
+        except FileError as err:
+            raise _error(err) from None
+        name = quote(str(found.ref["name"]), safe="")
+        return web.FileResponse(
+            found.path,
+            headers={
+                "Content-Type": str(found.ref["content_type"]),
+                "Content-Disposition": f"attachment; filename*=UTF-8''{name}",
+                "X-Content-Type-Options": "nosniff",
+                "Content-Security-Policy": "sandbox",
+            },
+        )

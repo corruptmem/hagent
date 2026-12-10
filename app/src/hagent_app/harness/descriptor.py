@@ -178,6 +178,8 @@ HARNESS_FIELDS = frozenset(
         # TASK-82.2: the runtime settings. A code agent sets them in the
         # [runtime] table of its agent.toml, not in the definition.
         *RUNTIME_FIELDS,
+        # TASK-210.16: the critical notices of a machine agent.
+        "machine.notify_critical",
     }
 )
 

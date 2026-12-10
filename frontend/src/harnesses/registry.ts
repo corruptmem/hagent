@@ -6,7 +6,8 @@
  * and one import in `src/harnesses/index.ts`: no shared component changes.
  */
 import { lazy, type ComponentType, type LazyExoticComponent } from "react";
-import type { AgentKind, AguiRun } from "../api/types";
+import type { AgentKind } from "../api/types";
+import type { SlashCommand } from "../screens/chat/views";
 import { reloadOnChunkError } from "../chunkReload";
 
 /** The props of the creation screen of a harness. */
@@ -15,11 +16,13 @@ export interface NewAgentProps {
   kind: AgentKind;
 }
 
-/** The props of the run view of a harness (TASK-210.5). */
-export interface RunViewProps {
+/** The props of the chat view of a harness (TASK-210.16). */
+export interface ChatViewProps {
   agentId: string;
-  /** The AG-UI runs of one chat entry, oldest first. */
-  runs: AguiRun[];
+  disabled: boolean;
+  /** True while the agent state loads: Send waits. */
+  agentLoading: boolean;
+  onCommand: (command: SlashCommand) => void;
 }
 
 /** The props of a screen of a harness below its Code tab. */
@@ -42,16 +45,16 @@ export interface HarnessUi {
   /** The import of the creation screen of the harness (its own chunk). */
   newAgent?: () => Promise<{ default: ComponentType<NewAgentProps> }>;
   /**
-   * The import of the view of the AG-UI runs of a chat entry
-   * (TASK-210.5). The chat shows the plain reply without it.
+   * The import of the chat view of the harness (TASK-210.16). The chat
+   * screen shows it in place of the timeline.
    */
-  runView?: () => Promise<{ default: ComponentType<RunViewProps> }>;
+  chatView?: () => Promise<{ default: ComponentType<ChatViewProps> }>;
 }
 
 interface Entry {
   ui: HarnessUi;
   newAgent: LazyExoticComponent<ComponentType<NewAgentProps>> | undefined;
-  runView: LazyExoticComponent<ComponentType<RunViewProps>> | undefined;
+  chatView: LazyExoticComponent<ComponentType<ChatViewProps>> | undefined;
   screens: Map<string, LazyExoticComponent<ComponentType<HarnessScreenProps>>>;
 }
 
@@ -61,11 +64,11 @@ const entries = new Map<AgentKind, Entry>();
  * first (a test can register a fake harness). */
 export function registerHarnessUi(kind: AgentKind, ui: HarnessUi): void {
   const load = ui.newAgent;
-  const runs = ui.runView;
+  const chat = ui.chatView;
   entries.set(kind, {
     ui,
     newAgent: load ? lazy(reloadOnChunkError(load)) : undefined,
-    runView: runs ? lazy(reloadOnChunkError(runs)) : undefined,
+    chatView: chat ? lazy(reloadOnChunkError(chat)) : undefined,
     screens: new Map(
       Object.entries(ui.screens ?? {}).map(([tab, loader]) => [
         tab,
@@ -87,11 +90,11 @@ export function newAgentScreen(
   return entries.get(kind)?.newAgent;
 }
 
-/** The run view of the harness of `kind`, or undefined. */
-export function runViewOf(
+/** The chat view of the harness of `kind`, or undefined. */
+export function chatViewOf(
   kind: AgentKind | undefined,
-): LazyExoticComponent<ComponentType<RunViewProps>> | undefined {
-  return kind === undefined ? undefined : entries.get(kind)?.runView;
+): LazyExoticComponent<ComponentType<ChatViewProps>> | undefined {
+  return kind === undefined ? undefined : entries.get(kind)?.chatView;
 }
 
 /** The screen of the tab `tab` of the harness of `kind`, or undefined. */

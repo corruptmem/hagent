@@ -29,8 +29,10 @@ Terms:
 - ``rule_trials``;
 - ``output_writes`` (before TASK-219 the delete of the agent removed them
   in one statement).
-- ``machine_run_events``, then ``machine_runs``: the AG-UI runs of a
-  machine agent (TASK-210.5). A running run stays until it ends.
+- ``machine_inbox``, ``machine_inbox_drops``, ``machine_messages`` and
+  ``machine_options``: the inbox and the messages of a machine agent
+  (TASK-210.16). The pin store keeps the text of a message
+  (``code_chat_posts``): the code retention deletes it.
 
 These rows of a deleted agent stay:
 
@@ -61,6 +63,11 @@ rule never deletes:
 - a running turn;
 - the newest turn of the agent;
 - by the cap, a turn of the last ``CAP_FLOOR_DAYS`` days.
+
+**Machine inbox (TASK-210.16).** An inbox item that ended (``acked``,
+``expired`` or ``failed``) goes ``INBOX_DAYS`` after its end. A drop
+count goes after 24 hours. The machine fields of a message whose post the
+code retention deleted go too.
 
 The history entries and the epochs of a live agent stay: they are the
 memory of the agent, and they are small. An entry can name a pruned turn.
@@ -111,6 +118,16 @@ MIN_TURN_BATCH = 1
 MAX_TURN_BATCH = 64
 # The rows of the first batch of the small-row tables, and the bounds.
 ROW_BATCH = 500
+# The machine inbox (TASK-210.16): ended items stay this many days.
+INBOX_DAYS = 30
+# The machine tables of an agent, deleted with the agent.
+MACHINE_TABLES = (
+    "machine_inbox",
+    "machine_inbox_drops",
+    "machine_messages",
+    "machine_options",
+    "machine_files",
+)
 MIN_ROW_BATCH = 20
 MAX_ROW_BATCH = 2000
 # The rows of invocation_records that one window reads: the first window,
@@ -439,30 +456,55 @@ def prune_rule_batch(
     }
 
 
-def prune_machine_run_batch(
+def prune_machine_batch(
     conn: sqlite3.Connection, agent_id: str, *, limit: int
 ) -> dict[str, int]:
-    """Delete the next ``limit`` run events of a deleted machine agent.
-    When none is left, delete its runs. A running run stays."""
+    """Delete the next ``limit`` rows of each machine table of a deleted
+    agent."""
+    found: dict[str, int] = {}
     with transaction(conn):
-        events = _delete_rowids(
+        for table in MACHINE_TABLES:
+            found[table] = _delete_rowids(
+                conn,
+                table,
+                f"SELECT rowid FROM {table} WHERE agent_id = ? LIMIT ?",  # noqa: S608 - fixed names
+                (agent_id, limit),
+            )
+    return found
+
+
+def prune_machine_ended_batch(
+    conn: sqlite3.Connection, *, before: str, drops_before: str, limit: int
+) -> dict[str, int]:
+    """Delete the next ``limit`` ended inbox items before ``before``, the
+    drop counts before ``drops_before``, and the machine fields of
+    messages whose post is gone."""
+    with transaction(conn):
+        items = _delete_rowids(
             conn,
-            "machine_run_events",
-            "SELECT e.rowid FROM machine_run_events e JOIN machine_runs r"
-            " ON r.id = e.run_id WHERE r.agent_id = ? AND r.status != 'running'"
-            " LIMIT ?",
-            (agent_id, limit),
+            "machine_inbox",
+            "SELECT rowid FROM machine_inbox WHERE ended_at IS NOT NULL"
+            " AND ended_at < ? LIMIT ?",
+            (before, limit),
         )
-        if events:
-            return {"machine_run_events": events}
-        runs = _delete_rowids(
+        drops = _delete_rowids(
             conn,
-            "machine_runs",
-            "SELECT rowid FROM machine_runs WHERE agent_id = ?"
-            " AND status != 'running' LIMIT ?",
-            (agent_id, limit),
+            "machine_inbox_drops",
+            "SELECT rowid FROM machine_inbox_drops WHERE dropped_at < ? LIMIT ?",
+            (drops_before, limit),
         )
-    return {"machine_runs": runs}
+        fields = _delete_rowids(
+            conn,
+            "machine_messages",
+            "SELECT m.rowid FROM machine_messages m WHERE NOT EXISTS"
+            " (SELECT 1 FROM code_chat_posts p WHERE p.id = m.id) LIMIT ?",
+            (limit,),
+        )
+    return {
+        "machine_inbox": items,
+        "machine_inbox_drops": drops,
+        "machine_messages": fields,
+    }
 
 
 def mark_done(conn: sqlite3.Connection, agent_id: str, now: str) -> None:
@@ -552,15 +594,12 @@ class _Run:
             partial(prune_rule_batch, agent_id=agent_id), self.row_pace
         )
         found += await self.until_empty(
-            partial(prune_machine_run_batch, agent_id=agent_id), self.row_pace
+            partial(prune_machine_batch, agent_id=agent_id), self.row_pace
         )
-        # A running turn or run stays until it ends: the next prune takes it.
+        # A running turn stays until it ends: the next prune takes it.
         left = await self.db.run(
             lambda c: c.execute(
-                "SELECT 1 FROM turns WHERE agent_id = ?"
-                " UNION ALL SELECT 1 FROM machine_runs WHERE agent_id = ?"
-                " LIMIT 1",
-                (agent_id, agent_id),
+                "SELECT 1 FROM turns WHERE agent_id = ? LIMIT 1", (agent_id,)
             ).fetchone()
         )
         if left is None:
@@ -612,6 +651,19 @@ async def prune(
     await run.records(doomed)
     for agent_id in doomed:
         await run.deleted_agent(agent_id, now)
+    await run.until_empty(
+        partial(
+            prune_machine_ended_batch,
+            # The inbox writes fixed-width times (``inbox.iso``).
+            before=(now - timedelta(days=INBOX_DAYS))
+            .astimezone(UTC)
+            .isoformat(timespec="microseconds"),
+            drops_before=(now - timedelta(hours=24))
+            .astimezone(UTC)
+            .isoformat(timespec="microseconds"),
+        ),
+        run.row_pace,
+    )
     for agent_id in await db.run(_live_agents):
         await run.live_agent(agent_id, policy, now)
     run.report.total_ms = (time.perf_counter() - started) * 1000

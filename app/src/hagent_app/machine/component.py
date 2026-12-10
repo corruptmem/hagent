@@ -7,6 +7,12 @@ agent with ``harness_unavailable`` and the reason of the check. When the
 check passed, it writes ``/opt/hagent``, opens the channel of each
 machine of the install, binds ``MachineHarness`` to the router and starts
 the periodic qgroup check.
+
+The chat and the invocations go through the inbox (TASK-210.16): the
+component owns the inbox (``inbox.py``) and the messages
+(``messages.py``), serves them on the channel, and runs one upkeep task
+for the deadlines, the failed items, the idle drafts and the expired
+questions.
 """
 
 from __future__ import annotations
@@ -16,8 +22,7 @@ import contextlib
 import json
 import logging
 import time
-import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -26,29 +31,29 @@ from aiohttp import web
 
 from hagent_app import __version__
 from hagent_app.agents import AgentReader
-from hagent_app.agui_runs.store import Runs
 from hagent_app.harness.descriptor import DESCRIPTORS
 from hagent_app.harness.kinds import MACHINE
-from hagent_app.machine import agui
+from hagent_app.http.errors import ApiError
 from hagent_app.machine.allowlist import PORT_MODES
 from hagent_app.machine.channel import ChannelServer, ChannelServices
 from hagent_app.machine.check import machine_config
 from hagent_app.machine.client_dir import write_client_dir
 from hagent_app.machine.config import MachineConfig
-from hagent_app.machine.endpoint import (
-    EndpointBusyError,
-    Endpoints,
-    EndpointTakenError,
-)
+from hagent_app.machine.endpoint import Endpoints
+from hagent_app.machine.files import Files, Limits
 from hagent_app.machine.ha_api import HAFailure, HAGateway, HAServices
-from hagent_app.machine.harness import MachineHarness
+from hagent_app.machine.harness import Delivery, MachineHarness
+from hagent_app.machine.inbox import Inbox, InboxError
 from hagent_app.machine.incus import IncusClient, IncusError
 from hagent_app.machine.lifecycle import Machines
+from hagent_app.machine.messages import MessageError, Messages, PinHooks
+from hagent_app.machine.options import Options, OptionsError
 from hagent_app.machine.origins import SandboxOrigins
 from hagent_app.machine.ui import MachineUi
 from hagent_app.machine.version_api import VersionApi
 from hagent_app.machine.versions import MachineVersions
 from hagent_app.machine.view_routes import ViewRoutes
+from hagent_app.pins import store as pin_store
 
 if TYPE_CHECKING:
     from hagent_app.agents import AgentDefinition
@@ -69,9 +74,16 @@ QGROUP_CHECK_SECONDS = 3600.0
 QGROUP_STALE_SECONDS = 3 * 3600.0
 # The upkeep of the versions: retention, the cap and the scheduled saves.
 VERSION_TICK_SECONDS = 3600.0
-# The waits before each try of the ``reverted`` wake run: the agent needs
-# time to boot and declare its port.
-WAKE_RETRY_SECONDS = (10.0, 30.0, 60.0, 300.0)
+# The upkeep of the inbox and the messages: deadlines, failed items, idle
+# drafts and expired questions (TASK-210.16).
+UPKEEP_SECONDS = 5.0
+# The prune of unused and orphaned attachments.
+FILE_PRUNE_SECONDS = 3600.0
+FILES_DIR = "machine-files"
+# How long the chat route waits for the inbox item of a message.
+CHAT_ITEM_SECONDS = 10.0
+# The change topic of the machine chat: the chat and Inspect read again.
+CHAT_TOPIC = "machine_chat"
 
 
 class MachineComponent:
@@ -94,8 +106,14 @@ class MachineComponent:
     ) -> None:
         self._harnesses = harnesses
         self._events = events
-        self.runs: Runs | None = None
         self.endpoints: Endpoints | None = None
+        self.inbox: Inbox | None = None
+        self.messages: Messages | None = None
+        self.options: Options | None = None
+        self.files: Files | None = None
+        # The pin notices and the pin change events (``PinsComponent``).
+        # The app binds it; without it a message sends no notice.
+        self.pins: PinHooks | None = None
         self.ui: MachineUi | None = None
         self.origins: SandboxOrigins | None = None
         self._providers = providers
@@ -118,10 +136,6 @@ class MachineComponent:
         self._agent_locks: dict[str, asyncio.Lock] = {}
 
     async def start(self, ctx: AppContext) -> None:
-        # The runs of an earlier process end first, also when the harness
-        # is not available: the prune of a deleted agent waits for them.
-        if stale := await Runs(ctx.db).end_stale():
-            _LOG.info("ended %d machine runs of an earlier app process", stale)
         reason = DESCRIPTORS.unavailable_reason(MACHINE.kind)
         if reason is not None:
             _LOG.info("the machine harness is unavailable: %s", reason)
@@ -141,10 +155,24 @@ class MachineComponent:
                 audit=lambda: None if self._tools is None else self._tools.audit,
             )
         )
-        self.runs = Runs(ctx.db, self._publish)
         machines = self.machines
-        self.endpoints = Endpoints(ctx.db, self.runs, machines.port_path)
-        self.ui = MachineUi(ctx.db, self.runs, machines.forward_port)
+        self.endpoints = Endpoints(ctx.db, machines.port_path)
+        self.ui = MachineUi(ctx.db, machines.forward_port)
+        self.inbox = Inbox(ctx.db, self._publish)
+        self.messages = Messages(
+            ctx.db, self.inbox, pins=lambda: self.pins, publish=self._publish
+        )
+        self.options = Options(ctx.db, self._publish)
+        self.files = Files(
+            ctx.db,
+            Path(ctx.config.data_dir) / FILES_DIR,
+            Limits(
+                file_bytes=config.file_mib * 1024 * 1024,
+                agent_bytes=config.agent_files_gib * 1024**3,
+                install_bytes=config.install_files_gib * 1024**3,
+                agent_uploads_per_hour=config.agent_uploads_per_hour,
+            ),
+        )
         self.origins = SandboxOrigins(ctx.db, config)
         self.versions = MachineVersions(
             ctx.db,
@@ -164,6 +192,10 @@ class MachineComponent:
                 scope=self._scope,
                 ui=self.ui,
                 versions=self.versions,
+                messages=self.messages,
+                inbox=self.inbox,
+                options=self.options,
+                files=self.files,
             ),
         )
         try:
@@ -179,8 +211,12 @@ class MachineComponent:
             )
             await self._incus.close()
             self._incus = self.machines = self.channel = None
-            self.runs = self.endpoints = self.ui = self.origins = None
+            self.endpoints = self.ui = self.origins = None
             self.versions = None
+            self.inbox = None
+            self.messages = None
+            self.options = None
+            self.files = None
             return
         await self.origins.start()
         self._harnesses.bind(MachineHarness(self))
@@ -188,6 +224,7 @@ class MachineComponent:
             asyncio.create_task(self._reconcile(managed), name="machine-reconcile"),
             asyncio.create_task(self._qgroup_watch(), name="machine-qgroup"),
             asyncio.create_task(self._version_upkeep(), name="machine-versions"),
+            asyncio.create_task(self._inbox_upkeep(), name="machine-inbox"),
         ]
         _LOG.info("the machine harness is bound (pool %s)", config.pool)
 
@@ -238,40 +275,97 @@ class MachineComponent:
         async with self._agent_lock(agent_id):
             await self._run_machine(agent_id)
 
-    async def deliver(  # noqa: PLR0913
+    def delivery(self) -> Delivery | None:
+        """The inbox and the messages of the harness (section 7.1)."""
+        if self.inbox is None or self.messages is None or self._config is None:
+            return None
+        seconds = self._config.invocation_seconds
+        return Delivery(self.inbox, self.messages, lambda: seconds)
+
+    # ------------------------------------------------- chat (TASK-210.16)
+
+    async def chat_caller(
         self,
         agent_id: str,
         *,
-        thread: str,
-        text: str,
-        hagent: dict[str, Any],
-        invocation_id: str | None,
-        source: str,
-    ) -> agui.RunState:
-        """One AG-UI run on the ``agui`` port of the agent (section 7.1).
-        It runs outside the lock of the agent: a run can take an hour."""
-        if self.endpoints is None:
-            msg = "the machine harness is not running"
-            raise RuntimeError(msg)
-        return await self.endpoints.run(
-            agent_id,
-            thread=thread,
-            text=text,
-            hagent=hagent,
-            invocation_id=invocation_id,
-            source=source,
-        )
+        reply_to: Mapping[str, Any] | None,
+        in_reply_to: str | None,
+        options: Any,
+        attachments: Any,
+    ) -> dict[str, Any]:
+        """The caller data of an operator message (``ChatComponent``):
+        the full map of option values (section 5.7.7), the file
+        references (section 5.7.8) and the message that it answers."""
+        if self.options is None or self.messages is None:
+            raise ApiError(503, "not_ready", "the machine harness does not run")
+        declaration = await self.options.get(agent_id)
+        try:
+            values = declaration.values(options)
+        except OptionsError as err:
+            raise ApiError(400, err.code, err.message) from None
+        caller: dict[str, Any] = {
+            "options": values,
+            "options_version": declaration.version,
+        }
+        if attachments is not None:
+            try:
+                caller["attachments"] = await self.messages.operator_files(
+                    agent_id, attachments
+                )
+            except MessageError as err:
+                raise ApiError(400, err.code, err.message) from None
+        if reply_to is None and in_reply_to is not None:
+            try:
+                found = await self.messages.get(agent_id, str(in_reply_to))
+            except MessageError:
+                raise ApiError(
+                    400, "bad_request", "in_reply_to is not a message of the agent"
+                ) from None
+            text = str(found.get("text") or "")
+            caller["reply_to"] = {
+                "message_id": found["id"],
+                "title": found.get("title"),
+                "quote": text[: pin_store.QUOTE_CHARS],
+            }
+        return caller
+
+    async def unpin(self, agent_id: str, pin_id: str, by: str) -> bool:
+        """An operator unpin of a pin of a machine agent (``PinsComponent``):
+        an open question of the pin becomes ``withdrawn``."""
+        if self.messages is None:
+            raise ApiError(503, "not_ready", "the machine harness does not run")
+        try:
+            return await self.messages.unpin(agent_id, pin_id, by)
+        except MessageError as err:
+            raise ApiError(404, "pin_not_found", err.message) from None
+
+    async def chat_item(
+        self, invocation_id: str, done: Callable[[], bool]
+    ) -> str | None:
+        """The ID of the inbox item of a chat invocation, once the harness
+        put it (it puts the item before anything else)."""
+        if self.inbox is None:
+            return None
+        loop = asyncio.get_running_loop()
+        end = loop.time() + CHAT_ITEM_SECONDS
+        while True:
+            item = await self.inbox.of_invocation(invocation_id)
+            if item is not None:
+                return item.id
+            if done() or loop.time() >= end:
+                return None
+            await asyncio.sleep(0.02)
 
     def _publish(self, agent_id: str, action: str) -> None:
-        """A change of a run: the chat and Inspect read again."""
+        """A change of the chat or the inbox: the chat and Inspect read
+        again."""
         if self._events is not None:
-            self._events.publish(
-                "invocations", f"machine_run_{action}", agent_id, {"agent_id": agent_id}
-            )
+            self._events.publish(CHAT_TOPIC, action, agent_id, {"agent_id": agent_id})
 
     async def halt(self, agent_id: str) -> None:
         async with self._agent_lock(agent_id):
             await self._machines().stop(agent_id)
+        await self._cut_drafts(agent_id)
 
     async def converge(self, agent_id: str, *, updated: bool = False) -> None:
         """Make the machine of ``agent_id`` match the agent as it is now:
@@ -299,6 +393,9 @@ class MachineComponent:
             elif await self._machines().get(agent_id) is not None:
                 await self._open_channel(agent_id)
                 await self._machines().stop(agent_id)
+                await self._cut_drafts(agent_id)
+        if updated:
+            await self._wake_changed(agent_id, agent.version)
 
     # ---------------------------------------------------------- helpers
 
@@ -333,53 +430,74 @@ class MachineComponent:
                 )
 
     async def _wake_reverted(self, agent_id: str, event: dict[str, Any]) -> None:
-        """The AG-UI wake run with the ``reverted`` event (section 11). The
-        agent needs time to boot, so a port that does not answer gets more
-        tries."""
-        frame = {"source": "system", "event": "reverted", "data": event}
-        hagent = {
-            "source": "wake",
-            "invocation_id": None,
-            "result_schema": None,
-            "trigger": None,
-            "peer": None,
-            "event": event,
-        }
-        for wait in (*WAKE_RETRY_SECONDS, None):
+        """The ``wake`` item with the ``reverted`` event (section 11). The
+        inbox keeps it until the agent acks it, so no retry is needed."""
+        if self.inbox is None:
+            return
+        label = event.get("version") or "an earlier version"
+        try:
+            await self.inbox.put(
+                agent_id, "wake", "revert", f"Reverted to version {label}", event
+            )
+        except InboxError as err:
+            _LOG.warning("no reverted wake item for agent %s: %s", agent_id, err)
+
+    async def _wake_changed(self, agent_id: str, version: int) -> None:
+        """The ``wake`` item with the ``definition_changed`` event (section
+        11): the new version and the names of the changed fields."""
+        if self.inbox is None or self._reader is None or version <= 1:
+            return
+        if await self.inbox.has_wake(agent_id, "definition_changed", version):
+            # A turn on or off keeps the version: one wake for each version.
+            return
+        try:
+            new = await self._reader.get_version(agent_id, version)
+            old = await self._reader.get_version(agent_id, version - 1)
+        except Exception:
+            _LOG.exception("cannot read the versions of agent %s", agent_id)
+            return
+        if new is None or old is None:
+            return
+        before = old.definition.model_dump(mode="json", by_alias=True)
+        after = new.definition.model_dump(mode="json", by_alias=True)
+        fields = sorted(
+            k for k in set(before) | set(after) if before.get(k) != after.get(k)
+        )
+        event = {"event": "definition_changed", "version": version, "fields": fields}
+        try:
+            await self.inbox.put(
+                agent_id, "wake", "app", "The definition changed", event
+            )
+        except InboxError as err:
+            _LOG.warning("no definition wake item for agent %s: %s", agent_id, err)
+
+    async def _cut_drafts(self, agent_id: str) -> None:
+        """A machine that stops leaves no open draft (section 5.7.2)."""
+        if self.messages is not None:
+            await self.messages.cut_drafts(agent_id)
+
+    async def _inbox_upkeep(self) -> None:
+        """The deadlines, the failed items, the idle drafts and the expired
+        questions, at once and then every ``UPKEEP_SECONDS``."""
+        pruned = 0.0
+        loop = asyncio.get_running_loop()
+        while True:
+            if self.inbox is None or self.messages is None:
+                return
             try:
-                state = await self.deliver(
-                    agent_id,
-                    thread=f"hagent-wake-{uuid.uuid4().hex}",
-                    text=json.dumps(frame),
-                    hagent=hagent,
-                    invocation_id=None,
-                    source="wake",
-                )
-            except EndpointTakenError as err:
-                # The agent can have taken the run: no second send.
-                _LOG.warning(
-                    "the reverted wake run of agent %s got no answer: %s",
-                    agent_id,
-                    err,
-                )
-                return
-            except EndpointBusyError as err:
-                if wait is None:
-                    _LOG.warning(
-                        "the reverted wake run of agent %s found no port: %s",
-                        agent_id,
-                        err,
-                    )
-                    return
-                await asyncio.sleep(wait)
-            else:
-                if state.status == "error":
-                    _LOG.warning(
-                        "the reverted wake run of agent %s failed: %s",
-                        agent_id,
-                        state.error,
-                    )
-                return
+                await self.inbox.sweep()
+                await self.messages.cut_drafts()
+                await self.messages.expire_questions()
+                if (
+                    self.files is not None
+                    and loop.time() - pruned >= FILE_PRUNE_SECONDS
+                ):
+                    pruned = loop.time()
+                    if gone := await self.files.prune():
+                        _LOG.info("removed %d machine chat files", gone)
+            except Exception:
+                _LOG.exception("the inbox upkeep failed")
+            await asyncio.sleep(UPKEEP_SECONDS)
 
     async def _version_upkeep(self) -> None:
         """Retention, the cap and the scheduled versions of each machine,
@@ -402,6 +520,13 @@ class MachineComponent:
         machines = self._machines()
         await machines.provision(agent_id)
         await self._open_channel(agent_id)
+        retired = await machines.drop_retired_ports(agent_id)
+        if retired:
+            _LOG.info(
+                "removed the devices of removed port modes of agent %s: %s",
+                agent_id,
+                ", ".join(retired),
+            )
         result = await machines.start(agent_id)
         if result.grew:
             _LOG.warning(

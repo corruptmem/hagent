@@ -1,10 +1,11 @@
 ---
 id: TASK-210.16
 title: 'Machine channel: messages and the inbox (replace AG-UI chat)'
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - '@claude'
 created_date: '2026-12-10 01:38'
-updated_date: '2026-12-10 02:09'
+updated_date: '2026-12-10 02:56'
 labels:
   - machine
 dependencies:
@@ -28,6 +29,21 @@ Build the message interface of ADR docs/decisions/2026-12-10-split-the-machine-c
 - [ ] #4 The agui port, /ui/events, /ui/thread and the AG-UI code and run view are removed; docs and api.md updated
 - [ ] #5 notify critical sends a phone notification through the existing notification targets when the agent has the per-agent opt-in machine.notify_critical; without it the notice goes out as normal; no critical-only cap (test)
 <!-- AC:END -->
+
+## Implementation Plan
+
+<!-- SECTION:PLAN:BEGIN -->
+1. Migration (timestamp version): machine_messages (machine fields of a code_chat_posts row), machine_inbox (AUTOINCREMENT IDs, lease rows), machine_options, machine_files; drop machine_runs and machine_run_events.
+2. Inbox service (machine/inbox.py): put with merges and the 1000-item limit, lease read with long poll and a wake signal, ack, renew, result with the schema check, deadline and failed sweeps, waiters for invocations. Channel routes /inbox. Delivery contract tests, also across an app restart.
+3. Message service (machine/messages.py): post, draft PATCH, steps, reads, questions, pins on the code pin store, /pins routes, draft cut (10 min, machine stop), question expiry with a question_expired item. Feature.PINS for machine agents so the pin routes, the link sensor and the notices serve them.
+4. Notices: notice none/sent/limited/downgraded at post time; critical keys only to phone targets; new definition field machine.notify_critical (default false).
+5. Harness: each invocation becomes one inbox item (section 7.1); insert, release the lane, ensure the machine, wait for ack/result/failure/deadline. Chat route for machine agents returns item_id; refuses model/reasoning_effort; inbox_full 409. Wake items replace the AG-UI reverted wake.
+6. Management routes: machine/chat, messages/{id}/answer, machine/inbox, machine/options. Pin routes serve machine agents.
+7. Remove AG-UI: agui port mode (bad_request, cleanup of declared agui ports at start), /ui/* answer not_supported, machine/agui.py, agui_runs, endpoint run path, chat/inspection/retention reads, frontend RunView. channel_version 2.
+8. Options (/messages/options) and attachments (/files, management upload and download) as late slices (spec 5.7.7, 5.7.8).
+9. Small UI change: machine chat shows agent messages with growing drafts, steps, questions as pins with answer buttons, operator messages to the inbox.
+10. docs/api.md, spec notes for gaps, changes/TASK-210.16.md, touched tests, ruff, mypy, npm run check.
+<!-- SECTION:PLAN:END -->
 
 ## Implementation Notes
 

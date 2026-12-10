@@ -172,6 +172,8 @@ MACHINE_SHOWN_FIELDS = (
     "concurrency.coalesce_max_changes",
     "on_failure.mode",
     "on_failure.value",
+    # The pin notifier reads the opt-in of critical notices (TASK-210.16).
+    "machine.notify_critical",
 )
 
 
@@ -186,18 +188,27 @@ def _machine_prerequisite(config: Any) -> str | None:
 # The machine harness (ADR 2026-12-08 "Add a sandbox harness with a minimal
 # outer shell", design-machine): an Incus system container that runs its
 # own agent. The app is the outer shell. It sets no ``conversation``
-# feature yet: chat goes over AG-UI (TASK-210.5).
+# feature: the chat goes through the inbox (TASK-210.16). The agent posts
+# messages and pins them with the pin store of code agents, so it has the
+# feature ``pins``: the pin routes, the notices and the HA sensor.
 MACHINE = HarnessDescriptor(
     kind="machine",
     title="Machine",
-    features=frozenset(),
+    features=frozenset({Feature.PINS}),
     # The machine has no agent.toml (TASK-82.2). It keeps the runtime
     # settings that the surface applies to it in its definition: the
     # router reads ``concurrency`` and ``on_failure`` for each agent. The
     # machine creates no schedules, makes no model call through the app
     # models and has no tool results, so it does not take ``scheduling``,
     # ``models.cache_lifetime`` or ``tool_results`` (TASK-210.13).
-    definition_fields=frozenset({"operator_instructions", "concurrency", "on_failure"}),
+    definition_fields=frozenset(
+        {
+            "operator_instructions",
+            "concurrency",
+            "on_failure",
+            "machine.notify_critical",
+        }
+    ),
     # The definition view shows only the fields that the machine path reads
     # (TASK-210.13). The machine runs its own loop, tools and memory, so
     # most common fields do not apply. ``test_machine_fields.py`` proves
