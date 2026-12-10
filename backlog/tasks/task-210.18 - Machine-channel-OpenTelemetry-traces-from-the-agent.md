@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-10 01:39'
-updated_date: '2026-12-10 11:00'
+updated_date: '2026-12-10 11:42'
 labels:
   - machine
   - observability
@@ -23,9 +23,9 @@ Build the trace interface of ADR docs/decisions/2026-12-10-split-the-machine-cha
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 The agent sends OTLP traces to the channel; the trace view shows the spans in a tree, linked to the message or inbox item (test)
-- [ ] #2 Size, rate and retention limits apply; a span past a limit is dropped and counted, never an error for the agent (test)
-- [ ] #3 No cost, budget or audit value comes from a span (test)
+- [x] #1 The agent sends OTLP traces to the channel; the trace view shows the spans in a tree, linked to the message or inbox item (test)
+- [x] #2 Size, rate and retention limits apply; a span past a limit is dropped and counted, never an error for the agent (test)
+- [x] #3 No cost, budget or audit value comes from a span (test)
 <!-- AC:END -->
 
 ## Implementation Plan
@@ -41,3 +41,13 @@ Build the trace interface of ADR docs/decisions/2026-12-10-split-the-machine-cha
 8. Tests for AC 1 to 3 and for agent isolation; docs/api.md, docs/design-machine.md, changes/TASK-210.18.md, report.
 Out of scope: the trace panel (TASK-210.27), the default agent (TASK-210.19), the trace context of harness requests (TASK-210.17 branch), output writes (/outputs answers 501).
 <!-- SECTION:PLAN:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Built: the OTLP/HTTP endpoint on the channel, the span store with one copy of each model message, the limits and the retention (setting machine.trace_limits), the links to inbox items, messages, requests, model calls and HA calls, and the routes for the turn list, one turn and the span tree.
+
+Evidence: app/tests/test_machine_traces.py (41 tests). AC 1: test_the_spans_come_back_as_a_tree_under_the_item. AC 2: test_spans_past_a_limit_are_dropped_and_counted, the retention test and the size limit tests. AC 3: test_no_cost_budget_or_audit_value_comes_from_a_span and test_only_the_trace_modules_read_the_span_tables. The frontend check passes.
+
+Not in this task: the trace panel (TASK-210.27), the default agent (TASK-210.19), and the trace context of output writes (the channel does not serve /outputs yet). Live data from a real agent is still open. Build notes: docs/design-machine.md section 18.6.
+<!-- SECTION:NOTES:END -->
