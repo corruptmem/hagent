@@ -13,7 +13,7 @@ import { useChatAction } from "./chat/useChatAction";
 import {
   SIDE_PANEL_QUERY,
   VIEW_TITLE,
-  type ChatView,
+  isChatView,
   type SlashCommand,
 } from "./chat/views";
 
@@ -30,15 +30,17 @@ import {
  */
 export function Chat({
   agentId,
-  view = null,
+  view: asked = null,
   output = null,
   onView = () => undefined,
   onOutput = () => undefined,
 }: {
   agentId: string;
-  view?: ChatView | null;
+  /** The view of the address. A name that the chat does not know shows no
+   * view. */
+  view?: string | null;
   output?: string | null;
-  onView?: (view: ChatView | null) => void;
+  onView?: (view: string | null) => void;
   onOutput?: (output: string | null) => void;
 }) {
   const agent = useQuery(agentQuery(agentId));
@@ -59,6 +61,34 @@ export function Chat({
     if (command.view) onView(command.view);
     else if (command.action) action.start(command.action);
   };
+  const view = isChatView(asked) ? asked : null;
+  const offNote = off ? (
+    <p className="warning-box chat-off" role="status">
+      The agent is off. Type <kbd>/enable</kbd> to turn it on.
+    </p>
+  ) : null;
+  // A harness with its own chat owns the layout and its panels
+  // (TASK-210.22).
+  if (harnessChat)
+    return (
+      <Suspense fallback={<Loading />}>
+        {createElement(harnessChat, {
+          key: agentId,
+          agentId,
+          disabled: off,
+          agentLoading,
+          onCommand,
+          view: asked,
+          onView,
+          notices: (
+            <>
+              {offNote}
+              <div className="chat-status">{action.status}</div>
+            </>
+          ),
+        })}
+      </Suspense>
+    );
   const panel = view ? (
     <ChatViewPanel
       agentId={agentId}
@@ -90,11 +120,7 @@ export function Chat({
           onView(null);
         }}
       >
-        {off ? (
-          <p className="warning-box chat-off" role="status">
-            The agent is off. Type <kbd>/enable</kbd> to turn it on.
-          </p>
-        ) : null}
+        {offNote}
         <div className="chat-status">{action.status}</div>
         {/* Absolute (visually hidden), so the chat layout ignores it. */}
         <span className="visually-hidden" role="status">
@@ -108,16 +134,6 @@ export function Chat({
           error ? (
             <ErrorMessage error={error} />
           ) : null
-        ) : harnessChat ? (
-          <Suspense fallback={<Loading />}>
-            {createElement(harnessChat, {
-              key: agentId,
-              agentId,
-              disabled: off,
-              agentLoading,
-              onCommand,
-            })}
-          </Suspense>
         ) : conversation ? (
           <Transcript
             key={agentId}

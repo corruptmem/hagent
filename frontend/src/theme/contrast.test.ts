@@ -155,6 +155,23 @@ describe.each([
     ],
   ];
 
+  // The cards of a machine agent (TASK-210.22): each gradient stop.
+  for (const tone of ["ask", "critical"])
+    for (const stop of ["1", "2", "3"])
+      for (const part of ["text", "label"])
+        pairs.push([
+          `${tone} card ${part} on stop ${stop}`,
+          c(`--hg-card-${tone}-${part}`),
+          c(`--hg-card-${tone}-${stop}`),
+          4.5,
+        ]);
+  pairs.push([
+    "ask card button",
+    c("--hg-card-ask-on-fill"),
+    c("--hg-card-ask-fill"),
+    4.5,
+  ]);
+
   it.each(pairs)("%s", (_label, fg, back, min) => {
     expect(ratio(fg, back)).toBeGreaterThanOrEqual(min);
   });

@@ -1,0 +1,26 @@
+import { createContext, use } from "react";
+
+/** How a part of the machine chat opens a panel (TASK-210.22). */
+export interface MachineNav {
+  open: (panel: string) => void;
+  /** Open the trace panel at one turn. */
+  openTrace: (traceId: string) => void;
+  /** The turn that the trace panel marks, or null. */
+  trace: string | null;
+  /** True in the pins panel: its cards need no link to it. */
+  inPins?: boolean;
+  /** The operator lets the agent send critical messages
+   * (`machine.notify_critical`). Without it none shows as critical. */
+  criticalAllowed: boolean;
+}
+
+export const MachineNavContext = createContext<MachineNav>({
+  open: () => undefined,
+  openTrace: () => undefined,
+  trace: null,
+  criticalAllowed: false,
+});
+
+export function useMachineNav(): MachineNav {
+  return use(MachineNavContext);
+}

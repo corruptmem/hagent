@@ -339,6 +339,24 @@ def posts_without_turn(
     ]
 
 
+def _critical(conn: sqlite3.Connection, agent_id: str, message_id: str) -> bool:
+    """True if the agent sent the pinned message as a critical notice and
+    the operator lets it (``machine.notify_critical`` of the definition).
+    Only a machine agent sends one."""
+    if not _POST_ID.fullmatch(message_id):
+        return False
+    row = conn.execute(
+        "SELECT 1 FROM machine_messages AS m "
+        "JOIN agents AS a ON a.id = m.agent_id "
+        "JOIN agent_versions AS v "
+        "ON v.agent_id = a.id AND v.version = a.current_version "
+        "WHERE m.id = ? AND m.agent_id = ? AND m.notify = 'critical' "
+        "AND json_extract(v.definition, '$.machine.notify_critical') = 1",
+        (message_id.removeprefix(POST_PREFIX), agent_id),
+    ).fetchone()
+    return row is not None
+
+
 def _pin(
     conn: sqlite3.Connection, row: sqlite3.Row, *, all_replies: bool
 ) -> dict[str, Any]:
@@ -360,6 +378,7 @@ def _pin(
         "title": row["title"],
         "pinned_at": row["pinned_at"],
         "open": row["unpinned_at"] is None,
+        "critical": _critical(conn, agent_id, row["message_id"]),
         "unpinned_at": row["unpinned_at"],
         "unpinned_by": row["unpinned_by"],
         "message": None

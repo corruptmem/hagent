@@ -107,7 +107,7 @@ async function card() {
   const view = within(
     await screen.findByRole("list", { name: "Chat history" }),
   );
-  await view.findByText("HA access request");
+  await view.findByRole("region", { name: "Approval request" });
   return view;
 }
 
@@ -125,8 +125,11 @@ describe("a harness request in the chat (TASK-210.17)", () => {
       view.getByText("The HA level changes from read to control."),
     ).toBeVisible();
     expect(view.getByText(/only reads now: lock\.front/)).toBeVisible();
-    await userEvent.type(view.getByRole("textbox"), "Only at night");
-    await userEvent.click(view.getByRole("button", { name: "Approve" }));
+    await userEvent.type(
+      view.getByRole("textbox", { name: "Note to the agent" }),
+      "Only at night",
+    );
+    await userEvent.click(view.getByRole("button", { name: "Approve all" }));
     const sent = calls.find((c) => c.path.endsWith("/approve"));
     expect(sent?.path).toBe(`${BASE}/requests/${ID}/approve`);
     expect(sent?.body).toEqual({ note: "Only at night", base_version: 3 });
@@ -146,12 +149,12 @@ describe("a harness request in the chat (TASK-210.17)", () => {
     const { calls } = app(makeRequest());
     renderApp(`/agents/${AGENT_ID}/chat`);
     const view = await card();
-    await userEvent.click(view.getByRole("button", { name: "Choose parts" }));
+    await userEvent.click(view.getByRole("button", { name: "Customise" }));
     const [hall, porch] = view.getAllByRole("combobox");
     if (!hall || !porch) throw new Error("no parts");
     await userEvent.selectOptions(hall, "read");
     await userEvent.selectOptions(porch, "none");
-    const approve = view.getByRole("button", { name: "Approve selected" });
+    const approve = view.getByRole("button", { name: /^Approve \d of \d$/ });
     await waitFor(() => {
       expect(approve).toBeEnabled();
     });
@@ -196,9 +199,9 @@ describe("a harness request in the chat (TASK-210.17)", () => {
     const { calls } = app(makeRequest(), dryRun);
     renderApp(`/agents/${AGENT_ID}/chat`);
     const view = await card();
-    await userEvent.click(view.getByRole("button", { name: "Choose parts" }));
+    await userEvent.click(view.getByRole("button", { name: "Customise" }));
     expect(await view.findByText(/It would control the lock/)).toBeVisible();
-    const approve = view.getByRole("button", { name: "Approve selected" });
+    const approve = view.getByRole("button", { name: /^Approve \d of \d$/ });
     expect(approve).toBeDisabled();
     await userEvent.click(approve);
     const bodies = calls
@@ -218,7 +221,7 @@ describe("a harness request in the chat (TASK-210.17)", () => {
     renderApp(`/agents/${AGENT_ID}/chat`);
     const view = await card();
     expect(view.getByText("HA is not loaded")).toBeVisible();
-    expect(view.getByRole("button", { name: "Approve" })).toBeDisabled();
+    expect(view.getByRole("button", { name: "Approve all" })).toBeDisabled();
     expect(view.getByRole("button", { name: "Deny" })).toBeEnabled();
   });
 
@@ -335,12 +338,35 @@ describe("a harness request in the chat (TASK-210.17)", () => {
     expect(view.queryByText("Not granted:")).toBeNull();
   });
 
-  it("shows an open request above the chat and a decision without buttons", async () => {
-    app(makeRequest());
-    const first = renderApp(`/agents/${AGENT_ID}/chat`);
-    const bar = await screen.findByRole("group", { name: "Open requests" });
-    await userEvent.click(within(bar).getByRole("button", { name: "Review" }));
-    expect(within(bar).getByRole("button", { name: "Approve" })).toBeVisible();
+  it("shows an open request in /pins and a decision without buttons", async () => {
+    // The chat has no entry of the request: it is older than the page.
+    fakeApi((call) => {
+      const path = call.path.split("?")[0] ?? "";
+      if (call.method !== "GET") return undefined;
+      if (path === `/api/agents/${AGENT_ID}`) {
+        const agent = makeAgent();
+        return {
+          status: 200,
+          body: {
+            ...agent,
+            definition: { ...agent.definition, kind: "machine" },
+          },
+        };
+      }
+      if (path === `${BASE}/chat`)
+        return {
+          status: 200,
+          body: { agent_id: AGENT_ID, next_cursor: null, entries: [] },
+        };
+      if (path === `${BASE}/requests`)
+        return { status: 200, body: { requests: [makeRequest()] } };
+      return undefined;
+    });
+    const first = renderApp(`/agents/${AGENT_ID}/chat?view=pins`);
+    const panel = within(await screen.findByRole("dialog", { name: "Pins" }));
+    expect(
+      await panel.findByRole("button", { name: "Approve all" }),
+    ).toBeVisible();
     first.unmount();
 
     app(
@@ -362,6 +388,6 @@ describe("a harness request in the chat (TASK-210.17)", () => {
     expect(view.getByText("Denied")).toBeVisible();
     expect(view.getByText("Not now")).toBeVisible();
     expect(view.getByRole("list", { name: "Requested access" })).toBeVisible();
-    expect(view.queryByRole("button", { name: "Approve" })).toBeNull();
+    expect(view.queryByRole("button", { name: "Approve all" })).toBeNull();
   });
 });

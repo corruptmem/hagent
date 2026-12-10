@@ -41,6 +41,7 @@ export function ChatComposer({
   text,
   setText,
   harness,
+  commands,
   disabled,
   agentLoading = false,
   pending,
@@ -57,6 +58,8 @@ export function ChatComposer({
   setText: (text: string) => void;
   /** The harness of the agent: it picks the commands (TASK-208.3). */
   harness: HarnessDescriptor | undefined;
+  /** The commands of a harness with its own chat (TASK-210.22). */
+  commands?: readonly SlashCommand[];
   disabled: boolean;
   /** True while the agent state loads: Send waits, with no busy mark. */
   agentLoading?: boolean;
@@ -78,7 +81,7 @@ export function ChatComposer({
   // A "/word" that names no command of this agent.
   const [unknown, setUnknown] = useState<string | null>(null);
   const slash = /^\/\S*$/.test(text);
-  const found = slash ? matchCommands(text, harness) : [];
+  const found = slash ? matchCommands(text, harness, commands) : [];
   const open = found.length > 0;
   const at = Math.min(active, Math.max(found.length - 1, 0));
   const blocked =
@@ -98,7 +101,7 @@ export function ChatComposer({
     onCommand(command);
   };
   const submit = (e: SyntheticEvent) => {
-    const exact = exactCommand(text, harness);
+    const exact = exactCommand(text, harness, commands);
     if (exact) {
       e.preventDefault();
       run(exact);
@@ -135,7 +138,8 @@ export function ChatComposer({
           aria-label="Commands"
         >
           {found.map((c, i) => {
-            const head = i === 0 || found[i - 1]?.group !== c.group;
+            const head =
+              c.group && (i === 0 || found[i - 1]?.group !== c.group);
             return (
               <li key={c.name} role="presentation">
                 {head ? (

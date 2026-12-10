@@ -24,6 +24,9 @@ export interface Pin {
   title: string;
   pinned_at: string;
   open: boolean;
+  /** The agent sent the message as a critical notice (TASK-210.22). An
+   * older app does not send the field. */
+  critical?: boolean;
   unpinned_at: string | null;
   /** `agent`, `operator` or the HA user ID. */
   unpinned_by: string | null;

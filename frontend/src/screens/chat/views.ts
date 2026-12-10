@@ -25,8 +25,10 @@ export interface SlashCommand {
   name: string;
   /** One short phrase. */
   help: string;
-  group: "Look" | "Configure" | "Mode" | "Context";
-  view?: ChatView;
+  /** The heading above the command in the list. */
+  group?: "Look" | "Configure" | "Mode" | "Context";
+  /** A `ChatView`, or a view of the chat of a harness (TASK-210.22). */
+  view?: string;
   action?: ChatAction;
   /** Only for a harness that names the command in its descriptor
    * (`commands`, TASK-208.3). */
@@ -145,49 +147,60 @@ export const VIEW_TITLE: Record<ChatView, string> = {
 
 const VIEWS = new Set<string>(Object.keys(VIEW_TITLE));
 
+/** True for a view that each chat can show. */
+export function isChatView(view: string | null): view is ChatView {
+  return view !== null && VIEWS.has(view);
+}
+
 /**
  * The search of the chat route: the open view, and the selected output of
- * the outputs view.
+ * the outputs view. The route does not know the harness of the agent, so
+ * it keeps each view name (TASK-210.22). The chat ignores a name that it
+ * does not know.
  */
 export function chatSearch(search: Record<string, unknown>): {
-  view?: ChatView;
+  view?: string;
   output?: string;
 } {
-  const out: { view?: ChatView; output?: string } = {};
+  const out: { view?: string; output?: string } = {};
   const view = search.view;
-  if (typeof view === "string" && VIEWS.has(view)) out.view = view as ChatView;
+  if (typeof view === "string" && /^[a-z][a-z-]{0,30}$/.test(view))
+    out.view = view;
   if (out.view === "outputs" && typeof search.output === "string")
     out.output = search.output;
   return out;
 }
 
 /** The commands of an agent of the harness `harness` that match the typed
- * `query`. With no harness, only the commands of every harness. */
+ * `query`. With no harness, only the commands of every harness. A harness
+ * with its own chat gives its own `commands` (TASK-210.22). */
 export function matchCommands(
   query: string,
   harness?: HarnessDescriptor,
+  commands: readonly SlashCommand[] = COMMANDS,
 ): SlashCommand[] {
   const q = query.replace(/^\//, "").trim().toLowerCase();
-  return COMMANDS.filter(
-    (c) => !c.harness || hasCommand(harness, c.name),
-  ).filter(
-    (c) =>
-      !q ||
-      c.name.startsWith(q) ||
-      (c.aliases ?? []).some((a) => a.startsWith(q)) ||
-      c.help.toLowerCase().includes(q),
-  );
+  return commands
+    .filter((c) => !c.harness || hasCommand(harness, c.name))
+    .filter(
+      (c) =>
+        !q ||
+        c.name.startsWith(q) ||
+        (c.aliases ?? []).some((a) => a.startsWith(q)) ||
+        c.help.toLowerCase().includes(q),
+    );
 }
 
 /** The command that the text names exactly ("/goal"), or null. */
 export function exactCommand(
   text: string,
   harness?: HarnessDescriptor,
+  commands: readonly SlashCommand[] = COMMANDS,
 ): SlashCommand | null {
   const name = slashWord(text);
   if (!name) return null;
   return (
-    matchCommands("", harness).find(
+    matchCommands("", harness, commands).find(
       (c) => c.name === name || (c.aliases ?? []).includes(name),
     ) ?? null
   );
