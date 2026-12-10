@@ -3397,8 +3397,10 @@ option for each one:
     buffer after the hand-over.
   - **Maps.** The output is an anonymous memory map with the largest possible
     size. The kernel gives a page only when the worker writes to it. A body above
-    1 MiB arrives in a map too. Before, the buffer copied itself when it grew
-    above about 28 MiB, and that stopped the event loop for up to 52 ms.
+    4 MiB arrives in a map too. Before, the buffer copied itself when it grew
+    above about 28 MiB, and that stopped the event loop for up to 52 ms. The move
+    of 4 MiB into the map needs 3 ms. A command has at most 4 MiB, so it never
+    uses a map: the receive of 4 MiB needs 0.1 ms without it and 2.5 ms with it.
   - **HTTP client.** It gets the output in parts of 256 KiB, so the TLS code
     encrypts one part at a time. The event loop runs between two parts. Each part
     is one small copy.
@@ -3410,12 +3412,24 @@ option for each one:
     (`MemoryError`), fails only its own request with `upstream_error`. The app
     closes the interpreter and starts a new one for the next request. The
     interpreter can also give no answer when it has no memory. This counts as an
-    error.
-  - **Limit of this design.** The worker shares the process with the app. A crash
-    in C code stops the app. The kernel also stops the full app when the host has
-    no memory. A worker process would avoid this. In the first comparison it
-    delayed the timer by 28 to 50 ms for base64, and the sub-interpreter by
-    3 to 4 ms.
+    error. An error of the cleanup goes only to the log, so the agent gets the
+    first error.
+  - **Failed start.** When the interpreter does not start, or cannot import
+    `json_body`, the app writes one warning to the log. The same steps then run on
+    the thread of the worker, but in the interpreter of the app. So the large
+    model calls still work, and a large string stops the event loop as before
+    TASK-210.35. The app tries the start again only after its own next start.
+  - **No time limit.** A step has no time limit. A step that never ends keeps the
+    line, and then no agent can send a body above 16 KiB until the app process
+    ends. No known body does this.
+  - **Crash risk.** The worker shares the process with the app. A crash in C code
+    stops the app, for all agents. The lead accepts this risk. The app already ran
+    the C code of `json` and `re` in its process. The new part is the
+    sub-interpreter code of CPython 3.14, which is young. The probes of the review
+    ran more than 6,000 bodies in it with no crash. The kernel also stops the full
+    app when the host has no memory. A worker process would avoid both. In the
+    first comparison it delayed the timer by 28 to 50 ms for base64, and the
+    sub-interpreter by 3 to 4 ms.
   - **Imports.** The worker imports only the standard library, `json_text` and
     `json_body`. Some compiled modules do not load in a sub-interpreter, for
     example `pydantic_core` and the protobuf module.
@@ -3448,6 +3462,8 @@ option for each one:
   | 990,000 numbers `1e15` | 5.1 / 145 ms | 0.1 / 5.4 ms | 5.9 / 84 ms | 0.5 / 5.4 ms | 68 MiB |
   | 990,000 strings of 28 bytes | 4.9 / 113 ms | 0.1 / 25 ms | 5.9 / 208 ms | 0.6 / 26 ms | 170 MiB |
   | 490,000 keys | 5.2 / 258 ms | 0.1 / 2.4 ms | 5.9 / 259 ms | 0.6 / 2.5 ms | 84 MiB |
+  | 990,000 numbers `1.2345678901234567e-300` | 5.3 / 1,527 ms | 0.1 / 5.3 ms | not measured | 0.6 / 5.3 ms | 91 MiB |
+  | The same with one `1e999` | 5.3 / 1,662 ms | 0.1 / 5.7 ms | not measured | 0.7 / 5.4 ms | 93 MiB |
   | 4 calls at a time, 4 MiB of base64 | 14 / 38 ms | 0.2 / 2.2 ms | 26 / 45 ms | 0.7 / 2.3 ms | 30 MiB |
   | 4 calls at a time, 31 MiB of DEL, TLS | not measured | 0.1 / 7.1 ms | not measured | 0.6 / 7.9 ms | 219 MiB |
   | 4 calls at a time, ASCII text with one emoji, TLS | not measured | 0.1 / 7.8 ms | not measured | 0.7 / 7.9 ms | 497 MiB |
@@ -3456,17 +3472,50 @@ option for each one:
   sends one small call before it measures: the first call of the app imports
   modules, and the garbage collector then stops the app one time for 65 ms.
 
-  The other paths do not use the worker. Their longest stops are still above
-  50 ms:
+  One body with the last two kinds of numbers needs 2.5 to 4 s in the worker. The
+  large bodies of the other agents wait for this time, as before TASK-210.35.
+
+  **Targets.** They are for the longest delay on the development host:
+
+  - Model bodies and traces: at most 50 ms.
+  - HA commands and messages of up to 4 MiB: at most 100 ms. The app needs the
+    values of these bodies, so the worker cannot keep them.
+
+  **Traces.** The protobuf library looks for lone surrogates with one search of
+  each full text. The search of 8 MiB held the lock for 210 ms. The library does
+  not load in a sub-interpreter. So `machine/otlp.py` takes each text of more than
+  65,536 characters out of the JSON before the protobuf parse. A token stays in
+  its place. After the parse, the app sets the text in the place of the token. The
+  app checks for lone surrogates with the UTF-8 encoder, which needs 5 ms for
+  8 MiB. The result is the same as before. The probe decoded 26 forms of a
+  request, one request at a time. The longest delay fell from 239 to 21 ms for the
+  long texts. It is 45 ms for 490,000 empty events.
+
+  The other paths do not use the worker. Each row has the longest delay of all
+  runs. The median is from the first run:
 
   | Requests | Delay before | Delay after | Call after | Cause |
   |---|---|---|---|---|
-  | `/otel/`, JSON text with 8 MiB of DEL | not measured | 5.6 / 243 ms | 7.1 / 250 ms | The protobuf library looks for lone surrogates with one search of the full string. It holds the lock for 210 ms. |
-  | 16 HA calls at a time, 99,000 empty lists | 5.6 / 72 ms | 5.9 / 97 ms | 11 / 77 ms | The values must be in the app. They start a garbage collection of the full app (71 to 95 ms). |
-  | 4 HA calls at a time, 4 MiB of DEL | 30 / 73 ms | 19 / 60 ms | 21 / 85 ms | The parse and the dump of a text of 4 MiB, some calls in a row. |
-  | 4 HA calls at a time, 4 MiB of base64 | 16 / 47 ms | 18 / 51 ms | 19 / 78 ms | The same. |
-  | 4 calls of `/messages` at a time, 4 MiB of DEL | 6.9 / 40 ms | 9.8 / 57 ms | 12 / 70 ms | The parse. |
-  | 8 HA WebSockets, 4 MiB of DEL | not measured | 24 / 66 ms | 37 / 117 ms | The parse and the dump. |
+  | `/otel/`, JSON text with 8 MiB of DEL (5 runs) | 5.6 / 243 ms | 5.6 / 57 ms | 13 / 80 ms | See below. The maximum of a run was 47 to 57 ms. |
+  | `/otel/`, JSON text with 8 MiB of ASCII | not measured | 3.0 / 51 ms | 6.8 / 52 ms | The same. |
+  | `/otel/`, JSON with 489,000 empty events | not measured | 5.3 / 61 ms | 11 / 59 ms | A garbage collection of the full app. |
+  | 16 HA calls at a time, 99,000 empty lists | 5.6 / 72 ms | 7.1 / 97 ms | 11 / 96 ms | The values must be in the app. They start a garbage collection of the full app (70 to 95 ms). |
+  | 4 HA calls at a time, 4 MiB of DEL | 30 / 73 ms | 19 / 60 ms | 24 / 91 ms | The parse and the dump of a text of 4 MiB, some calls in a row. |
+  | 4 HA calls at a time, 4 MiB of base64 | 16 / 47 ms | 20 / 55 ms | 23 / 78 ms | The same. |
+  | 4 calls of `/messages` at a time, 4 MiB of DEL | 6.9 / 40 ms | 9.6 / 59 ms | 8.0 / 70 ms | The parse. |
+  | 8 HA WebSockets, 4 MiB of DEL | not measured | 29 / 66 ms | 46 / 117 ms | The parse and the dump. |
+
+  The delay meets the target for the model bodies, the HA commands and the
+  messages. The call time of another agent passed 100 ms for the WebSockets
+  (117 ms): one call needs more than one turn of the event loop.
+
+  The JSON traces pass their target by up to 11 ms when one agent sends 8 MiB again
+  and again. The cause for the texts is the switch interval of Python. A thread
+  that computes gives the lock to the event loop after 5 ms, and one turn of the
+  event loop can ask for the lock several times. With an interval of 1 ms, the same
+  probe gave 19 to 32 ms (4 runs). This setting changes the full app, so
+  TASK-210.35 does not change it. The env file of each machine sets protobuf, so
+  only an agent that selects JSON can cause this delay.
 
   The probe of the HA calls has no audit row and no scope check, so a real call
   needs more time.

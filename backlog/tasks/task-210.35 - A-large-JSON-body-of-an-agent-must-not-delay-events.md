@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-10 17:48'
-updated_date: '2026-12-10 19:26'
+updated_date: '2026-12-10 20:23'
 labels:
   - machine
 dependencies: []
@@ -39,6 +39,8 @@ A large string in an agent body stops the event loop, because Python holds the i
 7. Measure the other channel paths after this (HA calls stop the loop for 73 ms now: the dump in HAClient.command and the parse of 99,000 values). Fix what a small change can fix. Report the rest.
 8. Tests: the checks on the large path, no leak of a buffer (success, refusal, error, cancel), MemoryError, a fault, the next request, the imports of the worker, the bound. Docs 18.6, fragment, report.
 9. Start the sub-interpreter in the Python of the app image (3.14.8) and of the standalone install.
+
+10. Fix round after the review: a fallback for a failed start, the long texts out of the JSON traces before protobuf, nits 3 to 8, the merge of main.
 <!-- SECTION:PLAN:END -->
 
 ## Implementation Notes
@@ -60,4 +62,14 @@ AC 3: the body and the output of the worker count in the Total. The parsed value
 
 Found on the way: (1) Interpreter.call returns None and no error when it has no memory. The worker treats this as an error. (2) A bytearray above about 28 MiB copies itself when it grows: 52 ms. A body above 1 MiB now arrives in an anonymous memory map. (3) The fault path had a reference cycle that kept the output buffer until the next garbage collection.
 HA commands are now UTF-8 JSON too, so a text with DEL or accents has its real size for the limit of 4 MiB.
+
+2026-12-10 builder, fix round after the review. Section 18.6 of docs/design-machine.md has the rules, the targets and the new measurements.
+
+Failed start: when the sub-interpreter does not start or cannot import json_body, the app writes one warning. The same steps then run on the thread of the worker in the interpreter of the app. The app does not try the start again. A fault of one body still fails only its own request.
+Traces: machine/otlp.py takes each text above 65,536 characters out of the JSON before the protobuf parse, and sets it after the parse. A test compares 42 forms with the plain protobuf parse: each result is the same. The longest delay of one decode of 8 MiB fell from 239 to 21 ms for the long texts.
+Nits: an error of the cleanup goes only to the log. A drop after the close starts nothing. A failed close is in the log. A body goes into a map above 4 MiB and not above 1 MiB.
+
+AC 1 (the lead changes the text): model bodies 25 ms at most. HA commands and messages of 4 MiB 97 ms at most, with a target of 100 ms. JSON traces: 47 to 57 ms when one agent sends 8 MiB of text again and again (before: 243 ms), and 61 ms for 489,000 empty events. So the traces do not meet 50 ms in each run. The cause for the texts is the switch interval of Python (5 ms). With 1 ms, the probe gave 19 to 32 ms. The setting changes the full app, so it needs a decision of the lead.
+AC 3: section 18.6 states the risk of a crash in C code. The comment in machine/config.py names the 400 MiB of the parsed body.
+No test started the worker in the full app image.
 <!-- SECTION:NOTES:END -->

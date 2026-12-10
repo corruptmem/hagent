@@ -15,6 +15,10 @@ timeout) waits until the running step ends: the step still uses the buffers.
 
 A Python error in the worker, also a ``MemoryError``, fails only its request.
 The next request gets a new interpreter. A crash in C code stops the app.
+
+When the interpreter does not start, the steps run on the same thread in the
+interpreter of the app. The calls then work, but a large string stops the event
+loop. The worker does not try the start again until the app starts again.
 """
 
 from __future__ import annotations
@@ -47,6 +51,8 @@ class JsonWorker:
     def __init__(self) -> None:
         self._thread: ThreadPoolExecutor | None = None
         self._interpreter: interpreters.Interpreter | None = None
+        # True after a failed start: the steps run in the app.
+        self._in_app = False
 
     async def read(self, raw: Raw) -> WorkerBody:
         """Parse ``raw`` in the worker. The caller has the turn of the app
@@ -55,9 +61,17 @@ class JsonWorker:
         try:
             values = await self.run(json_body.read, memoryview(raw))
         except asyncio.CancelledError:
-            await self.run(json_body.drop)
+            await self.drop()
             raise
         return WorkerBody(self, len(raw), Fields(*values))
+
+    async def drop(self) -> None:
+        """Drop the parsed body. An error of the worker goes only to the log
+        (``_run``): the caller can have an error of its own. With no
+        interpreter, for example after ``close``, no body exists."""
+        if self._thread and (self._interpreter or self._in_app):
+            with contextlib.suppress(JsonWorkerError):
+                await self.run(json_body.drop)
 
     async def run(self, step: _Step, *args: Any) -> tuple[Any, ...]:
         """The values of one step."""
@@ -67,13 +81,16 @@ class JsonWorker:
         future = loop.run_in_executor(self._thread, self._run, step, args)
         del args
         try:
-            found = await asyncio.shield(future)
-        except asyncio.CancelledError:
-            while not future.done():
-                with contextlib.suppress(asyncio.CancelledError):
-                    await asyncio.wait([future])
-            future.exception()  # nobody else reads it
-            raise
+            # Not ``shield``: after a cancel, it logs an error of the step.
+            try:
+                await asyncio.wait([future])
+            except asyncio.CancelledError:
+                while not future.done():
+                    with contextlib.suppress(asyncio.CancelledError):
+                        await asyncio.wait([future])
+                future.exception()  # nobody else reads it
+                raise
+            found = future.result()
         finally:
             # The error of the future refers to this frame. Without the cycle,
             # the buffers go at once and not with the next collection.
@@ -84,10 +101,13 @@ class JsonWorker:
 
     def _run(self, step: _Step, args: tuple[Any, ...]) -> tuple[Any, ...]:
         """Runs on the thread of the worker."""
+        if self._interpreter is None and not self._in_app:
+            self._start()
         try:
             if self._interpreter is None:
-                self._interpreter = interpreters.create()
-            found = self._interpreter.call(step, *args)
+                found = step(*args)
+            else:
+                found = self._interpreter.call(step, *args)
         except Exception as err:
             found = (json_body.FAULT, f"{type(err).__name__}: {err}"[:500])
         # With no memory for the answer, ``call`` returns ``None``.
@@ -95,16 +115,38 @@ class JsonWorker:
             return found
         self._close()
         cause = found[1] if isinstance(found, tuple) else "no answer"
-        _LOG.warning("the JSON worker failed and starts again: %s", cause)
+        _LOG.warning("a step of the JSON worker failed: %s", cause)
         msg = f"the JSON worker failed: {cause}"
         raise JsonWorkerError(msg)
+
+    def _start(self) -> None:
+        """Runs on the thread of the worker. The first call imports the module
+        of the steps, so it is a part of the start."""
+        try:
+            self._interpreter = interpreters.create()
+            found = self._interpreter.call(json_body.drop)
+            cause = "" if found == (json_body.OK,) else "no answer"
+        except Exception as err:
+            cause = f"{type(err).__name__}: {err}"[:500]
+        if cause:
+            self._close()
+            self._in_app = True
+            _LOG.warning(
+                "the JSON worker did not start: %s. Large model calls can delay "
+                "the events until the app starts again",
+                cause,
+            )
 
     def _close(self) -> None:
         """Runs on the thread of the worker."""
         interpreter, self._interpreter = self._interpreter, None
+        if self._in_app:
+            json_body.drop()
         if interpreter is not None:
-            with contextlib.suppress(interpreters.InterpreterError):
+            try:
                 interpreter.close()
+            except interpreters.InterpreterError as err:
+                _LOG.warning("the JSON worker keeps its memory: no close: %s", err)
 
     async def close(self) -> None:
         """End the interpreter after the running step. A later body starts a
@@ -134,7 +176,7 @@ class WorkerBody:
         self._in_worker = False
         size, ascii_size = await self._worker.run(
             json_body.write,
-            out,
+            out[:],  # the step releases its view, also in the app
             changes.model,
             dict(changes.force),
             dict(changes.default),
@@ -144,4 +186,4 @@ class WorkerBody:
     async def drop(self) -> None:
         if self._in_worker:
             self._in_worker = False
-            await self._worker.run(json_body.drop)
+            await self._worker.drop()

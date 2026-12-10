@@ -270,18 +270,29 @@ async def test_each_path_refuses_a_hostile_body_before_the_parse(
 
 @pytest.mark.parametrize("extra", [-1, 0, 1, 2 * MIB])
 async def test_a_body_arrives_in_full_at_each_size(env: Env, extra: int) -> None:
-    """Above ``GROW_BYTES``, the body goes from a ``bytearray`` into a map."""
-    empty = b'{"entity_id": "light.a", "text": ""}'
-    text = "ab" * ((bodies_module.GROW_BYTES + extra - len(empty)) // 2) + "c"
-    raw = empty.replace(b'""', f'"{text}"'.encode())
+    """Above ``GROW_BYTES``, the body goes from a ``bytearray`` into a map. No
+    command is that large."""
+    size = bodies_module.GROW_BYTES + extra
+    text = ("ab" * (size // 2 + 1))[: size - len(prompt(""))]
+    raw = prompt(text)
+    assert len(raw) == size
     for body, headers in (
         (raw, {}),
         (gzip.compress(raw, 1), {"Content-Encoding": "gzip"}),
     ):
-        assert (await env.call("POST", HA_CALL, body, **headers))[0] == 200
-        call = env.service.calls.pop()
-        assert any(isinstance(x, dict) and x.get("text") == text for x in call)
+        assert (await env.call("POST", CHAT, body, **headers))[0] == 200
+        sent = json.loads(env.sent.pop().content)
+        assert sent["messages"][0]["content"] == text
     assert env.total.held == 0
+
+
+async def test_the_largest_command_arrives_in_full(env: Env) -> None:
+    empty = b'{"entity_id": "light.a", "text": ""}'
+    text = "a" * (bodies_module.MAX_COMMAND_BYTES - len(empty))
+    raw = empty.replace(b'""', f'"{text}"'.encode())
+    assert (await env.call("POST", HA_CALL, raw))[0] == 200
+    (call,) = env.service.calls
+    assert any(isinstance(x, dict) and x.get("text") == text for x in call)
 
 
 async def test_a_body_that_does_not_unpack_is_a_bad_request(env: Env) -> None:

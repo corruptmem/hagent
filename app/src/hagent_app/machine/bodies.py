@@ -77,8 +77,10 @@ VALUE_BYTES = 130
 TEXT_FACTOR = 4
 # The part of a body that aiohttp reads or unpacks at a time.
 READ_BYTES = 256 * 1024
-# A larger body goes into a map (``read_body``).
-GROW_BYTES = MIB
+# A larger body goes into a map (``read_body``). Up to 4 MiB, a ``bytearray``
+# is faster (0.1 ms and not 2.5 ms), and no command is larger. The move of 4 MiB
+# into the map needs 3 ms, and the move of 8 MiB needs 6 ms (measured).
+GROW_BYTES = 4 * MIB
 # A text of at most this size parses in the app. The worst one, with empty lists,
 # stops the event loop for 3 ms (measured). The JSON worker would add 0.3 ms to
 # each small request.

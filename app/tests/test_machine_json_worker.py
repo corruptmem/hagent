@@ -9,12 +9,13 @@ from __future__ import annotations
 import asyncio
 import gc
 import json
+import logging
 import mmap
 import subprocess
 import sys
 import threading
 import weakref
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from concurrent import interpreters
 from typing import Any
 
@@ -247,6 +248,7 @@ async def main():
             print("fault", "MemoryError" in str(err))
         content = await (await worker.read(small)).write(Changes("x", {}, {}))
         print(len(content.data) == len(small))
+    print("in the app", worker._in_app)
     await worker.close()
 
 asyncio.run(main())
@@ -267,7 +269,125 @@ def _python(code: str) -> str:
 
 
 def test_a_lack_of_memory_fails_only_its_own_request() -> None:
-    assert _python(_NO_MEMORY).split("\n")[:-1] == ["fault True", "True"] * 3
+    expected = [*["fault True", "True"] * 3, "in the app False"]
+    assert _python(_NO_MEMORY).split("\n")[:-1] == expected
+
+
+def _no_start() -> Any:
+    msg = "no interpreter here"
+    raise interpreters.InterpreterError(msg)
+
+
+class _NoImport:
+    """An interpreter that cannot import the module of the steps."""
+
+    closed = 0
+
+    def call(self, *_args: Any) -> Any:
+        msg = "no module"
+        raise ImportError(msg)
+
+    def close(self) -> None:
+        _NoImport.closed += 1
+
+
+@pytest.mark.parametrize("create", [_no_start, _NoImport], ids=["create", "import"])
+async def test_a_failed_start_runs_the_steps_in_the_app(
+    worker: JsonWorker,
+    create: Callable[[], Any],
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """The large model calls must work, with one warning and one try."""
+    tries = []
+
+    def spy() -> Any:
+        tries.append(1)
+        return create()
+
+    monkeypatch.setattr("hagent_app.machine.json_worker.interpreters.create", spy)
+    monkeypatch.setattr(_NoImport, "closed", 0)
+    raw = b'{"model": "x", "a": "' + "é".encode() * 20_000 + b'"}'
+    buffers = Buffers(monkeypatch)
+    expected = await InlineBody(raw).write(PINS)
+    for _ in range(3):
+        content = await (await worker.read(buffers.raw(raw))).write(PINS)
+        assert bytes(content.data) == expected.data
+        assert content.ascii_size == expected.ascii_size
+        del content
+        with pytest.raises(BodyRefusedError, match="not JSON"):
+            await worker.read(b"{")
+        # A fault of one step fails only its own request.
+        body = await worker.read(raw)
+        with monkeypatch.context() as patch:
+            patch.setattr(json_body, "max_size", lambda *_args: 10)
+            with pytest.raises(JsonWorkerError, match="ValueError"):
+                await body.write(SAME)
+    body = await worker.read(raw)
+    assert len(json_body._bodies) == 1
+    await body.drop()
+    assert not json_body._bodies
+    body = await worker.read(raw)
+    await worker.close()
+    assert not json_body._bodies
+    await wait_until(lambda: buffers.live() == 0)
+    assert len(tries) == 1
+    assert _NoImport.closed == (create is _NoImport)
+    starts = [r for r in caplog.messages if "did not start" in r]
+    assert len(starts) == 1
+
+
+async def test_a_fault_of_one_body_does_not_use_the_app(
+    worker: JsonWorker, caplog: pytest.LogCaptureFixture
+) -> None:
+    await (await worker.read(b'{"model": "x"}')).drop()
+    with pytest.raises(JsonWorkerError):
+        await worker.run(_nothing)
+    await worker.read(b'{"model": "x"}')
+    assert worker._interpreter is not None
+    assert not json_body._bodies
+    assert not [r for r in caplog.messages if "did not start" in r]
+
+
+def _fail_drop(monkeypatch: pytest.MonkeyPatch) -> None:
+    real = JsonWorker._run
+
+    def run(worker: JsonWorker, step: Any, args: Any) -> Any:
+        return real(worker, _nothing if step is json_body.drop else step, args)
+
+    monkeypatch.setattr(JsonWorker, "_run", run)
+
+
+async def test_an_error_of_the_cleanup_does_not_hide_the_first_error(
+    worker: JsonWorker,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Else the agent gets ``upstream_error`` and not its refusal."""
+    _fail_drop(monkeypatch)
+    body = await worker.read(b'{"model": "x"}')
+    await body.drop()
+    assert "a step of the JSON worker failed: no answer" in caplog.messages
+    await (await worker.read(b'{"model": "x"}')).write(SAME)  # it runs again
+    task = asyncio.create_task(worker.read(b'{"model": "x"}'))
+    await asyncio.sleep(0)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+
+async def test_a_step_that_fails_after_a_cancel_logs_no_traceback(
+    worker: JsonWorker, caplog: pytest.LogCaptureFixture
+) -> None:
+    task = asyncio.create_task(worker.run(_nothing))
+    await asyncio.sleep(0)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    del task
+    gc.collect()
+    await asyncio.sleep(0)
+    assert [r for r in caplog.records if r.levelno > logging.WARNING] == []
 
 
 # ------------------------------------------------------------ the interpreter
@@ -299,3 +419,34 @@ async def test_close_ends_the_interpreter() -> None:
         assert len(interpreters.list_all()) == before + 1
         await worker.close()
         assert len(interpreters.list_all()) == before
+
+
+async def test_a_drop_after_the_close_starts_nothing() -> None:
+    """A handler can end after the worker."""
+    before = len(interpreters.list_all())
+    worker = JsonWorker()
+    body = await worker.read(b'{"model": "x"}')
+    await worker.close()
+    await body.drop()
+    assert worker._thread is None
+    assert len(interpreters.list_all()) == before
+
+
+async def test_a_failed_close_is_in_the_log(
+    worker: JsonWorker,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    await (await worker.read(b'{"model": "x"}')).drop()
+    real = interpreters.Interpreter.close
+
+    def close(found: interpreters.Interpreter) -> None:
+        real(found)
+        msg = "it still runs"
+        raise interpreters.InterpreterError(msg)
+
+    monkeypatch.setattr(interpreters.Interpreter, "close", close)
+    await worker.close()
+    assert caplog.messages == [
+        "the JSON worker keeps its memory: no close: it still runs"
+    ]
