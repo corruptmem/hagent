@@ -4658,7 +4658,8 @@ limits:
              "runs_per_turn": 1000},
   "min_free_disk_mb": 1024,
   "memory_guard": {"min_available_mb": 256, "pressure_percent": 20,
-                   "stops": 0}
+                   "stops": 0, "available_mb": 5222,
+                   "pressure_now_percent": 0.4}
 }
 ```
 
@@ -4672,7 +4673,13 @@ each value that the setting does not set. `min_free_disk_mb` is the
 `sandbox_min_free_disk_mb` setting or its default. `memory_guard` holds
 the thresholds of the host memory guard (the `sandbox_memory_guard`
 setting with its defaults) and the count of runs that it stopped since
-the start of the app (TASK-189).
+the start of the app (TASK-189). `available_mb` and `pressure_now_percent`
+are the last reading of the guard (TASK-231.1): the available memory of
+the host in MiB and the memory pressure (`full avg10`, percent). The guard
+reads them each second. Each is `null` when no current reading exists:
+before the first reading, after a failed read, after the guard stops, and
+when the last reading is older than 3 s. `pressure_now_percent` is also
+`null` on a host with no PSI file. The System health page shows them.
 
 `POST api/sandbox/probe` runs the probe again and returns the same object.
 
@@ -5771,7 +5778,7 @@ The general settings are `low_credit_threshold_usd`, `price_overrides`,
 `genai_prices_auto_update`, `openrouter_anthropic_first_party`,
 `anthropic_max_output_tokens`, `compaction_max_output_tokens`,
 `cache_lifetime_overrides`, `no_agent_daily_budget_usd`, `pin_notify`,
-`database_warning_mb`, `sandbox_memory_guard` and `model_labels`. Each other setting is a harness setting. A harness
+`database_warning_mb`, `sandbox_memory_guard`, `stall_threshold_ms` and `model_labels`. Each other setting is a harness setting. A harness
 has a harness setting only when its descriptor lists it. For example, only
 the pipeline harness has `review_prompt` and `pipeline_retention`, and only
 the code harness has `job_models`, `refusal_fallback_model` and
@@ -5831,6 +5838,7 @@ The settings (the plain names):
 | `pin_notify` | Who gets a notice of a new pin (TASK-158, see "Pin notice settings"). Only the operator changes it. The default is `{"users": [], "services": []}`: no notice. |
 | `code_retention` | Harness setting of the code harness. The retention of the audit and trace rows of code agents (TASK-66.16, see "Retention of code agent rows"). An object with 6 fields; each field can be `null` for its default. `audit_read_days` (1 to 3,660, default 14) and `audit_reads_per_agent` (1,000 to 100,000,000, default 100,000): the permitted reads from code in the audit log. `turn_days` (2 to 3,660, default 400) and `turns_per_agent` (100 to 10,000,000, default 20,000): the conversation turns. The cap can delete turns inside the 366 days of the cost report, and a cap below the turns of one day changes the pacing of turns (see "Retention of code agent rows"). `trace_days` (1 to 3,660, default 30): the tool call index of a turn. `shadow_write_days` (2 to 3,660, default 30): the would-be writes of shadow mode. Only the operator changes it, so that an agent cannot shorten its own audit trail. A change applies at the next prune. |
 | `pipeline_retention` | Harness setting of the pipeline harness. The retention of the turns of live pipeline agents (TASK-219, see "Retention of pipeline rows"). An object with 2 fields; each field can be `null` for its default. `turn_days` (1 to 3,660, default 30): a turn goes, with its tool calls and compactions, when it started more than this many days ago. `turns_per_agent` (10 to 10,000,000, default 500): the most turns of one agent; the cap never deletes a turn of the last day. A low cap makes older backtest cases read their context live. Only the operator changes it. A change applies at the next prune. |
+| `stall_threshold_ms` | General setting (TASK-231.1). The stall threshold of the stall watch in ms, 500 to 60,000, default 500. A pause of the event loop above it is a stall: the app log gets its stack (see "Diagnostics"). The app applies a change at once. Only the operator changes it, so that an agent cannot hide the stalls that it causes. |
 | `database_warning_mb` | General setting (TASK-219). The used size of the database in MiB above which HA shows the repair issue `database_size`, 0 to 10,000,000. 0 turns the warning off. The default is 4,096. Only the operator changes it. See "Read the database size" and `docs/link.md`, "Database size". |
 | `model_labels` | General setting (TASK-223). The operator label of each model: an object keyed by `<provider>:<model>` (the provider `openai`, `openrouter` or `anthropic`), at most 500 entries. Each label has `tier` (`light`, `standard` or `heavy`, or `null`) and `note` (1 to 200 characters, or `null`); one of them at least. The **tier** is the weight class of the model in the judgement of the operator. A twin (the same model through another provider) does not share the label. The catalogue, `self.list_models` and `llm.list_models` return `tier` and `note` for each model, and the model menu of `delegate_task` shows the tier. The default is `{}`. `model_label_suggestions` of the settings object gives labels for the job model defaults (TASK-168); they are suggestions, not stored values. Only the operator changes it, so that an agent cannot rate the models that it chooses from. A change applies at the next listing or turn. |
 | `library_skills_default` | The library skills of a new code agent (TASK-115): a list of at most 50 skill names of the skill library (see "Library skills"), each once. A create of a code agent with `library_skills` `null` gets this list. A change applies only to new agents. `[]`: no library skill. A name that the library does not have, or a name twice, fails with `settings_invalid`. Only the operator changes it. The default is each skill of the library at TASK-115. |
@@ -5849,8 +5857,9 @@ the low credit warning, `code_retention` (TASK-66.16), so that an agent
 cannot shorten its own audit trail, and `pipeline_retention` and
 `database_warning_mb` (TASK-219), so that an agent cannot shorten its own
 turns or turn off the database size warning, `sandbox_memory_guard`
-(TASK-189), so that an agent cannot turn off the host memory guard, and
-`model_labels` (TASK-223), so that an agent cannot rate the models that it
+(TASK-189), so that an agent cannot turn off the host memory guard,
+`stall_threshold_ms` (TASK-231.1), so that an agent cannot hide the stalls
+that it causes, and `model_labels` (TASK-223), so that an agent cannot rate the models that it
 chooses from. The settings service refuses a change by an agent actor,
 and `manage.change_settings` refuses it with `operator_only_setting`.
 
@@ -7441,19 +7450,33 @@ tool reaches them. Terms:
   call blocks it.
 - **Heartbeat**: a small callback that the app runs on the event loop every
   0.25 s. **Lag** is how much later than due a heartbeat ran.
-- **Watch thread**: a thread of the app that checks the heartbeat. When the
-  last heartbeat is older than the stall threshold, it logs the stack of
-  the event loop thread.
+- **Watch thread**: a thread of the app that checks the heartbeat. The next
+  heartbeat is due 0.25 s after the last one. When it is overdue by more
+  than the stall threshold, the watch thread logs the stack of the event
+  loop thread (TASK-231.1: before, the watch measured from the last
+  heartbeat, so a pause of the threshold less 0.25 s counted).
+- **Stall threshold**: the general setting `stall_threshold_ms` (TASK-231.1,
+  "Settings object"): 500 to 60,000 ms, default 500 ms. The app reads it
+  at the start and after each change. Only the operator can change it.
+- **Pulse** (TASK-231.1): the largest lag of the heartbeats in one second,
+  in ms. The change-event WebSocket sends one pulse each second ("Change
+  events").
 - **RSS**, **PSS**, **swap** and **cgroup**: see "Read the memory report".
 - **tracemalloc**: the Python module that records the source line of each
   Python allocation.
 
 The app log holds each stall. Each record starts with `loop stall`:
 
-- `loop stall: the event loop ran no callback for 2.3 s (threshold 2.0 s);
+- `loop stall: the event loop ran no callback for 2.3 s (threshold 0.5 s);
   loop thread stack, innermost last:` and the stack. The last lines of
   the stack name the blocking call.
 - `loop stall: the event loop runs again after a stall of 13.6 s`.
+- The log limit (TASK-231.1): the app writes at most one stall record in
+  60 s. A stall in that time gets no record. When the 60 s end, the app
+  writes one summary record: `loop stall: 3 more stalls in 60 s had no
+  record (the log limit is one stall record each 60 s); the longest was
+  2.0 s; GET api/diagnostics lists the stalls`. The API and the System
+  health page show each stall.
 - When a call holds the GIL (the global interpreter lock of CPython), the
   watch thread cannot run either. The same occurs when the kernel does not
   run the app process: a swap-in, the CPU limit of the cgroup, or a pause
@@ -7476,7 +7499,8 @@ tracemalloc. It reads no file and is cheap:
   "loop": {
     "running": true,
     "started_at": "2026-12-06T12:00:00+00:00",
-    "stall_seconds": 2.0,
+    "stall_seconds": 0.5,
+    "stall_ms": 500,
     "beat_seconds": 0.25,
     "window_seconds": 300.0,
     "max_lag_seconds": 13.61,
@@ -7500,6 +7524,8 @@ tracemalloc. It reads no file and is cheap:
 }
 ```
 
+- `stall_seconds` and `stall_ms` are the stall threshold (the setting
+  `stall_threshold_ms`).
 - `max_lag_seconds` is the largest lag since the start of the app.
 - `recent_max_lag_seconds` and `recent_mean_lag_seconds` cover the last
   `window_seconds`.
@@ -7692,14 +7718,14 @@ event loop. Terms:
 
 ### Change the diagnostics
 
-`PATCH api/diagnostics` changes the stall threshold or turns tracemalloc
-on or off. The change stays until the app stops: a restart sets the
-defaults again (threshold 2 s, tracemalloc off). The body holds one or
-more of these keys:
+`PATCH api/diagnostics` turns tracemalloc on or off. The change stays
+until the app stops: a restart turns tracemalloc off. The stall threshold
+is the setting `stall_threshold_ms`: change it with `PATCH api/settings`.
+The body holds one or more of these keys:
 
 | Key | Value |
 | --- | --- |
-| `stall_seconds` | The stall threshold, 0.5 to 60 seconds. |
+| `stall_seconds` | The old form of the stall threshold (before TASK-231.1), 0.5 to 60 seconds. The app stores it as the setting `stall_threshold_ms` (the value times 1000, as the operator: the history entry has the person of the request). Use `PATCH api/settings` instead. |
 | `tracemalloc` | `true` starts the trace and takes the baseline for `growth`. While the trace runs, `true` changes nothing. `false` stops it and drops the traces. The app stops only a trace that it started: a trace of another user (for example `PYTHONTRACEMALLOC`) stays on. |
 | `tracemalloc_frames` | The frames of each trace, 1 to 25. Only with `tracemalloc` `true`. Without it, a running trace keeps its frame count, and a new trace has 1 frame. More frames cost more memory. A different value starts the trace again and drops the traces. |
 
@@ -7716,7 +7742,19 @@ of an analysis only.
 `GET api/events` opens a WebSocket. The app sends one JSON object for each
 change event. The app ignores messages from the client.
 
-The first message is `{"topic": "events", "action": "ready", "id": ""}`.
+The first message is the **ready message**:
+
+```json
+{"topic": "events", "action": "ready", "id": "",
+ "data": {"pulses": [12, 9, null, 640], "stall_ms": 500}}
+```
+
+`data` holds the pulse of each of the last 120 seconds, oldest first
+(TASK-231.1, "Diagnostics"), and the stall threshold in ms. `null` is a
+second with no heartbeat: the stall watch did not run, or a stall went on.
+The first heartbeat after a stall holds its length. An app with no stall
+watch sends `data` `{}`.
+
 Each later message has this form:
 
 ```json
@@ -7744,6 +7782,7 @@ Each later message has this form:
 | `code_wakes` | `blocked`, `unblocked`, `turn_started`, `turn_ended`, `cache_compaction_started`, `cache_compaction_ended` | none. The app sends it when a fingerprint of a code agent gets a repair issue or the issue clears, when a conversation turn starts or ends (TASK-66.8.1), and when a compaction before the prompt cache expires starts or ends (TASK-99). `id` is the agent ID. The UI loads the inspect lists again on `turn_started` and `turn_ended`: the turn row changed (TASK-71). |
 | `pins` | `pinned`, `unpinned`, `replied` | none. The app sends it when a code agent pins or unpins a chat message, and when the operator replies to a pin or unpins it (TASK-158). `id` is the agent ID. |
 | `tools` | `scope_grown` | `version`, `added_read`, `added_control`: lists of entity IDs. The app sends it when an HA registry change makes the scope of an agent grow. `id` is the agent ID. |
+| `pulse` | `tick` | `ms`: the pulse since the last pulse message (the largest lag of the heartbeats after it, or the time that the next heartbeat is overdue). It looks back at most 2 s. `stall_ms`: the stall threshold. The app sends it each second while a WebSocket is open (TASK-231.1). It is no change event: no in-process listener gets it, and the UI loads no data for it. `id` is empty. |
 
 Rules for the UI:
 
@@ -7751,7 +7790,14 @@ Rules for the UI:
 - After a reconnect, load all data again. The app does not repeat the events
   that the UI missed.
 - If a client reads too slowly, the app closes its connection. The client
-  then reconnects.
+  then reconnects. A full queue skips a pulse and does not close the
+  connection.
+- The **status pill** of the UI (TASK-231.1) takes its state from the
+  pulses of the last 40 s: **Stalled** when a pulse is above `stall_ms`,
+  **Slow** when a pulse is above 150 ms, else **Healthy**. With no pulse
+  for 3 s on an open socket, the pill shows Stalled and the time since the
+  last pulse. With no open socket it shows Connecting or Offline. The
+  System health page uses the same rules for the last 120 s.
 
 Later tasks add topics, for example for knowledge stores and rules. They
 add their topics to this table.

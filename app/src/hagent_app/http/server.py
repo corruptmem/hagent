@@ -14,6 +14,13 @@ starts, because aiohttp freezes the routes at start. The normal place is
 Keep ``HttpServer`` last in the component list. ``App`` then starts it after
 the components that serve its routes, and stops it before them.
 
+The event WebSocket also carries the **pulse** (TASK-231.1): one message
+each second with the responsiveness of the app (``pulse``, set by the
+diagnostics). The pulse goes only to the WebSocket queues, not through
+``ChangeEvents``, so no in-process listener gets it. The pulse task runs
+only while a WebSocket is open. A full queue skips a pulse and keeps the
+client.
+
 Middleware order: the JSON error middleware runs first. It converts an
 ``ApiError`` from any later middleware or handler to a JSON response. The
 middlewares from ``add_middleware`` run next, in the order of the calls, and
@@ -27,8 +34,8 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
-from collections.abc import Iterable
-from typing import TYPE_CHECKING
+from collections.abc import Callable, Iterable
+from typing import TYPE_CHECKING, Any
 
 from aiohttp import WSMsgType, web
 from aiohttp.typedefs import Handler, Middleware
@@ -52,6 +59,8 @@ EVENT_QUEUE_SIZE = 256
 # their handlers. The aiohttp default is 60 s, much longer than the stop
 # time that the Supervisor gives the app (TASK-135).
 SHUTDOWN_SECONDS = 1.0
+# The time between two pulse messages (TASK-231.1).
+PULSE_SECONDS = 1.0
 
 
 @web.middleware
@@ -83,6 +92,12 @@ class HttpServer:
         self._runner: web.AppRunner | None = None
         self._site: web.TCPSite | None = None
         self._clients: set[asyncio.Queue[ChangeEvent | None]] = set()
+        # TASK-231.1: the pulse of the event WebSocket. ``pulse`` gives the
+        # data of one pulse message, ``pulse_history`` the extra data of the
+        # ``ready`` message. ``None``: no pulse.
+        self.pulse: Callable[[], dict[str, Any]] | None = None
+        self.pulse_history: Callable[[], dict[str, Any]] | None = None
+        self._pulse_task: asyncio.Task[None] | None = None
         self._unsubscribe = self.events.subscribe(self._fan_out)
         self.add_routes([web.get(EVENTS_PATH, self._events_ws)])
 
@@ -156,6 +171,9 @@ class HttpServer:
                     queue.put_nowait(None)
 
     async def _close_clients(self, _app: web.Application) -> None:
+        task, self._pulse_task = self._pulse_task, None
+        if task is not None:
+            task.cancel()
         for queue in list(self._clients):
             with contextlib.suppress(asyncio.QueueFull):
                 queue.put_nowait(None)
@@ -167,8 +185,11 @@ class HttpServer:
         queue: asyncio.Queue[ChangeEvent | None] = asyncio.Queue(EVENT_QUEUE_SIZE)
         self._clients.add(queue)
         sender = asyncio.create_task(self._send_events(ws, queue))
+        self._start_pulse()
         try:
-            await ws.send_json({"topic": "events", "action": "ready", "id": ""})
+            await ws.send_json(
+                {"topic": "events", "action": "ready", "id": "", "data": self._ready()}
+            )
             async for msg in ws:
                 if msg.type == WSMsgType.ERROR:
                     break
@@ -179,6 +200,44 @@ class HttpServer:
                 await sender
             await ws.close()
         return ws
+
+    # ------------------------------------------------------------ pulse
+
+    def _ready(self) -> dict[str, Any]:
+        if self.pulse_history is None:
+            return {}
+        try:
+            return self.pulse_history()
+        except Exception:
+            _LOG.exception("cannot read the pulse history")
+            return {}
+
+    def _start_pulse(self) -> None:
+        if self.pulse is None:
+            return
+        if self._pulse_task is None or self._pulse_task.done():
+            self._pulse_task = asyncio.create_task(self._pulse_loop(), name="pulse")
+
+    async def _pulse_loop(self) -> None:
+        """Send one pulse each second while a WebSocket is open."""
+        while self._clients and self.pulse is not None:
+            await asyncio.sleep(PULSE_SECONDS)
+            self._send_pulse()
+
+    def _send_pulse(self) -> None:
+        """Put one pulse in each WebSocket queue."""
+        if self.pulse is None:
+            return
+        try:
+            event = ChangeEvent("pulse", "tick", "", self.pulse())
+        except Exception:
+            _LOG.exception("cannot read the pulse")
+            return
+        for queue in list(self._clients):
+            # A full queue skips this pulse and keeps the client: the next
+            # pulse comes in 1 s.
+            with contextlib.suppress(asyncio.QueueFull):
+                queue.put_nowait(event)
 
     @staticmethod
     async def _send_events(

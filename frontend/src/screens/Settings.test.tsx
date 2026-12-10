@@ -832,7 +832,8 @@ describe("settings tabs", () => {
       call.method === "PATCH" ? ok(makeSettings()) : undefined,
     );
     await openSettings();
-    const pressure = await screen.findByLabelText("Most memory pressure (%)");
+    const pressure = await screen.findByLabelText("Memory pressure limit (%)");
+    expect(screen.getByLabelText("Reserved memory (MiB)")).toBeTruthy();
     expect(pressure).toHaveAttribute("max", "100");
     await userEvent.type(pressure, "0");
     await userEvent.click(
@@ -847,6 +848,30 @@ describe("settings tabs", () => {
         },
       });
     });
+  });
+
+  it("saves the stall threshold in ms (TASK-231.1)", async () => {
+    const api = settingsApi((call) =>
+      call.method === "PATCH" ? ok(makeSettings()) : undefined,
+    );
+    await openSettings();
+    const threshold = await screen.findByLabelText("Report a stall after (ms)");
+    expect(threshold).toHaveAttribute("min", "500");
+    expect(threshold).toHaveAttribute("max", "60000");
+    await userEvent.type(threshold, "750");
+    await userEvent.click(
+      screen.getByRole("button", { name: "Save threshold" }),
+    );
+    await waitFor(() => {
+      expect(api.calls).toContainEqual({
+        method: "PATCH",
+        path: "/api/settings",
+        body: { stall_threshold_ms: 750 },
+      });
+    });
+    // The health lines moved to the System health page.
+    expect(screen.queryByRole("status", { name: "Loop status" })).toBeNull();
+    expect(screen.queryByRole("status", { name: "Database size" })).toBeNull();
   });
 
   it("allows up to 10000 sandbox runs in one turn", async () => {

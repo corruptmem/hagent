@@ -31,6 +31,7 @@ import {
   RuleView,
   Rules,
   Settings,
+  Health,
   SkillView,
   SkillsList,
   StoreView,
@@ -484,6 +485,13 @@ const settingsRoute = createRoute({
   component: Settings,
 });
 
+// The System health page (TASK-231.1).
+const healthRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/health",
+  component: Health,
+});
+
 // The inspect area is gone (TASK-161). Old links open the agent list.
 const inspectRoute = createRoute({
   getParentRoute: () => rootRoute,
@@ -563,6 +571,7 @@ export const routeTree = rootRoute.addChildren([
   inspectTraceRoute,
   inspectRoute,
   settingsRoute,
+  healthRoute,
 ]);
 
 export function makeRouter(

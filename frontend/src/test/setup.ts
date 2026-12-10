@@ -4,6 +4,7 @@ import { afterEach, beforeEach, vi } from "vitest";
 import { LAYOUT, installLayout, layout } from "./layout";
 import { KINDS_KEY } from "../api/prefetch";
 import { HARNESSES_KEY } from "../api/harnessStore";
+import { resetPulse } from "../pulse";
 
 installLayout();
 
@@ -36,6 +37,8 @@ export class FakeWebSocket {
 
 beforeEach(() => {
   FakeWebSocket.instances = [];
+  // The pulse store is one for the page (TASK-231.1).
+  resetPulse();
   Object.assign(layout, LAYOUT);
   vi.stubGlobal("WebSocket", FakeWebSocket);
 });

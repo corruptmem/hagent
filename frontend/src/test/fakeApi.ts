@@ -211,7 +211,8 @@ export const DIAGNOSTICS = {
   loop: {
     running: true,
     started_at: "2026-12-06T12:00:00+00:00",
-    stall_seconds: 2,
+    stall_seconds: 0.5,
+    stall_ms: 500,
     beat_seconds: 0.25,
     window_seconds: 300,
     max_lag_seconds: 0.02,

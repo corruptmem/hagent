@@ -118,6 +118,12 @@ table.data tbody tr:active {
   animation: hg-pop var(--hg-duration-fast) var(--hg-easing) backwards;
 }
 
+/* The popover of the status pill opens below the top bar (TASK-231.1). */
+.status-pill-popover {
+  transform-origin: top right;
+  animation: hg-pop var(--hg-duration-fast) var(--hg-easing) backwards;
+}
+
 /* The status popover opens above the composer. */
 .status-pop {
   transform-origin: bottom right;

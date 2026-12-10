@@ -68,7 +68,8 @@ To test the build with the app, run `npm run build`. The app serves
   stale (`codeKeys`): a turn commits to the repository.
 - `src/lazyScreens.ts` loads each screen that is not on the first view as
   its own chunk: the Code view, the pipeline screens, the report, the
-  trace, the rules, Settings, a knowledge store and a skill. The router
+  trace, the rules, Settings, System health, a knowledge store and a
+  skill. The router
   imports these screens only from that file. The creation screen of each
   harness is its own chunk too (`src/harnesses/registry.ts`), and
   `preloadScreens` loads it. The chat
@@ -567,11 +568,27 @@ Classes for the other patterns:
 
 - The **top bar** (TASK-161) is the only navigation. It holds the logo
   (a link to the agent list), the agent drop-down, the tabs of the agent
-  (Chat, Code, Report), the connection status and the settings gear.
-  There is no sidebar and no bottom bar.
+  (Chat, Code, Report), the status pill and the settings gear. There is
+  no sidebar and no bottom bar.
+- The **status pill** (TASK-231.1, `src/screens/health/StatusPill.tsx`)
+  shows Healthy, Slow or Stalled and the current pause in ms, each
+  second. It replaces the connection status: with no open change-event
+  socket it shows Connecting or Offline. Hover or focus opens a popover
+  with the last 40 s, the now, average and slowest values, and a link to
+  System health. On a touch screen the first tap opens the popover and
+  the second tap opens the page. A click that opens the page closes the
+  popover. `docs/api.md` ("Change events") gives the thresholds;
+  `src/pulse.ts` holds them.
+- The **pulse chart** (`src/screens/health/PulseChart.tsx`) has a
+  square-root scale. The top of a chart is its largest value, but at
+  least the stall threshold. So a short pause stays visible next to a
+  long stall, and a long stall shows its size.
+- The **pulse store** (`src/pulse.ts`) keeps the pulses of the change-event
+  socket outside React. Only the pill and the System health page read it
+  (`usePulse`), so the pulse of each second renders only them, never the
+  other screens. A pulse invalidates no query.
 - At 720 px wide or less (the **phone width**, `PHONE_QUERY`), the tabs
-  of the agent move to a second row of the top bar. The connection
-  status shows only its dot.
+  of the agent move to a second row of the top bar.
 - At phone width, each control is a **touch target** of at least 44 by
   44 px. A touch target is the area that takes a tap. Buttons, text
   fields, selects, tabs and collapsible lines grow to 44 px. A small
@@ -620,19 +637,20 @@ Classes for the other patterns:
 
 ## Screens
 
-| Path                                                                     | Screen                       | Content                                                                                                                                                                                                                              |
-| ------------------------------------------------------------------------ | ---------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `agents`                                                                 | `AgentsList`                 | The agents and the open pins. Create, copy, turn on or off, delete.                                                                                                                                                                  |
-| `agents/new`, `agents/new/<kind>`                                        | `NewAgentScreen`             | The creation screen of a harness. `agents/new` opens the one of the default harness.                                                                                                                                                 |
-| `agents/<id>`                                                            | (redirect)                   | Opens the chat of the agent.                                                                                                                                                                                                         |
-| `agents/<id>/chat`                                                       | `Chat`                       | The chat with the agent (see "Chat screen" and "Slash commands"). `?view=<name>` opens a slash-command view.                                                                                                                         |
-| `agents/<id>/code`                                                       | `CodeView`, `Pipeline`       | The repository of a code agent (see "Code view"). The pipeline of a pipeline agent.                                                                                                                                                  |
-| `agents/<id>/report`                                                     | `Report`                     | The totals of the last 24 hours, the cost of each day (7 or 30 days) and the runs. `?trace=<id>` opens a trace in a side panel.                                                                                                      |
-| `agents/<id>/invocations/<id>`                                           | `Trace`                      | One invocation: inputs, the rule spec or the agent turns with their model messages, each tool call with its scope decision, each compaction, the result and the cost.                                                                |
-| `agents/<id>/pipeline`, `versions`, `rules`, `rules/<rule>`, `workspace` | pipeline screens             | The screens of a pipeline agent (`tabs`). Another agent opens its definition view.                                                                                                                                                   |
-| `knowledge`, `knowledge/<id>`                                            | `KnowledgeList`, `StoreView` | The stores and one store in the shared file explorer (see "File explorer"). The `/knowledge` view of the chat shows the list too.                                                                                                    |
-| `skills`, `skills/<id>`                                                  | `SkillsList`, `SkillView`    | The skills. The `/skills` view of the chat shows the list too.                                                                                                                                                                       |
-| `settings`                                                               | `Settings`                   | The theme of this browser, API keys, the embedding model, budgets, pin notices, price overrides, decision models, the prompt cache lifetimes and the code sandbox. Modified marks, reset actions and the settings history with Undo. |
+| Path                                                                     | Screen                       | Content                                                                                                                                                                                                                                                                                                              |
+| ------------------------------------------------------------------------ | ---------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `agents`                                                                 | `AgentsList`                 | The agents and the open pins. Create, copy, turn on or off, delete.                                                                                                                                                                                                                                                  |
+| `agents/new`, `agents/new/<kind>`                                        | `NewAgentScreen`             | The creation screen of a harness. `agents/new` opens the one of the default harness.                                                                                                                                                                                                                                 |
+| `agents/<id>`                                                            | (redirect)                   | Opens the chat of the agent.                                                                                                                                                                                                                                                                                         |
+| `agents/<id>/chat`                                                       | `Chat`                       | The chat with the agent (see "Chat screen" and "Slash commands"). `?view=<name>` opens a slash-command view.                                                                                                                                                                                                         |
+| `agents/<id>/code`                                                       | `CodeView`, `Pipeline`       | The repository of a code agent (see "Code view"). The pipeline of a pipeline agent.                                                                                                                                                                                                                                  |
+| `agents/<id>/report`                                                     | `Report`                     | The totals of the last 24 hours, the cost of each day (7 or 30 days) and the runs. `?trace=<id>` opens a trace in a side panel.                                                                                                                                                                                      |
+| `agents/<id>/invocations/<id>`                                           | `Trace`                      | One invocation: inputs, the rule spec or the agent turns with their model messages, each tool call with its scope decision, each compaction, the result and the cost.                                                                                                                                                |
+| `agents/<id>/pipeline`, `versions`, `rules`, `rules/<rule>`, `workspace` | pipeline screens             | The screens of a pipeline agent (`tabs`). Another agent opens its definition view.                                                                                                                                                                                                                                   |
+| `knowledge`, `knowledge/<id>`                                            | `KnowledgeList`, `StoreView` | The stores and one store in the shared file explorer (see "File explorer"). The `/knowledge` view of the chat shows the list too.                                                                                                                                                                                    |
+| `skills`, `skills/<id>`                                                  | `SkillsList`, `SkillView`    | The skills. The `/skills` view of the chat shows the list too.                                                                                                                                                                                                                                                       |
+| `health`                                                                 | `Health`                     | The System health page (TASK-231.1): the responsiveness (live, each second), the memory of the host, the database, the code sandbox check and the stalls.                                                                                                                                                            |
+| `settings`                                                               | `Settings`                   | The theme of this browser, API keys, the embedding model, budgets, pin notices, price overrides, decision models, the prompt cache lifetimes, the code sandbox and Troubleshooting (the stall threshold, the allocation trace, the memory report). Modified marks, reset actions and the settings history with Undo. |
 
 The routes of the removed tabs (TASK-161) redirect:
 

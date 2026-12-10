@@ -123,6 +123,12 @@ DEFAULT_PIPELINE_RETENTION: dict[str, int] = {
 # The used size of the database (MiB) above which HA shows a repair issue
 # (TASK-219, setting ``database_warning_mb``). 0 turns the warning off.
 DEFAULT_DATABASE_WARNING_MB = 4096
+# The stall threshold of the stall watch (TASK-231.1, setting
+# ``stall_threshold_ms``, ``diagnostics/loop_watch.py``): a pause of the
+# event loop above it is a stall, and the log gets its stack.
+DEFAULT_STALL_THRESHOLD_MS = 500
+MIN_STALL_THRESHOLD_MS = 500
+MAX_STALL_THRESHOLD_MS = 60_000
 # The default limits of a backtest of a python rule (design section 10.8):
 # the most matched cases, and the most clock time of the whole backtest.
 DEFAULT_RULE_BACKTEST_CASES = 50
@@ -210,6 +216,8 @@ GENERAL_SETTINGS = (
     "database_warning_mb",
     # TASK-189: the memory of the host is one for all harnesses.
     "sandbox_memory_guard",
+    # TASK-231.1: the stall threshold of the stall watch.
+    "stall_threshold_ms",
     # TASK-223: the operator tier and note of each model.
     "model_labels",
 )
@@ -235,6 +243,8 @@ OPERATOR_ONLY_SETTINGS = frozenset(
         "database_warning_mb",
         # TASK-189: an agent must not turn off the host memory guard.
         "sandbox_memory_guard",
+        # TASK-231.1: an agent must not hide the stalls that it causes.
+        "stall_threshold_ms",
         # TASK-223: the tier is the judgement of the operator. An agent
         # must not rate the models that it chooses from.
         "model_labels",
@@ -531,6 +541,11 @@ class GeneralPatch(_Strict):
     database_warning_mb: Annotated[int, Field(ge=0, le=10_000_000)] | None = None
     # TASK-189: the host memory guard of the sandbox.
     sandbox_memory_guard: SandboxMemoryGuard | None = None
+    # TASK-231.1: the stall threshold of the stall watch, in ms.
+    stall_threshold_ms: (
+        Annotated[int, Field(ge=MIN_STALL_THRESHOLD_MS, le=MAX_STALL_THRESHOLD_MS)]
+        | None
+    ) = None
     # TASK-223: the operator tier and note of each model, by
     # ``<provider>:<model>``.
     model_labels: (

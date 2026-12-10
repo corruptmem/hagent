@@ -387,28 +387,293 @@ a.ghost.icon-only {
   color: var(--hg-color-text);
 }
 
-/* The change-event status: a dot and a word. */
-.status {
+/* The status pill of the top bar (TASK-231.1): a dot, a word and the
+ * current pause. Its popover opens below it, on the right. */
+.status-pill-wrap {
+  position: relative;
+  display: inline-flex;
+  flex: none;
+}
+
+.status-pill {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  padding: 0 var(--hg-space-2);
-  color: var(--hg-color-text-muted);
+  gap: var(--hg-space-2);
+  height: 32px;
+  padding: 0 var(--hg-space-3);
+  border: 1px solid var(--hg-color-border);
+  border-radius: var(--hg-radius-pill);
+  background: var(--hg-color-neutral-tint);
+  color: var(--hg-color-text);
   font-size: var(--hg-font-size-s);
+  font-weight: var(--hg-font-weight-medium);
+  text-decoration: none;
   white-space: nowrap;
 }
 
-.status::before {
-  width: 6px;
-  height: 6px;
+.status-pill:hover {
+  background: var(--hg-color-hover);
+}
+
+.status-pill-dot {
+  position: relative;
+  width: 8px;
+  height: 8px;
   border-radius: var(--hg-radius-pill);
+  background: var(--hg-color-text-muted);
+}
+
+.status-pill.success .status-pill-dot {
+  background: var(--hg-color-success);
+}
+
+.status-pill.warning .status-pill-dot {
   background: var(--hg-color-warning);
+}
+
+.status-pill.error .status-pill-dot {
+  background: var(--hg-color-error);
+}
+
+/* A ring around the dot beats once each second while the feed is live. */
+.status-pill:is(.success, .warning, .error) .status-pill-dot::after {
+  position: absolute;
+  inset: -3px;
+  border: 1px solid currentcolor;
+  border-radius: var(--hg-radius-pill);
+  color: inherit;
+  content: "";
+  opacity: 0;
+  animation: hg-beat 2s steps(2, jump-none) infinite;
+}
+
+.status-pill.success .status-pill-dot::after {
+  color: var(--hg-color-success);
+}
+
+.status-pill.warning .status-pill-dot::after {
+  color: var(--hg-color-warning);
+}
+
+.status-pill.error .status-pill-dot::after {
+  color: var(--hg-color-error);
+}
+
+@keyframes hg-beat {
+  from {
+    opacity: 0.9;
+  }
+
+  to {
+    opacity: 0.35;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .status-pill .status-pill-dot::after {
+    animation: none;
+    opacity: 0.6;
+  }
+}
+
+.status-pill-ms {
+  color: var(--hg-color-text-muted);
+  font-family: var(--hg-font-family-code);
+  font-size: var(--hg-font-size-xs);
+}
+
+.status-pill-popover {
+  position: absolute;
+  top: 40px;
+  right: 0;
+  z-index: 30;
+  box-sizing: border-box;
+  width: min(300px, calc(100vw - 24px));
+  padding: 14px 16px;
+  border: 1px solid var(--hg-color-border);
+  border-radius: 12px;
+  background: var(--hg-color-surface-raised);
+  box-shadow: var(--hg-elevation-menu);
+  color: var(--hg-color-text);
+}
+
+/* The hover gap between the pill and the popover keeps the popover open. */
+.status-pill-popover::before {
+  position: absolute;
+  top: -10px;
+  right: 0;
+  left: 0;
+  height: 10px;
   content: "";
 }
 
-.status.open::before {
+.status-pill-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: var(--hg-space-3);
+  font-size: var(--hg-font-size-s);
+  font-weight: var(--hg-font-weight-semibold);
+}
+
+.status-pill-link {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  height: 36px;
+  margin-top: var(--hg-space-3);
+  padding: 0 var(--hg-space-3);
+  border: 1px solid var(--hg-color-primary-tint-strong);
+  border-radius: 8px;
+  background: var(--hg-color-primary-tint);
+  color: var(--hg-color-primary-text);
+  font-size: var(--hg-font-size-s);
+  font-weight: var(--hg-font-weight-medium);
+  text-decoration: none;
+}
+
+.status-pill-link > span {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--hg-space-2);
+}
+
+/* "Live": a small dot that beats with the pill. */
+.live-mark {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--hg-color-text-muted);
+  font-size: var(--hg-font-size-xs);
+  font-weight: var(--hg-font-weight-normal);
+}
+
+.live-mark::before {
+  width: 6px;
+  height: 6px;
+  border-radius: var(--hg-radius-pill);
+  background: var(--hg-color-text-disabled);
+  content: "";
+}
+
+.live-mark.on::before {
   background: var(--hg-color-success);
-  box-shadow: 0 0 0 3px var(--hg-color-success-tint);
+  animation: hg-beat 2s steps(2, jump-none) infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .live-mark.on::before {
+    animation: none;
+  }
+}
+
+/* The bar chart of the pulses (TASK-231.1). */
+.pulse-chart {
+  position: relative;
+  display: flex;
+  align-items: flex-end;
+  gap: 2px;
+  border-bottom: 1px solid var(--hg-color-divider);
+}
+
+.pulse-bar {
+  flex: 1 1 0;
+  min-width: 0;
+  border-radius: 1px;
+  background: var(--hg-color-primary);
+  opacity: 0.55;
+}
+
+.pulse-bar.none {
+  height: 0;
+}
+
+.pulse-bar.busy,
+.pulse-bar.slow,
+.pulse-bar.stall {
+  opacity: 1;
+}
+
+.pulse-bar.slow {
+  background: var(--hg-color-warning);
+}
+
+.pulse-bar.stall {
+  background: var(--hg-color-error);
+}
+
+.pulse-line {
+  position: absolute;
+  right: 0;
+  left: 0;
+  border-top: 1px dashed var(--hg-color-warning);
+  opacity: 0.5;
+}
+
+.pulse-line-label {
+  position: absolute;
+  right: 0;
+  color: var(--hg-color-warning-text);
+  font-size: var(--hg-font-size-xs);
+}
+
+.pulse-axis {
+  display: flex;
+  justify-content: space-between;
+  margin-top: var(--hg-space-1);
+  color: var(--hg-color-text-muted);
+  font-size: var(--hg-font-size-xs);
+}
+
+/* Figures as tiles: the value above its name. */
+dl.pulse-tiles {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
+  gap: var(--hg-space-3);
+  margin: 0;
+}
+
+dl.pulse-tiles > div {
+  display: flex;
+  flex-direction: column-reverse;
+  justify-content: flex-end;
+  padding: var(--hg-space-3) 14px;
+  border: 1px solid var(--hg-color-divider);
+  border-radius: var(--hg-radius-card);
+  background: var(--hg-color-surface-sunken);
+}
+
+dl.pulse-tiles dt {
+  margin-top: var(--hg-space-1);
+  color: var(--hg-color-text-muted);
+  font-size: var(--hg-font-size-s);
+}
+
+dl.pulse-tiles dd {
+  margin: 0;
+  font-family: var(--hg-font-family-code);
+  font-size: var(--hg-font-size-xl);
+}
+
+dl.pulse-tiles.small {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: var(--hg-space-2);
+  margin-top: var(--hg-space-3);
+}
+
+dl.pulse-tiles.small > div {
+  padding: 0;
+  border: 0;
+  background: none;
+}
+
+dl.pulse-tiles.small dt {
+  margin-top: 2px;
+  font-size: var(--hg-font-size-xs);
+}
+
+dl.pulse-tiles.small dd {
+  font-size: var(--hg-font-size-m);
 }
 
 main {
@@ -456,10 +721,6 @@ main.main-chat {
     flex: 1 1 0;
     justify-content: center;
     min-height: 40px;
-  }
-
-  .status-label {
-    display: none;
   }
 
   main {
@@ -4473,6 +4734,33 @@ a.agent-name:hover {
     min-height: 44px;
   }
 
+  /* The status pill of the top bar (TASK-231.1): 44 px high. */
+  .status-pill {
+    height: 44px;
+  }
+
+  .status-pill-link {
+    height: 44px;
+  }
+
+  a.health-aside-link {
+    display: inline-flex;
+    align-items: center;
+    min-height: 44px;
+  }
+
+  /* The popover keeps a 12 px gutter on a narrow window: it is right
+   * aligned to the window, below the first row of the top bar. */
+  .status-pill-popover {
+    position: fixed;
+    top: 52px;
+    right: 12px;
+    left: 12px;
+    width: auto;
+    max-width: 300px;
+    margin-left: auto;
+  }
+
   /* The header of a table: 44 px high. A sort button is 44 px wide, and
    * an About button has room on each side. */
   table.data thead th {
@@ -7123,4 +7411,92 @@ button.status-button[aria-expanded="true"] {
   border: 1px solid var(--hg-color-border);
   border-radius: 6px;
   background: var(--hg-color-surface);
+}
+
+/* ---------------------------------------- System health page (TASK-231.1) */
+
+.health {
+  display: flex;
+  flex-direction: column;
+  gap: var(--hg-space-4);
+}
+
+.health .page-header {
+  margin-bottom: 0;
+}
+
+.health-pair {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--hg-space-4);
+}
+
+@media (max-width: 900px) {
+  .health-pair {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.card.health-card {
+  display: flex;
+  flex-direction: column;
+  gap: var(--hg-space-4);
+  margin: 0;
+}
+
+.health-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--hg-space-3);
+}
+
+.health-card-head h2 {
+  margin: 0;
+  font-size: var(--hg-font-size-l);
+  font-weight: var(--hg-font-weight-semibold);
+}
+
+.health-aside {
+  color: var(--hg-color-text-muted);
+  font-size: var(--hg-font-size-xs);
+}
+
+.health-aside-link {
+  font-size: var(--hg-font-size-xs);
+}
+
+.health-line {
+  display: flex;
+  align-items: baseline;
+  gap: var(--hg-space-2);
+  margin: 0;
+  color: var(--hg-color-text-muted);
+  font-size: var(--hg-font-size-s);
+}
+
+.health-line::before {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: var(--hg-radius-pill);
+  background: var(--hg-color-text-disabled);
+  content: "";
+}
+
+.health-line.success::before {
+  background: var(--hg-color-success);
+}
+
+.health-line.warning::before {
+  background: var(--hg-color-warning);
+}
+
+.health-line.error::before {
+  background: var(--hg-color-error);
+}
+
+.health-empty {
+  margin: 0;
+  color: var(--hg-color-text-muted);
 }

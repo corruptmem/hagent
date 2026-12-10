@@ -218,7 +218,12 @@ function GeneralTab({
             key={JSON.stringify(data.settings.sandbox_memory_guard ?? null)}
             data={data}
           />
-          <Diagnostics />
+          <Diagnostics>
+            <StallThreshold
+              key={JSON.stringify(data.settings.stall_threshold_ms ?? null)}
+              data={data}
+            />
+          </Diagnostics>
           <SettingsHistory data={raw} />
         </SettingsDefaults>
       </SectionIndex>
@@ -1353,6 +1358,50 @@ function DatabaseWarning({ data }: { data: ScopedSettings }) {
         Save warning
       </button>
     </FormSection>
+  );
+}
+
+/** The stall threshold of the app in ms (TASK-231.1), in the
+ * Troubleshooting section. */
+function StallThreshold({ data }: { data: ScopedSettings }) {
+  const patch = usePatch();
+  const [value, setValue] = useState(() =>
+    numberText(data.settings.stall_threshold_ms ?? null),
+  );
+  if (!has(data, "stall_threshold_ms")) return null;
+  const path = "stall_threshold_ms";
+  return (
+    <>
+      <Field path={path} {...fieldProps(text(path))}>
+        <input
+          id={path}
+          aria-describedby={helpId(path)}
+          type="number"
+          min={500}
+          max={60000}
+          step="1"
+          placeholder={numberText(data.defaults.stall_threshold_ms ?? null)}
+          value={value}
+          onChange={(e) => {
+            setValue(e.target.value);
+          }}
+        />
+      </Field>
+      <SettingsError error={patch.error} />
+      <button
+        type="button"
+        className="primary"
+        disabled={patch.isPending}
+        aria-busy={patch.isPending}
+        onClick={() => {
+          patch.mutate({
+            stall_threshold_ms: value.trim() ? Number(value) : null,
+          });
+        }}
+      >
+        Save threshold
+      </button>
+    </>
   );
 }
 

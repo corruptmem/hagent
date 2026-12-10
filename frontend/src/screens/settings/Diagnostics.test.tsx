@@ -6,26 +6,9 @@ import type { MemoryReport } from "../../api/types";
 import { AGENT_ID, DIAGNOSTICS, fakeApi } from "../../test/fakeApi";
 import { Diagnostics } from "./Diagnostics";
 
-// The Diagnostics section of the settings (TASK-180).
+// The Troubleshooting section of the settings (TASK-180, TASK-231.1).
 
 const ok = (body: unknown) => ({ status: 200, body });
-
-const STALLED = {
-  ...DIAGNOSTICS,
-  loop: {
-    ...DIAGNOSTICS.loop,
-    max_lag_seconds: 13.6,
-    stall_count: 1,
-    stalls: [
-      {
-        started_at: "2026-12-06T17:35:00+00:00",
-        seconds: 13.6,
-        starved: false,
-        stack: ['  File "x.py", line 1, in f\n'],
-      },
-    ],
-  },
-};
 
 const MIB = 1024 * 1024;
 const sum = (processes: number, rss: number) => ({
@@ -92,55 +75,14 @@ async function section() {
       <Diagnostics />
     </QueryClientProvider>,
   );
-  const legend = await screen.findByText("Diagnostics", {
+  const legend = await screen.findByText("Troubleshooting", {
     selector: "legend",
   });
   return legend.closest("fieldset") as HTMLElement;
 }
 
 describe("Diagnostics", () => {
-  it("shows the loop delay and the last stall", async () => {
-    fakeApi((call) =>
-      call.method === "GET" && call.path === "/api/diagnostics"
-        ? ok(STALLED)
-        : undefined,
-    );
-    const box = await section();
-    const status = await within(box).findByRole("status", {
-      name: "Loop status",
-    });
-    await waitFor(() => {
-      expect(status.textContent).toContain("13.6 s since the start");
-    });
-    expect(status.textContent).toContain("Stalls: 1");
-  });
-
-  it("shows the database size and its warning (TASK-219)", async () => {
-    fakeApi((call) =>
-      call.method === "GET" && call.path === "/api/diagnostics"
-        ? ok({
-            ...DIAGNOSTICS,
-            database: {
-              file_bytes: 12 * 1024 * MIB,
-              wal_bytes: 4 * MIB,
-              used_bytes: 5 * 1024 * MIB,
-              free_bytes: 7 * 1024 * MIB,
-              page_size: 4096,
-              large: true,
-              warning_mb: 4096,
-            },
-          })
-        : undefined,
-    );
-    const box = await section();
-    const status = await within(box).findByRole("status", {
-      name: "Database size",
-    });
-    expect(status.textContent).toContain("Database: 5.4 GB used");
-    expect(status.textContent).toContain("HA shows a repair issue");
-  });
-
-  it("changes the threshold and the trace through PATCH", async () => {
+  it("changes the trace through PATCH", async () => {
     const api = fakeApi((call) =>
       call.method === "PATCH" && call.path === "/api/diagnostics"
         ? ok({
@@ -155,18 +97,18 @@ describe("Diagnostics", () => {
     );
     const user = userEvent.setup();
     const box = await section();
-    const input = await within(box).findByRole("spinbutton");
-    await user.clear(input);
-    await user.type(input, "5");
+    // The loop and database lines are on the System health page now.
+    expect(
+      within(box).queryByRole("status", { name: "Loop status" }),
+    ).toBeNull();
     await user.click(
-      within(box).getByRole("button", { name: "Save threshold" }),
+      await within(box).findByRole("checkbox", { name: /Trace/ }),
     );
-    await user.click(within(box).getByRole("checkbox", { name: /Trace/ }));
     await waitFor(() => {
       const bodies = api.calls
         .filter((c) => c.method === "PATCH")
         .map((c) => c.body);
-      expect(bodies).toEqual([{ stall_seconds: 5 }, { tracemalloc: true }]);
+      expect(bodies).toEqual([{ tracemalloc: true }]);
     });
   });
 
@@ -178,7 +120,7 @@ describe("Diagnostics", () => {
     );
     const user = userEvent.setup();
     const box = await section();
-    await within(box).findByRole("status", { name: "Loop status" });
+    await within(box).findByRole("checkbox", { name: /Trace/ });
     expect(
       api.calls.some((c) => c.path.startsWith("/api/diagnostics/memory")),
     ).toBe(false);

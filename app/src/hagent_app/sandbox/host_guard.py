@@ -65,6 +65,9 @@ COOLDOWN_SECONDS = 5.0
 # The least private memory of a run that the guard stops.
 MIN_STOP_MB = 64
 _JOIN_SECONDS = 2.0
+# A reading older than this is not current (TASK-231.1): ``last`` then gives
+# ``None``. Three checks of the guard thread.
+LAST_MAX_AGE_SECONDS = 3 * CHECK_SECONDS
 
 
 @dataclass(frozen=True, slots=True)
@@ -207,6 +210,20 @@ class HostMemoryGuard:
         self._done = threading.Event()
         self._thread: threading.Thread | None = None
         self.stops = 0
+        # The last reading of the host and its clock time (TASK-231.1: the
+        # System health page). One reference: a read on the loop sees the
+        # old or the new value.
+        self._last: tuple[float, HostMemory] | None = None
+
+    @property
+    def last(self) -> HostMemory | None:
+        """The last reading of the host, or ``None`` when no current one
+        exists: a failed read, a stopped thread, or a reading older than
+        ``LAST_MAX_AGE_SECONDS``."""
+        last = self._last
+        if last is None or self._clock() - last[0] > LAST_MAX_AGE_SECONDS:
+            return None
+        return last[1]
 
     def add(self, pid: int, alive: Callable[[], bool]) -> GuardedRun:
         """Guard the run whose chain has the PID ``pid``. ``alive`` is true
@@ -233,7 +250,12 @@ class HostMemoryGuard:
         except Exception:
             _LOG.exception("cannot read the settings of the host memory guard")
             return None
-        memory = self._read()
+        try:
+            memory = self._read()
+        except Exception:
+            self._last = None
+            raise
+        self._last = (self._clock(), memory)
         cause = shortage(memory, thresholds)
         if not pressure_high(memory, thresholds):
             # Only a pressure reading re-arms the pressure check: a stop for
@@ -300,6 +322,7 @@ class HostMemoryGuard:
     def close(self) -> None:
         """Stop the thread and wait for it."""
         self._done.set()
+        self._last = None
         if self._thread is not None:
             self._thread.join(_JOIN_SECONDS)
             self._thread = None

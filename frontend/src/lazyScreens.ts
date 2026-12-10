@@ -18,6 +18,7 @@ const loaders = {
   Versions: () => import("./screens/Versions"),
   Pipeline: () => import("./screens/Pipeline"),
   Settings: () => import("./screens/Settings"),
+  Health: () => import("./screens/health/Health"),
   StoreView: () => import("./screens/knowledge/StoreView"),
   SkillView: () => import("./screens/skills/SkillView"),
   Trace: () => import("./screens/inspect/Trace"),
@@ -51,6 +52,9 @@ export const Pipeline = lazy(() =>
 );
 export const Settings = lazy(() =>
   load(loaders.Settings).then((m) => ({ default: m.Settings })),
+);
+export const Health = lazy(() =>
+  load(loaders.Health).then((m) => ({ default: m.Health })),
 );
 export const StoreView = lazy(() =>
   load(loaders.StoreView).then((m) => ({ default: m.StoreView })),

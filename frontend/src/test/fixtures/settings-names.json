@@ -28,6 +28,7 @@
   "sandbox_limits",
   "sandbox_memory_guard",
   "sandbox_min_free_disk_mb",
+  "stall_threshold_ms",
   "summary_instructions",
   "tool_result_retention_days",
   "tool_result_threshold_chars",

@@ -635,12 +635,16 @@ export const SETTINGS_FIELDS: Record<string, FieldText> = {
     help: "HA shows a repair issue when the database uses more than this size. The used size is the file less its free space: it falls when the app deletes rows, but the file keeps its size. The app reads the size every 15 minutes. 0 turns the warning off. Empty: 4,096.",
   },
   "sandbox_memory_guard.min_available_mb": {
-    label: "Least available memory (MiB)",
-    help: "When the available memory of the host falls below this value, the app stops the one-off sandbox run with the most memory: a command, a workspace run or a test run. The agent gets a note with the limit host_memory. The app never stops a live worker or a rule run. 0 to 1,000,000; 0 turns this check off. Empty: 256.",
+    label: "Reserved memory (MiB)",
+    help: "Memory kept free on the host. Below it, the app stops the largest one-off sandbox run. 0 turns this off. Empty: 256.",
   },
   "sandbox_memory_guard.pressure_percent": {
-    label: "Most memory pressure (%)",
-    help: "When the memory pressure of the host passes this value, the app stops the one-off sandbox run with the most memory. The pressure is the part of the last 10 s in which all busy tasks of the host waited for memory (the kernel value full avg10). A host without this value uses the available memory only. 0 to 100; 0 turns this check off. Empty: 20.",
+    label: "Memory pressure limit (%)",
+    help: "The part of the last 10 s in which the host waited for memory. Above it, the app stops the largest one-off sandbox run. 0 turns this off. Empty: 20.",
+  },
+  stall_threshold_ms: {
+    label: "Report a stall after (ms)",
+    help: "The app logs a stall when it does not answer for this long, with the stack of the blocked call. 500 to 60,000. Empty: 500.",
   },
   "pin_notify.users": {
     label: "",
@@ -842,9 +846,8 @@ export const SETTINGS_SECTIONS = {
       "The app deletes old turns of pipeline agents every hour, in small batches. A turn goes when it is older than the days or past the count of its agent. The app also deletes the turns, history and records of a deleted agent soon after the delete. Only you can change these values.",
   },
   memoryGuard: {
-    title: "Host memory guard",
-    intro:
-      "Each sandbox run has its own memory limit, but several runs can go at once. The app checks the memory of the host each second. When the host is short of memory, it stops the one-off sandbox run that uses the most memory, so that HA keeps running. After a stop it waits at least 5 s. Only you can change these values.",
+    title: "Memory",
+    intro: "",
   },
   database: {
     title: "Database",
@@ -857,9 +860,8 @@ export const SETTINGS_SECTIONS = {
       "Agents with the sandbox tool group run bash and Python code in an isolated sandbox. The sandbox has no network, sees only the workspace of its agent, and runs as a separate user for each workspace. At start, the app runs one test command in the sandbox. The status shows the result. These limits apply to each agent whose definition sets none.",
   },
   diagnostics: {
-    title: "Diagnostics",
-    intro:
-      "A stall is a time in which the event loop of the app runs nothing, because one call blocks it. The app log gets the stack of each stall, in a record that starts with 'loop stall'. The memory report shows the memory of each process and of the container.",
+    title: "Troubleshooting",
+    intro: "",
   },
   history: {
     title: "Settings history",
@@ -868,11 +870,8 @@ export const SETTINGS_SECTIONS = {
   },
 } as const;
 
-/** The help texts of the Diagnostics section (TASK-180). */
+/** The help texts of the Troubleshooting section (TASK-180). */
 export const DIAGNOSTICS_TEXT = {
-  lag: "The delay of a small check that the app runs on the event loop every 0.25 s. A healthy loop has a delay of a few milliseconds. A long delay is a stall.",
-  stallSeconds:
-    "A delay above this many seconds is a stall: the app writes the stack of the blocked call to the log. 0.5 to 60. A restart sets 2 s again.",
   trace:
     "On: the memory report shows the Python lines that grew most since the previous report. The trace costs memory and CPU time. Turn it off after the analysis.",
   container:
@@ -881,8 +880,6 @@ export const DIAGNOSTICS_TEXT = {
     "RSS is the memory of a process in RAM. PSS divides each shared page between its processes, so PSS values add up. A + marks a sum with unknown PSS.",
   growth:
     "The Python lines whose memory grew most since the previous report. A leak grows in each report.",
-  database:
-    "The used size is the database file less its free pages. When the app deletes rows, the free pages grow and the used size falls, but the file keeps its size. SQLite uses the free pages again for new rows. The WAL file holds the recent writes until a checkpoint.",
 } as const;
 
 // ---------------------------------------------------------- store settings

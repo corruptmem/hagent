@@ -1,5 +1,5 @@
 import { useQueryClient } from "@tanstack/react-query";
-import { useEffect, useState } from "react";
+import { useEffect } from "react";
 import { codeKeys } from "./api/code";
 import { keys } from "./api/queries";
 import { guardedKey } from "./api/guarded";
@@ -7,6 +7,7 @@ import { pinKeys } from "./api/pins";
 import { transcriptKeys } from "./api/transcript";
 import { budgetsKey } from "./api/usage";
 import { wsUrl } from "./base";
+import { pulseConnection, pulseReady, pulseResume, pulseTick } from "./pulse";
 
 interface ChangeEvent {
   topic: string;
@@ -18,8 +19,6 @@ interface ChangeEvent {
 /** The time that the pipeline refreshes of a burst of events wait. */
 export const PIPELINE_COALESCE_MS = 300;
 
-export type EventsStatus = "connecting" | "open" | "closed";
-
 /**
  * Keep the query cache current with the change-event WebSocket.
  *
@@ -27,9 +26,8 @@ export type EventsStatus = "connecting" | "open" | "closed";
  * queries. After a reconnect it invalidates every query, because the app
  * does not repeat missed events (docs/api.md, "Change events").
  */
-export function useChangeEvents(): EventsStatus {
+export function useChangeEvents(): void {
   const client = useQueryClient();
-  const [status, setStatus] = useState<EventsStatus>("connecting");
 
   useEffect(() => {
     if (typeof WebSocket === "undefined") return;
@@ -60,7 +58,7 @@ export function useChangeEvents(): EventsStatus {
     };
 
     const connect = () => {
-      setStatus("connecting");
+      pulseConnection("connecting");
       socket = new WebSocket(wsUrl("api/events"));
       socket.onmessage = (message: MessageEvent<string>) => {
         let event: ChangeEvent;
@@ -69,8 +67,12 @@ export function useChangeEvents(): EventsStatus {
         } catch {
           return;
         }
-        if (event.topic === "events" && event.action === "ready") {
-          setStatus("open");
+        if (event.topic === "pulse") {
+          // The responsiveness of the app, each second (TASK-231.1). It
+          // changes no data: it goes to the pulse store only.
+          pulseTick(event.data);
+        } else if (event.topic === "events" && event.action === "ready") {
+          pulseReady(event.data);
           delay = 1000;
           if (!first) void client.invalidateQueries();
           first = false;
@@ -167,20 +169,24 @@ export function useChangeEvents(): EventsStatus {
         }
       };
       socket.onclose = () => {
-        setStatus("closed");
+        pulseConnection("closed");
         if (stopped) return;
         timer = setTimeout(connect, delay);
         delay = Math.min(delay * 2, 30_000);
       };
     };
     connect();
+    // TASK-231.1: a sleep of the page is no stall of the app.
+    const onVisible = () => {
+      if (document.visibilityState === "visible") pulseResume();
+    };
+    document.addEventListener("visibilitychange", onVisible);
     return () => {
+      document.removeEventListener("visibilitychange", onVisible);
       stopped = true;
       clearTimeout(timer);
       clearTimeout(flushTimer);
       socket?.close();
     };
   }, [client]);
-
-  return status;
 }
