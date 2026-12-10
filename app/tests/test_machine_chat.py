@@ -32,6 +32,7 @@ from aiohttp.test_utils import TestClient, TestServer
 from hagent_app.agents import Agent
 from hagent_app.app import AppContext
 from hagent_app.chat import ChatComponent
+from hagent_app.chat.model_choice import Choice
 from hagent_app.config import SUPERVISOR_WS_URL, Config
 from hagent_app.harness.descriptor import DESCRIPTORS
 from hagent_app.http.errors import ApiError
@@ -192,6 +193,7 @@ async def env(tmp_path: Path) -> AsyncIterator[Env]:
         http = HttpServer(host="127.0.0.1", port=0)
         http.add_routes(MachineChatApi(machine, chat).routes())
         http.add_routes(pins.routes())
+        http.add_routes(chat.routes())
         api = TestClient(TestServer(http.make_app()))
         await api.start_server()
         try:
@@ -528,11 +530,35 @@ async def test_a_machine_agent_takes_no_model_choice(env: Env) -> None:
         json={"choice": "x"},
     )
     assert response.status == 404
-    from hagent_app.chat.model_choice import Choice  # noqa: PLC0415
-
     with pytest.raises(ApiError) as refused:
-        await env.chat.send(agent.id, "x", choice=cast("Choice", object()))
+        await env.chat.send(agent.id, "x", choice=Choice("openai", "gpt-5-mini"))
     assert (refused.value.status, refused.value.code) == (400, "bad_request")
+    with pytest.raises(ApiError) as refused:
+        await env.chat.send(agent.id, "x", choice=Choice(reasoning_effort="low"))
+    assert (refused.value.status, refused.value.code) == (400, "bad_request")
+    # The routes parse a choice from each body: an empty one chose nothing.
+    sent = await env.chat.send(agent.id, "x", choice=Choice())
+    assert sent["item_id"] is not None
+
+
+async def test_a_pin_reply_of_a_machine_agent_becomes_an_item(env: Env) -> None:
+    """``POST api/agents/{id}/pins/{pin}/reply`` for a machine agent: the
+    reply goes to the inbox; a model choice is refused."""
+    agent = await env.machine_agent()
+    posted = await env.post(
+        agent.id, {"title": "Hall humid", "text": "60 %.", "pin": True}
+    )
+    assert posted["pin"] is not None
+    url = f"/api/agents/{agent.id}/pins/{posted['pin']['id']}/reply"
+    model = {"provider": "openai", "model": "gpt-5-mini"}
+    response = await env.api.post(url, json={"text": "x", "model": model})
+    assert response.status == 400
+    assert (await response.json())["error"]["code"] == "bad_request"
+    response = await env.api.post(url, json={"text": "Open the vent."})
+    assert response.status == 202, await response.text()
+    (item,) = await env.read(agent.id, wait=5)
+    assert item["kind"] == "message"
+    assert item["data"]["text"] == "Open the vent."
 
 
 # ---------------------------------------------------------------- scope
@@ -655,3 +681,64 @@ def test_the_allowlist_removes_but_never_adds_an_agui_device() -> None:
     }
     with pytest.raises(ForbiddenConfigError):
         check_create(cast("Any", body), paths, config)
+
+
+async def test_the_chat_route_takes_the_machine_fields(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``POST api/agents/{id}/chat/messages`` for a machine agent: the
+    options, the quoted message and the refusals (docs/api.md)."""
+    agent = await env.machine_agent()
+    declaration = {
+        "options": [{"key": "dry", "type": "toggle", "label": "Dry run"}],
+    }
+    status, _ = await env.call(agent.id, "PUT", "/messages/options", declaration)
+    assert status == 200
+    quoted = await env.post(agent.id, {"text": "The hall is at 19 C."})
+    url = f"/api/agents/{agent.id}/chat/messages"
+    response = await env.api.post(
+        url,
+        json={"text": "Why?", "options": {"dry": True}, "in_reply_to": quoted["id"]},
+    )
+    assert response.status == 202, await response.text()
+    sent = await response.json()
+    assert sent["options"] == {"dry": True}
+    (item,) = await env.read(agent.id, wait=5)
+    assert item["id"] == sent["item_id"]
+    assert item["data"]["in_reply_to"]["id"] == quoted["id"]
+    assert item["data"]["in_reply_to"]["quote"] == "The hall is at 19 C."
+
+    model = {"provider": "openai", "model": "gpt-5-mini"}
+    response = await env.api.post(url, json={"text": "x", "model": model})
+    assert response.status == 400
+    assert (await response.json())["error"]["code"] == "bad_request"
+    response = await env.api.post(url, json={"text": "x", "options": {"dry": 1}})
+    assert response.status == 400
+    assert (await response.json())["error"]["code"] == "invalid_options"
+
+    # A full inbox refuses the message with 409.
+    monkeypatch.setattr(inbox_rows, "MAX_WAITING_ITEMS", 1)
+    await env.submit(_chat(agent.id, "fills the inbox"))
+    response = await env.api.post(url, json={"text": "one too many"})
+    assert response.status == 409, await response.text()
+    assert (await response.json())["error"]["code"] == "inbox_full"
+
+
+async def test_the_next_start_removes_an_old_agui_device(env: Env) -> None:
+    """A machine of an earlier release has a ``hagent-port-agui`` device.
+    The next start of the machine removes it; the other devices stay."""
+    agent = await env.machine_agent()
+    name = machine_name(env.machine._machines().config, agent.id)
+    devices = env.fake.instances[name]["devices"]
+    before = set(devices)
+    channel = env.sock(agent.id).parent
+    devices["hagent-port-agui"] = {
+        "type": "proxy",
+        "bind": "host",
+        "listen": f"unix:{channel}/port-agui.sock",
+        "connect": "tcp:127.0.0.1:8700",
+    }
+    await env.machine.halt(agent.id)
+    await env.machine.ensure(agent.id)
+    assert "hagent-port-agui" not in env.fake.instances[name]["devices"]
+    assert set(env.fake.instances[name]["devices"]) == before

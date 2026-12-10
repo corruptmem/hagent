@@ -1,4 +1,3 @@
-import { queryOptions } from "@tanstack/react-query";
 import { request } from "./client";
 
 // The chat of a machine agent (TASK-210.16, docs/api.md "Chat of a machine
@@ -105,9 +104,3 @@ export const machineChatKeys = {
   all: ["machine-chat"] as const,
   agent: (agentId: string) => ["machine-chat", agentId] as const,
 };
-
-export const machineChatQuery = (agentId: string) =>
-  queryOptions({
-    queryKey: machineChatKeys.agent(agentId),
-    queryFn: () => machineChatApi.page(agentId),
-  });

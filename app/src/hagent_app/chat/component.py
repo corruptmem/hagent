@@ -238,7 +238,9 @@ class ChatComponent:
         """One message to a machine agent: an inbox item (section 7.1)."""
         if self.machine is None:
             raise ApiError(503, "not_ready", "the machine harness does not run")
-        if choice is not None:
+        # The routes parse a choice from each body; an empty one chose
+        # nothing (``model_choice.parse``).
+        if choice is not None and not choice.empty:
             raise ApiError(
                 400,
                 "bad_request",

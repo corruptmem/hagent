@@ -2646,10 +2646,15 @@ option for each one:
   install options: they protect the disk of the host, and the settings
   screen of the harness does not exist yet (TASK-231). A later task can
   move them.
-- **Retention.** An ended inbox item goes 30 days after its end. A drop
-  count goes after 24 hours. The rows of a deleted agent go with the
-  agent. The pin store keeps the text of a message, and the code
-  retention deletes it; the machine fields of the message go after it.
+- **Retention.** An ended inbox item goes 30 days after its end. An
+  operator `message` or `answer` item stays: the chat shows the operator
+  side from it, and its attachments stay with it. A drop count goes after
+  24 hours. The rows of a deleted agent go with the agent. The pin store
+  keeps the text of an agent message, and the code retention deletes it
+  by its turn rule; the machine fields of the message go after it. A
+  pinned post stays. The build fixed the code retention for this: it
+  compared the post ID with the `post-<ID>` of the pin, so before the fix
+  no pinned post stayed.
 - **Turn cost.** `turn.cost_usd` and `turn.model_calls` are null until
   TASK-210.18 links the traces.
 - **Not in this task.** `request` entries come with TASK-210.17, and the

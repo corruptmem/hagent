@@ -319,14 +319,18 @@ async def test_a_running_turn_of_a_deleted_agent_waits(db: Database) -> None:
 
 
 def add_inbox_item(
-    conn: sqlite3.Connection, agent_id: str, *, ended: str | None = None
+    conn: sqlite3.Connection,
+    agent_id: str,
+    *,
+    ended: str | None = None,
+    kind: str = "wake",
 ) -> None:
     state = "queued" if ended is None else "acked"
     conn.execute(
         "INSERT INTO machine_inbox (agent_id, kind, cause, cause_text, state,"
         " attempt, trace_id, span_id, data, created_at, updated_at, ended_at)"
-        " VALUES (?, 'wake', 'app', 'x', ?, 0, 't', 's', '{}', ?, ?, ?)",
-        (agent_id, state, at(40), at(40), ended),
+        " VALUES (?, ?, 'app', 'x', ?, 0, 't', 's', '{}', ?, ?, ?)",
+        (agent_id, kind, state, at(40), at(40), ended),
     )
 
 
@@ -367,9 +371,10 @@ async def test_the_machine_rows_of_a_deleted_agent_go(db: Database) -> None:
 
 async def test_ended_inbox_items_go_after_30_days(db: Database) -> None:
     """An ended inbox item goes ``INBOX_DAYS`` after its end. A waiting
-    item stays."""
+    item stays, and an operator message stays for the chat."""
     agent = await make_agent(db, "Box")
     await db.run(lambda c: add_inbox_item(c, agent, ended=at(31)))
+    await db.run(lambda c: add_inbox_item(c, agent, ended=at(31), kind="message"))
     await db.run(lambda c: add_inbox_item(c, agent, ended=at(29)))
     await db.run(lambda c: add_inbox_item(c, agent))
     report = await prune(db, POLICY, NOW, pause=0)
@@ -377,7 +382,7 @@ async def test_ended_inbox_items_go_after_30_days(db: Database) -> None:
     states = await db.run(
         lambda c: c.execute("SELECT state FROM machine_inbox ORDER BY id").fetchall()
     )
-    assert [r[0] for r in states] == ["acked", "queued"]
+    assert [r[0] for r in states] == ["acked", "acked", "queued"]
 
 
 async def test_the_records_go_in_windows(

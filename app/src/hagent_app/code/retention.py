@@ -178,7 +178,8 @@ _KINDS = (
         "code_chat_posts",
         "id",
         "created_at",
-        "turn_id IS NULL AND id NOT IN"
+        # A pin names its post as ``post-<ID>`` (``pins.store``).
+        "turn_id IS NULL AND 'post-' || id NOT IN"
         " (SELECT message_id FROM code_pins WHERE agent_id = :agent)",
     ),
 )
@@ -595,7 +596,7 @@ def prune_turn_batch(conn: sqlite3.Connection, agent_id: str, target: int) -> in
             # (TASK-214).
             conn.execute(
                 "DELETE FROM code_chat_posts WHERE agent_id = ? AND turn_id IN"
-                " (SELECT value FROM json_each(?)) AND id NOT IN"
+                " (SELECT value FROM json_each(?)) AND 'post-' || id NOT IN"
                 " (SELECT message_id FROM code_pins WHERE agent_id = ?)",
                 (agent_id, turn_ids, agent_id),
             )

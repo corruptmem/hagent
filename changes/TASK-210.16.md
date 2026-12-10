@@ -16,3 +16,6 @@
   invocation item, 60), and the attachment limits `file_mib` (25),
   `agent_files_gib` (1), `install_files_gib` (10) and
   `agent_uploads_per_hour` (120).
+- Code agents: the retention now keeps a pinned chat post, as TASK-214
+  intended. Before, it compared the post ID with the `post-<ID>` of the
+  pin, so it deleted pinned posts with the other free posts.

@@ -727,7 +727,8 @@ def add_code_invocation(conn: sqlite3.Connection, agent_id: str, at_: str) -> st
 def add_post(
     conn: sqlite3.Connection, agent_id: str, at_: str, turn_id: int | None = None
 ) -> str:
-    post_id = f"post-{agent_id[:8]}-{at_}"
+    # A post ID has no prefix; a pin names the post as ``post-<ID>``.
+    post_id = f"{agent_id[:8]}-{at_}"
     conn.execute(
         "INSERT INTO code_chat_posts (id, agent_id, turn_id, invocation_id,"
         " origin, text, created_at) VALUES (?, ?, ?, NULL, ?, 'text', ?)",
@@ -783,7 +784,7 @@ async def test_the_other_rows_of_a_code_agent_follow_the_turn_rule(
         conn.execute(
             "INSERT INTO code_pins (id, agent_id, message_id, title, pinned_at)"
             " VALUES ('p1', ?, ?, 't', ?)",
-            (agent, rows["pinned"], at(700)),
+            (agent, "post-" + rows["pinned"], at(700)),
         )
         return rows
 
@@ -866,7 +867,7 @@ async def test_a_turn_takes_its_posts_and_its_chat_messages(db: Database) -> Non
         conn.execute(
             "INSERT INTO code_pins (id, agent_id, message_id, title, pinned_at)"
             " VALUES ('p1', ?, ?, 't', ?)",
-            (agent, posts["pinned"], at(499)),
+            (agent, "post-" + posts["pinned"], at(499)),
         )
         return {"old": old, "new": new, "last": last, "chats": chats, "posts": posts}
 
