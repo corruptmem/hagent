@@ -1,0 +1,29 @@
+---
+id: TASK-210.15
+title: >-
+  Machine protocol spec: messages, harness requests and OTel traces replace
+  AG-UI
+status: To Do
+assignee: []
+created_date: '2026-12-10 01:38'
+labels:
+  - machine
+  - docs
+dependencies: []
+parent_task_id: TASK-210
+priority: high
+ordinal: 295000
+---
+
+## Description
+
+<!-- SECTION:DESCRIPTION:BEGIN -->
+Rewrite docs/design-machine.md for ADR docs/decisions/2026-12-10-split-the-machine-channel-into-messages-harness-requests-and-traces.md. Remove AG-UI (sections 5.7, 7, 9, 12 and the agui and mcp port modes) and specify: (1) the message routes and the inbox: message fields (text, in_reply_to, choices, pin, notify with critical, expires_at, started_by), drafts that the agent extends, how the agent reads the inbox (long poll or stream), what goes into the inbox (operator messages and answers, triggers, schedules, wakes, peer messages, revert notices), delivery once, limits; (2) harness requests: the route, the request kinds (first: HA read or service scope), the operator decision and how it changes the scope; (3) the OTLP endpoint: accepted signals, GenAI conventions, size and rate limits, retention, how a span links to a message or inbox item, and that the app records stay the source of cost and audit. Reuse the pin model of ADR 2026-12-02 (TASK-158). Name what the UI shows. MCP Apps views and mid-run input stay out of scope.
+<!-- SECTION:DESCRIPTION:END -->
+
+## Acceptance Criteria
+<!-- AC:BEGIN -->
+- [ ] #1 docs/design-machine.md specifies the message routes, the inbox, harness requests and the OTLP endpoint, with request and response shapes and errors
+- [ ] #2 No section of docs/design-machine.md describes AG-UI as the chat protocol; the agui and mcp port modes are removed or marked as removed
+- [ ] #3 The operator accepts the spec
+<!-- AC:END -->

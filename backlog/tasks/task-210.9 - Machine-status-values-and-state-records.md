@@ -4,6 +4,7 @@ title: Machine status values and state records
 status: To Do
 assignee: []
 created_date: '2026-12-09 08:12'
+updated_date: '2026-12-10 01:39'
 labels:
   - harness
   - app
@@ -26,3 +27,9 @@ Moved from TASK-210.4 (open question 1): the machine status values and state rec
 - [ ] #2 The agent status sensor shows the machine status values of section 13 (test)
 - [ ] #3 Channel calls with a Hagent-Run header group under one run in Inspect (test)
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+2026-12-10: AC #3 (Hagent-Run grouping) may be replaced by the OTel trace context of TASK-210.18.
+<!-- SECTION:NOTES:END -->
