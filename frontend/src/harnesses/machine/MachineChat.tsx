@@ -3,12 +3,14 @@
  * The agent posts messages, steps and questions through its channel; an
  * operator message goes into the inbox of the agent. A draft grows while
  * the agent writes it. A question shows its choices as buttons. The
- * change events (`machine_chat`) reload the newest page. TASK-210.22
+ * change events (`machine_chat`) reload the newest page. A harness request
+ * shows a card with Approve and Deny (`RequestCard.tsx`). TASK-210.22
  * gives the chat its own design; this view keeps the existing chat parts.
  */
 import {
   useInfiniteQuery,
   useMutation,
+  useQuery,
   useQueryClient,
 } from "@tanstack/react-query";
 import { useEffect, useRef, useState, type SyntheticEvent } from "react";
@@ -27,6 +29,7 @@ import { useAgentHarness } from "../descriptors";
 import type { ChatViewProps } from "../registry";
 import { chatTime } from "../../screens/inspect/format";
 import { ChatComposer } from "../../screens/chat/ChatComposer";
+import { RequestBar, RequestCard } from "./RequestCard";
 
 const QUESTION_STATE: Record<string, string> = {
   answered: "Answered",
@@ -108,6 +111,10 @@ export default function MachineChat({
     if (!text.trim() || send.isPending || disabled || agentLoading) return;
     send.mutate(text);
   };
+  const requests = useQuery({
+    queryKey: machineChatKeys.requests(agentId),
+    queryFn: () => machineChatApi.openRequests(agentId),
+  });
   const open = entries.filter(
     (e): e is MachineMessageEntry =>
       e.type === "message" && e.question?.state === "open",
@@ -136,6 +143,8 @@ export default function MachineChat({
           ))}
         </div>
       ) : null}
+      <ErrorMessage error={requests.error} />
+      <RequestBar agentId={agentId} requests={requests.data ?? []} />
       {pages.data && entries.length === 0 ? (
         <EmptyState>
           Write a message to start. The message goes to the inbox of the agent,
@@ -168,6 +177,7 @@ export default function MachineChat({
           {entries.map((entry) => (
             <div key={entryKey(entry)} role="listitem" className="chat-row">
               <EntryRow
+                agentId={agentId}
                 entry={entry}
                 busy={answer.isPending}
                 onAnswer={(messageId, choice) => {
@@ -195,10 +205,12 @@ export default function MachineChat({
 }
 
 function EntryRow({
+  agentId,
   entry,
   busy,
   onAnswer,
 }: {
+  agentId: string;
   entry: MachineEntry;
   busy: boolean;
   onAnswer: (messageId: string, choice: string) => void;
@@ -216,6 +228,15 @@ function EntryRow({
         <span className="visually-hidden">Agent step: </span>
         {entry.text}
       </p>
+    );
+  }
+  if (entry.type === "request") {
+    return (
+      <div className="chat-message">
+        <div className="chat-bubble agent">
+          <RequestCard agentId={agentId} request={entry} />
+        </div>
+      </div>
     );
   }
   if (entry.role === "operator") {

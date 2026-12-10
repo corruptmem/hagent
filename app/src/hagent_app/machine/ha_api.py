@@ -38,6 +38,7 @@ from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
 from hagent_app.ha.client import HAError
+from hagent_app.machine.grants import HAView
 from hagent_app.tools.audit import MACHINE_ORIGIN, AuditCall
 from hagent_app.tools.base import ToolContext
 from hagent_app.tools.registry import RegistryUnavailableError
@@ -229,6 +230,30 @@ class HAGateway:
         if registry is None or registry.stale:
             return None
         return registry.current()
+
+    def view(self) -> HAView:
+        """The registry snapshot and the known entity IDs that the app has
+        in memory, for the harness requests (section 5.10)."""
+        states = self._s.states
+        known = frozenset(s.entity_id for s in states) if states.ready else None
+        return HAView(self._snapshot(), known)
+
+    def describe(self, entity_ids: Iterable[str]) -> list[dict[str, Any]]:
+        """The entity ID, the friendly name and ``known`` of each entity, for
+        the operator. ``known`` is ``None`` while the states are not
+        loaded. The channel never returns this."""
+        out = []
+        for entity_id in entity_ids:
+            state = self._s.states.get(entity_id) if self._s.states.ready else None
+            name = None if state is None else state.attributes.get("friendly_name")
+            out.append(
+                {
+                    "entity_id": entity_id,
+                    "name": name if isinstance(name, str) else None,
+                    "known": state is not None if self._s.states.ready else None,
+                }
+            )
+        return out
 
     async def scoped(self, agent_id: str) -> _Scoped:
         """The agent and its current scope. Raise ``HAFailure``."""

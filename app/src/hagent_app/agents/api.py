@@ -108,6 +108,8 @@ def version_json(version: AgentVersion, *, definition: bool = True) -> dict[str,
         "source_agent_id": version.source_agent_id,
         "source_version": version.source_version,
         "created_at": version.created_at,
+        "note": version.note,
+        "request_id": version.request_id,
     }
     if definition:
         data["definition"] = version.definition.to_data()

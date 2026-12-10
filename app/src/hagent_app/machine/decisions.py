@@ -1,0 +1,194 @@
+"""The decisions of the operator on harness requests (design-machine
+sections 5.10 and 18.1, decision D8).
+
+An approval saves the grant as a new definition version through
+``AgentService.amend``. So this module reaches the writer of definitions.
+Only the management API (``chat_api.py``) holds ``RequestDecisions``. The
+channel, the machine component and the tools never get it: an agent has no
+path to a decision (``app/tests/test_machine_requests.py`` proves it).
+
+One transaction holds the new version, the state of the request, the unpin
+of the card and the inbox item. A failure of the save leaves the request
+open. No step calls HA.
+"""
+
+from __future__ import annotations
+
+import sqlite3
+from collections.abc import Callable
+from typing import TYPE_CHECKING, Any
+
+from hagent_app.agents.models import Agent, Amendment, DefinitionInvalidError
+from hagent_app.machine import grants
+from hagent_app.machine.grants import Access, HAView, RequestError
+from hagent_app.machine.inbox import iso
+from hagent_app.machine.requests import OPERATOR, Requests, end, find_open, request_json
+from hagent_app.storage.database import transaction
+
+if TYPE_CHECKING:
+    from hagent_app.agents import AgentService
+    from hagent_app.machine.component import MachineComponent
+
+
+def _problem(err: RequestError | DefinitionInvalidError) -> dict[str, str]:
+    """``grant_problem``: the error, with the first detail of a definition
+    that is not valid."""
+    message = err.message
+    if isinstance(err, DefinitionInvalidError) and err.details:
+        detail = err.details[0]["msg"]
+        if detail != message:
+            message = f"{message}: {detail}"
+    return {"code": err.code, "message": message}
+
+
+class RequestDecisions:
+    """Approve and deny. ``service`` gives the writer of definitions."""
+
+    def __init__(
+        self, machine: MachineComponent, service: Callable[[], AgentService]
+    ) -> None:
+        self._machine = machine
+        self._service = service
+
+    def _requests(self) -> Requests:
+        if self._machine.requests is None:
+            raise RequestError("ha_unavailable", "the machine harness does not run")
+        return self._machine.requests
+
+    @staticmethod
+    def _granted(row: sqlite3.Row, subset: Any) -> tuple[Access, Access]:
+        """The request and the part that the operator approves."""
+        asked = Access.from_json(request_json(row)["ha"])
+        if subset is None:
+            return asked, asked
+        return asked, grants.parse_subset(subset, asked)
+
+    def _grant(
+        self, asked: Access, granted: Access, agent: Agent, view: HAView
+    ) -> dict[str, Any]:
+        """The grant, after the outside check that the save also runs."""
+        grant, definition = grants.merge(
+            asked, granted, agent.definition, agent.version, view
+        )
+        self._service().check(definition)
+        return grant.to_json()
+
+    async def preview(
+        self, agent_id: str, ident: str, subset: Any = None
+    ) -> dict[str, Any]:
+        """The grant of an approval now (``dry_run``): ``grant``, or
+        ``grant_problem`` when the definition would not be valid. It saves
+        nothing. Raise ``RequestError`` as ``approve`` does."""
+        requests = self._requests()
+        view, now = requests.view(), iso(requests.now())
+        agent = await self._service().get(agent_id)
+
+        def run(conn: sqlite3.Connection) -> dict[str, Any]:
+            row = find_open(conn, agent_id, ident, now)
+            asked, granted = self._granted(row, subset)
+            try:
+                grant = self._grant(asked, granted, agent, view)
+            except DefinitionInvalidError as err:
+                return {"grant": None, "grant_problem": _problem(err)}
+            return {"grant": grant, "grant_problem": None}
+
+        return await requests.db.run(run)
+
+    async def approve(  # noqa: PLR0913 - the fields of the route
+        self,
+        agent_id: str,
+        ident: str,
+        *,
+        note: str | None,
+        subset: Any,
+        base_version: int,
+        user: str | None,
+    ) -> dict[str, Any]:
+        """Save the grant and decide the request. ``base_version`` is the
+        version of the grant that the operator saw. Raise ``RequestError`` or
+        an ``AgentError``; the request then stays open."""
+        requests = self._requests()
+        view, now = requests.view(), requests.now()
+        parts: dict[str, Any] = {}
+
+        def change(conn: sqlite3.Connection, agent: Agent) -> Amendment:
+            row = find_open(conn, agent_id, ident, iso(now))
+            asked, granted = self._granted(row, subset)
+            _, definition = grants.merge(
+                asked, granted, agent.definition, agent.version, view
+            )
+            parts.update(row=row, granted=granted)
+            parts["rest"] = grants.not_granted(asked, granted)
+            return Amendment(
+                definition, grants.version_note(ident, asked, granted), ident
+            )
+
+        def done(conn: sqlite3.Connection, version: int | None) -> dict[str, Any]:
+            rest: Access = parts["rest"]
+            whole = not rest and rest.level is None
+            return end(
+                conn,
+                parts["row"],
+                "approved" if whole else "partially_approved",
+                by=user or OPERATOR,
+                now=now,
+                note=note,
+                version=version,
+                granted=parts["granted"],
+                rest=rest,
+            )
+
+        found = await self._service().amend(
+            agent_id, change, done, base_version=base_version
+        )
+        # The change event clears the scope cache too. This clear comes
+        # first, so the agent has the new scope when it reads the decision.
+        if self._machine.ha is not None:
+            self._machine.ha.invalidate(agent_id)
+        requests.ended(agent_id, found["state"])
+        return found
+
+    async def deny(
+        self, agent_id: str, ident: str, *, note: str | None, user: str | None
+    ) -> dict[str, Any]:
+        """Deny the request. The definition does not change."""
+        requests = self._requests()
+        now = requests.now()
+
+        def run(conn: sqlite3.Connection) -> dict[str, Any]:
+            with transaction(conn):
+                row = find_open(conn, agent_id, ident, iso(now))
+                return end(conn, row, "denied", by=user or OPERATOR, now=now, note=note)
+
+        found = await requests.db.run(run)
+        requests.ended(agent_id, "denied")
+        return found
+
+    async def for_ui(
+        self, agent: Agent, requests: list[dict[str, Any]]
+    ) -> list[dict[str, Any]]:
+        """The UI form of the requests (section 18.1): ``entities`` with the
+        names of HA, and for an open request ``grant``, or
+        ``grant_problem`` when the app cannot approve the whole request
+        now."""
+        view = self._requests().view()
+        ha = self._machine.ha
+        found = []
+        for request in requests:
+            asked = Access.from_json(request["ha"])
+            names = sorted({*asked.read.entities, *asked.control.entities})
+            grant = problem = None
+            if request["state"] == "open":
+                try:
+                    grant = self._grant(asked, asked, agent, view)
+                except (RequestError, DefinitionInvalidError) as err:
+                    problem = _problem(err)
+            found.append(
+                {
+                    **request,
+                    "entities": [] if ha is None else ha.describe(names),
+                    "grant": grant,
+                    "grant_problem": problem,
+                }
+            )
+        return found

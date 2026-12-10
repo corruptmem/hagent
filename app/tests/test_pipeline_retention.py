@@ -335,8 +335,8 @@ def add_inbox_item(
 
 
 async def test_the_machine_rows_of_a_deleted_agent_go(db: Database) -> None:
-    """S3 (TASK-210.16): the inbox and the options of a deleted machine
-    agent go. The rows of a live agent stay."""
+    """S3 (TASK-210.16): the inbox, the options and the requests of a
+    deleted machine agent go. The rows of a live agent stay."""
     gone = await make_agent(db, "Gone")
     live = await make_agent(db, "Live")
 
@@ -346,6 +346,12 @@ async def test_the_machine_rows_of_a_deleted_agent_go(db: Database) -> None:
             "INSERT INTO machine_options (agent_id, options, version,"
             " updated_at) VALUES (?, '[]', 1, ?)",
             (agent_id, at(0.01)),
+        )
+        conn.execute(
+            "INSERT INTO machine_requests (id, agent_id, kind, state, reason,"
+            " ha, message_id, created_at, expires_at, updated_at)"
+            " VALUES (?, ?, 'ha_scope', 'open', 'x', '{}', 'm', ?, ?, ?)",
+            (agent_id, agent_id, at(1), at(0), at(1)),
         )
 
     for agent_id in (gone, live):
@@ -367,6 +373,10 @@ async def test_the_machine_rows_of_a_deleted_agent_go(db: Database) -> None:
     assert report.done_agents == [gone]
     assert await db.run(lambda c: count(c, gone)) == (0, 0)
     assert await db.run(lambda c: count(c, live)) == (1, 1)
+    requests = await db.run(
+        lambda c: c.execute("SELECT agent_id FROM machine_requests").fetchall()
+    )
+    assert [r[0] for r in requests] == [live]
 
 
 async def test_ended_inbox_items_go_after_30_days(db: Database) -> None:

@@ -6,6 +6,9 @@ TASK-210.16).
   answer of the operator to a question.
 - ``GET api/agents/{id}/machine/inbox``: the inbox items, for Inspect.
 - ``GET api/agents/{id}/machine/options``: the message options.
+- ``GET api/agents/{id}/machine/requests`` and ``POST
+  .../requests/{request_id}/approve`` and ``.../deny``: the harness
+  requests and their decisions (section 5.10, TASK-210.17).
 - ``POST api/agents/{id}/machine/files``, ``GET .../files/{file_id}``: the
   attachments of operator messages.
 
@@ -27,21 +30,28 @@ from urllib.parse import quote
 from aiohttp import BodyPartReader, web
 
 from hagent_app import json_text
+from hagent_app.agents.models import AgentError
 from hagent_app.harness.kinds import MACHINE
 from hagent_app.http.errors import ApiError, json_response, read_json
 from hagent_app.http.users import SUPERVISOR_ADDRESS, USER_HEADER
+from hagent_app.machine import grants
 from hagent_app.machine import inbox as inbox_rows
 from hagent_app.machine import messages as message_rows
 from hagent_app.machine import options as option_rows
+from hagent_app.machine import requests as request_rows
 from hagent_app.machine.files import FileError
+from hagent_app.machine.grants import RequestError
 from hagent_app.machine.messages import MessageError
 
 if TYPE_CHECKING:
+    from hagent_app.agents import Agent
     from hagent_app.chat.component import ChatComponent
     from hagent_app.machine.component import MachineComponent
+    from hagent_app.machine.decisions import RequestDecisions
 
 _AGENT = "{agent_id:[a-f0-9]{32}}"
 _BASE = f"/api/agents/{_AGENT}/machine"
+_REQUEST = f"{_BASE}/requests/{{request_id:req-[0-9a-f]{{32}}}}"
 REDACTED = "[redacted]"
 DEFAULT_LIMIT = 50
 MAX_LIMIT = 200
@@ -57,11 +67,17 @@ _STATUS = {
     "expired": 409,
     "too_large": 413,
     "rate_limited": 429,
+    "ha_unavailable": 503,
+    # The codes of a definition save (``AgentError``, TASK-210.17).
+    "agent_not_found": 404,
+    "version_conflict": 409,
+    "definition_invalid": 422,
 }
 
 
-def _error(err: MessageError | FileError) -> ApiError:
-    return ApiError(_STATUS.get(err.code, 400), err.code, err.message)
+def _error(err: MessageError | FileError | RequestError | AgentError) -> ApiError:
+    details = err.details if isinstance(err, AgentError) else None
+    return ApiError(_STATUS.get(err.code, 400), err.code, err.message, details)
 
 
 def _turn(item: inbox_rows.Item | None, trace: dict[str, Any] | None) -> dict[str, Any]:
@@ -146,7 +162,16 @@ def chat_entries(
             )
         if item is not None:
             seen.add(item.id)
-        if row["kind"] == "step":
+        request = row.get("request_id")
+        if request is not None:
+            # The app card of a harness request is one ``request`` entry.
+            # The handler adds the names and the grant.
+            found = request_rows.of_card(conn, agent_id, request)
+            if found is not None:
+                entries.append(
+                    {"type": "request", "cursor": cursor, **found, "turn": turn}
+                )
+        elif row["kind"] == "step":
             entries.append(
                 {
                     "type": "step",
@@ -182,18 +207,21 @@ def _gap(last: str | None, now: str) -> bool:
 
 class MachineChatApi:
     """The routes. ``machine`` serves the services; ``chat`` takes the
-    answer of a question as a chat message (section 5.7.4)."""
+    answer of a question as a chat message (section 5.7.4). ``decisions``
+    approves and denies the harness requests: no other object holds it."""
 
     def __init__(
         self,
         machine: MachineComponent,
         chat: ChatComponent,
         *,
+        decisions: RequestDecisions | None = None,
         secrets: Callable[[], list[str]] = list,
         trust_any_peer: Callable[[], bool] = lambda: False,
     ) -> None:
         self._machine = machine
         self._chat = chat
+        self._decisions = decisions
         self._secrets = secrets
         self._trust_any_peer = trust_any_peer
 
@@ -204,6 +232,9 @@ class MachineChatApi:
                 f"{_BASE}/messages/{{message_id:post-[0-9a-f]{{32}}}}/answer",
                 self.answer,
             ),
+            web.get(f"{_BASE}/requests", self.requests),
+            web.post(f"{_REQUEST}/approve", self.approve),
+            web.post(f"{_REQUEST}/deny", self.deny),
             web.get(f"{_BASE}/inbox", self.inbox),
             web.get(f"{_BASE}/options", self.options),
             web.post(f"{_BASE}/files", self.upload),
@@ -225,12 +256,14 @@ class MachineChatApi:
         value = request.headers.get(USER_HEADER, "").strip()
         return value or None
 
-    async def _agent(self, request: web.Request) -> str:
-        agent_id = request.match_info["agent_id"]
-        agent = await self._chat.agent(agent_id)
+    async def _machine_agent(self, request: web.Request) -> Agent:
+        agent = await self._chat.agent(request.match_info["agent_id"])
         if not MACHINE.owns(agent.definition):
             raise ApiError(404, "not_found", "the agent is not a machine agent")
-        return agent_id
+        return agent
+
+    async def _agent(self, request: web.Request) -> str:
+        return (await self._machine_agent(request)).id
 
     def _parts(self) -> MachineComponent:
         machine = self._machine
@@ -249,7 +282,8 @@ class MachineChatApi:
 
     async def chat(self, request: web.Request) -> web.Response:
         """GET: one page of the chat entries, newest first."""
-        agent_id = await self._agent(request)
+        agent = await self._machine_agent(request)
+        agent_id = agent.id
         self._parts()
         limit = self._limit(request)
         before = None
@@ -262,7 +296,99 @@ class MachineChatApi:
         page = await self._chat.db().run(
             lambda c: chat_entries(c, agent_id, before, limit)
         )
+        cards = [e for e in page["entries"] if e["type"] == "request"]
+        if cards and self._decisions is not None:
+            ready = iter(await self._decisions.for_ui(agent, cards))
+            page["entries"] = [
+                next(ready) if e["type"] == "request" else e for e in page["entries"]
+            ]
         return self._json({"agent_id": agent_id, **page})
+
+    # ------------------------------------------------------------ requests
+
+    def _decider(self) -> RequestDecisions:
+        self._parts()
+        if self._decisions is None:
+            raise ApiError(503, "not_ready", "the machine harness does not run")
+        return self._decisions
+
+    async def requests(self, request: web.Request) -> web.Response:
+        """GET: the harness requests with the names and the grant."""
+        agent = await self._machine_agent(request)
+        decisions = self._decider()
+        state = request.query.get("state", "open")
+        if state not in ("open", "all"):
+            raise ApiError(400, "invalid_query", "state must be open or all")
+        found = await self._chat.db().run(
+            lambda c: request_rows.list_rows(c, agent.id, open_only=state == "open")
+        )
+        return self._json({"requests": await decisions.for_ui(agent, found)})
+
+    @staticmethod
+    async def _decision_body(request: web.Request, fields: set[str]) -> dict[str, Any]:
+        body = await read_json(request) if request.can_read_body else {}
+        if not isinstance(body, dict):
+            raise ApiError(400, "bad_request", "the body must be an object")
+        if unknown := sorted(set(body) - fields):
+            raise ApiError(400, "bad_request", f"unknown field {unknown[0]!r}")
+        return body
+
+    async def approve(self, request: web.Request) -> web.Response:
+        """POST: approve a request or a part of it. ``dry_run`` returns the
+        grant and saves nothing."""
+        agent = await self._machine_agent(request)
+        decisions = self._decider()
+        body = await self._decision_body(
+            request, {"note", "subset", "dry_run", "base_version"}
+        )
+        dry_run, base = body.get("dry_run", False), body.get("base_version")
+        if not isinstance(dry_run, bool):
+            raise ApiError(400, "bad_request", "dry_run must be true or false")
+        if base is not None and (not isinstance(base, int) or isinstance(base, bool)):
+            raise ApiError(400, "bad_request", "base_version must be an integer")
+        ident = request.match_info["request_id"]
+        try:
+            note = grants.parse_note(body.get("note"))
+            if dry_run:
+                return self._json(
+                    await decisions.preview(agent.id, ident, body.get("subset"))
+                )
+            if base is None:
+                raise ApiError(
+                    400,
+                    "bad_request",
+                    "base_version is required: the base_version of the grant that "
+                    "the operator saw",
+                )
+            found = await decisions.approve(
+                agent.id,
+                ident,
+                note=note,
+                subset=body.get("subset"),
+                base_version=base,
+                user=self._user(request),
+            )
+        except (RequestError, AgentError) as err:
+            raise _error(err) from None
+        return self._json((await decisions.for_ui(agent, [found]))[0])
+
+    async def deny(self, request: web.Request) -> web.Response:
+        """POST: deny a request. The definition does not change."""
+        agent = await self._machine_agent(request)
+        decisions = self._decider()
+        body = await self._decision_body(request, {"note"})
+        try:
+            found = await decisions.deny(
+                agent.id,
+                request.match_info["request_id"],
+                note=grants.parse_note(body.get("note")),
+                user=self._user(request),
+            )
+        except RequestError as err:
+            raise _error(err) from None
+        return self._json((await decisions.for_ui(agent, [found]))[0])
+
+    # ------------------------------------------------------------ chat
 
     async def answer(self, request: web.Request) -> web.Response:
         """POST: the answer of the operator to a question."""

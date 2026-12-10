@@ -29,10 +29,11 @@ Terms:
 - ``rule_trials``;
 - ``output_writes`` (before TASK-219 the delete of the agent removed them
   in one statement).
-- ``machine_inbox``, ``machine_inbox_drops``, ``machine_messages`` and
-  ``machine_options``: the inbox and the messages of a machine agent
-  (TASK-210.16). The pin store keeps the text of a message
-  (``code_chat_posts``): the code retention deletes it.
+- ``machine_inbox``, ``machine_inbox_drops``, ``machine_messages``,
+  ``machine_options`` and ``machine_requests``: the inbox, the messages and
+  the harness requests of a machine agent (TASK-210.16, TASK-210.17).
+  The pin store keeps the text of a message (``code_chat_posts``): the code
+  retention deletes it.
 
 These rows of a deleted agent stay:
 
@@ -69,7 +70,9 @@ rule never deletes:
 ``message`` or ``answer`` item is the operator side of the chat: it follows
 the rule of the agent posts in the code retention (``code/retention.py``),
 not this rule. A drop count goes after 24 hours. The machine fields of a
-message whose post the code retention deleted go too.
+message whose post the code retention deleted go too. A harness request
+goes with the post of its card (TASK-210.17). The pin of an open request
+keeps the post, and a request expires after 7 days.
 
 The history entries and the epochs of a live agent stay: they are the
 memory of the agent, and they are small. An entry can name a pruned turn.
@@ -129,6 +132,7 @@ MACHINE_TABLES = (
     "machine_messages",
     "machine_options",
     "machine_files",
+    "machine_requests",
 )
 MIN_ROW_BATCH = 20
 MAX_ROW_BATCH = 2000
@@ -505,10 +509,19 @@ def prune_machine_ended_batch(
             " (SELECT 1 FROM code_chat_posts p WHERE p.id = m.id) LIMIT ?",
             (limit,),
         )
+        requests = _delete_rowids(
+            conn,
+            "machine_requests",
+            "SELECT r.rowid FROM machine_requests r WHERE r.state != 'open'"
+            " AND NOT EXISTS (SELECT 1 FROM code_chat_posts p"
+            " WHERE p.id = r.message_id) LIMIT ?",
+            (limit,),
+        )
     return {
         "machine_inbox": items,
         "machine_inbox_drops": drops,
         "machine_messages": fields,
+        "machine_requests": requests,
     }
 
 
