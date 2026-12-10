@@ -243,7 +243,6 @@ class Worker:
                 for item_id in list(self._parked):
                     if not await self._lease(item_id, PARK_LEASE):
                         self._parked.pop(item_id, None)
-                        self._refused.pop(item_id, None)
 
     def _unpark(self) -> None:
         log.info("a model call can work again; %d items go on", len(self._parked))

@@ -156,6 +156,84 @@ async def test_an_effort_forces_no_tool_call_of_an_openrouter_model(
     assert body["tool_choice"] == "auto"
 
 
+NUMBER = {"type": "number"}
+OPEN: list[dict[str, Any]] = [
+    {"type": "object"},
+    {"type": "object", "additionalProperties": NUMBER},
+    {"type": "object", "properties": {"a": NUMBER}, "additionalProperties": True},
+    {"type": "object", "properties": {"a": NUMBER}, "patternProperties": {"b": {}}},
+    {"type": "object", "properties": {"a": {"type": "object"}}},
+    {"type": "object", "properties": {"a": {"type": "array"}}},
+    {
+        "type": "object",
+        "properties": {"a": {"type": "array", "items": {"type": "object"}}},
+    },
+    {"type": "object", "properties": {"a": {"anyOf": [NUMBER, {"type": "object"}]}}},
+    {
+        "type": "object",
+        "properties": {"a": {"$ref": "#/$defs/b"}},
+        "$defs": {"b": {"type": "object"}},
+    },
+    {
+        "type": "object",
+        "properties": {"a": {"$ref": "#/definitions/b"}},
+        "definitions": {"b": {"type": "object"}},
+    },
+    # A value of any type, and a list of types.
+    {"type": "object", "properties": {"a": True}},
+    {"type": "object", "properties": {"a": {"description": "Any value"}}},
+    {"type": "object", "properties": {"a": {"type": ["number", "null"]}}},
+]
+CLOSED: list[dict[str, Any]] = [
+    {"type": "object", "properties": {"a": NUMBER}},
+    {"type": "object", "additionalProperties": False},
+    # The names of the properties are not keywords.
+    {"type": "object", "properties": {"properties": NUMBER, "type": NUMBER}},
+    {
+        "type": "object",
+        "properties": {
+            "a": {"type": "array", "items": {"$ref": "#/$defs/b"}},
+            "c": {"enum": ["x", "y"]},
+            "d": {"anyOf": [NUMBER, {"type": "null"}]},
+        },
+        "$defs": {"b": {"type": "object", "properties": {"e": NUMBER}}},
+    },
+]
+
+
+@pytest.mark.parametrize("key", [ANTHROPIC, "anthropic/claude-haiku-4-5"])
+@pytest.mark.parametrize(
+    ("schema", "is_open"),
+    [(s, True) for s in OPEN] + [(s, False) for s in CLOSED],
+)
+async def test_an_open_result_schema_goes_into_the_prompt(
+    settings: Settings, key: str, schema: dict[str, Any], *, is_open: bool
+) -> None:
+    """The output format of Anthropic closes each object, so the model could
+    return only ``{}`` for an open one."""
+    seen: list[dict[str, Any]] = []
+
+    def handle(request: httpx2.Request) -> httpx2.Response:
+        seen.append(json.loads(request.content))
+        return httpx2.Response(400, json={"error": {"message": "enough"}})
+
+    provider = Provider()
+    provider.handle = handle  # type: ignore[method-assign]
+    fake = FakeChannel()
+    fake.facts["chat_model"] = {"key": key, "reasoning_effort": "low"}
+    later = (datetime.now(UTC) + timedelta(seconds=60)).isoformat()
+    fake.put("invocation", {"result_schema": schema}, deadline=later)
+    channel = fake.channel()
+    (item,) = channel.read()
+    async with _models(settings, provider) as make:
+        with pytest.raises(BlockedError):
+            await Turns(settings, channel, make).invocation(item)
+    (body,) = seen
+    assert ("format" in body.get("output_config", {})) != is_open
+    asked = body["messages"][-1]["content"][-1]["text"]
+    assert (json.dumps(schema) in asked) == is_open
+
+
 async def test_the_smaller_history_has_no_trace_of_the_reasoning(
     settings: Settings,
 ) -> None:

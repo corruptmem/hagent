@@ -752,7 +752,12 @@ and other tools read it to check a key.
   the event, and the usage or the estimate. It also has the HTTP status that the
   same error has before a stream, when the code of the error gives one: a
   number, `context_length_exceeded` (400), or a quota code (429)
-  (TASK-210.36).
+  (TASK-210.36). When a stream has more than one error event, the record has
+  the first one with a code. An error event with no usage costs an estimate,
+  also for a spent quota: the app cannot know what the provider bills, so the
+  tries of a waiting item can use a part of the daily budget. An authentication
+  error in an open stream reaches the machine with the part of the key that the
+  provider shows, and the record of the app never has the full key.
 - A provider reply with HTTP 401 or 403 can hold a part of the key. The
   machine gets `upstream_error` (502) in its place, with the message "the
   provider refused the key or the access of the app". Only the headers
@@ -3606,6 +3611,13 @@ option for each one:
     half of `HAGENT_AGENT_MAX_TOKENS`. With the default of 4096, `low`,
     `medium` and `high` all give 2048 tokens.
   - The records of the app do not show the effort of a relay call.
+- **Open result schema (TASK-210.36).** An **open schema** permits a property
+  that it does not name, or a value of any type, in one of its parts. An example
+  is `{"type": "object"}`. The output format of Anthropic closes each object, so
+  a model can return only `{}` there. Pydantic AI also fails for a part with a
+  list of types. So the agent writes such a schema into the prompt of the
+  invocation, for each model, and the model answers with JSON text. The channel
+  checks the result in both cases.
 - **Change of the model API (TASK-210.36).** The history file has no API form
   of its own: Pydantic AI writes it for the API of each call. A history of an
   older agent, and a history after a change between an OpenAI, an OpenRouter
@@ -3648,16 +3660,34 @@ option for each one:
   history. A provider can refuse it, for example when a new OpenAI key cannot
   read the old encrypted reasoning. Then each later turn fails too.
   - After HTTP 400, 413 or 422 for the first call of a turn with a history, the
-    agent tries again without the reasoning. After one more refusal, it tries
-    without a history. So one run has at most 3 refused calls. No tool ran
-    before such a try.
+    agent tries again with less, in these steps:
+    1. The history without its reasoning. The agent also does this step when the
+       history has no reasoning. It is then a second try of the same messages.
+       So one wrong refusal loses nothing, and the operator gets no note.
+    2. The newest turns, at most half of the text, without reasoning. The last
+       turn stays also when it is larger. The cut is at the start of a turn, so
+       no tool output loses its call. A history of one turn skips this step.
+    3. No history.
+
+    So one run has at most 4 refused calls. No tool ran before such a try.
   - When the first call of a try works, its history replaces the saved one. The
-    old file stays as `threads/chat.bad`. When no try works, the saved history
-    stays.
+    old file stays as `threads/chat.bad`, but it never replaces a larger
+    `chat.bad`. So after two losses, the file with the most text is still there.
+    When no try works, the saved history stays.
+  - The agent writes the new history to the disk first, then `chat.bad` (a hard
+    link, so it needs no space) and the note. The last step gives the new
+    history its name. So a full disk keeps the old history and gives no note.
+    After a crash at any step, `chat.json` is the old or the new history.
   - The operator gets one note that says what the agent lost. The note is in the
     next message that ends a turn. A quiet turn with nothing to tell posts the
     note alone. The file `threads/chat.lost` keeps the note until the message is
-    in the chat.
+    in the chat. After two losses, it keeps the note of the larger one.
+  - The history never gets the content that the provider refused with HTTP 400,
+    413 or 422. Else each later turn sends it again and loses the old talk. When
+    no try of the first call works, the history gets a short text in place of the
+    prompt. When a later call fails, the history gets the prompt and the failure,
+    but not the tool calls and outputs of the run. The text says that the run can
+    have used tools.
   - The agent saves no last response that holds only reasoning.
 - **Question of an answer.** The prompt of an `answer` item holds the
   `cause_text`, the question and its choices. The agent reads the question

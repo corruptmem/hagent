@@ -43,9 +43,11 @@ from hagent_agent import answer, metadata, shell, telemetry, worker
 from hagent_agent.history import (
     NO_HISTORY,
     NO_REASONING,
+    ONLY_NEWEST,
     EndedItems,
     History,
     after_failure,
+    smaller,
 )
 from hagent_agent.models import (
     BlockedError,
@@ -754,6 +756,258 @@ async def test_a_refused_history_gets_smaller_and_the_operator_reads_it_once(
     assert [m["text"] for m in fake.posted()[1:]] == ["Hello."]
 
 
+def _turns(count: int, size: int = 1000) -> list[ModelMessage]:
+    """A history of ``count`` turns, each with a tool call and no reasoning."""
+    return [
+        m
+        for n in range(count)
+        for m in (
+            ModelRequest(parts=[UserPromptPart(f"question {n} " + "x" * size)]),
+            ModelResponse(parts=[ToolCallPart("shell", {}, f"call-{n}")]),
+            ModelRequest(parts=[ToolReturnPart("shell", "ok", f"call-{n}")]),
+            ModelResponse(parts=[TextPart(f"answer {n}")]),
+        )
+    ]
+
+
+def _hello(_messages: list[ModelMessage], info: AgentInfo) -> Reply:
+    return "Hello." if "post_message" in _tools(info) else SILENT
+
+
+async def test_a_history_that_is_too_long_keeps_its_newest_turns(
+    settings: Settings,
+) -> None:
+    History(settings.state).save(_turns(10))
+
+    def script(messages: list[ModelMessage], info: AgentInfo) -> Reply:
+        if sum(len(p) for p in _prompts(messages)) > 9000:
+            return REFUSED_CALL
+        return _hello(messages, info)
+
+    fake = FakeChannel()
+    item = fake.put("message", {"text": "Hi"})
+    model = await _do(settings, fake, script, item)
+    assert len(model.seen) == 3
+    (message,) = fake.posted()
+    assert message["text"] == f"Hello.\n\n{ONLY_NEWEST}"
+    prompts = _prompts(History(settings.state).load())
+    assert [p.split(" x")[0] for p in prompts[:-1]] == [
+        f"question {n}" for n in range(5, 10)
+    ]
+
+
+def test_each_smaller_history_starts_with_a_prompt() -> None:
+    history = _turns(4)
+    same, newest, none = smaller(history)
+    assert _prompts(same[0]) == _prompts(history)
+    assert same[1] == ""
+    assert [type(p) for p in newest[0][0].parts] == [UserPromptPart]
+    assert newest[1] == ONLY_NEWEST
+    assert none == ([], NO_HISTORY)
+    # A last turn that is larger than the rest stays. One turn has no half.
+    (_, (last, _), _) = smaller([*_turns(1), *_turns(1, 9000)])
+    assert len(_prompts(last)) == 1
+    assert len(smaller(_turns(1))) == 2
+
+
+@pytest.mark.parametrize("kind", ["message", "peer"])
+async def test_one_wrong_refusal_loses_no_message(
+    settings: Settings, kind: str
+) -> None:
+    History(settings.state).save(_turns(3))
+    replies: list[Reply] = [REFUSED_CALL]
+
+    def script(messages: list[ModelMessage], info: AgentInfo) -> Reply:
+        return replies.pop() if replies else _hello(messages, info)
+
+    fake = FakeChannel()
+    item = fake.put(kind, {"text": "Hi"})
+    model = await _do(settings, fake, script, item)
+    assert len(model.seen) == 2
+    assert [m["text"] for m in fake.posted()] == ["Hello."] * (kind == "message")
+    assert len(_prompts(History(settings.state).load())) == 4
+    assert not (settings.state / "threads" / "chat.bad").exists()
+
+
+async def test_a_refused_message_does_not_cost_the_old_talk(
+    settings: Settings,
+) -> None:
+    _talk(settings)
+
+    def script(messages: list[ModelMessage], info: AgentInfo) -> Reply:
+        return REFUSED_CALL if "POISON" in str(messages) else _hello(messages, info)
+
+    fake = FakeChannel()
+    bad = fake.put("message", {"text": "POISON"})
+    model = await _do(settings, fake, script, bad)
+    assert len(model.seen) == 3
+    assert "Use /v1/responses" in fake.posted()[0]["text"]
+
+    good = fake.put("message", {"text": "Normal"})
+    model = await _do(settings, fake, script, good)
+    (seen,) = model.seen
+    assert _thinks(seen)
+    prompts = _prompts(seen)
+    assert prompts[0] == "Old question"
+    assert f"refused the text of this inbox item (message {bad})" in prompts[1]
+    assert fake.posted()[-1]["text"] == "Hello."
+
+
+@pytest.mark.usefixtures("_rounds")
+@pytest.mark.parametrize("kind", ["message", "peer"])
+async def test_a_refused_tool_output_does_not_cost_the_old_talk(
+    settings: Settings, monkeypatch: pytest.MonkeyPatch, kind: str
+) -> None:
+    monkeypatch.setattr(worker, "RETRY_LEASE", 1)
+    _talk(settings)
+
+    def script(messages: list[ModelMessage], info: AgentInfo) -> Reply:
+        outputs = [
+            p for m in messages for p in m.parts if isinstance(p, ToolReturnPart)
+        ]
+        if "POISON" in str(outputs):
+            return REFUSED_CALL
+        if "work" in _prompts(messages)[-1]:
+            return {"shell": {"command": "echo POI''SON", "summary": "Run"}}
+        return _hello(messages, info)
+
+    fake = FakeChannel(ends=1)
+    bad = fake.put(kind, {"text": "work"})
+    model = FakeModel(script)
+    attempts = 1 if kind == "message" else 5
+    async with _running(settings, fake, model):
+        await _until(lambda: fake.state(bad) in {"acked", "failed"})
+    # No attempt needed a smaller history.
+    assert len(model.seen) == 2 * attempts
+
+    good = fake.put("message", {"text": "Normal"})
+    model = await _do(settings, fake, script, good)
+    (seen,) = model.seen
+    assert _thinks(seen)
+    assert _prompts(seen)[0] == "Old question"
+    assert len(_prompts(seen)) == attempts + 2
+    assert "I can have used tools" in str(seen)
+    assert fake.posted()[-1]["text"] == "Hello."
+
+
+@pytest.mark.parametrize("step", [1, 2])
+async def test_a_full_disk_keeps_the_refused_history(
+    settings: Settings, monkeypatch: pytest.MonkeyPatch, step: int
+) -> None:
+    """The write of the new history fails, or the write of the note."""
+    file = _talk(settings)
+    old = file.read_bytes()
+    real = Path.write_bytes
+    writes = 0
+
+    def write(path: Path, data: bytes) -> int:
+        nonlocal writes
+        if path.parent == file.parent:
+            writes += 1
+            if writes == step:
+                raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC), str(path))
+        return real(path, data)
+
+    def script(messages: list[ModelMessage], info: AgentInfo) -> Reply:
+        return REFUSED_CALL if _thinks(messages) else _hello(messages, info)
+
+    fake = FakeChannel()
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "write_bytes", write)
+        item = fake.put("message", {"text": "Hi"})
+        await _do(settings, fake, script, item)
+    (message,) = fake.posted()
+    assert message["text"].startswith("Hello.\n\nI could not save the chat history")
+    assert NO_REASONING not in message["text"]
+    assert file.read_bytes() == old
+    assert list(settings.state.rglob("*.tmp")) == []
+
+    # With space, the next turn recovers, and the operator reads the note.
+    item = fake.put("peer", {"text": "Hi"})
+    await _do(settings, fake, script, item)
+    assert [m["text"] for m in fake.posted()[1:]] == [NO_REASONING]
+    assert "Old question" in file.read_text()
+
+
+async def test_a_quiet_turn_with_an_old_note_also_tells_a_failed_save(
+    settings: Settings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    History(settings.state).save([], NO_HISTORY)
+    _no_space(monkeypatch)
+    fake = FakeChannel()
+    item = fake.put("peer", {"text": "Hi"})
+    await _do(settings, fake, lambda *_: SILENT, item)
+    (message,) = fake.posted()
+    assert message["text"].startswith("I could not save the chat history")
+    assert message["text"].endswith(NO_HISTORY)
+
+
+class _StopError(BaseException):
+    """The process ends here."""
+
+
+def test_a_stop_at_any_step_of_the_save_loses_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    new = _turns(1, 10)
+    steps = 0
+    last = 0
+
+    def stopping(real: Callable[..., Any]) -> Callable[..., Any]:
+        def call(*args: Any, **kwargs: Any) -> Any:
+            nonlocal steps
+            steps += 1
+            if steps == last:
+                raise _StopError
+            return real(*args, **kwargs)
+
+        return call
+
+    while True:
+        last += 1
+        history = History(tmp_path / str(last))
+        history.save(_turns(3))
+        old = history.load()
+        steps = 0
+        with monkeypatch.context() as patch:
+            for owner, name in (
+                (Path, "write_bytes"),
+                (Path, "hardlink_to"),
+                (os, "replace"),
+            ):
+                patch.setattr(owner, name, stopping(getattr(owner, name)))
+            try:
+                history.save(new, NO_HISTORY)
+            except _StopError:
+                pass
+            else:
+                break
+        assert history.load() == old
+        # The next save has no problem with the files of the stopped one.
+        history.save(new, NO_HISTORY)
+        assert history.load() == new
+        assert history.lost == NO_HISTORY
+        assert "question 2" in (tmp_path / f"{last}/threads/chat.bad").read_text()
+    # The new file, the link and its name, the note and its name, the new name.
+    assert last == 7
+
+
+def test_the_largest_loss_stays_until_the_operator_reads_it(tmp_path: Path) -> None:
+    history = History(tmp_path)
+    history.save(_turns(3))
+    history.save(_turns(1), ONLY_NEWEST)
+    history.save([], NO_HISTORY)
+    history.save([], NO_REASONING)
+    assert history.lost == NO_HISTORY
+    # The larger file is the one with the old talk.
+    assert "question 2" in (tmp_path / "threads" / "chat.bad").read_text()
+    history.told()
+    history.save([], NO_REASONING)
+    assert history.lost == NO_REASONING
+    history.save([], NO_HISTORY)
+    assert history.lost == NO_HISTORY
+
+
 @pytest.mark.parametrize(("status", "calls"), [(400, 3), (413, 3), (422, 3), (404, 1)])
 async def test_a_call_that_no_history_repairs_keeps_the_history(
     settings: Settings, status: int, calls: int
@@ -802,6 +1056,10 @@ async def test_a_new_history_never_runs_a_tool_again(
     assert log.read_text() == "run\n"
     assert fake.posted() == []
     assert file.with_suffix(".bad").exists()
+    # The history that worked is the new one, not the refused one.
+    saved = History(settings.state).load()
+    assert not _thinks(saved)
+    assert _prompts(saved)[0] == "Old question"
 
     # After a restart.
     fail = False
@@ -847,11 +1105,12 @@ async def test_one_bad_item_does_not_stop_the_others(settings: Settings) -> None
         await _until(lambda: all(fake.state(i) == "acked" for i in good))
         later = fake.put("peer", {"text": "later"})
         await _until(lambda: fake.state(later) == "acked")
-        # The second run had a history, so it also tried without one.
+        # The second run had a history, so it also tried the same history again,
+        # the newest half and no history.
         refused = [len(_prompts(s)) for s in model.seen if "poison" in _prompts(s)[-1]]
-        assert refused[0] == refused[2] == 1
-        assert refused[1] > 1
-        assert len(refused) == 3
+        assert len(refused) == 5
+        assert refused[0] == refused[4] == 1
+        assert refused[1] == refused[2] > refused[3] > 1
         # No history was the cause, so the chat keeps its history.
         assert not (settings.state / "threads" / "chat.bad").exists()
         # Now the item waits for its next attempt in the inbox of the app.

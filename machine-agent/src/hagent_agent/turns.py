@@ -67,8 +67,18 @@ log = logging.getLogger(__name__)
 MAX_CAUSE = 500
 # The tries for a result that the schema of the caller refuses.
 RESULT_TRIES = 3
-# The statuses that a saved history can cause.
-HISTORY_REFUSED = frozenset({400, 413, 422})
+# The statuses that the content of a call can cause: the saved history, the
+# prompt or a tool output.
+CONTENT_REFUSED = frozenset({400, 413, 422})
+# What the history holds in place of the content that the provider refused.
+NO_PROMPT = (
+    "[The model provider refused the text of this inbox item ({kind} {id}), so"
+    " this history does not have it.]"
+)
+NO_OUTPUTS = (
+    "The provider refused a later call of this turn, so this history does not"
+    " have my tool calls and their results. I can have used tools before that."
+)
 SKILLS_HEAD = "# Skills from other sources"
 
 
@@ -132,11 +142,13 @@ class Basis:
 
 @dataclass(frozen=True, slots=True)
 class ChatRun:
-    """How a turn of the chat ended. ``lost`` is the text for the operator
-    when the run had a smaller history than the saved one."""
+    """How a turn of the chat ended. ``past`` is the history that the run got.
+    ``lost`` is the text for the operator when it is smaller than the saved
+    one."""
 
     said: Any
     messages: list[ModelMessage]
+    past: list[ModelMessage]
     lost: str = ""
     error: Exception | None = None
 
@@ -147,12 +159,46 @@ def _output(data: Mapping[str, Any]) -> tuple[Any, bool]:
     schema = data.get("result_schema")
     if schema is None:
         return str, False
-    if isinstance(schema, Mapping) and schema.get("type") == "object":
+    if (
+        isinstance(schema, Mapping)
+        and schema.get("type") == "object"
+        and not _open(schema)
+    ):
         try:
             return StructuredDict(dict(schema), name="result"), False
         except UserError as err:
             log.info("the result schema goes into the prompt: %s", err)
     return str, True
+
+
+def _open(schema: Any) -> bool:
+    """True when a part of ``schema`` permits a property that it does not name,
+    or a value of any type. Pydantic AI closes such a part for an Anthropic
+    model, so the model can return only ``{}`` there. It also fails for a part
+    with a list of types."""
+    if not isinstance(schema, Mapping):
+        return schema is not False
+    kind = schema.get("type")
+    if kind is None:
+        others = {"$ref", "enum", "const", "anyOf", "oneOf", "allOf"}
+        if not schema.keys() & others:
+            return True
+    elif not isinstance(kind, str):
+        return True
+    if kind == "object" and (
+        schema.get("additionalProperties", not schema.get("properties")) is not False
+        or "patternProperties" in schema
+    ):
+        return True
+    parts = [schema.get("items", True)] if kind == "array" else []
+    # ``StructuredDict`` refuses a schema with a wrong form.
+    for key in ("properties", "$defs", "definitions"):
+        if isinstance(named := schema.get(key), Mapping):
+            parts += named.values()
+    for key in ("anyOf", "oneOf", "allOf"):
+        if isinstance(listed := schema.get(key), list):
+            parts += listed
+    return any(_open(part) for part in parts)
 
 
 def _json(text: str) -> Any:
@@ -292,9 +338,7 @@ class Turns:
             await asyncio.to_thread(self._briefs.show, item.id, basis.brief)
         run = await self._tries(basis, turn, text, history)
         if run.error is not None:
-            # No call worked: the saved history stays.
-            asked = [*history, ModelRequest(parts=[UserPromptPart(text)])]
-            await self._failed(answer, turn, run, asked)
+            await self._failed(answer, turn, run, text, history)
             return
         self.chats += 1
         said = run.said
@@ -304,7 +348,7 @@ class Turns:
             if said is None:
                 if not lost:
                     return
-                said, note = Post(""), ""
+                said = Post("")
             answer.take(said.text)
             said = replace(said, text=answer.whole(note, lost))
             await self._finish(answer, item, said)
@@ -321,7 +365,8 @@ class Turns:
     ) -> ChatRun:
         """Run a turn. When the provider refuses its first call, the saved
         history can be the cause, and then each later turn would fail too. So
-        try a smaller one, at most two times. No tool ran before such a try."""
+        try the histories of ``smaller``, at most three. No tool ran before such
+        a try."""
         output = REPLY_OUTPUT if turn.reply else QUIET_OUTPUT
         more = smaller(history)
         past, lost = history, ""
@@ -333,11 +378,14 @@ class Turns:
                         basis, turn, text, past, output=output, seen=seen
                     )
                 except Exception as err:
-                    if not more or not _history_refused(err):
-                        return ChatRun(None, seen, lost, err)
+                    # ``BlockedError`` with such a status: no call of the run
+                    # worked.
+                    blocked = isinstance(err, BlockedError)
+                    if not (more and blocked and _content_refused(err)):
+                        return ChatRun(None, seen, past, lost, err)
                     log.warning("try a smaller chat history: %s", err)
                 else:
-                    return ChatRun(said, messages, lost)
+                    return ChatRun(said, messages, past, lost)
             past, lost = more.pop(0)
 
     async def _failed(
@@ -345,10 +393,14 @@ class Turns:
         answer: Answer,
         turn: Turn,
         run: ChatRun,
-        asked: list[ModelMessage],
+        text: str,
+        history: list[ModelMessage],
     ) -> None:
-        """End a turn that failed. ``asked`` is the history with the prompt of
-        the turn. Raise the error when the item must come again."""
+        """End a turn that failed. ``text`` is its prompt, and ``history`` is
+        the saved history. Raise the error when the item must come again.
+
+        The new history never has the content that the provider refused: each
+        later turn would send it again."""
         err = run.error
         assert err is not None  # noqa: S101 - only such a run comes here
         unused = _unused(turn, run.messages)
@@ -359,13 +411,22 @@ class Turns:
             # The same, and the item waits for its model.
             raise err
         failure = f"I could not finish this. Cause: {cause_of(err)}."
-        past, lost = (asked, "") if unused else (run.messages, run.lost)
-        note = await self._save(after_failure(past, failure), lost)
+        refused = _content_refused(err)
+        kept, lost, ending = run.messages, run.lost, failure
+        if unused:
+            # No call worked: the saved history stays.
+            if refused:
+                text = NO_PROMPT.format(kind=turn.item.kind, id=turn.item.id)
+            kept, lost = [*history, _asked(text)], ""
+        elif refused:
+            kept = [*run.past, _asked(text)]
+            ending = f"{failure} {NO_OUTPUTS}"
+        note = await self._save(after_failure(kept, ending), lost)
         if not turn.reply or isinstance(err, ChannelError):
             raise err
         log.warning("the turn of %s failed: %r", turn.item.id, err)
-        text = answer.whole(failure, note, self._history.lost)
-        await self._finish(answer, turn.item, Post(text))
+        post = Post(answer.whole(failure, note, self._history.lost))
+        await self._finish(answer, turn.item, post)
 
     async def settle(self, item: Item) -> None:
         """Call it when ``item`` ended: its turn checked the brief."""
@@ -457,12 +518,15 @@ class Turns:
                 return
 
 
-def _history_refused(err: Exception) -> bool:
-    """True when the saved history can be the cause of ``err``. No call of the
-    run worked, so no tool ran."""
-    return (
-        isinstance(err, BlockedError) and err.refused and err.status in HISTORY_REFUSED
-    )
+def _content_refused(err: Exception) -> bool:
+    """True when the content of the call can be the cause of ``err``."""
+    if isinstance(err, BlockedError):
+        return err.status in CONTENT_REFUSED
+    return isinstance(err, ModelHTTPError) and err.status_code in CONTENT_REFUSED
+
+
+def _asked(text: str) -> ModelRequest:
+    return ModelRequest(parts=[UserPromptPart(text)])
 
 
 def _unused(turn: Turn, seen: Sequence[ModelMessage]) -> bool:

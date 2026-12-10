@@ -14,5 +14,10 @@
   now the real cost, not an estimate. The record of a model call of a machine
   now has the error that a provider sends inside an open stream.
 - When the provider refuses the saved chat history of the default agent of a
-  machine, the agent continues with a smaller or a new history. It tells the
-  operator once. Before, each later turn failed.
+  machine, the agent continues with a smaller history, or with a new one when
+  nothing else works. It tells the operator once what it lost. Before, each
+  later turn failed. A message or a tool output that the provider refuses does
+  not stay in the history.
+- An invocation of a machine agent with an Anthropic model now gets a real
+  result for a result schema that does not name its properties. Newer models
+  could return only an empty object.
