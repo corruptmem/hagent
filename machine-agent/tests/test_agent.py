@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import errno
 import json
 import os
 from collections.abc import AsyncIterator, Callable
@@ -357,7 +358,270 @@ async def test_a_stop_gives_the_open_items_back(settings: Settings) -> None:
     assert (last.path, last.body) == (f"/inbox/{item}/lease", {"seconds": 30})
 
 
+def _no_space(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Each write fails after a part of the file, as on a full disk."""
+
+    def write(path: Path, data: bytes) -> int:
+        with path.open("wb") as out:
+            out.write(data[:1])
+        raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC), str(path))
+
+    monkeypatch.setattr(Path, "write_bytes", write)
+
+
+async def test_a_full_disk_does_not_stop_the_answer(
+    settings: Settings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    History(settings.state).save([ModelRequest(parts=[UserPromptPart("old")])])
+    _no_space(monkeypatch)
+    # The ack gets lost too: the memory still knows that the item ended.
+    fake = FakeChannel(lost_acks=1)
+    item = fake.put("message", {"text": "Hi"})
+    model = await _do(settings, fake, lambda *_: "Hello.", item)
+    assert len(model.seen) == 1
+    (message,) = fake.posted()
+    assert message["text"] == (
+        "Hello.\n\nI could not save the chat history: No space left on device."
+        " My next turn does not know this one."
+    )
+    # The old history stays, and a part of a file uses no space.
+    assert _prompts(History(settings.state).load()) == ["old"]
+    assert list(settings.state.rglob("*.tmp")) == []
+
+    # A failure still names its own cause.
+    second = fake.put("message", {"text": "Again"})
+    await _do(settings, fake, lambda *_: ModelHTTPError(500, "m", None), second)
+    text = fake.posted()[-1]["text"]
+    assert "the model call failed (500)" in text
+    assert "No space left on device" in text
+
+    # The work of a trigger is done too: no second run.
+    third = fake.put("trigger", {"trigger": {}}, cause="schedule")
+    model = await _do(settings, fake, lambda *_: "Nothing.", third)
+    assert len(model.seen) == 1
+    assert len(fake.posted()) == 2
+
+
+async def test_a_lost_response_gives_no_second_answer(settings: Settings) -> None:
+    fake = FakeChannel(page=1)
+    other = fake.channel()
+    item = fake.put("message", {"text": "Hi"})
+
+    def script(_messages: list[ModelMessage], _info: AgentInfo) -> Reply:
+        # These messages are no answer, and the answer is on a later page.
+        other.post("Not the answer.")
+        other.step("A step", started_by=item)
+        fake.lost_posts = 1
+        return "Hello."
+
+    model = await _do(settings, fake, script, item)
+    assert len(model.seen) == 1
+    assert [m["text"] for m in fake.posted()] == ["Not the answer.", "Hello."]
+
+
+async def test_a_ready_answer_waits_for_the_channel(settings: Settings) -> None:
+    """An outage longer than the tries of a post, with a restart of the agent
+    in it, gives one run and one answer."""
+    fake = FakeChannel()
+    item = fake.put("message", {"text": "Hi"})
+
+    def script(_messages: list[ModelMessage], _info: AgentInfo) -> Reply:
+        fake.down = 1000
+        return "Hello."
+
+    model = FakeModel(script)
+    ready = settings.state / "ready-answers.json"
+    async with _running(settings, fake, model):
+        await _until(lambda: 0 < fake.down < 990 and ready.exists())
+    assert fake.posted() == []
+    assert json.loads(ready.read_bytes()) == {item: "Hello."}
+
+    fake.down = 0
+    fake.items[item]["state"] = "queued"
+    later = await _do(settings, fake, lambda *_: "never", item)
+    assert (len(model.seen), len(later.seen)) == (1, 0)
+    assert [(m["text"], m["in_reply_to"]) for m in fake.posted()] == [("Hello.", item)]
+    assert json.loads(ready.read_bytes()) == {}
+
+
+async def test_a_crash_after_the_post_gives_no_second_answer(
+    settings: Settings,
+) -> None:
+    fake = FakeChannel()
+    item = fake.put("message", {"text": "Hi"}, attempt=1)
+    fake.channel().post("Hello.", in_reply_to=item)
+    model = await _do(settings, fake, lambda *_: "never", item)
+    assert model.seen == []
+    assert len(fake.posted()) == 1
+
+
+SPENT = ModelHTTPError(402, "m", {"error": {"message": "the budget is spent"}})
+
+
+@pytest.fixture
+def _rounds(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(worker, "RENEW_SECONDS", 0.01)
+    monkeypatch.setattr(worker, "PARK_ROUNDS", 2)
+
+
+def _leases(fake: FakeChannel, item: str) -> list[int]:
+    path = f"/inbox/{item}/lease"
+    return [c.body["seconds"] for c in fake.calls if c.path == path]
+
+
+@pytest.mark.usefixtures("_rounds")
+@pytest.mark.parametrize("change", ["day", "budget", "model"])
+async def test_an_item_waits_for_the_budget_or_a_model(
+    settings: Settings, change: str
+) -> None:
+    fake = FakeChannel()
+    budget = {"daily_usd": 0.5, "day_ends": "2026-12-11T00:00:00+00:00"}
+    fake.facts["budget"] = budget
+    if change == "model":
+        fake.facts["chat_model"]["problem"] = "the provider is not set up"
+    model = FakeModel(lambda *_: SPENT)
+    data = {"decision": "approved"}
+    first = fake.put("request_decision", data, cause="request")
+    # More items than the agent holds at one time.
+    others = [fake.put("peer", {"text": f"{n}"}) for n in range(worker.MAX_HELD + 2)]
+    async with _running(settings, fake, model):
+        await _until(lambda: all(_leases(fake, i).count(600) > 2 for i in others))
+        # One run found the cause. The others wait with no run.
+        assert len(model.seen) == (0 if change == "model" else 1)
+        # The operator still gets an answer.
+        message = fake.put("message", {"text": "Hi"})
+        await _until(lambda: fake.state(message) == "acked")
+        assert "I could not finish this" in fake.posted()[0]["text"]
+
+        model.script = lambda *_: "Done."
+        model.seen.clear()
+        if change == "day":
+            budget["day_ends"] = "2026-12-12T00:00:00+00:00"
+        elif change == "budget":
+            budget["daily_usd"] = 2.0
+        else:
+            fake.facts["chat_model"]["problem"] = None
+        await _until(lambda: all(fake.state(i) == "acked" for i in (first, *others)))
+    # No read took the items again, so the wait cost no attempt.
+    assert {fake.items[i]["attempt"] for i in (first, *others)} == {1}
+    prompts = [_prompts(seen)[-1] for seen in model.seen]
+    assert len(prompts) == len(others) + 1
+    assert first in prompts[0]
+    assert "attempt 2" in prompts[0]
+    assert "attempt" not in prompts[1]
+    assert len(fake.posted()) == 1
+
+
+@pytest.mark.usefixtures("_rounds")
+async def test_the_waiting_ticks_of_one_trigger_become_one_turn(
+    settings: Settings,
+) -> None:
+    fake = FakeChannel()
+    model = FakeModel(lambda *_: SPENT)
+
+    def tick(name: str, value: int) -> str:
+        data = {"trigger": {"schedule_id": name}, "data": {"value": value}}
+        return fake.put("trigger", data, cause="schedule")
+
+    async with _running(settings, fake, model):
+        ticks = []
+        for n in range(3):
+            ticks.append(tick("a", n))
+            await _until(lambda: 600 in _leases(fake, ticks[-1]))
+        other = tick("b", 7)
+        await _until(lambda: 600 in _leases(fake, other))
+        await _until(lambda: [fake.state(i) for i in ticks[:2]] == ["acked"] * 2)
+        assert fake.state(ticks[2]) == "leased"
+        model.script = lambda *_: "Done."
+        model.seen.clear()
+        fake.facts["budget"] = {"daily_usd": 9.0}
+        await _until(lambda: fake.state(ticks[2]) == fake.state(other) == "acked")
+    prompts = [_prompts(seen)[-1] for seen in model.seen]
+    assert len(prompts) == 2
+    assert '"count": 3' in prompts[0]
+    assert '"value": 2' in prompts[0]
+    assert '"value": 7' in prompts[1]
+
+
+@pytest.mark.usefixtures("_rounds")
+async def test_a_stop_gives_the_waiting_items_back(settings: Settings) -> None:
+    fake = FakeChannel()
+    item = fake.put("trigger", {"trigger": {}}, cause="schedule")
+    async with _running(settings, fake, FakeModel(lambda *_: SPENT)):
+        await _until(lambda: 600 in _leases(fake, item))
+    assert _leases(fake, item)[-1] == 30
+    # The model never ran, so the chat history has no failed turn.
+    assert History(settings.state).load() == []
+
+
 # --------------------------------------------------------------- other kinds
+
+
+async def test_an_answer_names_its_question(settings: Settings) -> None:
+    """Code of the agent asked the question, so the history has no question."""
+    fake = FakeChannel()
+    channel = fake.channel()
+    asked = channel.ask("Fill the <big> tank now?", ["Yes", "Later"], title="Tank")
+    data = {"message_id": asked.id, "choice": {"id": "choice-1", "label": "Yes"}}
+    item = fake.put("answer", data, cause_text="Answer to 'Tank'")
+    model = await _do(settings, fake, lambda *_: "I fill it.", item)
+    (text,) = _prompts(model.seen[0])
+    assert "Answer to 'Tank'" in text
+    assert "Fill the \\u003cbig> tank now?" in text
+    assert '"Later"' in text
+    assert text.endswith(f"The operator answers your question {asked.id}: Yes")
+    assert fake.posted()[-1]["in_reply_to"] == item
+
+    # A question that is gone still has its title.
+    data = {"message_id": "post-gone", "choice": {"id": "a", "label": "No"}}
+    second = fake.put("answer", data, cause_text="Answer to 'Pump'")
+    model = await _do(settings, fake, lambda *_: "Fine.", second)
+    assert "Answer to 'Pump'" in _prompts(model.seen[0])[-1]
+
+
+async def test_a_decision_and_a_new_definition_run_to_the_ack(
+    settings: Settings,
+) -> None:
+    _metadata(settings.metadata, trusted=True)
+    fake = FakeChannel()
+    granted = {"read": {"entities": ["sensor.outdoor"], "domains": []}}
+    decision = fake.put(
+        "request_decision",
+        {
+            "request_id": "req-1",
+            "decision": "approved",
+            "note": "Only for the greenhouse.",
+            "granted": granted,
+        },
+        cause="request",
+        cause_text="The operator approved the request",
+    )
+    model = await _do(settings, fake, lambda *_: "Noted.", decision)
+    assert "Keep the house warm." in (model.info[0].instructions or "")
+    (text,) = _prompts(model.seen[0])
+    frame, _, after = text.partition("</data>")
+    assert '<data source="request_decision">' in frame
+    assert "The operator approved the request" in frame
+    assert "sensor.outdoor" in frame
+    # The note is text of the operator, not data.
+    assert "greenhouse" not in frame
+    assert after.endswith("Only for the greenhouse.")
+
+    (settings.metadata / ".gen-1" / "brief.md").write_text("Keep the house cool.")
+    event = {"event": "definition_changed", "version": 2}
+    changed = fake.put(
+        "wake",
+        {**event, "fields": ["operator_instructions"]},
+        cause="app",
+        cause_text="The definition changed",
+    )
+    model = await _do(settings, fake, lambda *_: "Understood.", changed)
+    assert "definition_changed" in _prompts(model.seen[0])[-1]
+    instructions = model.info[0].instructions or ""
+    assert "Keep the house cool." in instructions
+    assert "warm" not in instructions
+    # Nobody waits for a text.
+    assert fake.posted() == []
 
 
 async def test_a_trigger_posts_only_what_the_model_posts(settings: Settings) -> None:

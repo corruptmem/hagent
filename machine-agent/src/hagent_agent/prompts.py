@@ -57,11 +57,21 @@ def _message(item: Item) -> list[str]:
     return [*parts, str(data.get("text") or "")]
 
 
-def _answer(item: Item) -> list[str]:
+def _answer(item: Item, question: Mapping[str, Any] | None) -> list[str]:
+    """The history does not always hold the question: code of the agent can
+    ask it, and the history bound can drop it."""
     data = item.data
+    asked: dict[str, Any] = {"cause_text": item.cause_text}
+    if question is not None:
+        asked |= {k: question.get(k) for k in ("title", "text")}
+        choices = question.get("choices") or ()
+        asked["choices"] = [c.get("label") for c in choices]
     choice = data.get("choice")
     label = choice.get("label") if isinstance(choice, Mapping) else choice
-    parts = [f"The operator answers your question {data.get('message_id')}: {label}"]
+    parts = [
+        "Your question:\n" + frame("question", asked),
+        f"The operator answers your question {data.get('message_id')}: {label}",
+    ]
     if text := data.get("text"):
         parts.append(str(text))
     return parts
@@ -75,16 +85,32 @@ def _invocation(item: Item) -> list[str]:
     return parts
 
 
-def prompt(item: Item, now: datetime | None = None) -> str:
-    """The user prompt of ``item``."""
+def _other(item: Item) -> list[str]:
+    data = dict(item.data)
+    # The operator writes the note of a decision, so it is not only data.
+    note = data.pop("note", None) if item.kind == "request_decision" else None
+    parts = [frame(item.kind, {"cause_text": item.cause_text, **data})]
+    if note:
+        parts.append(f"The operator writes about this decision:\n{note}")
+    return parts
+
+
+def prompt(
+    item: Item,
+    now: datetime | None = None,
+    *,
+    question: Mapping[str, Any] | None = None,
+) -> str:
+    """The user prompt of ``item``. ``question`` is the message that an
+    ``answer`` item answers."""
     parts = [_head(item, now or datetime.now(UTC))]
     match item.kind:
         case "message":
             parts += _message(item)
         case "answer":
-            parts += _answer(item)
+            parts += _answer(item, question)
         case "invocation":
             parts += _invocation(item)
         case _:
-            parts.append(frame(item.kind, {"cause_text": item.cause_text, **item.data}))
+            parts += _other(item)
     return "\n\n".join(p for p in parts if p)

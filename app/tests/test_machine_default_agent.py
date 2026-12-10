@@ -169,6 +169,10 @@ async def test_the_agent_answers_from_the_inbox_and_its_trace_links(
     assert answer["text"] == ANSWER.strip()
     assert (answer["in_reply_to"], answer["state"]) == (item.id, "final")
 
+    # The agent looks for an earlier answer with this read.
+    _, raw, _ = await env.call("GET", f"/messages?after={item.id}&limit=200")
+    assert [m["id"] for m in json.loads(raw)["messages"]] == [step["id"], answer["id"]]
+
     trace = await env.trace(item.trace_id)
     (root,) = trace["spans"]
     assert root["name"] == f"hagent.inbox_item {item.id}"
@@ -204,12 +208,20 @@ async def test_the_agent_replies_to_an_answer_and_ends_an_invocation(
         return _json(200, _chat_reply())
 
     env.upstream.reply = reply
+    question = {
+        "text": "Is the tank full?",
+        "title": "Tank",
+        "choices": [{"id": "a", "label": "Yes"}, {"id": "b", "label": "No"}],
+    }
+    status, raw, _ = await env.call("POST", "/messages", question)
+    assert status == 201
+    asked_id = json.loads(raw)["id"]
     put = await env.inbox.put(
         A,
         "answer",
         "operator",
         "Answer",
-        {"message_id": "post-1", "choice": {"id": "a", "label": "Yes"}},
+        {"message_id": asked_id, "choice": {"id": "a", "label": "Yes"}},
     )
     assert put.item is not None
     asked = await env.inbox.put(
@@ -229,10 +241,13 @@ async def test_the_agent_replies_to_an_answer_and_ends_an_invocation(
     async with _agent(python, env.folder, tmp_path):
         await _until(ended)
     _, raw, _ = await env.call("GET", "/messages")
-    replies = [m for m in json.loads(raw)["messages"] if m["role"] == "agent"]
+    replies = [m for m in json.loads(raw)["messages"] if m["in_reply_to"]]
+    replies = [m for m in replies if m["role"] == "agent"]
     assert [(m["text"], m["in_reply_to"]) for m in replies] == [
         ("Thank you.", put.item.id)
     ]
     # ``acked`` of an invocation means that the channel took its result.
     # One call for each item: no item ran twice.
     assert len(env.upstream.seen) == 2
+    # The prompt holds the text of the question from the channel.
+    assert any(b"Is the tank full?" in r.content for r in env.upstream.seen)

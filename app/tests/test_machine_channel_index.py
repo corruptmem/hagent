@@ -98,15 +98,17 @@ async def test_self_lists_only_the_routes_that_run() -> None:
 
 def _paths(text: str) -> Iterator[str]:
     """Each channel path in the instructions: after the address of the
-    channel, and after an HTTP method."""
+    channel, after an HTTP method, and in a call of an HTTP client."""
     yield from re.findall(_CHANNEL + r"(/[\w/<>.-]*)", text)
     yield from re.findall(r"\b(?:GET|POST|PUT|PATCH|DELETE) (/[\w/<>.-]*)", text)
+    yield from re.findall(r"\.(?:get|post|put|patch|delete)\(\"(/[\w/<>.-]*)", text)
 
 
 async def test_the_instructions_name_only_routes_that_exist() -> None:
     text = INSTRUCTIONS.read_text()
     found = {p.rstrip("/.") for p in _paths(text)}
     assert "/self" in found
+    assert set(_paths('http.get("/ha/api/states").json()')) == {"/ha/api/states"}
     patterns = [
         re.compile(re.sub(r"<\w+>", "[^/]+", r["path"].rstrip("/")) + "$")
         for r in await _routes()

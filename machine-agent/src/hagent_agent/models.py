@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
+from dataclasses import dataclass
 from typing import Any
 
 import httpx2
@@ -19,6 +20,38 @@ from hagent_agent.settings import Settings
 
 class NoModelError(Exception):
     """The agent has no model for a run. The text names the cause."""
+
+
+class BlockedError(Exception):
+    """No model call works now: the budget is spent, or the agent has no
+    callable chat model. A new try is useless until ``state`` changes."""
+
+    def __init__(self, cause: str, state: CallState) -> None:
+        super().__init__(cause)
+        self.state = state
+
+
+@dataclass(frozen=True, slots=True)
+class CallState:
+    """What decides if a model call can work. ``day_ends`` changes when a new
+    budget day starts."""
+
+    model: str
+    problem: str | None
+    daily_usd: float | None
+    day_ends: str | None
+
+
+def call_state(settings: Settings, facts: Mapping[str, Any]) -> CallState:
+    """The state in ``facts`` (``GET /self``)."""
+    problem = None
+    try:
+        model = model_key(settings, facts)
+    except NoModelError as err:
+        model, problem = "", str(err)
+    budget = facts.get("budget")
+    budget = budget if isinstance(budget, Mapping) else {}
+    return CallState(model, problem, budget.get("daily_usd"), budget.get("day_ends"))
 
 
 async def _send_trace(request: httpx2.Request) -> None:

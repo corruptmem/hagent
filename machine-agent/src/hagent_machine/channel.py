@@ -292,6 +292,33 @@ class Channel:
     def message(self, message_id: str) -> Message:
         return self._to_message(self.call("GET", f"/messages/{message_id}"))
 
+    def messages(
+        self, after: str | None = None, limit: int = 200
+    ) -> tuple[list[Message], str | None]:
+        """One page of the chat, oldest first, and the ``after`` of the next
+        page. ``after`` is the ID of a message or of an inbox item."""
+        params = _without_none({"after": after, "limit": limit})
+        data = self.call("GET", "/messages", params=params)
+        return [self._to_message(m) for m in data["messages"]], data.get("next")
+
+    def reply_to(self, item_id: str) -> Message | None:
+        """The final message of this agent that answers the inbox item
+        ``item_id``. Use it before a second post: the channel can have taken
+        the first one although its response got lost."""
+        after: str | None = item_id
+        while after is not None:
+            found, after = self.messages(after)
+            for message in found:
+                raw = message.raw
+                if (
+                    raw.get("in_reply_to") == item_id
+                    and raw.get("role") == "agent"
+                    and raw.get("kind") == "text"
+                    and message.state == "final"
+                ):
+                    return message
+        return None
+
     # ------------------------------------------------------------- inbox
 
     def read(

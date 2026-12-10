@@ -12,7 +12,6 @@ import asyncio
 import logging
 import time
 from collections.abc import AsyncIterable, Callable
-from typing import Any
 
 from pydantic_ai.messages import (
     AgentStreamEvent,
@@ -49,16 +48,19 @@ async def must_arrive[T](call: Callable[[], T]) -> T:
     return await asyncio.to_thread(call)
 
 
-def _cut(text: str) -> str:
-    return text if len(text) <= MAX_TEXT else text[: MAX_TEXT - len(CUT)] + CUT
+def _cut(text: str, limit: int = MAX_TEXT) -> str:
+    return text if len(text) <= limit else text[: limit - len(CUT)] + CUT
 
 
 class Answer:
-    """The answer to the item ``item_id``."""
+    """The answer to the item ``item_id``. ``again`` is true when an earlier
+    attempt can have posted the answer."""
 
-    def __init__(self, channel: Channel, item_id: str) -> None:
+    def __init__(self, channel: Channel, item_id: str, *, again: bool = False) -> None:
         self._channel = channel
         self._item = item_id
+        # True when the chat can hold the final answer already.
+        self._unsure = again
         # One text for each text part of the run. The answer joins them, so
         # no text that the model wrote for the operator gets lost.
         self._parts: list[str] = []
@@ -104,17 +106,33 @@ class Answer:
             # The final message holds the whole text in any case.
             log.info("the draft did not grow: %s", err)
 
-    async def finish(self, extra: str = "") -> str:
-        """Post the final answer. ``extra`` goes after the text of the model.
-        Return the text."""
-        text = _cut("\n\n".join(t for t in (self.text, extra) if t) or "Done.")
+    def whole(self, *extra: str) -> str:
+        """The text of the final answer. ``extra`` goes after the text of the
+        model, also when the app cuts a long text."""
+        tail = "\n\n".join(t for t in extra if t)
+        if not tail:
+            return _cut(self.text or "Done.")
+        text = _cut(self.text, MAX_TEXT - len(tail) - 2)
+        return f"{text}\n\n{tail}" if text else tail
+
+    async def posted(self) -> bool:
+        """True when an earlier attempt posted the final answer."""
+        if not self._unsure:
+            return False
+        return await must_arrive(lambda: self._channel.reply_to(self._item)) is not None
+
+    async def finish(self, text: str) -> None:
+        """Post ``text`` as the final answer, one time."""
         draft = self._draft
         if draft is None or not await self._finish_draft(draft, text):
             await must_arrive(lambda: self._post(text))
-        return text
 
-    def _post(self, text: str) -> Any:
-        return self._channel.post(text, in_reply_to=self._item, started_by=self._item)
+    def _post(self, text: str) -> None:
+        # A call that failed can have arrived: its response got lost.
+        if self._unsure and self._channel.reply_to(self._item) is not None:
+            return
+        self._unsure = True
+        self._channel.post(text, in_reply_to=self._item, started_by=self._item)
 
     async def _finish_draft(self, draft: Draft, text: str) -> bool:
         """Make the draft final. Return false when the app closed it."""

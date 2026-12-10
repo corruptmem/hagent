@@ -7,7 +7,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-10 01:39'
-updated_date: '2026-12-10 14:56'
+updated_date: '2026-12-10 15:15'
 labels:
   - machine
 dependencies:
@@ -46,6 +46,8 @@ Change the default agent of the machine image for ADR docs/decisions/2026-12-10-
 9. Image: both packages, unit, defaults, /hagent, /root/AGENTS.md, IMAGE_VERSION 2. Local build with Docker.
 10. Tests: machine-agent unit tests with a fake channel; app/tests end-to-end test that runs the real agent process against the real channel, inbox and trace store with a fake provider; live tests back in test_machine_incus.py.
 11. Documents: design-machine 3.5, 5.4, 5.11.6, 18.7; changes/TASK-210.19.md; VM steps for AC 2 and AC 4 in the notes.
+
+12. Fix round after the review: deploy/machine/update-agent.sh with a dry run; an answer survives a failed save, a lost response and a long outage; the prompt of an answer names its question; an item with no budget or no model waits with a renewed lease; remove AG-UI from the app dependencies; tests for request_decision and definition_changed; new VM steps.
 <!-- SECTION:PLAN:END -->
 
 ## Implementation Notes

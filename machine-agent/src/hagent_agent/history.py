@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 import logging
 import os
 from collections.abc import Sequence
 from dataclasses import replace
 from pathlib import Path
+from typing import Any
 
 from pydantic import ValidationError
 from pydantic_ai.messages import (
@@ -24,14 +26,42 @@ from pydantic_ai.messages import (
 log = logging.getLogger(__name__)
 # The ended items that the agent remembers.
 MAX_ENDED = 500
+# The ready answers that the agent keeps.
+MAX_READY = 20
 
 
 def _write(path: Path, data: bytes) -> None:
-    """Write with an atomic rename."""
+    """Write with an atomic rename. A failure keeps the old file and frees
+    the space of the new one."""
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     tmp = path.with_suffix(".tmp")
-    tmp.write_bytes(data)
-    os.replace(tmp, path)  # noqa: PTH105 - atomic rename
+    try:
+        tmp.write_bytes(data)
+        os.replace(tmp, path)  # noqa: PTH105 - atomic rename
+    except OSError:
+        with contextlib.suppress(OSError):
+            tmp.unlink(missing_ok=True)
+        raise
+
+
+def _read_json(path: Path) -> Any:
+    """The JSON value of ``path``, or ``None``."""
+    try:
+        return json.loads(path.read_bytes())
+    except FileNotFoundError:
+        return None
+    except ValueError:
+        log.warning("%s does not parse; the agent starts a new one", path)
+        return None
+
+
+def _try_write(path: Path, value: Any) -> None:
+    """Write ``value`` as JSON. A full disk must not stop the agent: the
+    process still has the value in its memory."""
+    try:
+        _write(path, json.dumps(value).encode())
+    except OSError as err:
+        log.warning("cannot write %s: %s", path, err)
 
 
 class History:
@@ -102,18 +132,40 @@ class EndedItems:
 
     def __init__(self, folder: Path) -> None:
         self._path = folder / "ended-items.json"
-        self._ids: list[str] = []
-        try:
-            found = json.loads(self._path.read_bytes())
-            self._ids = [str(i) for i in found]
-        except FileNotFoundError:
-            pass
-        except (ValueError, TypeError):
-            log.warning("%s does not parse; the agent starts a new one", self._path)
+        found = _read_json(self._path)
+        self._ids = [str(i) for i in found] if isinstance(found, list) else []
 
     def __contains__(self, item_id: str) -> bool:
         return item_id in self._ids
 
     def add(self, item_id: str) -> None:
         self._ids = [*self._ids, item_id][-MAX_ENDED:]
-        _write(self._path, json.dumps(self._ids).encode())
+        _try_write(self._path, self._ids)
+
+
+class ReadyAnswers:
+    """The answers that are ready but not in the chat yet, by item ID. When
+    the channel is away for a long time, the item comes back. The agent then
+    posts the ready answer and does not run the turn again."""
+
+    def __init__(self, folder: Path) -> None:
+        self._path = folder / "ready-answers.json"
+        found = _read_json(self._path)
+        self._texts: dict[str, str] = (
+            {str(k): str(v) for k, v in found.items()}
+            if isinstance(found, dict)
+            else {}
+        )
+
+    def get(self, item_id: str) -> str | None:
+        return self._texts.get(item_id)
+
+    def add(self, item_id: str, text: str) -> None:
+        # An item that the app gave up never comes back: drop the oldest.
+        kept = list(self._texts.items())[-(MAX_READY - 1) :]
+        self._texts = {**dict(kept), item_id: text}
+        _try_write(self._path, self._texts)
+
+    def remove(self, item_id: str) -> None:
+        if self._texts.pop(item_id, None) is not None:
+            _try_write(self._path, self._texts)

@@ -29,7 +29,9 @@ class Call:
 @dataclass
 class FakeChannel:
     """``down`` makes the next calls fail with a transport error.
-    ``refuse`` maps ``"METHOD /path"`` to a status and a code."""
+    ``refuse`` maps ``"METHOD /path"`` to a status and a code. ``lost_posts``
+    final messages arrive, but their responses get lost. ``page`` is the size
+    of a page of ``GET /messages``."""
 
     facts: dict[str, Any] = field(
         default_factory=lambda: {
@@ -44,6 +46,8 @@ class FakeChannel:
     refuse: dict[str, tuple[int, str]] = field(default_factory=dict)
     down: int = 0
     lost_acks: int = 0
+    lost_posts: int = 0
+    page: int = 200
 
     def __post_init__(self) -> None:
         self._lock = threading.Lock()
@@ -80,7 +84,7 @@ class FakeChannel:
 
     def handle(self, request: httpx2.Request) -> httpx2.Response:
         path = request.url.path
-        body = json.loads(request.content) if request.content else None
+        body: Any = json.loads(request.content) if request.content else None
         with self._lock:
             if self.down:
                 self.down -= 1
@@ -94,12 +98,36 @@ class FakeChannel:
                 return _error(*refused)
             if path == "/inbox":
                 found = self._read(int(request.url.params["limit"]))
+            elif (request.method, path) == ("GET", "/messages"):
+                return self._chat(request.url.params.get("after"))
             else:
-                return self._route(request.method, path, body)
+                answer = self._route(request.method, path, body)
+                posted = (request.method, path) == ("POST", "/messages")
+                if (
+                    self.lost_posts
+                    and posted
+                    and "kind" not in body
+                    and not body.get("draft")
+                ):
+                    self.lost_posts -= 1
+                    msg = "the response got lost"
+                    raise httpx2.ReadError(msg, request=request)
+                return answer
         if not found:
             # The real channel waits. A short wait keeps the test loop calm.
             time.sleep(0.01)
         return _json({"items": found, "queued": 0, "dropped": 0})
+
+    def _chat(self, after: str | None) -> httpx2.Response:
+        """The messages of the agent after a message or an inbox item."""
+        found = list(self.messages.values())
+        if after in self.messages:
+            found = found[list(self.messages).index(after) + 1 :]
+        elif after is not None and after not in self.items:
+            return _error(404, "not_found")
+        page = found[: self.page]
+        more = len(found) > len(page)
+        return _json({"messages": page, "next": page[-1]["id"] if more else None})
 
     def _read(self, limit: int) -> list[dict[str, Any]]:
         found = [i for i in self.items.values() if i["state"] == "queued"][:limit]
@@ -118,11 +146,14 @@ class FakeChannel:
             case "POST", ["messages"]:
                 ident = f"post-{len(self.messages):032x}"
                 state = "draft" if body.get("draft") else "final"
-                self.messages[ident] = {"notice": "none", **body, "id": ident}
+                base = {"role": "agent", "kind": "text", "notice": "none"}
+                self.messages[ident] = {**base, **body, "id": ident}
                 self.messages[ident]["state"] = state
                 return _json(self.messages[ident], 201)
             case "PATCH", ["messages", ident]:
                 return self._patch(self.messages[ident], body)
+            case "GET", ["messages", ident] if ident not in self.messages:
+                return _error(404, "not_found")
             case "GET", ["messages", ident]:
                 return _json(self.messages[ident])
             case "POST", ["inbox", "ack"]:
