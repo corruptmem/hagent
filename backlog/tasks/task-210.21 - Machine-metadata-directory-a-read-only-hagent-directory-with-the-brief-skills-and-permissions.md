@@ -7,7 +7,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-10 02:50'
-updated_date: '2026-12-10 13:56'
+updated_date: '2026-12-10 14:09'
 labels:
   - machine
 dependencies: []
@@ -92,4 +92,6 @@ VM fix round (2026-12-10). All of app/tests/test_machine_incus.py passes on the 
 - The full-disk test failed in two VM runs after fix 1. The cause is the known qgroup limit of D3 (see TASK-210.8): a test run leaves the btrfs qgroups of the pool inconsistent, and then no disk limit holds. The test now runs before the revert test and checks the qgroup state first. A second run in the same hour fails at this check until the host timer repairs the state.
 - Open: the removal of a version can turn off the disk limit of every machine for up to one hour in production too. This needs a decision on a follow-up task.
 - Open: AC 5 (needs TASK-210.19).
+
+2026-12-10: Incus fix merged (a675b85e). test_machine_incus.py 24 passed on the VM. Follow-up TASK-210.32 (qgroups after a revert). AC 5 waits for TASK-210.19.
 <!-- SECTION:NOTES:END -->

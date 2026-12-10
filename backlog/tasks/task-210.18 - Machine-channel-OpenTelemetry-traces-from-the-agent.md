@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-10 01:39'
-updated_date: '2026-12-10 13:44'
+updated_date: '2026-12-10 14:09'
 labels:
   - machine
   - observability
@@ -74,4 +74,6 @@ Evidence: app/tests/test_machine_traces.py (64 tests) sends each hostile shape o
 Second fix round after the re-review: S1, S2, N1 and N2 are fixed. main is merged (TASK-210.21). A content attribute with a model message above 4 MiB stays a normal attribute, cut at 8 KiB. This limit alone was not enough: 8 messages of 3.9 MiB still raised the memory by 923 MiB. The decoder now keeps the canonical JSON as UTF-8 bytes and converts one message at a time, and the same request raises it by 348 MiB. A content text past 1,000,000 values ends the parse of the later content texts of the request: 16 such texts now need 0.5 s. loads_bounded accepts a UTF-8 byte order mark, on /llm/ and on /otel/. TASK-210.31 has the four new cases.
 
 Evidence: app/tests/test_machine_traces.py (68 tests) and app/tests/test_json_text.py (23 tests). Measured costs: docs/design-machine.md section 18.6.
+
+2026-12-10: merged into main (d89b918f) after review, two fix rounds and a re-review. Full check green. Follow-up: TASK-210.31 (bounded JSON on the other channel paths). Not deployed (needs TASK-210.19); no real OTel exporter has sent a trace yet.
 <!-- SECTION:NOTES:END -->
