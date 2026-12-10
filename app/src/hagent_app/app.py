@@ -145,6 +145,9 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
     from hagent_app.machine.component import (  # noqa: PLC0415 - import cycle
         MachineComponent,
     )
+    from hagent_app.machine.decisions import (  # noqa: PLC0415 - import cycle
+        RequestDecisions,
+    )
     from hagent_app.machine.trace_api import (  # noqa: PLC0415 - import cycle
         MachineTraceApi,
     )
@@ -632,6 +635,9 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
         MachineChatApi(
             machine,
             chat,
+            # Only this object leads to the decisions of the harness
+            # requests, which write definitions (TASK-210.17).
+            decisions=RequestDecisions(machine, agents.service),
             secrets=inspect_secrets,
             trust_any_peer=pins.trust_any_peer,
         ).routes()

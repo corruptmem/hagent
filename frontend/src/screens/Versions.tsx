@@ -49,6 +49,13 @@ export function Versions({ agentId }: { agentId: string }) {
               return `restore of version ${v.source_version ?? "?"}`;
             if (v.change === "copy")
               return `copy of ${v.source_agent_id ?? "?"} v${v.source_version ?? "?"}`;
+            if (v.note)
+              return (
+                <>
+                  {v.change}
+                  <div className="muted">{v.note}</div>
+                </>
+              );
             return v.change;
           },
         }),

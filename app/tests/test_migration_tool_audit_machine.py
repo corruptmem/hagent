@@ -21,6 +21,7 @@ from hagent_app.storage import Database, connect, migrate
 from hagent_app.storage.migrate import default_source
 from hagent_app.tools.audit import AuditCall, AuditLog
 from helpers.agents import old_agent
+from helpers.migrations import before as source_before
 
 VERSION = 20261209072337
 NOW = "2026-12-09T00:00:00+00:00"
@@ -79,7 +80,8 @@ async def test_the_migration_adds_only_a_flag_column(tmp_path: Path) -> None:
     before_schema = _schema(conn)
     before_root = _rootpage(conn)
 
-    assert VERSION in migrate(conn, default_source())
+    # Only this migration: later ones add columns too.
+    assert VERSION in migrate(conn, source_before(tmp_path, VERSION + 1))
 
     rows = conn.execute("SELECT * FROM tool_audit ORDER BY id").fetchall()
     # The old columns keep their order and values; one column comes last.

@@ -14,6 +14,9 @@ channel. Terms:
   agent, linked to a span of its trace.
 - **Question**: a message with ``choices``. The app pins it. It is open
   until the operator answers it, the agent withdraws it, or it expires.
+- **App card**: a message of the app with the role ``app``: the card of a
+  harness request (``requests.py``). The agent can read it, and cannot
+  pin, unpin or change it.
 - **Operator message**: a ``message`` or ``answer`` item of the inbox. A
   chat read shows it with ``role: operator``.
 
@@ -66,6 +69,10 @@ _POST_ID = re.compile(r"post-([0-9a-f]{32})")
 _TRACEPARENT = re.compile(r"00-([0-9a-f]{32})-([0-9a-f]{16})-[0-9a-f]{2}")
 _FILE_ID = re.compile(r"file-[0-9a-f]{32}")
 NOTIFY = ("normal", "critical")
+_CARD_PIN = (
+    "the app owns the card and the pin of a harness request; withdraw the "
+    "request with DELETE /requests/<id>"
+)
 QUESTION_FIELDS = ("title", "pin", "choices", "expires_at", "notify")
 
 
@@ -163,9 +170,12 @@ def message_json(conn: sqlite3.Connection, row: sqlite3.Row) -> dict[str, Any]:
     trace = None
     if row["trace_id"] is not None:
         trace = {"trace_id": row["trace_id"], "span_id": row["span_id"]}
+    # The card of a harness request is a message of the app (TASK-210.17).
+    card = {} if row["request_id"] is None else {"request_id": row["request_id"]}
     return {
         "id": ident,
-        "role": "agent",
+        "role": "app" if card else "agent",
+        **card,
         "kind": row["kind"],
         "text": row["text"],
         "state": row["state"],
@@ -782,6 +792,8 @@ class Messages:
                 row = None if row_id is None else _row(conn, agent_id, row_id)
                 if row is None:
                     raise MessageError("not_found", f"no message {ident!r}")
+                if row["request_id"] is not None:
+                    raise MessageError("conflict", _CARD_PIN)
                 if row["kind"] == "step":
                     msg = "a step cannot be pinned"
                     raise _bad(msg)
@@ -825,7 +837,9 @@ class Messages:
 
     async def unpin(self, agent_id: str, pin_id: str, by: str) -> bool:
         """Unpin a pin of the agent. The open question of the pin becomes
-        ``withdrawn``. Return False when the pin was not open."""
+        ``withdrawn``. Return False when the pin was not open. The agent
+        cannot unpin an app card. An operator unpin of a card removes only
+        the pin: the request stays open (section 5.10)."""
         now = iso(self.now())
 
         def run(conn: sqlite3.Connection) -> bool:
@@ -836,12 +850,22 @@ class Messages:
                 ).fetchone()
                 if row is None:
                     raise MessageError("not_found", f"no pin {pin_id!r}")
-                changed = pin_store.unpin(conn, agent_id, pin_id, by, now)
                 post = parse_post(row["message_id"])
-                if changed and post is not None:
-                    found = _row(conn, agent_id, post)
-                    if found is not None and found["question_state"] == "open":
-                        _close_question(conn, agent_id, post, "withdrawn", now)
+                found = None if post is None else _row(conn, agent_id, post)
+                if (
+                    by == pin_store.AGENT_UNPIN
+                    and found is not None
+                    and found["request_id"] is not None
+                ):
+                    raise MessageError("conflict", _CARD_PIN)
+                changed = pin_store.unpin(conn, agent_id, pin_id, by, now)
+                if (
+                    changed
+                    and post is not None
+                    and found is not None
+                    and found["question_state"] == "open"
+                ):
+                    _close_question(conn, agent_id, post, "withdrawn", now)
                 return changed
 
         changed = await self._run(run)
@@ -988,6 +1012,66 @@ class Messages:
             ).fetchone()
         )
         return None if row is None else str(row[0])
+
+    # ------------------------------------------------------------ app cards
+
+    @staticmethod
+    def insert_card(  # noqa: PLR0913 - one value for each column
+        conn: sqlite3.Connection,
+        agent_id: str,
+        request_id: str,
+        *,
+        text: str,
+        title: str,
+        traceparent: str | None,
+        now: str,
+    ) -> tuple[str, str]:
+        """Post and pin the app card of a harness request, in the
+        transaction of the caller. Return the row ID of the post and the
+        pin ID. The pin can go over the pin limit of the agent, and does
+        not count against it. The caller then calls ``card_posted``."""
+        ident = pin_store.new_id()
+        trace = parse_traceparent(traceparent)
+        started = _started_by(conn, agent_id, None, trace)
+        conn.execute(
+            "INSERT INTO code_chat_posts (id, agent_id, turn_id, invocation_id,"
+            " origin, text, created_at) VALUES (?, ?, NULL, ?, 'code', ?, ?)",
+            (ident, agent_id, _invocation_of(conn, agent_id, started), text, now),
+        )
+        conn.execute(
+            "INSERT INTO machine_messages (id, agent_id, kind, state, title,"
+            " started_by, trace_id, span_id, request_id, created_at, updated_at)"
+            " VALUES (?, ?, 'text', 'final', ?, ?, ?, ?, ?, ?, ?)",
+            (
+                ident,
+                agent_id,
+                title,
+                started,
+                None if trace is None else trace[0],
+                None if trace is None else trace[1],
+                request_id,
+                now,
+                now,
+            ),
+        )
+        if trace is not None:
+            touch(conn, agent_id, trace[0], datetime.fromisoformat(now))
+        pin_id, _ = pin_store.pin(
+            conn, agent_id, post_id(ident), title, now, limit=False
+        )
+        return ident, pin_id
+
+    async def card_posted(
+        self, agent_id: str, message_id: str, pin_id: str, title: str
+    ) -> None:
+        """Publish a new app card and send its one notice."""
+        self.card_changed(agent_id, "request_posted")
+        await self._notices(agent_id, [_Notice(message_id, pin_id, title, "normal")])
+
+    def card_changed(self, agent_id: str, action: str) -> None:
+        """The request of a card changed: the chat and the pins read again."""
+        self._pins_changed(agent_id, action)
+        self._changed(agent_id, action)
 
     # ------------------------------------------------------------ upkeep
 

@@ -14,13 +14,14 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Callable
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from hagent_app.agents import store
 from hagent_app.agents.definition import AgentDefinition
 from hagent_app.agents.models import (
     Agent,
     AgentVersion,
+    Amendment,
     DefinitionInvalidError,
     FieldChange,
     ResetKeep,
@@ -30,7 +31,10 @@ from hagent_app.harness.descriptor import takes
 from hagent_app.harness.kinds import DEFAULT_KIND
 from hagent_app.http.events import ChangeEvents
 from hagent_app.skills_library import known_names
-from hagent_app.storage import Database
+from hagent_app.storage import Database, transaction
+
+if TYPE_CHECKING:
+    import sqlite3
 
 TOPIC = "agents"
 
@@ -257,6 +261,43 @@ class AgentService:
         if changed:
             self._publish("updated", agent)
         return agent
+
+    async def amend[R](
+        self,
+        agent_id: str,
+        change: Callable[[sqlite3.Connection, Agent], Amendment],
+        done: Callable[[sqlite3.Connection, int | None], R],
+        *,
+        base_version: int | None = None,
+    ) -> R:
+        """Change the current definition in one transaction with the records
+        of the caller (the approval of a harness request, TASK-210.17).
+
+        ``change`` gets the current agent and returns the definition to
+        save. ``done`` gets the number of the new version, or ``None`` when
+        the definition was equal, and writes the records of the caller. A
+        failure of either one, or of the normal checks of a save, changes
+        nothing. Return the result of ``done``."""
+
+        def run(conn: sqlite3.Connection) -> tuple[Agent, bool, R]:
+            with transaction(conn):
+                new = change(conn, store.get_agent(conn, agent_id))
+                self.check(new.definition)
+                changed = store.save_version(
+                    conn,
+                    agent_id,
+                    new.definition,
+                    base_version=base_version,
+                    note=new.note,
+                    request_id=new.request_id,
+                )
+                agent = store.get_agent(conn, agent_id)
+                return agent, changed, done(conn, agent.version if changed else None)
+
+        agent, changed, result = await self._db.run(run)
+        if changed:
+            self._publish("updated", agent)
+        return result
 
     async def copy(
         self, agent_id: str, name: str | None = None, base_version: int | None = None

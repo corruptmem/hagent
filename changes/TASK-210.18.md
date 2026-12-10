@@ -4,7 +4,9 @@
   the model calls and the HA calls of the turn. A span past a limit is
   dropped and counted; it is never an error for the agent. No cost, budget
   or audit value comes from a span.
-- The chat of a machine agent shows the cost and the number of model calls
-  of each turn, from the records of the app.
+- The management API returns the turns of a machine agent with a search and
+  filters, the span tree of one turn, and the cost and the model calls of
+  each turn in the chat entries. The views of the UI come with a later
+  change.
 - New setting `machine.trace_limits` (Settings, Machine agents, Retention):
   the retention and the limits of the traces.

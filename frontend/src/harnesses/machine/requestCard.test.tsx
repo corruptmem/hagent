@@ -1,0 +1,367 @@
+/**
+ * TASK-210.17: the chat of a machine agent shows a harness request with
+ * Approve and Deny. The operator sees what an approval changes, and can
+ * approve some parts.
+ */
+import { screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { describe, expect, it } from "vitest";
+import type {
+  GrantPreview,
+  HarnessRequest,
+  RequestGrant,
+} from "../../api/machineChat";
+import { AGENT_ID, fakeApi, makeAgent } from "../../test/fakeApi";
+import { renderApp } from "../../test/render";
+
+const BASE = `/api/agents/${AGENT_ID}/machine`;
+const ID = `req-${"a".repeat(32)}`;
+const NONE = { entities: [], domains: [] };
+
+function grant(changes: Partial<RequestGrant> = {}): RequestGrant {
+  return {
+    base_version: 3,
+    level_from: "read",
+    level_to: "control",
+    scope_add: { entities: ["light.hall"], domains: [] },
+    inputs_add: [],
+    services_add: [],
+    services_to: [],
+    services_narrowed: false,
+    services_unlimited: false,
+    newly_controllable: ["lock.front"],
+    newly_controllable_targets: {},
+    ...changes,
+  };
+}
+
+function makeRequest(changes: Partial<HarnessRequest> = {}): HarnessRequest {
+  return {
+    id: ID,
+    kind: "ha_scope",
+    state: "open",
+    reason: "I need the hall light.",
+    ha: {
+      level: "control",
+      read: NONE,
+      control: { entities: ["light.hall", "light.porch"], domains: [] },
+      services: [],
+    },
+    message_id: `post-${"b".repeat(32)}`,
+    created_at: "2026-12-10T10:00:00+00:00",
+    expires_at: "2026-12-17T10:00:00+00:00",
+    decision: null,
+    entities: [
+      { entity_id: "light.hall", name: "Hall", known: true },
+      { entity_id: "light.porch", name: null, known: false },
+    ],
+    grant: grant(),
+    grant_problem: null,
+    ...changes,
+  };
+}
+
+const PREVIEW = {
+  status: 200,
+  body: {
+    grant: grant({ base_version: 4, level_to: "read", newly_controllable: [] }),
+    grant_problem: null,
+  } satisfies GrantPreview as unknown,
+};
+
+function app(found: HarnessRequest, dryRun = PREVIEW) {
+  const agent = makeAgent();
+  return fakeApi((call) => {
+    const path = call.path.split("?")[0] ?? "";
+    if (call.method === "GET" && path === `/api/agents/${AGENT_ID}`)
+      return {
+        status: 200,
+        body: {
+          ...agent,
+          definition: { ...agent.definition, kind: "machine" },
+        },
+      };
+    if (call.method === "GET" && path === `${BASE}/chat`)
+      return {
+        status: 200,
+        body: {
+          agent_id: AGENT_ID,
+          next_cursor: null,
+          entries: [{ type: "request", cursor: "c1", ...found, turn: null }],
+        },
+      };
+    if (call.method === "GET" && path === `${BASE}/requests`)
+      return {
+        status: 200,
+        body: { requests: found.state === "open" ? [found] : [] },
+      };
+    if (call.method === "POST" && path.startsWith(`${BASE}/requests/`)) {
+      const body = call.body as { dry_run?: boolean } | undefined;
+      return body?.dry_run ? dryRun : { status: 200, body: found };
+    }
+    return undefined;
+  });
+}
+
+async function card() {
+  const view = within(
+    await screen.findByRole("list", { name: "Chat history" }),
+  );
+  await view.findByText("HA access request");
+  return view;
+}
+
+describe("a harness request in the chat (TASK-210.17)", () => {
+  it("shows the reason, the parts and the effect, and approves", async () => {
+    const { calls } = app(makeRequest());
+    renderApp(`/agents/${AGENT_ID}/chat`);
+    const view = await card();
+    expect(view.getByText("I need the hall light.")).toBeVisible();
+    expect(view.getByText("Control Hall (light.hall)")).toBeVisible();
+    expect(
+      view.getByText("Control light.porch (not in Home Assistant)"),
+    ).toBeVisible();
+    expect(
+      view.getByText("The HA level changes from read to control."),
+    ).toBeVisible();
+    expect(view.getByText(/only reads now: lock\.front/)).toBeVisible();
+    await userEvent.type(view.getByRole("textbox"), "Only at night");
+    await userEvent.click(view.getByRole("button", { name: "Approve" }));
+    const sent = calls.find((c) => c.path.endsWith("/approve"));
+    expect(sent?.path).toBe(`${BASE}/requests/${ID}/approve`);
+    expect(sent?.body).toEqual({ note: "Only at night", base_version: 3 });
+  });
+
+  it("denies a request", async () => {
+    const { calls } = app(makeRequest());
+    renderApp(`/agents/${AGENT_ID}/chat`);
+    const view = await card();
+    await userEvent.click(view.getByRole("button", { name: "Deny" }));
+    const sent = calls.find((c) => c.path.endsWith("/deny"));
+    expect(sent?.body).toEqual({});
+    expect(calls.some((c) => c.path.endsWith("/approve"))).toBe(false);
+  });
+
+  it("approves only the selected parts, after a dry run", async () => {
+    const { calls } = app(makeRequest());
+    renderApp(`/agents/${AGENT_ID}/chat`);
+    const view = await card();
+    await userEvent.click(view.getByRole("button", { name: "Choose parts" }));
+    const [hall, porch] = view.getAllByRole("combobox");
+    if (!hall || !porch) throw new Error("no parts");
+    await userEvent.selectOptions(hall, "read");
+    await userEvent.selectOptions(porch, "none");
+    const approve = view.getByRole("button", { name: "Approve selected" });
+    await waitFor(() => {
+      expect(approve).toBeEnabled();
+    });
+    await userEvent.click(approve);
+    const subset = {
+      level: "read",
+      read: { entities: ["light.hall"], domains: [] },
+      control: NONE,
+      services: [],
+    };
+    const bodies = calls
+      .filter((c) => c.path.endsWith("/approve"))
+      .map((c) => c.body);
+    expect(bodies).toContainEqual({ subset, dry_run: true });
+    expect(bodies).toContainEqual({ subset, base_version: 4 });
+  });
+
+  it.each([
+    [
+      "the dry run refuses them",
+      {
+        status: 400,
+        body: {
+          error: { code: "bad_request", message: "It would control the lock" },
+        },
+      },
+    ],
+    [
+      "the definition would not be valid",
+      {
+        status: 200,
+        body: {
+          grant: null,
+          grant_problem: {
+            code: "definition_invalid",
+            message: "It would control the lock",
+          },
+        },
+      },
+    ],
+  ])("does not approve the selected parts when %s", async (_, dryRun) => {
+    const { calls } = app(makeRequest(), dryRun);
+    renderApp(`/agents/${AGENT_ID}/chat`);
+    const view = await card();
+    await userEvent.click(view.getByRole("button", { name: "Choose parts" }));
+    expect(await view.findByText(/It would control the lock/)).toBeVisible();
+    const approve = view.getByRole("button", { name: "Approve selected" });
+    expect(approve).toBeDisabled();
+    await userEvent.click(approve);
+    const bodies = calls
+      .filter((c) => c.path.endsWith("/approve"))
+      .map((c) => c.body as { dry_run?: boolean });
+    expect(bodies.every((b) => b.dry_run)).toBe(true);
+    expect(view.getByRole("button", { name: "Deny" })).toBeEnabled();
+  });
+
+  it("does not approve what the app cannot map", async () => {
+    app(
+      makeRequest({
+        grant: null,
+        grant_problem: { code: "ha_unavailable", message: "HA is not loaded" },
+      }),
+    );
+    renderApp(`/agents/${AGENT_ID}/chat`);
+    const view = await card();
+    expect(view.getByText("HA is not loaded")).toBeVisible();
+    expect(view.getByRole("button", { name: "Approve" })).toBeDisabled();
+    expect(view.getByRole("button", { name: "Deny" })).toBeEnabled();
+  });
+
+  it("warns when the approval limits the services", async () => {
+    app(
+      makeRequest({
+        grant: grant({
+          services_narrowed: true,
+          services_to: ["script.morning"],
+          newly_controllable_targets: { areas: ["kitchen"] },
+        }),
+      }),
+    );
+    renderApp(`/agents/${AGENT_ID}/chat`);
+    const view = await card();
+    expect(
+      view.getByText(
+        /only these: script\.morning\. The list does not limit.*outputs/,
+      ),
+    ).toBeVisible();
+    expect(view.getByText(/joins these later: areas kitchen/)).toBeVisible();
+  });
+
+  it("says when a rise to control has no limit on the services", async () => {
+    app(makeRequest({ grant: grant({ services_unlimited: true }) }));
+    renderApp(`/agents/${AGENT_ID}/chat`);
+    const view = await card();
+    expect(
+      view.getByText(
+        "The agent can call each service of these entities that is not indirect.",
+      ),
+    ).toBeVisible();
+  });
+
+  it("says that a services list limits the agent", async () => {
+    app(
+      makeRequest({
+        grant: grant({ services_to: ["media_player.browse_media"] }),
+      }),
+    );
+    renderApp(`/agents/${AGENT_ID}/chat`);
+    const view = await card();
+    expect(
+      view.getByText(
+        /limits the agent.*only these: media_player\.browse_media\. The list does not limit.*outputs/,
+      ),
+    ).toBeVisible();
+    expect(view.queryByText(/that is not indirect/)).toBeNull();
+  });
+
+  it("shows what the operator granted and what not", async () => {
+    const granted = {
+      level: "read" as const,
+      read: { entities: ["light.hall"], domains: [] },
+      control: NONE,
+      services: [],
+    };
+    app(
+      makeRequest({
+        state: "partially_approved",
+        grant: null,
+        decision: {
+          by: "operator",
+          at: "x",
+          note: null,
+          version: 4,
+          granted,
+          not_granted: {
+            level: "control",
+            read: NONE,
+            control: { entities: ["light.hall", "light.porch"], domains: [] },
+            services: ["light.turn_on"],
+          },
+        },
+      }),
+    );
+    renderApp(`/agents/${AGENT_ID}/chat`);
+    const view = await card();
+    const items = (name: string) =>
+      within(view.getByRole("list", { name }))
+        .getAllByRole("listitem")
+        .map((i) => i.textContent);
+    expect(view.getByText("Partly approved")).toBeVisible();
+    expect(items("Granted access")).toEqual(["Read Hall (light.hall)"]);
+    expect(items("Access not granted")).toEqual([
+      "Control Hall (light.hall)",
+      "Control light.porch (not in Home Assistant)",
+      "Call light.turn_on",
+    ]);
+    expect(
+      view.getByText("The agent did not get the HA level control."),
+    ).toBeVisible();
+    expect(view.queryByRole("list", { name: "Requested access" })).toBeNull();
+  });
+
+  it("shows only the granted parts of a full approval", async () => {
+    const found = makeRequest();
+    app({
+      ...found,
+      state: "approved",
+      grant: null,
+      decision: {
+        by: "operator",
+        at: "x",
+        note: null,
+        version: 4,
+        granted: found.ha,
+        not_granted: { level: null, read: NONE, control: NONE, services: [] },
+      },
+    });
+    renderApp(`/agents/${AGENT_ID}/chat`);
+    const view = await card();
+    expect(view.getByRole("list", { name: "Granted access" })).toBeVisible();
+    expect(view.queryByText("Not granted:")).toBeNull();
+  });
+
+  it("shows an open request above the chat and a decision without buttons", async () => {
+    app(makeRequest());
+    const first = renderApp(`/agents/${AGENT_ID}/chat`);
+    const bar = await screen.findByRole("group", { name: "Open requests" });
+    await userEvent.click(within(bar).getByRole("button", { name: "Review" }));
+    expect(within(bar).getByRole("button", { name: "Approve" })).toBeVisible();
+    first.unmount();
+
+    app(
+      makeRequest({
+        state: "denied",
+        grant: null,
+        decision: {
+          by: "operator",
+          at: "x",
+          note: "Not now",
+          version: null,
+          granted: null,
+          not_granted: null,
+        },
+      }),
+    );
+    renderApp(`/agents/${AGENT_ID}/chat`);
+    const view = await card();
+    expect(view.getByText("Denied")).toBeVisible();
+    expect(view.getByText("Not now")).toBeVisible();
+    expect(view.getByRole("list", { name: "Requested access" })).toBeVisible();
+    expect(view.queryByRole("button", { name: "Approve" })).toBeNull();
+  });
+});

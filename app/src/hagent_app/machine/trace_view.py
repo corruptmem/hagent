@@ -527,7 +527,8 @@ def _records(
     ]
     out += [
         {
-            "type": "message",
+            # The card of a harness request is a message of the app.
+            "type": "message" if r["request_id"] is None else "request",
             "id": f"post-{r['id']}",
             "span_id": r["span_id"],
             "at": r["created_at"],
@@ -535,9 +536,10 @@ def _records(
             "kind": r["kind"],
             "title": r["title"],
             "text": r["text"],
+            "request_id": r["request_id"] and f"req-{r['request_id']}",
         }
         for r in conn.execute(
-            "SELECT m.id, m.span_id, m.created_at, m.kind, m.title,"
+            "SELECT m.id, m.span_id, m.created_at, m.kind, m.title, m.request_id,"
             " substr(c.text, 1, ?) AS text FROM machine_messages m"
             " JOIN code_chat_posts c ON c.id = m.id"
             " WHERE m.agent_id = ? AND m.trace_id = ? ORDER BY m.created_at LIMIT ?",

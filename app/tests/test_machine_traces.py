@@ -419,6 +419,31 @@ async def test_a_patch_stores_its_trace_context(env: Env) -> None:
     assert (record["type"], record["id"]) == ("message", ident)
 
 
+async def test_a_harness_request_links_to_its_span(env: Env) -> None:
+    now = datetime.now(UTC).isoformat()
+
+    def post(conn: sqlite3.Connection) -> None:
+        with conn:
+            Messages.insert_card(
+                conn,
+                A,
+                "4" * 32,
+                text="I need the hall light.",
+                title="Request",
+                traceparent=f"00-{TRACE}-{6:016x}-01",
+                now=now,
+            )
+
+    await env.providers.db.run(post)
+    (record,) = (await env.trace())["records"]
+    assert (record["type"], record["request_id"], record["span_id"]) == (
+        "request",
+        "req-" + "4" * 32,
+        f"{6:016x}",
+    )
+    assert [t["trace_id"] for t in await env.turns()] == [TRACE]
+
+
 async def test_a_call_without_a_trace_stays_outside_a_turn(env: Env) -> None:
     zeros = f"00-{'0' * 32}-{'0' * 16}-01"
     for header in (None, "junk", zeros):

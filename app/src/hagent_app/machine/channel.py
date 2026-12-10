@@ -34,6 +34,7 @@ from hagent_app.machine.ha_routes import HARoutes
 from hagent_app.machine.harness import item_result_problem
 from hagent_app.machine.message_routes import MessageRoutes
 from hagent_app.machine.messages import parse_traceparent
+from hagent_app.machine.request_routes import RequestRoutes
 from hagent_app.machine.trace_routes import PREFIX as TRACE_PREFIX
 from hagent_app.machine.trace_routes import TraceRoutes
 from hagent_app.machine.ui_routes import UiRoutes
@@ -54,6 +55,7 @@ if TYPE_CHECKING:
     from hagent_app.machine.inbox import Inbox
     from hagent_app.machine.messages import Messages
     from hagent_app.machine.options import Options
+    from hagent_app.machine.requests import Requests
     from hagent_app.machine.traces import Traces
     from hagent_app.machine.ui import MachineUi
     from hagent_app.machine.versions import MachineVersions
@@ -87,11 +89,19 @@ STATUS: Mapping[str, int] = {
     "too_large": 413,
     "conflict": 409,
     "expired": 409,
+    "request_not_allowed": 403,
     "upstream_error": 502,
     "ha_unavailable": 503,
 }
 NO_RETRY = frozenset(
-    {"scope_denied", "model_not_allowed", "budget_spent", "too_large", "not_supported"}
+    {
+        "scope_denied",
+        "model_not_allowed",
+        "budget_spent",
+        "too_large",
+        "not_supported",
+        "request_not_allowed",
+    }
 )
 
 
@@ -138,6 +148,8 @@ class ChannelServices:
     inbox: Inbox | None = None
     options: Options | None = None
     files: Files | None = None
+    # The harness requests (TASK-210.17). The service decides nothing.
+    requests: Requests | None = None
     # The versions and the backup exclusions (TASK-210.7).
     versions: MachineVersions | None = None
 
@@ -282,6 +294,10 @@ class ChannelServer:
                 options=services.options,
                 files=services.files,
             ).add(app)
+        if services.requests is not None:
+            RequestRoutes(services.requests, channel_error, lambda r: r.app[AGENT]).add(
+                app
+            )
         if services.versions is not None:
             VersionRoutes(services.versions, channel_error, lambda r: r.app[AGENT]).add(
                 app

@@ -2587,6 +2587,8 @@ A version object has these fields:
 | `source_agent_id` | For `copy`: the source agent. For `restore`: the same agent. Otherwise `null`. |
 | `source_version` | For `copy`: the version of the source agent. For `restore`: the restored version. Otherwise `null`. |
 | `created_at` | The time of the change. |
+| `note` | Why the version exists, at most 2000 characters, or `null`. Only the approval of a harness request sets it (see "Harness requests"). |
+| `request_id` | The ID of the approved harness request, or `null`. |
 | `definition` | The definition. Only in "Read a version". |
 
 ### Read a version
@@ -3290,8 +3292,13 @@ older entries exist, else null.
   take it).
 - A `divider` marks the start of a turn that an operator message did not
   cause, after a gap of more than 30 minutes.
-- `turn.cost_usd` and `turn.model_calls` are null until TASK-210.18 adds
-  the traces.
+- An entry of the type `request` is a harness request (see "Harness
+  requests"). It has `cursor`, `turn` and the fields of the request.
+- `turn.cost_usd` and `turn.model_calls` are the sums of the metered
+  model calls of the trace (TASK-210.18). They are null when the message
+  has no trace. `started_at` and `ended_at` come from the inbox item, or
+  from the first and the last app record of the trace. No value of a turn
+  comes from a span.
 
 Errors: 400 `invalid_query`.
 
@@ -3334,9 +3341,239 @@ item as `expired`, with `"ended_by": "cancel"` in `data`.
 ```
 
 `kind` is `message`, `answer`, `trigger`, `peer`, `invocation`,
-`question_expired` or `wake`. The Inspect trace of an invocation of a
+`question_expired`, `request_decision` or `wake`. The Inspect trace of an invocation of a
 machine agent (`GET api/inspect/invocations/{id}`) has the field
 `inbox_items`: the item of the invocation, or an empty list.
+
+##### Harness requests
+
+A **harness request** is a request of a machine agent for more HA access
+(`design-machine.md` section 5.10, TASK-210.17). The agent makes it on
+its channel. Only the routes of this section decide it.
+
+`GET api/agents/{id}/machine/requests?state=<open or all>`
+
+Returns `{"requests": [<request>]}`, newest first, at most 100. The default
+of `state` is `open`.
+
+```json
+{"id": "req-<32 hex>", "kind": "ha_scope", "state": "open",
+ "reason": "I need the hall light for the night mode.",
+ "ha": {"level": "control",
+        "read": {"entities": [], "domains": []},
+        "control": {"entities": ["light.<room>"], "domains": []},
+        "services": []},
+ "message_id": "post-<32 hex>", "created_at": "...", "expires_at": "...",
+ "decision": null,
+ "entities": [{"entity_id": "light.<room>", "name": "Hall", "known": true}],
+ "grant": {"base_version": 3, "level_from": "read", "level_to": "control",
+           "scope_add": {"entities": ["light.<room>"], "domains": []},
+           "inputs_add": [], "services_add": [], "services_to": [],
+           "services_narrowed": false, "services_unlimited": true,
+           "newly_controllable": ["lock.<door>"],
+           "newly_controllable_targets": {"areas": ["kitchen"]}},
+ "grant_problem": null}
+```
+
+- `state` is `open`, `approved`, `partially_approved`, `denied`,
+  `expired` or `withdrawn`. An open request expires after 7 days.
+- `reason` is text of the agent. Show it as text, not as a fact.
+- `entities` gives the friendly name of each requested entity. `known` is
+  false when HA has no such entity, and null while the states are not
+  loaded.
+- `grant` is what an approval of the whole request changes now.
+  `newly_controllable` lists the entities that the agent only reads now
+  and can control after a rise of the level.
+  `newly_controllable_targets` names the scope targets (or `all`) that can
+  get more entities later. `services_narrowed` is true when `services_to`
+  limits a control that had no limit before. `services_unlimited` is true
+  for a rise to `control` with an empty `services_to`: the agent can then
+  call each service that is not indirect.
+- `grant` is null for a decided request, and when the app cannot approve
+  the whole request now. `grant_problem` then gives `code` and `message`.
+  The app runs the checks of a definition edit for it. So it also shows a
+  problem of another field, for example a chat model that is not allowed.
+- `decision` is null, or `{"by", "at", "note", "version", "granted",
+  "not_granted"}`. `version` is the new definition version, or null.
+  `granted` and `not_granted` have the shape of `ha`. Both are null for a
+  denied or expired request. `not_granted.level` is the requested level
+  when the operator lowered it, else null.
+
+`POST api/agents/{id}/machine/requests/{request_id}/approve`
+
+```json
+{"note": "Only at night.", "base_version": 3, "dry_run": false,
+ "subset": {"level": "read", "read": {"entities": ["light.<room>"]}}}
+```
+
+`base_version` is required, except with `dry_run: true`. The other fields
+are optional. The app saves the grant as a new definition version, and puts
+a `request_decision` item into the inbox.
+
+- `subset` is the part that the operator approves, in the shape of `ha`.
+  Without it, the app grants the whole request. A requested control entity
+  can be in `subset.read`: the agent then gets read access only.
+- The app refuses a subset that opens a part that the subset leaves out.
+  The result must not give control of a requested entity or domain that
+  the subset does not control, unless the agent controlled it before. The
+  result must not give read access to a requested entity or domain that the
+  subset leaves out, unless the agent could read it before. The result must
+  not permit a requested service that the subset leaves out. When the grant
+  has `services_unlimited`, or adds control of a new part while the services
+  list stays empty, the app refuses each subset that leaves out a requested
+  service. The services list does not limit an output: the agent
+  can call each direct service of its domain on it, before and after the
+  approval.
+- `dry_run: true` saves nothing. It returns `{"grant": <grant or null>,
+  "grant_problem": <problem or null>}` for the subset. `grant_problem` has
+  the code `definition_invalid`. Each other error is an error response, as
+  for an approval.
+- `base_version` is the `base_version` of the grant that the operator saw.
+- `note` is at most 2000 characters. The agent gets it.
+
+Returns the request (200). Errors: 400 `bad_request` (a wrong body, no
+`base_version`, a subset that is not a part of the request, or a subset
+that opens a part that it leaves out); 404 `not_found`; 409
+`conflict` (the request is not open); 409 `version_conflict` (the
+definition changed after `base_version`); 422 `definition_invalid` (the
+definition has no place for a part); 503 `ha_unavailable` (the app has no
+current list of the HA entities). After an error, the request stays open.
+
+`POST api/agents/{id}/machine/requests/{request_id}/deny`
+
+The body is empty or `{"note": "Not now."}`. The definition does not
+change. Returns the request (200). Errors: 400 `bad_request`; 404
+`not_found`; 409 `conflict`.
+
+An unpin of the pin of a request removes only the pin.
+
+##### Turns and traces
+
+TASK-210.18 (`design-machine.md` sections 5.11 and 18). Terms:
+
+- A **trace** is a tree of steps with one trace ID. A **span** is one step
+  of a trace. The agent sends the spans to its channel.
+- A **turn** is the work under one trace ID of one agent.
+- An **app record** is a row that the app wrote itself: a model call, an HA
+  call, a message or a harness request.
+
+The spans are text of the agent, and nobody checked them. Show them as
+text only, with the label "reported by the agent". The app records are
+the source of the cost, the budget and the audit.
+
+`GET api/agents/{id}/machine/turns?type=&q=&since=&until=&before=&limit=`
+
+Returns one page of the turns, newest first.
+
+- `type`: `message` (operator messages, answers and peer messages),
+  `trigger` (triggers and invocations with another cause than a
+  schedule), `schedule`, or `error` (the item failed or expired, or a
+  model call, an HA call or a span has an error). Without it: each turn.
+- `q`: at most 200 characters. It finds the trace ID, or a part of the
+  cause text, the item text, the agent messages or the span names.
+- `since` and `until`: ISO times with a time zone. `since` is inclusive.
+- `before`: the `next_cursor` of the page before. `limit`: 1 to 200
+  (default 50).
+
+```json
+{"agent_id": "<agent ID>",
+ "turns": [
+   {"trace_id": "<32 hex>", "item_id": "inbox-1234",
+    "cause": "operator", "cause_text": "Operator message",
+    "started_at": "...", "ended_at": "...",
+    "cost_usd": 0.0123, "model_calls": 3,
+    "kind": "message", "state": "acked", "text": "Check the hall.",
+    "ha_calls": 2, "errors": 0,
+    "spans": 14, "reported_errors": 1, "dropped": 0}],
+ "next_cursor": null,
+ "dropped_spans": [
+   {"hour": "2026-12-10T07:00:00Z", "reason": "hourly_limit", "count": 12}],
+ "outside": [
+   {"hour": "2026-12-10T07:00:00Z", "model_calls": 1, "cost_usd": 0.001,
+    "ha_calls": 4}]}
+```
+
+- A turn with spans only has the times at which the app got its spans as
+  `started_at` and `ended_at`.
+- `kind`, `state` and `text` come from the inbox item. They are null for
+  a turn that the agent started. `text` has at most 200 characters.
+- `errors` counts the app records with an error or a denial, and a failed
+  item. `reported_errors` counts the spans with the status `error`.
+- `spans` counts the stored spans. `dropped` counts the spans of this trace
+  that a limit dropped, when the trace has a stored span or an app record.
+- `dropped_spans` gives each dropped span of the agent by hour (UTC) and
+  reason: `request_limit`, `hourly_limit`, `daily_limit`, `time` (older
+  than the retention, or more than 1 hour in the future) or `invalid`. At
+  most 200 rows.
+- `outside` gives the model calls and the HA calls without a trace for each
+  hour (UTC) of the last 24 hours. Both lists are the same on each page.
+
+A turn leaves the list at the end of the trace retention (see the setting
+`trace_limits`). Its app records stay.
+
+`GET api/agents/{id}/machine/turns/{trace_id}`
+
+Returns one turn: an object of `turns` above. It also answers for a turn
+that left the list while its app records exist. 404 `trace_not_found`.
+
+`GET api/inspect/traces/{trace_id}?agent_id=<agent ID>`
+
+Returns the spans of a trace as a tree. `agent_id` is required: two agents
+can use the same trace ID, and each has its own trace.
+
+```json
+{"trace_id": "<32 hex>", "agent_id": "<agent ID>", "turn": {...},
+ "spans": [
+   {"span_id": "<16 hex>", "parent_span_id": null,
+    "name": "hagent.inbox_item inbox-1234", "type": "inbox_item",
+    "kind": "internal", "start": "...", "end": "...",
+    "status": {"code": "ok", "message": ""},
+    "attributes": {"hagent.inbox_item": "inbox-1234"},
+    "events": [], "links": [], "resource": {}, "scope": {...},
+    "reported": false,
+    "children": [
+      {"span_id": "<16 hex>", "parent_span_id": "<16 hex>",
+       "name": "chat gpt-5-mini", "type": "chat", "kind": "client",
+       "start": "...", "end": "...",
+       "status": {"code": "unset", "message": ""},
+       "attributes": {"gen_ai.operation.name": "chat",
+                      "hagent.refs.input_messages": ["sha256:<hex>"]},
+       "events": [{"name": "...", "at": "...", "attributes": {}}],
+       "links": [], "resource": {"service.name": "bot"},
+       "scope": {"name": "...", "version": "...", "attributes": {}},
+       "reported": true, "children": []}]}],
+ "span_count": 1,
+ "messages": {"sha256:<hex>": {"role": "user", "parts": []}},
+ "messages_omitted": [],
+ "records": [
+   {"type": "model_call", "id": 12, "span_id": "<16 hex>", "at": "...",
+    "ended_at": "...", "provider": "openai", "model": "gpt-5-mini",
+    "status": "ok", "error": null, "input_tokens": 20,
+    "cache_read_tokens": 4, "cache_write_tokens": 0, "output_tokens": 5,
+    "cost_usd": 0.0001}],
+ "dropped": 0}
+```
+
+- `type` of a span is its attribute `gen_ai.operation.name`, else `span`.
+  The span of the inbox item has `reported: false`: the app makes it from
+  the inbox.
+- `hagent.refs.input_messages`, `hagent.refs.output_messages` and
+  `hagent.refs.system_instructions` hold addresses of `messages`, in order.
+  Each model message is in `messages` once. `messages_omitted` lists the
+  addresses past 32 MiB in one answer. An address in neither place: the app
+  deleted the message.
+- The attribute `hagent.truncated` is `true` when the app cut the span.
+- `records` holds the app records, oldest first. `type` is `model_call`,
+  `ha_call` (`tool`, `request`, `decision`, `reason_code`, `reason`,
+  `status`, `error`), `message` or `request` (`kind`, `title`, `text`,
+  `request_id`). `id` is the ID of the row, or the message ID. `span_id`
+  links the record to the span that made it. That span can be missing.
+- The answer has at most 5,000 spans and 5,000 records of each kind.
+  `span_count` is the number of stored spans. The tree is at most 100
+  deep: a deeper span is a child of its ancestor at that depth.
+
+Errors: 400 `invalid_query`; 404 `agent_not_found`, `not_found` or
+`trace_not_found`.
 
 ##### Message options
 
@@ -6023,6 +6260,7 @@ The settings (the plain names):
 | `pin_notify` | Who gets a notice of a new pin (TASK-158, see "Pin notice settings"). Only the operator changes it. The default is `{"users": [], "services": []}`: no notice. |
 | `code_retention` | Harness setting of the code harness. The retention of the audit and trace rows of code agents (TASK-66.16, see "Retention of code agent rows"). An object with 6 fields; each field can be `null` for its default. `audit_read_days` (1 to 3,660, default 14) and `audit_reads_per_agent` (1,000 to 100,000,000, default 100,000): the permitted reads from code in the audit log. `turn_days` (2 to 3,660, default 400) and `turns_per_agent` (100 to 10,000,000, default 20,000): the conversation turns. The cap can delete turns inside the 366 days of the cost report, and a cap below the turns of one day changes the pacing of turns (see "Retention of code agent rows"). `trace_days` (1 to 3,660, default 30): the tool call index of a turn. `shadow_write_days` (2 to 3,660, default 30): the would-be writes of shadow mode. Only the operator changes it, so that an agent cannot shorten its own audit trail. A change applies at the next prune. |
 | `pipeline_retention` | Harness setting of the pipeline harness. The retention of the turns of live pipeline agents (TASK-219, see "Retention of pipeline rows"). An object with 2 fields; each field can be `null` for its default. `turn_days` (1 to 3,660, default 30): a turn goes, with its tool calls and compactions, when it started more than this many days ago. `turns_per_agent` (10 to 10,000,000, default 500): the most turns of one agent; the cap never deletes a turn of the last day. A low cap makes older backtest cases read their context live. Only the operator changes it. A change applies at the next prune. |
+| `trace_limits` | Harness setting of the machine harness (TASK-210.18). The limits of the stored traces of machine agents (see "Turns and traces"). An object with 6 fields; each field can be `null` for its default. `retention_days` (1 to 90, default 7): a span goes this many days after its start. `spans_per_request` (100 to 100,000, default 5,000), `spans_per_hour` (1,000 to 10,000,000, default 50,000) and `spans_per_day` (1,000 to 100,000,000, default 200,000): the app drops and counts the spans of an agent past them. `agent_mib` (16 to 1,000,000, default 256) and `install_mib` (16 to 1,000,000, default 2,048): the stored data of one agent and of all agents; the oldest traces go first. Each limit only stops a runaway. Only the operator changes it. A change applies to the next request, and to the stored traces at the next hourly prune. |
 | `stall_threshold_ms` | General setting (TASK-231.1). The stall threshold of the stall watch in ms, 500 to 60,000, default 500. A pause of the event loop above it is a stall: the app log gets its stack (see "Diagnostics"). The app applies a change at once. Only the operator changes it, so that an agent cannot hide the stalls that it causes. |
 | `database_warning_mb` | General setting (TASK-219). The used size of the database in MiB above which HA shows the repair issue `database_size`, 0 to 10,000,000. 0 turns the warning off. The default is 4,096. Only the operator changes it. See "Read the database size" and `docs/link.md`, "Database size". |
 | `model_labels` | General setting (TASK-223). The operator label of each model: an object keyed by `<provider>:<model>` (the provider `openai`, `openrouter` or `anthropic`), at most 500 entries. Each label has `tier` (`light`, `standard` or `heavy`, or `null`) and `note` (1 to 200 characters, or `null`); one of them at least. The **tier** is the weight class of the model in the judgement of the operator. A twin (the same model through another provider) does not share the label. The catalogue, `self.list_models` and `llm.list_models` return `tier` and `note` for each model, and the model menu of `delegate_task` shows the tier. The default is `{}`. `model_label_suggestions` of the settings object gives labels for the job model defaults (TASK-168); they are suggestions, not stored values. Only the operator changes it, so that an agent cannot rate the models that it chooses from. A change applies at the next listing or turn. |
@@ -6041,7 +6279,9 @@ sets the skills of each new agent. Only the operator changes
 the low credit warning, `code_retention` (TASK-66.16), so that an agent
 cannot shorten its own audit trail, and `pipeline_retention` and
 `database_warning_mb` (TASK-219), so that an agent cannot shorten its own
-turns or turn off the database size warning, `sandbox_memory_guard`
+turns or turn off the database size warning, `trace_limits`
+(TASK-210.18), so that an agent cannot raise its own limits,
+`sandbox_memory_guard`
 (TASK-189), so that an agent cannot turn off the host memory guard,
 `stall_threshold_ms` (TASK-231.1), so that an agent cannot hide the stalls
 that it causes, and `model_labels` (TASK-223), so that an agent cannot rate the models that it
@@ -7322,6 +7562,7 @@ batch. The setting `code_retention` gives the limits:
 | Tool call index of a turn (`tool_calls` of the trace) | the turn started more than `trace_days` ago, or the turn goes |
 | Conversation turns, with their invocation row and their chat links | older than `turn_days`, or past the newest `turns_per_agent` turns of the agent |
 | Would-be writes of shadow mode | older than `shadow_write_days` |
+| Decided harness requests of a machine agent | the chat post of the card is deleted |
 | Chat messages of a machine agent: its posts, and the ended operator messages and answers of its inbox | older than `turn_days`, or past the newest `turns_per_agent` rows of each of the two kinds |
 | Blocked fix attempts (repair issues) | past the newest 200 of the agent |
 | Each row above, the pending wake and the fix attempts | the agent is deleted |

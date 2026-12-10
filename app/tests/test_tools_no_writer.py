@@ -14,6 +14,9 @@ or of the operator section. It takes only an agent id and a change kind,
 reads the bytes itself from the accepted snapshot, and writes one version
 through ``AgentService.update``. The checks below cover the rest.
 
+The approval of a harness request (TASK-210.17, ``machine/decisions.py``)
+is no path of a tool: only the management API holds ``RequestDecisions``.
+
 ``AgentReader`` holds the database, and ``Database.run`` can run any SQL, so
 an object walk alone proves little. These tests prove two things:
 
@@ -238,6 +241,8 @@ async def test_wired_tools_reach_a_writer_only_through_the_manage_writer(
     from hagent_app.code.definition_writer import (  # noqa: PLC0415
         AcceptedDefinitionWriter,
     )
+    from hagent_app.machine.component import MachineComponent  # noqa: PLC0415
+    from hagent_app.machine.decisions import RequestDecisions  # noqa: PLC0415
     from hagent_app.manage import ManageWriterComponent  # noqa: PLC0415
 
     config = Config(
@@ -273,6 +278,13 @@ async def test_wired_tools_reach_a_writer_only_through_the_manage_writer(
         assert path[0] == "AcceptedDefinitionWriter"
         assert path[-1] == "AgentService"
         assert _path_to(code, AgentService, allowed) == []
+        # TASK-210.17: only the management API holds the decisions of the
+        # harness requests. No tool and no machine channel reaches them.
+        machine = next(c for c in components if isinstance(c, MachineComponent))
+        for root in (tools.executor(), env, machine):
+            path = _path_to(root, RequestDecisions)
+            assert path == [], " > ".join(path)
+        assert _path_to(app, RequestDecisions) != []
     finally:
         await app.stop()
 
