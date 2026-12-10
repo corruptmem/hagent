@@ -3189,6 +3189,10 @@ when the cursor names no invocation of the agent; 404 `agent_not_found`.
 
 #### AG-UI runs of a machine agent
 
+> TASK-210.16 replaces this section. ADR 2026-12-10 removes AG-UI: the
+> chat of a machine agent becomes messages, steps and an inbox
+> (`design-machine.md` sections 5.7, 7.1 and 18).
+
 A machine agent answers over AG-UI (TASK-210.5, design-machine section
 9). Its invocations have the path `machine`. A `turn` entry of such an
 agent has the field `runs`: the AG-UI runs of the invocation, oldest
@@ -3407,6 +3411,9 @@ Errors: 404 `agent_not_found`, 404 `epoch_not_found`.
 
 ### Views of a machine agent
 
+> ADR 2026-12-10 removes the `mcp` port mode. These routes go with the
+> task of decision D5 (`design-machine.md` sections 9 and 17).
+
 MCP Apps views of a machine agent (TASK-210.5, design-machine section
 9). A view is HTML from the `mcp` port of the agent. The UI shows it in
 a double frame on the sandbox origin of the agent: a listener port of its
@@ -3482,7 +3489,8 @@ as the broken version, stops the machine, restores the version (newer
 versions stay), mounts the broken version read-only at `/mnt/broken`
 when `mount_broken` is true, and starts the machine when the agent is
 on. Then it sends the agent an AG-UI run with the source `wake` and the
-event `reverted`. The answer:
+event `reverted`. TASK-210.16 replaces this run with a `wake` item in the
+inbox of the agent (`design-machine.md` section 11.1). The answer:
 
 ```json
 {"version": "agent-20261209t120000z-a1b2c3",
