@@ -29,6 +29,7 @@ from aiohttp import web
 from aiohttp.http_exceptions import HttpProcessingError
 
 from hagent_app.machine import otlp
+from hagent_app.machine.bodies import packed
 from hagent_app.machine.traces import Traces, drop_text
 
 _LOG = logging.getLogger(__name__)
@@ -56,9 +57,9 @@ class _RefusedError(Exception):
 async def _read(request: web.Request, encoding: otlp.Encoding) -> bytes:
     """The body after gzip. aiohttp removes the content encoding and stops
     at ``client_max_size`` bytes of the result."""
-    packed = request.headers.get("Content-Encoding", "identity").lower() != "identity"
+    compressed = packed(request)
     too_large = _RefusedError(413, "the compressed body is above 8 MiB")
-    if packed and (request.content_length or 0) > MAX_COMPRESSED_BYTES:
+    if compressed and (request.content_length or 0) > MAX_COMPRESSED_BYTES:
         raise too_large
     try:
         body = await request.read()
@@ -71,7 +72,7 @@ async def _read(request: web.Request, encoding: otlp.Encoding) -> bytes:
     ) as err:
         msg = f"the body does not unpack: {type(err).__name__}"
         raise _RefusedError(400, msg) from None
-    if packed and request.content.total_raw_bytes > MAX_COMPRESSED_BYTES:
+    if compressed and request.content.total_raw_bytes > MAX_COMPRESSED_BYTES:
         raise too_large
     if encoding == "json" and len(body) > MAX_JSON_BYTES:
         raise _RefusedError(413, "the JSON body is above 8 MiB")

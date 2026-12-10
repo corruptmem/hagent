@@ -14,7 +14,6 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-import json
 import logging
 from collections.abc import Awaitable, Callable, Mapping
 from datetime import UTC, datetime, timedelta
@@ -25,6 +24,15 @@ from aiohttp import WSMsgType, web
 from hagent_app import json_text
 from hagent_app.ha.client import HAError
 from hagent_app.http.errors import json_response
+from hagent_app.machine.bodies import (
+    BODIES,
+    HOLD,
+    MAX_COMMAND_BYTES,
+    Bodies,
+    BodyError,
+    Hold,
+    read_body,
+)
 from hagent_app.machine.ha_api import (
     HAFailure,
     HAGateway,
@@ -63,6 +71,11 @@ WS_CODES: Mapping[str, str] = {
 }
 # Runaway limit of design-machine section 6.
 MAX_SUBSCRIPTIONS = 200
+# The open WebSocket connections of one agent. aiohttp holds at most one
+# message of each connection before the app reads it.
+MAX_WEBSOCKETS = 32
+# The commands of one message between two pauses: other requests run then.
+COMMANDS_PER_PAUSE = 100
 # The events that wait for the machine on one connection. A slow reader
 # past this loses its subscriptions: each gets a result message with
 # success false (section 4.2).
@@ -118,6 +131,7 @@ class HARoutes:
         self._gateway = gateway
         self._ha = ha
         self._agent_of = agent_of
+        self._websockets = 0
 
     def add(self, app: web.Application) -> None:
         r = app.router
@@ -172,11 +186,11 @@ class HARoutes:
         domain = request.match_info["domain"]
         service = request.match_info["service"]
         wanted = "return_response" in request.query
-        raw = await request.read()
         try:
-            body = json.loads(raw, parse_constant=_refuse) if raw else {}
-        except ValueError, UnicodeDecodeError:
-            return rest_error("bad_request", "Data should be valid JSON.")
+            raw = await read_body(request, MAX_COMMAND_BYTES)
+            body = await request[HOLD].parse(raw) if raw else {}
+        except BodyError as err:
+            return rest_error(err.code, err.message)
         if not isinstance(body, dict):
             return rest_error("bad_request", "Data should be a JSON object.")
 
@@ -222,27 +236,43 @@ class HARoutes:
 
     async def _websocket(self, request: web.Request) -> web.StreamResponse:
         agent_id = self._agent_of(request)
-        ws = web.WebSocketResponse(autoping=True, heartbeat=None)
-        await ws.prepare(request)
-        session = _Session(self._gateway, self._ha, agent_id, ws)
+        if self._websockets >= MAX_WEBSOCKETS:
+            msg = f"more than {MAX_WEBSOCKETS} WebSocket connections"
+            return rest_error("rate_limited", msg)
+        self._websockets += 1
         try:
-            await session.run()
+            # ``decode_text=False``: a text message stays bytes until the
+            # count of its values.
+            ws = web.WebSocketResponse(
+                autoping=True,
+                heartbeat=None,
+                max_msg_size=MAX_COMMAND_BYTES,
+                decode_text=False,
+            )
+            await ws.prepare(request)
+            bodies = request.app[BODIES]
+            session = _Session(self._gateway, self._ha, agent_id, ws, bodies)
+            try:
+                await session.run()
+            finally:
+                await session.close()
         finally:
-            await session.close()
+            self._websockets -= 1
         return ws
-
-
-def _refuse(token: str) -> Any:
-    msg = f"{token} is not JSON"
-    raise ValueError(msg)
 
 
 class _Session:
     """One HA WebSocket connection of a machine."""
 
     def __init__(
-        self, gateway: HAGateway, ha: HAClient, agent_id: str, ws: web.WebSocketResponse
+        self,
+        gateway: HAGateway,
+        ha: HAClient,
+        agent_id: str,
+        ws: web.WebSocketResponse,
+        bodies: Bodies,
     ) -> None:
+        self._bodies = bodies
         self._gateway = gateway
         self._ha = ha
         self._agent_id = agent_id
@@ -271,10 +301,12 @@ class _Session:
         first = await self._ws.receive()
         if first.type != WSMsgType.TEXT:
             return
-        try:
-            auth = json.loads(first.data)
-        except ValueError:
-            auth = None
+        with self._bodies.hold() as hold:
+            try:
+                auth = await hold.parse(first.data)
+            except BodyError:
+                auth = None
+        del first
         if not isinstance(auth, dict) or auth.get("type") != "auth":
             await self.send({"type": "auth_invalid", "message": "auth expected"})
             return
@@ -284,13 +316,27 @@ class _Session:
         async for msg in self._ws:
             if msg.type != WSMsgType.TEXT:
                 break
-            try:
-                data = json.loads(msg.data, parse_constant=_refuse)
-            except ValueError:
-                continue
-            for item in data if isinstance(data, list) else [data]:
-                if isinstance(item, dict):
-                    await self._handle(item)
+            raw = msg.data
+            del msg  # an idle connection must not keep its last message
+            with self._bodies.hold() as hold:
+                await self._message(hold, raw)
+            del raw
+
+    async def _message(self, hold: Hold, raw: bytes) -> None:
+        """Run the commands of one message."""
+        try:
+            hold.resize(len(raw))
+            data = await hold.parse(raw)
+        except BodyError as err:
+            # The ID of the command is not known, as in HA for a message
+            # with no ID.
+            await self._error(None, err.code, err.message)
+            return
+        for index, item in enumerate(data if isinstance(data, list) else [data]):
+            if index % COMMANDS_PER_PAUSE == COMMANDS_PER_PAUSE - 1:
+                await asyncio.sleep(0)
+            if isinstance(item, dict):
+                await self._handle(item)
 
     async def close(self) -> None:
         for sub in list(self._subs.values()):

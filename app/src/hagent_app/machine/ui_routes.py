@@ -8,12 +8,12 @@ goes through ``/messages`` and ``/inbox``.
 
 from __future__ import annotations
 
-import json
 from collections.abc import Callable
 
 from aiohttp import web
 
 from hagent_app.http.errors import json_response
+from hagent_app.machine.bodies import read_json
 from hagent_app.machine.ports import PortError
 from hagent_app.machine.ui import MachineUi
 
@@ -46,10 +46,7 @@ class UiRoutes:
         return json_response({"ports": found})
 
     async def _put_port(self, request: web.Request) -> web.Response:
-        try:
-            body = await request.json(loads=json.loads)
-        except ValueError:
-            return self._error("bad_request", "the body is not JSON")
+        body = await read_json(request)
         try:
             created, port = await self._ui.put_port(
                 self._agent_of(request), request.match_info["name"], body

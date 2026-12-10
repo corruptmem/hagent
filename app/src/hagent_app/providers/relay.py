@@ -1,7 +1,9 @@
 """The model relay of the machine channel (design-machine section 5.1).
 
 A machine agent calls a model with a stock SDK. The channel gives the
-request to ``ModelRelay.forward``. The relay:
+request to ``ModelRelay.prepare`` (steps 1, 2 and the JSON of the provider
+request) and then to ``ModelRelay.send`` (steps 3 to 5). Between them, the
+channel drops the parsed body. The relay:
 
 1. reads the model key from the body (``<provider>/<model>``, as the
    setting ``allowed_models`` names it) and finds the provider;
@@ -47,11 +49,12 @@ an estimate.
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import json
 import logging
 import time
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from decimal import Decimal
 from typing import TYPE_CHECKING, Any, Literal, Protocol, cast
@@ -480,6 +483,20 @@ class _Target:
     model: str
 
 
+@dataclass(frozen=True, slots=True)
+class PreparedCall:
+    """A checked call with the bytes for the provider. It does not hold the
+    parsed body of the agent."""
+
+    family: Family
+    spec: CallSpec
+    estimate: TokenUsage
+    request: httpx2.Request
+    stream: bool
+    # The size of the bytes for the provider.
+    size: int
+
+
 class UpstreamError(ProviderHTTPError):
     """The provider answered with an HTTP error. The meter records it as a
     refusal for a 4xx status (``errors.provider_refused``)."""
@@ -534,7 +551,7 @@ class ModelRelay:
     def model_problem(self, key: str, agent_id: str) -> str | None:
         """Why the agent cannot call the model ``key`` (``provider/model``)
         now, or None when it can. The key, provider and model checks of
-        ``forward``; ``forward`` also refuses a model with no price."""
+        ``prepare``; ``send`` also refuses a model with no price."""
         provider, sep, model = key.partition("/")
         if not sep or not model or provider not in PROVIDERS:
             return f"{key!r} is not a provider/model key"
@@ -561,19 +578,17 @@ class ModelRelay:
             ],
         }
 
-    # ----------------------------------------------------------- forward
+    # -------------------------------------------------- prepare and send
 
-    async def forward(
+    async def prepare(
         self,
         family: Family,
         agent_id: str,
         body: Mapping[str, Any],
         headers: Mapping[str, str],
-        writer: ChannelWriter,
-    ) -> None:
-        """Relay one call. Raise ``RelayRefusal`` before any byte goes to
-        the provider. After that, each error goes to ``writer`` in the
-        shape of ``family``."""
+    ) -> PreparedCall:
+        """Check one call and write its bytes for the provider. Raise
+        ``RelayRefusal``. The caller can drop ``body`` after this."""
         target = self._target(family, body)
         key = self._key(target.provider)
         if key is None:
@@ -601,19 +616,32 @@ class ModelRelay:
             target.provider,
             purpose="machine",
         )
-        estimate = self._estimate(target, upstream_body)
+        # A large body stops the event loop for its full dump.
+        content = await asyncio.to_thread(
+            lambda: json_text.dumps(upstream_body).encode()
+        )
+        estimate = self._estimate(target, upstream_body, len(content))
         request = self._client.build_request(
             "POST",
             self._base(target.provider) + FAMILY_PATHS[family],
-            content=json_text.dumps(upstream_body).encode(),
+            content=content,
             headers=self._headers(family, key, headers),
         )
+        return PreparedCall(family, spec, estimate, request, stream, len(content))
+
+    async def send(self, prepared: PreparedCall, writer: ChannelWriter) -> None:
+        """Send a prepared call. Raise ``RelayRefusal`` before any byte goes
+        to the provider. After that, each error goes to ``writer`` in the
+        shape of the family."""
+        spec = prepared.spec
         # No operator turn: the app cannot tell from inside the machine if
         # a call serves the operator (design-machine section 5.1).
         token = current_operator.set(None)
         try:
-            async with self._meter.call(spec, estimate) as call:
-                await self._send(family, request, stream, call, writer)
+            async with self._meter.call(spec, prepared.estimate) as call:
+                await self._send(
+                    prepared.family, prepared.request, prepared.stream, call, writer
+                )
         except BudgetExceededError as err:
             raise RelayRefusal("budget_spent", str(err)) from None
         except PriceUnknownError:
@@ -681,11 +709,13 @@ class ModelRelay:
             headers["authorization"] = f"Bearer {key}"
         return headers
 
-    def _estimate(self, target: _Target, body: Mapping[str, Any]) -> TokenUsage:
+    def _estimate(
+        self, target: _Target, body: Mapping[str, Any], chars: int
+    ) -> TokenUsage:
         """The reservation (design section 17): the whole request as input
         with a cold cache, and the output limit of the request, else the
-        output limit of the chat options."""
-        chars = len(json_text.dumps(body))
+        output limit of the chat options. ``chars`` is the size of the JSON
+        of ``body`` (ASCII)."""
         input_tokens = chars // CHARS_PER_TOKEN + 1
         window = self._catalogue.context_window(target.provider, target.model)
         if window is not None and 0 < window < input_tokens:
@@ -804,9 +834,3 @@ class ModelRelay:
             call.usage_unknown()
             return
         call.complete(seen.usage, seen.cost)
-
-
-type Forward = Callable[
-    [Family, str, Mapping[str, Any], Mapping[str, str], ChannelWriter],
-    Awaitable[None],
-]

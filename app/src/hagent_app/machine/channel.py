@@ -30,6 +30,16 @@ from hagent_app import json_text
 from hagent_app.common.traces import current_trace
 from hagent_app.harness.kinds import MACHINE
 from hagent_app.http.errors import json_response
+from hagent_app.machine.bodies import (
+    BODIES,
+    HOLD,
+    MAX_BODY_BYTES,
+    Bodies,
+    BodyError,
+    load,
+    packed,
+    read_body,
+)
 from hagent_app.machine.ha_routes import HARoutes
 from hagent_app.machine.harness import item_result_problem
 from hagent_app.machine.message_routes import MessageRoutes
@@ -43,6 +53,7 @@ from hagent_app.providers.relay import (
     ChannelWriter,
     Family,
     ModelRelay,
+    PreparedCall,
     RelayRefusal,
     family_error,
     stream_error,
@@ -65,9 +76,12 @@ _LOG = logging.getLogger(__name__)
 # 2 since TASK-210.16: messages and the inbox replace AG-UI.
 CHANNEL_VERSION = 2
 # Runaway limits of section 6.
-MAX_BODY_BYTES = 32 * 1024 * 1024
 MAX_OPEN_REQUESTS = 256
 MAX_MODEL_CALLS = 16
+# After a refusal, aiohttp reads and drops the rest of the body for this time,
+# so that the agent gets the answer. It also waits for this time when the agent
+# is gone, and the close of the channel waits for it.
+LINGER_SECONDS = 2.0
 
 # The paths of later tasks, by prefix.
 LATER_PATHS: tuple[tuple[str, str], ...] = (
@@ -270,6 +284,7 @@ class ChannelServer:
         )
         app[AGENT] = agent_id
         app[OPEN] = _Count()
+        app[BODIES] = Bodies()
         app[MODEL_SLOTS] = asyncio.Semaphore(MAX_MODEL_CALLS)
         app.router.add_get("/self", self._self)
         app.router.add_get("/self/scope", self._self_scope)
@@ -303,7 +318,12 @@ class ChannelServer:
                 app
             )
         app.router.add_route("*", "/{tail:.*}", self._other)
-        runner = web.AppRunner(app, access_log=None, handle_signals=False)
+        runner = web.AppRunner(
+            app,
+            access_log=None,
+            handle_signals=False,
+            lingering_time=LINGER_SECONDS,
+        )
         await runner.setup()
         path.unlink(missing_ok=True)  # noqa: ASYNC240 - one local unlink
         site = web.UnixSite(runner, str(path))
@@ -353,6 +373,13 @@ class ChannelServer:
             current_trace.reset(trace)
         if not response.prepared:
             response.headers["Hagent-Request"] = record
+        if packed(request) and not request.content.is_eof():
+            # After the answer, aiohttp reads and drops the rest of a body.
+            # For a small compressed body, the rest can be many GiB: close
+            # the connection instead.
+            await response.prepare(request)
+            await response.write_eof()
+            request.protocol.force_close()
         return response
 
     async def _serve(
@@ -371,9 +398,12 @@ class ChannelServer:
             )
         count.value += counted
         try:
-            return await handler(request)
-        except web.HTTPRequestEntityTooLarge:
-            return channel_error("too_large", "the request body is too large")
+            with request.app[BODIES].hold() as hold:
+                request[HOLD] = hold
+                return await handler(request)
+        except BodyError as err:
+            retry = 1 if err.code == "rate_limited" else None
+            return channel_error(err.code, err.message, retry_after=retry)
         except web.HTTPException as err:
             return channel_error(
                 "bad_request", err.reason or "bad request", status=err.status
@@ -420,17 +450,14 @@ class ChannelServer:
             return family_refusal("openai_chat", "not_supported", message)
         return channel_error("not_supported", message)
 
-    async def _llm(self, request: web.Request) -> web.StreamResponse:  # noqa: PLR0911
+    async def _llm(self, request: web.Request) -> web.StreamResponse:
         family = LLM_PATHS[request.path]
         relay = self._services.relay()
         if relay is None:
             return family_refusal(
                 family, "upstream_error", "the providers do not run yet"
             )
-        try:
-            raw = await request.read()
-        except web.HTTPRequestEntityTooLarge:
-            return family_refusal(family, "too_large", "the request body is too large")
+        # Before the read: a call with no slot must not hold its body.
         slots = request.app[MODEL_SLOTS]
         if slots.locked():
             msg = f"more than {MAX_MODEL_CALLS} model calls at the same time"
@@ -438,20 +465,8 @@ class ChannelServer:
         writer = _Writer(request)
         async with slots:
             try:
-                # The size of a body does not limit the memory of its values.
-                body = await asyncio.to_thread(json_text.loads_bounded, raw)
-            except json_text.JsonLimitError as err:
-                return family_refusal(family, "bad_request", str(err))
-            except ValueError:
-                return family_refusal(family, "bad_request", "the body is not JSON")
-            if not isinstance(body, dict):
-                msg = "the body is not an object"
-                return family_refusal(family, "bad_request", msg)
-            try:
-                await relay.forward(
-                    family, request.app[AGENT], body, request.headers, writer
-                )
-            except RelayRefusal as err:
+                await relay.send(await self._prepare(request, family, relay), writer)
+            except (BodyError, RelayRefusal) as err:
                 return family_refusal(family, err.code, err.message)
             except Exception:
                 _LOG.exception("model call of agent %s failed", request.app[AGENT])
@@ -467,6 +482,26 @@ class ChannelServer:
         if writer.response is None:
             return family_refusal(family, "upstream_error", "the provider sent nothing")
         return writer.response
+
+    @staticmethod
+    async def _prepare(
+        request: web.Request, family: Family, relay: ModelRelay
+    ) -> PreparedCall:
+        """Read and check a model call. After it, the request holds only the
+        bytes for the provider. Raise ``BodyError`` or ``RelayRefusal``."""
+        hold, bodies = request[HOLD], request.app[BODIES]
+        raw = await read_body(request, MAX_BODY_BYTES)
+        # One parsed body of the agent exists at a time. So the turn limits
+        # it, and not the held bytes.
+        async with bodies.turn:
+            body = await load(raw, json_text.MAX_VALUES)
+            if not isinstance(body, dict):
+                raise BodyError("bad_request", "the body is not an object")
+            prepared = await relay.prepare(
+                family, request.app[AGENT], body, request.headers
+            )
+        hold.resize(prepared.size)
+        return prepared
 
     async def _other(self, request: web.Request) -> web.Response:
         path = request.path

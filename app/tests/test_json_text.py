@@ -96,3 +96,29 @@ def test_a_byte_order_mark_of_utf_8_is_no_error() -> None:
 )
 def test_the_longest_item_of_an_array(raw: bytes, size: int) -> None:
     assert json_text.longest_item(raw) == size
+
+
+@pytest.mark.parametrize("unit", ["a", "\\n", '\\"', "\\\\", "\\u0001", "é"])
+@pytest.mark.parametrize("count", [255, 256, 257, 1024, 300_000])
+def test_a_long_string_is_one_value(unit: str, count: int) -> None:
+    """The count reads a long string in parts."""
+    text = '"' + unit * count + '"'
+    raw = f"[{text}, {{{text}: [{text}]}}, 1]".encode()
+    assert json_text.count_values(raw) == 7
+    assert json_text.loads_bounded(raw) == json.loads(raw)
+    item = f"{{{text}: [{text}]}}".encode()
+    assert json_text.longest_item(raw) == len(item)
+
+
+@pytest.mark.parametrize("tail", [b"", b"\\", b'\\"'])
+def test_a_long_string_with_no_end_is_one_value(tail: bytes) -> None:
+    raw = b'["' + b"a" * 600_000 + tail
+    assert json_text.count_values(raw) == 2
+    with pytest.raises(ValueError):
+        json_text.loads_bounded(raw)
+
+
+def test_long_space_between_two_values_is_no_value() -> None:
+    raw = b"[1," + b" \n" * 100_000 + b"-2" + b"\t" * 9000 + b"]"
+    assert json_text.count_values(raw) == 3
+    assert json_text.loads_bounded(raw) == [1, -2]

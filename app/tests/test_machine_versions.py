@@ -13,7 +13,7 @@ import asyncio
 import io
 import json
 import tarfile
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -36,6 +36,7 @@ from hagent_app.machine.allowlist import (
     broken_device,
     check_patch,
 )
+from hagent_app.machine.bodies import HOLD, Bodies
 from hagent_app.machine.channel import channel_error
 from hagent_app.machine.component import MachineComponent
 from hagent_app.machine.config import MachineConfig
@@ -514,8 +515,18 @@ async def test_the_schedule_saves_one_version_a_day_while_the_machine_runs(
 # ------------------------------------------------------------- channel
 
 
+@web.middleware
+async def _hold(
+    request: web.Request,
+    handler: Callable[[web.Request], Awaitable[web.StreamResponse]],
+) -> web.StreamResponse:
+    with Bodies().hold() as hold:
+        request[HOLD] = hold
+        return await handler(request)
+
+
 async def _channel(box: Box) -> TestClient[Any, Any]:
-    app = web.Application()
+    app = web.Application(middlewares=[_hold])
     VersionRoutes(box.versions, channel_error, lambda _r: AGENT).add(app)
     client: TestClient[Any, Any] = TestClient(TestServer(app))
     await client.start_server()

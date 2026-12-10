@@ -19,7 +19,7 @@ from __future__ import annotations
 import json
 import math
 import re
-from collections.abc import Mapping
+from collections.abc import Callable, Iterator, Mapping
 from typing import Any
 
 # The limits of one JSON text of an agent. One value needs about 100 bytes of
@@ -29,11 +29,20 @@ MAX_DEPTH = 100
 # The longest number: ``int`` needs quadratic time for its digits.
 MAX_NUMBER = 400
 
-# A string, a bracket, a number, or a literal such as ``true``. The text is
-# UTF-8, so no byte of another character has the value of one of them.
+# Group 1 is a string, a bracket, a number, or a literal such as ``true``.
+# The text is UTF-8, so no byte of another character has the value of one of
+# them. ``re`` holds the interpreter lock for one match, so one match reads
+# a limited part of a string (group 2 is its end) or of the bytes between
+# two tokens.
+_STRING = rb'(?:[^"\\]{1,1024}+|\\.){0,256}+(")?'
+_GAP = rb'[^"\[\]{}0-9A-Za-z]'
 _TOKEN = re.compile(
-    rb'"(?:[^"\\]++|\\.)*+"?|[\[\]{}]|[0-9][0-9.eE+-]*+|[A-Za-z]++', re.DOTALL
+    rb'("%s|[\[\]{}]|[0-9][0-9.eE+-]{0,%d}+|[A-Za-z]{1,64}+)%s{0,4096}+|%s{1,4096}+'
+    % (_STRING, MAX_NUMBER, _GAP, _GAP),
+    re.DOTALL,
 )
+_STRING_PART = re.compile(_STRING, re.DOTALL)
+_QUOTE = ord('"')
 _OPEN, _CLOSE, _DIGITS = frozenset(b"[{"), frozenset(b"]}"), frozenset(b"0123456789")
 
 
@@ -41,15 +50,38 @@ class JsonLimitError(ValueError):
     """The JSON text passes a limit of ``loads_bounded``."""
 
 
+def _tokens(raw: bytes | bytearray) -> Iterator[tuple[int, int]]:
+    """The start and the end of each token of a UTF-8 JSON text. Other
+    threads run between two parts of a long string."""
+    size, pos = len(raw), 0
+    while pos < size:
+        for match in _TOKEN.finditer(raw, pos):
+            start, end = match.span(1)
+            if start < 0:
+                continue
+            if raw[start] != _QUOTE or match[2] or end == size:
+                yield start, end
+                continue
+            pos = end
+            while (part := _STRING_PART.match(raw, pos)) and part.end() > pos:
+                pos = part.end()
+                if part.lastindex:
+                    break
+            yield start, pos
+            break  # search again after the string
+        else:
+            return
+
+
 def count_values(
-    raw: bytes, max_values: int = MAX_VALUES, max_depth: int = MAX_DEPTH
+    raw: bytes | bytearray, max_values: int = MAX_VALUES, max_depth: int = MAX_DEPTH
 ) -> int:
     """The count of the values and the keys of a UTF-8 JSON text. Raise
     ``JsonLimitError`` at the first limit. It makes no object for a value,
     and other threads run between two values."""
     count = depth = 0
-    for match in _TOKEN.finditer(raw):
-        first = raw[match.start()]
+    for start, end in _tokens(raw):
+        first = raw[start]
         if first in _CLOSE:
             depth -= 1
             if depth < 0:
@@ -61,7 +93,7 @@ def count_values(
             if depth > max_depth:
                 msg = f"the JSON is more than {max_depth} levels deep"
                 raise JsonLimitError(msg)
-        elif first in _DIGITS and match.end() - match.start() > MAX_NUMBER:
+        elif first in _DIGITS and end - start > MAX_NUMBER:
             msg = f"a number has more than {MAX_NUMBER} characters"
             raise JsonLimitError(msg)
         count += 1
@@ -75,17 +107,17 @@ def longest_item(raw: bytes) -> int:
     """The bytes of the longest item of a JSON array. Call ``count_values``
     first: it limits the work. Like the count, it makes no object for a
     value."""
-    longest = depth = start = 0
-    for match in _TOKEN.finditer(raw):
-        first = raw[match.start()]
+    longest = depth = item = 0
+    for start, end in _tokens(raw):
+        first = raw[start]
         if first in _CLOSE:
             depth -= 1
         elif depth == 1:
-            start = match.start()
+            item = start
         if first in _OPEN:
             depth += 1
         if depth == 1:
-            longest = max(longest, match.end() - start)
+            longest = max(longest, end - item)
     return longest
 
 
@@ -96,15 +128,24 @@ def refuse_constant(token: str) -> Any:
     raise ValueError(msg)
 
 
-def loads_bounded(raw: bytes) -> Any:
-    """The value of a JSON text of an agent. Raise ``ValueError`` when it is
-    not UTF-8 JSON, or ``JsonLimitError`` when it passes a limit. Run it in a
-    worker thread for a large text."""
+def loads_counted(
+    raw: bytes | bytearray,
+    max_values: int = MAX_VALUES,
+    parse_constant: Callable[[str], Any] | None = refuse_constant,
+) -> tuple[Any, int]:
+    """The value of a JSON text of an agent, and its count of values. Raise
+    ``ValueError`` when it is not UTF-8 JSON, or ``JsonLimitError`` when it
+    passes a limit. Run it in a worker thread for a large text."""
+    count = count_values(raw, max_values)
     # ``json.loads`` of bytes also reads UTF-16, and the count does not. It
     # permits a byte order mark of UTF-8, and so does this function.
     text = raw.decode("utf-8-sig")
-    count_values(raw)
-    return json.loads(text, parse_constant=refuse_constant)
+    return json.loads(text, parse_constant=parse_constant), count
+
+
+def loads_bounded(raw: bytes) -> Any:
+    """``loads_counted`` without the count."""
+    return loads_counted(raw)[0]
 
 
 def dumps(value: Any, **kwargs: Any) -> str:

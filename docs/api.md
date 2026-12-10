@@ -3857,8 +3857,9 @@ Sends one MCP request of a view to the `mcp` port of the agent, and
 returns `{"result": <the JSON-RPC result>}`. `method` is `tools/call` or
 `resources/read`; other methods give 400 `bad_request`. The audit log
 records each request (tool `view.<method>`, level `view`, origin
-`machine`). 503 `machine_busy`: the agent has no `mcp` port. 502
-`agent_error`: the port gave an error.
+`machine`). 503 `machine_busy`: the agent has no `mcp` port, or 8 requests
+to it are open. 502 `agent_error`: the port gave an error, or its answer is
+past a limit (8 MiB, 100,000 JSON values, 100 levels, 10,000 SSE events).
 
 ### Versions of a machine agent
 

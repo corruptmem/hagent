@@ -7,12 +7,12 @@ or removes a version: the channel has no route for it.
 
 from __future__ import annotations
 
-import json
 from collections.abc import Callable
 
 from aiohttp import web
 
 from hagent_app.http.errors import json_response
+from hagent_app.machine.bodies import read_json
 from hagent_app.machine.export import ExcludeError, parse_exclude
 from hagent_app.machine.versions import MachineVersions, VersionError
 
@@ -50,10 +50,7 @@ class VersionRoutes:
     async def _save(self, request: web.Request) -> web.Response:
         label = ""
         if request.can_read_body:
-            try:
-                body = await request.json(loads=json.loads)
-            except ValueError:
-                return self._error("bad_request", "the body is not JSON")
+            body = await read_json(request)
             if not isinstance(body, dict) or set(body) - {"label"}:
                 return self._error("bad_request", 'the body must be {"label": "..."}')
             raw = body.get("label", "")
@@ -74,10 +71,7 @@ class VersionRoutes:
         return json_response({"exclude": found})
 
     async def _put_backup(self, request: web.Request) -> web.Response:
-        try:
-            body = await request.json(loads=json.loads)
-        except ValueError:
-            return self._error("bad_request", "the body is not JSON")
+        body = await read_json(request)
         try:
             patterns = parse_exclude(body)
         except ExcludeError as err:

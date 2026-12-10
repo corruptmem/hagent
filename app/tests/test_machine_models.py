@@ -811,13 +811,13 @@ async def test_an_operator_turn_does_not_skip_the_budget(
     token = current_operator.set(OperatorTurn(AGENT))
     try:
         with pytest.raises(RelayRefusal) as info:
-            await relay.forward(
+            prepared = await relay.prepare(
                 "openai_chat",
                 AGENT,
                 {"model": "openai/gpt-4o-mini", "messages": []},
                 {},
-                _NullWriter(),
             )
+            await relay.send(prepared, _NullWriter())
     finally:
         current_operator.reset(token)
     assert info.value.code == "budget_spent"

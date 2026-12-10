@@ -40,8 +40,9 @@ from hagent_app.common.traces import current_trace
 from hagent_app.harness.kinds import CODE, MACHINE
 from hagent_app.http.errors import ApiError
 from hagent_app.http.server import HttpServer
+from hagent_app.machine import bodies, otlp, trace_routes, trace_view, traces
 from hagent_app.machine import channel as channel_module
-from hagent_app.machine import otlp, trace_routes, trace_view, traces
+from hagent_app.machine.bodies import BODIES, Bodies
 from hagent_app.machine.channel import ChannelServer, ChannelServices
 from hagent_app.machine.chat_api import chat_entries
 from hagent_app.machine.client_dir import ENV
@@ -800,7 +801,7 @@ async def test_gzip_and_the_body_limits(
     assert await env.one("SELECT COUNT(*) FROM machine_spans") == 1
     assert await post(b"not gzip", **packed) == 400
     assert await post(export(span(1)), **{"Content-Type": "text/plain"}) == 400
-    bomb = gzip.compress(b"\x00" * (channel_module.MAX_BODY_BYTES + 1))
+    bomb = gzip.compress(b"\x00" * (bodies.MAX_BODY_BYTES + 1))
     assert await post(bomb, **packed) == 413
     monkeypatch.setattr(trace_routes, "MAX_COMPRESSED_BYTES", 10)
     assert await post(gzip.compress(export(span(1))), **packed) == 413
@@ -1199,6 +1200,7 @@ async def test_a_cancelled_call_leaves_no_trace_context() -> None:
 
     app = web.Application()
     app[channel_module.OPEN] = channel_module._Count()
+    app[BODIES] = Bodies()
     header = {"traceparent": f"00-{TRACE}-{1:016x}-01"}
     request = make_mocked_request("GET", "/self", headers=header, app=app)
     with pytest.raises(asyncio.CancelledError):

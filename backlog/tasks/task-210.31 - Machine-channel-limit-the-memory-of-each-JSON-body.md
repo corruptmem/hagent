@@ -1,10 +1,10 @@
 ---
 id: TASK-210.31
 title: 'Machine channel: limit the memory of each JSON body'
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-10 12:43'
-updated_date: '2026-12-10 13:44'
+updated_date: '2026-12-10 14:20'
 labels:
   - machine
   - security
@@ -34,3 +34,16 @@ The re-review of TASK-210.18 found four more cases:
 - [ ] #3 A refusal has the error shape of its path
 - [ ] #4 The parsed bodies of the open model calls of one agent have a limit in memory, and a test with 16 open calls proves it
 <!-- AC:END -->
+
+## Implementation Plan
+
+<!-- SECTION:PLAN:BEGIN -->
+1. Measure each hostile shape on the unchanged code (probe process with a cap of 1.5 GB).
+2. Add machine/bodies.py: one helper for all channel paths. Each agent has one byte count for its held bodies (128 MiB). The helper reads a body in parts, counts the values and the depth before the parse, parses one body of an agent at a time in a worker thread, and counts the parsed body until the request ends. One typed refusal; each path maps it to its own error shape.
+3. Use the helper in ha_routes (REST and WebSocket), message_routes, request_routes, version_routes, ui_routes and the model paths. Control paths get lower limits (4 MiB, 100,000 values). /llm/ keeps 32 MiB and 1,000,000 values.
+4. /llm/: take the model slot before the read. Split the relay into prepare and send: dump once in a worker thread, drop the parsed body, hold only the provider bytes while the provider works.
+5. Limit the HA WebSocket connections of one agent. Keep messages as bytes.
+6. MCP port: limit the values of each answer and each SSE event, and the open calls of one agent.
+7. Split the long string scan of count_values into parts.
+8. Tests for each path, the byte limit, 16 open model calls and normal large model traffic. Measure again. Update design-machine 6 and 18.6, api.md if necessary, and the CHANGELOG fragment.
+<!-- SECTION:PLAN:END -->

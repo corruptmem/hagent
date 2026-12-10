@@ -1,0 +1,172 @@
+"""The JSON bodies of one machine agent: one reader with limits for all
+channel paths (design-machine sections 6 and 18.6).
+
+The agent is untrusted. The size of a body does not limit the memory of its
+values: 2 MiB of empty lists needs about 80 MiB of Python objects. So the
+reader of this module:
+
+1. reads the body in parts and counts each part as held bytes of the agent;
+2. counts the values and the depth of the JSON before the parse;
+3. parses one body of an agent at a time, in a worker thread;
+4. counts the parsed value as held bytes until the request ends.
+
+``Bodies`` holds the count of one agent. A request past the limit gets
+``rate_limited``. A request that is alone always fits, so no legitimate body
+gets a refusal for ever.
+
+Each refusal is a ``BodyError``. Each path puts it into its own error shape
+(design-machine section 4).
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+from collections.abc import Iterator
+from typing import Any, Final
+
+import aiohttp
+from aiohttp import web
+from aiohttp.http_exceptions import HttpProcessingError
+
+from hagent_app import json_text
+
+MIB = 1024 * 1024
+# The largest body of a model call.
+MAX_BODY_BYTES = 32 * MIB
+# A body or a WebSocket command of each other path. HA Core has the same
+# limit for a WebSocket message.
+MAX_COMMAND_BYTES = 4 * MIB
+MAX_COMMAND_VALUES = 100_000
+# The bytes that the open requests of one agent hold together.
+MAX_HELD_BYTES = 128 * MIB
+# The memory of one parsed value (measured: 80 to 130 bytes), and the most
+# bytes of memory for one byte of text (a string with one emoji needs 4
+# bytes for each character).
+VALUE_BYTES = 130
+TEXT_FACTOR = 4
+# The part of a body that aiohttp reads or unpacks at a time.
+READ_BYTES = 256 * 1024
+# A smaller text parses in less time than a change of the thread needs.
+INLINE_BYTES = 16 * 1024
+
+
+class BodyError(Exception):
+    """The channel refuses a body. ``code`` is ``bad_request``,
+    ``too_large`` or ``rate_limited`` (design-machine section 4.2)."""
+
+    def __init__(self, code: str, message: str) -> None:
+        super().__init__(message)
+        self.code = code
+        self.message = message
+
+
+class Hold:
+    """The held bytes of one request or one WebSocket command."""
+
+    def __init__(self, bodies: Bodies) -> None:
+        self._bodies = bodies
+        self.size = 0
+
+    def resize(self, size: int) -> None:
+        """Hold ``size`` bytes from now. Raise ``BodyError`` when the agent
+        then holds too much."""
+        others = self._bodies.held - self.size
+        if size > self.size and others and others + size > MAX_HELD_BYTES:
+            msg = "the open requests of the agent hold too much memory"
+            raise BodyError("rate_limited", msg)
+        self._bodies.held = others + size
+        self.size = size
+
+    async def parse(self, raw: bytes | bytearray, *, constants: bool = False) -> Any:
+        """The value of one command. Raise ``BodyError``. This hold then
+        counts the value and not the text. ``constants`` permits ``NaN`` and
+        the infinities: the stores of the app write them as ``null``."""
+        async with self._bodies.turn:
+            value, count = await _load(raw, MAX_COMMAND_VALUES, constants)
+            self.resize(len(raw) * TEXT_FACTOR + count * VALUE_BYTES)
+        return value
+
+
+class Bodies:
+    """The held bytes of one agent, and its turn to parse."""
+
+    def __init__(self) -> None:
+        self.held = 0
+        # One body of the agent is in the parse at a time. The parse needs
+        # more memory than the body and the value together.
+        self.turn = asyncio.Lock()
+
+    @contextlib.contextmanager
+    def hold(self) -> Iterator[Hold]:
+        hold = Hold(self)
+        try:
+            yield hold
+        finally:
+            hold.resize(0)
+
+
+async def load(raw: bytes | bytearray, max_values: int) -> Any:
+    """The value of a JSON text of an agent. Raise ``BodyError``. The caller
+    has the turn of the agent."""
+    return (await _load(raw, max_values))[0]
+
+
+async def _load(
+    raw: bytes | bytearray, max_values: int, constants: bool = False
+) -> tuple[Any, int]:
+    refuse = None if constants else json_text.refuse_constant
+    try:
+        if len(raw) <= INLINE_BYTES:
+            return json_text.loads_counted(raw, max_values, refuse)
+        return await asyncio.to_thread(json_text.loads_counted, raw, max_values, refuse)
+    except json_text.JsonLimitError as err:
+        raise BodyError("bad_request", str(err)) from None
+    except ValueError:
+        raise BodyError("bad_request", "the body is not JSON") from None
+
+
+BODIES: Final = web.AppKey("bodies", Bodies)
+HOLD: Final = web.RequestKey("hold", Hold)
+
+
+def packed(request: web.Request) -> bool:
+    """True when the body has a content encoding. aiohttp unpacks it."""
+    return request.headers.get("Content-Encoding", "identity").lower() != "identity"
+
+
+async def read_body(request: web.Request, max_bytes: int) -> bytearray:
+    """The body of a channel request. The request holds its bytes.
+
+    It does not use ``request.read``: that function keeps the body until the
+    request ends."""
+    hold = request[HOLD]
+    too_large = BodyError(
+        "too_large", f"the request body is above {max_bytes // MIB} MiB"
+    )
+    if (request.content_length or 0) > max_bytes:
+        raise too_large
+    body = bytearray()
+    request.content.set_read_chunk_size(READ_BYTES)
+    try:
+        while chunk := await request.content.readany():
+            if len(body) + len(chunk) > max_bytes:
+                raise too_large
+            hold.resize(len(body) + len(chunk))
+            body += chunk
+    except (
+        aiohttp.ClientPayloadError,
+        web.RequestPayloadError,
+        HttpProcessingError,
+    ) as err:
+        msg = f"the body does not unpack: {type(err).__name__}"
+        raise BodyError("bad_request", msg) from None
+    return body
+
+
+async def read_json(request: web.Request) -> Any:
+    """The JSON body of each channel path that is not a model path and not a
+    trace path. Raise ``BodyError``; the channel server makes a hagent error
+    of it. An empty body is not JSON."""
+    raw = await read_body(request, MAX_COMMAND_BYTES)
+    return await request[HOLD].parse(raw, constants=True)
