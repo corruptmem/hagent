@@ -1,0 +1,259 @@
+"""The inbox loop of the default agent (design-machine section 5.7.6).
+
+- The agent reads the inbox with a long poll. It holds a few items at most:
+  an item that still waits in the app can merge with a newer one.
+- The items of the chat run one after the other, in the order of the inbox.
+  They share one history. An invocation has a deadline, so it runs beside
+  them.
+- The agent renews the leases of the items that it holds. After a stop or a
+  crash, the items come back soon.
+- An operator message always gets an answer, also after a failure. Another
+  item that fails goes back to the inbox. After 5 attempts the app marks it
+  as failed, and Report shows it. So a failure that repeats never fills the
+  chat.
+- With a spent budget or no callable model, such an item waits here. The
+  agent renews its lease, so the wait costs no attempt. It goes on when the
+  budget day ends, or when the operator changes the budget or the model.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+from collections.abc import Callable
+from dataclasses import replace
+from typing import Any
+
+from hagent_agent.answer import must_arrive
+from hagent_agent.history import EndedItems
+from hagent_agent.models import BlockedError, CallState
+from hagent_agent.settings import Settings
+from hagent_agent.turns import Turns, cause_of
+from hagent_machine import (
+    Channel,
+    ChannelError,
+    ChannelUnavailableError,
+    Item,
+    trace_context,
+)
+
+log = logging.getLogger(__name__)
+
+MAX_HELD = 8
+WAIT = 60
+LEASE = 120
+RENEW_SECONDS = 30.0
+# The lease of an item at a stop of the agent, and of a failed item.
+STOP_LEASE = 30
+RETRY_LEASE = 600
+# The lease of an item that waits for the budget or a model, and the number
+# of renew rounds between two renewals.
+PARK_LEASE = 600
+PARK_ROUNDS = 10
+FIRST_WAIT = 1.0
+LAST_WAIT = 30.0
+# The kinds that the operator waits for.
+REPLY_KINDS = frozenset({"message", "answer"})
+# The keys that name a trigger, as the app merges its queued triggers.
+TRIGGER_KEYS = ("trigger_id", "schedule_id", "subscription_id", "review", "input")
+
+
+def _trigger_of(item: Item) -> tuple[str, str, str] | None:
+    """The name of the trigger of ``item``, or ``None``."""
+    trigger = item.data.get("trigger") if item.kind == "trigger" else None
+    if not isinstance(trigger, dict):
+        return None
+    for key in TRIGGER_KEYS:
+        if trigger.get(key) is not None:
+            return item.cause, key, repr(trigger[key])
+    return None
+
+
+def _count(item: Item) -> int:
+    return int(item.data.get("count") or 1)
+
+
+class Worker:
+    """Takes the items of the inbox and ends each one."""
+
+    def __init__(self, settings: Settings, channel: Channel, turns: Turns) -> None:
+        self._channel = channel
+        self._turns = turns
+        self._ended = EndedItems(settings.state)
+        self._held: dict[str, Item] = {}
+        # The items that wait for the budget or a model, and the state that
+        # stops them. They do not count as held: the agent must still read
+        # the messages of the operator.
+        self._parked: dict[str, Item] = {}
+        self._blocked: CallState | None = None
+        self._freed = asyncio.Event()
+        self._chat: asyncio.Queue[Item] = asyncio.Queue()
+
+    async def run(self) -> None:
+        """Run until the task is cancelled."""
+        try:
+            async with asyncio.TaskGroup() as group:
+                group.create_task(self._chat_loop())
+                group.create_task(self._renew_loop())
+                group.create_task(self._park_loop())
+                await self._read_loop(group)
+        finally:
+            await self._give_back()
+
+    async def _give_back(self) -> None:
+        """Make the open items come back soon after a restart."""
+        for item_id in [*self._held, *self._parked]:
+            await self._lease(item_id, STOP_LEASE)
+
+    async def _read_loop(self, group: asyncio.TaskGroup) -> None:
+        wait = FIRST_WAIT
+        while True:
+            while len(self._held) >= MAX_HELD:
+                self._freed.clear()
+                await self._freed.wait()
+            room = MAX_HELD - len(self._held)
+            try:
+                items = await asyncio.to_thread(self._channel.read, WAIT, room, LEASE)
+            except ChannelError as err:
+                log.warning("cannot read the inbox: %s; retry in %.0f s", err, wait)
+                await asyncio.sleep(wait)
+                wait = min(wait * 2, LAST_WAIT)
+                continue
+            wait = FIRST_WAIT
+            for item in items:
+                self._take(item, group)
+
+    def _take(self, item: Item, group: asyncio.TaskGroup) -> None:
+        if item.id in self._held:
+            # Its lease ended while the app was away. The work goes on.
+            return
+        if item.id in self._parked:
+            group.create_task(self._lease(item.id, PARK_LEASE))
+            return
+        self._held[item.id] = item
+        if item.id in self._ended or item.kind == "invocation":
+            group.create_task(self._handle(item))
+        else:
+            self._chat.put_nowait(item)
+
+    async def _chat_loop(self) -> None:
+        while True:
+            item = await self._chat.get()
+            if self._blocked is not None and item.kind not in REPLY_KINDS:
+                await self._park(item, self._blocked)
+            else:
+                await self._handle(item)
+
+    async def _renew_loop(self) -> None:
+        while True:
+            await asyncio.sleep(RENEW_SECONDS)
+            for item_id in list(self._held):
+                await self._lease(item_id, LEASE)
+
+    async def _lease(self, item_id: str, seconds: int) -> bool:
+        """Renew a lease. False when the app ended the item."""
+        try:
+            await asyncio.to_thread(self._channel.renew, item_id, seconds)
+        except ChannelError as err:
+            log.info("no new lease for %s: %s", item_id, err)
+            return isinstance(err, ChannelUnavailableError)
+        return True
+
+    # ------------------------------------------------ no budget or no model
+
+    async def _park(self, item: Item, state: CallState) -> None:
+        """Keep ``item`` until ``state`` changes."""
+        if self._blocked is None:
+            log.warning("no model call works now; the items wait: %s", state)
+        self._blocked = state
+        name = _trigger_of(item)
+        older = [i for i in self._parked.values() if name and _trigger_of(i) == name]
+        # The app merges only queued triggers. Without a merge here, each tick
+        # of a schedule would be one turn at the start of the next budget day.
+        for old in older:
+            data: dict[str, Any] = {**item.data, "count": _count(old) + _count(item)}
+            item = replace(item, data=data, attempt=max(old.attempt, item.attempt))
+            del self._parked[old.id]
+        self._parked[item.id] = item
+        self._drop(item.id)
+        await self._lease(item.id, PARK_LEASE)
+        for old in older:
+            await asyncio.to_thread(self._ended.add, old.id)
+            try:
+                await asyncio.to_thread(self._channel.ack, old.id)
+            except ChannelError as err:
+                # The item comes back, and the agent only acks it then.
+                log.info("no ack for the merged %s: %s", old.id, err)
+
+    async def _park_loop(self) -> None:
+        rounds = 0
+        while True:
+            await asyncio.sleep(RENEW_SECONDS)
+            if self._blocked is None:
+                continue
+            try:
+                now = await self._turns.state()
+            except ChannelError as err:
+                log.info("cannot read the budget: %s", err)
+                continue
+            if now != self._blocked:
+                self._unpark()
+                continue
+            rounds += 1
+            if rounds % PARK_ROUNDS == 0:
+                for item_id in list(self._parked):
+                    if not await self._lease(item_id, PARK_LEASE):
+                        self._parked.pop(item_id, None)
+
+    def _unpark(self) -> None:
+        log.info("the budget or the model changed; %d items go on", len(self._parked))
+        self._blocked = None
+        for item in self._parked.values():
+            self._held[item.id] = item
+            self._chat.put_nowait(item)
+        self._parked.clear()
+
+    async def _handle(self, item: Item) -> None:
+        """Do the work of ``item`` and end it. Never raise for one item. A
+        cancel leaves the item in ``_held``, so ``_give_back`` returns it."""
+        try:
+            with trace_context(item):
+                await self._work(item)
+        except BlockedError as err:
+            log.warning("%s (%s) cannot run: %s", item.id, item.kind, err)
+            if item.kind != "invocation":
+                # The run can have done a part of its work, so the prompt of
+                # the next one says that an attempt stopped.
+                await self._park(replace(item, attempt=item.attempt + 1), err.state)
+                return
+        except Exception as err:
+            log.warning(
+                "%s (%s) failed: %s", item.id, item.kind, cause_of(err), exc_info=err
+            )
+            if item.kind != "invocation":
+                # The app was away: try soon. Each other failure: try later.
+                away = isinstance(err, ChannelUnavailableError)
+                await self._lease(item.id, STOP_LEASE if away else RETRY_LEASE)
+        self._drop(item.id)
+
+    def _drop(self, item_id: str) -> None:
+        self._held.pop(item_id, None)
+        self._freed.set()
+
+    async def _work(self, item: Item) -> None:
+        if item.kind == "invocation":
+            await self._turns.invocation(item)
+            return
+        if item.id not in self._ended:
+            await self._turns.chat(item, reply=item.kind in REPLY_KINDS)
+            await asyncio.to_thread(self._ended.add, item.id)
+        await self._ack(item.ack)
+
+    async def _ack(self, ack: Callable[[], None]) -> None:
+        try:
+            await must_arrive(ack)
+        except ChannelUnavailableError:
+            raise
+        except ChannelError as err:
+            # The item expired or failed in the app. The work is done.
+            log.info("the app refused an ack: %s", err)

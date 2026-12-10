@@ -4,7 +4,7 @@ title: 'Machine default agent: bound the thread history and retry the port decla
 status: To Do
 assignee: []
 created_date: '2026-12-09 23:17'
-updated_date: '2026-12-10 01:39'
+updated_date: '2026-12-10 14:39'
 labels:
   - machine
 dependencies: []
@@ -29,4 +29,6 @@ From the TASK-210.8 review. L2: the default agent sends the full thread history 
 
 <!-- SECTION:NOTES:BEGIN -->
 2026-12-10: TASK-210.19 rewrites the default agent without AG-UI and covers this task where it still applies.
+
+2026-12-10: TASK-210.19 built AC 1 (HAGENT_AGENT_HISTORY_TOKENS; test_a_long_chat_stays_below_the_history_size in machine-agent/tests/test_agent.py). AC 2 does not apply any more: the default agent declares no port.
 <!-- SECTION:NOTES:END -->

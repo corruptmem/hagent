@@ -1,0 +1,188 @@
+"""The tools of the default agent, and the steps that the chat shows.
+
+A refusal of the channel is the result of the tool, not an error of the run:
+the model reads the code and decides what to do.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
+from typing import Any, Literal
+
+from pydantic_ai import RunContext, Tool
+from pydantic_ai.capabilities import AbstractCapability
+from pydantic_ai.messages import ToolCallPart
+from pydantic_ai.tools import ToolDefinition
+
+from hagent_agent import shell
+from hagent_machine import Channel, ChannelError, Item, traceparent
+
+log = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True, slots=True)
+class Turn:
+    """The dependencies of a run: the channel and the inbox item."""
+
+    channel: Channel
+    item: Item
+
+
+async def _ask_channel(call: Callable[[], str]) -> str:
+    try:
+        return await asyncio.to_thread(call)
+    except ChannelError as err:
+        return f"The channel refused the call. code: {err.code}. {err.message}"
+
+
+async def run_shell(
+    command: str, summary: str, timeout_seconds: int = shell.DEFAULT_TIMEOUT
+) -> str:
+    """Run a shell command in this machine as root, with `bash -lc`.
+
+    Args:
+        command: The command line.
+        summary: One line for the operator that says what the command does,
+            for example "Read the sensor data of the last day". The chat shows
+            it.
+        timeout_seconds: The time limit, at most 600 s.
+
+    Returns:
+        The exit code, stdout and stderr. Output past 16 KiB is cut.
+    """
+    del summary  # ``Steps`` posts it before the command runs.
+    trace = traceparent()
+    env = {} if trace is None else {"TRACEPARENT": trace}
+    return await shell.run(command, timeout_seconds, env)
+
+
+async def post_message(
+    ctx: RunContext[Turn],
+    text: str,
+    title: str | None = None,
+    pin: bool = False,
+    notify: Literal["normal", "critical"] | None = None,
+) -> str:
+    """Post a message to the operator chat that is not the answer to an
+    operator message.
+
+    Args:
+        text: The message, as Markdown.
+        title: A short title. A pin and a notice show it.
+        pin: Keep the message at the top of the chat until somebody unpins it.
+        notify: Also send a notice to the phone of the operator. `critical`
+            passes Do Not Disturb. Use it only for danger.
+    """
+    channel = ctx.deps.channel
+
+    def call() -> str:
+        found = channel.post(text, title=title, pin=pin, notify=notify)
+        notice = found.raw.get("notice")
+        return f"Posted {found.id}." + (f" Notice: {notice}." if notify else "")
+
+    return await _ask_channel(call)
+
+
+async def ask_operator(
+    ctx: RunContext[Turn],
+    title: str,
+    question: str,
+    choices: list[str],
+    expires_in_hours: float | None = None,
+) -> str:
+    """Ask the operator a question with 2 to 6 choices. The call does not
+    wait. The answer comes later as an inbox item of the kind `answer`.
+
+    Args:
+        title: A short title of the question.
+        question: The question, as Markdown.
+        choices: The labels of the choices, at most 80 characters each.
+        expires_in_hours: The question closes after this time. Without it, the
+            question stays open.
+    """
+    expires_at = None
+    if expires_in_hours is not None:
+        end = datetime.now(UTC) + timedelta(hours=expires_in_hours)
+        expires_at = end.isoformat()
+    channel = ctx.deps.channel
+
+    def call() -> str:
+        found = channel.ask(question, choices, title=title, expires_at=expires_at)
+        return f"Asked. The question is {found.id}. The answer comes as an inbox item."
+
+    return await _ask_channel(call)
+
+
+async def request_ha_scope(
+    ctx: RunContext[Turn],
+    reason: str,
+    read: list[str] | None = None,
+    control: list[str] | None = None,
+    services: list[str] | None = None,
+) -> str:
+    """Ask the operator for more Home Assistant access. The call does not
+    wait. The decision comes later as an inbox item of the kind
+    `request_decision`. Ask only for what the job needs.
+
+    Args:
+        reason: Why the job needs the access. The operator reads it.
+        read: What to read: entity IDs (`sensor.outdoor`) or domains (`sensor`).
+        control: What to control: entity IDs or domains.
+        services: Exact service names (`light.turn_on`), when the scope limits
+            the services.
+    """
+    channel = ctx.deps.channel
+
+    def call() -> str:
+        found = channel.request_ha_scope(
+            reason, read=read or (), control=control or (), services=services or ()
+        )
+        return f"Requested. The request is {found.id}, state {found.state}."
+
+    return await _ask_channel(call)
+
+
+TOOLS: list[Tool[Turn]] = [
+    Tool(run_shell, name="shell"),
+    Tool(post_message),
+    Tool(ask_operator),
+    Tool(request_ha_scope),
+]
+
+
+def step_text(tool: str, args: Mapping[str, Any]) -> str | None:
+    """The step of a tool call, or ``None``. The other tools need no step:
+    the chat shows their message, question or request."""
+    if tool == "shell":
+        return str(args.get("summary") or "").strip() or "Run a command"
+    if tool in {"load_capability", "load_skill"}:
+        return f"Read the skill {args.get('name') or args.get('id') or ''}".strip()
+    return None
+
+
+@dataclass
+class Steps(AbstractCapability[Turn]):
+    """Post a step before each tool call. The hook runs inside the span of the
+    tool call, so the step links to this span."""
+
+    async def before_tool_execute(
+        self,
+        ctx: RunContext[Turn],
+        *,
+        call: ToolCallPart,
+        tool_def: ToolDefinition,
+        args: dict[str, Any],
+    ) -> dict[str, Any]:
+        del tool_def
+        text = step_text(call.tool_name, args)
+        if text is not None:
+            try:
+                await asyncio.to_thread(ctx.deps.channel.step, text)
+            except ChannelError as err:
+                # A step is only information. It never stops the work.
+                log.info("the step did not post: %s", err)
+        return args
