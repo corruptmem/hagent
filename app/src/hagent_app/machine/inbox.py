@@ -193,6 +193,28 @@ class Put:
 
 
 @dataclass(frozen=True, slots=True)
+class Refused:
+    """An item that an ack refused, with its state and the error code."""
+
+    id: str
+    state: str
+    code: str
+
+    def to_json(self) -> dict[str, str]:
+        return {"id": self.id, "state": self.state, "code": self.code}
+
+
+@dataclass(frozen=True, slots=True)
+class Acked:
+    """The result of ``ack``: the acked IDs, the IDs with no item, and the
+    refused items."""
+
+    acked: list[str]
+    not_found: list[str]
+    refused: list[Refused]
+
+
+@dataclass(frozen=True, slots=True)
 class Read:
     """The result of ``read``."""
 
@@ -275,6 +297,73 @@ def operator_items(
     return {int(r["id"]): Item.from_row(r) for r in rows}
 
 
+def insert_item(  # noqa: PLR0913, PLR0917 - one value for each column
+    conn: sqlite3.Connection,
+    agent_id: str,
+    kind: str,
+    cause: str,
+    cause_text: str,
+    data: Mapping[str, Any],
+    *,
+    now: datetime,
+    invocation_id: str | None = None,
+    deadline: datetime | None = None,
+    merge_key: str | None = None,
+    over_limit: bool = False,
+) -> Put:
+    """Insert one item in the transaction of the caller (``Inbox.put``).
+    ``over_limit`` puts the item also at the limit of waiting items: an
+    item of the app that must never go (a ``question_expired`` item). The
+    caller then calls ``Inbox.added``."""
+    stamp = iso(now)
+    text = " ".join(cause_text.split())[:MAX_CAUSE_TEXT]
+    body = dict(data)
+    trace_id, span_id = new_trace()
+    if merge_key is not None:
+        merged = _merge(conn, agent_id, merge_key, body, stamp)
+        if merged is not None:
+            return Put(merged, merged=True)
+    if not over_limit and _waiting_count(conn, agent_id) >= MAX_WAITING_ITEMS:
+        if kind in DROPPABLE:
+            conn.execute(
+                "INSERT INTO machine_inbox_drops (agent_id, kind,"
+                " dropped_at) VALUES (?, ?, ?)",
+                (agent_id, kind, stamp),
+            )
+            return Put(None)
+        msg = f"the inbox holds {MAX_WAITING_ITEMS} waiting items, the limit"
+        raise InboxError("inbox_full", msg)
+    if kind == "trigger":
+        body.setdefault("count", 1)
+        body.setdefault("first_at", stamp)
+        body.setdefault("last_at", stamp)
+    cursor = conn.execute(
+        "INSERT INTO machine_inbox (agent_id, kind, cause, cause_text,"
+        " state, attempt, deadline, invocation_id, trace_id, span_id,"
+        " merge_key, data, created_at, updated_at) VALUES"
+        " (?, ?, ?, ?, 'queued', 0, ?, ?, ?, ?, ?, ?, ?, ?)",
+        (
+            agent_id,
+            kind,
+            cause,
+            text,
+            None if deadline is None else iso(deadline),
+            invocation_id,
+            trace_id,
+            span_id,
+            merge_key,
+            json_text.dumps(body, ensure_ascii=False, default=str),
+            stamp,
+            stamp,
+        ),
+    )
+    row_id = cursor.lastrowid
+    assert row_id is not None  # noqa: S101 - an INSERT gives a rowid
+    item = _get(conn, agent_id, row_id)
+    assert item is not None  # noqa: S101 - written above
+    return Put(item)
+
+
 class Inbox:
     """The inbox service. ``publish`` gets (agent ID, action) for each
     change, so the chat and Inspect read again."""
@@ -302,6 +391,11 @@ class Inbox:
         if self._publish is not None:
             self._publish(agent_id, action)
 
+    def added(self, agent_id: str) -> None:
+        """Wake the readers of the agent after an ``insert_item`` that a
+        caller ran in its own transaction."""
+        self._changed(agent_id, "added")
+
     def _ended(self, items: Sequence[Item]) -> None:
         for item in items:
             for future in self._waiters.pop(item.row_id, []):
@@ -318,6 +412,18 @@ class Inbox:
             future.set_result(Ended(item.state, item.result, item.ended_at))
         else:
             self._waiters.setdefault(item.row_id, []).append(future)
+        return future
+
+    async def watch(self, item: Item) -> asyncio.Future[Ended]:
+        """``wait_end`` for an item that the caller read some time ago:
+        after the waiter is in, read the state again. An item that ended in
+        between then gives its end at once, so the waiter never waits for
+        an end that came before it."""
+        future = self.wait_end(item)
+        if not future.done():
+            latest = await self.get(item.agent_id, item.id)
+            if latest is not None and latest.state in ENDED:
+                self._ended([latest])
         return future
 
     def forget(self, item: Item, future: asyncio.Future[Ended]) -> None:
@@ -346,58 +452,22 @@ class Inbox:
         queued item with the same key. At the limit of waiting items, a
         trigger or peer item is dropped and counted (``Put.item`` is
         ``None``); each other kind raises ``InboxError`` ``inbox_full``."""
-        now = iso(self.now())
-        text = " ".join(cause_text.split())[:MAX_CAUSE_TEXT]
-        body = dict(data)
-        trace_id, span_id = new_trace()
+        now = self.now()
 
         def run(conn: sqlite3.Connection) -> Put:
             with transaction(conn):
-                if merge_key is not None:
-                    merged = _merge(conn, agent_id, merge_key, body, now)
-                    if merged is not None:
-                        return Put(merged, merged=True)
-                if _waiting_count(conn, agent_id) >= MAX_WAITING_ITEMS:
-                    if kind in DROPPABLE:
-                        conn.execute(
-                            "INSERT INTO machine_inbox_drops (agent_id, kind,"
-                            " dropped_at) VALUES (?, ?, ?)",
-                            (agent_id, kind, now),
-                        )
-                        return Put(None)
-                    msg = (
-                        f"the inbox holds {MAX_WAITING_ITEMS} waiting items, the limit"
-                    )
-                    raise InboxError("inbox_full", msg)
-                if kind == "trigger":
-                    body.setdefault("count", 1)
-                    body.setdefault("first_at", now)
-                    body.setdefault("last_at", now)
-                cursor = conn.execute(
-                    "INSERT INTO machine_inbox (agent_id, kind, cause, cause_text,"
-                    " state, attempt, deadline, invocation_id, trace_id, span_id,"
-                    " merge_key, data, created_at, updated_at) VALUES"
-                    " (?, ?, ?, ?, 'queued', 0, ?, ?, ?, ?, ?, ?, ?, ?)",
-                    (
-                        agent_id,
-                        kind,
-                        cause,
-                        text,
-                        None if deadline is None else iso(deadline),
-                        invocation_id,
-                        trace_id,
-                        span_id,
-                        merge_key,
-                        json_text.dumps(body, ensure_ascii=False, default=str),
-                        now,
-                        now,
-                    ),
+                return insert_item(
+                    conn,
+                    agent_id,
+                    kind,
+                    cause,
+                    cause_text,
+                    data,
+                    now=now,
+                    invocation_id=invocation_id,
+                    deadline=deadline,
+                    merge_key=merge_key,
                 )
-                row_id = cursor.lastrowid
-                assert row_id is not None  # noqa: S101 - an INSERT gives a rowid
-                item = _get(conn, agent_id, row_id)
-                assert item is not None  # noqa: S101 - written above
-                return Put(item)
 
         put = await self._db.run(run)
         if put.item is None:
@@ -499,18 +569,23 @@ class Inbox:
         )
         return Read(taken, int(queued), dropped), failed, next_lease
 
-    async def ack(
-        self, agent_id: str, ids: Sequence[Any]
-    ) -> tuple[list[str], list[str]]:
-        """Ack items. Return (acked, not found). An item that is acked
-        already is in ``acked`` again. Raise ``InboxError`` ``conflict``
-        for a failed or expired item; then nothing changes."""
+    async def ack(self, agent_id: str, ids: Sequence[Any]) -> Acked:
+        """Ack the valid items of ``ids`` and refuse the others (5.7.6).
+
+        - An item that is acked already is in ``acked`` again.
+        - A ``failed`` or ``expired`` item is refused with ``conflict``.
+        - An open ``invocation`` item is refused with ``bad_request``: the
+          agent posts its result (``POST /inbox/<id>/result``).
+
+        A refused item does not stop the ack of the other items."""
         now = iso(self.now())
 
-        def run(conn: sqlite3.Connection) -> tuple[list[Item], list[str], list[Item]]:
+        def run(conn: sqlite3.Connection) -> tuple[Acked, list[Item]]:
             with transaction(conn):
-                found: list[Item] = []
+                acked: list[str] = []
                 missing: list[str] = []
+                refused: list[Refused] = []
+                changed: list[Item] = []
                 for raw in ids:
                     row_id = parse_item_id(raw)
                     item = None if row_id is None else _get(conn, agent_id, row_id)
@@ -518,11 +593,12 @@ class Inbox:
                         missing.append(str(raw))
                         continue
                     if item.state in ("failed", "expired"):
-                        msg = f"the item {item.id} is {item.state}"
-                        raise InboxError("conflict", msg)
-                    found.append(item)
-                changed: list[Item] = []
-                for item in found:
+                        refused.append(Refused(item.id, item.state, "conflict"))
+                        continue
+                    if item.kind == "invocation" and item.state != "acked":
+                        refused.append(Refused(item.id, item.state, "bad_request"))
+                        continue
+                    acked.append(item.id)
                     if item.state == "acked":
                         continue
                     conn.execute(
@@ -533,13 +609,13 @@ class Inbox:
                     after = _get(conn, agent_id, item.row_id)
                     assert after is not None  # noqa: S101 - updated above
                     changed.append(after)
-                return found, missing, changed
+                return Acked(acked, missing, refused), changed
 
-        found, missing, changed = await self._db.run(run)
+        found, changed = await self._db.run(run)
         if changed:
             self._ended(changed)
             self._changed(agent_id, "acked")
-        return [i.id for i in found], missing
+        return found
 
     async def renew(self, agent_id: str, ident: str, seconds: int) -> Item:
         """Start the lease of a leased item again."""

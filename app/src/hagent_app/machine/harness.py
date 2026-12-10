@@ -302,6 +302,11 @@ class MachineHarness(BaseHarness):
         item is a database row, so the run finds it again."""
         return request.source == "chat"
 
+    def keeps_on_stop(self, run: HarnessRun) -> bool:
+        """A chat message stays running when the app stops: its item stays
+        in the inbox, and the next start resumes the wait (``resumes``)."""
+        return run.request.source == "chat"
+
     async def run(  # noqa: PLR0911, PLR0912 - one end for each item state
         self, run: HarnessRun
     ) -> InvocationResult:
@@ -366,7 +371,7 @@ class MachineHarness(BaseHarness):
         # The item is in the inbox: the next message or trigger of the
         # lane may go in now.
         run.release()
-        ended_future = delivery.inbox.wait_end(item)
+        ended_future = await delivery.inbox.watch(item)
         try:
             await self._runtime.ensure(agent.id)
         except Exception as err:

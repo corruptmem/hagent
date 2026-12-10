@@ -252,11 +252,14 @@ class MessageRoutes:
                 "bad_request",
                 f"ids must be a list of 1 to {inbox_rows.MAX_ACK_IDS} item IDs",
             )
-        try:
-            acked, missing = await self._inbox.ack(self._agent_of(request), ids)
-        except InboxError as err:
-            return self._refused(err)
-        return json_response({"acked": acked, "not_found": missing})
+        found = await self._inbox.ack(self._agent_of(request), ids)
+        return json_response(
+            {
+                "acked": found.acked,
+                "not_found": found.not_found,
+                "refused": [r.to_json() for r in found.refused],
+            }
+        )
 
     async def _item(self, request: web.Request) -> web.Response:
         item = await self._inbox.get(self._agent_of(request), request.match_info["id"])

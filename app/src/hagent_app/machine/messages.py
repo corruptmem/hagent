@@ -36,7 +36,7 @@ from typing import Any, Protocol
 
 from hagent_app import json_text
 from hagent_app.machine import inbox as inbox_rows
-from hagent_app.machine.inbox import Inbox, InboxError, iso
+from hagent_app.machine.inbox import Inbox, insert_item, iso
 from hagent_app.pins import store as pin_store
 from hagent_app.storage.database import Database, transaction
 
@@ -1016,8 +1016,11 @@ class Messages:
 
     async def expire_questions(self) -> int:
         """Expire the open questions past ``expires_at``: unpin by the app
-        and put a ``question_expired`` item into the inbox."""
-        now = iso(self.now())
+        and put a ``question_expired`` item into the inbox. The item goes
+        in the same transaction as the expiry, so a stop between them never
+        loses it. The limit of waiting items never drops it (5.7.6)."""
+        now_dt = self.now()
+        now = iso(now_dt)
 
         def run(conn: sqlite3.Connection) -> list[tuple[str, str, str]]:
             with transaction(conn):
@@ -1028,26 +1031,26 @@ class Messages:
                     (now,),
                 ).fetchall()
                 for row in rows:
-                    _close_question(conn, row["agent_id"], row["id"], "expired", now)
-                    _unpin_message(
-                        conn, row["agent_id"], post_id(row["id"]), APP_UNPIN, now
+                    agent_id, ident = row["agent_id"], post_id(row["id"])
+                    _close_question(conn, agent_id, row["id"], "expired", now)
+                    _unpin_message(conn, agent_id, ident, APP_UNPIN, now)
+                    insert_item(
+                        conn,
+                        agent_id,
+                        "question_expired",
+                        "question",
+                        f"Question expired: {row['title']}",
+                        {"message_id": ident, "title": row["title"]},
+                        now=now_dt,
+                        over_limit=True,
                     )
                 return [(r["agent_id"], post_id(r["id"]), r["title"]) for r in rows]
 
         expired = await self._db.run(run)
-        for agent_id, ident, title in expired:
+        for agent_id in dict.fromkeys(a for a, _, _ in expired):
             self._pins_changed(agent_id, "unpinned")
             self._changed(agent_id, "expired")
-            try:
-                await self._inbox.put(
-                    agent_id,
-                    "question_expired",
-                    "question",
-                    f"Question expired: {title}",
-                    {"message_id": ident, "title": title},
-                )
-            except InboxError as err:
-                _LOG.warning("no question_expired item for %s: %s", ident, err.message)
+            self._inbox.added(agent_id)
         return len(expired)
 
 

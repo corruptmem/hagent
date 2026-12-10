@@ -102,6 +102,7 @@ class Env:
     root: Path
     api: TestClient[Any, Any]
     clock: Clock
+    ctx: AppContext
 
     def sock(self, agent_id: str) -> Path:
         return self.root / "channels" / f"hagent-{agent_id}" / "hagent.sock"
@@ -197,7 +198,9 @@ async def env(tmp_path: Path) -> AsyncIterator[Env]:
         api = TestClient(TestServer(http.make_app()))
         await api.start_server()
         try:
-            yield Env(h, router, machine, chat, pins, notifier, fake, root, api, clock)
+            yield Env(
+                h, router, machine, chat, pins, notifier, fake, root, api, clock, ctx
+            )
         finally:
             await api.close()
             await router.stop()
@@ -272,8 +275,87 @@ async def test_a_lease_ends_and_the_item_comes_back_then_fails_after_5(
     await env.machine.inbox.sweep()
     result = await _result(handle)
     assert (result.status, result.error_code) == ("error", "inbox_failed")
-    status, body = await env.call(agent.id, "POST", "/inbox/ack", {"ids": [item["id"]]})
-    assert (status, body["error"]["code"]) == (409, "conflict")
+    found = await env.ack(agent.id, item["id"])
+    assert found["acked"] == []
+    assert found["refused"] == [
+        {"id": item["id"], "state": "failed", "code": "conflict"}
+    ]
+
+
+async def test_an_ack_takes_the_valid_items_and_refuses_the_others(
+    env: Env,
+) -> None:
+    """One batch ack: the valid items are acked. A failed or expired item
+    and an open invocation item come back in ``refused`` with their state
+    (5.7.6). The agent posts the result of an invocation item."""
+    agent = await env.machine_agent()
+    request = InvocationRequest(
+        agent.id, "invoke", text="Heat?", data={}, result_schema=SCHEMA
+    )
+    invocation = await env.submit(request)
+    expiring = await env.submit(request)
+    chat = await env.submit(_chat(agent.id, "hi"))
+    items = await env.read(agent.id, wait=5, limit=10)
+    while len(items) < 3:
+        items += await env.read(agent.id, wait=5, limit=10)
+    by_invocation = {i["invocation_id"]: i["id"] for i in items}
+    open_id = by_invocation[invocation.invocation_id]
+    expired_id = by_invocation[expiring.invocation_id]
+    chat_id = by_invocation[chat.invocation_id]
+    # Expire the second invocation only: move its deadline back.
+    await env.h.db.run(
+        lambda c: c.execute(
+            "UPDATE machine_inbox SET deadline = '2000-01-01T00:00:00.000000+00:00'"
+            " WHERE id = ?",
+            (int(expired_id.removeprefix("inbox-")),),
+        )
+    )
+    assert env.machine.inbox is not None
+    await env.machine.inbox.sweep()
+    found = await env.ack(agent.id, open_id, expired_id, chat_id, "inbox-999999")
+    assert found["acked"] == [chat_id]
+    assert found["not_found"] == ["inbox-999999"]
+    assert found["refused"] == [
+        {"id": open_id, "state": "leased", "code": "bad_request"},
+        {"id": expired_id, "state": "expired", "code": "conflict"},
+    ]
+    assert (await _result(chat)).status == "ok"
+    # The open invocation item stays open: its result still counts.
+    path = f"/inbox/{open_id}/result"
+    status, body = await env.call(agent.id, "POST", path, {"result": {"on": True}})
+    assert status == 200, body
+    assert (await _result(invocation)).result == {"on": True}
+
+
+async def test_a_stop_keeps_a_chat_invocation_and_the_start_resumes_it(
+    env: Env,
+) -> None:
+    """A graceful app stop keeps a waiting chat invocation running (no
+    ``app_stopped`` fallback). The next start resumes its wait, and the
+    reply of the agent reaches it."""
+    agent = await env.machine_agent()
+    handle = await env.submit(_chat(agent.id, "still there?"))
+    (item,) = await env.read(agent.id, wait=5)
+    await env.router.stop()
+    (row,) = await env.db(
+        "SELECT status FROM invocations WHERE id = ?", handle.invocation_id
+    )
+    assert row["status"] == "running"
+    await env.router.start(env.ctx)
+    await env.post(agent.id, {"text": "Yes.", "in_reply_to": item["id"]})
+    assert (await env.ack(agent.id, item["id"]))["acked"] == [item["id"]]
+
+    async def ended() -> bool:
+        found = await env.router.get(handle.invocation_id)
+        return found is not None and found["status"] == "ok"
+
+    for _ in range(200):
+        if await ended():
+            break
+        await asyncio.sleep(0.05)
+    record = await env.router.get(handle.invocation_id)
+    assert record is not None
+    assert (record["status"], record["result"]) == ("ok", "Yes."), record
 
 
 async def test_items_stay_across_a_restart_of_the_inbox(env: Env) -> None:
@@ -440,6 +522,41 @@ async def test_a_question_expires_into_an_item(env: Env) -> None:
     await env.machine.messages.expire_questions()
     (item,) = await env.read(agent.id, wait=5)
     assert item["data"]["message_id"] == question["id"]
+    _, body = await env.call(agent.id, "GET", f"/messages/{question['id']}")
+    assert body["question"]["state"] == "expired"
+
+
+async def test_a_full_inbox_never_drops_a_question_expiry(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The ``question_expired`` item goes in the transaction of the expiry,
+    also when the inbox is at its limit of waiting items (5.7.6)."""
+    agent = await env.machine_agent()
+    question = await env.post(
+        agent.id,
+        {
+            "title": "Open the door?",
+            "text": "x",
+            "choices": [{"id": "a", "label": "A"}, {"id": "b", "label": "B"}],
+            "expires_at": (datetime.now(UTC) + timedelta(minutes=5)).isoformat(),
+        },
+    )
+    monkeypatch.setattr(inbox_rows, "MAX_WAITING_ITEMS", 1)
+    await env.submit(_chat(agent.id, "fills the inbox"))
+    # The chat item is in: the inbox is at its limit.
+    (item,) = await env.read(agent.id, wait=5)
+    assert item["kind"] == "message"
+    env.clock.shift += timedelta(minutes=6)
+    assert env.machine.messages is not None
+    assert await env.machine.messages.expire_questions() == 1
+    rows = await env.db(
+        "SELECT kind, json_extract(data, '$.message_id') AS message"
+        " FROM machine_inbox WHERE agent_id = ? AND kind = 'question_expired'",
+        agent.id,
+    )
+    assert [(r["kind"], r["message"]) for r in rows] == [
+        ("question_expired", question["id"])
+    ]
     _, body = await env.call(agent.id, "GET", f"/messages/{question['id']}")
     assert body["question"]["state"] == "expired"
 
