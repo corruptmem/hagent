@@ -100,14 +100,23 @@ function Tiles({ items }: { items: readonly [string, string][] }) {
 function StatusLine({
   tone,
   label,
+  quiet = false,
   children,
 }: {
   tone: "success" | "warning" | "error" | "neutral";
   label: string;
+  /** No screen reader announcement of a change: for a text that can
+   * change each second. */
+  quiet?: boolean;
   children: ReactNode;
 }) {
   return (
-    <p className={`health-line ${tone}`} role="status" aria-label={label}>
+    <p
+      className={`health-line ${tone}`}
+      role="status"
+      aria-label={label}
+      aria-live={quiet ? "off" : undefined}
+    >
       {children}
     </p>
   );
@@ -170,6 +179,7 @@ function Responsiveness({ loop }: { loop: LoopFigures | undefined }) {
       <StatusLine
         tone={HEALTH_TONE[summary.health]}
         label="Responsiveness status"
+        quiet
       >
         {responsivenessText(summary, pulse.stallMs)}
       </StatusLine>
@@ -404,8 +414,8 @@ function Stalls({
                         ? "The app did not run"
                         : "A blocking call"}
                     </td>
-                    <td data-label="Stack" className="col-stack">
-                      <LazyDetails summary="Show">
+                    <td className="col-stack">
+                      <LazyDetails summary="Stack">
                         {() => (
                           <CodeBlock label="Stack of the stall">
                             {stall.stack.join("")}

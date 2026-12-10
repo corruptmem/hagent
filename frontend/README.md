@@ -576,8 +576,13 @@ Classes for the other patterns:
   socket it shows Connecting or Offline. Hover or focus opens a popover
   with the last 40 s, the now, average and slowest values, and a link to
   System health. On a touch screen the first tap opens the popover and
-  the second tap opens the page. `docs/api.md` ("Change events") gives
-  the thresholds; `src/pulse.ts` holds them.
+  the second tap opens the page. A click that opens the page closes the
+  popover. `docs/api.md` ("Change events") gives the thresholds;
+  `src/pulse.ts` holds them.
+- The **pulse chart** (`src/screens/health/PulseChart.tsx`) has a
+  square-root scale. The top of a chart is its largest value, but at
+  least the stall threshold. So a short pause stays visible next to a
+  long stall, and a long stall shows its size.
 - The **pulse store** (`src/pulse.ts`) keeps the pulses of the change-event
   socket outside React. Only the pill and the System health page read it
   (`usePulse`), so the pulse of each second renders only them, never the

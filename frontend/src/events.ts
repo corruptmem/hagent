@@ -1,5 +1,5 @@
 import { useQueryClient } from "@tanstack/react-query";
-import { useEffect, useState } from "react";
+import { useEffect } from "react";
 import { codeKeys } from "./api/code";
 import { keys } from "./api/queries";
 import { guardedKey } from "./api/guarded";
@@ -19,8 +19,6 @@ interface ChangeEvent {
 /** The time that the pipeline refreshes of a burst of events wait. */
 export const PIPELINE_COALESCE_MS = 300;
 
-export type EventsStatus = "connecting" | "open" | "closed";
-
 /**
  * Keep the query cache current with the change-event WebSocket.
  *
@@ -28,9 +26,8 @@ export type EventsStatus = "connecting" | "open" | "closed";
  * queries. After a reconnect it invalidates every query, because the app
  * does not repeat missed events (docs/api.md, "Change events").
  */
-export function useChangeEvents(): EventsStatus {
+export function useChangeEvents(): void {
   const client = useQueryClient();
-  const [status, setStatus] = useState<EventsStatus>("connecting");
 
   useEffect(() => {
     if (typeof WebSocket === "undefined") return;
@@ -61,7 +58,6 @@ export function useChangeEvents(): EventsStatus {
     };
 
     const connect = () => {
-      setStatus("connecting");
       pulseConnection("connecting");
       socket = new WebSocket(wsUrl("api/events"));
       socket.onmessage = (message: MessageEvent<string>) => {
@@ -77,7 +73,6 @@ export function useChangeEvents(): EventsStatus {
           pulseTick(event.data);
         } else if (event.topic === "events" && event.action === "ready") {
           pulseReady(event.data);
-          setStatus("open");
           delay = 1000;
           if (!first) void client.invalidateQueries();
           first = false;
@@ -174,7 +169,6 @@ export function useChangeEvents(): EventsStatus {
         }
       };
       socket.onclose = () => {
-        setStatus("closed");
         pulseConnection("closed");
         if (stopped) return;
         timer = setTimeout(connect, delay);
@@ -195,6 +189,4 @@ export function useChangeEvents(): EventsStatus {
       socket?.close();
     };
   }, [client]);
-
-  return status;
 }

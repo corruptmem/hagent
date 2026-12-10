@@ -222,15 +222,22 @@ class HttpServer:
         """Send one pulse each second while a WebSocket is open."""
         while self._clients and self.pulse is not None:
             await asyncio.sleep(PULSE_SECONDS)
-            try:
-                event = ChangeEvent("pulse", "tick", "", self.pulse())
-            except Exception:
-                _LOG.exception("cannot read the pulse")
-                continue
-            for queue in list(self._clients):
-                # A full queue skips this pulse: the next one comes in 1 s.
-                with contextlib.suppress(asyncio.QueueFull):
-                    queue.put_nowait(event)
+            self._send_pulse()
+
+    def _send_pulse(self) -> None:
+        """Put one pulse in each WebSocket queue."""
+        if self.pulse is None:
+            return
+        try:
+            event = ChangeEvent("pulse", "tick", "", self.pulse())
+        except Exception:
+            _LOG.exception("cannot read the pulse")
+            return
+        for queue in list(self._clients):
+            # A full queue skips this pulse and keeps the client: the next
+            # pulse comes in 1 s.
+            with contextlib.suppress(asyncio.QueueFull):
+                queue.put_nowait(event)
 
     @staticmethod
     async def _send_events(

@@ -205,3 +205,29 @@ export function formatMs(ms: number | null): string {
   if (ms >= 10_000) return `${(ms / 1000).toFixed(1)} s`;
   return `${String(Math.round(ms))} ms`;
 }
+
+/** The smallest height of a bar in px, so that each value shows. */
+const MIN_BAR_PX = 3;
+
+/**
+ * The height of a value in px: a square-root scale up to `top`, the top of
+ * the chart. A square root keeps short pauses visible next to a long
+ * stall, and a long stall still shows its size.
+ */
+export function barHeight(ms: number, top: number, height: number): number {
+  const ratio = top > 0 ? Math.sqrt(Math.max(ms, 0) / top) : 0;
+  const px = Math.max(MIN_BAR_PX, Math.min(height, ratio * height));
+  return Math.round(px * 10) / 10;
+}
+
+/**
+ * The value at the top of a chart: its largest value, but at least the
+ * stall threshold. So a chart with no stall has the same scale each time,
+ * and a stall fills the chart.
+ */
+export function chartTop(
+  values: readonly (number | null)[],
+  stallMs: number,
+): number {
+  return Math.max(stallMs, ...values.map((ms) => ms ?? 0));
+}

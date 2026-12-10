@@ -861,8 +861,7 @@ export const SETTINGS_SECTIONS = {
   },
   diagnostics: {
     title: "Troubleshooting",
-    intro:
-      "A stall is a time in which the app runs nothing, because one call blocks it. The log record of a stall starts with 'loop stall'. The memory report shows the memory of each process.",
+    intro: "",
   },
   history: {
     title: "Settings history",

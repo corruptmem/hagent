@@ -11,11 +11,16 @@ describe("change events", () => {
   it("marks the Code tab of an agent stale when its turn ends (TASK-185)", () => {
     const client = new QueryClient();
     const invalidate = vi.spyOn(client, "invalidateQueries");
-    renderHook(() => useChangeEvents(), {
-      wrapper: ({ children }: { children: ReactNode }) => (
-        <QueryClientProvider client={client}>{children}</QueryClientProvider>
-      ),
-    });
+    renderHook(
+      () => {
+        useChangeEvents();
+      },
+      {
+        wrapper: ({ children }: { children: ReactNode }) => (
+          <QueryClientProvider client={client}>{children}</QueryClientProvider>
+        ),
+      },
+    );
     const socket = FakeWebSocket.instances[0];
     if (!socket) throw new Error("no socket");
     act(() => {
@@ -37,11 +42,16 @@ describe("change events", () => {
   it("sends a pulse to the pulse store only (TASK-231.1)", () => {
     const client = new QueryClient();
     const invalidate = vi.spyOn(client, "invalidateQueries");
-    renderHook(() => useChangeEvents(), {
-      wrapper: ({ children }: { children: ReactNode }) => (
-        <QueryClientProvider client={client}>{children}</QueryClientProvider>
-      ),
-    });
+    renderHook(
+      () => {
+        useChangeEvents();
+      },
+      {
+        wrapper: ({ children }: { children: ReactNode }) => (
+          <QueryClientProvider client={client}>{children}</QueryClientProvider>
+        ),
+      },
+    );
     const socket = FakeWebSocket.instances[0];
     if (!socket) throw new Error("no socket");
     act(() => {

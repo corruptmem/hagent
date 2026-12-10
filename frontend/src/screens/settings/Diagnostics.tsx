@@ -168,10 +168,7 @@ export function Diagnostics({ children }: { children?: ReactNode }) {
   const data = status.data;
   return (
     <fieldset aria-labelledby="diagnostics-legend">
-      <legend id="diagnostics-legend">
-        {SECTION.title}{" "}
-        <Toggletip name={SECTION.title}>{SECTION.intro}</Toggletip>
-      </legend>
+      <legend id="diagnostics-legend">{SECTION.title}</legend>
       {children}
       <ErrorMessage error={status.error} />
       {data ? (

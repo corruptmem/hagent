@@ -31,7 +31,12 @@ from aiohttp.test_utils import TestClient, TestServer
 from hagent_app.config import Config
 from hagent_app.diagnostics import DiagnosticsComponent
 from hagent_app.diagnostics.allocations import AllocationTrace
-from hagent_app.diagnostics.loop_watch import LOG_PREFIX, LoopWatch, Stall
+from hagent_app.diagnostics.loop_watch import (
+    LOG_LIMIT_SECONDS,
+    LOG_PREFIX,
+    LoopWatch,
+    Stall,
+)
 from hagent_app.diagnostics.memory import (
     Owners,
     cgroup_report,
@@ -160,6 +165,70 @@ def test_the_pulse_is_the_largest_lag_of_each_second() -> None:
     # this second.
     assert history == [None, 300, None, 2, 100]
     assert len(watch.pulse_history()) == 120
+
+
+def test_a_pulse_covers_the_beats_since_the_last_pulse() -> None:
+    # TASK-231.1: the pulse task wakes a little more than 1 s after the
+    # last pulse. A beat in that gap is in the next pulse, not in none.
+    now = [200.0]
+    watch = LoopWatch(fallback_seconds=None, clock=lambda: now[0])
+    watch._last_beat = 200.0
+    watch._beats.append((199.5, 0.040))
+    assert watch.pulse_ms() == 40
+    now[0] = 201.2
+    watch._last_beat = 201.2
+    watch._beats.extend([(200.1, 0.090), (201.1, 0.020)])
+    assert watch.pulse_ms() == 90
+    # The next pulse does not take a beat of the last one again.
+    now[0] = 202.2
+    watch._last_beat = 202.2
+    assert watch.pulse_ms() == 0
+    # After a long time with no pulse, a pulse looks back at most 2 s.
+    watch._beats.append((210.0, 0.300))
+    now[0] = 300.0
+    watch._last_beat = 300.0
+    assert watch.pulse_ms() == 0
+
+
+def test_the_log_limit_holds_back_stall_records(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    # TASK-231.1: at most one stall record each 60 s, then one summary
+    # record with the count. The API keeps each stall.
+    watch = LoopWatch(stall_seconds=0.5, beat_seconds=0.25, fallback_seconds=None)
+    caplog.set_level(logging.WARNING, logger="hagent_app.diagnostics.loop_watch")
+
+    def stall_and_end(at: float) -> None:
+        watch._last_beat = at
+        watch._check(at + 1.0, starved=False, late=0.0)
+        watch._beats.append((at + 1.1, 0.85))
+        watch._last_beat = at + 1.1
+        watch._check(at + 1.2, starved=False, late=0.0)
+        watch._flush_held(at + 1.2)
+
+    stall_and_end(100.0)
+    assert len(caplog.records) == 2  # the stack record and the end record
+    assert "loop thread stack" in caplog.records[0].getMessage()
+    stall_and_end(110.0)
+    stall_and_end(120.0)
+    # A starved stall shares the same limit.
+    watch._last_beat = 129.9
+    watch._last_lag = 2.0
+    watch._check(130.0, starved=True, late=2.0)
+    assert len(caplog.records) == 2
+    assert watch.snapshot()["stall_count"] == 4
+    assert len(watch.snapshot()["stalls"]) == 4
+    # The time of the limit ends: one summary record, with no new stall.
+    watch._last_beat = 101.0 + LOG_LIMIT_SECONDS
+    watch._flush_held(101.0 + LOG_LIMIT_SECONDS)
+    assert len(caplog.records) == 3
+    summary = caplog.records[2].getMessage()
+    assert summary.startswith(f"{LOG_PREFIX}: 3 more stalls in 60 s had no record")
+    assert "the longest was 2.0 s" in summary
+    # The next stall gets its stack record again.
+    stall_and_end(200.0)
+    assert len(caplog.records) == 5
+    assert "loop thread stack" in caplog.records[3].getMessage()
 
 
 def test_a_closed_stall_takes_the_largest_lag_after_it() -> None:

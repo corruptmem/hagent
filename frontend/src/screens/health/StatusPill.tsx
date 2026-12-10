@@ -34,6 +34,11 @@ export function StatusPill() {
     if (tapStart.current === false) {
       event.preventDefault();
       setOpen(true);
+    } else {
+      // The click goes to the page (a second tap, a mouse click or Enter).
+      // The top bar stays, and a touch or a key gives no mouseleave or
+      // blur: so close the popover here.
+      setOpen(false);
     }
     tapStart.current = null;
   };

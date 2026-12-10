@@ -1,7 +1,4 @@
-import { barTone, SLOW_MS } from "../../pulse";
-
-/** The bar height of one ms: 0.5 px, so the 150 ms line is at 75 px. */
-const PX_PER_MS = 0.5;
+import { barHeight, barTone, chartTop, SLOW_MS } from "../../pulse";
 
 /**
  * A bar chart of pulses (TASK-231.1): one bar for each second, oldest on
@@ -18,7 +15,7 @@ export function PulseChart({
 }: {
   values: readonly (number | null)[];
   stallMs: number;
-  /** The height of the chart in px. A higher bar is cut. */
+  /** The height of the chart in px. */
   height: number;
   /** The number of bars: the chart fills from the right. */
   slots: number;
@@ -28,7 +25,8 @@ export function PulseChart({
   const shown = values.slice(-slots);
   const empty = Array.from({ length: slots - shown.length }, () => null);
   const bars = [...empty, ...shown];
-  const lineAt = SLOW_MS * PX_PER_MS;
+  const top = chartTop(shown, stallMs);
+  const lineAt = barHeight(SLOW_MS, top, height);
   return (
     <div
       className="pulse-chart"
@@ -60,7 +58,7 @@ export function PulseChart({
             ms == null
               ? undefined
               : {
-                  height: `${String(Math.max(3, Math.min(height, ms * PX_PER_MS)))}px`,
+                  height: `${String(barHeight(ms, top, height))}px`,
                 }
           }
         />

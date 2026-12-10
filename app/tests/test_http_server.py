@@ -141,6 +141,33 @@ async def test_the_event_socket_sends_the_pulse(
         await app.stop()
 
 
+async def test_a_full_queue_skips_a_pulse_and_keeps_the_client() -> None:
+    # TASK-231.1: a full queue skips the pulse. The client stays, and the
+    # next change event still goes out.
+    http = HttpServer(host="127.0.0.1")
+    http.pulse = lambda: {"ms": 12, "stall_ms": 500}
+    queue: asyncio.Queue[ChangeEvent | None] = asyncio.Queue(2)
+    queue.put_nowait(ChangeEvent("t", "a", "1"))
+    queue.put_nowait(ChangeEvent("t", "a", "2"))
+    http._clients.add(queue)
+    http._send_pulse()
+    assert queue in http._clients
+    assert [e.id for e in (queue.get_nowait(), queue.get_nowait()) if e] == [
+        "1",
+        "2",
+    ]
+    http.events.publish("t", "a", "3")
+    assert queue in http._clients
+    event = queue.get_nowait()
+    assert event is not None
+    assert event.id == "3"
+    http._send_pulse()
+    pulse = queue.get_nowait()
+    assert pulse is not None
+    assert pulse.topic == "pulse"
+    assert pulse.data == {"ms": 12, "stall_ms": 500}
+
+
 async def test_slow_event_client_is_dropped(
     fake_ha: FakeHA, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

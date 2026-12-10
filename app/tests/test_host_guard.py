@@ -14,6 +14,7 @@ import pytest
 from hagent_app.sandbox.component import SandboxComponent
 from hagent_app.sandbox.host_guard import (
     COOLDOWN_SECONDS,
+    LAST_MAX_AGE_SECONDS,
     MIN_STOP_MB,
     GuardedRun,
     HostMemory,
@@ -378,3 +379,34 @@ def test_the_status_view_shows_the_last_reading_of_the_host() -> None:
     assert view["available_mb"] == 5 * 1024
     assert view["pressure_now_percent"] == 0.4
     assert view["stops"] == 0
+
+
+def test_an_old_or_failed_reading_is_not_current() -> None:
+    # TASK-231.1: the System health page must not show an old reading as
+    # current. A failed read, an old reading and a stopped guard give None.
+    host = _Host()
+    host.memory = HostMemory(5 * 1024 * MIB, 0.4)
+    guard = host.guard()
+
+    def current() -> HostMemory | None:
+        return guard.last
+
+    guard.check()
+    assert current() == host.memory
+    host.now += LAST_MAX_AGE_SECONDS + 0.1
+    assert current() is None
+    guard.check()
+    assert current() == host.memory
+
+    def broken() -> HostMemory:
+        raise OSError
+
+    guard._read = broken
+    with pytest.raises(OSError):
+        guard.check()
+    assert current() is None
+    guard._read = lambda: host.memory
+    guard.check()
+    assert current() == host.memory
+    guard.close()
+    assert current() is None

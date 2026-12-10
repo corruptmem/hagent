@@ -1,10 +1,19 @@
-import { act, screen, waitFor, within } from "@testing-library/react";
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
 import type { SandboxStatus } from "../../api/types";
 import { DIAGNOSTICS, fakeApi } from "../../test/fakeApi";
 import { renderApp } from "../../test/render";
+import { barHeight, chartTop } from "../../pulse";
 import { FakeWebSocket } from "../../test/setup";
+import { PulseChart } from "./PulseChart";
 
 // The System health page and the status pill (TASK-231.1).
 
@@ -103,6 +112,10 @@ describe("System health", () => {
           .textContent,
       ).toContain("Healthy");
     });
+    // The text can change each second: no screen reader announcement.
+    expect(
+      within(card).getByRole("status", { name: "Responsiveness status" }),
+    ).toHaveAttribute("aria-live", "off");
     expect(card.textContent).toContain("Live, each second");
     expect(card.textContent).toContain("Slowest, 2 min");
     expect(card.textContent).toContain("120 ms");
@@ -162,6 +175,32 @@ describe("System health", () => {
     const table = await within(stalls).findByRole("table", { name: "Stalls" });
     expect(table.textContent).toContain("598 ms");
     expect(table.textContent).toContain("A blocking call");
+    // The summary says "Stack": the cell has no extra label.
+    expect(
+      within(table).getByText("Stack", { selector: "summary" }),
+    ).toBeTruthy();
+    expect(table.querySelector('[data-label="Stack"]')).toBeNull();
+  });
+});
+
+describe("pulse chart", () => {
+  it("shows the size of a long stall next to a short pause", () => {
+    // A 132 ms pause and a 13 s stall must not get the same height.
+    const top = chartTop([132, 13_000, null], 500);
+    expect(top).toBe(13_000);
+    expect(barHeight(13_000, top, 44)).toBe(44);
+    expect(barHeight(132, top, 44)).toBeLessThan(10);
+    // With no stall, the stall threshold is the top: a 132 ms pause is
+    // about half of the chart.
+    expect(barHeight(132, chartTop([132, 8], 500), 44)).toBeGreaterThan(20);
+    const { container } = render(
+      <PulseChart values={[132, 13_000]} stallMs={500} height={44} slots={2} />,
+    );
+    const bars = [...container.querySelectorAll<HTMLElement>(".pulse-bar")];
+    expect(bars.map((bar) => bar.style.height)).toEqual([
+      `${String(barHeight(132, 13_000, 44))}px`,
+      "44px",
+    ]);
   });
 });
 
@@ -195,6 +234,51 @@ describe("status pill", () => {
       within(popover).getByRole("link", { name: "System health" }),
     ).toHaveAttribute("href", "/health");
     await userEvent.unhover(pill.parentElement as HTMLElement);
+    expect(screen.queryByRole("group", { name: "Responsiveness" })).toBeNull();
+  });
+
+  it("opens the popover on the first tap and the page on the second", async () => {
+    api();
+    const { router } = renderApp("/agents");
+    const pill = await screen.findByRole("link", { name: /System health/ });
+    ready([5, 6, 7]);
+    // A tap: pointerdown, then mouseover and focus, then click.
+    const tap = () => {
+      fireEvent.pointerDown(pill, { pointerType: "touch" });
+      fireEvent.mouseOver(pill);
+      fireEvent.focus(pill);
+      fireEvent.click(pill);
+    };
+    tap();
+    expect(
+      screen.getByRole("group", { name: "Responsiveness" }),
+    ).toBeInTheDocument();
+    expect(router.state.location.pathname).toBe("/agents");
+    tap();
+    await waitFor(() => {
+      expect(router.state.location.pathname).toBe("/health");
+    });
+    // The top bar stays, and a touch gives no mouseleave: the popover must
+    // close anyway.
+    expect(screen.queryByRole("group", { name: "Responsiveness" })).toBeNull();
+  });
+
+  it("closes the popover when Enter opens the page", async () => {
+    api();
+    const { router } = renderApp("/agents");
+    const pill = await screen.findByRole("link", { name: /System health/ });
+    ready([5]);
+    act(() => {
+      pill.focus();
+    });
+    expect(
+      screen.getByRole("group", { name: "Responsiveness" }),
+    ).toBeInTheDocument();
+    await userEvent.keyboard("{Enter}");
+    await waitFor(() => {
+      expect(router.state.location.pathname).toBe("/health");
+    });
+    expect(document.activeElement).toBe(pill);
     expect(screen.queryByRole("group", { name: "Responsiveness" })).toBeNull();
   });
 });

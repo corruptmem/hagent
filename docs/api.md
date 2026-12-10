@@ -4676,9 +4676,10 @@ setting with its defaults) and the count of runs that it stopped since
 the start of the app (TASK-189). `available_mb` and `pressure_now_percent`
 are the last reading of the guard (TASK-231.1): the available memory of
 the host in MiB and the memory pressure (`full avg10`, percent). The guard
-reads them each second. Each is `null` before the first reading, and
-`pressure_now_percent` is `null` on a host with no PSI file. The System
-health page shows them.
+reads them each second. Each is `null` when no current reading exists:
+before the first reading, after a failed read, after the guard stops, and
+when the last reading is older than 3 s. `pressure_now_percent` is also
+`null` on a host with no PSI file. The System health page shows them.
 
 `POST api/sandbox/probe` runs the probe again and returns the same object.
 
@@ -7470,6 +7471,12 @@ The app log holds each stall. Each record starts with `loop stall`:
   loop thread stack, innermost last:` and the stack. The last lines of
   the stack name the blocking call.
 - `loop stall: the event loop runs again after a stall of 13.6 s`.
+- The log limit (TASK-231.1): the app writes at most one stall record in
+  60 s. A stall in that time gets no record. When the 60 s end, the app
+  writes one summary record: `loop stall: 3 more stalls in 60 s had no
+  record (the log limit is one stall record each 60 s); the longest was
+  2.0 s; GET api/diagnostics lists the stalls`. The API and the System
+  health page show each stall.
 - When a call holds the GIL (the global interpreter lock of CPython), the
   watch thread cannot run either. The same occurs when the kernel does not
   run the app process: a swap-in, the CPU limit of the cgroup, or a pause
@@ -7775,7 +7782,7 @@ Each later message has this form:
 | `code_wakes` | `blocked`, `unblocked`, `turn_started`, `turn_ended`, `cache_compaction_started`, `cache_compaction_ended` | none. The app sends it when a fingerprint of a code agent gets a repair issue or the issue clears, when a conversation turn starts or ends (TASK-66.8.1), and when a compaction before the prompt cache expires starts or ends (TASK-99). `id` is the agent ID. The UI loads the inspect lists again on `turn_started` and `turn_ended`: the turn row changed (TASK-71). |
 | `pins` | `pinned`, `unpinned`, `replied` | none. The app sends it when a code agent pins or unpins a chat message, and when the operator replies to a pin or unpins it (TASK-158). `id` is the agent ID. |
 | `tools` | `scope_grown` | `version`, `added_read`, `added_control`: lists of entity IDs. The app sends it when an HA registry change makes the scope of an agent grow. `id` is the agent ID. |
-| `pulse` | `tick` | `ms`: the pulse of the last second (the largest heartbeat lag, or the time that the next heartbeat is overdue). `stall_ms`: the stall threshold. The app sends it each second while a WebSocket is open (TASK-231.1). It is no change event: no in-process listener gets it, and the UI loads no data for it. `id` is empty. |
+| `pulse` | `tick` | `ms`: the pulse since the last pulse message (the largest lag of the heartbeats after it, or the time that the next heartbeat is overdue). It looks back at most 2 s. `stall_ms`: the stall threshold. The app sends it each second while a WebSocket is open (TASK-231.1). It is no change event: no in-process listener gets it, and the UI loads no data for it. `id` is empty. |
 
 Rules for the UI:
 
