@@ -49,12 +49,11 @@ an estimate.
 
 from __future__ import annotations
 
-import asyncio
 import contextlib
 import json
 import logging
 import time
-from collections.abc import Callable, Mapping
+from collections.abc import AsyncIterator, Callable, Mapping
 from dataclasses import dataclass, field
 from decimal import Decimal
 from typing import TYPE_CHECKING, Any, Literal, Protocol, cast
@@ -62,6 +61,7 @@ from typing import TYPE_CHECKING, Any, Literal, Protocol, cast
 import httpx2
 
 from hagent_app import json_text
+from hagent_app.json_body import Changes, ModelBody, whole
 from hagent_app.providers.allowed_models import (
     ModelNotAllowedError,
     ModelUnknownError,
@@ -116,12 +116,11 @@ PASS_HEADERS = (
 # The reply header that stops the retry of a stock SDK. The relay adds it
 # to each error of its own; a provider error passes with its own headers.
 NO_RETRY = {"x-should-retry": "false"}
-# The body fields of OpenRouter that can serve a model other than the
-# checked one: a model fallback list and its route.
-OPENROUTER_FALLBACKS = ("models", "route")
 # The request headers of the agent that reach the Anthropic API.
 ANTHROPIC_PASS = ("anthropic-version", "anthropic-beta")
 CHARS_PER_TOKEN = 3
+# The part of a request that the HTTP client gets at a time.
+PART_BYTES = 256 * 1024
 # Bytes per token, for the estimate of the streamed output (the same value
 # as ``chat.STREAM_CHARS_PER_TOKEN``).
 STREAM_CHARS_PER_TOKEN = 4
@@ -237,10 +236,6 @@ def text_codes(body: Any) -> Any:
 # ------------------------------------------------------------------ usage
 
 
-def _int(value: Any) -> int:
-    return value if isinstance(value, int) and not isinstance(value, bool) else 0
-
-
 def _details(usage: Mapping[str, Any], *keys: str) -> Mapping[str, Any]:
     for key in keys:
         value = usage.get(key)
@@ -263,13 +258,13 @@ def openai_usage(usage: Mapping[str, Any]) -> TokenUsage:
     prompt = _details(usage, "prompt_tokens_details", "input_tokens_details")
     output = _details(usage, "completion_tokens_details", "output_tokens_details")
     return TokenUsage(
-        input_tokens=_int(usage.get("prompt_tokens"))
-        or _int(usage.get("input_tokens")),
-        cache_read_tokens=_int(prompt.get("cached_tokens")),
-        cache_write_tokens=_int(prompt.get("cache_write_tokens")),
-        output_tokens=_int(usage.get("completion_tokens"))
-        or _int(usage.get("output_tokens")),
-        reasoning_tokens=_int(output.get("reasoning_tokens")),
+        input_tokens=whole(usage.get("prompt_tokens"))
+        or whole(usage.get("input_tokens")),
+        cache_read_tokens=whole(prompt.get("cached_tokens")),
+        cache_write_tokens=whole(prompt.get("cache_write_tokens")),
+        output_tokens=whole(usage.get("completion_tokens"))
+        or whole(usage.get("output_tokens")),
+        reasoning_tokens=whole(output.get("reasoning_tokens")),
     )
 
 
@@ -277,13 +272,13 @@ def anthropic_usage(usage: Mapping[str, Any]) -> TokenUsage:
     """The token counts of an Anthropic usage object. Anthropic counts the
     cache reads and writes outside ``input_tokens``; ``TokenUsage`` counts
     them inside."""
-    read = _int(usage.get("cache_read_input_tokens"))
-    write = _int(usage.get("cache_creation_input_tokens"))
+    read = whole(usage.get("cache_read_input_tokens"))
+    write = whole(usage.get("cache_creation_input_tokens"))
     return TokenUsage(
-        input_tokens=_int(usage.get("input_tokens")) + read + write,
+        input_tokens=whole(usage.get("input_tokens")) + read + write,
         cache_read_tokens=read,
         cache_write_tokens=write,
-        output_tokens=_int(usage.get("output_tokens")),
+        output_tokens=whole(usage.get("output_tokens")),
     )
 
 
@@ -483,6 +478,18 @@ class _Target:
     model: str
 
 
+class _Parts(httpx2.AsyncByteStream):
+    """The bytes of a request in small parts. The TLS code encrypts one part
+    at a time, and the event loop runs between two parts."""
+
+    def __init__(self, data: bytes | memoryview) -> None:
+        self._data = data
+
+    async def __aiter__(self) -> AsyncIterator[bytes]:
+        for start in range(0, len(self._data), PART_BYTES):
+            yield bytes(self._data[start : start + PART_BYTES])
+
+
 @dataclass(frozen=True, slots=True)
 class PreparedCall:
     """A checked call with the bytes for the provider. It does not hold the
@@ -584,12 +591,13 @@ class ModelRelay:
         self,
         family: Family,
         agent_id: str,
-        body: Mapping[str, Any],
+        body: ModelBody,
         headers: Mapping[str, str],
     ) -> PreparedCall:
         """Check one call and write its bytes for the provider. Raise
         ``RelayRefusal``. The caller can drop ``body`` after this."""
-        target = self._target(family, body)
+        fields = body.fields
+        target = self._target(family, fields.model)
         key = self._key(target.provider)
         if key is None:
             msg = f"the provider {target.provider} is not set up in this installation"
@@ -598,16 +606,12 @@ class ModelRelay:
             self._checks.check_allowed(target.provider, target.model, agent_id)
         except (ModelUnknownError, ModelNotAllowedError) as err:
             raise RelayRefusal("model_not_allowed", str(err)) from None
-        if target.provider == "openrouter":
-            fallbacks = [name for name in OPENROUTER_FALLBACKS if name in body]
-            if fallbacks:
-                msg = (
-                    f"the channel does not pass the OpenRouter fields"
-                    f" {', '.join(fallbacks)}: name one allowed model"
-                )
-                raise RelayRefusal("model_not_allowed", msg)
-        upstream_body = self._body(family, agent_id, target, body)
-        stream = bool(body.get("stream"))
+        if target.provider == "openrouter" and fields.fallbacks:
+            msg = (
+                f"the channel does not pass the OpenRouter fields"
+                f" {', '.join(fields.fallbacks)}: name one allowed model"
+            )
+            raise RelayRefusal("model_not_allowed", msg)
         spec = CallSpec(
             agent_id,
             target.provider,
@@ -616,18 +620,20 @@ class ModelRelay:
             target.provider,
             purpose="machine",
         )
-        # A large body stops the event loop for its full dump.
-        content = await asyncio.to_thread(
-            lambda: json_text.dumps(upstream_body).encode()
-        )
-        estimate = self._estimate(target, upstream_body, len(content))
+        content = await body.write(self._changes(family, agent_id, target))
+        size = len(content.data)
+        estimate = self._estimate(target, fields.output_limit, content.ascii_size)
         request = self._client.build_request(
             "POST",
             self._base(target.provider) + FAMILY_PATHS[family],
-            content=content,
-            headers=self._headers(family, key, headers),
+            content=_Parts(content.data),
+            # With this header, httpx2 sends no chunked encoding.
+            headers={
+                **self._headers(family, key, headers),
+                "content-length": str(size),
+            },
         )
-        return PreparedCall(family, spec, estimate, request, stream, len(content))
+        return PreparedCall(family, spec, estimate, request, fields.stream, size)
 
     async def send(self, prepared: PreparedCall, writer: ChannelWriter) -> None:
         """Send a prepared call. Raise ``RelayRefusal`` before any byte goes
@@ -652,9 +658,8 @@ class ModelRelay:
         finally:
             current_operator.reset(token)
 
-    def _target(self, family: Family, body: Mapping[str, Any]) -> _Target:
-        model = body.get("model")
-        if not isinstance(model, str) or not model.strip():
+    def _target(self, family: Family, model: str | None) -> _Target:
+        if model is None:
             raise RelayRefusal("bad_request", "the request has no model")
         providers = FAMILY_PROVIDERS[family]
         head, sep, rest = model.partition("/")
@@ -674,22 +679,16 @@ class ModelRelay:
     def _base(self, provider: str) -> str:
         return self._config().base_url(cast("Provider", provider))
 
-    def _body(
-        self,
-        family: Family,
-        agent_id: str,
-        target: _Target,
-        body: Mapping[str, Any],
-    ) -> dict[str, Any]:
-        out = {**body, "model": target.model}
+    def _changes(self, family: Family, agent_id: str, target: _Target) -> Changes:
+        force: dict[str, Any] = {}
+        default: dict[str, Any] = {}
         if target.provider == "openrouter" and family != "anthropic_messages":
             for name, value in self._pins(
                 target.provider, agent_id, target.model
             ).items():
                 # The session is the app's; an upstream route of the agent wins.
-                if name == "session_id" or name not in out:
-                    out[name] = value
-        return out
+                (force if name == "session_id" else default)[name] = value
+        return Changes(target.model, force, default)
 
     def _headers(
         self,
@@ -709,20 +708,16 @@ class ModelRelay:
             headers["authorization"] = f"Bearer {key}"
         return headers
 
-    def _estimate(
-        self, target: _Target, body: Mapping[str, Any], chars: int
-    ) -> TokenUsage:
+    def _estimate(self, target: _Target, limit: int, chars: int) -> TokenUsage:
         """The reservation (design section 17): the whole request as input
         with a cold cache, and the output limit of the request, else the
-        output limit of the chat options. ``chars`` is the size of the JSON
-        of ``body`` (ASCII)."""
+        output limit of the chat options. ``limit`` is the output limit of
+        the request or 0. ``chars`` is the size of its JSON in ASCII: a
+        character of another script costs more than one of its UTF-8 bytes."""
         input_tokens = chars // CHARS_PER_TOKEN + 1
         window = self._catalogue.context_window(target.provider, target.model)
         if window is not None and 0 < window < input_tokens:
             input_tokens = window
-        limit = 0
-        for name in ("max_tokens", "max_completion_tokens", "max_output_tokens"):
-            limit = max(limit, _int(body.get(name)))
         if limit <= 0:
             limit = self._config().chat_max_output_tokens
         return TokenUsage(input_tokens=input_tokens, output_tokens=limit)

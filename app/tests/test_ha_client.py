@@ -228,7 +228,7 @@ async def test_a_command_too_large_for_ha_keeps_the_connection(
     open_command = asyncio.create_task(client.command({"type": "slow"}))
     await wait_until(lambda: len(fake_ha.commands_of("slow")) == 1)
     limit = 4 * 1024 * 1024
-    for text in ("a" * limit, "é" * (limit // 6), "\x7f" * (limit // 6)):
+    for text in ("a" * limit, "é" * (limit // 2), "\x7f" * limit):
         with pytest.raises(HATooLargeError, match="4194304"):
             await client.call_service("light", "turn_on", {"text": text})
     with pytest.raises(HATooLargeError):
@@ -240,7 +240,8 @@ async def test_a_command_too_large_for_ha_keeps_the_connection(
     # The largest command that HA reads arrives.
     fake_ha.handlers["big"] = lambda _ha, msg: len(msg["text"])
     size = limit - 1 - len('{"type": "big", "text": "", "id": 2}')
-    assert await client.command({"type": "big", "text": "a" * size}) == size
+    for text in ("a" * size, "\x7f" * size, "é" * (size // 2)):
+        assert await client.command({"type": "big", "text": text}) == len(text)
     with pytest.raises(HATooLargeError):
         await client.command({"type": "big", "text": "a" * (size + 1)})
     assert client.connected

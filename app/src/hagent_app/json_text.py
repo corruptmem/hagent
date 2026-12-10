@@ -46,11 +46,14 @@ _QUOTE = ord('"')
 _OPEN, _CLOSE, _DIGITS = frozenset(b"[{"), frozenset(b"]}"), frozenset(b"0123456789")
 
 
+type Raw = bytes | bytearray | memoryview
+
+
 class JsonLimitError(ValueError):
     """The JSON text passes a limit of ``loads_bounded``."""
 
 
-def _tokens(raw: bytes | bytearray) -> Iterator[tuple[int, int]]:
+def _tokens(raw: Raw) -> Iterator[tuple[int, int]]:
     """The start and the end of each token of a UTF-8 JSON text. Other
     threads run between two parts of a long string."""
     size, pos = len(raw), 0
@@ -74,7 +77,7 @@ def _tokens(raw: bytes | bytearray) -> Iterator[tuple[int, int]]:
 
 
 def count_values(
-    raw: bytes | bytearray, max_values: int = MAX_VALUES, max_depth: int = MAX_DEPTH
+    raw: Raw, max_values: int = MAX_VALUES, max_depth: int = MAX_DEPTH
 ) -> int:
     """The count of the values and the keys of a UTF-8 JSON text. Raise
     ``JsonLimitError`` at the first limit. It makes no object for a value,
@@ -129,7 +132,7 @@ def refuse_constant(token: str) -> Any:
 
 
 def loads_counted(
-    raw: bytes | bytearray,
+    raw: Raw,
     max_values: int = MAX_VALUES,
     parse_constant: Callable[[str], Any] | None = refuse_constant,
 ) -> tuple[Any, int]:
@@ -139,7 +142,7 @@ def loads_counted(
     count = count_values(raw, max_values)
     # ``json.loads`` of bytes also reads UTF-16, and the count does not. It
     # permits a byte order mark of UTF-8, and so does this function.
-    text = raw.decode("utf-8-sig")
+    text = str(raw, "utf-8-sig")
     return json.loads(text, parse_constant=parse_constant), count
 
 
@@ -157,23 +160,30 @@ _GROWTH = (
     (bytes(range(0xE0, 0xF0)), 3),
     (bytes(range(0xF0, 0xF8)), 8),
 )
-_PART = 256 * 1024
 # The most growth of one value outside its text: the space after a comma or a
 # colon, and a number such as ``1e15``, which becomes ``1000000000000000.0``.
 _VALUE_GROWTH = 16
 
 
-def dump_size(raw: bytes | bytearray, count: int) -> int:
-    """The most bytes that ``dumps`` writes for the value of the JSON text
-    ``raw`` with ``count`` values. It needs no parse and no dump: it adds the
-    growth of each character to the size of ``raw``. Other threads run between
-    two parts of the text."""
-    size = len(raw) + count * _VALUE_GROWTH
-    for start in range(0, len(raw), _PART):
-        part = raw[start : start + _PART]
-        for characters, growth in _GROWTH:
-            size += growth * (len(part) - len(part.translate(None, characters)))
-    return size
+def dump_size(size: int, count: int) -> int:
+    """The most bytes of ``encode(dumps(value, ensure_ascii=False))`` for a
+    JSON text of ``size`` bytes with ``count`` values. A character never grows:
+    the dump escapes only characters that have an escape in each JSON text."""
+    return size + count * _VALUE_GROWTH
+
+
+def ascii_size(data: bytes) -> int:
+    """The size of the UTF-8 JSON text ``data`` after a dump in ASCII."""
+    return len(data) + sum(
+        growth * (len(data) - len(data.translate(None, characters)))
+        for characters, growth in _GROWTH
+    )
+
+
+def encode(text: str) -> bytes:
+    """The UTF-8 bytes of a JSON text. UTF-8 has no lone surrogate, so it
+    becomes its JSON escape: a backslash, ``u`` and 4 hexadecimal digits."""
+    return text.encode("utf-8", "backslashreplace")
 
 
 def dumps(value: Any, **kwargs: Any) -> str:

@@ -24,7 +24,7 @@ import aiohttp
 import httpx2
 import pytest
 from aiohttp import web
-from hagent_app import json_text
+from hagent_app import json_body, json_text
 from hagent_app.machine import bodies as bodies_module
 from hagent_app.machine import channel as channel_module
 from hagent_app.machine import endpoint, ha_routes, sse
@@ -37,6 +37,7 @@ from hagent_app.machine.bodies import (
 )
 from hagent_app.machine.channel import ChannelServer, ChannelServices
 from hagent_app.machine.config import MAX_HELD_MIB, MIN_HELD_MIB
+from hagent_app.machine.json_worker import JsonWorker, JsonWorkerError
 from helpers.fake_incus import short_dir
 from helpers.providers_env import ProvidersEnv
 from helpers.wait import wait_until
@@ -267,6 +268,22 @@ async def test_each_path_refuses_a_hostile_body_before_the_parse(
     assert env.bodies.held == env.models.held == 0
 
 
+@pytest.mark.parametrize("extra", [-1, 0, 1, 2 * MIB])
+async def test_a_body_arrives_in_full_at_each_size(env: Env, extra: int) -> None:
+    """Above ``GROW_BYTES``, the body goes from a ``bytearray`` into a map."""
+    empty = b'{"entity_id": "light.a", "text": ""}'
+    text = "ab" * ((bodies_module.GROW_BYTES + extra - len(empty)) // 2) + "c"
+    raw = empty.replace(b'""', f'"{text}"'.encode())
+    for body, headers in (
+        (raw, {}),
+        (gzip.compress(raw, 1), {"Content-Encoding": "gzip"}),
+    ):
+        assert (await env.call("POST", HA_CALL, body, **headers))[0] == 200
+        call = env.service.calls.pop()
+        assert any(isinstance(x, dict) and x.get("text") == text for x in call)
+    assert env.total.held == 0
+
+
 async def test_a_body_that_does_not_unpack_is_a_bad_request(env: Env) -> None:
     for path in ("/messages", CHAT, HA_CALL):
         status, body, headers = await env.call(
@@ -488,19 +505,22 @@ async def test_all_counts_of_one_agent_have_one_limit(env: Env) -> None:
 
 @pytest.mark.parametrize("held_mib", [MIN_HELD_MIB, MAX_HELD_MIB])
 def test_one_agent_can_send_the_largest_model_call(held_mib: int) -> None:
-    """32 MiB of DEL and 1,000,000 values, with each WebSocket open."""
+    """32 MiB of text and 1,000,000 values, with each WebSocket open."""
     total = Total(held_mib * MIB)
     share = total.share(AGENT)
-    largest = 6 * 32 * MIB + 16 * json_text.MAX_VALUES
+    largest = json_text.dump_size(32 * MIB, json_text.MAX_VALUES)
     with contextlib.ExitStack() as stack:
         for _ in range(ha_routes.MAX_WEBSOCKETS):
             stack.enter_context(Bodies(share).hold(reserve=True)).resize(4 * MIB)
         call = stack.enter_context(Bodies(share, total.limit // 2).hold())
         call.resize(32 * MIB)
         call.resize(largest)
-        # It is not alone next to another large request.
-        with Bodies(share).hold() as other, pytest.raises(BodyError):
-            other.resize(MIB)
+        with Bodies(share).hold() as other:
+            if largest < share.limit - share.reserved:
+                other.resize(MIB)
+            else:  # it is not alone next to another large request
+                with pytest.raises(BodyError):
+                    other.resize(MIB)
     assert total.held == share.reserved == 0
     # With another agent, a call with no text that grows still passes.
     with (
@@ -594,22 +614,30 @@ async def test_one_parse_at_a_time_for_all_agents(
     env: Env, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     await env.open_other()
-    real = json_text.loads_counted
+    real, read = json_text.loads_counted, JsonWorker._run
     go, lock = threading.Event(), threading.Lock()
     running: list[int] = [0, 0]  # now, and the most
 
-    def slow(raw: bytes, *args: Any) -> Any:
-        if len(raw) <= bodies_module.INLINE_BYTES:
-            return real(raw, *args)
+    def wait() -> None:
         with lock:
             running[0] += 1
             running[1] = max(running)
         go.wait(10)
         with lock:
             running[0] -= 1
+
+    def slow(raw: bytes, *args: Any) -> Any:
+        if len(raw) > bodies_module.INLINE_BYTES:
+            wait()
         return real(raw, *args)
 
+    def slow_worker(worker: JsonWorker, step: Any, args: Any) -> Any:
+        if step is json_body.read:
+            wait()
+        return read(worker, step, args)
+
     monkeypatch.setattr("hagent_app.json_text.loads_counted", slow)
+    monkeypatch.setattr(JsonWorker, "_run", slow_worker)
     raw = prompt("x" * 100_000)
     calls = [
         asyncio.create_task(env.call("POST", path, raw, agent))
@@ -674,30 +702,63 @@ async def test_a_disconnect_gives_each_held_byte_back(env: Env) -> None:
 # ------------------------------------------------------------- models (AC 4)
 
 
-async def test_text_that_grows_counts_before_the_dump(
+async def test_a_body_that_grows_counts_before_the_dump(
     env: Env, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """DEL is 1 byte in the body and 6 bytes for the provider (S2)."""
-    raw = prompt("").replace(b'""', b'"' + b"\x7f" * MIB + b'"')
-    env.models.limit = 8 * MIB
+    """``1e15`` has 4 bytes in the body and 18 bytes for the provider."""
+    raw = prompt("").replace(b'""', b"[" + b"1e15," * 100_000 + b"1]")
+    env.models.limit = 4 * MIB
     env.go.clear()
     first = asyncio.create_task(env.call("POST", CHAT, raw))
     await wait_until(lambda: len(env.sent) == 1)
-    assert env.models.held == len(env.sent[0].content) > 6 * MIB
+    assert env.models.held == len(env.sent[0].content) > 3 * len(raw)
 
     def no_dump(*_args: Any, **_kwargs: Any) -> Any:
         raise AssertionError
 
+    env.models.limit = 3 * MIB
     with monkeypatch.context() as patch:
         patch.setattr("hagent_app.providers.relay.ModelRelay.prepare", no_dump)
         status, body, headers = await env.call("POST", CHAT, raw)
     assert (status, _refusal(CHAT, body, headers)[0]) == (429, "rate_limited")
+    # The worker dropped the parsed body of the refusal.
+    with pytest.raises(JsonWorkerError, match="IndexError"):
+        await env.total.worker.run(
+            json_body.write, memoryview(bytearray(9)), "", {}, {}
+        )
     env.go.set()
     assert (await first)[0] == 200
     # A call that is alone always fits.
     env.models.limit = env.total.limit = MIB
     assert (await env.call("POST", CHAT, raw))[0] == 200
     assert env.total.held == 0
+
+
+async def test_text_does_not_grow(env: Env) -> None:
+    """DEL and an emoji were 6 and 12 bytes for the provider (TASK-210.35)."""
+    for text in ("\x7f", "é", "😀"):
+        content = text * (MIB // len(text.encode()))
+        raw = prompt("").replace(b'""', b'"' + content.encode() + b'"')
+        assert (await env.call("POST", CHAT, raw))[0] == 200
+        sent = env.sent.pop().content
+        assert json.loads(sent)["messages"][0]["content"] == content
+        assert len(sent) <= len(raw)
+
+
+async def test_a_fault_of_the_worker_fails_only_its_own_call(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    raw = prompt("x" * MIB)
+    with monkeypatch.context() as patch:
+        # The output does not fit, so the worker raises.
+        patch.setattr("hagent_app.json_body.max_size", lambda *_args: 10)
+        status, body, _headers = await env.call("POST", CHAT, raw)
+    assert (status, body["error"]["code"]) == (502, "upstream_error")
+    assert env.sent == []
+    assert env.total.held == 0
+    await env.open_other()
+    for agent in (AGENT, OTHER):
+        assert (await env.call("POST", CHAT, raw, agent))[0] == 200
 
 
 async def test_16_open_model_calls_hold_no_parsed_body(env: Env) -> None:
