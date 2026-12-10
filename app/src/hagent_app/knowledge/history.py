@@ -219,7 +219,12 @@ class HistoryIndex:
             until=filters.get("until"),
         )
         charge = agent_id if charge_agent_id is None else charge_agent_id
-        return await self._index.search(scope, query, limit, charge_agent_id=charge)
+        # The model of the type of the agent whose history this is: its
+        # passages have vectors of that model only (TASK-231.6).
+        kind = await self._db.run(lambda c: _kind_of(c, agent_id))
+        return await self._index.search(
+            scope, query, limit, kind=kind, charge_agent_id=charge
+        )
 
     async def search(
         self,
@@ -243,6 +248,11 @@ class HistoryIndex:
                 data["search_mode"] = "keyword"
             hits.append(data)
         return hits
+
+
+def _kind_of(conn: sqlite3.Connection, agent_id: str) -> str:
+    row = conn.execute("SELECT kind FROM agents WHERE id = ?", (agent_id,)).fetchone()
+    return "" if row is None else str(row[0])
 
 
 def record_ref(record_type: Any, record_id: str) -> dict[str, Any]:

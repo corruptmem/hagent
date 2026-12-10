@@ -276,7 +276,7 @@ async def test_an_agent_over_budget_does_not_stop_the_queue(tmp_path: Path) -> N
         sid = await _store(k, "q")
         poor = await k.agent("Poor", [{"store_id": sid, "access": "read_write"}])
         k.embeddings.over_budget.add(poor.id)
-        await k.component.set_embedding_model(MODEL)
+        await k.set_model(MODEL)
         await _write(
             k, poor, sid, path="note.md", mode="create", content="poor agent note"
         )
@@ -295,7 +295,7 @@ async def test_an_agent_over_budget_does_not_stop_the_queue(tmp_path: Path) -> N
             "p.content_hash) AND p.collection = 'knowledge'"
         )
         assert [r[0] for r in pending] == ["note.md"]
-        status, data = await k.request("GET", "/api/knowledge/status")
+        status, data = await k.request("GET", "/api/knowledge/status?kind=pipeline")
         assert status == 200, data
         assert data["budget_skipped_agents"] == [poor.id]
         assert data["search_mode"] == "hybrid"
@@ -303,8 +303,7 @@ async def test_an_agent_over_budget_does_not_stop_the_queue(tmp_path: Path) -> N
 
         # When the budget allows it again, the retry embeds the note.
         k.embeddings.over_budget.clear()
-        embedder = k.component.embedder
-        assert embedder is not None
+        embedder = k.embedder()
         for _ in range(100):
             await k.idle()
             if not embedder.budget_skipped and await embedder.pending() == 0:

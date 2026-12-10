@@ -1074,7 +1074,9 @@ class KnowledgeService:
         # A marked store keeps its passages until the prune removes them.
         live = await self._db.run(lambda c: _live_store_ids(c, store_ids))
         scope = Scope(("knowledge",), store_ids=tuple(live))
-        return await self.index.search(scope, query, limit, charge_agent_id=agent_id)
+        return await self.index.search(
+            scope, query, limit, kind=kind, charge_agent_id=agent_id
+        )
 
     async def write(  # noqa: PLR0913
         self,

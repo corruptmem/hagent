@@ -1,20 +1,35 @@
-"""The background embedding queue (design section 13.3).
+"""The background embedding queue of one agent type (design section 13.3).
 
-The queue is the set of passages that have no vector for the current
-embedding model. The embedder takes them in batches and calls the embedding
-provider. It embeds each content hash once per model: passages with the same
-text share one vector.
+Each agent type with knowledge stores has its own ``Embedder`` with its own
+model (TASK-231.6). A spent budget, a missing key or a provider error of one
+type does not stop the other type.
+
+The queue is the set of passages of the type that have no vector for the
+model of the type. The passages of a type are:
+
+- the passages of its stores. The built-in reference store counts only while
+  the type has a live agent.
+- the history passages of its agents.
+- the entity catalogue, only while the type has a live agent.
+
+The embedder takes them in batches and calls the embedding provider. It
+embeds each content hash once per model: passages with the same text share
+one vector, also between types with the same model.
 
 Charges:
 
 - Text that an agent writes counts towards the budget of that agent
-  (``charge_agent_id`` of the passage).
-- Documents and the entity catalogue count towards the installation only
-  (``charge_agent_id`` is ``NULL``).
+  (``charge_agent_id`` of the passage), when the agent is a live agent of
+  the type.
+- Each other text (a document, the reference store, the entity catalogue)
+  counts towards the budget of the type.
 
-A change of model changes the model key, so every passage is in the queue
-again: a full re-index. The embedder deletes the vectors of other models
-and vectors whose text no longer exists.
+**A change of the model.** The type has a chosen model, and a model in use.
+The embedder makes the vectors of the chosen model. The search uses the
+model in use until each text has a vector of the chosen model. Then the
+chosen model becomes the model in use. The embedder deletes the vectors of
+a model that no type uses, and vectors whose text no longer exists. When the
+operator turns vector search off, the vectors of the model in use stay.
 
 If the provider fails, the embedder records the reason, waits, and tries
 again. Search uses keywords only for passages that have no vector.
@@ -34,7 +49,7 @@ import contextlib
 import json
 import logging
 import sqlite3
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
@@ -42,7 +57,7 @@ from typing import Any
 from hagent_app.knowledge import vectors
 from hagent_app.knowledge.index import SearchIndex, content_hash
 from hagent_app.providers.config import CHAT_ONLY_PROVIDERS, PROVIDERS, Provider
-from hagent_app.providers.embeddings import EmbeddingClient
+from hagent_app.providers.embeddings import CHARS_PER_TOKEN, EmbeddingClient
 from hagent_app.providers.errors import BudgetExceededError
 from hagent_app.storage import Database, transaction
 
@@ -52,7 +67,7 @@ QUERY_CACHE_SIZE = 256
 
 @dataclass(frozen=True, slots=True)
 class EmbeddingModel:
-    """The one embedding model of the installation."""
+    """An embedding model."""
 
     provider: Provider
     model: str
@@ -63,6 +78,13 @@ class EmbeddingModel:
         """The key of the vectors of this model in ``search_embeddings``."""
         dims = "" if self.dimensions is None else str(self.dimensions)
         return f"{self.provider}:{self.model}:{dims}"
+
+    @classmethod
+    def from_key(cls, key: str) -> EmbeddingModel:
+        """The model of ``key``. The name of a model can hold a colon."""
+        provider, _, rest = key.partition(":")
+        model, _, dims = rest.rpartition(":")
+        return cls(parse_provider(provider), model, int(dims) if dims else None)
 
     def to_data(self) -> dict[str, Any]:
         """The JSON form."""
@@ -83,24 +105,72 @@ def parse_provider(value: str) -> Provider:
     raise ValueError(msg)
 
 
-class Embedder:
-    """Fills ``search_embeddings`` from a background task."""
+@dataclass(frozen=True, slots=True)
+class PendingText:
+    """The texts with no vector for a model, for one payer. ``agent_id`` is
+    ``None`` for the texts that the agent type pays."""
 
-    def __init__(
+    agent_id: str | None
+    texts: int
+    tokens: int
+
+
+# The passages of one agent type, with the payer of each. The parameter
+# ``kind`` is the type.
+_PASSAGES = """
+FROM search_passages p
+LEFT JOIN knowledge_stores s
+    ON p.collection = 'knowledge' AND s.id = p.store_id
+LEFT JOIN agents o ON o.id = p.agent_id
+LEFT JOIN agents c ON c.id = p.charge_agent_id
+CROSS JOIN (
+    SELECT EXISTS (
+        SELECT 1 FROM agents WHERE kind = :kind AND deleted_at IS NULL
+    ) AS live
+) t
+WHERE CASE p.collection
+        WHEN 'knowledge' THEN s.agent_kind = :kind AND s.deleted_at IS NULL
+            AND (s.builtin = 0 OR t.live)
+        WHEN 'entity' THEN t.live
+        ELSE o.kind = :kind
+    END
+    AND NOT EXISTS (
+        SELECT 1 FROM search_embeddings e
+        WHERE e.content_hash = p.content_hash AND e.model = :model
+    )
+"""
+_PAYER = "CASE WHEN c.kind = :kind AND c.deleted_at IS NULL THEN p.charge_agent_id END"
+
+
+class Embedder:
+    """Fills ``search_embeddings`` for one agent type, from a background
+    task."""
+
+    def __init__(  # noqa: PLR0913 - keyword-only options
         self,
+        kind: str,
         db: Database,
         index: SearchIndex,
         client: Callable[[], EmbeddingClient | None],
         *,
+        used_models: Callable[[], Iterable[str]],
+        locks: dict[str, asyncio.Lock],
         batch_size: int = 64,
         retry_seconds: float = 60.0,
     ) -> None:
+        self.kind = kind
         self._db = db
         self._index = index
         self._client = client
+        # The model keys that any type uses: their vectors stay.
+        self._used_models = used_models
+        # One lock for each model key, shared by all types: two types with
+        # one model must not both pay for the same text.
+        self._locks = locks
         self._batch_size = batch_size
         self._retry = retry_seconds
         self._model: EmbeddingModel | None = None
+        self._in_use: EmbeddingModel | None = None
         self._wake = asyncio.Event()
         self._idle = asyncio.Event()
         # Counts wake calls, so that a drain that started before a wake does
@@ -116,27 +186,45 @@ class Embedder:
 
     @property
     def model(self) -> EmbeddingModel | None:
-        """The current model, or ``None``."""
+        """The chosen model of the type, or ``None``."""
         return self._model
 
     @property
-    def active(self) -> bool:
-        """True if the embedder can make vectors."""
-        return self._model is not None and self._index.vectors_loaded
+    def search_model(self) -> EmbeddingModel | None:
+        """The model that the search uses: the model in use until the chosen
+        model has each vector. ``None`` when the vector search is off."""
+        if self._model is None:
+            return None
+        return self._in_use or self._model
 
-    def set_model(self, model: EmbeddingModel | None) -> None:
-        """Select the model. A change re-indexes every passage."""
+    def model_keys(self) -> set[str]:
+        """The keys of the models whose vectors this type needs."""
+        return {m.key for m in (self._model, self._in_use) if m is not None}
+
+    def set_model(
+        self, model: EmbeddingModel | None, in_use: EmbeddingModel | None = None
+    ) -> None:
+        """Select the model. A change puts each text with no vector of the
+        model in the queue. ``in_use`` is the stored model in use, at the
+        start of the app."""
+        if in_use is not None:
+            self._in_use = in_use
         if model != self._model:
             self._model = model
             self._query_cache.clear()
             self.last_error = None
-        self._index.embed_query = self.embed_query if self.active else None
+        if model is not None and self._index.vectors_loaded:
+            self._index.embed_queries[self.kind] = self.embed_query
+        else:
+            self._index.embed_queries.pop(self.kind, None)
         self.wake()
 
     def start(self) -> None:
         """Start the background task."""
         if self._task is None:
-            self._task = asyncio.create_task(self._loop(), name="knowledge-embedder")
+            self._task = asyncio.create_task(
+                self._loop(), name=f"knowledge-embedder-{self.kind}"
+            )
 
     async def stop(self) -> None:
         """Stop the background task."""
@@ -162,11 +250,12 @@ class Embedder:
     async def embed_query(
         self, text: str, agent_id: str | None = None
     ) -> tuple[str, list[float]] | None:
-        """The vector of a search query. Charge it to ``agent_id``.
+        """The vector of a search query. Charge it to ``agent_id``, or with
+        ``None`` to the type.
 
         A query that is in the cache costs nothing.
         """
-        model = self._model
+        model = self.search_model
         client = self._client()
         if model is None or client is None or not self._index.vectors_loaded:
             return None
@@ -178,6 +267,7 @@ class Embedder:
                 model.model,
                 [text],
                 agent_id=agent_id,
+                harness=self.kind,
                 dimensions=model.dimensions,
                 purpose="recall",
             )
@@ -187,29 +277,51 @@ class Embedder:
             self._query_cache[cache_key] = cached
         return model.key, cached
 
-    async def pending(
-        self, *, kind: str | None = None, store_ids: Sequence[str] = ()
-    ) -> int:
-        """The number of content hashes with no vector for the model.
-
-        With ``kind``: only the texts of the agents of that kind, and of
-        the stores ``store_ids`` (TASK-231.5).
-        """
+    async def pending(self) -> int:
+        """The number of texts of the type with no vector for the model."""
         if self._model is None:
             return 0
-        key = self._model.key
+        return sum(p.texts for p in await self.missing(self._model))
 
-        def count(conn: sqlite3.Connection) -> int:
-            row = conn.execute(
-                "SELECT COUNT(DISTINCT content_hash) FROM search_passages p "
-                "WHERE NOT EXISTS (SELECT 1 FROM search_embeddings e "
+    async def missing(self, model: EmbeddingModel) -> list[PendingText]:
+        """The texts of the type with no vector for ``model``, by payer: the
+        type first, then each agent. The tokens are the estimate that the
+        budget reservation of the calls uses."""
+        args = {"kind": self.kind, "model": model.key}
+
+        def count(conn: sqlite3.Connection) -> list[PendingText]:
+            rows = conn.execute(
+                "SELECT payer, COUNT(*), SUM(chars) FROM ("  # noqa: S608 - fixed SQL
+                f"SELECT MIN({_PAYER}) AS payer, LENGTH(MIN(p.text)) AS chars "
+                f"{_PASSAGES} GROUP BY p.content_hash) GROUP BY payer ORDER BY payer",
+                args,
+            ).fetchall()
+            return [
+                PendingText(r[0], int(r[1]), int(r[2]) // CHARS_PER_TOKEN + int(r[1]))
+                for r in rows
+            ]
+
+        return await self._db.run(count)
+
+    async def missing_of_store(
+        self, store_id: str, model: EmbeddingModel
+    ) -> list[PendingText]:
+        """The texts of a store of another type with no vector for
+        ``model``. After a move of the store, this type pays for each."""
+
+        def count(conn: sqlite3.Connection) -> list[PendingText]:
+            texts, chars = conn.execute(
+                "SELECT COUNT(*), COALESCE(SUM(chars), 0) FROM ("
+                "SELECT LENGTH(MIN(p.text)) AS chars FROM search_passages p "
+                "WHERE p.collection = 'knowledge' AND p.store_id = ? "
+                "AND NOT EXISTS (SELECT 1 FROM search_embeddings e "
                 "WHERE e.content_hash = p.content_hash AND e.model = ?) "
-                "AND (? IS NULL "
-                "OR p.agent_id IN (SELECT id FROM agents WHERE kind = ?) "
-                "OR p.store_id IN (SELECT value FROM json_each(?)))",
-                (key, kind, kind, json.dumps(list(store_ids))),
+                "GROUP BY p.content_hash)",
+                (store_id, model.key),
             ).fetchone()
-            return int(row[0])
+            if not texts:
+                return []
+            return [PendingText(None, texts, chars // CHARS_PER_TOKEN + texts)]
 
         return await self._db.run(count)
 
@@ -224,7 +336,12 @@ class Embedder:
                 raise
             except Exception as err:
                 self.last_error = str(err)
-                _LOG.warning("embedding failed, retry in %ss: %s", self._retry, err)
+                _LOG.warning(
+                    "the embedding for %s agents failed, retry in %ss: %s",
+                    self.kind,
+                    self._retry,
+                    err,
+                )
                 self._idle.set()
                 await asyncio.sleep(self._retry)
                 self._wake.set()
@@ -252,7 +369,7 @@ class Embedder:
         def read(
             conn: sqlite3.Connection,
         ) -> tuple[str | None, list[tuple[str, str]]] | None:
-            return _next_batch(conn, key, size, skipped)
+            return _next_batch(conn, self.kind, key, size, skipped)
 
         return read
 
@@ -270,33 +387,59 @@ class Embedder:
             return skip
         key = model.key
         while True:
-            batch = await self._db.run(self._batch_reader(key, skip))
-            if not batch:
-                break
-            charge, items = batch
-            try:
-                result = await client.embed(
-                    model.provider,
-                    model.model,
-                    [text for _, text in items],
-                    agent_id=charge,
-                    dimensions=model.dimensions,
-                )
-            except BudgetExceededError as err:
-                if charge is None or err.scope != "agent":
-                    raise
-                _LOG.info("agent %s is over budget; skip its embeddings", charge)
-                skip.add(charge)
-                continue
-            rows = [
-                (h, key, len(v), vectors.serialize(v))
-                for (h, _), v in zip(items, result.vectors, strict=True)
-            ]
-            await self._db.run(_writer(rows))
+            if self._model != model:
+                # Another model: ``set_model`` woke the task, and the next
+                # drain takes it. The old queue must cost nothing more.
+                return skip
+            async with self._locks.setdefault(key, asyncio.Lock()):
+                batch = await self._db.run(self._batch_reader(key, skip))
+                if not batch:
+                    break
+                charge, items = batch
+                try:
+                    result = await client.embed(
+                        model.provider,
+                        model.model,
+                        [text for _, text in items],
+                        agent_id=charge,
+                        harness=self.kind,
+                        dimensions=model.dimensions,
+                    )
+                except BudgetExceededError as err:
+                    if charge is None or err.scope != "agent":
+                        raise
+                    _LOG.info("agent %s is over budget; skip its embeddings", charge)
+                    skip.add(charge)
+                    continue
+                rows = [
+                    (h, key, len(v), vectors.serialize(v))
+                    for (h, _), v in zip(items, result.vectors, strict=True)
+                ]
+                await self._db.run(_writer(rows))
             self.embedded_texts += len(rows)
             self.last_error = None
-        await self._db.run(lambda c: _prune(c, key))
+        if not skip and self._in_use != model:
+            # Each text has a vector: the search changes to the model. The
+            # stored row comes first, so that a restart keeps the state.
+            await self._db.run(lambda c: _store_in_use(c, self.kind, key))
+            self._in_use = model
+            self._query_cache.clear()
+        keep = sorted({*self._used_models(), key})
+        await self._db.run(lambda c: _prune(c, keep))
         return skip
+
+
+def in_use_setting(kind: str) -> str:
+    """The key of the model in use of a type in ``knowledge_settings``."""
+    return f"{kind}.embedded_model"
+
+
+def _store_in_use(conn: sqlite3.Connection, kind: str, key: str) -> None:
+    conn.execute(
+        "INSERT INTO knowledge_settings (key, value) VALUES (?, ?) "
+        "ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+        (in_use_setting(kind), key),
+    )
 
 
 def _writer(
@@ -309,20 +452,18 @@ def _writer(
 
 
 def _next_batch(
-    conn: sqlite3.Connection, key: str, size: int, skip: Sequence[str] = ()
+    conn: sqlite3.Connection, kind: str, key: str, size: int, skip: Sequence[str] = ()
 ) -> tuple[str | None, list[tuple[str, str]]] | None:
-    """The next batch: hashes with no vector, all with the same charge.
+    """The next batch: hashes with no vector, all with the same payer.
 
-    Hashes charged to an agent in ``skip`` are left out.
+    Hashes that an agent in ``skip`` pays are left out.
     """
     rows = conn.execute(
-        "SELECT p.content_hash, MIN(p.text), MIN(p.charge_agent_id) "
-        "FROM search_passages p WHERE NOT EXISTS (SELECT 1 FROM search_embeddings e "
-        "WHERE e.content_hash = p.content_hash AND e.model = ?) "
-        "GROUP BY p.content_hash HAVING MIN(p.charge_agent_id) IS NULL "
-        "OR MIN(p.charge_agent_id) NOT IN (SELECT value FROM json_each(?)) "
-        "ORDER BY MIN(p.id) LIMIT ?",
-        (key, json.dumps(list(skip)), size * 4),
+        f"SELECT p.content_hash, MIN(p.text), MIN({_PAYER}) AS payer "  # noqa: S608 - fixed SQL
+        f"{_PASSAGES} GROUP BY p.content_hash HAVING payer IS NULL "
+        "OR payer NOT IN (SELECT value FROM json_each(:skip)) "
+        "ORDER BY MIN(p.id) LIMIT :rows",
+        {"kind": kind, "model": key, "skip": json.dumps(list(skip)), "rows": size * 4},
     ).fetchall()
     if not rows:
         return None
@@ -341,10 +482,13 @@ def _store(conn: sqlite3.Connection, rows: list[tuple[str, str, int, bytes]]) ->
         )
 
 
-def _prune(conn: sqlite3.Connection, key: str) -> None:
+def _prune(conn: sqlite3.Connection, keep: Sequence[str]) -> None:
+    """Delete the vectors of each model that is not in ``keep``, and the
+    vectors whose text no longer exists."""
     with transaction(conn):
         conn.execute(
-            "DELETE FROM search_embeddings WHERE model != ? OR content_hash NOT IN "
+            "DELETE FROM search_embeddings WHERE model NOT IN "
+            "(SELECT value FROM json_each(?)) OR content_hash NOT IN "
             "(SELECT content_hash FROM search_passages)",
-            (key,),
+            (json.dumps(list(keep)),),
         )

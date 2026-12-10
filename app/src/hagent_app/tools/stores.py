@@ -51,9 +51,11 @@ class EntitySearch(Protocol):
         entity_ids: Sequence[str],
         limit: int,
         *,
+        kind: str,
         agent_id: str | None = None,
     ) -> list[str]:
         """The IDs from ``entity_ids`` that match ``query``, best first.
+        ``kind`` is the type of the calling agent.
 
         The caller passes only entities in the agent's scope. The result
         holds no other ID. The query embedding counts towards the budget of

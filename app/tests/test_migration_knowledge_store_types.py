@@ -18,6 +18,7 @@ from hagent_app.agents import store
 from hagent_app.storage import connect, migrate
 from hagent_app.storage.migrate import MigrationError, default_source
 from helpers.agents import definition, old_agent
+from helpers.knowledge import knowledge_env
 
 VERSION = 20261210211643
 NAME = f"{VERSION}_knowledge_store_types.sql"
@@ -36,14 +37,14 @@ def sid(char: str) -> str:
 class Old:
     """A database of the release before the migration."""
 
-    def __init__(self, tmp_path: Path) -> None:
+    def __init__(self, tmp_path: Path, name: str = "db.sqlite") -> None:
         early = tmp_path / "early"
         early.mkdir()
         for item in default_source().iterdir():
             if item.name.endswith(".sql") and int(item.name.split("_")[0]) < VERSION:
                 (early / item.name).write_text(item.read_text())
         self.early = early
-        self.path = tmp_path / "db.sqlite"
+        self.path = tmp_path / name
         self.conn = connect(self.path)
         migrate(self.conn, early)
 
@@ -332,6 +333,26 @@ def test_each_type_gets_the_current_model(old: Old, chosen: Any) -> None:
             assert f"{kind}.embedding_model" not in rows
         else:
             assert json.loads(rows[f"{kind}.embedding_model"]) == chosen
+
+
+async def test_the_first_start_makes_no_embedding_call(tmp_path: Path) -> None:
+    """Both types use the vectors that the older release made, also for the
+    copy of a store. Only the entity catalogue of the test home is new."""
+    old = Old(tmp_path, "hagent.db")
+    old.store(sid("1"), "heating")
+    texts = ["boiler pressure", "boiler valve"]
+    old.document(sid("1"), "boiler.txt", texts)
+    old.model(MODEL)
+    old.agent("C", sid("1"), kind="code")
+    old.agent("P", sid("1"))
+    old.conn.close()
+    async with knowledge_env(tmp_path) as k:
+        await k.idle()
+        assert len(await k.service.stores()) == 2
+        for kind in ("pipeline", "code"):
+            model = k.embedder(kind).search_model
+            assert model is not None and model.key == KEY
+        assert not set(texts) & set(k.embeddings.embedded_texts())
 
 
 def test_the_budget_of_no_agent_goes_to_the_backup(old: Old) -> None:

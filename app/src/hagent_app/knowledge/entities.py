@@ -2,8 +2,9 @@
 
 The **entity catalogue** is one search text for each HA entity: its ID, its
 names and aliases, its area, its device name, its labels and its domain.
-The app builds it again after each registry reload. Embeddings of the
-catalogue count towards the installation only.
+The app builds it again after each registry reload. Each agent type with a
+live agent embeds the catalogue with its own model, and pays for it
+(TASK-231.6).
 
 ``EntityCatalog`` implements the ``EntitySearch`` protocol of the tool
 executor. ``ha.find_entities`` passes only the entities in the agent's
@@ -110,16 +111,20 @@ class EntityCatalog:
         entity_ids: Sequence[str],
         limit: int,
         *,
+        kind: str,
         agent_id: str | None = None,
     ) -> list[str]:
         """The IDs from ``entity_ids`` that match ``query``, best first.
 
-        The query embedding counts towards ``agent_id`` (design 13.3).
+        The search uses the embedding model of the agent type ``kind``. The
+        query embedding counts towards ``agent_id`` (design 13.3).
         """
         if self.size == 0:
             msg = "the entity catalogue is empty"
             raise CatalogNotReadyError(msg)
         scope = Scope(("entity",), source_ids=tuple(entity_ids))
-        result = await self._index.search(scope, query, limit, charge_agent_id=agent_id)
+        result = await self._index.search(
+            scope, query, limit, kind=kind, charge_agent_id=agent_id
+        )
         allowed = set(entity_ids)
         return [h.source_id for h in result.hits if h.source_id in allowed]

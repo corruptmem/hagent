@@ -203,6 +203,8 @@ async def test_find_entities_ranks_only_entities_in_scope(tmp_path: Path) -> Non
         in_scope = ["light.kitchen", "light.hall", "lock.front"]
         scope = {"level": "read", "scope": {"entities": in_scope}}
         agent = await k.agent("Finder", tools__ha=scope)
+        # The first agent of the type starts the vectors of the catalogue.
+        await k.idle()
         result = await k.call(agent, "ha.find_entities", {"query": "kitchen lamp"})
         assert result.ok, result
         found = [r["entity_id"] for r in result.data]
@@ -218,7 +220,9 @@ async def test_find_entities_ranks_only_entities_in_scope(tmp_path: Path) -> Non
         assert bulb == {"light.kitchen", "light.hall"}
 
         # The ranker gets only the scope-filtered candidates.
-        ranked = await catalog.rank_entities("kitchen", ["light.hall"], 10)
+        ranked = await catalog.rank_entities(
+            "kitchen", ["light.hall"], 10, kind="pipeline"
+        )
         assert set(ranked) <= {"light.hall"}
 
 
@@ -269,9 +273,20 @@ async def test_embeddings_are_queued_deduplicated_and_charged(tmp_path: Path) ->
         assert charges["A document line."] is None
         rows = await k.rows("SELECT DISTINCT model FROM search_embeddings")
         assert [r[0] for r in rows] == [MODEL.key]
-        assert await k.component.embedder.pending() == 0  # type: ignore[union-attr]
+        assert await k.embedder().pending() == 0
 
-        # The entity catalogue (built at start) is charged to the installation.
+        # The document and the entity catalogue (built at start) are charged
+        # to the agent type.
+        types = {
+            t: kind
+            for (_, batch, agent_id), kind in zip(
+                k.embeddings.calls, k.embeddings.harnesses, strict=True
+            )
+            for t in batch
+            if agent_id is None
+        }
+        assert types["A document line."] == "pipeline"
+        assert set(types.values()) == {"pipeline"}
         entity_charges = {
             agent_id
             for _, batch, agent_id in k.embeddings.calls
@@ -279,10 +294,15 @@ async def test_embeddings_are_queued_deduplicated_and_charged(tmp_path: Path) ->
         }
         assert entity_charges == {None}
 
-        # A model change re-indexes every passage with the new model.
+        # A model change re-indexes every passage with the new model. No type
+        # uses the old model then, so its vectors go.
+        await k.set_model(MODEL_2, "code")
+        await k.idle()
         k.embeddings.calls.clear()
         status, body = await k.request(
-            "PUT", "/api/knowledge/settings", {"embedding": MODEL_2.to_data()}
+            "PUT",
+            "/api/knowledge/settings/pipeline",
+            {"embedding": MODEL_2.to_data(), "confirm": True},
         )
         assert status == 200 and body["embedding"]["provider"] == "openrouter"
         await k.idle()
@@ -295,12 +315,12 @@ async def test_embeddings_are_queued_deduplicated_and_charged(tmp_path: Path) ->
         )
         vectors_count = await k.rows("SELECT COUNT(*) FROM search_embeddings")
         assert vectors_count[0][0] == distinct[0][0]
-        status, body = await k.request("GET", "/api/knowledge/status")
+        status, body = await k.request("GET", "/api/knowledge/status?kind=pipeline")
         assert body["search_mode"] == "hybrid" and body["pending_embeddings"] == 0
 
         # Deleting text removes vectors that nothing uses.
         await k.service.delete_user_item(sid, "doc.txt", None)
-        k.component.embedder.wake()  # type: ignore[union-attr]
+        k.embedder().wake()
         await k.idle()
         left = await k.rows(
             "SELECT COUNT(*) FROM search_embeddings WHERE content_hash NOT IN "
@@ -313,15 +333,14 @@ async def test_model_setting_survives_a_restart(tmp_path: Path) -> None:
     async with knowledge_env(tmp_path, model=MODEL_2) as k:
         pass
     async with knowledge_env(tmp_path) as k:
-        embedder = k.component.embedder
-        assert embedder is not None and embedder.model == MODEL_2
+        assert k.embedder().model == k.embedder("code").model == MODEL_2
         status, body = await k.request(
-            "PUT", "/api/knowledge/settings", {"embedding": None}
+            "PUT", "/api/knowledge/settings/pipeline", {"embedding": None}
         )
         assert status == 200 and body == {"embedding": None}
         status, body = await k.request(
             "PUT",
-            "/api/knowledge/settings",
+            "/api/knowledge/settings/pipeline",
             {"embedding": {"provider": "nope", "model": "x"}},
         )
         assert status == 400
@@ -360,7 +379,7 @@ async def test_keyword_only_when_sqlite_vec_is_off(tmp_path: Path) -> None:
         assert result.mode == "keyword"
         assert "sqlite-vec" in (result.fallback_reason or "")
         assert len(result.hits) == 1
-        _, body = await k.request("GET", "/api/knowledge/status")
+        _, body = await k.request("GET", "/api/knowledge/status?kind=pipeline")
         assert body["sqlite_vec"] is False and body["search_mode"] == "keyword"
         assert k.embeddings.calls == []
 
@@ -390,11 +409,18 @@ async def test_the_status_counts_the_texts_of_one_agent_kind(tmp_path: Path) -> 
             assert status == 200
             return int(body["pending_embeddings"])
 
-        # A store counts for its type, also with no agent.
-        assert await pending(kind="code") == 2
-        assert await pending(kind="pipeline") == 2
-        assert await pending(kind="machine") == 0
-        assert await pending() >= 4
+        # A store counts for its type, also with no agent. Each type with an
+        # agent also needs the entity catalogue.
+        catalog = k.component.catalog
+        assert catalog is not None
+        assert await pending(kind="code") == 2 + catalog.size
+        assert await pending(kind="pipeline") == 2 + catalog.size
+        status, body = await k.request(
+            "GET", "/api/knowledge/status", params={"kind": "machine"}
+        )
+        assert status == 422 and body["error"]["code"] == "stores_not_supported"
+        status, body = await k.request("GET", "/api/knowledge/status")
+        assert status == 400 and body["error"]["code"] == "kind_required"
         status, body = await k.request(
             "GET", "/api/knowledge/status", params={"kind": "nope"}
         )
@@ -411,23 +437,20 @@ async def test_keyword_only_when_the_provider_fails(tmp_path: Path) -> None:
         assert result.mode == "keyword"
         assert "provider failed" in (result.fallback_reason or "")
         assert len(result.hits) == 1
-        _, body = await k.request("GET", "/api/knowledge/status")
+        _, body = await k.request("GET", "/api/knowledge/status?kind=pipeline")
         assert body["search_mode"] == "keyword"
         assert "fake provider is down" in body["last_error"]
-        embedder = k.component.embedder
-        assert embedder is not None
+        embedder = k.embedder()
         assert await embedder.pending() > 0
         assert await k.rows("SELECT * FROM search_embeddings") == []
         # The provider comes back: the embedder retries on its own (after
         # embed_retry_seconds), and the queue empties.
-        distinct = await k.rows(
-            "SELECT COUNT(DISTINCT content_hash) FROM search_passages"
-        )
+        waiting = await embedder.pending()
         k.embeddings.fail = False
-        await wait_until(lambda: embedder.embedded_texts >= distinct[0][0])
+        await wait_until(lambda: embedder.embedded_texts >= waiting)
         assert await embedder.pending() == 0
         stored = await k.rows("SELECT COUNT(*) FROM search_embeddings")
-        assert stored[0][0] == distinct[0][0] > 0
+        assert stored[0][0] == waiting
         result = await k.service.search_stores([sid], "boiler", 5, kind="pipeline")
         assert result.mode == "hybrid"
         assert result.hits[0].matched == ("keyword", "vector")
@@ -462,7 +485,9 @@ async def test_query_syntax_never_breaks_search(tmp_path: Path, bad: str) -> Non
         await k.service.put_file(sid, "a.md", "and or not near", None)
         index = k.component.index
         assert index is not None
-        result = await index.search(Scope(("knowledge",), store_ids=(sid,)), bad, 5)
+        result = await index.search(
+            Scope(("knowledge",), store_ids=(sid,)), bad, 5, kind="pipeline"
+        )
         assert result.mode == "keyword"
 
 

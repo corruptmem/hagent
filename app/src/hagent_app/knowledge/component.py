@@ -9,17 +9,15 @@ own word match.
 
 from __future__ import annotations
 
-import json
 import logging
-import sqlite3
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from typing import TYPE_CHECKING, Any
 
 from aiohttp import web
 
 from hagent_app.agents.definition import AgentDefinition
 from hagent_app.http.errors import ApiError
-from hagent_app.http.events import ChangeEvents
+from hagent_app.http.events import ChangeEvent, ChangeEvents
 from hagent_app.knowledge import vectors
 from hagent_app.knowledge.config import KnowledgeConfig
 from hagent_app.knowledge.context import (
@@ -28,15 +26,16 @@ from hagent_app.knowledge.context import (
     TurnContext,
     build_turn_context,
 )
-from hagent_app.knowledge.embedder import Embedder, EmbeddingModel, parse_provider
+from hagent_app.knowledge.embedder import EmbeddingModel
 from hagent_app.knowledge.entities import EntityCatalog
 from hagent_app.knowledge.history import HistoryIndex
 from hagent_app.knowledge.index import SearchIndex
 from hagent_app.knowledge.prune import StorePrune
 from hagent_app.knowledge.service import KnowledgeService
+from hagent_app.knowledge.type_models import EmbeddingCosts, TypeModels
 from hagent_app.knowledge.type_stores import AgentTypeStores
 from hagent_app.providers.embeddings import EmbeddingClient
-from hagent_app.storage import Database, transaction
+from hagent_app.storage import Database
 from hagent_app.tools.base import ToolUnavailableError
 from hagent_app.tools.registry import RegistryHandle, RegistrySnapshot
 
@@ -45,7 +44,6 @@ if TYPE_CHECKING:
     from hagent_app.providers import ProvidersComponent
 
 _LOG = logging.getLogger(__name__)
-_SETTING = "embedding_model"
 
 
 class KnowledgeComponent:
@@ -60,17 +58,20 @@ class KnowledgeComponent:
         providers: ProvidersComponent | None = None,
         registry: RegistryHandle | None = None,
         embedding_client: EmbeddingClient | None = None,
+        embedding_costs: EmbeddingCosts | None = None,
     ) -> None:
         self._events = events
         self._providers = providers
         # Only the registry, never the tools component (review N1).
         self._registry = registry
         self._client_override = embedding_client
+        self._costs = embedding_costs if embedding_costs is not None else providers
+        self._unsubscribe: Callable[[], None] | None = None
         self._db: Database | None = None
         self._service: KnowledgeService | None = None
         self.config = KnowledgeConfig()
         self.index: SearchIndex | None = None
-        self.embedder: Embedder | None = None
+        self.models: TypeModels | None = None
         self.history: HistoryIndex | None = None
         self.catalog: EntityCatalog | None = None
         self.tools_store = _ToolsStore(self)
@@ -106,7 +107,7 @@ class KnowledgeComponent:
             return None
 
     async def start(self, ctx: AppContext) -> None:
-        """Load sqlite-vec, start the embedder and build the entity catalogue."""
+        """Load sqlite-vec, start the embedders and build the entity catalogue."""
         self.config = config = ctx.config.section("knowledge", KnowledgeConfig)
         self._db = ctx.db
         index = SearchIndex(ctx.db, max_distance=config.max_vector_distance)
@@ -114,25 +115,22 @@ class KnowledgeComponent:
             index.vector_reason = await ctx.db.run(vectors.load)
         else:
             index.vector_reason = "sqlite-vec is turned off in the options"
-        embedder = Embedder(
-            ctx.db,
-            index,
-            self._client,
-            batch_size=config.embed_batch_size,
-            retry_seconds=config.embed_retry_seconds,
+        models = TypeModels(
+            ctx.db, index, self._client, config=config, costs=lambda: self._costs
         )
-        embedder.set_model(await self._stored_model())
-        embedder.start()
-        self.index, self.embedder = index, embedder
-        self.history = HistoryIndex(ctx.db, index, embedder.wake)
-        self.catalog = EntityCatalog(ctx.db, index, ctx.states, embedder.wake)
+        await models.start()
+        self.index, self.models = index, models
+        self.history = HistoryIndex(ctx.db, index, models.wake)
+        self.catalog = EntityCatalog(ctx.db, index, ctx.states, models.wake)
         self._service = KnowledgeService(
             ctx.db,
             index,
             events=self._events,
-            on_change=embedder.wake,
+            on_change=models.wake,
             default_size_limit=config.default_size_limit,
         )
+        if self._events is not None:
+            self._unsubscribe = self._events.subscribe(self._on_event)
         registry = self._registry.registry if self._registry is not None else None
         if registry is not None:
             registry.add_reload_listener(self._on_reload)
@@ -142,11 +140,20 @@ class KnowledgeComponent:
         self.store_prune.start(ctx.db)
 
     async def stop(self) -> None:
-        """Stop the store prune and the embedder."""
+        """Stop the store prune and the embedders."""
+        if self._unsubscribe is not None:
+            self._unsubscribe()
+            self._unsubscribe = None
         await self.store_prune.stop()
-        if self.embedder is not None:
-            await self.embedder.stop()
+        if self.models is not None:
+            await self.models.stop()
         self._service = None
+
+    def _on_event(self, event: ChangeEvent) -> None:
+        """The first agent of a type starts the vectors of the entity
+        catalogue and of the reference store for that type."""
+        if event.topic == "agents" and event.action == "created" and self.models:
+            self.models.wake()
 
     async def _on_reload(self, snapshot: RegistrySnapshot) -> None:
         if self.catalog is None:
@@ -172,82 +179,50 @@ class KnowledgeComponent:
 
     # ---------------------------------------------------------- settings
 
-    def _default_model(self) -> EmbeddingModel | None:
-        if not self.config.embedding_model:
-            return None
-        return EmbeddingModel(
-            parse_provider(self.config.embedding_provider),
-            self.config.embedding_model,
-            self.config.embedding_dimensions,
-        )
+    def type_models(self) -> TypeModels:
+        """The embedding models. Raise ``ApiError`` 503 before start."""
+        if self.models is None:
+            raise ApiError(503, "not_ready", "the knowledge component is not running")
+        return self.models
 
-    async def _stored_model(self) -> EmbeddingModel | None:
-        db = self._require_db()
-
-        def read(conn: sqlite3.Connection) -> str | None:
-            row = conn.execute(
-                "SELECT value FROM knowledge_settings WHERE key = ?", (_SETTING,)
-            ).fetchone()
-            return None if row is None else str(row[0])
-
-        raw = await db.run(read)
-        if raw is None:
-            return self._default_model()
-        data = json.loads(raw)
-        if data is None:
-            return None
-        return EmbeddingModel(
-            parse_provider(str(data["provider"])),
-            str(data["model"]),
-            data.get("dimensions"),
-        )
-
-    async def set_embedding_model(self, model: EmbeddingModel | None) -> None:
-        """Select the embedding model. A change starts a full re-index."""
-        db = self._require_db()
-        value = json.dumps(model.to_data() if model else None)
-
-        def write(conn: sqlite3.Connection) -> None:
-            with transaction(conn):
-                conn.execute(
-                    "INSERT INTO knowledge_settings (key, value) VALUES (?, ?) "
-                    "ON CONFLICT (key) DO UPDATE SET value = excluded.value",
-                    (_SETTING, value),
-                )
-
-        await db.run(write)
-        if self.embedder is not None:
-            self.embedder.set_model(model)
+    async def set_embedding_model(
+        self, kind: str, model: EmbeddingModel | None, *, confirm: bool
+    ) -> None:
+        """Change the embedding model of an agent type (``TypeModels.change``)."""
+        await self.type_models().change(kind, model, confirm=confirm)
         if self._events is not None:
-            self._events.publish("knowledge", "settings_changed", "settings", {})
+            self._events.publish("knowledge", "settings_changed", kind, {})
 
-    def _require_db(self) -> Database:
-        if self._db is None:
-            raise ApiError(503, "not_ready", "the knowledge component is not running")
-        return self._db
+    async def change_store_kind(
+        self, store_id: str, kind: str, *, confirm: bool
+    ) -> dict[str, Any]:
+        """Give a store to another agent type. The texts that need a vector
+        of the model of that type need a confirmation."""
+        store = await self.service().store(store_id)
+        if store["agent_kind"] != kind:
+            await self.type_models().confirm_store(store_id, kind, confirm=confirm)
+        return await self.service().change_kind(store_id, kind)
 
-    async def status(self, kind: str | None = None) -> dict[str, Any]:
-        """The state of the index, for the status sensor and the UI. With
-        ``kind``, ``pending_embeddings`` counts only the texts of the agents
-        of that kind and of the stores that they attach."""
-        index, embedder = self.index, self.embedder
-        if index is None or embedder is None:
-            raise ApiError(503, "not_ready", "the knowledge component is not running")
+    async def status(self, kind: str) -> dict[str, Any]:
+        """The state of the index of an agent type, for the UI."""
+        embedder = self.type_models().embedders[kind]
+        index = self.index
+        assert index is not None  # noqa: S101 - set with the models
         model = embedder.model
         reason = index.vector_reason
         if reason is None and model is None:
             reason = "no embedding model is set"
         if reason is None and embedder.last_error:
             reason = f"the embedding provider failed: {embedder.last_error}"
-        stores = (
-            [] if kind is None else [s["id"] for s in await self.service().stores(kind)]
-        )
+        in_use = embedder.search_model
         return {
+            "kind": kind,
             "search_mode": "hybrid" if reason is None else "keyword",
             "fallback_reason": reason,
             "sqlite_vec": index.vectors_loaded,
             "embedding": model.to_data() if model else None,
-            "pending_embeddings": await embedder.pending(kind=kind, store_ids=stores),
+            "search_embedding": in_use.to_data() if in_use else None,
+            "pending_embeddings": await embedder.pending(),
             "last_error": embedder.last_error,
             "budget_skipped_agents": list(embedder.budget_skipped),
             "entity_catalog": self.catalog.size if self.catalog else 0,
@@ -284,13 +259,16 @@ class _EntitySearch:
         entity_ids: Sequence[str],
         limit: int,
         *,
+        kind: str,
         agent_id: str | None = None,
     ) -> list[str]:
         catalog = self._component.catalog
         if catalog is None:
             msg = "the entity catalogue is not running"
             raise RuntimeError(msg)
-        return await catalog.rank_entities(query, entity_ids, limit, agent_id=agent_id)
+        return await catalog.rank_entities(
+            query, entity_ids, limit, kind=kind, agent_id=agent_id
+        )
 
 
 def _history(component: KnowledgeComponent) -> HistoryIndex:
