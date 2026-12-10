@@ -1,0 +1,187 @@
+"""The real default agent against the real channel (TASK-210.19).
+
+The agent runs as its own process, with the Python and the packages of the
+machine image (``machine-agent/uv.lock``). Only the provider is a fake. So
+the test covers what a fake channel cannot: the inbox, the messages, the
+model relay and the OpenTelemetry exporter of the SDK together.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import json
+import os
+import shutil
+import subprocess
+from collections.abc import AsyncIterator, Awaitable, Callable
+from contextlib import asynccontextmanager
+from pathlib import Path
+from typing import Any
+
+import httpx2
+import pytest
+
+# ``env`` is a fixture.
+from test_machine_traces import MODEL, A, Env, env  # noqa: F401
+
+PROJECT = Path(__file__).parents[2] / "machine-agent"
+PYTHON = PROJECT / ".venv/bin/python"
+ANSWER = "The machine runs. " * 40
+
+
+@pytest.fixture(scope="module")
+def python() -> Path:
+    """The Python of the agent project, with its locked packages."""
+    if not PYTHON.exists():
+        uv = shutil.which("uv")
+        assert uv is not None
+        command = [uv, "sync", "--frozen", "--project", str(PROJECT)]
+        subprocess.run(command, check=True)  # noqa: S603 - a fixed command
+    return PYTHON
+
+
+@asynccontextmanager
+async def _tcp(sock: Path) -> AsyncIterator[int]:
+    """The channel on a loopback port, as the proxy device of a machine
+    gives it."""
+
+    async def pump(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        with contextlib.suppress(ConnectionError):
+            while data := await reader.read(65536):
+                writer.write(data)
+                await writer.drain()
+        writer.close()
+
+    async def accept(
+        reader: asyncio.StreamReader, writer: asyncio.StreamWriter
+    ) -> None:
+        up_reader, up_writer = await asyncio.open_unix_connection(str(sock))
+        await asyncio.gather(pump(reader, up_writer), pump(up_reader, writer))
+
+    server = await asyncio.start_server(accept, "127.0.0.1", 0)
+    try:
+        yield server.sockets[0].getsockname()[1]
+    finally:
+        server.close()
+
+
+@asynccontextmanager
+async def _agent(python: Path, folder: Path, state: Path) -> AsyncIterator[None]:
+    sock = folder / f"{A[:1]}.sock"
+    log = state / "agent.log"
+    async with _tcp(sock) as port:
+        base = f"http://127.0.0.1:{port}"
+        variables = {
+            "PATH": os.environ["PATH"],
+            "HOME": str(state),
+            "PYTHONPATH": str(PROJECT / "src"),
+            "HAGENT_SOCKET": str(sock),
+            "OPENAI_BASE_URL": f"{base}/llm/openai/v1",
+            "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT": f"{base}/otel/v1/traces",
+            "OTEL_EXPORTER_OTLP_PROTOCOL": "http/protobuf",
+            "OTEL_BSP_SCHEDULE_DELAY": "200",
+            "HAGENT_AGENT_MODEL": MODEL,
+            "HAGENT_AGENT_STATE": str(state),
+            "HAGENT_AGENT_METADATA": str(state / "none"),
+        }
+        with log.open("wb") as out:
+            process = await asyncio.create_subprocess_exec(
+                str(python), "-m", "hagent_agent", env=variables, stdout=out, stderr=out
+            )
+        try:
+            yield
+            # A stop must not wait for the long poll of the inbox.
+            process.terminate()
+            async with asyncio.timeout(15):
+                assert await process.wait() == 0
+        finally:
+            if process.returncode is None:
+                process.kill()
+                await process.wait()
+            print(log.read_text())
+
+
+async def _until[T](check: Callable[[], Awaitable[T]], seconds: float = 60) -> T:
+    async with asyncio.timeout(seconds):
+        while not (found := await check()):  # noqa: ASYNC110 - another process
+            await asyncio.sleep(0.1)
+    return found
+
+
+def _sse(*deltas: dict[str, Any], finish: str) -> httpx2.Response:
+    base = {"id": "c", "object": "chat.completion.chunk", "created": 1, "model": "m"}
+    chunks: list[dict[str, Any]] = [
+        {**base, "choices": [{"index": 0, "delta": d, "finish_reason": None}]}
+        for d in deltas
+    ]
+    last = {"index": 0, "delta": {}, "finish_reason": finish}
+    usage = {"prompt_tokens": 20, "completion_tokens": 5, "total_tokens": 25}
+    chunks += [{**base, "choices": [last]}, {**base, "choices": [], "usage": usage}]
+    text = "".join(f"data: {json.dumps(c)}\n\n" for c in chunks) + "data: [DONE]\n\n"
+    return httpx2.Response(
+        200, content=text.encode(), headers={"content-type": "text/event-stream"}
+    )
+
+
+def _provider(request: httpx2.Request) -> httpx2.Response:
+    """First a shell command, then an answer."""
+    body = json.loads(request.content)
+    if body["messages"][-1]["role"] == "tool":
+        return _sse({"role": "assistant", "content": ANSWER}, finish="stop")
+    arguments = {"command": "echo $TRACEPARENT", "summary": "Check the machine"}
+    call = {
+        "index": 0,
+        "id": "call-1",
+        "type": "function",
+        "function": {"name": "shell", "arguments": json.dumps(arguments)},
+    }
+    return _sse({"role": "assistant", "tool_calls": [call]}, finish="tool_calls")
+
+
+def _walk(spans: list[Any]) -> list[Any]:
+    return [s for one in spans for s in (one, *_walk(one["children"]))]
+
+
+async def test_the_agent_answers_from_the_inbox_and_its_trace_links(
+    env: Env,  # noqa: F811
+    python: Path,
+    tmp_path: Path,
+) -> None:
+    """AC 1, and the exporter of the real SDK (TASK-210.18)."""
+    env.upstream.reply = _provider
+    item = await env.item()
+
+    async def ended() -> bool:
+        sql = "SELECT COUNT(*) FROM machine_inbox WHERE state = 'acked'"
+        return bool(await env.one(sql))
+
+    async with _agent(python, env.folder, tmp_path):
+        await _until(ended)
+    # The stop sent the last spans.
+    status, raw, _ = await env.call("GET", "/messages")
+    assert status == 200
+    asked, step, answer = json.loads(raw)["messages"]
+    assert (asked["role"], asked["text"]) == ("operator", "Hi")
+    assert (step["kind"], step["text"]) == ("step", "Check the machine")
+    assert answer["text"] == ANSWER.strip()
+    assert (answer["in_reply_to"], answer["state"]) == (item.id, "final")
+
+    trace = await env.trace(item.trace_id)
+    (root,) = trace["spans"]
+    assert root["name"] == f"hagent.inbox_item {item.id}"
+    spans = _walk(root["children"])
+    (run,) = [s for s in spans if s["name"].startswith("invoke_agent")]
+    assert run in root["children"]
+    (tool,) = [s for s in spans if s["name"].startswith("execute_tool")]
+    chats = [s for s in spans if s["name"].startswith("chat")]
+    assert len(chats) == 2
+    records = {(r["type"], r["span_id"]) for r in trace["records"]}
+    # The step belongs to its tool call, each cost to its model span.
+    assert ("message", tool["span_id"]) in records
+    assert {("model_call", s["span_id"]) for s in chats} <= records
+    assert trace["turn"]["model_calls"] == 2
+    assert trace["turn"]["cost_usd"] > 0
+    # A script in the shell gets the span of its call.
+    sent = env.upstream.body()["messages"][-1]["content"]
+    assert f"00-{item.trace_id}-{tool['span_id']}-" in sent

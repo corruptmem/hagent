@@ -50,6 +50,8 @@ _ITEM_ID = re.compile(r"inbox-([0-9]{1,18})")
 MAX_WAITING_ITEMS = 1000
 MAX_ATTEMPTS = 5
 MAX_LONG_POLLS = 4
+# The time between two checks that the reader of a long poll is there.
+ALIVE_SECONDS = 1.0
 MAX_WAIT_SECONDS = 60
 DEFAULT_LEASE_SECONDS = 600
 MIN_LEASE_SECONDS = 30
@@ -478,10 +480,22 @@ class Inbox:
             self._changed(agent_id, "merged" if put.merged else "added")
         return put
 
-    async def read(self, agent_id: str, *, wait: float, limit: int, lease: int) -> Read:
+    async def read(
+        self,
+        agent_id: str,
+        *,
+        wait: float,
+        limit: int,
+        lease: int,
+        alive: Callable[[], bool] = lambda: True,
+    ) -> Read:
         """Lease the oldest items that are queued or whose lease ended. With
         none, wait at most ``wait`` seconds for one. Raise ``InboxError``
-        ``rate_limited`` past the limit of long polls."""
+        ``rate_limited`` past the limit of long polls.
+
+        ``alive`` is false when nobody waits for the answer any more. The
+        read then leases nothing: such an item would wait for the end of a
+        lease that no reader holds."""
         loop = asyncio.get_running_loop()
         end = loop.time() + wait
         polling = wait > 0
@@ -492,6 +506,8 @@ class Inbox:
             self._polls[agent_id] = self._polls.get(agent_id, 0) + 1
         try:
             while True:
+                if not alive():
+                    return Read([], 0, 0)
                 event = self._signals.setdefault(agent_id, asyncio.Event())
                 found, failed, next_lease = await self._db.run(
                     lambda c: self._lease(c, agent_id, limit, lease)
@@ -509,8 +525,11 @@ class Inbox:
                 # again: wake up then, also without a new item.
                 if next_lease is not None:
                     left = min(left, max(0.05, next_lease))
-                with contextlib.suppress(TimeoutError):
-                    await asyncio.wait_for(event.wait(), left)
+                until = loop.time() + left
+                while alive() and (left := until - loop.time()) > 0:
+                    with contextlib.suppress(TimeoutError):
+                        await asyncio.wait_for(event.wait(), min(left, ALIVE_SECONDS))
+                        break
         finally:
             if polling:
                 self._polls[agent_id] -= 1

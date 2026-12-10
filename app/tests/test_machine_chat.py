@@ -422,6 +422,35 @@ async def test_items_stay_across_a_restart_of_the_inbox(env: Env) -> None:
     assert [(i.id, i.attempt) for i in found.items] == [(item["id"], 2)]
 
 
+async def test_a_reader_that_is_gone_takes_no_item(env: Env) -> None:
+    """An agent that stops leaves its long poll behind. The next item goes to
+    the next reader, not to this poll."""
+    agent = await env.machine_agent()
+    assert env.machine.inbox is not None
+    polls = env.machine.inbox._polls
+    poll = asyncio.create_task(env.read(agent.id, wait=60))
+    await wait_until(lambda: polls.get(agent.id) == 1)
+    poll.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await poll
+    await env.submit(_chat(agent.id, "for the next reader"))
+    (item,) = await env.read(agent.id, wait=5)
+    assert item["attempt"] == 1
+    await wait_until(lambda: agent.id not in polls)
+
+
+async def test_a_stop_of_the_channel_ends_the_long_polls(env: Env) -> None:
+    agent = await env.machine_agent()
+    assert env.machine.inbox is not None
+    polls = env.machine.inbox._polls
+    poll = asyncio.create_task(env.read(agent.id, wait=60))
+    await wait_until(lambda: polls.get(agent.id) == 1)
+    async with asyncio.timeout(10):
+        assert env.machine.channel is not None
+        await env.machine.channel.close(agent.id)
+        assert await poll == []
+
+
 async def test_an_invocation_takes_a_result_checked_against_its_schema(
     env: Env,
 ) -> None:

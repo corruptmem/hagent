@@ -30,6 +30,7 @@ from hagent_app import json_text
 from hagent_app.common.traces import current_trace
 from hagent_app.harness.kinds import MACHINE
 from hagent_app.http.errors import json_response
+from hagent_app.machine.channel_index import route_list
 from hagent_app.machine.ha_routes import HARoutes
 from hagent_app.machine.harness import item_result_problem
 from hagent_app.machine.message_routes import MessageRoutes
@@ -390,7 +391,12 @@ class ChannelServer:
         if facts is None:
             return channel_error("not_found", "the agent does not exist")
         return json_response(
-            {"agent_id": agent_id, "channel_version": CHANNEL_VERSION, **facts}
+            {
+                "agent_id": agent_id,
+                "channel_version": CHANNEL_VERSION,
+                **facts,
+                "routes": route_list(request.app),
+            }
         )
 
     async def _self_scope(self, request: web.Request) -> web.Response:
