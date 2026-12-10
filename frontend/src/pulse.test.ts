@@ -3,6 +3,7 @@ import {
   GAP_MS,
   pulseConnection,
   pulseReady,
+  pulseResume,
   pulseSnapshot,
   pulseTick,
   summarize,
@@ -85,5 +86,20 @@ describe("the pulse store", () => {
     expect(pulseSnapshot().values.at(-1)).toBe(129);
     pulseConnection("closed");
     expect(pulseSnapshot().connection).toBe("closed");
+  });
+
+  it("starts the gap again when the page is visible again", () => {
+    pulseReady({ pulses: [5] });
+    const old = pulseSnapshot().lastAt ?? 0;
+    const later = old + 60_000;
+    expect(summarize(pulseSnapshot(), later).health).toBe("stalled");
+    const real = Date.now;
+    Date.now = () => later;
+    try {
+      pulseResume();
+    } finally {
+      Date.now = real;
+    }
+    expect(summarize(pulseSnapshot(), later).health).toBe("healthy");
   });
 });

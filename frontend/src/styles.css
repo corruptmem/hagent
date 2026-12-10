@@ -580,15 +580,18 @@ a.ghost.icon-only {
   flex: 1 1 0;
   min-width: 0;
   border-radius: 1px;
-  background: var(--hg-color-primary-tint-strong);
+  background: var(--hg-color-primary);
+  opacity: 0.55;
 }
 
 .pulse-bar.none {
   height: 0;
 }
 
-.pulse-bar.busy {
-  background: var(--hg-color-primary);
+.pulse-bar.busy,
+.pulse-bar.slow,
+.pulse-bar.stall {
+  opacity: 1;
 }
 
 .pulse-bar.slow {
@@ -4744,6 +4747,18 @@ a.agent-name:hover {
     display: inline-flex;
     align-items: center;
     min-height: 44px;
+  }
+
+  /* The popover keeps a 12 px gutter on a narrow window: it is right
+   * aligned to the window, below the first row of the top bar. */
+  .status-pill-popover {
+    position: fixed;
+    top: 52px;
+    right: 12px;
+    left: 12px;
+    width: auto;
+    max-width: 300px;
+    margin-left: auto;
   }
 
   /* The header of a table: 44 px high. A sort button is 44 px wide, and

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from pathlib import Path
+from typing import Any
 
 import aiohttp
 import pytest
@@ -11,6 +12,7 @@ from aiohttp import web
 from aiohttp.typedefs import Handler
 from hagent_app.app import App, default_components
 from hagent_app.config import Config
+from hagent_app.diagnostics import DiagnosticsComponent
 from hagent_app.http import ApiError, ChangeEvent, ChangeEvents, HttpServer
 from helpers.fake_ha import FakeHA
 from helpers.wait import wait_until
@@ -280,5 +282,65 @@ async def test_new_agent_defaults_follow_the_settings_budget(
             async with session.get(f"{base}/agents/defaults") as resp:
                 body = await resp.json()
                 assert body["definition"]["budget"]["daily_usd"] == 0.5
+    finally:
+        await app.stop()
+
+
+async def test_the_stall_threshold_setting_reaches_the_watch(
+    fake_ha: FakeHA, tmp_path: Path
+) -> None:
+    """TASK-231.1: the setting stall_threshold_ms sets the stall watch at
+    the start and after a change. The old key stall_seconds of PATCH
+    api/diagnostics stores the setting in ms, so it stays after a restart."""
+    config = Config(
+        ha_url=fake_ha.url,
+        ha_token=fake_ha.token,
+        data_dir=tmp_path,
+        port=0,
+        options={
+            "ingress": {"allowed_addresses": ["127.0.0.1"]},
+            "providers": {"refresh_openrouter_prices": False},
+        },
+    )
+
+    def parts(components: list[Any]) -> tuple[HttpServer, DiagnosticsComponent]:
+        http = components[-1]
+        diagnostics = components[0]
+        assert isinstance(http, HttpServer)
+        assert isinstance(diagnostics, DiagnosticsComponent)
+        return http, diagnostics
+
+    components = default_components()
+    app = App(config, components)
+    await app.start()
+    try:
+        http, diagnostics = parts(components)
+        # No stored value: the default, 500 ms.
+        assert diagnostics.watch.stall_seconds == 0.5
+        base = f"http://127.0.0.1:{http.port}/api"
+        async with aiohttp.ClientSession(headers={"X-Hagent-UI": "1"}) as session:
+            async with session.patch(
+                f"{base}/settings", json={"stall_threshold_ms": 800}
+            ) as resp:
+                assert resp.status == 200
+            assert diagnostics.watch.stall_seconds == 0.8
+            async with session.patch(
+                f"{base}/diagnostics", json={"stall_seconds": 2.5}
+            ) as resp:
+                assert resp.status == 200
+                assert (await resp.json())["loop"]["stall_ms"] == 2500
+            async with session.get(f"{base}/settings") as resp:
+                assert (await resp.json())["settings"]["stall_threshold_ms"] == 2500
+            assert diagnostics.watch.stall_seconds == 2.5
+    finally:
+        await app.stop()
+
+    # A restart reads the stored value.
+    components = default_components()
+    app = App(config, components)
+    await app.start()
+    try:
+        _, diagnostics = parts(components)
+        assert diagnostics.watch.stall_seconds == 2.5
     finally:
         await app.stop()

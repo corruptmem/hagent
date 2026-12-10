@@ -84,6 +84,13 @@ export function pulseConnection(connection: ConnectionState) {
   if (connection !== state.connection) set({ ...state, connection });
 }
 
+/** The page is visible again (for example a phone after sleep). The
+ * timers and the socket can wake late, so the time with no pulse starts
+ * again: a sleep is no stall. */
+export function pulseResume() {
+  if (state.lastAt != null) set({ ...state, lastAt: Date.now() });
+}
+
 /** The current state of the store. */
 export function pulseSnapshot(): PulseState {
   return state;

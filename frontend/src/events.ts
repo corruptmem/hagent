@@ -7,7 +7,7 @@ import { pinKeys } from "./api/pins";
 import { transcriptKeys } from "./api/transcript";
 import { budgetsKey } from "./api/usage";
 import { wsUrl } from "./base";
-import { pulseConnection, pulseReady, pulseTick } from "./pulse";
+import { pulseConnection, pulseReady, pulseResume, pulseTick } from "./pulse";
 
 interface ChangeEvent {
   topic: string;
@@ -182,7 +182,13 @@ export function useChangeEvents(): EventsStatus {
       };
     };
     connect();
+    // TASK-231.1: a sleep of the page is no stall of the app.
+    const onVisible = () => {
+      if (document.visibilityState === "visible") pulseResume();
+    };
+    document.addEventListener("visibilitychange", onVisible);
     return () => {
+      document.removeEventListener("visibilitychange", onVisible);
       stopped = true;
       clearTimeout(timer);
       clearTimeout(flushTimer);

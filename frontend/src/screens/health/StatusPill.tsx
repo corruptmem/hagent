@@ -74,7 +74,12 @@ export function StatusPill() {
         ) : null}
       </Link>
       {open ? (
-        <div className="status-pill-popover" role="tooltip" id={popoverId}>
+        <div
+          className="status-pill-popover"
+          role="group"
+          aria-label="Responsiveness"
+          id={popoverId}
+        >
           <div className="status-pill-head">
             <span>Responsiveness</span>
             <span className={`live-mark${live ? " on" : ""}`}>

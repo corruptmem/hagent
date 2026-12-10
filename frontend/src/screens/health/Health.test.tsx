@@ -185,7 +185,9 @@ describe("status pill", () => {
     });
     expect(pill).toHaveAccessibleName("System health: Stalled, 640 ms");
     await userEvent.hover(pill);
-    const popover = await screen.findByRole("tooltip");
+    const popover = await screen.findByRole("group", {
+      name: "Responsiveness",
+    });
     expect(popover.textContent).toContain("Responsiveness");
     expect(popover.textContent).toContain("Slowest, 40 s");
     expect(popover.textContent).toContain("640 ms");
@@ -193,6 +195,6 @@ describe("status pill", () => {
       within(popover).getByRole("link", { name: "System health" }),
     ).toHaveAttribute("href", "/health");
     await userEvent.unhover(pill.parentElement as HTMLElement);
-    expect(screen.queryByRole("tooltip")).toBeNull();
+    expect(screen.queryByRole("group", { name: "Responsiveness" })).toBeNull();
   });
 });

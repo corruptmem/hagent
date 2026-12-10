@@ -483,8 +483,12 @@ whether to delete or keep the private store.
 
 The management UI is a web application in the app. One top bar holds the
 navigation (TASK-161): the logo, the agent drop-down, the tabs of the
-agent (Chat, Code and Report), the connection status and the settings
-gear. The UI has no sidebar.
+agent (Chat, Code and Report), the status pill and the settings gear.
+The UI has no sidebar. The status pill (TASK-231.1) shows the
+responsiveness of the app each second: Healthy, Slow or Stalled, and the
+current pause. It links to the System health page: the responsiveness,
+the memory of the host, the database, the code sandbox check and the
+stalls.
 
 **Agents**
 
