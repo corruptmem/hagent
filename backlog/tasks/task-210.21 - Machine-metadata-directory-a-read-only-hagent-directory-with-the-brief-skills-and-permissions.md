@@ -7,7 +7,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-10 02:50'
-updated_date: '2026-12-10 14:09'
+updated_date: '2026-12-10 16:16'
 labels:
   - machine
 dependencies: []
@@ -28,7 +28,7 @@ The operator decided on 2026-12-10 that the app gives a machine agent all of its
 - [x] #2 The machine sees /hagent read-only; a write from the machine fails (test)
 - [x] #3 A change of the brief, skills or scope in the definition shows in /hagent without a restart of the agent, within the refresh bound that the spec gives (test)
 - [x] #4 The default AGENTS.md of a new machine agent points at /hagent and says nothing else that the files already say
-- [ ] #5 The default agent of the image reads its brief and skills from /hagent (manual check on the VM, recorded in the notes)
+- [x] #5 The default agent of the image reads its brief and skills from /hagent (manual check on the VM, recorded in the notes)
 <!-- AC:END -->
 
 ## Implementation Plan
@@ -94,4 +94,6 @@ VM fix round (2026-12-10). All of app/tests/test_machine_incus.py passes on the 
 - Open: AC 5 (needs TASK-210.19).
 
 2026-12-10: Incus fix merged (a675b85e). test_machine_incus.py 24 passed on the VM. Follow-up TASK-210.32 (qgroups after a revert). AC 5 waits for TASK-210.19.
+
+2026-12-10 VM release: test_machine_incus.py 27 passed; hot-add of /hagent on the running agent logged and worked without a restart; a write fails; a fresh agent followed a brief change from /hagent/brief.md (TASK-210.19 AC 2).
 <!-- SECTION:NOTES:END -->
