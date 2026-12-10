@@ -304,7 +304,9 @@ describe("a harness request in the chat (TASK-210.17)", () => {
       "Control light.porch (not in Home Assistant)",
       "Call light.turn_on",
     ]);
-    expect(view.getByText("The HA level control.")).toBeVisible();
+    expect(
+      view.getByText("The agent did not get the HA level control."),
+    ).toBeVisible();
     expect(view.queryByRole("list", { name: "Requested access" })).toBeNull();
   });
 

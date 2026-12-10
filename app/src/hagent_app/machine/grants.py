@@ -712,8 +712,8 @@ def _check_refused(
     if opened is not None:
         msg = (
             f"the approval would give control of {opened}, which it does not "
-            "allow: the level control gives control of the whole scope of the "
-            "agent. Allow control of it too, or allow no control"
+            "allow. A rise to the level control, or a domain that the approval "
+            "allows, gives it. Allow control of it too, or allow less control"
         )
         raise _bad(msg)
     for name in asked.services:

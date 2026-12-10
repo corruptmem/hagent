@@ -235,7 +235,9 @@ function DecidedParts({ request }: { request: HarnessRequest }) {
           {partsOf(rest).length > 0 ? (
             <PartList request={request} ha={rest} label="Access not granted" />
           ) : null}
-          {rest.level !== null ? <p>The HA level {rest.level}.</p> : null}
+          {rest.level !== null ? (
+            <p>The agent did not get the HA level {rest.level}.</p>
+          ) : null}
         </>
       ) : null}
     </>
