@@ -34,6 +34,7 @@ from hagent_app.settings.model import (
     DEFAULT_SANDBOX_LIMITS,
     DEFAULT_SANDBOX_MEMORY_GUARD,
     DEFAULT_SANDBOX_MIN_FREE_DISK_MB,
+    DEFAULT_STALL_THRESHOLD_MS,
     DEFAULT_TOOL_RESULT_RETENTION_DAYS,
     DEFAULT_TOOL_RESULT_THRESHOLD_CHARS,
     DEFAULT_WORKSPACE_MAX_ENTRIES,
@@ -193,6 +194,7 @@ def setting_defaults(base: ProvidersConfig) -> dict[str, Any]:
         "pin_notify": {"users": [], "services": []},
         "database_warning_mb": DEFAULT_DATABASE_WARNING_MB,
         "sandbox_memory_guard": dict(DEFAULT_SANDBOX_MEMORY_GUARD),
+        "stall_threshold_ms": DEFAULT_STALL_THRESHOLD_MS,
         "model_labels": {},
     }
     harness = _harness_defaults(base)

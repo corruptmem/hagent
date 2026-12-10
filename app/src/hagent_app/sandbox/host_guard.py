@@ -207,6 +207,10 @@ class HostMemoryGuard:
         self._done = threading.Event()
         self._thread: threading.Thread | None = None
         self.stops = 0
+        # The last reading of the host (TASK-231.1: the System health
+        # page). One reference: a read on the loop sees the old or the new
+        # value.
+        self.last: HostMemory | None = None
 
     def add(self, pid: int, alive: Callable[[], bool]) -> GuardedRun:
         """Guard the run whose chain has the PID ``pid``. ``alive`` is true
@@ -234,6 +238,7 @@ class HostMemoryGuard:
             _LOG.exception("cannot read the settings of the host memory guard")
             return None
         memory = self._read()
+        self.last = memory
         cause = shortage(memory, thresholds)
         if not pressure_high(memory, thresholds):
             # Only a pressure reading re-arms the pressure check: a stop for

@@ -173,10 +173,15 @@ class SandboxComponent:
         start of the app (TASK-189)."""
         thresholds = self._thresholds()
         guard = self.memory_guard
+        last = None if guard is None else guard.last
+        available = None if last is None else last.available_bytes
         return {
             "min_available_mb": thresholds.min_available_mb,
             "pressure_percent": thresholds.pressure_percent,
             "stops": 0 if guard is None else guard.stops,
+            # TASK-231.1: the last reading of the guard (each second).
+            "available_mb": None if available is None else available // MIB,
+            "pressure_now_percent": None if last is None else last.pressure_percent,
         }
 
     async def _status(self, request: web.Request) -> web.Response:

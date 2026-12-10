@@ -23,6 +23,7 @@ Other areas use these things:
 from __future__ import annotations
 
 import dataclasses
+import logging
 from collections.abc import Callable, Mapping
 from typing import TYPE_CHECKING, Any
 
@@ -53,6 +54,7 @@ from hagent_app.settings.model import (
     DEFAULT_RULE_BACKTEST_CASES,
     DEFAULT_RULE_BACKTEST_SECONDS,
     DEFAULT_SANDBOX_MEMORY_GUARD,
+    DEFAULT_STALL_THRESHOLD_MS,
     REFUSAL_FALLBACK_OFF,
     scoped,
 )
@@ -62,6 +64,9 @@ from hagent_app.skills_library import DEFAULT_LIBRARY_SKILLS
 if TYPE_CHECKING:
     from hagent_app.app import AppContext
     from hagent_app.http.events import ChangeEvents
+
+
+_LOG = logging.getLogger(__name__)
 
 
 class SettingsNotStartedError(RuntimeError):
@@ -85,6 +90,10 @@ class SettingsComponent:
         self._keys: SettingsKeySource | None = None
         self._base: ProvidersConfig | None = None
         self._pending: list[Listener] = []
+        # Calls that run once, after the start read the stored values. A
+        # component that starts before the settings (the diagnostics) reads
+        # its setting there.
+        self._loaded: list[Callable[[], None]] = []
         self._ha_token = ""
         self._harnesses: dict[str, HarnessSettings] = {}
         # The kind of an agent (the agents component, TASK-208.4). Unknown
@@ -108,6 +117,11 @@ class SettingsComponent:
         self._pending.clear()
         self._keys = SettingsKeySource(service, self._base, self._env)
         self._service = service
+        for call in self._loaded:
+            try:
+                call()
+            except Exception:
+                _LOG.exception("a settings load call failed")
 
     async def stop(self) -> None:
         self._service = None
@@ -148,6 +162,14 @@ class SettingsComponent:
             return lambda: self._pending.remove(listener)
         return self._service.subscribe(listener)
 
+    def when_loaded(self, call: Callable[[], None]) -> None:
+        """Run ``call`` after the start read the stored values: at once
+        when the settings run."""
+        if self._service is not None:
+            call()
+            return
+        self._loaded.append(call)
+
     def harness(self, kind: str) -> HarnessSettings:
         """The harness settings of ``kind`` (TASK-208.4)."""
         found = self._harnesses.get(kind)
@@ -178,6 +200,12 @@ class SettingsComponent:
         (also before start). 0 turns the warning off."""
         value = _int(self.stored("database_warning_mb"))
         return DEFAULT_DATABASE_WARNING_MB if value is None else value
+
+    def stall_threshold_ms(self) -> int:
+        """The ``stall_threshold_ms`` setting (TASK-231.1), else the
+        default (also before start)."""
+        value = _int(self.stored("stall_threshold_ms"))
+        return DEFAULT_STALL_THRESHOLD_MS if value is None else value
 
     def sandbox_memory_guard(self) -> dict[str, int]:
         """The ``sandbox_memory_guard`` setting (TASK-189): each field of

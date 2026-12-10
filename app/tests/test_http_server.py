@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from pathlib import Path
 
 import aiohttp
@@ -95,6 +96,45 @@ async def test_events_websocket_closes_on_stop(fake_ha: FakeHA, tmp_path: Path) 
             await app.stop()
             msg = await ws.receive(timeout=10)
             assert msg.type in {aiohttp.WSMsgType.CLOSE, aiohttp.WSMsgType.CLOSED}
+    finally:
+        await app.stop()
+
+
+async def test_the_event_socket_sends_the_pulse(
+    fake_ha: FakeHA, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # TASK-231.1: the ready message carries the pulse history, then one
+    # pulse message comes each second. No in-process listener gets a pulse.
+    monkeypatch.setattr("hagent_app.http.server.PULSE_SECONDS", 0.05)
+    http = HttpServer(host="127.0.0.1")
+    http.pulse = lambda: {"ms": 12, "stall_ms": 500}
+    http.pulse_history = lambda: {"pulses": [None, 3], "stall_ms": 500}
+    heard: list[object] = []
+    http.events.subscribe(heard.append)
+    app = App(_config(fake_ha, tmp_path), [http])
+    await app.start()
+    try:
+        async with (
+            aiohttp.ClientSession() as session,
+            session.ws_connect(f"http://127.0.0.1:{http.port}/api/events") as ws,
+        ):
+            ready = await ws.receive_json(timeout=10)
+            assert ready["action"] == "ready"
+            assert ready["data"] == {"pulses": [None, 3], "stall_ms": 500}
+            assert await ws.receive_json(timeout=10) == {
+                "topic": "pulse",
+                "action": "tick",
+                "id": "",
+                "data": {"ms": 12, "stall_ms": 500},
+            }
+        assert heard == []
+        # With no open socket, the pulse task ends.
+        for _ in range(100):
+            task = http._pulse_task
+            if task is None or task.done():
+                break
+            await asyncio.sleep(0.02)
+        assert http._pulse_task is None or http._pulse_task.done()
     finally:
         await app.stop()
 

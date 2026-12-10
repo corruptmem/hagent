@@ -12,10 +12,19 @@ How the watch works:
   and its **lag**: how much later than due it ran. One heartbeat costs a few
   microseconds of loop time.
 - A daemon thread (the **watch thread**) wakes every ``beat_seconds`` and
-  reads the time of the last heartbeat. When the last heartbeat is older
-  than ``stall_seconds`` (default 2 s), the watch thread logs one WARNING
-  record with the stack of the loop thread. When the heartbeat runs again,
-  it logs one WARNING record with the length of the stall.
+  reads the time of the last heartbeat. The next heartbeat is due
+  ``beat_seconds`` after it. When the next heartbeat is overdue by more
+  than ``stall_seconds`` (the setting ``stall_threshold_ms``, default
+  0.5 s), the watch thread logs one WARNING record with the stack of the
+  loop thread. When the heartbeat runs again, it logs one WARNING record
+  with the length of the stall. The watch measures from the due time, not
+  from the last heartbeat: else a pause of ``stall_seconds`` less
+  ``beat_seconds`` already counts as a stall.
+- The **pulse** (TASK-231.1) is the largest lag of the heartbeats in one
+  second, in milliseconds. ``pulse_ms`` gives the pulse of the last second,
+  and ``pulse_history`` gives the pulse of each of the last
+  ``PULSE_HISTORY`` seconds. Both read the kept heartbeats only: they add
+  no work to the loop.
 - A call in C code that holds the GIL (the global interpreter lock of
   CPython) stops the watch thread too. So does a time in which the kernel
   does not run the process at all: swap-in, the CPU limit of the cgroup, or
@@ -52,13 +61,16 @@ _LOG = logging.getLogger(__name__)
 
 # The prefix of each log record of the watch, so that ``grep`` finds them.
 LOG_PREFIX = "loop stall"
-DEFAULT_STALL_SECONDS = 2.0
+DEFAULT_STALL_SECONDS = 0.5
 MIN_STALL_SECONDS = 0.5
 MAX_STALL_SECONDS = 60.0
 DEFAULT_BEAT_SECONDS = 0.25
 DEFAULT_FALLBACK_SECONDS = 10.0
 # The recent lag figures cover this many seconds.
 DEFAULT_WINDOW_SECONDS = 300.0
+# The seconds of pulse values that ``pulse_history`` gives (the 2 min
+# chart of the System health page).
+PULSE_HISTORY = 120
 # The watch keeps this many stalls for the API.
 KEPT_STALLS = 20
 # The most frames of a stack in the log and in the API, innermost first.
@@ -249,7 +261,8 @@ class LoopWatch:
             if last != self._open_beat:
                 self._close(self._open)
             return
-        since = now - last
+        # The time since the next heartbeat was due.
+        since = now - last - self._beat
         if since <= self._stall_seconds:
             if starved:
                 self._starved_stall(late)
@@ -326,6 +339,30 @@ class LoopWatch:
             return ["(no stack: the loop thread is not running)\n"]
         return traceback.format_stack(frame, limit=STACK_FRAMES)
 
+    # ------------------------------------------------------------ pulse
+
+    def pulse_ms(self) -> int:
+        """The pulse of the last second: the largest heartbeat lag in it,
+        or the time that the next heartbeat is overdue, in ms."""
+        now = self._clock()
+        lags = [lag for at, lag in list(self._beats) if now - at <= 1.0]
+        overdue = now - self._last_beat - self._beat if self.running else 0.0
+        return round(max([*lags, overdue, 0.0]) * 1000)
+
+    def pulse_history(self, count: int = PULSE_HISTORY) -> list[int | None]:
+        """The pulse of each of the last ``count`` seconds, oldest first.
+        ``None``: no heartbeat in that second (the watch did not run, or a
+        stall went on; the first heartbeat after a stall has its length)."""
+        now = self._clock()
+        out: list[float | None] = [None] * count
+        for at, lag in list(self._beats):
+            age = int(max(now - at, 0.0))
+            if age < count:
+                index = count - 1 - age
+                old = out[index]
+                out[index] = lag if old is None else max(old, lag)
+        return [None if v is None else round(v * 1000) for v in out]
+
     # ------------------------------------------------------------ report
 
     def snapshot(self) -> dict[str, Any]:
@@ -339,6 +376,7 @@ class LoopWatch:
                 None if self._started_at is None else self._started_at.isoformat()
             ),
             "stall_seconds": self._stall_seconds,
+            "stall_ms": round(self._stall_seconds * 1000),
             "beat_seconds": self._beat,
             "window_seconds": self._window,
             "max_lag_seconds": round(self._max_lag, 4),

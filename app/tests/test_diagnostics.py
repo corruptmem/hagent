@@ -41,6 +41,13 @@ from hagent_app.diagnostics.memory import (
 from hagent_app.http import HttpServer
 from hagent_app.ingress import IngressGuard
 from hagent_app.pipeline.tools import ALL_TOOLS
+from hagent_app.settings.component import SettingsComponent
+from hagent_app.settings.model import (
+    DEFAULT_STALL_THRESHOLD_MS,
+    SettingsPatchError,
+    operator_only,
+    parse_patch,
+)
 
 SRC = Path(__file__).resolve().parents[1] / "src" / "hagent_app"
 APP_PID = 100
@@ -122,6 +129,37 @@ def test_a_starved_watch_thread_records_a_stall(
     message = caplog.records[0].getMessage()
     assert "held the GIL" in message
     assert "the process did not run (swap, CPU limit)" in message
+
+
+def test_a_stall_counts_from_the_due_time_of_the_heartbeat(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    # TASK-231.1: the next heartbeat is due one beat after the last one. A
+    # pause shorter than the threshold past that time is no stall, also
+    # when the last heartbeat is older than the threshold.
+    watch = LoopWatch(stall_seconds=0.5, beat_seconds=0.25, fallback_seconds=None)
+    caplog.set_level(logging.WARNING, logger="hagent_app.diagnostics.loop_watch")
+    watch._last_beat = 100.0
+    watch._check(100.7, starved=False, late=0.0)
+    assert watch.snapshot()["stall_count"] == 0
+    assert not caplog.records
+    watch._check(101.05, starved=False, late=0.0)
+    assert watch.snapshot()["stall_count"] == 1
+    assert "ran no callback for 0.8 s" in caplog.records[0].getMessage()
+
+
+def test_the_pulse_is_the_largest_lag_of_each_second() -> None:
+    now = [200.0]
+    watch = LoopWatch(fallback_seconds=None, clock=lambda: now[0])
+    watch._beats.extend(
+        [(196.5, 0.010), (196.6, 0.300), (198.2, 0.002), (199.5, 0.040), (199.9, 0.1)]
+    )
+    assert watch.pulse_ms() == 100
+    history = watch.pulse_history(5)
+    # Oldest first: 4 s ago, 3 s ago (two beats), 2 s ago (none), 1 s ago,
+    # this second.
+    assert history == [None, 300, None, 2, 100]
+    assert len(watch.pulse_history()) == 120
 
 
 def test_a_closed_stall_takes_the_largest_lag_after_it() -> None:
@@ -500,7 +538,8 @@ async def test_the_routes_give_the_documented_shape(tmp_path: Path) -> None:
         assert set(status) == {"now", "loop", "tracemalloc", "database"}
         loop = status["loop"]
         assert loop["running"] is True
-        assert loop["stall_seconds"] == 2.0
+        assert loop["stall_seconds"] == 0.5
+        assert loop["stall_ms"] == 500
         for key in (
             "max_lag_seconds",
             "recent_max_lag_seconds",
@@ -576,6 +615,56 @@ async def test_the_routes_give_the_documented_shape(tmp_path: Path) -> None:
     finally:
         await client.close()
         await component.stop()
+
+
+async def test_the_stall_threshold_is_a_setting_in_ms(tmp_path: Path) -> None:
+    # TASK-231.1: the watch takes the setting stall_threshold_ms. The old
+    # key stall_seconds stores its value in ms.
+    stored = [700]
+    saved: list[int] = []
+
+    async def save(ms: int, _request: object) -> None:
+        saved.append(ms)
+        stored[0] = ms
+
+    component = DiagnosticsComponent(
+        watch=LoopWatch(beat_seconds=0.05, fallback_seconds=None),
+        proc_root=tmp_path,
+        cgroup_root=tmp_path,
+        stall_threshold_ms=lambda: stored[0],
+        save_stall_threshold_ms=save,
+    )
+    client = await _client(component)
+    try:
+        assert component.watch.stall_seconds == 0.7
+        assert component.pulse()["stall_ms"] == 700
+        assert len(component.pulse_history()["pulses"]) == 120
+        changed = await client.patch("/api/diagnostics", json={"stall_seconds": 2.5})
+        assert changed.status == 200
+        assert saved == [2500]
+        loop = (await changed.json())["loop"]
+        assert loop["stall_ms"] == 2500
+        assert component.watch.stall_seconds == 2.5
+    finally:
+        await client.close()
+        await component.stop()
+
+
+def test_the_stall_setting_has_bounds_and_is_operator_only() -> None:
+    assert DEFAULT_STALL_THRESHOLD_MS == 500
+    assert operator_only("stall_threshold_ms")
+    assert parse_patch({"stall_threshold_ms": 750}).changes() == {
+        "stall_threshold_ms": 750
+    }
+    for bad in (499, 60_001, 0.7, True):
+        with pytest.raises(SettingsPatchError):
+            parse_patch({"stall_threshold_ms": bad})
+    settings = SettingsComponent(env={})
+    assert settings.stall_threshold_ms() == 500
+    # A call before the start runs after the start read the stored values.
+    calls: list[int] = []
+    settings.when_loaded(lambda: calls.append(1))
+    assert calls == []
 
 
 async def test_the_tracemalloc_toggle(tmp_path: Path) -> None:

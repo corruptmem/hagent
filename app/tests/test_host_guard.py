@@ -361,3 +361,20 @@ def test_the_component_reads_the_setting_with_its_defaults() -> None:
     assert SandboxComponent()._thresholds() == Thresholds(
         **DEFAULT_SANDBOX_MEMORY_GUARD
     )
+
+
+def test_the_status_view_shows_the_last_reading_of_the_host() -> None:
+    # TASK-231.1: the System health page shows the free memory and the
+    # pressure from the last check of the guard.
+    host = _Host()
+    host.memory = HostMemory(5 * 1024 * MIB, 0.4)
+    component = SandboxComponent()
+    view = component._guard_view()
+    assert view["available_mb"] is None
+    assert view["pressure_now_percent"] is None
+    component.memory_guard = host.guard()
+    component.memory_guard.check()
+    view = component._guard_view()
+    assert view["available_mb"] == 5 * 1024
+    assert view["pressure_now_percent"] == 0.4
+    assert view["stops"] == 0

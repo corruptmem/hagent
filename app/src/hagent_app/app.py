@@ -56,9 +56,12 @@ from hagent_app.storage.modes import secure_data_folder
 from hagent_app.tools import ToolsComponent
 
 if TYPE_CHECKING:
+    from aiohttp import web
+
     from hagent_app.providers.meter import DueHold, SpentBudget
     from hagent_app.providers.service import ProvidersComponent
     from hagent_app.router import RouterComponent
+    from hagent_app.settings import SettingsComponent
 
 _LOG = logging.getLogger(__name__)
 
@@ -647,7 +650,21 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
     diagnostics = DiagnosticsComponent(
         runtime=lambda: code.runtime,
         database_warning_mb=settings.database_warning_mb,
+        stall_threshold_ms=settings.stall_threshold_ms,
+        save_stall_threshold_ms=partial(_save_stall_threshold, settings),
     )
+    # TASK-231.1: the stall threshold is a setting, and the event
+    # WebSocket carries the pulse of the stall watch.
+    settings.when_loaded(diagnostics.apply_stall_threshold)
+    settings.subscribe(
+        lambda names: (
+            diagnostics.apply_stall_threshold()
+            if "stall_threshold_ms" in names
+            else None
+        )
+    )
+    http.pulse = diagnostics.pulse
+    http.pulse_history = diagnostics.pulse_history
     # TASK-219: a large database goes to HA as a repair issue.
     link.database = diagnostics.database_state
     diagnostics.on_database_change = link.database_changed
@@ -692,6 +709,21 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
         ui,
         http,
     ]
+
+
+async def _save_stall_threshold(
+    settings: SettingsComponent, ms: int, request: web.Request
+) -> None:
+    """Store the stall threshold of the old diagnostics key
+    ``stall_seconds`` as the setting ``stall_threshold_ms`` (TASK-231.1)."""
+    from hagent_app.settings.api import (  # noqa: PLC0415 - import cycle
+        apply_settings_change,
+        request_actor,
+    )
+
+    await apply_settings_change(
+        settings, {"stall_threshold_ms": ms}, request_actor(request)
+    )
 
 
 def review_queue(

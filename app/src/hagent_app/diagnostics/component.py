@@ -1,6 +1,11 @@
 """The diagnostics component: the stall watch, the memory report
 (TASK-180, ``docs/api.md`` "Diagnostics") and the database size (TASK-219).
 
+The stall threshold is the setting ``stall_threshold_ms`` (TASK-231.1).
+The app calls ``apply_stall_threshold`` after the settings load and after
+each change of the setting. ``pulse`` and ``pulse_history`` give the live
+responsiveness feed of the event WebSocket (``HttpServer.pulse``).
+
 The component reads the database size every ``DATABASE_CHECK_SECONDS``.
 When the used size goes above the setting ``database_warning_mb`` or back
 below it, it calls ``on_database_change``: the link then sends the
@@ -23,7 +28,7 @@ import asyncio
 import contextlib
 import logging
 import os
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -58,6 +63,8 @@ if TYPE_CHECKING:
 _LOG = logging.getLogger(__name__)
 _BASE = "/api/diagnostics"
 DEFAULT_TOP = 20
+# ``stall_seconds`` is the old form of the stall threshold (before
+# TASK-231.1). The app stores it as the setting ``stall_threshold_ms``.
 _PATCH_KEYS = frozenset({"stall_seconds", "tracemalloc", "tracemalloc_frames"})
 # The time between two reads of the database size, and the time from the
 # start to the first read: the settings start after this component.
@@ -80,8 +87,16 @@ class DiagnosticsComponent:
         database_warning_mb: Callable[[], int] | None = None,
         database_check_seconds: float = DATABASE_CHECK_SECONDS,
         database_first_seconds: float = DATABASE_FIRST_SECONDS,
+        stall_threshold_ms: Callable[[], int] | None = None,
+        save_stall_threshold_ms: (
+            Callable[[int, web.Request], Awaitable[None]] | None
+        ) = None,
     ) -> None:
         self._runtime = runtime
+        # TASK-231.1: the setting ``stall_threshold_ms``, and the call that
+        # stores a new value (``PATCH api/settings``).
+        self._stall_ms = stall_threshold_ms
+        self._save_stall_ms = save_stall_threshold_ms
         # TASK-219: the threshold of the repair issue, and the call that
         # sends a change of its state (``LinkComponent.database_changed``).
         self._warning_mb = database_warning_mb
@@ -108,6 +123,7 @@ class DiagnosticsComponent:
     async def start(self, ctx: AppContext) -> None:
         """Start the stall watch."""
         self._ctx = ctx
+        self.apply_stall_threshold()
         self.watch.start()
         self._db_task = asyncio.create_task(self._database_loop(), name="db-size")
 
@@ -132,6 +148,32 @@ class DiagnosticsComponent:
             "tracemalloc": self.trace.status(),
             "database": self._database(),
         }
+
+    def apply_stall_threshold(self) -> None:
+        """Give the stall watch the setting ``stall_threshold_ms``."""
+        if self._stall_ms is None:
+            return
+        try:
+            seconds = self._stall_ms() / 1000
+            self.watch.stall_seconds = min(
+                max(seconds, MIN_STALL_SECONDS), MAX_STALL_SECONDS
+            )
+        except Exception:
+            _LOG.exception("cannot read the setting stall_threshold_ms")
+
+    def pulse(self) -> dict[str, Any]:
+        """One pulse message of the event WebSocket (TASK-231.1)."""
+        return {"ms": self.watch.pulse_ms(), "stall_ms": self._threshold_ms()}
+
+    def pulse_history(self) -> dict[str, Any]:
+        """The pulse of each of the last 120 s, for the ``ready`` message."""
+        return {
+            "pulses": self.watch.pulse_history(),
+            "stall_ms": self._threshold_ms(),
+        }
+
+    def _threshold_ms(self) -> int:
+        return round(self.watch.stall_seconds * 1000)
 
     # ------------------------------------------------------------ database
 
@@ -250,8 +292,13 @@ class DiagnosticsComponent:
         frames = body.get("tracemalloc_frames")
         _check(stall, trace, frames)
         if stall is not None:
-            self.watch.stall_seconds = float(stall)
-            _LOG.info("diagnostics: stall threshold is now %.1f s", float(stall))
+            ms = round(float(stall) * 1000)
+            if self._save_stall_ms is not None:
+                await self._save_stall_ms(ms, request)
+                self.apply_stall_threshold()
+            else:
+                self.watch.stall_seconds = ms / 1000
+            _LOG.info("diagnostics: stall threshold is now %d ms", ms)
         if trace is True:
             count = frames if isinstance(frames, int) else None
             await asyncio.to_thread(self.trace.enable, count)
