@@ -11,7 +11,7 @@ import {
   useQuery,
   useQueryClient,
 } from "@tanstack/react-query";
-import { useMemo, useState } from "react";
+import { useState } from "react";
 import { ApiError, api } from "../../api/client";
 import { agentQuery, keys, modelCatalogueQuery } from "../../api/queries";
 import { PROVIDERS, type Agent, type CatalogueModel } from "../../api/types";
@@ -57,18 +57,18 @@ function ChatModelPanel({
       enabled: open,
     })),
   });
-  const models = useMemo(() => {
-    const seen = new Set<string>();
-    return catalogues
-      .flatMap((c) => c.data?.models ?? [])
-      .filter(forMachine)
-      .filter((m) => {
-        const key = `${m.provider}/${m.model}`;
-        if (seen.has(key)) return false;
-        seen.add(key);
-        return true;
-      });
-  }, [catalogues]);
+  const seen = new Set<string>();
+  const models = catalogues
+    .flatMap((c) => c.data?.models ?? [])
+    .filter(forMachine)
+    .filter((m) => {
+      const key = `${m.provider}/${m.model}`;
+      if (seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    });
+  // The error of the first catalogue request that failed, if any.
+  const catalogueError = catalogues.find((c) => c.error)?.error ?? null;
   const save = useMutation({
     mutationFn: (m: CatalogueModel) =>
       api.updateAgent(
@@ -168,7 +168,8 @@ function ChatModelPanel({
               );
             })}
           </ul>
-          {!loading && found.length === 0 ? (
+          <ErrorMessage error={catalogueError} />
+          {!loading && !catalogueError && found.length === 0 ? (
             <p className="meta">No allowed model matches.</p>
           ) : null}
         </>

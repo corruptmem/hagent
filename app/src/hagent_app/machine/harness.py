@@ -48,6 +48,9 @@ _LOG = logging.getLogger(__name__)
 # The code of an invocation that the machine cannot take yet
 # (design-machine section 4.2).
 MACHINE_BUSY = "machine_busy"
+# The machine harness does not take Assist requests yet: Assist is not
+# designed for machines (no thread for each conversation).
+MACHINE_ASSIST_UNSUPPORTED = "machine_assist_unsupported"
 PATH = "machine"
 # The router sources and the AG-UI source of section 7.1.
 _SOURCES = {
@@ -159,9 +162,14 @@ class MachineHarness(BaseHarness):
     def refusal(
         self, agent: Agent, request: InvocationRequest, *, dry_run: bool
     ) -> tuple[str, str] | None:
-        del agent, request
+        del agent
         if dry_run:
             return "not_supported", "A machine agent has no test invocation."
+        if request.source == "assist":
+            return (
+                MACHINE_ASSIST_UNSUPPORTED,
+                "A machine agent does not take Assist requests yet.",
+            )
         return None
 
     async def run(self, run: HarnessRun) -> InvocationResult:

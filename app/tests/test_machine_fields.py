@@ -20,17 +20,19 @@ from typing import Any, cast
 import pytest
 from hagent_app.agents import Agent, AgentDefinition
 from hagent_app.harness.kinds import CODE, MACHINE, PIPELINE
+from hagent_app.machine.harness import MACHINE_ASSIST_UNSUPPORTED
 from hagent_app.peers.service import PeerError
+from hagent_app.providers import ConfigKeySource, Meter, PriceTable, ProvidersConfig
 from hagent_app.providers.service import _definition_budgets
 from hagent_app.router import InvocationRequest
 from hagent_app.router import store as router_store
 from hagent_app.router.component import (
-    _agent_refusal,
     _Lane,
     _set_merge,
     fallback_result,
 )
 from hagent_app.router.models import InvocationResult
+from helpers.agents import definition
 from helpers.home import DEV_BEDROOM
 from helpers.wait import wait_until
 from test_machine_harness import (
@@ -38,6 +40,7 @@ from test_machine_harness import (
     Env,
     _env,
     _get,
+    _Providers,
     _self,
     _status,
 )
@@ -49,7 +52,19 @@ type Probe = Callable[[Env], Awaitable[Pair]]
 @pytest.fixture
 async def env(tmp_path: Path) -> AsyncIterator[Env]:
     async for item in _env(tmp_path, available=True, models=RELAY_MODELS):
+        # A real meter with the budget lookup of the app, so that
+        # ``GET /self`` gives the daily budget of the definition.
+        config = ProvidersConfig()
+        meter = Meter(item.h.db, config, PriceTable(), ConfigKeySource(config))
+        meter.budget_lookup = _definition_budgets(item.ctx)
+        cast("Any", item.machine)._providers = _MeteredProviders(meter)
         yield item
+
+
+class _MeteredProviders(_Providers):
+    def __init__(self, meter: Meter) -> None:
+        super().__init__(RELAY_MODELS)
+        self.meter = meter  # type: ignore[assignment]
 
 
 async def _machine(env: Env, **changes: Any) -> Agent:
@@ -125,26 +140,6 @@ async def _kind(env: Env) -> Pair:
     machine = await _machine(env)
     other = await env.h.agent(kind=PIPELINE.kind)
     return await _harness_of(env, machine), await _harness_of(env, other)
-
-
-async def _budget(env: Env) -> Pair:
-    lookup = _definition_budgets(env.ctx)
-    first = await env.h.agent(kind="machine", budget__daily_usd=0.25)
-    second = await env.h.agent(kind="machine", budget__daily_usd=0.75)
-    return await lookup(first.id), await lookup(second.id)
-
-
-async def _assist(env: Env) -> Pair:
-    """The router check of an Assist request: refused while Assist is off,
-    else it goes to the machine harness."""
-    first = await env.h.agent(kind="machine")
-    second = await env.h.agent(kind="machine", assist__enabled=True)
-    return tuple(  # type: ignore[return-value]
-        _agent_refusal(
-            a, InvocationRequest(a.id, "assist", text="hi", conversation_id="c1")
-        )
-        for a in (first, second)
-    )
 
 
 def _request(agent: Agent) -> InvocationRequest:
@@ -269,20 +264,12 @@ def _peer_limit(field: str, value: int) -> Probe:
     return probe
 
 
-async def _peer_list(env: Env, field: str) -> Pair:
+async def _accept_from(env: Env) -> Pair:
     other = await env.h.agent(kind=PIPELINE.kind, tools__peer=True)
     first = await _machine(env)
-    second = await _machine(env, peers={field: [other.id]})
-    read = _facts("peers", field)
+    second = await _machine(env, peers={"accept_from": [other.id]})
+    read = _facts("peers", "accept_from")
     return await read(env, first), await read(env, second)
-
-
-async def _send_to(env: Env) -> Pair:
-    return await _peer_list(env, "send_to")
-
-
-async def _accept_from(env: Env) -> Pair:
-    return await _peer_list(env, "accept_from")
 
 
 # A read scope with one entity. A scope probe adds one target to it.
@@ -327,12 +314,15 @@ PROBES: dict[str, Probe] = {
     "inputs.entities": _pair({}, {"inputs__entities": ["light.hall"]}, _scope("read")),
     "inputs.devices": _pair({}, {"inputs__devices": [DEV_BEDROOM]}, _scope("read")),
     "outputs": _pair({}, {"outputs": ["input_boolean.guest"]}, _scope("outputs")),
-    "peers.send_to": _send_to,
     "peers.accept_from": _accept_from,
     "peers.max_depth": _peer_limit("max_depth", 1),
     "peers.max_per_hour": _peer_limit("max_per_hour", 1),
-    "assist.enabled": _assist,
-    "budget.daily_usd": _budget,
+    # GET /self gives the daily budget of the meter for the agent.
+    "budget.daily_usd": _pair(
+        {"budget__daily_usd": 0.25},
+        {"budget__daily_usd": 0.75},
+        _facts("budget", "daily_usd"),
+    ),
     "concurrency.mode": _queue(mode="single"),
     "concurrency.queue_size": _queue(queue_size=3),
     "concurrency.coalesce": _merge(coalesce=False),
@@ -372,8 +362,33 @@ async def test_the_machine_path_reads_each_shown_field(env: Env, path: str) -> N
         "guardrails.max_model_calls",
         "knowledge",
         "tools.memory",
+        # No /a2a yet: the machine cannot send to a peer.
+        "peers.send_to",
+        # Assist is not designed for machines (the harness refuses it).
+        "assist.enabled",
     ],
 )
 def test_a_field_that_the_machine_does_not_read_is_not_shown(path: str) -> None:
     assert MACHINE.shown_fields is not None
     assert path not in MACHINE.shown_fields
+
+
+@pytest.mark.parametrize("kind", [MACHINE.kind, PIPELINE.kind])
+def test_a_machine_definition_loads_with_assist_off(kind: str) -> None:
+    """A stored ``assist.enabled: true`` loads as false for a machine agent,
+    so HA makes no conversation entity for it. Other kinds keep it."""
+    data = definition(kind=kind, assist__enabled=True)
+    loaded = AgentDefinition.from_json(json.dumps(data))
+    assert loaded.assist.enabled is (kind != MACHINE.kind)
+    assert loaded.to_data()["assist"]["enabled"] is (kind != MACHINE.kind)
+
+
+async def test_the_machine_harness_refuses_assist(env: Env) -> None:
+    agent = await env.h.agent(kind="machine")
+    harness = env.router.harnesses.find(agent)
+    assert harness is not None
+    assist = InvocationRequest(agent.id, "assist", text="hi", conversation_id="c1")
+    refusal = harness.refusal(agent, assist, dry_run=False)
+    assert refusal is not None
+    assert refusal[0] == MACHINE_ASSIST_UNSUPPORTED
+    assert harness.refusal(agent, _request(agent), dry_run=False) is None

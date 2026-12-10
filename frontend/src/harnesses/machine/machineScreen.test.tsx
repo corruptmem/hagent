@@ -3,6 +3,8 @@
  * versions with their disk use, the revert with the option of the broken
  * version at /mnt/broken, the delete and the removal of /mnt/broken.
  */
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
@@ -277,5 +279,52 @@ describe("the machine screen (TASK-210.7)", () => {
         chat: { provider: "openai", model: "gpt-6.2-sol" },
       },
     });
+  });
+
+  it("shows the error of a failed catalogue request (TASK-210.13)", async () => {
+    const agent = makeAgent();
+    fakeApi((call) => {
+      const path = call.path.split("?")[0] ?? "";
+      if (call.method === "GET" && path === `/api/agents/${AGENT_ID}`)
+        return {
+          status: 200,
+          body: {
+            ...agent,
+            definition: { ...agent.definition, kind: "machine" },
+          },
+        };
+      if (call.method === "GET" && path === `${BASE}/versions`)
+        return { status: 200, body: versions(null) };
+      if (call.method === "GET" && path === "/api/models/catalogue")
+        return {
+          status: 502,
+          body: {
+            error: { code: "provider_error", message: "catalogue down" },
+          },
+        };
+      return undefined;
+    });
+    renderApp(`/agents/${AGENT_ID}/code`);
+    const panel = (await screen.findByRole("heading", { name: "Chat model" }))
+      .parentElement as HTMLElement;
+    await userEvent.click(
+      within(panel).getByRole("button", { name: "Change" }),
+    );
+    expect(await within(panel).findByRole("alert")).toHaveTextContent(
+      "catalogue down",
+    );
+    expect(within(panel).queryByText("No allowed model matches.")).toBeNull();
+  });
+
+  it("keeps the versions table inside the screen at phone width", () => {
+    // jsdom has no layout. The grid column must not grow to the
+    // min-content width of the table, so the table scrolls inside its
+    // .table-wrap at 360 px (headless Chrome check in TASK-210.13).
+    const css = readFileSync(
+      join(import.meta.dirname, "../../styles.css"),
+      "utf8",
+    );
+    const rule = /\.machine-screen\s*\{([^}]*)\}/.exec(css)?.[1] ?? "";
+    expect(rule).toMatch(/grid-template-columns:\s*minmax\(0,\s*1fr\)/);
   });
 });

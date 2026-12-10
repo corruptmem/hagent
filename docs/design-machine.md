@@ -789,12 +789,11 @@ definition view. `app/tests/test_machine_fields.py` proves each read.
 | Field | Reader |
 |---|---|
 | `name`, `kind` | `GET /self`; the router picks the harness by the kind. |
-| `models.chat` | `GET /self` lists it first. The default agent takes the first model at each run. The machine screen shows it, and the operator changes it there. |
+| `models.chat` | `GET /self` lists it first. The default agent takes the first model at each run. The machine screen shows it, and the operator changes it there. A model change from the machine screen removes `reasoning_effort`. |
 | `tools.ha.level`, `tools.ha.scope.*`, `tools.ha.services`, `inputs.*`, `outputs` | The HA path of the channel (section 5.2) and `GET /self/scope`. |
-| `peers.send_to`, `peers.accept_from` | `GET /self`. The peer check of a message to the machine reads `accept_from`. |
+| `peers.accept_from` | `GET /self`. The peer check of a message to the machine reads it. |
 | `peers.max_depth`, `peers.max_per_hour` | The peer check of a message to the machine: the lower limit of the two agents applies. |
-| `assist.enabled` | The router refuses an Assist request while it is off. Else the machine harness takes the request as an invocation. HA gets the flag in the agent snapshot. |
-| `budget.daily_usd` | The meter, for each model call of the channel. |
+| `budget.daily_usd` | The meter, for each model call of the channel. `GET /self` gives it in `budget.daily_usd`. |
 | `concurrency.*` | The router: the queue of the agent. |
 | `on_failure.*` | The router: the result of an invocation that the machine cannot take (section 7.2). |
 
@@ -802,6 +801,15 @@ The operator instructions have their own control. The machine harness
 does not take `scheduling`, `tool_results` or `models.cache_lifetime`:
 the machine creates no schedules, has no tool results and makes no call
 through the app models. A stored value of these fields gets its default.
+
+The view hides two more fields:
+
+- `peers.send_to`: the machine has no `/a2a` route yet, so it cannot send
+  a message to a peer. The task that adds A2A shows the field again.
+- `assist.enabled`: Assist is not designed for machines. The machine
+  harness refuses the source `assist` with the code
+  `machine_assist_unsupported`. A machine definition always loads with
+  Assist off, so HA makes no conversation entity for a machine agent.
 
 ## 6. Limits
 

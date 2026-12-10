@@ -4836,6 +4836,9 @@ main.main-chat .chat-thread {
  * versions. Its model list scrolls inside the panel. */
 .machine-screen {
   display: grid;
+  /* minmax(0, 1fr): the column does not grow to the min-content width of
+   * the versions table, so the table scrolls inside its .table-wrap. */
+  grid-template-columns: minmax(0, 1fr);
   gap: var(--hg-space-4);
 }
 

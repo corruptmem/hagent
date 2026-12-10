@@ -154,16 +154,14 @@ MACHINE_SHOWN_FIELDS = (
     "inputs.entities",
     "inputs.devices",
     "outputs",
-    # GET /self lists the peers; the peer checks read the limits of the
-    # receiver.
-    "peers.send_to",
+    # The peer checks read the limits of the receiver. ``peers.send_to``
+    # stays hidden: the machine cannot send to a peer yet (no ``/a2a``).
     "peers.accept_from",
     "peers.max_depth",
     "peers.max_per_hour",
-    # The router refuses an Assist request unless Assist is on; the machine
-    # harness takes it as an invocation. HA gets the flag in the agent
-    # snapshot.
-    "assist.enabled",
+    # ``assist.enabled`` stays hidden: the machine harness refuses Assist
+    # until Assist is designed for machines, and the definition forces it
+    # off (``AgentDefinition._machine_assist``).
     # The meter reads the daily budget for each model call of the channel.
     "budget.daily_usd",
     # The router reads the queue settings and the on-failure result.
