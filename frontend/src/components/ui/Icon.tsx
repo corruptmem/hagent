@@ -46,6 +46,12 @@ const PATHS = {
   package: "M12 3l8 4.5v9L12 21l-8-4.5v-9zM4 7.5l8 4.5 8-4.5M12 12v9",
   chat: "M4 5h16v11H9l-5 4z",
   drop: "M4 12h16M8 8l-4 4 4 4",
+  // TASK-231.4: the settings.
+  sliders: "M4 7h9M17 7h3M4 17h3M11 17h9M15 4.5v5M9 14.5v5",
+  nodes: "M3 12h4.5M16.5 12H21M7.5 8.5h9v7h-9zM12 4v4.5M12 15.5V20",
+  monitor: "M4 5h16v11H4zM8 20h8M12 16v4",
+  lock: "M6 11h12v9H6zM8.5 11V8a3.5 3.5 0 0 1 7 0v3",
+  revert: "M9 14L4 9l5-5M4 9h10a6 6 0 0 1 0 12h-3",
 } as const;
 
 export type IconName = keyof typeof PATHS;

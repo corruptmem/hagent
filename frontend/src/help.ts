@@ -530,10 +530,6 @@ export const SETTINGS_FIELDS: Record<string, FieldText> = {
     label: "Harness budget (USD per day)",
     help: "The maximum cost of all agents of this harness together in one day. When it is spent, the turns of these agents stop and return their fallback result until the next day. Rules continue. Agents of another harness are not stopped. Empty: the installation budget of the app options.",
   },
-  no_agent_daily_budget_usd: {
-    label: "Budget of calls of no agent (USD per day)",
-    help: "The maximum cost in one day of the model calls that belong to no agent, for example document embeddings. When it is spent, such calls fail until the next day. Empty: the installation budget of the app options.",
-  },
   workspace_quota_mb: {
     label: "Default workspace quota (MiB)",
     help: "The quota of each agent workspace whose definition sets no quota. A write that would pass the quota fails and writes nothing. Empty: 100 MiB.",
@@ -592,7 +588,7 @@ export const SETTINGS_FIELDS: Record<string, FieldText> = {
   },
   low_credit_threshold_usd: {
     label: "Low credit warning (USD)",
-    help: "HA shows a repair issue when the credit balance of the OpenRouter account is below this amount. The app reads the balance every 15 minutes. The issue clears after a top-up. 0 turns the warning off. Empty: 5 USD.",
+    help: "HA shows a repair issue when the credit balance of the OpenRouter account is below this amount. The app reads the balance every 15 minutes. The issue clears after a top-up. 0 turns the warning off.",
   },
   agent_daily_budget_usd: {
     label: "Default agent budget (USD per day)",
@@ -631,30 +627,30 @@ export const SETTINGS_FIELDS: Record<string, FieldText> = {
     help: "The most turns of one pipeline agent, 10 to 10,000,000. The oldest turns go first. Turns of the last day always stay. One turn can hold about 1 MB. A low cap makes older backtest cases read their context live. Empty: 500.",
   },
   database_warning_mb: {
-    label: "Database warning (MiB)",
-    help: "HA shows a repair issue when the database uses more than this size. The used size is the file less its free space: it falls when the app deletes rows, but the file keeps its size. The app reads the size every 15 minutes. 0 turns the warning off. Empty: 4,096.",
+    label: "Warn when the database is larger than (MiB)",
+    help: "HA shows a repair issue when the database uses more than this size. The used size is the file less its free space: it falls when the app deletes rows, but the file keeps its size. The app reads the size every 15 minutes. 0 turns the warning off.",
   },
   "sandbox_memory_guard.min_available_mb": {
     label: "Reserved memory (MiB)",
-    help: "Memory kept free on the host. Below it, the app stops the largest one-off sandbox run. 0 turns this off. Empty: 256.",
+    help: "Memory kept free on the host. Below it, the app stops the largest one-off sandbox run. 0 turns this off.",
   },
   "sandbox_memory_guard.pressure_percent": {
     label: "Memory pressure limit (%)",
-    help: "The part of the last 10 s in which the host waited for memory. Above it, the app stops the largest one-off sandbox run. 0 turns this off. Empty: 20.",
+    help: "The part of the last 10 s in which the host waited for memory. Above it, the app stops the largest one-off sandbox run. 0 turns this off.",
   },
   stall_threshold_ms: {
     label: "Report a stall after (ms)",
-    help: "The app logs a stall when it does not answer for this long, with the stack of the blocked call. 500 to 60,000. Empty: 500.",
+    help: "The app logs a stall when it does not answer for this long, with the stack of the blocked call. 500 to 60,000.",
   },
   "pin_notify.users": {
     label: "",
     name: "Pin notices to users",
-    help: "The HA users who get a phone notification when a code agent pins a chat message for the operator. The app sends to the mobile app phones of the person of each user. The notification holds the agent name and the pin title. The title is text of the agent model.",
+    help: "The people who get a phone notification when a code agent pins a chat message for the operator. The app sends to the mobile app phones of the person of each user. The notification holds the agent name and the pin title. The title is text of the agent model.",
   },
   "pin_notify.services": {
-    label: "Pin notices to notify services",
-    help: "Optional. A list of notify services, separated by commas. Each gets the same notification as the users. The title in it is text of the agent model.",
-    example: "notify.mobile_app_<device>",
+    label: "",
+    name: "Pin notices to notify services",
+    help: "Notify services of HA. Each gets the same notification as the people. The title in it is text of the agent model.",
   },
   model_labels: {
     label: "",
@@ -665,7 +661,7 @@ export const SETTINGS_FIELDS: Record<string, FieldText> = {
   price_overrides: {
     label: "",
     name: "Price overrides",
-    help: 'Prices in USD per million tokens. An override wins over the OpenRouter price list and the genai-prices library. The key is <price provider>:<model>. "Cache write by lifetime" sets the cache-write rate for single prompt cache lifetimes. A lifetime without a rate costs the input rate times the multiplier of the lifetime table.',
+    help: 'Prices in USD per million tokens. An override wins over the OpenRouter price list and the genai-prices library. The key is <price provider>:<model>. "Cache write by lifetime" sets the cache-write rate for single prompt cache lifetimes. A lifetime without a rate costs the input rate times the multiplier of the lifetime.',
     example:
       "openai:gpt-6 or openrouter:vendor/model; by lifetime: 30m=2.5, 12h=5",
   },
@@ -697,20 +693,8 @@ export const SETTINGS_FIELDS: Record<string, FieldText> = {
     help: "The library skills that a new code agent gets. A library skill is advice on how to build an agent, from the read-only skill library of the app. A change applies only to new agents: the selection of each agent stays. Only a person can change this setting. The default is each skill of the library.",
   },
   genai_prices_auto_update: {
-    label: "Update the genai-prices data from GitHub once an hour",
-    help: "On: the app downloads the newest price data of the genai-prices project from GitHub each hour. Off: the app uses the genai-prices data that came with it. In both cases, the daily OpenRouter price list and your overrides also apply. The model list of the app also comes from this data, so with this off a new OpenAI model is known only after an app update. The default is on.",
-  },
-  openrouter_anthropic_first_party: {
-    label: "Send Claude models on OpenRouter to Anthropic only",
-    help: "On: each OpenRouter call of an anthropic/* model goes to the first-party Anthropic API, with no fallback to another upstream provider such as Amazon Bedrock or Google Vertex. Each upstream has its own prompt cache, so one upstream keeps the cache of an agent in one place. When Anthropic is not available, the call fails. Off: OpenRouter selects the upstream. A change applies from the next turn of each agent, without a restart. A turn in progress keeps the old routing. The trace of each call shows the upstream. The default is on.",
-  },
-  anthropic_max_output_tokens: {
-    label: "Anthropic output limit (tokens)",
-    help: "The output token limit (max_tokens) of each request of a chat model of the provider Anthropic. The app reserves the cost of this many output tokens before each request, so the daily budget limits a long reply. Thinking tokens count against the limit: a low value can stop a reply after a long thought. A value above the maximum of the model uses that maximum. Other providers do not use this setting. 1,024 to 128,000.",
-  },
-  compaction_max_output_tokens: {
-    label: "Anthropic compaction output limit (tokens)",
-    help: "The output token limit (max_tokens) of each compaction request of an Anthropic chat model. In a compaction, the model writes a summary of the conversation in place of the old messages. The summary and the thinking of the model must fit in the limit, else the compaction fails. The app reserves the cost of this many output tokens. 1,024 to 128,000.",
+    label: "Automatically update from GitHub",
+    help: "On: the app downloads the newest price data of the genai-prices project from GitHub each hour. Off: the app uses the genai-prices data that came with it. In both cases, the daily OpenRouter price list and your overrides also apply. The model list of the app also comes from this data, so with this off a new OpenAI model is known only after an app update.",
   },
   decision_models: {
     label: "",
@@ -729,12 +713,6 @@ export const SETTINGS_FIELDS: Record<string, FieldText> = {
   default_cache_lifetime: {
     label: "Default cache lifetime",
     help: "For agents whose definition sets no cache lifetime. It applies only to the models that support it. Other models use the provider default.",
-  },
-  cache_lifetime_overrides: {
-    label: "Lifetime table overrides",
-    help: "JSON, keyed by <provider>:<model>. An entry adds a model that no family rule covers, or replaces the entry of its rule. form is openai_ttl (GPT-5.6 and later), openai_retention (earlier OpenAI models, provider openai only) or anthropic_cache_control (Anthropic models on OpenRouter). lifetimes maps each lifetime to the cache-write rate as a multiple of the input rate. default is the lifetime when the request names none. default_needs_markers is true when the provider caches with the default only at cache markers (Anthropic). An entry with no lifetimes removes the choice for a model.",
-    example:
-      '{"openai:<model>": {"form": "openai_ttl", "lifetimes": {"30m": 1.25, "12h": 2.5}, "default": "30m"}}',
   },
   "api_key.openai": {
     label: "OpenAI",
@@ -825,11 +803,6 @@ export const SETTINGS_SECTIONS = {
     intro:
       "The cache lifetime is how long the provider keeps the prompt cache of an agent. A longer lifetime keeps the cache warm for agents that run less often, but a cache write can cost more.",
   },
-  outputLimits: {
-    title: "Output limits",
-    intro:
-      "The most output tokens of one request. The app reserves the cost of the full limit before the request, and the daily budget must hold that reservation.",
-  },
   workspace: {
     title: "Workspaces",
     intro:
@@ -862,11 +835,6 @@ export const SETTINGS_SECTIONS = {
   diagnostics: {
     title: "Troubleshooting",
     intro: "",
-  },
-  history: {
-    title: "Settings history",
-    intro:
-      "Each change of the settings of all tabs, the newest first. A harness setting has the name of its harness first, for example a name that starts with the kind and a dot. Undo returns the settings to the state before a change. It never changes an API key.",
   },
 } as const;
 
@@ -1192,9 +1160,6 @@ export const INTROS = {
   },
   plan: {
     all: "The plan of this code agent: its plan steps and their waits.",
-  },
-  settings: {
-    all: "The general settings, and the settings of each harness on its own tab.",
   },
 } satisfies Record<string, IntroText>;
 
@@ -1585,15 +1550,17 @@ export const NOTES = {
     "The message waits for a turn. A turn starts when no other turn runs and the budget of the agent allows it.",
   chatActions:
     "A review runs the wake-up note now. A compaction starts a new history epoch: the summary model replaces the history with a summary, and keeps the latest conversation messages in full. Both count against the budget of the agent.",
-  settingsUndo:
-    "The reset is a settings change. Undo it with the Undo action in the settings history below.",
   embeddingReset:
     "Search then uses keywords only. Choose the model again to undo it.",
   embeddingSends: (provider: string) =>
     `This model sends store texts, the agent history and HA entity names to ${provider}, at a cost.`,
   embeddingReindex:
     "A change of model starts a full re-index in the background.",
-  notifyPlaceholder: "Empty: the phones of the person of this user",
+  notifyTargets: "Notification targets",
+  notifySearch: "Add a person or notify service",
+  notifyEmpty:
+    "Nobody gets pin notices. Add a person or a notify service below.",
+  notifyNoMatch: "No person or notify service matches.",
   promptOwn: "Own text.",
   promptInherited: (source: string) =>
     `Not set: the text comes from ${source}.`,

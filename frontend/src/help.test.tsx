@@ -6,7 +6,7 @@
  * So a new definition field or setting fails these tests until
  * `src/help.ts` has help text for it and the form shows that text.
  */
-import { screen, within } from "@testing-library/react";
+import { screen, within, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
 import type { SettingsResponse } from "./api/types";
@@ -28,7 +28,7 @@ import {
   type FieldText,
 } from "./help";
 import settingNames from "./test/fixtures/settings-names.json";
-import { SCOPES, settingsBody } from "./test/settings";
+import { SCOPES, SETTINGS_WITHOUT_UI, settingsBody } from "./test/settings";
 import { DEFAULTS, STORE_ID, fakeApi } from "./test/fakeApi";
 import { renderApp } from "./test/render";
 
@@ -203,8 +203,8 @@ function settingsApi() {
     switch (call.path) {
       case "/api/settings":
         return ok(settings());
-      case "/api/settings/history":
-        return ok({ entries: [] });
+      case "/api/ha/notify-services":
+        return ok({ stale: false, services: [] });
       case "/api/knowledge/settings":
         return ok({ embedding: null });
       case "/api/ha/users":
@@ -212,7 +212,13 @@ function settingsApi() {
           source: "auth",
           reason: null,
           users: [
-            { id: USER, name: "User A", username: "a_user", is_admin: true },
+            {
+              id: USER,
+              name: "User A",
+              username: "a_user",
+              is_admin: true,
+              person: true,
+            },
           ],
         });
       default:
@@ -226,7 +232,9 @@ describe("help text of the settings screen", () => {
 
   it("has an entry for every setting of the API", () => {
     const missing = settingNames.filter(
-      (name) => !keys.some((k) => k === name || k.startsWith(`${name}.`)),
+      (name) =>
+        !SETTINGS_WITHOUT_UI.includes(name) &&
+        !keys.some((k) => k === name || k.startsWith(`${name}.`)),
     );
     expect(
       missing,
@@ -236,34 +244,64 @@ describe("help text of the settings screen", () => {
 
   it("describes each control with its help text", async () => {
     settingsApi();
-    // Each tab shows its own settings (TASK-208.4). A key passes when one
-    // tab shows its control with its help text.
+    // Each page shows its own settings (TASK-231.4). A key passes when one
+    // page shows its control with its help text.
     const shown = new Map<string, HTMLElement>();
-    for (const scope of SCOPES) {
-      const { container, unmount } = renderApp(`/settings?tab=${scope.scope}`);
-      await screen.findByRole("link", { name: scope.title, current: "page" });
-      if (scope.scope === "general") {
-        await screen.findByText("Providers and API keys");
-        await screen.findByRole("list", { name: "HA users for pin notices" });
-        await screen.findAllByText(/keyword search only/);
-      } else {
-        await screen.findByText("Budgets", { selector: "legend" });
-      }
-      for (const key of keys) {
-        const text = SETTINGS_FIELDS[key];
-        if (!text || shown.has(key)) continue;
-        const help = document.getElementById(`${key}-help`);
-        const control = container.querySelector<HTMLElement>(
-          `[aria-describedby~="${key}-help"]`,
-        );
-        if (help?.textContent.includes(start(text)) && control) {
-          // The description reads the help node, so check it now.
-          shown.set(key, control);
-          checkDefault(key, control);
+    const PAGES: [string, string[]][] = [
+      ["general", ["providers", "pricing", "notifications", "system"]],
+      ...SCOPES.slice(1).map(({ scope }): [string, string[]] => [
+        scope,
+        [
+          "budget",
+          "models",
+          "knowledge",
+          "prompts",
+          "workspaces",
+          "sandbox",
+          "retention",
+        ],
+      ]),
+    ];
+    for (const [scope, pages] of PAGES) {
+      for (const page of pages) {
+        const path = `/settings/${scope}/${page}`;
+        const { container, router, unmount } = renderApp(path);
+        await waitFor(() => {
+          expect(
+            container.querySelector(".settings-content :is(.card, fieldset)"),
+          ).not.toBeNull();
+        });
+        // An agent type without this page opens its first page.
+        if (router.state.location.pathname !== path) {
+          unmount();
+          continue;
         }
+        if (container.querySelector("#allowed_models") && scope === "code") {
+          // The skill list needs a request of its own.
+          await waitFor(() => {
+            expect(
+              container.querySelector(
+                '[aria-describedby~="library_skills_default-help"]',
+              ),
+            ).not.toBeNull();
+          });
+        }
+        for (const key of keys) {
+          const text = SETTINGS_FIELDS[key];
+          if (!text || shown.has(key)) continue;
+          const help = document.getElementById(`${key}-help`);
+          const control = container.querySelector<HTMLElement>(
+            `[aria-describedby~="${key}-help"]`,
+          );
+          if (help?.textContent.includes(start(text)) && control) {
+            // The description reads the help node, so check it now.
+            shown.set(key, control);
+            checkDefault(key, control);
+          }
+        }
+        expect(undescribed(container)).toEqual([]);
+        unmount();
       }
-      expect(undescribed(container)).toEqual([]);
-      unmount();
     }
     const problems = [...defaultProblems];
     for (const key of keys) {

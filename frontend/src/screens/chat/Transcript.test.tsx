@@ -468,7 +468,7 @@ describe("chat of a code agent", () => {
     ).toBeInTheDocument();
     expect(
       screen.getByRole("link", { name: "Change the harness budget" }),
-    ).not.toHaveAttribute("href", expect.stringContaining("tab="));
+    ).toHaveAttribute("href", "/settings");
   });
 
   it("sends a message and shows it until a turn holds it", async () => {
@@ -679,7 +679,7 @@ describe("chat of a code agent", () => {
       within(budget).getByRole("link", {
         name: "Change the harness budget in Settings",
       }),
-    ).toHaveAttribute("href", "/settings?tab=code");
+    ).toHaveAttribute("href", "/settings/code/budget");
     // The spent part is solid, the reserved part a lighter segment.
     const fills = pop.querySelectorAll(".meter-held");
     expect(fills).toHaveLength(1);

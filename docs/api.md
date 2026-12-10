@@ -3170,7 +3170,7 @@ with `type` `epoch` marks the start of a history epoch.
   away. The UI
   then shows "Waiting for more agent budget" or "Waiting for more
   harness budget", the amounts, and a link to the budget setting. For
-  the harness budget, the link opens the Settings tab of the harness.
+  the harness budget, the link opens the Budget page of the harness in Settings.
 - `invocation_id` opens the trace ("Read an invocation trace").
 - The timeline leaves out an invocation of another source that the router
   refused at once (for example `busy`). That invocation never reached the
@@ -4922,7 +4922,7 @@ notices in the settings:
 {"source": "auth", "reason": null,
  "users": [
    {"id": "<HA user ID>", "name": "User A", "username": "a_user",
-    "is_admin": true}
+    "is_admin": true, "person": true}
  ]}
 ```
 
@@ -4934,6 +4934,24 @@ notices in the settings:
   `is_admin` are then `null`, and `reason` says why.
 - With no source, `source` is `null` and `users` is empty. The route does
   not fail because of HA.
+- `person` is `true` when a `person` entity links the user. A pin notice
+  finds the phones of a user only through that entity (see "Phones of a
+  user"). The UI offers only these users, so it does not offer the account
+  of a service or of an integration.
+
+### Notify services
+
+`GET api/ha/notify-services` lists the notify services of HA for the same
+picker (TASK-231.4):
+
+```json
+{"stale": false, "services": ["notify.mobile_app_<device>"]}
+```
+
+- The list leaves out `notify.send_message`: that service needs a notify
+  entity, so a pin notice cannot use it.
+- `stale` is true when a command to HA failed or HA is offline. The app
+  then returns the last list that it has.
 
 ## Knowledge stores
 

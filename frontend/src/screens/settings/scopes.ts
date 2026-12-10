@@ -1,8 +1,8 @@
 /**
  * The scopes of the settings (TASK-208.4). The API stores a harness
  * setting as `<kind>.<name>` and a general setting by its name. The
- * Settings screen shows one tab per scope. Its sections read a view of one
- * scope with the plain names (`scopeView`), and send their changes with
+ * Settings screen shows one sidebar group per scope. Its pages read a view of
+ * one scope with the plain names (`scopeView`), and send their changes with
  * the stored names (`scopedChanges`). The list of scopes and their names
  * comes from the API: no kind name is in this file.
  */

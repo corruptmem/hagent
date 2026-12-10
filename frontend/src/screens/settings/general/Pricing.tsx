@@ -1,0 +1,268 @@
+import { useState } from "react";
+import type {
+  CacheLifetime,
+  PriceOverride,
+  ScopedSettings,
+} from "../../../api/types";
+import { sameValue } from "../../../components/defaultsContext";
+import { Toggletip } from "../../../components/Explain";
+import { helpContent, helpId } from "../../../components/helpProps";
+import { Icon } from "../../../components/ui";
+import { SETTINGS_SECTIONS as SECTION } from "../../../help";
+import { text } from "../model";
+import { HiddenHelp, SettingCard } from "../parts";
+import { usePatch } from "../usePatch";
+import { ModelLabels } from "./ModelLabels";
+
+interface PriceRow {
+  id: number;
+  key: string;
+  input: string;
+  output: string;
+  cache_read: string;
+  cache_write: string;
+  /** "12h=5, 30m=2.5": cache-write rates for single lifetimes. */
+  cache_write_lifetimes: string;
+}
+
+const RATE_FIELDS = [
+  ["input", "Input"],
+  ["output", "Output"],
+  ["cache_read", "Cache read"],
+  ["cache_write", "Cache write"],
+] as const;
+
+function lifetimeRatesText(
+  rates: Partial<Record<CacheLifetime, number>> | null | undefined,
+): string {
+  return Object.entries(rates ?? {})
+    .map(([lifetime, rate]) => `${lifetime}=${String(rate)}`)
+    .join(", ");
+}
+
+function lifetimeRates(value: string): Partial<Record<CacheLifetime, number>> {
+  const result: Partial<Record<CacheLifetime, number>> = {};
+  for (const part of value.split(",")) {
+    const [lifetime, rate] = part.split("=").map((s) => s.trim());
+    if (lifetime && rate) result[lifetime as CacheLifetime] = Number(rate);
+  }
+  return result;
+}
+
+function toRows(overrides: Record<string, PriceOverride> | null): PriceRow[] {
+  return Object.entries(overrides ?? {}).map(([key, p], id) => ({
+    id,
+    key,
+    input: String(p.input),
+    output: p.output === undefined ? "" : String(p.output),
+    cache_read: p.cache_read == null ? "" : String(p.cache_read),
+    cache_write: p.cache_write == null ? "" : String(p.cache_write),
+    cache_write_lifetimes: lifetimeRatesText(p.cache_write_lifetimes),
+  }));
+}
+
+/** The stored value of the rows: null when no row has a key. */
+function fromRows(rows: PriceRow[]): Record<string, PriceOverride> | null {
+  const result: Record<string, PriceOverride> = {};
+  for (const row of rows) {
+    if (!row.key.trim()) continue;
+    const price: PriceOverride = { input: Number(row.input || "0") };
+    if (row.output) price.output = Number(row.output);
+    if (row.cache_read) price.cache_read = Number(row.cache_read);
+    if (row.cache_write) price.cache_write = Number(row.cache_write);
+    const lifetimes = lifetimeRates(row.cache_write_lifetimes);
+    if (Object.keys(lifetimes).length > 0)
+      price.cache_write_lifetimes = lifetimes;
+    result[row.key.trim()] = price;
+  }
+  return Object.keys(result).length > 0 ? result : null;
+}
+
+/** General > Pricing: the price overrides and the model labels. */
+export function Pricing({ data }: { data: ScopedSettings }) {
+  return (
+    <>
+      <Prices
+        key={JSON.stringify([
+          data.settings.price_overrides,
+          data.settings.genai_prices_auto_update,
+        ])}
+        data={data}
+      />
+      <ModelLabels
+        key={JSON.stringify(data.settings.model_labels ?? null)}
+        data={data}
+      />
+    </>
+  );
+}
+
+function Prices({ data }: { data: ScopedSettings }) {
+  const patch = usePatch();
+  const [rows, setRows] = useState<PriceRow[]>(() =>
+    toRows(data.settings.price_overrides),
+  );
+  const storedAuto =
+    data.settings.genai_prices_auto_update ??
+    data.defaults.genai_prices_auto_update ??
+    false;
+  const [auto, setAuto] = useState(storedAuto);
+  const update = (id: number, change: Partial<PriceRow>) => {
+    setRows(rows.map((r) => (r.id === id ? { ...r, ...change } : r)));
+  };
+  // Compare with the stored value in the form of the rows, so that a row
+  // with no change is not a change.
+  const before = fromRows(toRows(data.settings.price_overrides));
+  const after = fromRows(rows);
+  const pricesChanged = !sameValue(before, after);
+  const help = text("price_overrides");
+  const autoText = text("genai_prices_auto_update");
+  const describedBy = helpId("price_overrides");
+  return (
+    <SettingCard
+      title={SECTION.prices.title}
+      help={
+        <>
+          {SECTION.prices.intro} {helpContent(help)}
+        </>
+      }
+      save={{
+        dirty: pricesChanged || auto !== storedAuto,
+        busy: patch.isPending,
+        error: patch.error,
+        onSave: () => {
+          patch.mutate({
+            ...(pricesChanged ? { price_overrides: after } : {}),
+            ...(auto !== storedAuto ? { genai_prices_auto_update: auto } : {}),
+          });
+        },
+      }}
+    >
+      <div className="setting-table">
+        <table className="data price-table" data-path="price_overrides">
+          <thead>
+            <tr>
+              <th>Model</th>
+              {RATE_FIELDS.map(([field, label]) => (
+                <th key={field} className="num">
+                  {label}
+                </th>
+              ))}
+              <th>By lifetime</th>
+              <th>
+                <span className="visually-hidden">Remove</span>
+              </th>
+            </tr>
+          </thead>
+          <tbody>
+            {rows.length === 0 ? (
+              <tr>
+                <td colSpan={7} className="muted">
+                  No overrides.
+                </td>
+              </tr>
+            ) : null}
+            {rows.map((row, index) => (
+              <tr key={row.id}>
+                <td className="col-model" data-label="Model">
+                  <input
+                    aria-label={`Model ${index + 1}`}
+                    aria-describedby={describedBy}
+                    placeholder="openai:gpt-6"
+                    className="mono"
+                    value={row.key}
+                    onChange={(e) => {
+                      update(row.id, { key: e.target.value });
+                    }}
+                  />
+                </td>
+                {RATE_FIELDS.map(([field, label]) => (
+                  <td key={field} className="num" data-label={label}>
+                    <input
+                      type="number"
+                      min={0}
+                      step="any"
+                      aria-label={`${label} ${index + 1}`}
+                      aria-describedby={describedBy}
+                      value={row[field]}
+                      onChange={(e) => {
+                        update(row.id, { [field]: e.target.value });
+                      }}
+                    />
+                  </td>
+                ))}
+                <td data-label="By lifetime">
+                  <input
+                    aria-label={`By lifetime ${index + 1}`}
+                    aria-describedby={describedBy}
+                    placeholder="12h=5"
+                    value={row.cache_write_lifetimes}
+                    onChange={(e) => {
+                      update(row.id, { cache_write_lifetimes: e.target.value });
+                    }}
+                  />
+                </td>
+                <td className="col-remove">
+                  <button
+                    type="button"
+                    className="icon-button"
+                    aria-label={`Remove the override for ${row.key || `row ${index + 1}`}`}
+                    title="Remove"
+                    onClick={() => {
+                      setRows(rows.filter((r) => r.id !== row.id));
+                    }}
+                  >
+                    <Icon name="trash" size={15} />
+                  </button>
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+        <div className="setting-table-foot">
+          <span>USD per million tokens</span>
+          <button
+            type="button"
+            onClick={() => {
+              setRows([
+                ...rows,
+                {
+                  id: Math.max(-1, ...rows.map((r) => r.id)) + 1,
+                  key: "",
+                  input: "",
+                  output: "",
+                  cache_read: "",
+                  cache_write: "",
+                  cache_write_lifetimes: "",
+                },
+              ]);
+            }}
+          >
+            <Icon name="plus" size={14} />
+            Add override
+          </button>
+        </div>
+      </div>
+      <HiddenHelp path="price_overrides" defaultText="no overrides" />
+      <div className="setting-check">
+        <label className="checkbox">
+          <input
+            id="genai_prices_auto_update"
+            type="checkbox"
+            aria-describedby={helpId("genai_prices_auto_update")}
+            checked={auto}
+            onChange={(e) => {
+              setAuto(e.target.checked);
+            }}
+          />
+          {autoText.label}
+        </label>
+        <Toggletip name={autoText.label}>{helpContent(autoText)}</Toggletip>
+        <HiddenHelp
+          path="genai_prices_auto_update"
+          defaultText={data.defaults.genai_prices_auto_update ? "on" : "off"}
+        />
+      </div>
+    </SettingCard>
+  );
+}

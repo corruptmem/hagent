@@ -19,6 +19,7 @@ import { ErrorMessage } from "../../components/ErrorMessage";
 import { Toggletip } from "../../components/Explain";
 import { formatBytes } from "../../components/format";
 import { TableWrap } from "../../components/ui/TableWrap";
+import { SettingCard } from "./parts";
 import { DIAGNOSTICS_TEXT, SETTINGS_SECTIONS } from "../../help";
 
 const SECTION = SETTINGS_SECTIONS.diagnostics;
@@ -150,7 +151,7 @@ function MemoryView({ report }: { report: MemoryReport }) {
   );
 }
 
-/** The Troubleshooting section of the settings (TASK-180, TASK-231.1):
+/** The Troubleshooting card of General > System (TASK-180, TASK-231.1):
  * the stall threshold (`children`, a setting), the allocation trace and
  * the memory report. The loop figures and the database size are on the
  * System health page. */
@@ -167,12 +168,11 @@ export function Diagnostics({ children }: { children?: ReactNode }) {
   });
   const data = status.data;
   return (
-    <fieldset aria-labelledby="diagnostics-legend">
-      <legend id="diagnostics-legend">{SECTION.title}</legend>
+    <SettingCard title={SECTION.title}>
       {children}
       <ErrorMessage error={status.error} />
       {data ? (
-        <div className="diagnostics-controls">
+        <div className="setting-check">
           <label className="checkbox">
             <input
               type="checkbox"
@@ -182,12 +182,12 @@ export function Diagnostics({ children }: { children?: ReactNode }) {
               onChange={(e) => {
                 patch.mutate({ tracemalloc: e.target.checked });
               }}
-            />{" "}
-            Trace allocations{" "}
-            <Toggletip name="Trace allocations">
-              {DIAGNOSTICS_TEXT.trace}
-            </Toggletip>
+            />
+            Trace memory allocations
           </label>
+          <Toggletip name="Trace memory allocations">
+            {DIAGNOSTICS_TEXT.trace}
+          </Toggletip>
         </div>
       ) : null}
       {/* The hidden copy describes the control for a screen reader. */}
@@ -197,6 +197,7 @@ export function Diagnostics({ children }: { children?: ReactNode }) {
       <ErrorMessage error={patch.error} />
       <button
         type="button"
+        className="setting-action"
         disabled={memory.isFetching}
         aria-busy={memory.isFetching}
         onClick={() => {
@@ -204,10 +205,10 @@ export function Diagnostics({ children }: { children?: ReactNode }) {
           else setWantMemory(true);
         }}
       >
-        {memory.data ? "Read memory again" : "Read memory"}
+        Take a memory snapshot
       </button>
       <ErrorMessage error={memory.error} />
       {memory.data ? <MemoryView report={memory.data} /> : null}
-    </fieldset>
+    </SettingCard>
   );
 }

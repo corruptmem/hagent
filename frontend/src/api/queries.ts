@@ -34,6 +34,7 @@ export const keys = {
     ["agents", id, "diff", from, to] as const,
   defaults: ["defaults"] as const,
   haUsers: ["ha", "users"] as const,
+  notifyServices: ["ha", "notify-services"] as const,
   knowledge: ["knowledge"] as const,
   skills: ["skills"] as const,
   skillList: (owner: string) => ["skills", "list", owner] as const,
@@ -52,7 +53,6 @@ export const keys = {
   knowledgeStatus: ["knowledge", "status"] as const,
   knowledgeSettings: ["knowledge", "settings"] as const,
   settings: ["settings"] as const,
-  settingsHistory: ["settings", "history"] as const,
   // Below "settings", so that a settings change event refreshes it.
   cacheLifetimes: ["settings", "cache-lifetimes"] as const,
   librarySkills: ["library-skills"] as const,
@@ -317,12 +317,6 @@ export const knowledgeSettingsQuery = () =>
     queryFn: api.knowledgeSettings,
   });
 
-export const settingsHistoryQuery = () =>
-  queryOptions({
-    queryKey: keys.settingsHistory,
-    queryFn: () => api.settingsHistory(),
-  });
-
 export const settingsQuery = () =>
   queryOptions({ queryKey: keys.settings, queryFn: api.settings });
 
@@ -330,6 +324,13 @@ export const haUsersQuery = () =>
   queryOptions({
     queryKey: keys.haUsers,
     queryFn: api.haUsers,
+    staleTime: 60_000,
+  });
+
+export const notifyServicesQuery = () =>
+  queryOptions({
+    queryKey: keys.notifyServices,
+    queryFn: api.notifyServices,
     staleTime: 60_000,
   });
 

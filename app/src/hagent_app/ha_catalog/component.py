@@ -19,7 +19,11 @@ sends only the fixed read command ``USERS_COMMAND``, which needs an HA
 administrator token. If HA refuses it or is offline, the route uses the
 ``person`` entities of the state cache, which carry a ``user_id``
 attribute. It never fails because of HA: with no source, it returns an
-empty list and the reason.
+empty list and the reason. ``person`` tells if a ``person`` entity links
+the user: the pin notices reach a user only through that entity.
+
+``api/ha/notify-services`` lists the notify services for the same picker
+(TASK-231.4). It reads the services of the registry data.
 """
 
 from __future__ import annotations
@@ -52,6 +56,10 @@ REGISTRY_COMMANDS: Mapping[str, str] = {
 }
 CATALOG_PATH = "/api/ha/catalog"
 USERS_PATH = "/api/ha/users"
+NOTIFY_SERVICES_PATH = "/api/ha/notify-services"
+# ``notify.send_message`` sends to notify entities. It needs an entity ID,
+# so a pin notice cannot use it as a target.
+NOTIFY_ENTITY_SERVICE = "send_message"
 USERS_COMMAND = "config/auth/list"
 
 
@@ -81,6 +89,7 @@ class CatalogComponent:
         return [
             web.get(CATALOG_PATH, self._catalog),
             web.get(USERS_PATH, self._users),
+            web.get(NOTIFY_SERVICES_PATH, self._notify_services),
         ]
 
     async def start(self, ctx: AppContext) -> None:
@@ -121,13 +130,23 @@ class CatalogComponent:
                 _LOG.warning("HA command %s failed: %s", USERS_COMMAND, err)
                 reason = f"HA refused {USERS_COMMAND}"
             else:
-                return json_response(
-                    {"source": "auth", "reason": None, "users": auth_users(raw)}
-                )
+                linked = {user["id"] for user in person_users(ctx)}
+                users = [
+                    {**user, "person": user["id"] in linked} for user in auth_users(raw)
+                ]
+                return json_response({"source": "auth", "reason": None, "users": users})
         users = person_users(ctx)
         return json_response(
             {"source": "persons" if users else None, "reason": reason, "users": users}
         )
+
+    async def _notify_services(self, _request: web.Request) -> web.Response:
+        ctx = self._ctx
+        if ctx is None:
+            raise ApiError(503, "not_ready", "the catalog component is not running")
+        registries = await self._load(ctx)
+        services = notify_services(registries.data.get("services"))
+        return json_response({"stale": not registries.complete, "services": services})
 
     async def _load(self, ctx: AppContext) -> _Registries:
         async with self._lock:
@@ -196,8 +215,16 @@ def person_users(ctx: AppContext) -> list[dict[str, Any]]:
             "name": str(name),
             "username": None,
             "is_admin": None,
+            "person": True,
         }
     return sorted(users.values(), key=lambda u: (u["name"].lower(), u["id"]))
+
+
+def notify_services(services: Any) -> list[str]:
+    """The notify services that a pin notice can use, from ``get_services``."""
+    notify = services.get("notify") if isinstance(services, Mapping) else None
+    names = notify if isinstance(notify, Mapping) else {}
+    return sorted(f"notify.{name}" for name in names if name != NOTIFY_ENTITY_SERVICE)
 
 
 def _items(value: Any) -> list[dict[str, Any]]:

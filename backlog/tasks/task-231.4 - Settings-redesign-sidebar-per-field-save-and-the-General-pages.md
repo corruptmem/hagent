@@ -1,9 +1,11 @@
 ---
 id: TASK-231.4
 title: 'Settings redesign: sidebar, per-field save and the General pages'
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - '@claude'
 created_date: '2026-12-10 02:51'
+updated_date: '2026-12-10 04:39'
 labels:
   - frontend
 dependencies: []
@@ -24,3 +26,16 @@ Rebuild Settings with a sidebar of categories. General has Appearance (first), P
 - [ ] #3 Notification targets add and remove people and notify services; system users are not offered (test)
 - [ ] #4 The prompt cache page, output limits and settings history are gone from the UI; their config settings still work (test)
 <!-- AC:END -->
+
+## Implementation Plan
+
+<!-- SECTION:PLAN:BEGIN -->
+1. Split frontend/src/screens/Settings.tsx into frontend/src/screens/settings/: the shell with the sidebar, the page registry, shared form parts, one file for each page.
+2. Routes: /settings/<scope>/<page>. /settings opens General > Appearance. The old /settings?tab=<scope> opens the first page of the scope. Update the links of the chat and of System health.
+3. Sidebar from the scopes of the API: General, then each agent type. The current sections of each agent type move unchanged to pages (Budget, Models, Knowledge, Prompts, Workspaces, Sandbox, Retention), so that TASK-231.5 can rebuild each page in place. Phone: a page selector.
+4. Field parts: SettingCard, and SettingField with its own Save and Revert to default. No 'Default:' line on the screen.
+5. General pages: Appearance, Providers (keys, credit warning), Pricing (prices, model labels), Notifications (notification targets), System (Memory, Database, Troubleshooting).
+6. App: GET api/ha/users marks the users that a person entity links. A new read-only route lists the notify services. The UI offers only linked people and services.
+7. Remove from the UI: prompt cache table, overrides and routing, output limits, budget of calls of no agent, settings history. The API and the options stay. A test proves that the option values still apply.
+8. Tests, help texts, README, docs/api.md, CHANGELOG fragment, screenshots, report.
+<!-- SECTION:PLAN:END -->

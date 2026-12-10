@@ -23,6 +23,16 @@ export const GENERAL_SETTINGS = [
   "model_labels",
 ];
 
+/** The general settings that have no field in the UI (TASK-231.4). They
+ * stay settings of the API and of the app options. */
+export const SETTINGS_WITHOUT_UI = [
+  "openrouter_anthropic_first_party",
+  "anthropic_max_output_tokens",
+  "compaction_max_output_tokens",
+  "cache_lifetime_overrides",
+  "no_agent_daily_budget_usd",
+];
+
 /** The scopes in the order of the API: general first, then each harness. */
 export const SCOPES: SettingsScope[] = [
   { scope: "general", title: "General", settings: GENERAL_SETTINGS },
