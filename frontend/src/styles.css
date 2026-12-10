@@ -138,7 +138,7 @@ ol {
 .topbar-end {
   display: flex;
   align-items: center;
-  gap: var(--hg-space-1);
+  gap: var(--hg-space-3);
   min-width: 0;
 }
 
@@ -150,25 +150,11 @@ ol {
   display: inline-flex;
   flex: none;
   align-items: center;
-  border-radius: 7px;
+  border-radius: 9px;
 }
 
-/* The brand mark: a rounded square with a gradient of the primary colour. */
-.brand-mark {
+.logo {
   display: block;
-  width: 24px;
-  height: 24px;
-  border-radius: 7px;
-  background:
-    radial-gradient(circle at 30% 30%, #ffffff99 0 2px, transparent 3px),
-    linear-gradient(135deg, var(--hg-color-primary), var(--hg-color-info));
-}
-
-.topbar-slash {
-  margin: 0 2px;
-  color: var(--hg-color-border);
-  font-size: 20px;
-  font-weight: 300;
 }
 
 button.ghost,
@@ -211,8 +197,12 @@ a.ghost.icon-only {
 
 .agent-menu-button {
   max-width: 100%;
-  min-height: 36px;
-  padding: 0 8px 0 6px;
+  gap: 9px !important;
+  min-height: 38px;
+  padding: 0 10px 0 6px;
+  border: 1px solid var(--hg-color-border) !important;
+  border-radius: 10px !important;
+  background: var(--hg-button-fill) !important;
   color: var(--hg-color-text) !important;
   font-size: var(--hg-font-size-m) !important;
   font-weight: var(--hg-font-weight-semibold);
@@ -220,6 +210,7 @@ a.ghost.icon-only {
 
 .agent-menu-name {
   overflow: hidden;
+  font-weight: var(--hg-font-weight-semibold);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -281,8 +272,8 @@ a.ghost.icon-only {
   max-height: min(70vh, 520px);
   padding: 6px;
   overflow-y: auto;
-  border-radius: 12px;
-  background: var(--hg-color-surface-raised);
+  border-radius: 10px;
+  background: var(--hg-menu-fill);
   box-shadow: var(--hg-elevation-menu);
 }
 
@@ -360,7 +351,7 @@ a.ghost.icon-only {
   gap: 2px;
   padding: 3px;
   border-radius: 10px;
-  background: var(--hg-color-surface-sunken);
+  background: var(--hg-track-fill);
 }
 
 .agent-tabs a {
@@ -380,7 +371,7 @@ a.ghost.icon-only {
 }
 
 .agent-tabs a.active {
-  background: var(--hg-color-surface);
+  background: var(--hg-selected-fill);
   box-shadow:
     0 1px 2px var(--hg-shadow-color),
     0 0 0 1px var(--hg-color-border);
@@ -403,9 +394,9 @@ a.ghost.icon-only {
   padding: 0 var(--hg-space-3);
   border: 1px solid var(--hg-color-border);
   border-radius: var(--hg-radius-pill);
-  background: var(--hg-color-neutral-tint);
+  background: var(--hg-button-fill);
   color: var(--hg-color-text);
-  font-size: var(--hg-font-size-s);
+  font-size: 13px;
   font-weight: var(--hg-font-weight-medium);
   text-decoration: none;
   white-space: nowrap;
@@ -479,7 +470,7 @@ a.ghost.icon-only {
 .status-pill-ms {
   color: var(--hg-color-text-muted);
   font-family: var(--hg-font-family-code);
-  font-size: var(--hg-font-size-xs);
+  font-size: 12px;
 }
 
 .status-pill-popover {
@@ -492,7 +483,7 @@ a.ghost.icon-only {
   padding: 14px 16px;
   border: 1px solid var(--hg-color-border);
   border-radius: 12px;
-  background: var(--hg-color-surface-raised);
+  background: var(--hg-popover-fill);
   box-shadow: var(--hg-elevation-menu);
   color: var(--hg-color-text);
 }
@@ -640,7 +631,7 @@ dl.pulse-tiles > div {
   padding: var(--hg-space-3) 14px;
   border: 1px solid var(--hg-color-divider);
   border-radius: var(--hg-radius-card);
-  background: var(--hg-color-surface-sunken);
+  background: var(--hg-tile-fill);
 }
 
 dl.pulse-tiles dt {
@@ -926,7 +917,7 @@ fieldset,
   padding: var(--hg-space-4);
   border: var(--hg-card-border);
   border-radius: var(--hg-radius-card);
-  background: var(--hg-color-surface);
+  background: var(--hg-card-fill);
   box-shadow: var(--hg-elevation-card);
 }
 
@@ -994,7 +985,7 @@ button,
   padding: 0 var(--hg-space-3);
   border: 1px solid var(--hg-color-border);
   border-radius: var(--hg-radius-m);
-  background: var(--hg-color-surface);
+  background: var(--hg-button-fill);
   box-shadow: 0 1px 1px var(--hg-shadow-color);
   color: var(--hg-color-text);
   font: inherit;
@@ -1012,7 +1003,7 @@ button,
 button:hover:not(:disabled),
 .button:hover {
   border-color: var(--hg-color-border-control);
-  background: var(--hg-color-surface-sunken);
+  background: var(--hg-button-fill-hover);
 }
 
 button:disabled {
@@ -1181,7 +1172,7 @@ input[type="file"]::file-selector-button {
   padding: 0 var(--hg-space-3);
   border: 1px solid var(--hg-color-border);
   border-radius: var(--hg-radius-m);
-  background: var(--hg-color-surface);
+  background: var(--hg-button-fill);
   color: var(--hg-color-text);
   font: inherit;
   font-weight: var(--hg-font-weight-medium);
@@ -1703,7 +1694,7 @@ fieldset .empty-state,
   overflow-x: auto;
   border: var(--hg-card-border);
   border-radius: var(--hg-radius-card);
-  background: var(--hg-color-surface);
+  background: var(--hg-card-fill);
   box-shadow: var(--hg-elevation-card);
 }
 
@@ -1727,7 +1718,7 @@ fieldset .empty-state,
   padding: 10px 12px;
   border: 1px solid var(--hg-color-border);
   border-radius: 8px;
-  background: var(--hg-color-surface);
+  background: var(--hg-tile-fill);
 }
 
 .data-card-head {
@@ -1792,7 +1783,6 @@ fieldset .empty-state,
 table.data {
   width: 100%;
   border-collapse: collapse;
-  background: var(--hg-color-surface);
 }
 
 table.data th,
@@ -4885,7 +4875,7 @@ main.main-chat .chat-thread {
   padding: 6px;
   overflow-y: auto;
   border-radius: 12px;
-  background: var(--hg-color-surface-raised);
+  background: var(--hg-menu-fill);
   box-shadow: var(--hg-elevation-menu);
   list-style: none;
 }
@@ -5120,7 +5110,7 @@ main.main-chat .chat-thread {
   gap: 2px;
   padding: 3px;
   border-radius: 10px;
-  background: var(--hg-color-surface-sunken);
+  background: var(--hg-track-fill);
 }
 
 .segmented button,
@@ -5148,7 +5138,7 @@ main.main-chat .chat-thread {
 .segmented button[aria-pressed="true"],
 .segmented button[aria-checked="true"],
 .segmented .segmented-option:has(input:checked) {
-  background: var(--hg-color-surface);
+  background: var(--hg-selected-fill);
   box-shadow:
     0 1px 2px var(--hg-shadow-color),
     0 0 0 1px var(--hg-color-border);
@@ -5427,7 +5417,7 @@ main.main-chat .chat-thread {
   padding: 0 10px;
   border: 0;
   border-radius: var(--hg-radius-pill);
-  background: var(--hg-color-surface-sunken);
+  background: var(--hg-step-fill);
   color: var(--hg-color-text-muted);
   font: inherit;
   font-size: var(--hg-font-size-xs);
@@ -5465,7 +5455,7 @@ button.marker-pill:hover {
   padding: 12px 16px 6px;
   border: 0;
   border-radius: 12px;
-  background: var(--hg-color-surface);
+  background: var(--hg-card-fill);
   box-shadow: var(--hg-elevation-card);
 }
 
@@ -5591,7 +5581,7 @@ button.marker-pill:hover {
 
 .op-bubble {
   padding: 10px 14px;
-  border-radius: 16px 16px 4px 16px;
+  border-radius: 14px 14px 4px 14px;
   background: var(--hg-color-surface);
   box-shadow: var(--hg-elevation-card);
   overflow-wrap: anywhere;
@@ -5715,7 +5705,7 @@ button.marker-pill:hover {
 .turn-steps {
   overflow: hidden;
   border-radius: 10px;
-  background: var(--hg-color-surface-sunken);
+  background: var(--hg-step-fill);
 }
 
 .turn-steps.live {
@@ -5927,7 +5917,7 @@ button.marker-pill:hover {
   padding: 10px 12px 10px 14px;
   border: 0;
   border-radius: 12px;
-  background: var(--hg-color-surface);
+  background: var(--hg-card-fill);
   box-shadow: var(--hg-elevation-card);
 }
 
@@ -6081,8 +6071,8 @@ button.marker-pill:hover {
   gap: 0;
   padding: 0;
   border: 0;
-  border-radius: 16px;
-  background: var(--hg-color-surface);
+  border-radius: 14px;
+  background: var(--hg-card-fill);
   box-shadow:
     0 0 0 1px var(--hg-color-border),
     0 6px 20px var(--hg-shadow-color);
@@ -6110,8 +6100,8 @@ button.marker-pill:hover {
 .composer-row {
   display: flex;
   align-items: center;
-  gap: 4px;
-  padding: 6px 8px 8px;
+  gap: 8px;
+  padding: 6px 10px 10px;
 }
 
 .composer-slash {
@@ -6125,7 +6115,7 @@ button.marker-pill:hover {
   width: 32px;
   min-width: 32px;
   min-height: 32px;
-  border-radius: 50%;
+  border-radius: 8px;
 }
 
 .composer .model-chip {
@@ -6535,7 +6525,7 @@ button.turn-steps-toggle:hover:not(:disabled) {
   margin: -8px 0 0;
   padding: 4px 16px;
   border-radius: 12px;
-  background: var(--hg-color-surface);
+  background: var(--hg-card-fill);
   box-shadow: var(--hg-elevation-card);
 }
 
@@ -6911,7 +6901,7 @@ button.status-button[aria-expanded="true"] {
   width: min(320px, calc(100vw - 24px));
   padding: 14px 16px;
   border-radius: 14px;
-  background: var(--hg-color-surface-raised);
+  background: var(--hg-popover-fill);
   box-shadow: var(--hg-elevation-menu);
   font-size: var(--hg-font-size-s);
 }
@@ -7043,49 +7033,54 @@ button.status-button[aria-expanded="true"] {
   }
 }
 
-/* ------------------------------------- Frosted dark theme (TASK-162) */
+/* ------------------------ The look of the design canvas (TASK-231.7) */
 
-/* The design boards: a dark grey page with soft colour glows, a faint
- * dot grid and a grain layer. Cards are glass: a translucent fill, a thin
- * light edge and a blur. A popover is near solid, so that its text stays
- * readable over the chat. The light theme does not change. */
+/* The dark scheme only. tokens.css holds the fills, the edges and the
+ * shadows. This section paints the page and names the few boxes that blur
+ * the page behind them. A card, a step bar or a bubble has no blur: many
+ * blur layers in a long transcript make the scroll slow (TASK-162). */
 
-:root[data-scheme="dark"] body {
-  background: var(--hg-color-bg);
-}
-
-/* The glows, the dot grid and the grain are one fixed layer with no blend
- * mode (TASK-162 review): the browser paints it once and does not paint
- * it again on a scroll. It never takes a pointer event. */
+/* The page: the grain, the dot grid of 22 px, the blue field and the amber
+ * field. The stops follow a cosine, as in the image of the boards. This is
+ * one fixed layer, so a scroll does not paint it again. It never takes a
+ * pointer event. Its colour is 2 levels below --hg-color-bg, because the
+ * grain adds 2 levels. The height does not follow the address bar of a
+ * phone. */
 :root[data-scheme="dark"] body::before {
   position: fixed;
   z-index: 0;
-  inset: 0;
+  inset: 0 0 auto;
+  height: 100vh;
+  height: 100lvh;
   background:
-    url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='220' height='220'><filter id='n'><feTurbulence type='fractalNoise' baseFrequency='0.72' numOctaves='4' stitchTiles='stitch'/><feColorMatrix values='0 0 0 0 1  0 0 0 0 1  0 0 0 0 1  0 0 0 0.05 0'/></filter><rect width='100%' height='100%' filter='url(%23n)'/></svg>")
-      0 0 / 220px 220px,
+    var(--hg-grain),
+    radial-gradient(rgba(255, 255, 255, 0.06) 1px, transparent 1.2px) 0 0 / 22px
+      22px,
     radial-gradient(
-      620px 460px at 10% 2%,
-      rgba(130, 130, 238, 0.16) 0%,
-      rgba(130, 130, 238, 0) 70%
+      80% 89% at 12% 9%,
+      rgba(99, 99, 221, 0.13) 0%,
+      rgba(99, 99, 221, 0.1251) 12.5%,
+      rgba(99, 99, 221, 0.111) 25%,
+      rgba(99, 99, 221, 0.0899) 37.5%,
+      rgba(99, 99, 221, 0.065) 50%,
+      rgba(99, 99, 221, 0.0401) 62.5%,
+      rgba(99, 99, 221, 0.019) 75%,
+      rgba(99, 99, 221, 0.0049) 87.5%,
+      rgba(99, 99, 221, 0) 100%
     ),
     radial-gradient(
-      560px 520px at 96% 26%,
-      rgba(196, 96, 176, 0.08) 0%,
-      rgba(196, 96, 176, 0) 70%
+      53.5% 41.5% at 85.4% 57.8%,
+      rgba(190, 130, 60, 0.089) 0%,
+      rgba(190, 130, 60, 0.0856) 12.5%,
+      rgba(190, 130, 60, 0.076) 25%,
+      rgba(190, 130, 60, 0.0615) 37.5%,
+      rgba(190, 130, 60, 0.0445) 50%,
+      rgba(190, 130, 60, 0.0275) 62.5%,
+      rgba(190, 130, 60, 0.013) 75%,
+      rgba(190, 130, 60, 0.0034) 87.5%,
+      rgba(190, 130, 60, 0) 100%
     ),
-    radial-gradient(
-      700px 560px at 30% 64%,
-      rgba(110, 110, 230, 0.05) 0%,
-      rgba(110, 110, 230, 0) 70%
-    ),
-    radial-gradient(
-      620px 520px at 88% 92%,
-      rgba(240, 168, 48, 0.06) 0%,
-      rgba(240, 168, 48, 0) 70%
-    ),
-    radial-gradient(rgba(255, 255, 255, 0.055) 1px, transparent 1.2px) 0 0 /
-      22px 22px;
+    #1a1a1f;
   content: "";
   pointer-events: none;
   transform: translateZ(0);
@@ -7097,94 +7092,61 @@ button.status-button[aria-expanded="true"] {
 }
 
 :root[data-scheme="dark"] .topbar {
-  border-bottom-color: rgba(255, 255, 255, 0.08);
-  background: rgba(36, 36, 42, 0.4);
-  -webkit-backdrop-filter: blur(20px) saturate(1.3);
-  backdrop-filter: blur(20px) saturate(1.3);
-}
-
-/* Glass cards. Only the boxes that float over the moving chat blur what
- * is behind them: the composer and the pin bar (and the top bar, the tab
- * pill and the popovers below). A card in the chat has the translucent
- * fill and the edge, with no blur: hundreds of blur layers in a long
- * transcript make the scroll slow (TASK-162 review). */
-:root[data-scheme="dark"]
-  :is(
-    .card,
-    .start-card,
-    .op-bubble,
-    .composer-box,
-    .pinned-bar,
-    .trigger-card
-  ) {
-  background: var(--hg-glass-surface)
-    linear-gradient(
-      180deg,
-      rgba(255, 255, 255, 0.07),
-      rgba(255, 255, 255, 0) 42%
-    );
-  box-shadow: var(--hg-glass-edge);
-}
-
-:root[data-scheme="dark"] :is(.composer-box, .pinned-bar) {
+  background: rgba(34, 34, 39, 0.6);
   -webkit-backdrop-filter: var(--hg-glass-blur);
   backdrop-filter: var(--hg-glass-blur);
+}
+
+/* Glass: the box of the home page. */
+:root[data-scheme="dark"] :is(.agents-empty, .agents-home > .table-wrap) {
+  border: var(--hg-glass-border);
+  border-radius: var(--hg-glass-radius);
+  background: var(--hg-grain), var(--hg-glass-fill);
+  box-shadow: var(--hg-glass-shadow);
+  -webkit-backdrop-filter: var(--hg-glass-blur);
+  backdrop-filter: var(--hg-glass-blur);
+}
+
+/* The pin bar floats over the chat that moves behind it. */
+:root[data-scheme="dark"] .pinned-bar {
+  -webkit-backdrop-filter: var(--hg-glass-blur);
+  backdrop-filter: var(--hg-glass-blur);
+}
+
+/* A box of the chat with no border gets the hairline of a card. */
+:root[data-scheme="dark"]
+  :is(.start-card, .trigger-card, .pinned-bar, .composer-box) {
+  box-shadow:
+    0 0 0 1px rgba(255, 255, 255, 0.08),
+    var(--hg-elevation-card);
 }
 
 :root[data-scheme="dark"] .composer-box:focus-within {
   box-shadow:
-    var(--hg-glass-edge),
-    0 0 0 1px rgba(130, 130, 238, 0.45);
+    0 0 0 1px rgba(130, 130, 238, 0.55),
+    var(--hg-elevation-card);
 }
 
-:root[data-scheme="dark"] :is(.turn-steps, .marker-pill, .agent-tabs) {
-  background: var(--hg-glass-sunken);
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.1),
-    inset 0 0 0 0.5px rgba(255, 255, 255, 0.1);
-}
-
-:root[data-scheme="dark"] .agent-tabs {
-  -webkit-backdrop-filter: var(--hg-glass-blur);
-  backdrop-filter: var(--hg-glass-blur);
-}
-
-/* Popovers and menus: near solid. */
 :root[data-scheme="dark"]
-  :is(.status-pop, .slash-palette, .menu, [role="menu"]) {
-  background: var(--hg-glass-raised);
-  box-shadow: var(--hg-glass-pop);
-  -webkit-backdrop-filter: var(--hg-glass-blur);
-  backdrop-filter: var(--hg-glass-blur);
+  :is(.turn-steps, .marker-pill, .agent-tabs, .segmented) {
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.08);
 }
 
-/* The status popover is opaque: its numbers stay readable over any text
- * of the chat (TASK-162 review). */
-:root[data-scheme="dark"] .status-pop {
-  background: var(--hg-color-surface-raised);
-  -webkit-backdrop-filter: none;
-  backdrop-filter: none;
+/* The message of the operator: the violet bubble of the boards. */
+:root[data-scheme="dark"] .op-bubble {
+  background: var(--hg-bubble);
+  box-shadow: 0 0 0 1px var(--hg-bubble-edge);
 }
 
-/* The selected tab: a light glass pill with a soft glow. */
-:root[data-scheme="dark"] .agent-tabs a.active {
-  background: rgba(255, 255, 255, 0.1);
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.16),
-    0 0 0 0.5px rgba(255, 255, 255, 0.14),
-    0 4px 14px rgba(130, 130, 238, 0.18);
+/* The page has no plain colour, so a toolbar with a fill shows as a strip. */
+:root[data-scheme="dark"] .toolbar {
+  position: static;
+  background: none;
 }
 
-/* The Send button: a gradient with a glow. */
-:root[data-scheme="dark"] .composer-send:not(:disabled) {
-  background: linear-gradient(135deg, #8f8ff4, #5a5ad8 60%, #7a4fd0);
-  box-shadow:
-    0 0 0 0.5px rgba(255, 255, 255, 0.25) inset,
-    0 4px 14px rgba(110, 110, 240, 0.28);
-}
-
-:root[data-scheme="dark"] .chip[class*="tone-"] {
-  box-shadow: inset 0 0 0 0.5px rgba(255, 255, 255, 0.1);
+/* A bar that stays in view covers the rows behind it. */
+:root[data-scheme="dark"] .agents-home table.data thead th {
+  background: rgba(44, 44, 56, 0.94);
 }
 
 /* The composer box lines up with the text column: it takes the same side
@@ -7235,9 +7197,13 @@ button.status-button[aria-expanded="true"] {
 .split-button .split-toggle {
   min-width: 36px;
   padding: 0 8px;
-  border-left: 1px solid var(--hg-color-surface);
+  border-left: 1px solid rgba(255, 255, 255, 0.22);
   border-top-left-radius: 0;
   border-bottom-left-radius: 0;
+}
+
+.split-button .split-toggle:hover:not(:disabled) {
+  border-left-color: rgba(255, 255, 255, 0.22);
 }
 
 .split-button .split-menu {
@@ -7290,13 +7256,14 @@ button.status-button[aria-expanded="true"] {
 
 .new-agent-title h1 {
   margin: 0;
-  font-size: var(--hg-font-size-2xl);
+  font-size: 26px;
   font-weight: var(--hg-font-weight-semibold);
   letter-spacing: -0.01em;
 }
 
 .new-agent-title p {
   margin: 6px 0 0;
+  font-size: 15px;
   color: var(--hg-color-text-muted);
 }
 
@@ -7317,7 +7284,7 @@ button.status-button[aria-expanded="true"] {
 }
 
 .kind-switch .segmented-link[aria-current="page"] {
-  background: var(--hg-color-surface);
+  background: var(--hg-selected-fill);
   box-shadow:
     0 1px 2px var(--hg-shadow-color),
     0 0 0 1px var(--hg-color-border);
@@ -7333,13 +7300,18 @@ button.status-button[aria-expanded="true"] {
 
 /* The Create agent menu (TASK-231.2): a line between the kinds, the
  * mark of the default kind, and room for the reason of a disabled kind. */
-.split-menu .menu-item + .menu-item {
-  margin-top: 2px;
+.split-button .split-menu {
+  padding: 4px 0;
 }
 
-.split-menu .menu-item.disabled {
-  padding-top: 8px;
-  padding-bottom: 8px;
+.split-menu .menu-item {
+  min-height: 44px;
+  padding: 10px 16px;
+  border-radius: 0;
+}
+
+.split-menu .menu-item + .menu-item {
+  border-top: 1px solid var(--hg-color-divider);
 }
 
 .split-menu .menu-item-sub {
@@ -7375,12 +7347,12 @@ button.status-button[aria-expanded="true"] {
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: var(--hg-space-2);
-  margin-top: var(--hg-space-4);
+  gap: 10px;
+  margin-top: 2px;
   padding: 56px var(--hg-space-4);
   border: 1px solid var(--hg-color-border);
   border-radius: 20px;
-  background: var(--hg-color-surface);
+  background: var(--hg-card-fill);
   box-shadow: var(--hg-elevation-card);
   text-align: center;
 }
@@ -7394,13 +7366,36 @@ button.status-button[aria-expanded="true"] {
   margin-bottom: 6px;
   border: 1px solid var(--hg-color-border);
   border-radius: 18px;
-  background: var(--hg-color-primary-tint);
+  background: var(--hg-icon-tile);
+  box-shadow: var(--hg-icon-tile-shadow);
   color: var(--hg-color-primary);
+}
+
+.agents-home .page-header {
+  margin-bottom: 20px;
+}
+
+.agents-home .page-header h1 {
+  font-size: 28px;
+}
+
+.agents-home :is(.split-button, .agents-empty) :is(button, .button) {
+  font-size: 15px;
+}
+
+.agents-empty .button {
+  min-height: 38px;
+  padding: 0 16px;
+  border-radius: 8px;
+}
+
+.agents-empty-icon .icon {
+  stroke-width: 1.1;
 }
 
 .agents-empty h2 {
   margin: 0;
-  font-size: var(--hg-font-size-l);
+  font-size: 17px;
   font-weight: var(--hg-font-weight-semibold);
 }
 
@@ -7412,18 +7407,6 @@ button.status-button[aria-expanded="true"] {
 
 .agents-empty .button {
   margin-top: 6px;
-}
-
-:root[data-scheme="dark"] .agents-empty {
-  background: var(--hg-glass-surface)
-    linear-gradient(
-      180deg,
-      rgba(255, 255, 255, 0.07),
-      rgba(255, 255, 255, 0) 42%
-    );
-  box-shadow:
-    var(--hg-glass-edge),
-    0 20px 50px rgba(0, 0, 0, 0.35);
 }
 
 .menu-item.disabled {
@@ -7507,13 +7490,18 @@ button.status-button[aria-expanded="true"] {
   flex-direction: column;
   gap: var(--hg-space-4);
   margin: 0;
+  padding: var(--hg-space-4) 20px;
 }
 
-.health-card-head {
+.health-card > .health-card-head {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: var(--hg-space-3);
+  margin: calc(-1 * var(--hg-space-4)) -20px 0;
+  padding: 10px 20px;
+  min-height: 50px;
+  border-bottom: 1px solid var(--hg-color-divider);
 }
 
 .health-card-head h2 {
@@ -7642,9 +7630,9 @@ button.status-button[aria-expanded="true"] {
 .machine-bubble {
   max-width: 100%;
   padding: 10px 14px;
-  border: 1px solid var(--hg-panel-edge);
+  border: 1px solid var(--hg-bubble-edge);
   border-radius: 14px 14px 4px 14px;
-  background: var(--hg-color-primary-tint-strong);
+  background: var(--hg-bubble);
   overflow-wrap: anywhere;
 }
 
@@ -7976,6 +7964,11 @@ button.pinned-label:hover {
   filter: brightness(1.06);
 }
 
+.agent-card.critical .agent-card-actions button.agent-card-primary {
+  background: var(--hg-card-critical-fill);
+  color: var(--hg-card-critical-on-fill);
+}
+
 .agent-card.notice .agent-card-actions button.agent-card-primary {
   background: var(--hg-color-primary-fill);
   color: var(--hg-color-on-primary);
@@ -7998,7 +7991,68 @@ button.pinned-label:hover {
   margin: 0 14px 12px;
 }
 
-/* The composer tools. */
+/* The tools of the composer have the frame of a small button. */
+.composer-row > :is(.composer-slash, .composer-attach, .model-chip),
+.composer-row > .model-picker > .model-chip {
+  border: 1px solid var(--hg-color-border) !important;
+  border-radius: 7px !important;
+  background: var(--hg-button-fill);
+}
+
+.composer-row > :is(.composer-slash, .composer-attach, .model-chip):hover,
+.composer-row > .model-picker > .model-chip:hover {
+  background: var(--hg-button-fill-hover);
+}
+
+.composer-row > :is(.composer-slash, .composer-attach) {
+  width: 30px !important;
+  min-height: 30px !important;
+}
+
+@media (max-width: 720px) {
+  .composer-row {
+    gap: 6px;
+    padding-inline: 8px;
+  }
+
+  .composer-row > :is(.composer-slash, .composer-attach) {
+    width: 44px !important;
+    min-height: 44px !important;
+  }
+
+  .composer-row .model-chip {
+    padding-inline: 8px;
+  }
+
+  .composer-row .context-ring {
+    padding-inline: 2px;
+  }
+
+  /* The name of the agent needs the room of the top bar. */
+  .topbar-start,
+  .topbar-end {
+    gap: var(--hg-space-1);
+  }
+
+  .topbar:has(.agent-tabs) :is(.status-pill-ms, .agent-avatar) {
+    display: none;
+  }
+
+  .agents-empty :is(button, .button) {
+    min-height: 44px;
+  }
+}
+
+button.composer-send:disabled {
+  background: var(--hg-color-primary-tint-strong);
+  color: var(--hg-color-text-muted);
+}
+
+/* The composer tools. The options stand in the row of the tools. */
+.machine-options {
+  display: contents;
+}
+
 .machine-option {
   width: auto;
   max-width: 140px;
@@ -8080,7 +8134,16 @@ button.machine-budget .meter-bar {
   height: calc(100vh - var(--hg-topbar-height));
   height: calc(100dvh - var(--hg-topbar-height));
   border-left: 1px solid var(--hg-panel-edge);
-  background: linear-gradient(160deg, var(--hg-panel-1), var(--hg-panel-2));
+  background:
+    var(--hg-grain, none),
+    linear-gradient(
+      180deg,
+      var(--hg-panel-1),
+      var(--hg-panel-2) 220px,
+      var(--hg-panel-3)
+    );
+  box-shadow: -18px 0 48px var(--hg-shadow-color);
+  -webkit-backdrop-filter: blur(24px) saturate(150%);
   backdrop-filter: blur(24px) saturate(150%);
   overflow-y: auto;
   overscroll-behavior: contain;
@@ -8113,8 +8176,9 @@ button.machine-budget .meter-bar {
   width: 34px;
   height: 34px;
   border-radius: 10px;
-  background: var(--hg-color-primary-fill);
-  color: var(--hg-color-on-primary);
+  background: var(--hg-panel-tile);
+  box-shadow: inset 0 0 0 1px var(--hg-bubble-edge);
+  color: var(--hg-panel-tile-text);
   place-items: center;
 }
 
@@ -8242,8 +8306,7 @@ button.machine-panel-close {
     :is(
       .status-pill-ms,
       .status-pill.success .status-pill-word,
-      .agent-avatar,
-      .topbar-slash
+      .agent-avatar
     ) {
     display: none;
   }
@@ -8301,9 +8364,26 @@ button.machine-panel-close {
     transform: translate(-50%, -50%);
   }
 
-  /* The row of the tools can wrap: the agent declares the options. */
+  /* The agent declares the options, so their number is not known. They
+   * have a row of their own above the tools, and that row scrolls
+   * sideways. The tools, the budget and Send stay on one line. */
   .machine-chat .composer-row {
     flex-wrap: wrap;
+  }
+
+  .machine-options {
+    display: flex;
+    flex: 1 0 100%;
+    order: -1;
+    gap: 8px;
+    min-width: 0;
+    padding: 2px;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+
+  .machine-options > * {
+    flex: none;
   }
 }
 

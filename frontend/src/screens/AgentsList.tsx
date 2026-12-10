@@ -192,7 +192,7 @@ function NoAgents() {
   return (
     <div className="agents-empty">
       <span className="agents-empty-icon" aria-hidden="true">
-        <Icon name="agents" size={32} />
+        <Icon name="agents" size={40} />
       </span>
       <h2>{AGENTS_TEXT.emptyTitle}</h2>
       <p>{AGENTS_TEXT.emptyText}</p>
@@ -421,7 +421,7 @@ export function AgentsList() {
   });
 
   return (
-    <section>
+    <section className="agents-home">
       <PageHeader
         title="Agents"
         count={

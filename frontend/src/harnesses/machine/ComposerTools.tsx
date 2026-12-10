@@ -36,7 +36,7 @@ export function AttachButton({
     <>
       <button
         type="button"
-        className="ghost icon-only"
+        className="ghost icon-only composer-attach"
         aria-label="Attach files"
         title="Attach files"
         disabled={disabled || busy}
@@ -106,7 +106,8 @@ export function OptionControls({
   values: OptionValues;
   onChange: (values: OptionValues) => void;
 }) {
-  return options.map((o) => {
+  if (options.length === 0) return null;
+  const controls = options.map((o) => {
     const value = values[o.key] ?? o.default;
     return o.type === "toggle" ? (
       <button
@@ -140,6 +141,7 @@ export function OptionControls({
       </select>
     );
   });
+  return <div className="machine-options">{controls}</div>;
 }
 
 /** The chat model of the agent. It opens the panel that changes it. */

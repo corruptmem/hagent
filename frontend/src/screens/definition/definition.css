@@ -94,6 +94,7 @@ dl.definition-rows dd {
 
 .card.new-agent {
   display: flex;
+  border-radius: 14px;
   flex: 999 1 560px;
   flex-direction: column;
   gap: var(--hg-space-5);
@@ -123,6 +124,31 @@ dl.definition-rows dd {
   min-height: 44px;
 }
 
+.new-agent :is(input[type="text"], textarea) {
+  padding: 10px 14px;
+  border-radius: 10px;
+  background: var(--hg-field-fill);
+  box-shadow: var(--hg-field-shadow);
+  font-size: 15px;
+}
+
+.new-agent :is(input[type="text"], textarea):focus-visible {
+  box-shadow: 0 0 0 3px var(--hg-color-primary-tint-strong);
+}
+
+.new-agent-actions :is(button, .button) {
+  min-height: 40px;
+  padding: 0 18px;
+  border-radius: 10px;
+  font-size: 15px;
+}
+
+.new-agent-actions button.primary:not(:disabled) {
+  background: var(--hg-primary-glow-fill);
+  box-shadow: var(--hg-primary-glow);
+  font-weight: var(--hg-font-weight-semibold);
+}
+
 .new-agent textarea {
   min-height: 240px;
   resize: vertical;
@@ -143,13 +169,13 @@ dl.definition-rows dd {
   max-width: 420px;
   padding: var(--hg-space-5);
   border: 1px solid var(--hg-color-divider);
-  border-radius: var(--hg-radius-card);
-  background: var(--hg-color-surface-sunken);
+  border-radius: 14px;
+  background: var(--hg-aside-fill);
 }
 
 .brief-guide h2 {
   margin: 0;
-  font-size: var(--hg-font-size-m);
+  font-size: 16px;
   font-weight: var(--hg-font-weight-semibold);
 }
 
@@ -198,6 +224,10 @@ dl.definition-rows dd {
 @media (max-width: 720px) {
   .card.new-agent {
     padding: var(--hg-space-4);
+  }
+
+  .new-agent-actions :is(button, .button) {
+    min-height: 44px;
   }
 
   .brief-guide {

@@ -2,6 +2,7 @@ export { Card } from "./Card";
 export { Dialog } from "./Dialog";
 export { EmptyState } from "./EmptyState";
 export { Loading } from "./Loading";
+export { Logo } from "./Logo";
 export { PageHeader } from "./PageHeader";
 export { PagePending } from "./PagePending";
 export { StatusChip, type Tone } from "./StatusChip";
