@@ -79,11 +79,17 @@ class HarnessDescriptor:
 
     The UI reads the other data. ``hidden_fields`` holds the paths (or
     path prefixes) of common fields that the harness does not read: the
-    definition view hides them. ``tabs`` names the screens of the harness
-    below the Code tab, the first one first. ``commands`` names the chat
-    commands that only this harness has. ``new_agent_order`` sets the
-    order of the harnesses for the New agent button: the available harness
-    with the lowest number is the default (``DescriptorRegistry.default_kind``).
+    definition view hides them. ``shown_fields`` is a whitelist
+    (TASK-210.13): when it is not ``None``, the definition view shows only
+    the rows whose path is in it. Each entry is one exact row path, not a
+    prefix, so a new row stays hidden until the harness reads it. A harness
+    with a whitelist needs no ``hidden_fields``.
+
+    ``tabs`` names the screens of the harness below the Code tab, the first
+    one first. ``commands`` names the chat commands that only this harness
+    has. ``new_agent_order`` sets the order of the harnesses for the New
+    agent button: the available harness with the lowest number is the
+    default (``DescriptorRegistry.default_kind``).
 
     ``settings`` names the harness settings of the kind, in display order
     (TASK-208.4): names of ``HARNESS_SETTINGS``. The surface adds the
@@ -106,6 +112,7 @@ class HarnessDescriptor:
     features: frozenset[Feature] = frozenset()
     definition_fields: frozenset[str] = frozenset()
     hidden_fields: tuple[str, ...] = ()
+    shown_fields: tuple[str, ...] | None = None
     tabs: tuple[str, ...] = ()
     commands: tuple[str, ...] = ()
     new_agent_order: int = 100

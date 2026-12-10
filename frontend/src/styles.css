@@ -4832,6 +4832,21 @@ main.main-chat .chat-thread {
   background: var(--hg-color-primary-tint);
 }
 
+/* The machine screen (TASK-210.13): the chat model panel above the
+ * versions. Its model list scrolls inside the panel. */
+.machine-screen {
+  display: grid;
+  /* minmax(0, 1fr): the column does not grow to the min-content width of
+   * the versions table, so the table scrolls inside its .table-wrap. */
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--hg-space-4);
+}
+
+.machine-model .model-list {
+  max-height: 360px;
+  overflow-y: auto;
+}
+
 /* A slash-command view (TASK-183): a side panel next to the chat in a
  * wide window (SIDE_PANEL_QUERY in screens/chat/views.ts, 1000 px), a
  * full-screen modal in a narrow one. The head stays at the top while the

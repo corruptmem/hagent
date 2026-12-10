@@ -37,7 +37,7 @@ from pydantic_core import PydanticCustomError
 
 from hagent_app.agents.prompts import MAX_PROMPT_CHARS
 from hagent_app.harness.descriptor import DESCRIPTORS, RUNTIME_FIELDS, Feature
-from hagent_app.harness.kinds import DEFAULT_KIND
+from hagent_app.harness.kinds import DEFAULT_KIND, MACHINE
 from hagent_app.providers.cache import CacheLifetime
 from hagent_app.providers.reasoning import ReasoningEffort
 
@@ -1171,6 +1171,16 @@ class AgentDefinition(_Model):
             )
             if getattr(self, path) != default:
                 object.__setattr__(self, path, default)
+        return self
+
+    @model_validator(mode="after")
+    def _machine_assist(self) -> Self:
+        """A machine agent has Assist off (TASK-210.13). The machine
+        harness refuses Assist until Assist is designed for machines, so
+        HA makes no conversation entity for it. A stored ``true`` loads as
+        ``false``."""
+        if self.kind == MACHINE.kind and self.assist.enabled:
+            object.__setattr__(self, "assist", Assist())
         return self
 
     @model_serializer(mode="wrap")

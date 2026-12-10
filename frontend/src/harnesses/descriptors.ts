@@ -60,18 +60,18 @@ export function under(path: string, prefix: string): boolean {
 
 /**
  * True when the definition view shows the field at `path` for an agent of
- * the harness: not a common field that the harness does not read, and not
- * a harness field of another harness.
+ * the harness: not a harness field of another harness, and either in the
+ * whitelist of the harness (`shown_fields`, exact paths, TASK-210.13) or,
+ * without a whitelist, not a common field that the harness does not read.
  */
 export function showsField(
   harness: HarnessDescriptor | undefined,
   path: string,
 ): boolean {
   if (!harness) return true;
-  return (
-    !harness.hidden_fields.some((p) => under(path, p)) &&
-    !harness.other_fields.some((p) => under(path, p))
-  );
+  if (harness.other_fields.some((p) => under(path, p))) return false;
+  if (harness.shown_fields) return harness.shown_fields.includes(path);
+  return !harness.hidden_fields.some((p) => under(path, p));
 }
 
 /**

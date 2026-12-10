@@ -2662,6 +2662,7 @@ kind name.
                          "operator_instructions"],
    "other_fields": ["models.summary"],
    "hidden_fields": ["history", "retrieval", "..."],
+   "shown_fields": null,
    "tabs": ["repository"],
    "commands": ["goal", "plan", "shadow", "live"],
    "new_agent_order": 1,
@@ -2679,6 +2680,7 @@ kind name.
 | `definition_fields` | The harness fields that the kind takes. A definition of the kind cannot set another harness field (422 `definition_invalid`). |
 | `other_fields` | The harness fields of other harnesses. The definition view hides them. |
 | `hidden_fields` | The common fields (paths or path prefixes) that the harness does not read. The definition view hides them. |
+| `shown_fields` | The whitelist of the definition view (TASK-210.13), or `null`. When it is a list, the definition view shows only the rows whose path is in the list. Each entry is one exact row path, not a prefix, and `hidden_fields` is empty. The machine harness has a list: the fields that the machine path reads. The code and pipeline harnesses have `null`. |
 | `tabs` | The screens of the harness below the Code tab, the first one first: `repository`, or `pipeline`, `rules`, `versions` and `workspace`. |
 | `commands` | The chat commands that only this harness has. |
 | `new_agent_order` | The order of the harness for the New agent button. A lower number comes first. |

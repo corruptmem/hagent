@@ -3,6 +3,8 @@
  * versions with their disk use, the revert with the option of the broken
  * version at /mnt/broken, the delete and the removal of /mnt/broken.
  */
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
@@ -222,5 +224,107 @@ describe("the machine screen (TASK-210.7)", () => {
     await open();
     dialog = screen.getByRole("dialog", { name: "Revert the machine" });
     expect(within(dialog).queryByText(/restore failed/)).toBeNull();
+  });
+
+  it("shows the chat model and saves a new one (TASK-210.13)", async () => {
+    const agent = makeAgent();
+    const machine = {
+      ...agent,
+      definition: { ...agent.definition, kind: "machine" },
+    };
+    // The agent as the app stores it: a save changes it.
+    let current: unknown = machine;
+    const { calls } = fakeApi((call) => {
+      const path = call.path.split("?")[0] ?? "";
+      if (path === `/api/agents/${AGENT_ID}` && call.method === "GET")
+        return { status: 200, body: current };
+      if (path === `/api/agents/${AGENT_ID}` && call.method === "PUT") {
+        current = {
+          ...machine,
+          version: machine.version + 1,
+          definition: (call.body as { definition: unknown }).definition,
+        };
+        return { status: 200, body: current };
+      }
+      if (call.method === "GET" && path === `${BASE}/versions`)
+        return { status: 200, body: versions(null) };
+      return undefined;
+    });
+    renderApp(`/agents/${AGENT_ID}/code`);
+    const panel = (await screen.findByRole("heading", { name: "Chat model" }))
+      .parentElement as HTMLElement;
+    const chat = machine.definition.models.chat;
+    expect(panel).toHaveTextContent(`${chat.provider} / ${chat.model}`);
+    await userEvent.click(
+      within(panel).getByRole("button", { name: "Change" }),
+    );
+    const list = await within(panel).findByRole("list", { name: "Models" });
+    // A model with no known price cannot run: the list leaves it out.
+    expect(within(list).queryByText("gpt-6-luna")).toBeNull();
+    await userEvent.click(
+      within(list).getByRole("button", { name: /gpt-6\.2-sol/ }),
+    );
+    expect(
+      await within(panel).findByText("openai / gpt-6.2-sol"),
+    ).toBeVisible();
+    const put = calls.find((c) => c.method === "PUT")?.body as {
+      definition: typeof machine.definition;
+      base_version: number;
+    };
+    expect(put.base_version).toBe(machine.version);
+    expect(put.definition).toEqual({
+      ...machine.definition,
+      models: {
+        ...machine.definition.models,
+        chat: { provider: "openai", model: "gpt-6.2-sol" },
+      },
+    });
+  });
+
+  it("shows the error of a failed catalogue request (TASK-210.13)", async () => {
+    const agent = makeAgent();
+    fakeApi((call) => {
+      const path = call.path.split("?")[0] ?? "";
+      if (call.method === "GET" && path === `/api/agents/${AGENT_ID}`)
+        return {
+          status: 200,
+          body: {
+            ...agent,
+            definition: { ...agent.definition, kind: "machine" },
+          },
+        };
+      if (call.method === "GET" && path === `${BASE}/versions`)
+        return { status: 200, body: versions(null) };
+      if (call.method === "GET" && path === "/api/models/catalogue")
+        return {
+          status: 502,
+          body: {
+            error: { code: "provider_error", message: "catalogue down" },
+          },
+        };
+      return undefined;
+    });
+    renderApp(`/agents/${AGENT_ID}/code`);
+    const panel = (await screen.findByRole("heading", { name: "Chat model" }))
+      .parentElement as HTMLElement;
+    await userEvent.click(
+      within(panel).getByRole("button", { name: "Change" }),
+    );
+    expect(await within(panel).findByRole("alert")).toHaveTextContent(
+      "catalogue down",
+    );
+    expect(within(panel).queryByText("No allowed model matches.")).toBeNull();
+  });
+
+  it("keeps the versions table inside the screen at phone width", () => {
+    // jsdom has no layout. The grid column must not grow to the
+    // min-content width of the table, so the table scrolls inside its
+    // .table-wrap at 360 px (headless Chrome check in TASK-210.13).
+    const css = readFileSync(
+      join(import.meta.dirname, "../../styles.css"),
+      "utf8",
+    );
+    const rule = /\.machine-screen\s*\{([^}]*)\}/.exec(css)?.[1] ?? "";
+    expect(rule).toMatch(/grid-template-columns:\s*minmax\(0,\s*1fr\)/);
   });
 });
