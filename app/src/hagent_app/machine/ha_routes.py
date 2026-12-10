@@ -186,9 +186,10 @@ class HARoutes:
         domain = request.match_info["domain"]
         service = request.match_info["service"]
         wanted = "return_response" in request.query
+        hold = request[HOLD]
         try:
-            raw = await read_body(request, MAX_COMMAND_BYTES)
-            body = await request[HOLD].parse(raw) if raw else {}
+            raw = await read_body(request, hold, MAX_COMMAND_BYTES)
+            body = await hold.parse(raw) if raw else {}
         except BodyError as err:
             return rest_error(err.code, err.message)
         if not isinstance(body, dict):

@@ -1990,7 +1990,7 @@ reports an error. The outer shell reads the state after a stop error.
 | Open channel requests | 256 | channel server | `rate_limited` |
 | Channel request body | 32 MiB on `/llm/...` and `/otel/...`, 4 MiB on each other JSON path and for one HA WebSocket message | channel server | `too_large`; the WebSocket closes |
 | Values of one JSON body | 1,000,000 on `/llm/...`, 100,000 on each other JSON path; 100 levels; 400 characters for one number | channel server | `bad_request` |
-| Memory of the open requests of one agent | 128 MiB (section 18.6). One request alone always fits. | channel server | `rate_limited` |
+| Held bodies of one agent (section 18.6) | 256 MiB for the model calls, 128 MiB for all other requests. One request alone always fits. | channel server | `rate_limited` |
 | Model calls running at the same time | 16 | channel server | `rate_limited` |
 | HA calls | 600 in 60 s | channel server | `rate_limited` |
 | HA WebSocket connections | 32 | channel server | `rate_limited` |
@@ -3122,14 +3122,15 @@ option for each one:
   all channel paths.
 - **Memory of the JSON bodies (TASK-210.31).** `machine/bodies.py` reads the
   JSON body of each channel path, except `/otel/`. It counts the values and
-  the depth before the parse. Each agent has one count of held bytes, with a
-  limit of 128 MiB:
+  the depth before the parse. Each agent has two counts of held bytes: one
+  for its model calls (256 MiB) and one for all other requests (128 MiB). So
+  large open model calls do not stop its HA calls. The rules of a count:
   - A body counts with the bytes that arrived. A parsed command then counts
     with 130 bytes for each value and 4 bytes for each byte of its text,
     until its request ends.
   - Past the limit, a request gets `rate_limited`. A request that is alone
     always fits.
-  - One body of an agent is in the parse at a time.
+  - One body of each count is in the parse at a time.
   - A model call takes its slot before the app reads the body. The app checks
     the call and writes the bytes for the provider. Then it drops the parsed
     body. An open call counts with the bytes for the provider.
@@ -3137,9 +3138,9 @@ option for each one:
 
   A refusal has the error shape of its path. The HA WebSocket sends a result
   message with `success: false` and the ID `null`, because the app does not
-  know the ID before the parse. HA Core does the same for a message with no
-  ID. The app also answers text that is not JSON in this way. A message above
-  4 MiB closes the connection.
+  know the ID before the parse. HA Core gives the same answer to a command
+  with no ID. The app also answers text that is not JSON in this way; HA Core
+  closes the connection. A message above 4 MiB closes the connection.
 
   The paths other than `/llm/` and `/otel/` have a limit of 4 MiB. HA Core
   closes a WebSocket connection that gets a larger message. So the app could
@@ -3160,19 +3161,21 @@ option for each one:
   | `/messages`, `/requests`, `/versions`, `/backup` or `/ports`, 8 MiB of empty lists | 221 to 223 MiB | 0.37 to 0.45 s | 1 MiB (`413`) | 0.00 s |
   | 4 open HA calls of 990,000 values | 294 MiB | 0.24 s | `400` each | 0.01 s |
   | 16 open HA calls of 99,000 values | 115 MiB | 0.10 s | 75 MiB (9 pass, 7 get `429`) | 0.11 s |
-  | 16 unfinished model bodies of 31 MiB | 500 MiB | 0.02 s | 138 MiB (12 get `429`) | 0.02 s |
+  | 16 unfinished model bodies of 31 MiB | 500 MiB | 0.02 s | 264 MiB (8 get `429`) | 0.03 s |
   | 1 open model call of 990,000 values | 84 MiB | 0.28 s | 81 MiB | 0.15 s |
-  | 8 open model calls of 990,000 values | 607 MiB, one fails | 1.1 s | 123 MiB | 0.23 s |
-  | 16 open model calls of 990,000 values | 780 MiB, 3 fail at the cap | 2.3 s | 162 MiB, all pass | 0.15 s |
+  | 8 open model calls of 990,000 values | more than 607 MiB, 1 fails at the cap | 1.1 s | 123 MiB | 0.23 s |
+  | 16 open model calls of 990,000 values | more than 780 MiB, 3 fail at the cap | 2.3 s | 164 MiB, all pass | 0.20 s |
   | 4 open model calls with an image of 20 MiB | 281 MiB | 0.24 s | 142 MiB | 0.07 s |
+  | 16 open model calls with an image of 20 MiB | not measured | not measured | 328 MiB (12 pass, 4 get `429`) | 0.14 s |
   | Model call, one string of 31 MiB, control characters | 129 MiB | 0.70 s | 100 MiB | 0.06 s |
   | The same with one emoji | 189 MiB | 0.48 s | 189 MiB | 0.18 s |
-  | Model call, 31 MiB of emoji | 251 MiB | 0.56 s | 251 MiB | 0.32 s |
+  | Model call, 31 MiB of emoji | 251 MiB | 0.56 s | 250 MiB | 0.32 to 0.42 s |
   | 32 WebSocket messages of 4 MiB, empty lists | 493 MiB | 1.2 s | 172 MiB | 0.11 s |
   | 1 WebSocket message with 170,000 `ping` commands | 47 MiB | 1.7 s | 12 MiB (refused) | 0.01 s |
   | 32 unfinished WebSocket messages of 4 MiB | 197 MiB | 0.07 s | 196 MiB | 0.11 s |
   | `mcp` port, 8 SSE answers of 4 MiB, empty lists | 850 MiB | 1.4 s | 68 MiB (refused) | 0.08 s |
-  | A mix of 80 requests: 32 WebSocket, 4 uploads, 14 model calls, 30 HA calls | not measured | not measured | 419 MiB | 0.25 s |
+  | Gzip body, 4 MiB on the wire and 4 GiB unpacked | 320 MiB | 1.2 s | 9 MiB (`413`) | 0.04 s |
+  | A mix of 80 requests: 32 WebSocket, 4 uploads, 14 model calls, 30 HA calls | not measured | not measured | 658 MiB | 0.66 s |
 
   The cap of the probe was 1.5 GB of address space. Before the change, 256
   open requests could hold 8 GB of unparsed bodies (calculated, not
@@ -3180,7 +3183,14 @@ option for each one:
 
   One string still stops the event loop for the time of its parse or its
   dump, because Python holds the interpreter lock for one string. The longest
-  measured stop is 0.32 s for 31 MiB of emoji.
+  measured stop for one string is 0.42 s, for 31 MiB of emoji.
+
+  The memory of one agent is the sum of these parts: the two counts, one body
+  in the parse for each count, the WebSocket messages that aiohttp holds (at
+  most 4 MiB for each of 32 connections, and its copies), one body on
+  `/otel/`, and the answers of the `mcp` port (8 requests of 8 MiB, and their
+  parsed values). The limits are for each agent. No limit covers all agents
+  together.
 - **WebSocket.** The HA WebSocket has the trace context of its upgrade
   request. Each command on the connection has this context. An agent that
   wants the trace of one turn opens a connection for the turn, or uses the

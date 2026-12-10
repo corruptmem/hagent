@@ -10,9 +10,10 @@ reader of this module:
 3. parses one body of an agent at a time, in a worker thread;
 4. counts the parsed value as held bytes until the request ends.
 
-``Bodies`` holds the count of one agent. A request past the limit gets
-``rate_limited``. A request that is alone always fits, so no legitimate body
-gets a refusal for ever.
+``Bodies`` is one count of one agent. Each agent has two: one for its model
+calls and one for all other requests. So large open model calls do not stop
+its HA calls. A request past the limit gets ``rate_limited``. A request that
+is alone always fits, so no legitimate body gets a refusal for ever.
 
 Each refusal is a ``BodyError``. Each path puts it into its own error shape
 (design-machine section 4).
@@ -38,7 +39,9 @@ MAX_BODY_BYTES = 32 * MIB
 # limit for a WebSocket message.
 MAX_COMMAND_BYTES = 4 * MIB
 MAX_COMMAND_VALUES = 100_000
-# The bytes that the open requests of one agent hold together.
+# The bytes that the open requests of one agent hold together: the model
+# calls, and all other requests.
+MAX_MODEL_HELD_BYTES = 256 * MIB
 MAX_HELD_BYTES = 128 * MIB
 # The memory of one parsed value (measured: 80 to 130 bytes), and the most
 # bytes of memory for one byte of text (a string with one emoji needs 4
@@ -72,7 +75,7 @@ class Hold:
         """Hold ``size`` bytes from now. Raise ``BodyError`` when the agent
         then holds too much."""
         others = self._bodies.held - self.size
-        if size > self.size and others and others + size > MAX_HELD_BYTES:
+        if size > self.size and others and others + size > self._bodies.limit:
             msg = "the open requests of the agent hold too much memory"
             raise BodyError("rate_limited", msg)
         self._bodies.held = others + size
@@ -89,9 +92,10 @@ class Hold:
 
 
 class Bodies:
-    """The held bytes of one agent, and its turn to parse."""
+    """One count of held bytes of an agent, and its turn to parse."""
 
-    def __init__(self) -> None:
+    def __init__(self, limit: int = MAX_HELD_BYTES) -> None:
+        self.limit = limit
         self.held = 0
         # One body of the agent is in the parse at a time. The parse needs
         # more memory than the body and the value together.
@@ -127,6 +131,7 @@ async def _load(
 
 
 BODIES: Final = web.AppKey("bodies", Bodies)
+MODEL_BODIES: Final = web.AppKey("model_bodies", Bodies)
 HOLD: Final = web.RequestKey("hold", Hold)
 
 
@@ -135,12 +140,11 @@ def packed(request: web.Request) -> bool:
     return request.headers.get("Content-Encoding", "identity").lower() != "identity"
 
 
-async def read_body(request: web.Request, max_bytes: int) -> bytearray:
-    """The body of a channel request. The request holds its bytes.
+async def read_body(request: web.Request, hold: Hold, max_bytes: int) -> bytearray:
+    """The body of a channel request. ``hold`` counts its bytes.
 
     It does not use ``request.read``: that function keeps the body until the
     request ends."""
-    hold = request[HOLD]
     too_large = BodyError(
         "too_large", f"the request body is above {max_bytes // MIB} MiB"
     )
@@ -168,5 +172,6 @@ async def read_json(request: web.Request) -> Any:
     """The JSON body of each channel path that is not a model path and not a
     trace path. Raise ``BodyError``; the channel server makes a hagent error
     of it. An empty body is not JSON."""
-    raw = await read_body(request, MAX_COMMAND_BYTES)
-    return await request[HOLD].parse(raw, constants=True)
+    hold = request[HOLD]
+    raw = await read_body(request, hold, MAX_COMMAND_BYTES)
+    return await hold.parse(raw, constants=True)

@@ -34,8 +34,11 @@ from hagent_app.machine.bodies import (
     BODIES,
     HOLD,
     MAX_BODY_BYTES,
+    MAX_MODEL_HELD_BYTES,
+    MODEL_BODIES,
     Bodies,
     BodyError,
+    Hold,
     load,
     packed,
     read_body,
@@ -285,6 +288,7 @@ class ChannelServer:
         app[AGENT] = agent_id
         app[OPEN] = _Count()
         app[BODIES] = Bodies()
+        app[MODEL_BODIES] = Bodies(MAX_MODEL_HELD_BYTES)
         app[MODEL_SLOTS] = asyncio.Semaphore(MAX_MODEL_CALLS)
         app.router.add_get("/self", self._self)
         app.router.add_get("/self/scope", self._self_scope)
@@ -465,7 +469,9 @@ class ChannelServer:
         writer = _Writer(request)
         async with slots:
             try:
-                await relay.send(await self._prepare(request, family, relay), writer)
+                with request.app[MODEL_BODIES].hold() as hold:
+                    prepared = await self._prepare(request, hold, family, relay)
+                    await relay.send(prepared, writer)
             except (BodyError, RelayRefusal) as err:
                 return family_refusal(family, err.code, err.message)
             except Exception:
@@ -485,15 +491,14 @@ class ChannelServer:
 
     @staticmethod
     async def _prepare(
-        request: web.Request, family: Family, relay: ModelRelay
+        request: web.Request, hold: Hold, family: Family, relay: ModelRelay
     ) -> PreparedCall:
-        """Read and check a model call. After it, the request holds only the
+        """Read and check a model call. After it, ``hold`` counts only the
         bytes for the provider. Raise ``BodyError`` or ``RelayRefusal``."""
-        hold, bodies = request[HOLD], request.app[BODIES]
-        raw = await read_body(request, MAX_BODY_BYTES)
+        raw = await read_body(request, hold, MAX_BODY_BYTES)
         # One parsed body of the agent exists at a time. So the turn limits
         # it, and not the held bytes.
-        async with bodies.turn:
+        async with request.app[MODEL_BODIES].turn:
             body = await load(raw, json_text.MAX_VALUES)
             if not isinstance(body, dict):
                 raise BodyError("bad_request", "the body is not an object")

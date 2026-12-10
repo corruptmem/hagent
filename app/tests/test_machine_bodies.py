@@ -26,7 +26,7 @@ from aiohttp import web
 from hagent_app.machine import bodies as bodies_module
 from hagent_app.machine import channel as channel_module
 from hagent_app.machine import endpoint, ha_routes, sse
-from hagent_app.machine.bodies import BODIES, Bodies, BodyError
+from hagent_app.machine.bodies import BODIES, MODEL_BODIES, Bodies, BodyError
 from hagent_app.machine.channel import ChannelServer, ChannelServices
 from helpers.fake_incus import short_dir
 from helpers.providers_env import ProvidersEnv
@@ -80,6 +80,10 @@ class Env:
     @property
     def bodies(self) -> Bodies:
         return self.server._sites[AGENT].runner.app[BODIES]
+
+    @property
+    def models(self) -> Bodies:
+        return self.server._sites[AGENT].runner.app[MODEL_BODIES]
 
     def session(self) -> aiohttp.ClientSession:
         connector = aiohttp.UnixConnector(path=str(self.sock), limit=0)
@@ -240,7 +244,8 @@ async def test_each_path_refuses_a_hostile_body_before_the_parse(
     assert f"more than {values} values" in found[0][1]
     assert "levels deep" in found[1][1]
     assert found[4][1].endswith("the body is not JSON")
-    assert (env.service.calls, env.sent, env.bodies.held) == ([], [], 0)
+    assert (env.service.calls, env.sent) == ([], [])
+    assert env.bodies.held == env.models.held == 0
 
 
 async def test_a_body_that_does_not_unpack_is_a_bad_request(env: Env) -> None:
@@ -307,9 +312,9 @@ async def test_each_websocket_command_has_the_limits(
 
 
 async def test_the_unparsed_bodies_of_one_agent_have_a_limit(
-    env: Env, monkeypatch: pytest.MonkeyPatch
+    env: Env,
 ) -> None:
-    monkeypatch.setattr(bodies_module, "MAX_HELD_BYTES", 2 * MIB)
+    env.bodies.limit = env.models.limit = MIB
     go = asyncio.Event()
 
     async def slow() -> AsyncIterator[bytes]:
@@ -322,7 +327,7 @@ async def test_the_unparsed_bodies_of_one_agent_have_a_limit(
             asyncio.create_task(session.post(URL + CHAT, data=slow())),
             asyncio.create_task(session.post(URL + "/requests", data=slow())),
         ]
-        await wait_until(lambda: env.bodies.held == 2 * MIB)
+        await wait_until(lambda: env.bodies.held == env.models.held == MIB)
         for path in ("/messages", CHAT, "/llm/anthropic/v1/messages", HA_CALL):
             status, body, headers = await env.call("POST", path, b"{}")
             assert status == 429
@@ -332,7 +337,8 @@ async def test_the_unparsed_bodies_of_one_agent_have_a_limit(
         assert (await env.call("GET", "/self", None))[0] == 200
         # A cancelled upload gives its bytes back.
         first[0].cancel()
-        await wait_until(lambda: env.bodies.held == MIB)
+        await wait_until(lambda: env.models.held == 0)
+        assert (await env.call("POST", CHAT, prompt("x")))[0] == 200
         go.set()
         answer = await first[1]
         assert answer.status == 201
@@ -340,10 +346,22 @@ async def test_the_unparsed_bodies_of_one_agent_have_a_limit(
     await wait_until(lambda: env.bodies.held == 0)
 
 
-async def test_a_parsed_command_counts_until_its_request_ends(
-    env: Env, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setattr(bodies_module, "MAX_HELD_BYTES", MIB)
+async def test_large_open_model_calls_leave_the_other_paths_free(env: Env) -> None:
+    raw = prompt("x" * MIB)
+    env.models.limit = env.bodies.limit = 2 * len(raw)
+    env.go.clear()
+    calls = [asyncio.create_task(env.call("POST", CHAT, raw)) for _ in range(2)]
+    await wait_until(lambda: len(env.sent) == 2)
+    assert (await env.call("POST", CHAT, prompt("x")))[0] == 429
+    assert (await env.call("POST", HA_CALL, b'{"entity_id": "light.a"}'))[0] == 200
+    assert (await env.call("POST", "/requests", b"{}"))[0] == 201
+    env.go.set()
+    assert [(await call)[0] for call in calls] == [200, 200]
+    assert env.models.held == 0
+
+
+async def test_a_parsed_command_counts_until_its_request_ends(env: Env) -> None:
+    env.bodies.limit = MIB
     env.service.go.clear()
     # About 1.4 MiB of values. One request alone always fits.
     raw = flood(10_000)
@@ -398,13 +416,13 @@ async def test_16_open_model_calls_hold_no_parsed_body(env: Env) -> None:
         tracemalloc.stop()
     # The provider bytes of 16 calls, and one parsed body at a time.
     held = sum(len(r.content) for r in env.sent)
-    assert env.bodies.held == held
+    assert env.models.held == held
     assert one > 10 * len(raw)
     assert now - before < 2 * held + one
     assert peak - before < 2 * held + 4 * one < 8 * one
     env.go.set()
     assert {(await call)[0] for call in calls} == {200}
-    assert env.bodies.held == 0
+    assert env.models.held == 0
 
 
 async def test_large_normal_model_calls_pass_unchanged(env: Env) -> None:

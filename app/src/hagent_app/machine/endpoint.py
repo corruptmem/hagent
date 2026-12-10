@@ -230,13 +230,15 @@ async def _answer(response: aiohttp.ClientResponse, ident: int, hold: Hold) -> A
         if len(raw) > MAX_MCP_BYTES:
             msg = "the mcp answer is too large"
             raise EndpointError(msg)
-    return await hold.parse(raw)
+    return await hold.parse(raw, constants=True)
 
 
 async def _sse_response(content: aiohttp.StreamReader, ident: int, hold: Hold) -> Any:
     """The JSON-RPC response with ``ident`` in an SSE answer."""
     async for data in read_sse(
-        stream_lines(content), limit=MAX_MCP_BYTES, parse=hold.parse
+        stream_lines(content),
+        limit=MAX_MCP_BYTES,
+        parse=lambda raw: hold.parse(raw, constants=True),
     ):
         if isinstance(data, dict) and data.get("id") == ident:
             return data

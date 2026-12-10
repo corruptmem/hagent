@@ -4,7 +4,7 @@ title: 'Machine channel: limit the memory of each JSON body'
 status: In Progress
 assignee: []
 created_date: '2026-12-10 12:43'
-updated_date: '2026-12-10 14:20'
+updated_date: '2026-12-10 15:26'
 labels:
   - machine
   - security
@@ -47,3 +47,19 @@ The re-review of TASK-210.18 found four more cases:
 7. Split the long string scan of count_values into parts.
 8. Tests for each path, the byte limit, 16 open model calls and normal large model traffic. Measure again. Update design-machine 6 and 18.6, api.md if necessary, and the CHANGELOG fragment.
 <!-- SECTION:PLAN:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Built on branch machine-json-limits. The task stays In Progress for the review and the merge.
+
+- machine/bodies.py reads the JSON body of each channel path except /otel/. It counts the values and the depth before the parse.
+- Each agent has two counts of held bytes: 256 MiB for model calls and 128 MiB for all other requests. One request alone always fits.
+- Paths other than /llm/ and /otel/: 4 MiB, 100,000 values, 100 levels. /llm/ keeps 32 MiB and 1,000,000 values.
+- A model call takes its slot before the read. The relay has prepare and send in place of forward. An open call holds only the provider bytes.
+- HA WebSocket: 32 connections for each agent, 4 MiB for one message.
+- MCP port: 8 open requests for each agent, 100,000 values, 10,000 SSE events. Fixed: the app read only the first part of a large answer.
+- A refused compressed body closes the connection. Before, aiohttp unpacked the rest.
+- Evidence: AC 1 and AC 3 test_each_path_refuses_a_hostile_body_before_the_parse and test_each_websocket_command_has_the_limits. AC 2 test_the_unparsed_bodies_of_one_agent_have_a_limit. AC 4 test_16_open_model_calls_hold_no_parsed_body. All in app/tests/test_machine_bodies.py.
+- Measured values: design-machine section 18.6.
+<!-- SECTION:NOTES:END -->
