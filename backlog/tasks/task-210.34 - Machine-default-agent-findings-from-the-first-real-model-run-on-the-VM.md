@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-10 16:16'
-updated_date: '2026-12-10 16:57'
+updated_date: '2026-12-10 17:37'
 labels:
   - machine
 dependencies: []
@@ -41,6 +41,8 @@ TASK-210.19 AC 2 on the VM (2026-12-10, gpt-5-mini, agent 'Machine AC2 210.19', 
 3. Finding 4: the shell tool points CURL_HOME at a packaged .curlrc that sends TRACEPARENT as the header traceparent. Document the header for other clients. Test with a real curl and in the end-to-end test.
 4. Finding 5: GET chat/timeline takes the cost and model_calls of a machine turn from the app records of the trace of its inbox item.
 5. Docs (3.5, 5.9, 5.11.6, 11, 18.7, api.md), changes/TASK-210.34.md, tests, report.
+
+6. Fix round after the review: a stored version mark for the definition wake (each version since the mark, also after a restart; a version of an approved request gives no wake), the silent end of a reply turn that has text, no repeat of a post_message text, an empty end as a silent end, the curlrc of XDG_CONFIG_HOME, and the limits of AC 4 and AC 5 in the documents.
 <!-- SECTION:PLAN:END -->
 
 ## Implementation Notes
@@ -54,4 +56,13 @@ Built on branch machine-agent-findings. Not merged, not deployed.
 - IMAGE_VERSION is 3: update-agent.sh skips a machine with the same version.
 - Open: build the image, update the VM machine, and check AC 1 to 5 with a real model. Only that run shows if the model uses end_silently.
 - Checks: check-machine-agent (58 tests), the end-to-end test with the real agent process, and the touched app tests pass. The full mise run check did not run.
+
+Fix round after the review (branch machine-agent-findings, not merged, not deployed).
+- Review 1: the table machine_wake_marks holds the last definition version that the app compared. The wake names the fields of each version after the mark, also after a restart of the app.
+- Review 2: a reply turn with a text can end with end_silently. The text is the answer. The model gets no refusal, so it does not write the answer again.
+- Review 3: an approved request puts only request_decision into the inbox (design-machine 11.1). The prompt of the decision names GET /self/scope, because an approval can change more than the granted parts. An edit next to the approval still wakes the agent.
+- Review 4: the agent does not post a final text that is equal to a post_message text of the same turn. For an operator message, reply of the invocation is then null.
+- Review 5, limit of AC 4: only curl and hagent_machine count under the turn with no work of the model. Design-machine 18.7 states it.
+- Review 6, limit of AC 5: GET chat/timeline has no entry for a turn of a request decision, a wake after a definition change or a revert, or an expired question, because these items have no invocation. GET machine/turns has their cost and model calls. docs/api.md states it. No timeline entry was added.
+- Nits: concurrency, on_failure and machine wake nobody, because the agent cannot see them. An empty response ends a turn silently when nobody waits. The shell tool keeps a curlrc in XDG_CONFIG_HOME or ~/.config. A test has a peer item.
 <!-- SECTION:NOTES:END -->
