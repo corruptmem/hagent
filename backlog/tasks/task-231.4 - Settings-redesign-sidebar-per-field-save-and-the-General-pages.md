@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-10 02:51'
-updated_date: '2026-12-10 05:06'
+updated_date: '2026-12-10 05:17'
 labels:
   - frontend
 dependencies: []
@@ -58,4 +58,15 @@ Decisions:
 - Model labels are on the Pricing page. No board shows them.
 
 Open: the schema of hagent/config.yaml does not list the settings that left the UI. On an HA app install, only the API can change them.
+
+Fix round after the review, commit 4eedc231. The task stays In Progress.
+- S1: the docs/design.md change is in the commit.
+- S3: findScope is removed.
+- N1, N2: Notifications shows one error when HA gives no people or no notify services. 'Unknown user' shows only when HA gave the full user list.
+- N3: a row in Prices or Model labels that the card cannot save blocks Save. The reason shows beside Save.
+- N4: two lifetimes fit in 'By lifetime' at 1440 px (measured in a browser). The help text uses the column name.
+- N5: the URL of the Knowledge page stays when the harness descriptors do not load. The page opens after they load (test).
+- npm run check passes: 734 tests.
+
+Open: S2. The HA app schema has no option for the provider routing, the two output limits and the cache lifetime overrides. The operator decides.
 <!-- SECTION:NOTES:END -->
