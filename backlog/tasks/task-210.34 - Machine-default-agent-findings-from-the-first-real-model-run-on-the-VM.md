@@ -1,9 +1,11 @@
 ---
 id: TASK-210.34
 title: 'Machine default agent: findings from the first real-model run on the VM'
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - '@claude'
 created_date: '2026-12-10 16:16'
+updated_date: '2026-12-10 16:16'
 labels:
   - machine
 dependencies: []
