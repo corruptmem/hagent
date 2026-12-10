@@ -1,9 +1,11 @@
 ---
 id: TASK-210.18
 title: 'Machine channel: OpenTelemetry traces from the agent'
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - '@claude'
 created_date: '2026-12-10 01:39'
+updated_date: '2026-12-10 10:51'
 labels:
   - machine
   - observability
