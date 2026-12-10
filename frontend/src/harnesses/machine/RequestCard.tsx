@@ -420,12 +420,14 @@ function GrantEffects({ grant }: { grant: RequestGrant }) {
       {grant.services_narrowed ? (
         <p role="alert">
           The agent can call most services now. After the approval it can call
-          only these: {grant.services_to.join(", ")}.
+          only these: {grant.services_to.join(", ")}. The list does not limit
+          the direct services of its outputs.
         </p>
       ) : grant.level_to === "control" && grant.services_to.length > 0 ? (
         <p>
           The services list limits the agent. It can call only these:{" "}
-          {grant.services_to.join(", ")}.
+          {grant.services_to.join(", ")}. The list does not limit the direct
+          services of its outputs.
         </p>
       ) : null}
       {grant.services_unlimited ? (

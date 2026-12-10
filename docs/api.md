@@ -3413,7 +3413,13 @@ a `request_decision` item into the inbox.
 - The app refuses a subset that opens a part that the subset leaves out.
   The result must not give control of a requested entity or domain that
   the subset does not control, unless the agent controlled it before. The
-  result must not permit a requested service that the subset leaves out.
+  result must not give read access to a requested entity or domain that the
+  subset leaves out, unless the agent could read it before. The result must
+  not permit a requested service that the subset leaves out. When the grant
+  has `services_unlimited`, the app refuses each subset that leaves out a
+  requested service. The services list does not limit an output: the agent
+  can call each direct service of its domain on it, before and after the
+  approval.
 - `dry_run: true` saves nothing. It returns `{"grant": <grant or null>,
   "grant_problem": <problem or null>}` for the subset. `grant_problem` has
   the code `definition_invalid`. Each other error is an error response, as

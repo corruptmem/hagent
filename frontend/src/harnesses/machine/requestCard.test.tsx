@@ -234,7 +234,11 @@ describe("a harness request in the chat (TASK-210.17)", () => {
     );
     renderApp(`/agents/${AGENT_ID}/chat`);
     const view = await card();
-    expect(view.getByText(/only these: script\.morning/)).toBeVisible();
+    expect(
+      view.getByText(
+        /only these: script\.morning\. The list does not limit.*outputs/,
+      ),
+    ).toBeVisible();
     expect(view.getByText(/joins these later: areas kitchen/)).toBeVisible();
   });
 
@@ -259,7 +263,7 @@ describe("a harness request in the chat (TASK-210.17)", () => {
     const view = await card();
     expect(
       view.getByText(
-        /limits the agent.*only these: media_player\.browse_media/,
+        /limits the agent.*only these: media_player\.browse_media\. The list does not limit.*outputs/,
       ),
     ).toBeVisible();
     expect(view.queryByText(/that is not indirect/)).toBeNull();

@@ -1477,10 +1477,21 @@ The chat and the decision:
     A level rise opens the whole current scope, so it can open such a
     part. The check also covers each entity of a requested domain. The
     approval then fails with 400 `bad_request`, and the request stays open.
+  - The result never gives read access to a requested entity or domain that
+    the subset holds neither in `read` nor in `control`, unless the agent
+    could read it before. A domain of the subset gives access to each of
+    its entities. A rise from `none` makes the inputs and the outputs
+    readable. The check also covers each entity of a requested domain. The
+    approval then fails with 400 `bad_request`, and the request stays open.
   - The result never permits a requested service that `subset.services`
     leaves out. At `control`, an empty services list permits each service
-    that is not indirect. The approval then fails with 400 `bad_request`,
-    and the request stays open.
+    that is not indirect. So the app also refuses a subset that leaves out
+    a requested service, direct or indirect, when the approval raises the
+    level to `control` with an empty list (`services_unlimited`). The
+    approval then fails with 400 `bad_request`, and the request stays open.
+    An output is an exception: the agent can call each direct service of
+    its domain on it, with any services list. The agent had this access
+    before the approval.
   - A subset that holds the whole request at the requested level is a
     full approval: the state is `approved`.
 - **Approve.** The app saves the grant as a new definition version
@@ -2761,15 +2772,30 @@ option for each one:
   that the operator refused or granted for read only. When a level rise or
   a domain of the subset would give it, the approval fails with 400
   `bad_request`. A part that the agent controlled before is no problem: an
-  approval takes nothing away. An output counts as controlled before.
+  approval takes nothing away. An output counts as controlled before,
+  unless its domain is indirect (for example `script`). The outputs never
+  permit an indirect service, so control of such an output is new.
+- **Refused read access.** An approval never gives read access to a
+  requested part that the operator refused for read and for control. Two
+  cases would give it: a domain of the subset that holds a refused entity,
+  and a rise from `none` that makes an input or an output readable. The
+  approval then fails with 400 `bad_request`. A part that the agent could
+  read before is no problem.
 - **Refused services.** A subset that leaves out a requested service fails
   with 400 `bad_request` when the agent could call the service after the
   approval. This also applies when the agent could call the service
   before, because the subset can add an entity for it. The operator can
-  then allow the service, or allow less access.
+  then allow the service, or allow less access. A refused indirect service
+  stays closed with an empty list, but the empty list permits each direct
+  service. So the app also refuses the subset when the approval has
+  `services_unlimited`.
+- **Services on outputs.** The services list does not limit the direct
+  services on an output. The agent can call them before and after each
+  approval, also when the operator refused the service.
 - **A services list from `read`.** The app keeps the list after a rise to
   `control`. An empty list would permit each direct service, and nobody
-  approved that. The card says that the list limits the agent.
+  approved that. The card says that the list limits the agent, except for
+  its outputs.
 - **Check of the whole definition.** An approval that fails because of
   another field of the definition fails, and the request stays open. An
   approval skips no check and repairs no other field. The card and the dry

@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-10 01:38'
-updated_date: '2026-12-10 06:02'
+updated_date: '2026-12-10 10:54'
 labels:
   - machine
   - security
@@ -49,4 +49,6 @@ Build the harness request interface of ADR docs/decisions/2026-12-10-split-the-m
 Built the harness requests on the branch machine-requests. The channel has /requests. The management API has the list, approve and deny routes. Only the management API holds the object that decides a request. One transaction saves the version, the request state, the unpin and the inbox item. The chat shows a card with Approve, Deny and a choice of parts. design-machine.md section 18.5 lists the points where the spec was silent. The touched tests, ruff, mypy and npm run check pass. The full mise run check and a look in a browser are open.
 
 Fix round after the review. Merged main into the branch. A partial approval now fails with bad_request when the result gives control of a requested part that the operator refused (B1), or permits a requested service that the operator refused (B2). The grant has services_unlimited, and the card shows it for each rise to control with an empty services list. A decided card shows what the operator granted and what not (S1). The app refuses a lone surrogate in the reason or the note (N1). The card and the dry run make the outside check of the definition and show grant_problem (N2). The app refuses a request with only services at the level none (N3). base_version is required for an approval (N5). design-machine.md section 18.5 holds the answers to the three builder questions. The touched tests, ruff, mypy and npm run check pass. The full mise run check and a look in a browser are open.
+
+Second fix round after the re-review. The app refuses a subset that leaves out a requested service, direct or indirect, when the grant has services_unlimited (R1). The app refuses a subset when a requested part that the subset gives neither for read nor for control becomes readable, and the agent could not read it before (R2). An output of an indirect domain does not count as controlled before, and newly_controllable lists it (R3). The documents and the card say that the services list does not limit the direct services of an output (R4). Each rule has tests. One test goes through the channel and proves that the refused call never reaches HA (R5). The touched tests, ruff, strict mypy and npm run check pass. The full mise run check and a look in a browser are open.
 <!-- SECTION:NOTES:END -->

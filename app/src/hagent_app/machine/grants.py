@@ -21,8 +21,10 @@ to an empty list takes the other services away. The grant says so
 approval. A level rise with an empty list permits each service that is not
 indirect (``services_unlimited``).
 
-A partial approval never opens a part that the operator refused: ``merge``
-compares the result with the whole request (``_check_refused``).
+A partial approval never opens a part that the operator refused, for read
+or for control: ``merge`` compares the result with the whole request
+(``_check_refused``). The services list does not limit the direct services
+on an output, which the agent can call before and after each approval.
 """
 
 from __future__ import annotations
@@ -554,7 +556,7 @@ def _risen(
     if targets and view.known is None:
         raise _unavailable()
     entities = base.entity_set(view.known or ())
-    return tuple(sorted(entities - set(definition.outputs))), targets
+    return tuple(sorted(entities - _direct_outputs(definition.outputs))), targets
 
 
 def merge(
@@ -570,8 +572,9 @@ def merge(
     Return the grant and the new definition. Raise
     ``DefinitionInvalidError`` when the definition has no place for a part,
     and ``RequestError``: ``bad_request`` when the result would open a part
-    of the request that the operator refused or granted for read only,
-    ``ha_unavailable`` when the app cannot resolve the current scope."""
+    of the request that the operator refused or granted for read only, or
+    all direct services in place of a refused one; ``ha_unavailable`` when
+    the app cannot resolve the current scope."""
     assert access.level is not None  # noqa: S101 - a granted part has a level
     ha = definition.tools.ha
     if ha.level == "admin":
@@ -630,7 +633,7 @@ def merge(
     )
     merged = _apply(definition, grant)
     after = agent_scope(merged, view.snapshot)
-    _check_refused(asked, access, before, after)
+    _check_refused(asked, access, before, after, unlimited=grant.services_unlimited)
     _check_result(access, after)
     return grant, merged
 
@@ -654,41 +657,72 @@ def _apply(definition: AgentDefinition, grant: Grant) -> AgentDefinition:
         raise DefinitionInvalidError(msg, details) from err
 
 
+def _direct_outputs(outputs: Iterable[str]) -> frozenset[str]:
+    """The outputs that the agent controls at each level. The outputs never
+    permit an indirect service, so an output of an indirect domain is not
+    one of them."""
+    return frozenset(e for e in outputs if domain_of(e) not in INDIRECT_DOMAINS)
+
+
+def _opened_part(
+    asked: Access, granted: Targets, before: ResolvedScope, after: ResolvedScope
+) -> str | None:
+    """The first requested part that ``granted`` does not name, and that
+    ``after`` holds and ``before`` does not."""
+
+    def opened(entity: str) -> bool:
+        return (
+            entity not in granted.entities
+            and after.contains(entity)
+            and not before.contains(entity)
+        )
+
+    for entity in (*asked.read.entities, *asked.control.entities):
+        if opened(entity):
+            return repr(entity)
+    for domain in (*asked.read.domains, *asked.control.domains):
+        if domain in granted.domains:
+            continue
+        if _has_domain(after, domain) and not _has_domain(before, domain):
+            return f"the domain {domain!r}"
+        # The scope can hold single entities of the domain, also from an
+        # area, a device or a label.
+        for entity in sorted(after.entities):
+            if domain_of(entity) == domain and opened(entity):
+                return f"{entity!r} of the domain {domain!r}"
+    return None
+
+
 def _refused_control(
     asked: Access, access: Access, before: AgentScope, after: AgentScope
 ) -> str | None:
     """The first part of the request that the approval does not control, but
     that the result makes controllable. The agent could not control it
-    before. An output counts as controlled before."""
+    before. An output of a direct domain counts as controlled before."""
+    controlled = replace(
+        before.control,
+        entities=before.control.entities | _direct_outputs(before.outputs),
+    )
+    return _opened_part(asked, access.control, controlled, after.control)
 
-    def opened(entity: str) -> bool:
-        return (
-            after.control.contains(entity)
-            and not before.control.contains(entity)
-            and entity not in before.outputs
-        )
 
-    granted = access.control
-    for entity in (*asked.read.entities, *asked.control.entities):
-        if entity not in granted.entities and opened(entity):
-            return repr(entity)
-    for domain in (*asked.read.domains, *asked.control.domains):
-        if domain in granted.domains:
-            continue
-        if _has_domain(after.control, domain) and not _has_domain(
-            before.control, domain
-        ):
-            return f"the domain {domain!r}"
-        # The scope can hold single entities of the domain, also from an
-        # area, a device or a label.
-        for entity in sorted(after.control.entities):
-            if (
-                domain_of(entity) == domain
-                and entity not in granted.entities
-                and opened(entity)
-            ):
-                return f"{entity!r} of the domain {domain!r}"
-    return None
+def _refused_read(
+    asked: Access, access: Access, before: AgentScope, after: AgentScope
+) -> str | None:
+    """The first part of the request that the approval gives neither for
+    read nor for control, but that the result makes readable. The agent
+    could not read it before. At ``none`` it can read nothing, also not its
+    inputs and outputs."""
+    given = Targets(
+        (*access.read.entities, *access.control.entities),
+        (*access.read.domains, *access.control.domains),
+    )
+    return _opened_part(
+        asked,
+        given,
+        before.read if before.can_read else NOTHING,
+        after.read if after.can_read else NOTHING,
+    )
 
 
 def _permits_service(scope: AgentScope, name: str) -> bool:
@@ -699,15 +733,22 @@ def _permits_service(scope: AgentScope, name: str) -> bool:
 
 
 def _check_refused(
-    asked: Access, access: Access, before: AgentScope, after: AgentScope
+    asked: Access,
+    access: Access,
+    before: AgentScope,
+    after: AgentScope,
+    *,
+    unlimited: bool,
 ) -> None:
     """The result opens no part of the request that the operator refused or
     granted for read only. Raise ``bad_request``.
 
     A level rise gives control of the whole current scope, and an empty
     services list at ``control`` permits each service that is not indirect.
-    So a refusal of one part can have no effect, or open more than the full
-    approval. The app then refuses the subset."""
+    A domain of the subset, or a rise from ``none``, can make a refused part
+    readable. So a refusal of one part can have no effect, or open more than
+    the full approval. The app then refuses the subset. ``unlimited`` is
+    ``services_unlimited`` of the grant."""
     opened = _refused_control(asked, access, before, after)
     if opened is not None:
         msg = (
@@ -716,12 +757,30 @@ def _check_refused(
             "allows, gives it. Allow control of it too, or allow less control"
         )
         raise _bad(msg)
+    opened = _refused_read(asked, access, before, after)
+    if opened is not None:
+        msg = (
+            f"the approval would give read access to {opened}, which it does "
+            "not allow. A domain that the approval allows, or a rise from the "
+            "level none, gives it. Allow read access to it too, or allow less"
+        )
+        raise _bad(msg)
     for name in asked.services:
-        if name not in access.services and _permits_service(after, name):
+        if name in access.services:
+            continue
+        if _permits_service(after, name):
             msg = (
                 f"the approval does not allow the service {name!r}, but the agent "
                 "could still call it after the approval. Allow the service too, "
                 "or allow less access"
+            )
+            raise _bad(msg)
+        if unlimited:
+            msg = (
+                f"the approval does not allow the service {name!r}, so the "
+                "services list would be empty. The agent could then call each "
+                "service that is not indirect. Allow the service too, or allow "
+                "less access"
             )
             raise _bad(msg)
 

@@ -460,6 +460,172 @@ def test_a_refused_service_never_opens_all_services(current: str | None) -> None
     assert "lock.lock" in err.value.message
 
 
+@pytest.mark.parametrize("current", [None, "read"])
+@pytest.mark.parametrize("allowed", [(), ("script.turn_on",)])
+def test_a_refused_indirect_service_never_opens_the_direct_services(
+    current: str | None, allowed: tuple[str, ...]
+) -> None:
+    """Review R1: the empty list does not permit script.turn_on, but it
+    permits each direct service."""
+    definition_now = (
+        _def()
+        if current is None
+        else _def(tools__ha=_scope(current, entities=["light.kitchen"]))
+    )
+    control = {"entities": ["lock.front"]}
+    asked = _access("control", control=control, services=["script.turn_on"])
+    subset = grants.parse_subset(
+        _ha("control", control=control, services=list(allowed)), asked
+    )
+    if not allowed:
+        with pytest.raises(RequestError) as err:
+            grants.merge(asked, subset, definition_now, 1, _view())
+        assert err.value.code == "bad_request"
+        assert "script.turn_on" in err.value.message
+        return
+    _, merged = grants.merge(asked, subset, definition_now, 1, _view())
+    assert merged.tools.ha.services == allowed
+    assert not service_permitted(merged.tools.ha.services, "lock", "unlock")
+
+
+def test_one_refused_service_next_to_an_allowed_one_is_no_problem() -> None:
+    """The list has an entry, so it limits the agent."""
+    control = {"entities": ["lock.front"]}
+    asked = _access(
+        "control", control=control, services=["lock.lock", "script.turn_on"]
+    )
+    subset = grants.parse_subset(
+        _ha("control", control=control, services=["lock.lock"]), asked
+    )
+    grant, merged = grants.merge(asked, subset, _def(), 1, _view())
+    assert not grant.services_unlimited
+    assert merged.tools.ha.services == ("lock.lock",)
+
+
+@pytest.mark.parametrize(
+    ("current", "asked", "subset", "name"),
+    [
+        # A refused entity in a domain that the subset allows for read.
+        (
+            {},
+            _ha(read={"entities": ["lock.front"], "domains": ["lock"]}),
+            _ha(read={"domains": ["lock"]}),
+            "lock.front",
+        ),
+        (
+            {"tools__ha": _scope("read", entities=["light.hall"])},
+            _ha(read={"entities": ["lock.front"], "domains": ["lock"]}),
+            _ha(read={"domains": ["lock"]}),
+            "lock.front",
+        ),
+        # The same with a request of control.
+        (
+            {},
+            _ha("control", control={"entities": ["lock.front"], "domains": ["lock"]}),
+            _ha(read={"domains": ["lock"]}),
+            "lock.front",
+        ),
+        # A rise from none makes an output or an input readable.
+        (
+            {"outputs": ["lock.front"]},
+            _ha(read={"entities": ["lock.front", "script.morning"]}),
+            _ha(read={"entities": ["script.morning"]}),
+            "lock.front",
+        ),
+        (
+            {"inputs": {"entities": ["lock.front"], "devices": []}},
+            _ha(read={"entities": ["lock.front", "script.morning"]}),
+            _ha(read={"entities": ["script.morning"]}),
+            "lock.front",
+        ),
+        # The same for an entity of a refused domain.
+        (
+            {"inputs": {"entities": ["lock.front"], "devices": []}},
+            _ha(read={"entities": ["script.morning"], "domains": ["lock"]}),
+            _ha(read={"entities": ["script.morning"]}),
+            "lock.front",
+        ),
+        (
+            {"inputs": {"entities": ["lock.front"], "devices": []}},
+            _ha("control", control={"entities": ["light.hall"], "domains": ["lock"]}),
+            _ha("control", control={"entities": ["light.hall"]}),
+            "lock.front",
+        ),
+    ],
+)
+def test_an_approval_never_gives_read_access_to_a_refused_part(
+    current: Any, asked: Any, subset: Any, name: str
+) -> None:
+    """Review R2."""
+    definition_now = _def(**current)
+    request = grants.parse_access(asked)
+    granted = grants.parse_subset(subset, request)
+    with pytest.raises(RequestError) as err:
+        grants.merge(request, granted, definition_now, 1, _view())
+    assert err.value.code == "bad_request"
+    assert "read access" in err.value.message
+    assert name in err.value.message
+    # The full approval works.
+    _, merged = grants.merge(request, request, definition_now, 1, _view())
+    scope = agent_scope(merged, snapshot())
+    assert scope.can_read
+    assert scope.read.contains(name)
+
+
+def test_a_refused_part_that_the_agent_read_before_is_no_problem() -> None:
+    """The operator gave the read access by hand after the request."""
+    asked = _access(read={"entities": ["light.hall", "lock.front"]})
+    granted = grants.parse_subset(_ha(read={"entities": ["light.hall"]}), asked)
+    current = _def(tools__ha=_scope("read", entities=["lock.front"]))
+    grant, _ = grants.merge(asked, granted, current, 1, _view())
+    assert grant.scope_add.entities == ("light.hall",)
+
+
+def test_a_single_entity_of_a_refused_domain_is_no_problem() -> None:
+    asked = _access(read={"entities": ["light.hall"], "domains": ["light"]})
+    granted = grants.parse_subset(_ha(read={"entities": ["light.hall"]}), asked)
+    _, merged = grants.merge(asked, granted, _def(), 1, _view())
+    read = agent_scope(merged, snapshot()).read
+    assert read.contains("light.hall")
+    assert not read.contains("light.bedroom")
+
+
+def test_an_output_of_an_indirect_domain_is_not_controlled_before() -> None:
+    """Review R3: the outputs never permit an indirect service. So the rise
+    gives new control of the script."""
+    current = _def(
+        tools__ha=_scope("read", entities=["script.morning"]),
+        outputs=["script.morning"],
+    )
+    for script in ({"domains": ["script"]}, {"entities": ["script.morning"]}):
+        control = {"entities": ["lock.front"]}
+        both = {**script, "entities": ["lock.front", *script.get("entities", [])]}
+        asked = _access("control", control=both, services=["script.turn_on"])
+        subset = grants.parse_subset(
+            _ha("control", control=control, services=["script.turn_on"]), asked
+        )
+        with pytest.raises(RequestError) as err:
+            grants.merge(asked, subset, current, 1, _view())
+        assert err.value.code == "bad_request"
+        assert "control of 'script.morning'" in err.value.message
+        grant, _ = grants.merge(asked, asked, current, 1, _view())
+        assert grant.newly_controllable == ("script.morning",)
+
+
+def test_an_output_of_a_direct_domain_counts_as_controlled_before() -> None:
+    current = _def(
+        tools__ha=_scope("read", entities=["light.hall"]), outputs=["light.hall"]
+    )
+    asked = _access(
+        "control", control={"entities": ["lock.front"], "domains": ["light"]}
+    )
+    subset = grants.parse_subset(
+        _ha("control", control={"entities": ["lock.front"]}), asked
+    )
+    grant, _ = grants.merge(asked, subset, current, 1, _view())
+    assert grant.newly_controllable == ()
+
+
 def test_a_refused_service_stays_out_of_a_list_with_entries() -> None:
     asked = _access(
         "control",

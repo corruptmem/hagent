@@ -612,6 +612,30 @@ async def test_a_refused_service_never_reaches_ha(env: Env) -> None:
     assert len(env.h.ha.commands_of("call_service")) == 1
 
 
+async def test_a_refused_indirect_service_never_opens_ha(env: Env) -> None:
+    """Review R1: without script.turn_on the list is empty, and an empty
+    list at control permits lock.unlock."""
+    agent = await env.agent(READ_LOCK)
+    control = {"entities": ["lock.front"]}
+    found = await env.ask(
+        agent, level="control", control=control, services=["script.turn_on"]
+    )
+    part = {"level": "control", "control": control}
+    for dry_run in (True, False):
+        status, body = await env.decide(
+            agent, found, "approve", subset=part, dry_run=dry_run
+        )
+        assert (status, body["error"]["code"]) == (400, "bad_request")
+        assert "script.turn_on" in body["error"]["message"]
+    assert (await env.current(agent)).version == 1
+    assert await env.service(agent, "lock.unlock", "lock.front") == 403
+    assert env.ha_calls() == []
+    # The full approval keeps the direct services closed too.
+    assert (await env.decide(agent, found, "approve"))[0] == 200
+    assert await env.service(agent, "lock.unlock", "lock.front") == 403
+    assert env.ha_calls() == []
+
+
 async def test_an_approval_needs_the_base_version(env: Env) -> None:
     agent = await env.agent()
     found = await env.ask(agent, read={"entities": ["light.hall"]})
