@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-10 17:48'
-updated_date: '2026-12-10 20:23'
+updated_date: '2026-12-10 20:29'
 labels:
   - machine
 dependencies: []
@@ -72,4 +72,6 @@ Nits: an error of the cleanup goes only to the log. A drop after the close start
 AC 1 (the lead changes the text): model bodies 25 ms at most. HA commands and messages of 4 MiB 97 ms at most, with a target of 100 ms. JSON traces: 47 to 57 ms when one agent sends 8 MiB of text again and again (before: 243 ms), and 61 ms for 489,000 empty events. So the traces do not meet 50 ms in each run. The cause for the texts is the switch interval of Python (5 ms). With 1 ms, the probe gave 19 to 32 ms. The setting changes the full app, so it needs a decision of the lead.
 AC 3: section 18.6 states the risk of a crash in C code. The comment in machine/config.py names the 400 MiB of the parsed body.
 No test started the worker in the full app image.
+
+2026-12-10 builder, correction of the note above: the test compares 45 forms and not 42. More runs of the probe changed one result: 16 HA calls at a time with 99,000 empty lists gave 78, 87, 93 and 129 ms. So this row does not meet 100 ms in each run. The cause is a garbage collection of the full app (70 to 123 ms). The other HA rows and /messages gave at most 63 ms.
 <!-- SECTION:NOTES:END -->

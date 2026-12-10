@@ -3491,31 +3491,34 @@ option for each one:
   request, one request at a time. The longest delay fell from 239 to 21 ms for the
   long texts. It is 45 ms for 490,000 empty events.
 
-  The other paths do not use the worker. Each row has the longest delay of all
-  runs. The median is from the first run:
+  The other paths do not use the worker. "After" is the state after the review
+  fixes. It has the median of the first run and the maximum of all runs:
 
-  | Requests | Delay before | Delay after | Call after | Cause |
-  |---|---|---|---|---|
-  | `/otel/`, JSON text with 8 MiB of DEL (5 runs) | 5.6 / 243 ms | 5.6 / 57 ms | 13 / 80 ms | See below. The maximum of a run was 47 to 57 ms. |
-  | `/otel/`, JSON text with 8 MiB of ASCII | not measured | 3.0 / 51 ms | 6.8 / 52 ms | The same. |
-  | `/otel/`, JSON with 489,000 empty events | not measured | 5.3 / 61 ms | 11 / 59 ms | A garbage collection of the full app. |
-  | 16 HA calls at a time, 99,000 empty lists | 5.6 / 72 ms | 7.1 / 97 ms | 11 / 96 ms | The values must be in the app. They start a garbage collection of the full app (70 to 95 ms). |
-  | 4 HA calls at a time, 4 MiB of DEL | 30 / 73 ms | 19 / 60 ms | 24 / 91 ms | The parse and the dump of a text of 4 MiB, some calls in a row. |
-  | 4 HA calls at a time, 4 MiB of base64 | 16 / 47 ms | 20 / 55 ms | 23 / 78 ms | The same. |
-  | 4 calls of `/messages` at a time, 4 MiB of DEL | 6.9 / 40 ms | 9.6 / 59 ms | 8.0 / 70 ms | The parse. |
-  | 8 HA WebSockets, 4 MiB of DEL | not measured | 29 / 66 ms | 46 / 117 ms | The parse and the dump. |
+  | Requests | Runs | Delay before | Delay after | Call after | Cause |
+  |---|---|---|---|---|---|
+  | `/otel/`, JSON text with 8 MiB of DEL | 5 | 5.6 / 243 ms | 5.6 / 57 ms | 13 / 80 ms | See below. The maximum of one run was 47 to 57 ms. |
+  | `/otel/`, JSON text with 8 MiB of ASCII | 2 | not measured | 3.0 / 51 ms | 6.8 / 52 ms | The same. |
+  | `/otel/`, JSON with 489,000 empty events | 2 | not measured | 5.3 / 61 ms | 11 / 59 ms | A garbage collection of the full app. |
+  | 16 HA calls at a time, 99,000 empty lists | 4 | 5.6 / 72 ms | 7.1 / 129 ms | 11 / 136 ms | The values must be in the app. They start a garbage collection of the full app (70 to 123 ms). |
+  | 4 HA calls at a time, 4 MiB of DEL | 3 | 30 / 73 ms | 19 / 60 ms | 24 / 91 ms | The parse and the dump of a text of 4 MiB, some calls in a row. |
+  | 4 HA calls at a time, 4 MiB of base64 | 3 | 16 / 47 ms | 20 / 55 ms | 23 / 69 ms | The same. |
+  | 4 calls of `/messages` at a time, 4 MiB of DEL | 3 | 6.9 / 40 ms | 9.6 / 59 ms | 8.0 / 70 ms | The parse. |
+  | 8 HA WebSockets, 4 MiB of DEL | 4 | not measured | 29 / 63 ms | 46 / 119 ms | The parse and the dump. |
 
-  The delay meets the target for the model bodies, the HA commands and the
-  messages. The call time of another agent passed 100 ms for the WebSockets
-  (117 ms): one call needs more than one turn of the event loop.
+  The delay meets the target for the model bodies, for the messages and for the HA
+  commands with a long text. Two kinds of requests do not meet it in each run:
 
-  The JSON traces pass their target by up to 11 ms when one agent sends 8 MiB again
-  and again. The cause for the texts is the switch interval of Python. A thread
-  that computes gives the lock to the event loop after 5 ms, and one turn of the
-  event loop can ask for the lock several times. With an interval of 1 ms, the same
-  probe gave 19 to 32 ms (4 runs). This setting changes the full app, so
-  TASK-210.35 does not change it. The env file of each machine sets protobuf, so
-  only an agent that selects JSON can cause this delay.
+  - **HA calls with 99,000 values.** The maximum of one run was 78, 87, 93 and
+    129 ms. The cause is one garbage collection of the full app. This change does
+    not touch the parse of these calls.
+  - **JSON traces**, when one agent sends them again and again. Text passes the
+    target by up to 7 ms, and empty events pass it by up to 11 ms. The cause for
+    the text is the switch interval of Python. A thread that computes gives the
+    lock to the event loop after 5 ms, and one turn of the event loop can ask for
+    the lock several times. With an interval of 1 ms, the same probe gave 19 to
+    32 ms (4 runs). This setting changes the full app, so TASK-210.35 does not
+    change it. The env file of each machine sets protobuf, so only an agent that
+    selects JSON can cause this delay.
 
   The probe of the HA calls has no audit row and no scope check, so a real call
   needs more time.

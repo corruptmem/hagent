@@ -11,6 +11,6 @@
   real size for the limit of 4 MiB. Before, the app counted up to 6 bytes for one
   byte and refused such a command too early.
 - Machine agents: a trace request with 8 MiB of JSON no longer stops the app for
-  0.2 s. The longest measured stop is now 61 ms.
+  0.2 s. The longest measured stop is now 57 ms.
 - When the second Python interpreter does not start, the large model requests
   still work. The log then has one warning, and a large request can delay events.
