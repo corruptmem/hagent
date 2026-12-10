@@ -1,6 +1,7 @@
 import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
+import { keys } from "../../api/queries";
 import type { SettingsResponse } from "../../api/types";
 import { fakeApi, type Call } from "../../test/fakeApi";
 import { renderApp } from "../../test/render";
@@ -446,6 +447,7 @@ describe("settings", () => {
       "openrouter:vendor/m",
     );
     // A row with a key needs a tier or a note.
+    expect(screen.getByText("Row 2 needs a tier or a note.")).toBeVisible();
     expect(
       screen.getByRole("button", { name: "Save: Model labels" }),
     ).toBeDisabled();
@@ -461,7 +463,7 @@ describe("settings", () => {
       screen.getByText(
         "Two rows have the model openai:gpt-6-luna. Remove one.",
       ),
-    ).toHaveAttribute("role", "alert");
+    ).toBeVisible();
     expect(
       screen.getByRole("button", { name: "Save: Model labels" }),
     ).toBeDisabled();
@@ -801,6 +803,44 @@ describe("settings sidebar", () => {
     expect(router.state.location.href).toBe(to);
   });
 
+  it("keeps the page that needs the descriptors when they do not load", async () => {
+    let broken = true;
+    settingsApi((call) =>
+      call.path === "/api/harnesses" && broken
+        ? {
+            status: 500,
+            body: { error: { code: "internal", message: "no harnesses" } },
+          }
+        : undefined,
+    );
+    const { router, queryClient } = renderApp("/settings/code/knowledge");
+    expect(await screen.findByRole("alert")).toHaveTextContent("no harnesses");
+    expect(router.state.location.pathname).toBe("/settings/code/knowledge");
+    broken = false;
+    await queryClient.refetchQueries({ queryKey: keys.harnesses });
+    expect(
+      await screen.findByRole("link", { name: "Knowledge", current: "page" }),
+    ).toBeVisible();
+    expect(router.state.location.pathname).toBe("/settings/code/knowledge");
+    expect(screen.queryByText(/no harnesses/)).toBeNull();
+  });
+
+  it("redirects an unknown page when the descriptors do not load", async () => {
+    settingsApi((call) =>
+      call.path === "/api/harnesses"
+        ? {
+            status: 500,
+            body: { error: { code: "internal", message: "no harnesses" } },
+          }
+        : undefined,
+    );
+    const { router } = renderApp("/settings/code/unknown");
+    expect(
+      await screen.findByLabelText("Harness budget (USD per day)"),
+    ).toBeVisible();
+    expect(router.state.location.pathname).toBe("/settings/code/budget");
+  });
+
   it("shows the theme when the settings do not load", async () => {
     settingsApi((call) =>
       call.path === "/api/settings"
@@ -924,6 +964,50 @@ describe("general settings", () => {
             },
           },
           genai_prices_auto_update: true,
+        },
+      ]);
+    });
+  });
+
+  it("tells why it cannot save a row", async () => {
+    const api = settingsApi((call) =>
+      call.method === "PATCH" ? ok(makeSettings()) : undefined,
+    );
+    await openSettings("general", "pricing");
+    const prices = card("Prices");
+    const save = prices.getByRole("button", { name: "Save: Prices" });
+    const reason = () =>
+      document.querySelector(".setting-card-foot [role=status]")?.textContent;
+    await userEvent.click(prices.getByRole("button", { name: "Add override" }));
+    // An empty row is not a problem.
+    expect(reason()).toBe("");
+    await userEvent.type(prices.getByLabelText("Input 1"), "3");
+    expect(reason()).toBe("Row 1 has no model.");
+    expect(save).toBeDisabled();
+    await userEvent.type(prices.getByLabelText("Model 1"), "openai:m1");
+    expect(reason()).toBe("");
+    expect(save).toBeEnabled();
+    const lifetimes = prices.getByLabelText("By lifetime 1");
+    for (const wrong of ["12h", "12h=x", "12h=5, 30m"]) {
+      await userEvent.clear(lifetimes);
+      await userEvent.type(lifetimes, wrong);
+      expect(reason()).toBe("Row 1: write each lifetime as 12h=5.");
+      expect(save).toBeDisabled();
+    }
+    await userEvent.clear(lifetimes);
+    await userEvent.type(lifetimes, "12h=5");
+    await userEvent.click(prices.getByRole("button", { name: "Add override" }));
+    await userEvent.type(prices.getByLabelText("Model 2"), "openai:m1");
+    expect(reason()).toBe("Two rows have the model openai:m1. Remove one.");
+    expect(save).toBeDisabled();
+    await userEvent.clear(prices.getByLabelText("Model 2"));
+    await userEvent.click(save);
+    await waitFor(() => {
+      expect(patches(api)).toEqual([
+        {
+          price_overrides: {
+            "openai:m1": { input: 3, cache_write_lifetimes: { "12h": 5 } },
+          },
         },
       ]);
     });
@@ -1181,8 +1265,13 @@ describe("notification targets", () => {
   const SERVICE_USER = "c".repeat(32);
   const GONE = "d".repeat(32);
 
-  function targetsApi(pin_notify: unknown = null) {
+  function targetsApi(
+    pin_notify: unknown = null,
+    extra: (call: Call) => unknown = () => undefined,
+  ) {
     return settingsApi((call) => {
+      const special = extra(call);
+      if (special) return special;
       if (call.path === "/api/ha/users")
         return ok({
           source: "auth",
@@ -1268,6 +1357,66 @@ describe("notification targets", () => {
     });
   });
 
+  const failed = {
+    status: 500,
+    body: { error: { code: "internal", message: "broken" } },
+  };
+  const NO_USERS = ok({
+    source: null,
+    reason: "HA is not connected",
+    users: [],
+  });
+  const NO_SERVICES = ok({ stale: true, services: [] });
+
+  it.each([
+    ["both lists", NO_USERS, NO_SERVICES, /its people or notify services/],
+    ["the people", NO_USERS, undefined, /its people now/],
+    ["the services", undefined, NO_SERVICES, /its notify services now/],
+    ["failed requests", failed, failed, /its people or notify services/],
+  ])("shows one error without %s", async (_, users, services, text) => {
+    targetsApi({ users: [GONE], services: [] }, (call) =>
+      call.path === "/api/ha/users"
+        ? users
+        : call.path === "/api/ha/notify-services"
+          ? services
+          : undefined,
+    );
+    await openSettings("general", "notifications");
+    expect(screen.getAllByRole("alert")).toHaveLength(1);
+    expect(screen.getByRole("alert")).toHaveTextContent(text);
+    // No wrong answers: the lists are not there.
+    await userEvent.type(search(), "zzz");
+    expect(screen.queryByText(/^No person or notify service/)).toBeNull();
+    expect(screen.queryAllByText("Unknown user")).toHaveLength(users ? 0 : 1);
+    expect(
+      screen.getByRole("button", { name: `Remove ${GONE}` }),
+    ).toBeVisible();
+  });
+
+  it("does not call a user unknown when HA gives only the persons", async () => {
+    targetsApi({ users: [GONE], services: [] }, (call) =>
+      call.path === "/api/ha/users"
+        ? ok({
+            source: "persons",
+            reason: "HA is not connected",
+            users: [
+              {
+                id: PERSON_A,
+                name: "Resident A",
+                username: null,
+                is_admin: null,
+                person: true,
+              },
+            ],
+          })
+        : undefined,
+    );
+    await openSettings("general", "notifications");
+    expect(rows()).toEqual([expect.stringContaining(GONE)]);
+    expect(screen.queryByText("Unknown user")).toBeNull();
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
   it("never offers a system user", async () => {
     targetsApi();
     await openSettings("general", "notifications");
@@ -1282,6 +1431,7 @@ describe("notification targets", () => {
     });
     await openSettings("general", "notifications");
     expect(rows()).toHaveLength(5);
+    expect(screen.getAllByText("Unknown user")).toHaveLength(1);
     for (const name of ["Resident A", GONE, "notify.old_phone"]) {
       await userEvent.click(
         screen.getByRole("button", { name: `Remove ${name}` }),

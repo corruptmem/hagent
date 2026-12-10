@@ -3,7 +3,7 @@ import type { ModelLabel, ModelTier, ScopedSettings } from "../../../api/types";
 import { sameValue } from "../../../components/defaultsContext";
 import { helpContent, helpId } from "../../../components/helpProps";
 import { Icon } from "../../../components/ui";
-import { SETTINGS_SECTIONS as SECTION } from "../../../help";
+import { NOTES, SETTINGS_SECTIONS as SECTION } from "../../../help";
 import { has, text } from "../model";
 import { HiddenHelp, SettingCard } from "../parts";
 import { usePatch } from "../usePatch";
@@ -33,6 +33,21 @@ function labelsValue(rows: LabelRow[]): Record<string, ModelLabel> | null {
   return Object.keys(out).length ? out : null;
 }
 
+/** Why the rows cannot be saved, or undefined. A row with no text is not a
+ * problem: the save leaves it out. */
+function rowsProblem(rows: LabelRow[]): string | undefined {
+  const keys = rows.map((r) => r.key.trim());
+  for (const [index, row] of rows.entries()) {
+    const key = row.key.trim();
+    const label = row.tier || row.note.trim();
+    if (!key && label) return NOTES.rowNoModel(String(index + 1));
+    if (key && !label) return NOTES.rowNoLabel(String(index + 1));
+    // Each model has one label.
+    if (key && keys.indexOf(key) !== index) return NOTES.rowSameModel(key);
+  }
+  return undefined;
+}
+
 /** The operator tier and note of each model (TASK-223). The suggestions
  * (the job model defaults) are not stored: a button adds one as a row. */
 export function ModelLabels({ data }: { data: ScopedSettings }) {
@@ -49,13 +64,6 @@ export function ModelLabels({ data }: { data: ScopedSettings }) {
   const suggested = Object.entries(data.model_label_suggestions).filter(
     ([key]) => !rows.some((r) => r.key.trim() === key),
   );
-  // A label needs a tier or a note.
-  const incomplete = rows.some(
-    (r) => r.key.trim() && !r.tier && !r.note.trim(),
-  );
-  // Each model has one label: a second row with the same key blocks Save.
-  const keys = rows.map((r) => r.key.trim()).filter(Boolean);
-  const duplicate = keys.find((key, i) => keys.indexOf(key) !== i);
   const describedBy = helpId("model_labels");
   const value = labelsValue(rows);
   return (
@@ -67,10 +75,8 @@ export function ModelLabels({ data }: { data: ScopedSettings }) {
         </>
       }
       save={{
-        dirty:
-          !incomplete &&
-          duplicate === undefined &&
-          !sameValue(value, labelsValue(initial())),
+        dirty: !sameValue(value, labelsValue(initial())),
+        blocked: rowsProblem(rows),
         busy: patch.isPending,
         error: patch.error,
         onSave: () => {
@@ -188,11 +194,6 @@ export function ModelLabels({ data }: { data: ScopedSettings }) {
             </button>
           ))}
         </div>
-      ) : null}
-      {duplicate ? (
-        <p className="error-box" role="alert">
-          Two rows have the model {duplicate}. Remove one.
-        </p>
       ) : null}
     </SettingCard>
   );

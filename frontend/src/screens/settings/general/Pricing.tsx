@@ -8,7 +8,7 @@ import { sameValue } from "../../../components/defaultsContext";
 import { Toggletip } from "../../../components/Explain";
 import { helpContent, helpId } from "../../../components/helpProps";
 import { Icon } from "../../../components/ui";
-import { SETTINGS_SECTIONS as SECTION } from "../../../help";
+import { NOTES, SETTINGS_SECTIONS as SECTION } from "../../../help";
 import { text } from "../model";
 import { HiddenHelp, SettingCard } from "../parts";
 import { usePatch } from "../usePatch";
@@ -47,6 +47,39 @@ function lifetimeRates(value: string): Partial<Record<CacheLifetime, number>> {
     if (lifetime && rate) result[lifetime as CacheLifetime] = Number(rate);
   }
   return result;
+}
+
+/** True when each part of the text is `<lifetime>=<rate>`. */
+function validLifetimes(value: string): boolean {
+  return value
+    .split(",")
+    .map((part) => part.trim())
+    .filter(Boolean)
+    .every((part) => {
+      const [lifetime, rate, ...rest] = part.split("=").map((s) => s.trim());
+      return (
+        Boolean(lifetime && rate) &&
+        rest.length === 0 &&
+        Number.isFinite(Number(rate))
+      );
+    });
+}
+
+/** Why the rows cannot be saved, or undefined. A row with no text is not a
+ * problem: the save leaves it out. */
+function rowsProblem(rows: PriceRow[]): string | undefined {
+  const keys = rows.map((r) => r.key.trim());
+  for (const [index, row] of rows.entries()) {
+    const key = row.key.trim();
+    const rates =
+      RATE_FIELDS.some(([field]) => row[field]) ||
+      row.cache_write_lifetimes.trim();
+    if (!key && rates) return NOTES.rowNoModel(String(index + 1));
+    if (key && keys.indexOf(key) !== index) return NOTES.rowSameModel(key);
+    if (!validLifetimes(row.cache_write_lifetimes))
+      return NOTES.rowLifetime(String(index + 1));
+  }
+  return undefined;
 }
 
 function toRows(overrides: Record<string, PriceOverride> | null): PriceRow[] {
@@ -128,6 +161,7 @@ function Prices({ data }: { data: ScopedSettings }) {
       }
       save={{
         dirty: pricesChanged || auto !== storedAuto,
+        blocked: rowsProblem(rows),
         busy: patch.isPending,
         error: patch.error,
         onSave: () => {

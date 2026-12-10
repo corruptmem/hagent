@@ -416,13 +416,17 @@ scope. At phone width, one page selector takes the place of the sidebar.
 | `agentTypes/`  | One file for each section of an agent type. `AgentTypePages.tsx` joins them. |
 
 To add a page, add it to `pages.ts`. The list names no agent type: an
-agent type shows a page when it has a setting of the page.
+agent type shows a page when it has a setting of the page. The Knowledge
+page depends on the harness descriptor. When the descriptors do not load,
+its URL stays and the screen shows the error.
 
 A General card has one save level:
 
 - A number saves itself (`NumberSetting`). It has its own Save. "Revert to
   default" shows when the stored value differs from the default.
-- A card with no such field has one Save (`save` of `SettingCard`).
+- A card with no such field has one Save (`save` of `SettingCard`). When
+  the card has a row that it cannot save, `blocked` gives the reason. The
+  reason shows beside Save, and Save is off.
 
 A General page shows no "Default:" line. The "?" toggletip and the
 description for a screen reader name the default.

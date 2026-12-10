@@ -6,7 +6,7 @@ import { ErrorMessage } from "../../components/ErrorMessage";
 import { Icon, Loading, PageHeader } from "../../components/ui";
 import { findHarness, useHarnesses } from "../../harnesses/descriptors";
 import { Appearance } from "./general/Appearance";
-import { FIRST_PAGE, GENERAL_PAGES, pagesOf } from "./pages";
+import { FIRST_PAGE, GENERAL_PAGES, needsDescriptor, pagesOf } from "./pages";
 import { ResetAllDialog } from "./ResetAll";
 import { GENERAL, scopeView } from "./scopes";
 import { Sidebar, type SettingsGroup } from "./Sidebar";
@@ -39,9 +39,14 @@ export function Settings() {
   });
   const group = groups?.find((g) => g.scope === params.scope);
   const page = group?.pages.find((p) => p.id === params.page);
-  // An agent type can get one more page when its descriptor arrives.
-  const settled = groups !== undefined && !harnesses.isPending;
-  if (settled && !page) {
+  // An agent type can get one more page when its descriptor arrives. Keep
+  // the URL of that page until then, also after a failed request.
+  const waiting =
+    group !== undefined &&
+    !page &&
+    needsDescriptor(params.page) &&
+    !harnesses.isSuccess;
+  if (groups && !page && !waiting) {
     const target = group ?? groups[0];
     const first = target?.pages[0];
     if (target && first) {
@@ -88,7 +93,9 @@ export function Settings() {
           ) : null}
         </div>
         <div className="settings-content">
-          <ErrorMessage error={settings.error} />
+          <ErrorMessage
+            error={settings.error ?? (waiting ? harnesses.error : null)}
+          />
           {appearance ? (
             // The browser keeps the theme: the page needs no API data.
             <Appearance />
@@ -99,7 +106,7 @@ export function Settings() {
                 data={group.view}
               />
             </ViewContext.Provider>
-          ) : settings.isPending || harnesses.isPending ? (
+          ) : settings.isPending || (waiting && harnesses.isPending) ? (
             <Loading />
           ) : null}
         </div>

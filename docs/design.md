@@ -571,27 +571,33 @@ The other screens of the earlier Inspect area moved:
 
 **Settings**
 
-The settings screen has one tab for the general settings and one tab for
-each harness (TASK-208.4). The descriptors give the tabs, so the screen
-names no harness (section 6.3).
+The settings screen has a sidebar with one category for the general
+settings and one category for each harness (TASK-208.4, TASK-231.4). Each
+category has pages, and each page has its own URL. The descriptors give
+the categories, so the screen names no harness (section 6.3).
 
-The General tab holds:
+The General category has these pages:
 
-- Providers and API keys, the provider prices, the provider routing and
-  the low credit warning.
-- The embedding model for the installation (section 13.3), and the daily
-  budget of calls of no agent (section 17).
-- The HA users and notify services that get a notice of a new pin
-  (TASK-158).
-- The operator label of each model (setting `model_labels`, TASK-223): a
-  tier (light, standard or heavy) and a note. The model list of the
-  agents shows both. The model menu of `delegate_task` shows the tier.
-  The job model defaults (TASK-168) appear as suggestions, not as stored
-  values.
-- The theme of this browser: Light, Dark or System. The browser keeps it.
-- The diagnostics and the settings history.
+- Appearance: the theme of this browser, Light, Dark or System. The
+  browser keeps it.
+- Providers: the API keys and the low credit warning.
+- Pricing: the provider prices and the operator label of each model
+  (setting `model_labels`, TASK-223). A label is a tier (light, standard
+  or heavy) and a note. The model list of the agents shows both. The
+  model menu of `delegate_task` shows the tier. The job model defaults
+  (TASK-168) appear as suggestions, not as stored values.
+- Notifications: the people and notify services that get a notice of a
+  new pin (TASK-158). The screen offers only the HA users that a `person`
+  entity links.
+- System: the memory guard, the database size warning (TASK-219) and the
+  diagnostics.
 
-The tab of a harness holds the settings that its descriptor names:
+Some general settings have no field on the screen: the provider routing,
+the prompt cache overrides, the output limits and the daily budget of
+calls of no agent (section 17). The settings history also has no screen.
+The management API has all of them.
+
+The category of a harness holds the settings that its descriptor names:
 
 - The harness budget and the default agent budget (section 17).
 - The allowed models, the job models, the decision models and the refusal
@@ -606,8 +612,10 @@ The tab of a harness holds the settings that its descriptor names:
   probe (section 19.1).
 - The default library skills of a new agent.
 - The retention settings (TASK-66.16 for code agents, TASK-219 for
-  pipeline agents) go on this tab too. The database size warning
-  (TASK-219) is a general setting.
+  pipeline agents).
+
+The embedding model (section 13.3) is one value for the installation. It
+shows on the Knowledge page of each harness that uses knowledge stores.
 
 ### 7.3 Built-in reference store
 
@@ -4156,7 +4164,7 @@ keys to HA and never writes them to logs.
 - A peer message runs on the budget of the receiver. A depth limit and an
   hourly limit for each pair bound message loops, and a refused message
   costs nothing (section 7.7).
-- Each harness has a daily budget too, set on its tab of the settings
+- Each harness has a daily budget too, set on its Budget page of the settings
   (TASK-208.4). It covers all agents of that harness. A spent harness
   budget does not stop the agents of another harness. The costs that
   belong to no agent, for example document embeddings, have their own

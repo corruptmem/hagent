@@ -661,7 +661,7 @@ export const SETTINGS_FIELDS: Record<string, FieldText> = {
   price_overrides: {
     label: "",
     name: "Price overrides",
-    help: 'Prices in USD per million tokens. An override wins over the OpenRouter price list and the genai-prices library. The key is <price provider>:<model>. "Cache write by lifetime" sets the cache-write rate for single prompt cache lifetimes. A lifetime without a rate costs the input rate times the multiplier of the lifetime.',
+    help: 'Prices in USD per million tokens. An override wins over the OpenRouter price list and the genai-prices library. The key is <price provider>:<model>. "By lifetime" sets the cache-write rate for single prompt cache lifetimes. A lifetime without a rate costs the input rate times the multiplier of the lifetime.',
     example:
       "openai:gpt-6 or openrouter:vendor/model; by lifetime: 30m=2.5, 12h=5",
   },
@@ -1561,6 +1561,14 @@ export const NOTES = {
   notifyEmpty:
     "Nobody gets pin notices. Add a person or a notify service below.",
   notifyNoMatch: "No person or notify service matches.",
+  notifyNoLists: "HA does not give its people or notify services now.",
+  notifyNoPeople: "HA does not give its people now.",
+  notifyNoServices: "HA does not give its notify services now.",
+  rowNoModel: (row: string) => `Row ${row} has no model.`,
+  rowSameModel: (model: string) =>
+    `Two rows have the model ${model}. Remove one.`,
+  rowNoLabel: (row: string) => `Row ${row} needs a tier or a note.`,
+  rowLifetime: (row: string) => `Row ${row}: write each lifetime as 12h=5.`,
   promptOwn: "Own text.",
   promptInherited: (source: string) =>
     `Not set: the text comes from ${source}.`,

@@ -9,6 +9,8 @@ import { usePatch, type Changes } from "./usePatch";
 /** The Save of a whole card, for a card with no field that saves itself. */
 export interface CardSave {
   dirty: boolean;
+  /** Why the card cannot be saved now. It shows beside Save and blocks it. */
+  blocked?: string | undefined;
   onSave: () => void;
   busy: boolean;
   error: unknown;
@@ -44,10 +46,13 @@ export function SettingCard({
       </div>
       {save ? (
         <footer className="setting-card-foot">
+          <span className="setting-card-blocked" role="status">
+            {save.blocked}
+          </span>
           <button
             type="button"
             className="primary"
-            disabled={!save.dirty || save.busy}
+            disabled={!save.dirty || save.blocked !== undefined || save.busy}
             aria-busy={save.busy}
             onClick={save.onSave}
           >

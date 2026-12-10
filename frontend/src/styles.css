@@ -7721,6 +7721,16 @@ button.settings-reset {
   border-top: 1px solid var(--hg-color-divider);
 }
 
+/* Why Save is off. */
+.setting-card-blocked {
+  flex: 1 1 0;
+  align-self: center;
+  min-width: 0;
+  margin-right: var(--hg-space-3);
+  color: var(--hg-color-error-text);
+  font-size: var(--hg-font-size-s);
+}
+
 .field.setting-field {
   gap: 6px;
   margin: 0;
@@ -7933,6 +7943,7 @@ i.theme-window-card {
 }
 
 .setting-table td.num input {
+  padding-inline: 6px;
   appearance: textfield;
   text-align: right;
 }
@@ -7943,11 +7954,12 @@ i.theme-window-card {
 }
 
 .price-table th:first-child {
-  width: 32%;
+  width: 26%;
 }
 
+/* Two lifetimes fit, for example "30m=18.75, 12h=37.5". */
 .price-table th:nth-child(6) {
-  width: 17%;
+  width: 23.5%;
 }
 
 .label-table th:nth-child(1) {

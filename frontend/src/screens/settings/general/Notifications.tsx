@@ -3,6 +3,8 @@ import { useId, useState } from "react";
 import { haUsersQuery, notifyServicesQuery } from "../../../api/queries";
 import type {
   HaUser,
+  HaUsers,
+  NotifyServices,
   PinNotifySettings,
   ScopedSettings,
 } from "../../../api/types";
@@ -51,19 +53,37 @@ function matches(target: Target, query: string): boolean {
   return target.name.toLowerCase().includes(query.toLowerCase());
 }
 
+/** The error when HA gives no people or no notify services. A list from
+ * the cache of the app is good enough. */
+function listsProblem(
+  users: HaUsers | undefined,
+  services: NotifyServices | undefined,
+): string | undefined {
+  const noPeople = !users || users.source === null;
+  const noServices =
+    !services || (services.stale && services.services.length === 0);
+  if (noPeople && noServices) return NOTES.notifyNoLists;
+  if (noPeople) return NOTES.notifyNoPeople;
+  if (noServices) return NOTES.notifyNoServices;
+  return undefined;
+}
+
 /** General > Notifications: who gets a notice of a new pin (TASK-158). */
 export function Notifications({ data }: { data: ScopedSettings }) {
   const users = useQuery(haUsersQuery());
   const services = useQuery(notifyServicesQuery());
   if (users.isPending || services.isPending) return <Loading />;
+  const problem = listsProblem(users.data, services.data);
   return (
     <>
-      <ErrorMessage error={users.error ?? services.error} />
+      <ErrorMessage error={problem ? new Error(problem) : null} />
       <PinNotices
         key={JSON.stringify(data.settings.pin_notify)}
         data={data}
         users={users.data?.users ?? []}
+        allUsers={users.data?.source === "auth"}
         services={services.data?.services ?? []}
+        complete={problem === undefined}
       />
     </>
   );
@@ -72,11 +92,17 @@ export function Notifications({ data }: { data: ScopedSettings }) {
 function PinNotices({
   data,
   users,
+  allUsers,
   services,
+  complete,
 }: {
   data: ScopedSettings;
   users: HaUser[];
+  /** `users` holds every user of HA, so a user that is not in it is gone. */
+  allUsers: boolean;
   services: string[];
+  /** HA gave both lists, so a search with no match is a true answer. */
+  complete: boolean;
 }) {
   const patch = usePatch();
   const listLabel = useId();
@@ -92,7 +118,12 @@ function PinNotices({
       const user = users.find((u) => u.id === id);
       return user
         ? personTarget(user)
-        : { kind: "person", id, name: id, detail: "Unknown user" };
+        : {
+            kind: "person",
+            id,
+            name: id,
+            detail: allUsers ? "Unknown user" : "User",
+          };
     }),
     ...value.services.map(serviceTarget),
   ];
@@ -157,6 +188,7 @@ function PinNotices({
         )}
         <TargetSearch
           offers={offers}
+          complete={complete}
           onAdd={(target) => {
             change(target, true);
           }}
@@ -190,9 +222,11 @@ function TargetFace({ target }: { target: Target }) {
  * list, Enter adds the marked match and Escape clears the search. */
 function TargetSearch({
   offers,
+  complete,
   onAdd,
 }: {
   offers: Target[];
+  complete: boolean;
   onAdd: (target: Target) => void;
 }) {
   const id = useId();
@@ -274,7 +308,7 @@ function TargetSearch({
           ))}
         </ul>
       ) : null}
-      {text && !found.length ? (
+      {text && !found.length && complete ? (
         <p className="target-empty" role="status">
           {NOTES.notifyNoMatch}
         </p>

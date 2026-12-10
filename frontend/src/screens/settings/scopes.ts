@@ -39,14 +39,6 @@ export function baseName(stored: string): string {
   return dot < 0 ? stored : stored.slice(dot + 1);
 }
 
-/** The scope `id`, else the first scope. */
-export function findScope(
-  data: SettingsResponse,
-  id: string | undefined,
-): SettingsScope | undefined {
-  return data.scopes.find((s) => s.scope === id) ?? data.scopes[0];
-}
-
 /** The view of `scope`: its values and defaults by plain name. */
 export function scopeView(
   data: SettingsResponse,

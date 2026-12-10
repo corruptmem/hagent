@@ -122,6 +122,12 @@ const AGENT_TYPE_PAGES: readonly AgentTypePage[] = [
   },
 ];
 
+/** True when only the descriptor of an agent type tells if it has the page
+ * `id`. */
+export function needsDescriptor(id: string | undefined): boolean {
+  return AGENT_TYPE_PAGES.some((p) => p.id === id && p.field !== undefined);
+}
+
 /** The pages of one scope, in the order of the sidebar. */
 export function pagesOf(
   view: ScopedSettings,
