@@ -487,10 +487,7 @@ describe("new agent", () => {
     const create = within(form).getByRole("button", { name: "Create agent" });
     expect(create).toBeDisabled();
     await userEvent.type(within(form).getByLabelText("Name"), "Heating");
-    await userEvent.type(
-      within(form).getByLabelText(/Operator instructions/),
-      "Keep it warm.",
-    );
+    await userEvent.type(within(form).getByLabelText("Brief"), "Keep it warm.");
     await userEvent.click(create);
     await waitFor(() => {
       expect(router.state.location.pathname).toBe(`/agents/${AGENT_ID}/chat`);

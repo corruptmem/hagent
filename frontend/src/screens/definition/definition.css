@@ -83,17 +83,126 @@ dl.definition-rows dd {
   white-space: pre-wrap;
 }
 
-.new-agent {
+/* The creation screen of an agent (TASK-231.3): the form card and the
+ * aside side by side; the aside wraps below the card on a narrow screen. */
+.new-agent-layout {
   display: flex;
-  flex-direction: column;
-  gap: var(--hg-space-3);
-  max-width: 640px;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: var(--hg-space-5);
 }
 
-.new-agent label {
+.card.new-agent {
+  display: flex;
+  flex: 999 1 560px;
+  flex-direction: column;
+  gap: var(--hg-space-5);
+  min-width: 0;
+  padding: 28px;
+}
+
+.new-agent label,
+.new-agent-field {
   display: flex;
   flex-direction: column;
-  gap: var(--hg-space-1);
+  gap: var(--hg-space-2);
+}
+
+.new-agent-label {
+  color: var(--hg-color-text);
+  font-weight: var(--hg-font-weight-semibold);
+}
+
+.new-agent-hint {
+  margin: 0;
+  color: var(--hg-color-text-muted);
+  font-size: var(--hg-font-size-s);
+}
+
+.new-agent input[type="text"] {
+  min-height: 44px;
+}
+
+.new-agent textarea {
+  min-height: 240px;
+  resize: vertical;
+}
+
+.new-agent-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: var(--hg-space-2);
+}
+
+.brief-guide {
+  display: flex;
+  flex: 1 1 320px;
+  flex-direction: column;
+  gap: var(--hg-space-4);
+  max-width: 420px;
+  padding: var(--hg-space-5);
+  border: 1px solid var(--hg-color-divider);
+  border-radius: var(--hg-radius-card);
+  background: var(--hg-color-surface-sunken);
+}
+
+.brief-guide h2 {
+  margin: 0;
+  font-size: var(--hg-font-size-m);
+  font-weight: var(--hg-font-weight-semibold);
+}
+
+.brief-guide ol {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.brief-guide li {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--hg-space-3);
+}
+
+.brief-guide h3 {
+  margin: 0;
+  font-size: var(--hg-font-size-m);
+  font-weight: var(--hg-font-weight-semibold);
+}
+
+.brief-guide p {
+  margin: 2px 0 0;
+  color: var(--hg-color-text-muted);
+  font-size: var(--hg-font-size-s);
+}
+
+.brief-guide-number {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 12px;
+  background: var(--hg-color-primary-tint);
+  color: var(--hg-color-primary-text);
+  font-size: var(--hg-font-size-xs);
+  font-weight: var(--hg-font-weight-semibold);
+}
+
+/* At phone width each control is a touch target of 44 px (TASK-106). */
+@media (max-width: 720px) {
+  .card.new-agent {
+    padding: var(--hg-space-4);
+  }
+
+  .brief-guide {
+    max-width: none;
+  }
 }
 
 @media (max-width: 600px) {

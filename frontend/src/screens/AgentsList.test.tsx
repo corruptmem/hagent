@@ -2,7 +2,7 @@ import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
 import type { Agent } from "../api/types";
-import { BUDGET_TEXT, SUB_AGENTS } from "../help";
+import { AGENTS_TEXT, BUDGET_TEXT, SUB_AGENTS } from "../help";
 import { AGENT_ID, fakeApi, makeAgent } from "../test/fakeApi";
 import { renderApp } from "../test/render";
 import { FakeWebSocket } from "../test/setup";
@@ -274,5 +274,36 @@ describe("agents list", () => {
     ).toHaveAttribute("href", `/agents/${grandchildId}/chat`);
     // Sub-agents have no row of their own: one switch, for the parent.
     expect(screen.getAllByRole("checkbox")).toHaveLength(1);
+  });
+});
+
+describe("agents list header and empty state (TASK-231.2)", () => {
+  it("shows the count of agents beside the title", async () => {
+    fakeApi();
+    renderApp("/agents");
+    await screen.findByRole("link", { name: "Test agent" });
+    expect(screen.getByRole("heading", { name: "Agents" })).toBeInTheDocument();
+    expect(document.querySelector(".page-header-count")).toHaveTextContent(
+      AGENTS_TEXT.count(1),
+    );
+  });
+
+  it("invites the first agent when there is none", async () => {
+    fakeApi((call) =>
+      call.method === "GET" && call.path === "/api/agents"
+        ? { status: 200, body: { agents: [] } }
+        : undefined,
+    );
+    renderApp("/agents");
+    expect(
+      await screen.findByRole("heading", { name: AGENTS_TEXT.emptyTitle }),
+    ).toBeInTheDocument();
+    expect(screen.getByText(AGENTS_TEXT.emptyText)).toBeInTheDocument();
+    // The action opens the screen of the default harness.
+    const action = screen.getByRole("link", { name: AGENTS_TEXT.emptyAction });
+    await waitFor(() => {
+      expect(action).toHaveAttribute("href", "/agents/new/code");
+    });
+    expect(screen.queryByRole("table", { name: "Agents" })).toBeNull();
   });
 });

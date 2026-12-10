@@ -98,6 +98,25 @@ export function newAgentHarness(
   return newAgentOrder(list).find((h) => h.available);
 }
 
+/**
+ * The harnesses in the order of the Create agent menu and the kind switch
+ * of the creation screen (TASK-231.2): the default harness first (the
+ * harness of the main part of the button), then the others in the order
+ * of `new_agent_order`.
+ */
+export function newAgentMenu(
+  list: HarnessList | undefined,
+): HarnessDescriptor[] {
+  const main = newAgentHarness(list);
+  const rest = newAgentOrder(list).filter((h) => h !== main);
+  return main ? [main, ...rest] : rest;
+}
+
+/** The name of a new agent of the harness, for example "New code agent". */
+export function newAgentName(harness: HarnessDescriptor): string {
+  return `New ${harness.title.toLowerCase()} agent`;
+}
+
 /** The harness descriptors of the app. */
 export function useHarnesses() {
   return useQuery(harnessesQuery());

@@ -1,31 +1,34 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useNavigate } from "@tanstack/react-router";
+import { Link, useNavigate } from "@tanstack/react-router";
 import { useState, type ReactNode } from "react";
 import { ApiError, api } from "../api/client";
 import { defaultsQuery, keys } from "../api/queries";
 import type { AgentDefinition, AgentKind } from "../api/types";
 import { ErrorMessage } from "../components/ErrorMessage";
-import { Intro } from "../components/helpText";
 import { Loading } from "../components/ui";
 import { issuePath } from "../definition";
-import { DEFINITION_FIELDS } from "../help";
+import { DEFINITION_FIELDS, NEW_AGENT_TEXT } from "../help";
 import "../screens/definition/definition.css";
 
 /**
- * The frame of the creation screen of a harness (TASK-105, TASK-208.3):
- * the name, the fields of the harness (`children`) and Create agent. The
- * definition is the defaults with the name, the kind and the `fields` of
- * the harness. The frame knows no kind: each harness gives its own
- * fields.
+ * The frame of the creation screen of a harness (TASK-105, TASK-208.3,
+ * TASK-231.3): a card with the name, the fields of the harness
+ * (`children`), Cancel and Create agent, and an optional `aside` beside
+ * the card (below it on a phone). The definition is the defaults with the
+ * name, the kind and the `fields` of the harness. The frame knows no
+ * kind: each harness gives its own fields.
  */
 export function NewAgentForm({
   kind,
   fields,
+  aside,
   children,
 }: {
   kind: AgentKind;
   /** The definition fields that the harness sets from its controls. */
   fields: () => Partial<AgentDefinition>;
+  /** A box beside the form, for example the brief guide. */
+  aside?: ReactNode;
   children?: ReactNode;
 }) {
   const defaults = useQuery(defaultsQuery());
@@ -55,48 +58,56 @@ export function NewAgentForm({
   if (!defaults.data) return <Loading />;
   const issues = create.error instanceof ApiError ? create.error.issues : [];
   return (
-    <form
-      className="new-agent"
-      noValidate
-      onSubmit={(e) => {
-        e.preventDefault();
-        create.mutate();
-      }}
-    >
-      <Intro id="newAgent" />
-      <label>
-        {DEFINITION_FIELDS.name?.label ?? "Name"}
-        <input
-          type="text"
-          data-path="name"
-          value={name}
-          onChange={(e) => {
-            setName(e.target.value);
-          }}
-        />
-      </label>
-      {children}
-      <div className="toolbar">
-        <button
-          type="submit"
-          className="primary"
-          disabled={!name.trim() || create.isPending}
-          aria-busy={create.isPending}
-        >
-          Create agent
-        </button>
-      </div>
-      {issues.length ? (
-        <div className="error-box" role="alert">
-          {issues.map((issue, i) => (
-            <p key={i}>
-              <code>{issuePath(issue) || "(definition)"}</code>: {issue.msg}
-            </p>
-          ))}
+    <div className="new-agent-layout">
+      <form
+        className="card new-agent"
+        noValidate
+        onSubmit={(e) => {
+          e.preventDefault();
+          create.mutate();
+        }}
+      >
+        <label>
+          <span className="new-agent-label">
+            {DEFINITION_FIELDS.name?.label ?? "Name"}
+          </span>
+          <input
+            type="text"
+            data-path="name"
+            placeholder={NEW_AGENT_TEXT.namePlaceholder}
+            value={name}
+            onChange={(e) => {
+              setName(e.target.value);
+            }}
+          />
+        </label>
+        {children}
+        <div className="new-agent-actions">
+          <Link to="/agents" className="button">
+            {NEW_AGENT_TEXT.cancel}
+          </Link>
+          <button
+            type="submit"
+            className="primary"
+            disabled={!name.trim() || create.isPending}
+            aria-busy={create.isPending}
+          >
+            {NEW_AGENT_TEXT.create}
+          </button>
         </div>
-      ) : (
-        <ErrorMessage error={create.error} />
-      )}
-    </form>
+        {issues.length ? (
+          <div className="error-box" role="alert">
+            {issues.map((issue, i) => (
+              <p key={i}>
+                <code>{issuePath(issue) || "(definition)"}</code>: {issue.msg}
+              </p>
+            ))}
+          </div>
+        ) : (
+          <ErrorMessage error={create.error} />
+        )}
+      </form>
+      {aside}
+    </div>
   );
 }

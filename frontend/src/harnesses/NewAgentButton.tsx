@@ -1,12 +1,20 @@
 import { Link } from "@tanstack/react-router";
 import { useEffect, useId, useRef, useState, type KeyboardEvent } from "react";
 import { Icon } from "../components/ui/Icon";
-import { newAgentHarness, newAgentOrder, useHarnesses } from "./descriptors";
+import { AGENTS_TEXT } from "../help";
+import {
+  newAgentHarness,
+  newAgentMenu,
+  newAgentName,
+  useHarnesses,
+} from "./descriptors";
 
 /**
- * The New agent split button (TASK-208.3). The main part opens the
- * creation screen of the available harness with the lowest
- * `new_agent_order`. The menu lists the other harnesses in that order. An unavailable harness shows disabled, with its reason.
+ * The Create agent split button (TASK-208.3, TASK-231.2). The main part
+ * opens the creation screen of the available harness with the lowest
+ * `new_agent_order`. The menu lists every harness: that harness first,
+ * with the mark "Default", then the others in that order. An unavailable
+ * harness shows disabled, with its reason.
  */
 export function NewAgentButton() {
   const list = useHarnesses();
@@ -15,7 +23,7 @@ export function NewAgentButton() {
   const toggle = useRef<HTMLButtonElement>(null);
   const menuId = useId();
   const main = newAgentHarness(list.data);
-  const others = newAgentOrder(list.data).filter((h) => h !== main);
+  const items = newAgentMenu(list.data);
 
   useEffect(() => {
     if (!open) return;
@@ -39,15 +47,15 @@ export function NewAgentButton() {
     }
     if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
     e.preventDefault();
-    const items = Array.from(
+    const found = Array.from(
       root.current?.querySelectorAll<HTMLElement>("[role=menuitem]") ?? [],
     );
-    const at = items.indexOf(document.activeElement as HTMLElement);
+    const at = found.indexOf(document.activeElement as HTMLElement);
     const next =
       e.key === "ArrowDown"
-        ? (at + 1) % items.length
-        : (at - 1 + items.length) % items.length;
-    items[next]?.focus();
+        ? (at + 1) % found.length
+        : (at - 1 + found.length) % found.length;
+    found[next]?.focus();
   };
 
   return (
@@ -57,21 +65,21 @@ export function NewAgentButton() {
           to="/agents/new/$kind"
           params={{ kind: main.kind }}
           className="button primary split-main"
-          title={`New ${main.title} agent`}
+          title={newAgentName(main)}
         >
-          New agent
+          {AGENTS_TEXT.create}
         </Link>
       ) : (
         <button type="button" className="primary split-main" disabled>
-          New agent
+          {AGENTS_TEXT.create}
         </button>
       )}
-      {others.length ? (
+      {items.length > 1 ? (
         <button
           ref={toggle}
           type="button"
           className="primary split-toggle"
-          aria-label="Other agent kinds"
+          aria-label={AGENTS_TEXT.kinds}
           aria-haspopup="menu"
           aria-expanded={open}
           aria-controls={open ? menuId : undefined}
@@ -87,9 +95,9 @@ export function NewAgentButton() {
           className="menu-popover split-menu"
           role="menu"
           id={menuId}
-          aria-label="Other agent kinds"
+          aria-label={AGENTS_TEXT.kinds}
         >
-          {others.map((h) =>
+          {items.map((h) =>
             h.available ? (
               <Link
                 key={h.kind}
@@ -102,8 +110,13 @@ export function NewAgentButton() {
                 }}
               >
                 <span className="menu-item-main">
-                  <span className="menu-item-name">New {h.title} agent</span>
+                  <span className="menu-item-name">{newAgentName(h)}</span>
                 </span>
+                {h === main ? (
+                  <span className="badge primary">
+                    {AGENTS_TEXT.defaultMark}
+                  </span>
+                ) : null}
               </Link>
             ) : (
               <div
@@ -114,7 +127,7 @@ export function NewAgentButton() {
                 className="menu-item disabled"
               >
                 <span className="menu-item-main">
-                  <span className="menu-item-name">New {h.title} agent</span>
+                  <span className="menu-item-name">{newAgentName(h)}</span>
                   <span className="menu-item-sub">{h.unavailable_reason}</span>
                 </span>
               </div>

@@ -1,0 +1,1 @@
+- New agent page to the new design. A link goes back to the agents. A switch moves between the Code, Pipeline and Machine pages. The New code agent page has the fields Name and Brief (the operator instructions, optional), Cancel and Create agent, and the guide "What makes a good brief" beside the form (below it on a phone) (TASK-231.3).
