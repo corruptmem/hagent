@@ -209,6 +209,7 @@ const seeds: AgentSeed[] = [
     definition: definition({
       name: "House watch",
       kind: "machine",
+      machine: { notify_critical: true },
       models: { ...DEFAULTS.models, chat: MINI },
       operator_instructions:
         "Watch the doors, the boiler pressure and the humidity. Tell me when something needs me. Never unlock a door.\n",

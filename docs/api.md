@@ -6622,7 +6622,7 @@ Only code agents have these tools, in a turn (`self__pin`,
 - `title` and `message` are text of the agent. `message` is `null` when
   the message is not there any more.
 - `critical` is true when a machine agent sent the message with
-  `notify: "critical"`.
+  `notify: "critical"` and its definition has `machine.notify_critical`.
 - `unpinned_by` is `agent`, `operator`, or the HA user ID of the
   operator.
 - `replies` holds the newest 20 replies in a list, and each reply in a

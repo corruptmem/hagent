@@ -127,6 +127,7 @@ function AgentMessage({
   agentId: string;
   entry: MachineMessageEntry;
 }) {
+  const { criticalAllowed } = useMachineNav();
   const files = <Files agentId={agentId} files={entry.attachments ?? []} />;
   if (entry.choices && entry.question)
     return (
@@ -135,7 +136,7 @@ function AgentMessage({
         {files}
       </>
     );
-  if (entry.notify === "critical")
+  if (criticalAllowed && entry.notify === "critical")
     return (
       <AgentCard kind="critical" pinned={entry.pin?.open ?? false}>
         <div className="agent-card-main">

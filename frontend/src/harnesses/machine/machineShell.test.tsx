@@ -77,12 +77,17 @@ function app(
   entries: MachineEntry[] = [],
   pins: unknown[] = [],
   bodies: Record<string, unknown> = {},
+  notifyCritical = true,
 ) {
   const agent = makeAgent();
   const found: Record<string, unknown> = {
     [BASE]: {
       ...agent,
-      definition: { ...agent.definition, kind: "machine" },
+      definition: {
+        ...agent.definition,
+        kind: "machine",
+        machine: { notify_critical: notifyCritical },
+      },
     },
     [`${BASE}/machine/chat`]: {
       agent_id: AGENT_ID,
@@ -329,6 +334,20 @@ describe("the pins (TASK-210.22)", () => {
     expect(
       calls.find((c) => c.path === `${BASE}/pins/pin-2/reply`)?.body,
     ).toEqual({ text: "Done", unpin: true });
+  });
+
+  it("shows no critical card without the permission of the operator", async () => {
+    app(
+      [agentMessage(1, "Buy now", { notify: "critical" })],
+      [pin(1, false)],
+      {},
+      false,
+    );
+    renderApp(`/agents/${AGENT_ID}/chat`);
+    expect(await screen.findByText("Buy now")).toBeVisible();
+    await screen.findByRole("button", { name: /^Chat model: / });
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.queryByText("Critical")).toBeNull();
   });
 
   it("is not red with no critical pin, and not there with no pin", async () => {

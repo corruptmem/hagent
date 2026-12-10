@@ -17,6 +17,7 @@ import { CommandText, Markdown } from "../../components/Markdown";
 import { chatTime } from "../../screens/inspect/format";
 import { AgentCard } from "./AgentCard";
 import { expiresIn } from "./expiry";
+import { useMachineNav } from "./nav";
 
 type Answer = { choice: string } | { text: string } | { decline: true };
 
@@ -49,12 +50,13 @@ export function QuestionCard({
       await client.invalidateQueries({ queryKey: pinKeys.all });
     },
   });
+  const { criticalAllowed } = useMachineNav();
   const other = text.trim();
   return (
     <AgentCard
       kind="question"
       pinned={pin?.open ?? false}
-      critical={message.notify === "critical"}
+      critical={criticalAllowed && message.notify === "critical"}
       aside={open ? expiresIn(message.expires_at) : null}
     >
       <div className="agent-card-main">

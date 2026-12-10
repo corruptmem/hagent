@@ -23,6 +23,7 @@ import {
   type MachineFile,
   type OptionValues,
 } from "../../api/machineChat";
+import { agentQuery } from "../../api/queries";
 import { ErrorMessage } from "../../components/ErrorMessage";
 import { MarkdownCommands } from "../../components/markdownCommands";
 import { EmptyState, Loading, useMediaQuery } from "../../components/ui";
@@ -62,9 +63,13 @@ export default function MachineChat({
   useEffect(() => {
     show.current = onView;
   });
+  const agent = useQuery(agentQuery(agentId));
+  const criticalAllowed =
+    agent.data?.definition.machine.notify_critical ?? false;
   const nav = useMemo<MachineNav>(
     () => ({
       trace,
+      criticalAllowed,
       open: (name) => {
         setTrace(null);
         show.current(name);
@@ -74,7 +79,7 @@ export default function MachineChat({
         show.current("trace");
       },
     }),
-    [trace],
+    [trace, criticalAllowed],
   );
   const links = useMemo(
     () => ({ titles: PANEL_TITLES, onOpen: nav.open }),

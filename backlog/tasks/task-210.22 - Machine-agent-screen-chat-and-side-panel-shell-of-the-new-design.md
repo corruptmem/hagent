@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-10 02:50'
-updated_date: '2026-12-10 22:34'
+updated_date: '2026-12-10 22:39'
 labels:
   - machine
   - frontend
@@ -57,4 +57,6 @@ The app gives each pin the field `critical`. The pins button needs it, because a
 Two commands of the old list are gone for a machine agent: /knowledge (it has no knowledge stores) and /compact (it keeps its own history).
 
 Checks: `npm run check` passed with 803 tests. The touched Python tests and the structure tests passed (83). ruff and mypy passed on the changed files. Screenshots at 390 px and 1440 px, light and dark, were compared with the board.
+
+A critical message shows red only when the definition has `machine.notify_critical`. This is true for the pin, the pins button and the card in the chat. Without the permission, an agent cannot make the screen red.
 <!-- SECTION:NOTES:END -->

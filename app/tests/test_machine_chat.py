@@ -746,7 +746,7 @@ async def test_critical_needs_the_opt_in_of_the_agent(env: Env) -> None:
 async def test_a_pin_says_if_its_message_is_critical(env: Env) -> None:
     """TASK-210.22: the pins button is red for a critical pin, also when the
     message is older than the loaded chat."""
-    agent = await env.machine_agent()
+    agent = await env.machine_agent(machine={"notify_critical": True})
     body = {"title": "Leak", "text": "Water under the sink.", "pin": True}
     await env.post(agent.id, {**body, "notify": "critical"})
     await env.post(agent.id, {**body, "title": "Filter", "notify": "normal"})
@@ -759,6 +759,11 @@ async def test_a_pin_says_if_its_message_is_critical(env: Env) -> None:
         "Filter": False,
         "Report": False,
     }
+    # Without the opt-in of the operator, the agent cannot make it red.
+    plain = await env.machine_agent()
+    await env.post(plain.id, {**body, "notify": "critical"})
+    response = await env.api.get(f"/api/agents/{plain.id}/pins")
+    assert [p["critical"] for p in (await response.json())["pins"]] == [False]
 
 
 async def test_a_notice_with_no_target_is_not_sent(env: Env) -> None:
