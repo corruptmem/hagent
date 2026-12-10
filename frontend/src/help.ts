@@ -1257,7 +1257,7 @@ export const TERMS = {
   },
   "invocation.path": {
     name: "Path",
-    text: "How the agent answered. rule: a rule answered, with no agent turn. agent_turn: the model answered in an agent turn. fallback: the fallback could not run a turn, so the on-failure result of the definition applied. code: the entry function of a code agent answered. conversation: a conversation turn of a code agent, or a chat message that one answered. A chat message shows the cost of the turns that answered it.",
+    text: "How the agent answered. rule: a rule answered, with no agent turn. agent_turn: the model answered in an agent turn. fallback: the fallback could not run a turn, so the on-failure result of the definition applied. code: the entry function of a code agent answered. conversation: a conversation turn of a code agent, or a chat message that one answered. machine: a machine agent answered. A chat message shows the cost of the turns that answered it.",
   },
   "invocation.result": {
     name: "Result",

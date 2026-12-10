@@ -745,7 +745,17 @@ def _trace_cost(calls: list[dict[str, Any]]) -> dict[str, Any]:
 
 # ------------------------------------------------------------ invocation summary
 
-SUMMARY_PATHS = ("rule", "agent_turn", "fallback", "code", "conversation", "none")
+# Each path of ``router.models.Path``, and ``none``. A machine invocation
+# has the path ``machine`` (TASK-210.12).
+SUMMARY_PATHS = (
+    "rule",
+    "agent_turn",
+    "fallback",
+    "code",
+    "conversation",
+    "machine",
+    "none",
+)
 
 
 @dataclass(frozen=True, slots=True)

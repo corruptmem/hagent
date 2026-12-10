@@ -43,7 +43,7 @@ _BASE = "/api/inspect"
 INVOCATION_STATUSES = frozenset(
     {"queued", "running", "ok", "fallback", "error", "cancelled", "coalesced"}
 )
-PATHS = frozenset({"rule", "agent_turn", "fallback", "code"})
+PATHS = frozenset(queries.SUMMARY_PATHS) - {"none"}
 DECISIONS = frozenset({"allowed", "denied"})
 VIEWS = frozenset({"all", "changes", "actions"})
 # The "Other HA actions" list of the Outputs tab (TASK-111): the changes to

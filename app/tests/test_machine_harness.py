@@ -35,6 +35,9 @@ from helpers.router import make_router
 from helpers.tools import Harness, harness
 from helpers.wait import wait_until
 
+# The catalogue keys of the fake relay. The chat model of a new test agent
+# (openai/gpt-5-mini) is not first, so the test sees the reorder.
+RELAY_MODELS = ["anthropic/claude-sonnet-5-5", "openai/gpt-5-mini", "openai/gpt-5.2"]
 SUPERVISOR = Config(ha_url=SUPERVISOR_WS_URL, ha_token="x", data_dir=Path("/x"))  # noqa: S106
 
 
@@ -97,15 +100,41 @@ class _Meter:
         return datetime(2026, 12, 10, tzinfo=UTC)
 
 
+class _Relay:
+    """The model relay as ``GET /self`` reads it: the catalogue keys that
+    the harness allows, in catalogue order."""
+
+    def __init__(self, keys: list[str]) -> None:
+        self.keys = keys
+
+    def models(self, kind: str) -> list[str]:
+        assert kind == "machine"
+        return list(self.keys)
+
+    def model_problem(self, key: str, agent_id: str) -> str | None:
+        assert agent_id
+        if key in self.keys:
+            return None
+        provider = key.partition("/")[0]
+        return f"the provider {provider} is not set up in this installation"
+
+
 class _Providers:
     meter = _Meter()
 
+    def __init__(self, models: list[str] | None = None) -> None:
+        self._models = models
+
     def relay(self) -> Any:
-        msg = "no relay in this test"
-        raise RuntimeError(msg)
+        if self._models is None:
+            msg = "no relay in this test"
+            raise RuntimeError(msg)
+        return _Relay(self._models)
 
 
-async def _env(tmp_path: Path, *, available: bool) -> AsyncIterator[Env]:
+async def _env(
+    tmp_path: Path, *, available: bool, models: list[str] | None = None
+) -> AsyncIterator[Env]:
     async with (
         short_dir() as folder,
         fake_incus(folder) as fake,
@@ -125,7 +154,7 @@ async def _env(tmp_path: Path, *, available: bool) -> AsyncIterator[Env]:
         router.agent_events = h.agents._events
         machine = MachineComponent(
             router.harnesses,
-            providers=cast("Any", _Providers()),
+            providers=cast("Any", _Providers(models)),
             tools=cast("Any", _Tools(h)),
         )
         await machine.start(ctx)
@@ -142,6 +171,21 @@ async def _env(tmp_path: Path, *, available: bool) -> AsyncIterator[Env]:
 @pytest.fixture
 async def env(tmp_path: Path) -> AsyncIterator[Env]:
     async for item in _env(tmp_path, available=True):
+        yield item
+
+
+@pytest.fixture
+async def relayed(tmp_path: Path) -> AsyncIterator[Env]:
+    async for item in _env(tmp_path, available=True, models=RELAY_MODELS):
+        yield item
+
+
+@pytest.fixture
+async def anthropic_only(tmp_path: Path) -> AsyncIterator[Env]:
+    """Only Anthropic has a key: the default chat model (OpenAI) is not
+    callable."""
+    keys = [k for k in RELAY_MODELS if k.startswith("anthropic/")]
+    async for item in _env(tmp_path, available=True, models=keys):
         yield item
 
 
@@ -194,6 +238,51 @@ async def test_the_lifecycle_follows_the_agent(env: Env) -> None:
     await wait_until(lambda: not sock.parent.exists())
     assert _status(env, agent.id) is None
     assert not sock.exists()
+
+
+async def test_self_lists_model_keys_with_the_chat_model_first(relayed: Env) -> None:
+    """``GET /self`` lists the concrete model keys that the agent may call,
+    its chat model first: the default agent takes the first key. The
+    default ``allowed_models`` is the pattern ``*``, which is no model
+    (TASK-210.12)."""
+    agent = await relayed.h.agent(kind="machine")
+    chat = agent.definition.models.chat
+    await wait_until(lambda: _status(relayed, agent.id) == "Running")
+    sock = relayed.root / "channels" / f"hagent-{agent.id}" / "hagent.sock"
+    facts = await _self(sock)
+    key = f"{chat.provider}/{chat.model}"
+    assert facts["chat_model"] == {"key": key, "problem": None}
+    assert facts["models"][0] == key
+    assert sorted(facts["models"]) == sorted(RELAY_MODELS)
+    assert "*" not in facts["models"]
+
+
+async def test_self_names_the_cause_when_the_chat_model_is_not_callable(
+    anthropic_only: Env,
+) -> None:
+    """The chat model is ``openai/...`` and only Anthropic has a key.
+    ``GET /self`` lists no model, so an agent that takes the first key
+    does not fall back to an Anthropic model. ``chat_model`` names the
+    cause (TASK-210.12)."""
+    env = anthropic_only
+    agent = await env.h.agent(kind="machine")
+    chat = agent.definition.models.chat
+    assert chat.provider == "openai"
+    await wait_until(lambda: _status(env, agent.id) == "Running")
+    sock = env.root / "channels" / f"hagent-{agent.id}" / "hagent.sock"
+    facts = await _self(sock)
+    assert facts["models"] == []
+    assert facts["chat_model"]["key"] == f"{chat.provider}/{chat.model}"
+    assert "openai is not set up" in facts["chat_model"]["problem"]
+
+
+async def test_self_lists_no_model_without_the_relay(env: Env) -> None:
+    agent = await env.h.agent(kind="machine")
+    await wait_until(lambda: _status(env, agent.id) == "Running")
+    sock = env.root / "channels" / f"hagent-{agent.id}" / "hagent.sock"
+    facts = await _self(sock)
+    assert facts["models"] == []
+    assert "not started" in facts["chat_model"]["problem"]
 
 
 def _channel_dir(env: Env, agent_id: str) -> Path:

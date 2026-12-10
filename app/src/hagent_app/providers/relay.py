@@ -531,6 +531,21 @@ class ModelRelay:
                 keys.append(f"{entry.provider}/{entry.model}")
         return keys
 
+    def model_problem(self, key: str, agent_id: str) -> str | None:
+        """Why the agent cannot call the model ``key`` (``provider/model``)
+        now, or None when it can. The key, provider and model checks of
+        ``forward``; ``forward`` also refuses a model with no price."""
+        provider, sep, model = key.partition("/")
+        if not sep or not model or provider not in PROVIDERS:
+            return f"{key!r} is not a provider/model key"
+        if self._key(provider) is None:
+            return f"the provider {provider} is not set up in this installation"
+        try:
+            self._checks.check_allowed(provider, model, agent_id)
+        except (ModelUnknownError, ModelNotAllowedError) as err:
+            return str(err)
+        return None
+
     def models_reply(self, kind: str) -> dict[str, Any]:
         """The OpenAI model list (``GET /v1/models``)."""
         return {

@@ -293,7 +293,7 @@ async def test_the_invocation_list_has_a_date_range_and_a_result_preview(
         assert (status, body["error"]["code"]) == (400, "invalid_query"), bad
 
 
-async def test_the_invocation_summary_counts_by_bucket_path_source_and_status(
+async def test_the_invocation_summary_counts_by_bucket_path_source_and_status(  # noqa: PLR0915 - one scenario
     env: Env, api: TestClient[Any, Any]
 ) -> None:
     one = await env.h.agent(name="One")
@@ -313,6 +313,10 @@ async def test_the_invocation_summary_counts_by_bucket_path_source_and_status(
     await env.invocation(two, _hex("4"), created_at=at(80), path=None, status="running")
     await env.invocation(one, _hex("5"), created_at=at(30), dry_run=True)
     await env.invocation(one, _hex("6"), created_at=at(-30))
+    # A machine invocation: the row holds the stand-in path and the flag
+    # (TASK-210.12: the summary failed with KeyError 'machine').
+    await env.invocation(one, _hex("7"), created_at=at(100), path="agent_turn")
+    await env.sql("UPDATE invocations SET machine_path = 1 WHERE id = ?", _hex("7"))
     await env.sql(
         "UPDATE invocations SET cost_pusd = ? WHERE id = ?", PUSD // 4, _hex("2")
     )
@@ -331,17 +335,18 @@ async def test_the_invocation_summary_counts_by_bucket_path_source_and_status(
         "2026-11-20T13:00:00+00:00",
     )
     total = body["total"]
-    assert total["count"] == 4
+    assert total["count"] == 5
     assert total["by_path"] == {
         "rule": 1,
         "agent_turn": 1,
         "fallback": 1,
         "code": 0,
         "conversation": 0,
+        "machine": 1,
         "none": 1,
     }
-    assert total["by_source"] == {"invoke": 3, "schedule": 1}
-    assert total["by_status"] == {"ok": 2, "fallback": 1, "running": 1}
+    assert total["by_source"] == {"invoke": 4, "schedule": 1}
+    assert total["by_status"] == {"ok": 3, "fallback": 1, "running": 1}
     assert total["cost_usd"] == pytest.approx(0.25)
     assert total["input_tokens"] == 200
     assert total["cache_read_tokens"] == 40
@@ -349,7 +354,7 @@ async def test_the_invocation_summary_counts_by_bucket_path_source_and_status(
     assert total["output_tokens"] == 20
     assert [(b["start"], b["end"], b["count"]) for b in body["buckets"]] == [
         ("2026-11-20T10:00:00+00:00", "2026-11-20T11:00:00+00:00", 2),
-        ("2026-11-20T11:00:00+00:00", "2026-11-20T12:00:00+00:00", 2),
+        ("2026-11-20T11:00:00+00:00", "2026-11-20T12:00:00+00:00", 3),
         ("2026-11-20T12:00:00+00:00", "2026-11-20T13:00:00+00:00", 0),
     ]
     first = body["buckets"][0]
@@ -359,10 +364,19 @@ async def test_the_invocation_summary_counts_by_bucket_path_source_and_status(
         "fallback": 0,
         "code": 0,
         "conversation": 0,
+        "machine": 0,
         "none": 0,
     }
     assert first["input_tokens"] == 100
-    assert body["buckets"][1]["by_status"] == {"fallback": 1, "running": 1}
+    assert body["buckets"][1]["by_status"] == {"fallback": 1, "running": 1, "ok": 1}
+    assert body["buckets"][1]["by_path"]["machine"] == 1
+
+    # The invocation list filters by each path of the summary.
+    for path, expected in (("machine", [_hex("7")]), ("conversation", [])):
+        status, page = await _get(api, f"/api/inspect/invocations?path={path}")
+        assert status == 200, (path, page)
+        assert [i["id"] for i in page["invocations"]] == expected, path
+        assert all(i["path"] == "machine" for i in page["invocations"])
 
     _, body = await _get(
         api,
@@ -374,7 +388,7 @@ async def test_the_invocation_summary_counts_by_bucket_path_source_and_status(
         api,
         f"/api/inspect/invocations/summary?since={since}&until={until}&dry_run=true",
     )
-    assert body["total"]["count"] == 5
+    assert body["total"]["count"] == 6
 
     # A range that does not start on a full hour: the first bucket is cut.
     late = (base + timedelta(minutes=10)).isoformat().replace("+", "%2B")
