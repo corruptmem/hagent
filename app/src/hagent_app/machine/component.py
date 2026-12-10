@@ -51,6 +51,7 @@ from hagent_app.machine.versions import MachineVersions
 from hagent_app.machine.view_routes import ViewRoutes
 
 if TYPE_CHECKING:
+    from hagent_app.agents import AgentDefinition
     from hagent_app.app import AppContext
     from hagent_app.harness.interface import HarnessRuntimes
     from hagent_app.http.events import ChangeEvents
@@ -75,19 +76,18 @@ WAKE_RETRY_SECONDS = (10.0, 30.0, 60.0, 300.0)
 
 class MachineComponent:
     """The outer shell. ``harnesses`` is the runtime registry of the router.
-    ``default_budget`` and ``allowed_models`` read the settings for
-    ``GET /self``. ``providers`` serves the model paths and the budget
+    ``default_budget`` reads the setting for ``GET /self``. ``providers``
+    serves the model paths, the model list of ``GET /self`` and the budget
     spend; ``tools`` serves the HA paths (TASK-210.4). Without them, those
     paths answer that the service does not run."""
 
     name = "machine"
 
-    def __init__(  # noqa: PLR0913
+    def __init__(
         self,
         harnesses: HarnessRuntimes,
         *,
         default_budget: Callable[[], float] | None = None,
-        allowed_models: Callable[[], tuple[str, ...]] | None = None,
         providers: ProvidersComponent | None = None,
         tools: ToolsComponent | None = None,
         events: ChangeEvents | None = None,
@@ -103,7 +103,6 @@ class MachineComponent:
         self._relay: ModelRelay | None = None
         self.ha: HAGateway | None = None
         self._default_budget = default_budget
-        self._allowed_models = allowed_models
         self._incus: IncusClient | None = None
         self.machines: Machines | None = None
         self.versions: MachineVersions | None = None
@@ -469,6 +468,23 @@ class MachineComponent:
                 return None
         return self._relay
 
+    def _models(self, definition: AgentDefinition) -> list[str]:
+        """The model keys of ``GET /self``: the models that the agent may
+        call now, its chat model first (TASK-210.12). The default agent
+        takes the first key. ``allowed_models`` holds patterns (the
+        default is ``*``), so the list comes from the catalogue, never from
+        the patterns."""
+        relay = self._model_relay()
+        if relay is None:
+            return []
+        keys = relay.models(MACHINE.kind)
+        chat = definition.models.chat
+        first = f"{chat.provider}/{chat.model}"
+        if first in keys:
+            keys.remove(first)
+            keys.insert(0, first)
+        return keys
+
     async def _budget(self, agent_id: str, daily: float | None) -> dict[str, Any]:
         """The budget part of ``GET /self``."""
         data: dict[str, Any] = {"daily_usd": daily}
@@ -525,7 +541,7 @@ class MachineComponent:
             "app_version": __version__,
             "operator_instructions": definition.operator_instructions,
             "budget": await self._budget(agent_id, daily),
-            "models": list(self._allowed_models()) if self._allowed_models else [],
+            "models": self._models(definition),
             "limits": {
                 "memory_mib": config.memory_mib,
                 "cpu_percent": config.cpu_percent,

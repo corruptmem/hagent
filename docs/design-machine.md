@@ -638,6 +638,11 @@ budget day from the meter (TASK-210.4).
 }
 ```
 
+- `models` lists the model keys that the agent may call now: the models
+  of the catalogue that `allowed_models` of the machine harness allows,
+  for each provider with a key. The chat model of the definition comes
+  first, so the default agent uses it. The list never holds a pattern of
+  `allowed_models` such as `*` (TASK-210.12).
 - `GET /self/scope` returns the resolved read and control scope as lists
   of entity IDs, and the allowed services: `{"level", "read", "control",
   "outputs", "services"}`. The lists hold only entities that HA knows.

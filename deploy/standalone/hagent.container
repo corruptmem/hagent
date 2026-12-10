@@ -8,6 +8,12 @@
 # (/etc/containers/systemd/hagent.container.d/publish.conf) publishes the
 # app port on the LAN address of the host only. The address of a host does
 # not belong in the repository.
+#
+# Machine agents need the Incus directory and the machine directory in
+# the container. A second drop-in file gives them
+# (deploy/machine/hagent.container.d-machine.conf). This unit does not
+# mount them, because Podman does not start a container with a missing
+# mount source, and a host without Incus has no Incus directory.
 
 [Unit]
 Description=hagent (standalone install)

@@ -459,3 +459,56 @@ old one), add `--new-identity` to the restore command. The app then makes a
 new installation ID and a new link secret at the first start, and you add
 the integration as a new entry (step 6 of this guide). Turn off on one
 install each agent that runs on the other.
+
+## 11. Machine agents
+
+A machine agent runs in its own Incus system container on the host
+(`docs/design-machine.md`). An HA app install cannot run machine agents.
+`../machine/README.md` gives the install steps: Incus, the pool, the
+image, the machine directory, the drop-in file and the qgroup check.
+
+The drop-in file `../machine/hagent.container.d-machine.conf` gives the
+app container two host directories. Each has the same path in the
+container as on the host, because Incus reads each path that the app
+sends as a host path:
+
+| Host path | Mode | What the app uses |
+|---|---|---|
+| `/var/lib/incus` | read-only | The Incus admin socket `unix.socket` and the snapshots of the pool. |
+| `/var/lib/hagent-machines` | read-write | `opt/` (the source of `/opt/hagent` in each machine) and `channels/<machine>/` (the channel socket of each machine). |
+
+The channel socket of a machine is a UNIX socket in
+`channels/<machine>/`. An Incus proxy device connects the machine to the
+socket by its host path. So the app makes the socket at the same path as
+the path that it gives to Incus.
+
+The AppArmor profile of the app allows UNIX sockets and file access, and
+the seccomp profile allows `connect`. Debian has no SELinux, so the
+mounts need no label.
+
+### The risk of the admin socket (decision D1)
+
+The Incus admin socket is root on the host. A process that can write to
+the socket can make a privileged container, mount each host directory in
+it, and run commands as host root. The app container has this access.
+So:
+
+- A fault in the app that lets an agent send its own Incus request gives
+  that agent root on the host.
+- The read-only mount of `/var/lib/incus` also shows the Incus server
+  key, the Incus database and the files of each instance to the app. This
+  gives no access that the socket does not give.
+- The outer shell writes only the config keys and device types of its
+  allowlist (`app/src/hagent_app/machine/allowlist.py`). It never copies
+  agent input into an instance config. Machines are unprivileged, have no
+  network interface except `lo`, and reach the app only through their
+  channel socket.
+- Each machine has its own range of host user IDs. Root in a machine is a
+  host user without access, not host root.
+
+Use the host for hagent only. Do not run other Incus instances on it that
+you must keep safe from the app. Do not give other users the group
+`incus-admin`. A restricted Incus project (option (b) of decision D1)
+removes the root access, but it shows each channel socket file with the
+owner `nobody`. `docs/design-machine.md` (section 17) gives the
+two options.
