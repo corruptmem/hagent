@@ -7,7 +7,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-10 02:50'
-updated_date: '2026-12-10 12:09'
+updated_date: '2026-12-10 12:30'
 labels:
   - machine
 dependencies: []
@@ -78,4 +78,6 @@ Lead checks on the VM. This host has no Incus socket, so the Incus tests skipped
 4. Run umount /hagent as root in a machine and put a file there. Stop and start the agent. The machine must run. If the start with the device failed, the log shows 'started without /hagent'.
 5. Change the brief. /hagent/brief.md shows the new text in at most 60 s with no restart.
 6. AC 5 after TASK-210.19: the default agent reads its brief and its skills from /hagent.
+
+2026-12-10: merged into main (0811005b) after review and one fix round. Full check green. Open: AC 2 (real Incus tests on the VM: HAGENT_INCUS_TEST=1 test_machine_incus.py as root) and AC 5 (needs TASK-210.19). Not deployed.
 <!-- SECTION:NOTES:END -->
