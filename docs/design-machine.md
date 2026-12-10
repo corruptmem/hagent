@@ -1,11 +1,15 @@
 # hagent design: the machine harness
 
 Status: accepted on 2026-12-09 (TASK-210.2). TASK-210.3 settled details of
-sections 3, 5, 6, 14 and decision D3. Date: 2026-12-09.
+sections 3, 5, 6, 14 and decision D3. TASK-210.15 (2026-12-10) replaced
+AG-UI with messages, the inbox, harness requests and OTel traces
+(sections 5.7, 5.9, 5.10, 7, 13 and 18). The operator has not accepted the
+TASK-210.15 parts yet.
 
 This document specifies the interface and the rules of the machine
 harness. It does not plan the implementation. The backlog tasks
-TASK-210.3 to TASK-210.8 implement it.
+TASK-210.3 to TASK-210.8 and TASK-210.16 to TASK-210.19 implement it. Each
+section of TASK-210.15 names the task that builds it.
 
 Sources:
 
@@ -15,6 +19,12 @@ Sources:
   (`decisions/2026-12-08-host-several-agent-harnesses-behind-one-surface.md`).
 - ADR 2026-12-08 "Run hagent on a dedicated VM next to HA"
   (`decisions/2026-12-08-run-hagent-on-a-dedicated-vm-next-to-ha.md`).
+- ADR 2026-12-10 "Split the machine channel into messages, harness
+  requests and traces"
+  (`decisions/2026-12-10-split-the-machine-channel-into-messages-harness-requests-and-traces.md`).
+- ADR 2026-12-02 "Ask the operator without blocking the agent"
+  (`decisions/2026-12-02-ask-the-operator-without-blocking-the-agent.md`)
+  and `design-code-first.md` section 11.7: the pin model.
 - The runtime spike (`research/2026-12-09-machine-runtime-spike.md`).
 - `design.md`: section 6.3 (surface and harnesses), section 7.7 (peer
   messages), section 8 (tools and scopes), section 11 (outputs) and
@@ -32,21 +42,35 @@ Sources:
 | Channel | The HTTP server of the app that one machine reaches. It serves the paths of section 5. |
 | Host endpoint | The socket on the host that the channel of one machine listens on. Only that machine can reach it. |
 | Channel address | The address of the channel inside the machine: `http://127.0.0.1:3180`, and the socket `/run/hagent/hagent.sock`. |
-| Agent endpoint | An HTTP server that the agent runs in its machine and declares as a port (section 8). The app connects to it. |
+| Agent endpoint | An HTTP server that the agent runs in its machine and declares as a port (section 8). The app connects to it. The app never uses an agent endpoint for chat or invocations: these go through the inbox (section 7). |
 | Port | A TCP port in the machine that the agent declares, with a mode. |
 | Egress proxy | The HTTP proxy of the app that forwards the outbound web requests of a machine. It applies the egress allowlist of the agent. |
 | Version | A snapshot of the root file system of a machine, with a time, a label and a reason. |
 | Broken version | The state of a machine just before an operator revert. The app keeps it as a version. |
 | Native path | A channel path that serves a subset of an existing API (OpenAI, Anthropic, HA, A2A). It uses the error shapes of that API. |
 | hagent path | A channel path that serves JSON that only hagent defines. It uses the hagent error shape (section 4). |
-| AG-UI | Agent-User Interaction Protocol: an event stream between an agent and a user interface. Section 12 pins the version. |
+| AG-UI | Agent-User Interaction Protocol: an event stream between an agent and a user interface. The machine harness does not use it since TASK-210.15 (ADR 2026-12-10). |
 | A2A | Agent2Agent: a protocol for calls between agents. Section 12 pins the version. |
 | MCP | Model Context Protocol: a protocol between a model host and servers of tools and resources. |
-| MCP Apps | An MCP extension. A tool declares an HTML view, and the host shows the view in a sandboxed frame. |
+| MCP Apps | An MCP extension. A tool declares an HTML view, and the host shows the view in a sandboxed frame. The machine harness does not show MCP Apps views now. A later decision chooses the carrier of rich views (section 9). |
 | A2UI | Agent-to-User Interface: a declarative JSON format for user interfaces. A client draws it with its own widgets. |
 | SSE | Server-sent events: a stream of text events in one HTTP response. |
-| Run | One AG-UI exchange: one request to the agent endpoint and its stream of events. |
 | Sandbox origin | An HTTP listener of the app on a port of its own for each machine agent. It serves only the content of that agent (section 9). |
+| Message | One item in the operator chat of a machine agent. The agent writes it through the channel (section 5.7), or the operator writes it in the UI. |
+| Draft | An agent message that is not final yet. The agent adds text to it, and the chat shows the text as it grows. |
+| Question | An agent message with `choices`. The operator answers it with one choice. |
+| Step | An agent message of the kind `step`: one line that the agent writes to tell what it did, for example "Read sensor data from Home Assistant". It links to the trace of that work. |
+| Inbox | The queue of items for one machine agent: operator messages, answers, invocations, triggers, wakes, peer messages and decisions. The agent reads it from the channel (section 5.7). |
+| Inbox item | One entry of the inbox, with an ID, a kind, a cause and data. |
+| Lease | The time for which the inbox gives an item to the agent. The agent acknowledges (acks) the item before the lease ends, or the item comes back. |
+| Turn | The work of the agent for one inbox item, or work that the agent starts itself. One trace ID identifies a turn (section 5.10). |
+| Harness request | A request of the agent to the outer shell to change a limit of the agent, for example more HA scope. The operator decides it (section 5.9). |
+| OpenTelemetry (OTel) | An open standard for traces, metrics and logs. |
+| Trace | A tree of spans with one trace ID. |
+| Span | One timed step of a trace, with a name, attributes and a parent span. |
+| OTLP | The OpenTelemetry Protocol: the transport of OTel data. OTLP/HTTP sends protobuf or JSON in an HTTP POST. |
+| GenAI conventions | The OTel semantic conventions for model calls, agent runs and tool calls: span names and attributes such as `gen_ai.operation.name`. |
+| Trace context | The W3C header `traceparent`: the trace ID and the parent span ID of a request. |
 
 ## 2. Overview
 
@@ -70,9 +94,13 @@ Sources:
 - The machine has no network interface except `lo`. Every byte in or
   out goes through an Incus device that the outer shell creates.
 - Outbound: the agent calls the channel (model, HA, outputs, agents,
-  versions) and the egress proxy (web).
-- Inbound: the app calls the agent endpoints that the agent declares:
-  AG-UI runs, A2A calls, MCP calls and port traffic (section 7).
+  versions, messages, inbox, harness requests, traces) and the egress
+  proxy (web).
+- The agent pulls its work. It reads operator messages, invocations,
+  triggers and wakes from its inbox on the channel (section 5.7). The app
+  does not call into the machine for chat or invocations.
+- Inbound: the app calls only the ports that the agent declares: A2A
+  calls and `ui`, `api` and `webhook` traffic (sections 7 and 8).
 - The surface applies the scope, the budget, the meter and the audit to
   each channel call. The machine cannot change a limit.
 
@@ -170,6 +198,9 @@ service and each login shell (TASK-210.8).
 | `HASS_TOKEN`, `HA_TOKEN` | `hagent` |
 | `HTTP_PROXY`, `HTTPS_PROXY`, `http_proxy`, `https_proxy` | `http://127.0.0.1:3128` |
 | `NO_PROXY`, `no_proxy` | `127.0.0.1,localhost,::1` |
+| `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` | `http://127.0.0.1:3180/otel/v1/traces` (TASK-210.18) |
+| `OTEL_EXPORTER_OTLP_PROTOCOL` | `http/protobuf` (TASK-210.18) |
+| `OTEL_METRICS_EXPORTER`, `OTEL_LOGS_EXPORTER` | `none` (TASK-210.18) |
 
 Reasons:
 
@@ -180,16 +211,26 @@ Reasons:
 - The OpenAI SDK base URL includes `/v1`. The Anthropic SDK appends
   `/v1/messages` to its base URL. The values follow these rules.
 - `NO_PROXY` keeps channel calls out of the egress proxy.
-
+- The OTel variables (TASK-210.18) point an OTel exporter at the trace
+  endpoint of section 5.10. The env file sets the signal variable
+  `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`, not `OTEL_EXPORTER_OTLP_ENDPOINT`.
+  An exporter uses the signal variable as it is. It appends `v1/traces`
+  only to the generic variable (OTel specification 1.63.0,
+  `protocol/exporter.md`). The Python SDK falls back to `grpc` when no
+  protocol is set, so the env file sets `http/protobuf`. The channel
+  takes traces only. So the env file turns the metric and log exporters
+  off.
 ### 3.4 HTTP rules of the channel
 
 - HTTP/1.1. The channel accepts WebSocket upgrades on the HA WebSocket
   path only.
 - Streams use SSE with no buffering (tested in the spike).
-- A request has an optional header `Hagent-Run`: the AG-UI run ID that
-  the request belongs to. The surface uses it only to group records for
-  Inspect and Report (section 13). It never changes a scope, a budget or
-  an identity.
+- A request has an optional header `traceparent` (W3C trace context): the
+  trace ID and the span ID of the agent work that makes the call. The
+  surface uses it only to link its records to a turn and a span (sections
+  5.10 and 13). It never changes a scope, a budget or an identity.
+  The header `Hagent-Run` of the first spec goes. Nothing built it.
+  TASK-210.9 (AC 3) groups records by the trace context in its place.
 - Each response has the header `Hagent-Request`: the ID of the record of
   the call.
 
@@ -232,22 +273,32 @@ fingerprint. The image metadata has the templates for `/etc/hostname` and
 `/etc/hosts`.
 
 **Default agent.** `machine-agent/` holds the source. It runs as
-`hagent-agent.service` (enabled, `Restart=always`).
+`hagent-agent.service` (enabled, `Restart=always`). TASK-210.19 changes it
+from AG-UI to the interfaces of sections 5.7, 5.9 and 5.10:
 
-- It serves AG-UI on `127.0.0.1:8700` with the Pydantic AI 2.80
-  `AGUIAdapter`. At each start it declares the port `chat` with the mode
-  `agui` through `PUT /ports/chat`, and tries again until the channel
-  answers.
-- The app sends only the new message of each run (section 7.1). So the
-  agent keeps the history of each thread in its machine
-  (`/var/lib/hagent-agent/threads/`), with `manage_message_history`
-  `server`.
+- It has no AG-UI code and declares no port. Its loop reads the inbox with
+  a long poll (`GET /inbox?wait=60`), handles each item and acks it.
+- For an operator message, it runs one Pydantic AI agent run and posts
+  the answer as a message with `in_reply_to` (the operator message) and
+  `started_by` (the inbox item). A long answer goes out as a draft that
+  grows.
+- Before each tool call, it posts a step message with a short summary of
+  the call (section 5.7.3).
+- For an invocation item, it posts the result to
+  `POST /inbox/<id>/result` (section 7.1).
+- It keeps the history of the chat in its machine
+  (`/var/lib/hagent-agent/threads/`). The history bound of TASK-210.11
+  applies.
+- It sends OTel traces of each run to the channel with the
+  instrumentation of Pydantic AI (section 5.10). It continues the trace
+  context of each inbox item, so its spans link to the item.
 - The model is `HAGENT_AGENT_MODEL` from `/etc/default/hagent-agent`,
   else `chat_model.key` of `GET /self`. When `chat_model.problem` is set,
-  the agent refuses each run with 503 "no model" and the cause. It does
-  not fall back to another model of `models` (TASK-210.12). A key that starts with
-  `anthropic/` uses the Anthropic path of the channel. Each other key uses
-  the OpenAI chat completions path.
+  the agent answers each operator message with a message that names the
+  cause. It does not fall back to another model of `models`
+  (TASK-210.12). A key that starts with `anthropic/` uses the Anthropic
+  path of the channel. Each other key uses the OpenAI chat completions
+  path.
 - An Anthropic call has the output limit `HAGENT_AGENT_MAX_TOKENS`
   (default 4096). Without a limit, Pydantic AI asks for the full output
   limit of the model. The channel reserves the cost of that limit, and
@@ -255,14 +306,29 @@ fingerprint. The image metadata has the templates for `/etc/hostname` and
   USD for one model). The OpenAI path gets no limit from the agent: the
   channel reserves `chat_max_output_tokens` for it.
 - The instructions are `/etc/hagent-agent/instructions.md` (the agent can
-  change them), then the operator instructions of `GET /self`.
+  change them), then the operator instructions of `GET /self`. The
+  instructions describe only routes and port modes that exist. The `ui`
+  and `api` port modes stay out of them until TASK-210.6 builds them.
 - The tool `shell` runs one command with `bash -lc` as root. The time
   limit is 120 s by default, at most 600 s. Each output stream is cut
   after 16 KiB.
-- A run loads the history at its start and appends its new messages at
-  its end, under a lock of the thread. Two runs of one thread at the same
-  time both keep their messages, but the second run does not see the
-  first one.
+
+**Client library (TASK-210.19).** The image holds a small Python library,
+`hagent_machine`, for the agent and for code that the agent writes. It
+uses only the standard library and `httpx`. It has these functions:
+
+| Function | Channel call |
+|---|---|
+| `post(text, *, in_reply_to=None, started_by=None, pin=False, title=None, notify=None) -> Message` | `POST /messages` |
+| `draft(*, in_reply_to=None, started_by=None) -> Draft`; `Draft.append(text)`; `Draft.finish(**fields)` | `POST /messages` with `draft: true`, then `PATCH /messages/<id>` |
+| `step(summary, *, started_by=None) -> Message` | `POST /messages` with `kind: "step"` and the current trace context |
+| `ask(text, choices, *, title=None, expires_at=None, notify=None, started_by=None) -> Message` | `POST /messages` with `choices` |
+| `inbox(wait=60) -> Iterator[Item]`; `Item.ack()`; `Item.result(value)` | `GET /inbox`, `POST /inbox/ack`, `POST /inbox/<id>/result` |
+| `request_ha_scope(reason, *, read=(), control=(), services=()) -> Request` | `POST /requests` |
+| `trace_context(item)` | a context manager that makes the trace context of the item current, so OTel spans and channel calls carry it |
+
+Each function sends the current trace context as `traceparent`. The
+library raises `ChannelError` with the hagent code of section 4.
 
 ## 4. Error model
 
@@ -299,7 +365,10 @@ of its own error shape that best fits it.
 | `egress_denied` | The egress allowlist refused a host. | 403 | n/a | n/a | n/a | n/a |
 | `ha_unavailable` | The HA connection is down. | 503 | n/a | n/a | 503 | `home_assistant_error` |
 | `upstream_error` | The provider or HA failed. | 502 | `api_error` | `api_error` | 500 | `home_assistant_error` |
-| `machine_busy` | The agent endpoint did not answer. Inbound only (section 7). | 503 | n/a | n/a | n/a | n/a |
+| `machine_busy` | The agent endpoint did not answer. Inbound only: A2A and port calls (section 7). | 503 | n/a | n/a | n/a | n/a |
+| `conflict` | The target is not in a state that permits the call: a final message, an answered question, an acked item, a decided request (sections 5.7, 5.9). | 409 | n/a | n/a | n/a | n/a |
+| `expired` | The target expired: a question past `expires_at`, an invocation past its deadline (sections 5.7, 7.1). | 409 | n/a | n/a | n/a | n/a |
+| `request_not_allowed` | The kind or the content of a harness request is not allowed, for example the level `admin` (section 5.9). | 403 | n/a | n/a | n/a | n/a |
 
 Rules:
 
@@ -325,7 +394,6 @@ Rules:
     because the Anthropic SDK drops frames without it.
   - HA WebSocket subscription: the channel ends the subscription with a
     result message `success: false`.
-  - AG-UI: a `RUN_ERROR` event.
 - **The HA REST error body** is `{"message": "<text>", "code": "<code>"}`.
   HA Core sends `{"message": ...}` and adds the optional field `code`
   (`HomeAssistantView.json_message`, checked in HA Core 2026.10 by
@@ -346,8 +414,14 @@ which check applies. "Budget" says whether the call pays.
 | `/agents/...` | hagent | the `peers.send_to` list | no |
 | `/a2a/<agent>/...` | native (A2A) | peer allowlists of both agents | the receiver pays its own turns |
 | `/ports/...` | hagent | the agent's own ports | no |
-| `/ui/...` | hagent and AG-UI | the agent's own chat | no |
+| `/messages/...`, `/pins/...` | hagent | the agent's own chat | no |
+| `/inbox/...` | hagent | the agent's own inbox | no |
 | `/versions/...`, `/backup` | hagent | the agent's own machine | no (disk cap) |
+| `/requests/...` | hagent | the agent's own harness requests | no |
+| `/otel/v1/traces` | native (OTLP/HTTP) | the agent's own traces | no (size and rate limits) |
+
+The paths `/ui/events`, `/ui/thread` and `/ui/pins` of the first spec go
+with TASK-210.16. They answer `not_supported` after it.
 
 The channel answers any other path with `not_supported`. Until the task
 of a path is done, the path answers HTTP 501 with the code
@@ -637,9 +711,14 @@ budget day from the meter (TASK-210.4).
   "ha": {"level": "control", "entities": 42},
   "egress": {"allow": ["deb.debian.org:443"]},
   "ports": [<port>],
-  "peers": {"send_to": ["b4d5e6"], "accept_from": ["b4d5e6"]}
+  "peers": {"send_to": ["b4d5e6"], "accept_from": ["b4d5e6"]},
+  "routes": [{"path": "/messages", "methods": ["GET", "POST"], "doc": "Post a message to the operator chat."}]
 }
 ```
+
+- `routes` (TASK-210.19) lists each channel path that the channel serves
+  now, with its methods and one sentence. It names only paths that
+  exist. `channel_version` becomes 2 with TASK-210.16.
 
 - `chat_model` is the chat model of the definition. `problem` is null
   when the agent can call the model now. Else it names the cause: the
@@ -700,8 +779,8 @@ Rules:
   `not_supported` for such a receiver.
 - **Senders of other kinds.** A peer message from a code or pipeline
   agent to a machine agent arrives as an A2A `SendMessage` on its `a2a`
-  port, or as an AG-UI run with the source `peer` when it has no `a2a`
-  port (section 7).
+  port, or as an inbox item of the kind `peer` when it has no `a2a` port
+  (section 7.1).
 - **Budget.** The receiver pays for its own work from its own budget.
 - **Agent card.** The channel rewrites each URL in the card
   (`supportedInterfaces[].url`) to
@@ -730,31 +809,292 @@ Rules:
 modes and the rules. Errors: `bad_request` (bad name, port or mode),
 `not_found`, `rate_limited` (more than 16 ports).
 
-### 5.7 Operator chat: `/ui/...`
+### 5.7 Messages and the inbox: `/messages/...`, `/pins/...`, `/inbox/...` (TASK-210.16)
 
-The operator chat uses AG-UI 1.0. The main direction is inbound: the app
-starts a run on the `agui` port of the agent (section 7). The channel has
-three paths for what the agent starts itself:
+ADR 2026-12-10 replaces the AG-UI chat with two flows. The agent posts
+messages to its chat. The agent reads its work from its inbox. The app
+never calls into the machine for chat or invocations. Section 18 gives
+the management routes and what the UI shows.
+
+#### 5.7.1 Message object
+
+```json
+{"id": "post-<32 hex>", "role": "agent", "kind": "text",
+ "text": "The tank is full.", "state": "final", "title": null,
+ "in_reply_to": "inbox-1234", "started_by": "inbox-1234",
+ "choices": null, "question": null, "pin": null,
+ "notify": null, "notice": "none", "expires_at": null,
+ "trace": {"trace_id": "<32 hex>", "span_id": "<16 hex>"},
+ "created_at": "2026-12-10T10:00:00Z", "updated_at": "2026-12-10T10:00:02Z"}
+```
+
+| Field | Meaning |
+|---|---|
+| `id` | `post-<32 hex>`. An agent message is a post of the pin store (`code_chat_posts`, `pins/store.py`), so the pin functions of code agents work on it unchanged. |
+| `role` | `agent` for a message of the agent. `operator` for an operator message in a chat read (`GET /messages`); such a message has the ID of its inbox item. |
+| `kind` | `text` (the default) or `step` (section 5.7.3). |
+| `text` | Model text. The UI shows it as text of the agent, never as text of the operator or the app. |
+| `state` | `draft`, `final` or `cut` (a draft that the app closed, section 5.7.2). |
+| `title` | A short title for the pin, the question and the notice: one line, 1 to 120 characters. Model text. |
+| `in_reply_to` | The message that this message answers: an agent message (`post-...`) or an operator message or answer (`inbox-...`), or `null`. |
+| `started_by` | The inbox item that caused this message (`inbox-...`), or `agent` when the agent started the work itself. |
+| `choices` | `null`, or 2 to 6 choices `{"id": "<1 to 32 of [a-z0-9_-]>", "label": "<1 to 80 characters>"}` with unique IDs. A message with choices is a **question**. |
+| `question` | `null` when `choices` is `null`. Else `{"state": "open" | "answered" | "expired" | "withdrawn", "answer": null | {"choice": "<id>", "text": "<optional text>", "user_id": "<HA user ID or null>", "at": "<time>"}}`. |
+| `pin` | `null`, or the pin of the message: `{"id": "<32 hex>", "open": true}`. |
+| `notify` | `null`, `normal` or `critical` (section 5.7.5). |
+| `notice` | What the app did with the notice: `none`, `sent`, `limited` (the runaway limit held it back), `downgraded` (`critical` went out as `normal`, section 5.7.5). |
+| `expires_at` | The time at which an open question expires, or `null`. |
+| `trace` | The trace context of the request that posted the message (header `traceparent`), or `null`. |
+
+#### 5.7.2 Post, extend and read messages
 
 | Request | Body | Response |
 |---|---|---|
-| `POST /ui/events` | An SSE stream or a JSON array of AG-UI events of one run that the agent starts itself. It starts with `RUN_STARTED`, with the `threadId` from `GET /ui/thread`, and ends with `RUN_FINISHED` or `RUN_ERROR`. | `200` with `{"run_id": "..."}` after the end. |
-| `GET /ui/thread` | none | `{"thread_id": "...", "open_pins": [...]}` |
-| `POST /ui/pins` | `{"title": "...", "text": "..."}` or `{"title": "...", "message_id": "..."}` | `201` with `{"pin_id": "..."}` |
-| `DELETE /ui/pins/<id>` | none | `204` |
+| `POST /messages` | the fields below | `201` with `<message>` |
+| `PATCH /messages/<id>` | a change of a draft (below) | `200` with `<message>` |
+| `GET /messages?after=<id>&limit=<n>` | none | `200` with `{"messages": [<message>], "next": "<id or null>"}` |
+| `GET /messages/<id>` | none | `200` with `<message>` |
+| `POST /messages/<id>/pin` | `{"title": "..."}` | `200` with `<message>` |
+| `DELETE /messages/<id>/question` | none | `200` with `<message>`: the question is `withdrawn` |
+| `GET /pins` | none | `200` with `{"pins": [<pin>]}`: the open pins, the pin object of `docs/api.md` ("Pin object") |
+| `DELETE /pins/<id>` | none | `204` |
 
-Rules:
+Fields of `POST /messages`:
 
-- The scope is the agent's own chat. A pin or a message of another
-  agent is `not_found`.
-- The pin rules of `docs/design-code-first.md` section 11.7 apply: at
-  most 20 open pins, a title of at most 120 characters, one HA notice for
-  each new pin, at most 10 notices in one hour.
-- The surface checks each event against the AG-UI 1.0 schema. A stream
-  with a bad event ends with `bad_request`. The events before it stay in
-  the record.
-- Text of the agent is model text. The UI shows it as such. It never
-  shows it as an operator message.
+| Field | Type | Rules |
+|---|---|---|
+| `text` | text | 1 to 64,000 characters. A draft can start empty. |
+| `kind` | `text` or `step` | Default `text`. |
+| `draft` | boolean | Default false. True makes a draft. |
+| `in_reply_to` | message ID or `null` | Must be a message or an inbox item of this agent, else `not_found`. |
+| `started_by` | inbox item ID, `agent` or absent | Absent: the app takes the inbox item whose trace ID is the trace ID of `traceparent`, else `agent`. An item of another agent is `not_found`. |
+| `title` | text | 1 to 120 characters, one line after the app joins the lines. Needed with `pin`, `choices` or `notify`. |
+| `pin` | boolean | Default false. True pins the message. |
+| `choices` | list or `null` | See section 5.7.1. A question is always pinned. |
+| `expires_at` | time or `null` | Only with `choices`. 1 minute to 30 days after now. |
+| `notify` | `null`, `normal` or `critical` | Section 5.7.5. |
+| `traceparent` | text | Optional. The W3C `traceparent` value, for a client that cannot set the header. The header wins. |
+
+Drafts:
+
+- `PATCH /messages/<id>` takes `{"append": "<text>"}` or
+  `{"text": "<whole text>"}`, and optionally `"final": true`. With
+  `final`, it can also set `title`, `pin`, `choices`, `expires_at` and
+  `notify`. The pin, the question and the notice start when the message
+  becomes final, not before.
+- The text of a draft stays within 64,000 characters. An append past the
+  limit fails with `too_large` and changes nothing.
+- A PATCH of a message that is not a draft fails with `conflict`.
+- The app closes a draft with no PATCH for 10 minutes, and each draft of
+  a machine that stops. The draft keeps its text and gets the state
+  `cut`. The chat marks it as cut.
+- An agent has at most 20 drafts at the same time (`rate_limited`).
+- The UI gets a change event for a draft at most once each second
+  (section 18.3).
+
+Reads:
+
+- `GET /messages` returns the chat of the agent in time order: agent
+  messages and operator messages, oldest first, after the message
+  `after` (default: from the start of the retention), at most `limit`
+  (1 to 200, default 50). An agent that lost its state reads its chat
+  here.
+- A message or a pin of another agent is `not_found`.
+
+Pins:
+
+- The pin rules of `design-code-first.md` section 11.7 apply: at most 20
+  open pins (`rate_limited` past the limit), a title of at most 120
+  characters, at most one open pin for each message.
+- `DELETE /pins/<id>` unpins a pin. For the pin of an open question, the
+  question becomes `withdrawn`. A pin that the app made (a harness
+  request, section 5.9) fails with `conflict`.
+- `DELETE /messages/<id>/question` withdraws an open question and unpins
+  its pin. A question that is not open fails with `conflict`.
+
+Errors: `bad_request` (shape, lengths, a field that the kind does not
+permit), `not_found`, `conflict`, `too_large`, `rate_limited`.
+
+#### 5.7.3 Steps
+
+A **step** is one line that tells the operator what the agent did, for
+example "Read sensor data from Home Assistant". The chat shows steps in
+place of reasoning and tool calls (section 18.3).
+
+- A step is a message with `kind: "step"`. Its text is 1 to 200
+  characters on one line. It cannot be a draft, and it cannot have
+  `title`, `pin`, `choices`, `expires_at` or `notify` (`bad_request`).
+- The agent writes the text. It is model text.
+- The step links to the trace context of its request: `trace.trace_id`
+  and `trace.span_id`. The agent sends the context of the span that the
+  step describes (for example the tool span). The UI opens the trace at
+  that span.
+- A step without a trace context is valid. The chat then shows it with no
+  trace link.
+- Runaway limit: 600 steps in one hour for each agent (`rate_limited`).
+
+#### 5.7.4 Questions
+
+- A question is a message with 2 to 6 `choices`. The app pins it with
+  its title. It is open until the operator answers it, the agent
+  withdraws it, or it expires.
+- The operator answers each open question on its own, at any time. The
+  chat stays usable while questions wait.
+- An answer holds one choice and an optional text. The app records it in
+  the question, unpins the pin (by the operator), stores a reply of the
+  pin (`code_pin_replies`) and puts an `answer` item into the inbox.
+- A question has one answer. A second answer fails with `conflict`.
+- At `expires_at`, the question becomes `expired`. The app unpins the pin
+  (by `app`) and puts a `question_expired` item into the inbox. An answer
+  after the expiry fails with `expired`.
+- A message with a pin and no choices asks for a free answer. The
+  operator replies to it in the chat. The reply is an operator message
+  with `in_reply_to` (section 5.7.6), as for code agents.
+
+#### 5.7.5 Notices
+
+The notices use the pin notice path of code agents: the targets of the
+setting `pin_notify` (`pins/notify.py`, `pins/phones.py`).
+
+- A new pin or a new question sends one notice, as for code agents. A
+  message with `notify: "normal"` sends one notice also without a pin.
+- The notice holds the agent name and the title. The title is model text:
+  the exception of `design-code-first.md` section 11.7. The app cuts it
+  to one line of 120 characters. The notice has no actions.
+- The runaway limit of the pins applies: at most 10 notices for each
+  agent in one hour, for pins, questions and `notify` together. Above
+  the limit the message posts, and `notice` is `limited`.
+- `notify: "critical"` asks for a notice that passes Do Not Disturb. It
+  goes only to the phone targets (`users` of `pin_notify`), with the
+  critical keys of the HA Companion app in `data` (checked on
+  companion.home-assistant.io, page of 2026-05-28):
+  - iOS: `push: {interruption-level: critical}`.
+  - Android: `ttl: 0`, `priority: high` and `channel: alarm_stream`.
+  - The `tag` stays `hagent_pin_<pin ID>`, or `hagent_msg_<message ID>`
+    for a message with no pin.
+  - The `services` targets get the normal notice.
+- A critical notice needs the new definition field
+  `machine.notify_critical: true` (default false, decision D4 of section
+  17). Without it, and above 3 critical notices for each agent in one
+  hour or 10 in one day, the notice goes out as `normal` and `notice` is
+  `downgraded`. The normal limit still applies.
+- A notice never fails the post. A send problem goes to the log, as for
+  pins.
+
+#### 5.7.6 The inbox
+
+The **inbox** holds the work of the agent. The app writes each item into
+its database before it confirms the cause (for example before the 202 of
+an operator message). The agent reads the items from the channel.
+
+Inbox item:
+
+```json
+{"id": "inbox-1234", "kind": "message", "cause": "operator",
+ "cause_text": "Operator message", "created_at": "2026-12-10T10:00:00Z",
+ "state": "leased", "attempt": 1, "lease_until": "2026-12-10T10:10:00Z",
+ "deadline": null, "invocation_id": "<32 hex or null>",
+ "traceparent": "00-<32 hex>-<16 hex>-01",
+ "data": {"text": "Is the room warm enough?", "in_reply_to": null,
+          "user_id": "<HA user ID or null>"}}
+```
+
+- `id` is `inbox-<integer>`. The integer grows for each new item of the
+  install, so the agent can order items by it.
+- `cause` is the reason for the item, from the table below. `cause_text`
+  is a short text that the app writes for the chat divider (section
+  18.3), at most 120 characters. It can hold names from the definition,
+  for example a trigger name.
+- `state` is `queued`, `leased`, `acked`, `expired` or `failed`.
+- `traceparent` is a trace context that the app makes for the item: a
+  new trace ID and the span ID of an app span for the item (section
+  5.10.4). The agent continues this trace for the work of the item.
+- `deadline` is the time after which the item expires, or `null`
+  (section 7.1).
+
+Kinds:
+
+| Kind | Cause | `data` | Made by |
+|---|---|---|---|
+| `message` | `operator` | `text` (1 to 8000 characters), `in_reply_to` (`null` or `{"id", "title", "quote"}`: the message that the operator answers, with a quote of at most 2000 characters), `user_id` | an operator message in the chat (section 18) |
+| `answer` | `operator` | `message_id`, `choice` (`{"id", "label"}`), `text` or `null`, `user_id` | an answer to a question |
+| `question_expired` | `question` | `message_id`, `title` | the expiry of a question |
+| `invocation` | `invocation` | `source` (the router source), `text`, `data`, `result_schema` or `null` | an invocation that waits for a result (section 7.1) |
+| `trigger` | `schedule`, `event`, `review` or `input` | `trigger` (the caller data of the router: `trigger`, `schedule`, `subscription`, `review` or `input`), `data`, `count`, `first_at`, `last_at` | a trigger of the agent (section 7.1) |
+| `peer` | `peer` | `sender` (`{"agent_id", "name"}`), `text` (at most 4000 characters) | a peer message when the agent has no `a2a` port |
+| `wake` | `revert` or `app` | `event` (`reverted` or `definition_changed`) and its fields (section 11) | the app |
+| `request_decision` | `request` | `request_id`, `decision` (`approved`, `denied` or `expired`), `note` or `null`, `version` (the new definition version, or `null`) | a decision of a harness request (section 5.9) |
+
+Data, not instructions: `text` of an operator message is the text of the
+operator. `text` of a peer item is text of another agent, and `sender`
+names it. The library of the default agent puts peer text and trigger
+data into a data frame, apart from operator text.
+
+Routes:
+
+| Request | Body | Response |
+|---|---|---|
+| `GET /inbox?wait=<s>&limit=<n>&lease=<s>` | none | `200` with `{"items": [<item>], "queued": <count>, "dropped": <count>}` |
+| `POST /inbox/ack` | `{"ids": ["inbox-1234"]}` (1 to 100 IDs) | `200` with `{"acked": [...], "not_found": [...]}` |
+| `POST /inbox/<id>/lease` | `{"seconds": 600}` | `200` with `<item>`: the lease starts again |
+| `POST /inbox/<id>/result` | `{"result": <JSON value>}` | `200` with `<item>` (state `acked`) |
+| `GET /inbox/<id>` | none | `200` with `<item>`, in any state |
+
+`GET /inbox`:
+
+- It leases the oldest items that are `queued`, or `leased` with an
+  ended lease, at most `limit` (1 to 100, default 20). Each item gets
+  `state: "leased"`, `lease_until` and `attempt` plus 1.
+- With no such item, it waits at most `wait` seconds (0 to 60, default
+  0) for one. Then it answers with an empty list. A long poll is a
+  request with `wait` above 0. One agent has at most 4 waiting reads
+  (`rate_limited`).
+- `lease` is 30 to 3600 seconds, default 600. A long turn renews its
+  lease with `POST /inbox/<id>/lease`.
+- `queued` counts the items that wait after this read. `dropped` counts
+  the items that the limits dropped in the last 24 hours.
+
+Delivery contract (each point is a test of TASK-210.16):
+
+1. An item that the agent acked never comes back: not in a later read,
+   not after an app restart, not after a restart of the machine.
+2. An item that the agent leased and did not ack comes back after its
+   lease ends, with `attempt` plus 1. This also holds after an app
+   restart, because the lease is a database row.
+3. Two reads at the same time never get the same item while its lease
+   runs.
+4. After 5 attempts with no ack, the item becomes `failed`. Report shows
+   it as a problem. The chat marks an operator message that failed.
+5. The agent removes duplicates by item ID. An ack of an item that is
+   already acked returns it in `acked` again.
+6. An ack after the lease ended is valid while no other read leased the
+   item again. After a new lease, either ack wins.
+
+So the agent gets each item at least once, and each acked item exactly
+once. "Delivery once" means this contract: the HTTP transport cannot give
+more.
+
+Merges and limits:
+
+- A new `trigger` item merges into a `queued` item of the same trigger
+  (same trigger ID, or the same schedule, subscription or input). The
+  merged item keeps `first_at`, sets `last_at` and the newest `data`, and
+  adds 1 to `count`. This follows the coalescing of code agents. A
+  leased item takes no merge.
+- An agent has at most 1000 items that are `queued` or `leased`. At the
+  limit, a new `trigger` or `peer` item that cannot merge is dropped and
+  counted. Report shows the drop once for each hour. Operator messages,
+  answers, invocations, wakes and decisions are never dropped: an
+  operator message past the limit fails in the UI with `inbox_full`, an
+  invocation ends with the fallback result and the code `inbox_full`.
+- The pipeline retention deletes acked, expired and failed items after
+  30 days.
+- A `kinds` filter does not exist. The agent reads each kind and decides
+  what to do with it. This keeps the order of the items.
+
+Errors: `bad_request`, `not_found`, `conflict` (an ack or a renew of a
+`failed` or `expired` item), `expired` (a result after the deadline),
+`rate_limited`.
 
 ### 5.8 Versions and backup: `/versions/...` and `/backup`
 
@@ -778,6 +1118,244 @@ Rules:
 - At most 60 agent saves in one day (runaway limit, `rate_limited`).
 - `exclude` holds at most 100 absolute glob patterns in the machine.
   The exclusions apply to the export only, not to versions.
+
+### 5.9 Harness requests: `/requests/...` (TASK-210.17)
+
+A **harness request** asks the outer shell to change a limit of the
+agent. The outer shell owns the request. The operator decides it in the
+chat. A decision changes the definition through the app, never through
+the agent. The first and only kind is `ha_scope`: more HA read or control
+scope.
+
+Request object:
+
+```json
+{"id": "req-<32 hex>", "kind": "ha_scope", "state": "open",
+ "reason": "I need the outdoor temperature to plan the heating.",
+ "ha": {"level": "read",
+        "read": {"entities": ["sensor.outdoor_temperature"], "domains": []},
+        "control": {"entities": [], "domains": []},
+        "services": []},
+ "message_id": "post-<32 hex>", "created_at": "2026-12-10T10:00:00Z",
+ "expires_at": "2026-12-17T10:00:00Z",
+ "decision": null}
+```
+
+- `state` is `open`, `approved`, `denied`, `expired` or `withdrawn`.
+- `reason` is model text, 1 to 2000 characters.
+- `ha.level` is the level that the request needs: `read` or `control`.
+  The app raises the level of the definition to it, never lowers it.
+- `ha.read` and `ha.control` hold `entities` (at most 200 entity IDs
+  together) and `domains` (at most 20 together). They use the fields of
+  the HA scope of `docs/api.md` ("HA scope"). The first version takes no
+  devices, areas, floors or labels.
+- `ha.services` holds at most 50 exact service names, as `tools.ha.services`
+  of the definition. A wildcard fails.
+- `message_id` is the chat message of the request (below).
+- `decision` is `null`, or `{"by": "<HA user ID or operator>", "at":
+  "<time>", "note": "<text or null>", "version": <definition version or
+  null>}`.
+
+Routes:
+
+| Request | Body | Response |
+|---|---|---|
+| `POST /requests` | `{"kind": "ha_scope", "reason": "...", "ha": {...}}` | `201` with `<request>`, or `200` with the open request that has the same content |
+| `GET /requests?state=<open or all>` | none | `200` with `{"requests": [<request>]}`, newest first, at most 100 |
+| `GET /requests/<id>` | none | `200` with `<request>` |
+| `DELETE /requests/<id>` | none | `200` with `<request>` (state `withdrawn`) |
+
+Rules of `POST /requests`:
+
+- The route never calls HA. It does not check that an entity exists, and
+  its answer never tells the agent whether an entity exists. It checks
+  only the form of each entity ID (`<domain>.<object_id>`) and of each
+  service name. The operator sees in the UI which entities HA knows.
+- The app removes each part that the current scope already holds. When
+  nothing is left, the request fails with `conflict` ("the scope already
+  holds it"). `GET /self/scope` already shows the scope, so this tells
+  the agent nothing new.
+- `request_not_allowed` (403): a kind other than `ha_scope`, the level
+  `admin` or `none`, a service of an indirect domain (`docs/api.md`, "HA
+  scope") without its exact name, `all: true`, or a `control` part with
+  the level `read`.
+- `rate_limited`: more than 10 open requests, or more than 30 new
+  requests in 24 hours, for one agent. These limits only stop a runaway.
+- `bad_request`: the shape, the lengths or the forms above.
+- `DELETE` of a request that is not open fails with `conflict`.
+
+The chat and the decision:
+
+- The app posts the request into the chat as an app message with the
+  request card (section 18.3), and pins it. The pin title is app text,
+  for example "HA access request: read 1 entity". The pin does not count
+  against the 20 pins of the agent. The agent cannot unpin it
+  (`conflict`).
+- The app sends one notice for each new request. Its text is app text
+  only: the agent name and the title above. The reason is not in it.
+- The operator approves or denies the request in the chat (section
+  18.1). Only the management API decides a request. The channel has no
+  route for it.
+- **Approve.** The app merges the request into the current definition,
+  not into the definition of the request time: the union of the entity,
+  domain and service lists, and the higher level. It saves the result as
+  a new definition version through the normal definition save, with the
+  author `operator` and the note "harness request req-<ID>". So the
+  normal rules apply: the validation, the machine version before a
+  definition change (section 11.1) and the clear of the scope cache
+  (section 5.2). When the save fails the validation, the request stays
+  open and the operator gets the error.
+- **Deny.** The app changes nothing.
+- Both decisions unpin the pin and put a `request_decision` item into the
+  inbox. The operator can add a note of at most 2000 characters. The
+  note goes into the item.
+- **Expiry.** An open request expires after 7 days. The app unpins it and
+  puts a `request_decision` item with `expired` into the inbox.
+- The operator approves the whole request or denies it. The operator can
+  change the scope in the definition at any time.
+
+Later kinds (not in the first version): egress hosts, the daily budget,
+the machine limits. Each new kind is a change of this document.
+
+### 5.10 Traces: `/otel/v1/traces` (TASK-210.18)
+
+The agent sends OTel traces to the channel. The app stores the spans and
+shows them in the trace view. The spans are not trusted: the app records
+of section 13 stay the source of cost, budget, audit and security data.
+
+#### 5.10.1 The endpoint
+
+| Request | Body | Response |
+|---|---|---|
+| `POST /otel/v1/traces` | `ExportTraceServiceRequest`, as `application/x-protobuf` or `application/json` | `200` with `ExportTraceServiceResponse` in the encoding of the request |
+| `POST /otel/v1/metrics`, `POST /otel/v1/logs` | any | `200` with an export response that rejects each item (below) |
+
+Rules (OTLP specification 1.12.0, `docs/specification.md`):
+
+- The JSON encoding uses lowerCamelCase keys, `traceId` and `spanId` as
+  hex text (not base64), and enum values as integers.
+- The request can have `Content-Encoding: gzip`. The answer is not
+  compressed.
+- Full success: `200` with no `partialSuccess`.
+- Spans that the limits drop: `200` with `partialSuccess.rejectedSpans`
+  (the count) and `errorMessage` (for example "hagent: 12 spans past the
+  hourly limit"). This is not an error for the exporter: OTLP clients do
+  not retry a 200. The app counts each dropped span.
+- A body that does not parse, or another content type: `400`, with a
+  `google.rpc.Status` body in the encoding of the request. OTLP clients
+  do not retry a 400.
+- A body above 8 MiB (compressed) or 32 MiB (after gzip): `413`. The
+  Python exporter does not retry a 413. The default batch of the OTel SDK
+  (512 spans) stays far below the limit.
+- The channel never answers `429` or `503` on this path. OTLP clients
+  retry them, and a retry adds load in a loop. The limits drop spans
+  with a 200.
+- Metrics and logs: Logfire (6.2.0) also exports metrics and logs when
+  only the generic endpoint variable is set. The env file prevents this
+  (section 3.3). When an exporter still sends them, the channel answers
+  `200` with `partialSuccess.rejectedDataPoints` or
+  `rejectedLogRecords` set to the count, and the message "hagent: traces
+  only". A 404 would make the exporter log one error for each export.
+
+#### 5.10.2 What the app stores
+
+For each span: the trace ID, the span ID, the parent span ID, the name
+(cut to 256 characters), the kind, the start and end times, the status
+(code and message, cut to 1 KiB), the attributes, the events (at most 32)
+and the links (at most 16). For each request: the resource attributes
+(for example `service.name`) and the instrumentation scope name.
+
+- Each attribute value is cut to 8 KiB. A span keeps at most 128
+  attributes. A span is at most 64 KiB in the store. The app cuts the
+  largest values first and adds the attribute `hagent.truncated: true`.
+- The app stores the agent from the host endpoint (section 3.1). A
+  resource or span attribute that names an agent is stored as data. It
+  never selects the agent.
+- A span with a start time older than the retention, or more than 1 hour
+  in the future, is dropped and counted.
+- A span with the same trace ID and span ID as a stored span replaces it.
+  So an exporter retry does not double a span.
+
+#### 5.10.3 Limits and retention
+
+| Limit | Default | When it is hit |
+|---|---|---|
+| Spans of one request | 5000 | The rest of the request is dropped and counted. |
+| Spans of one agent | 50,000 in one hour, 200,000 in one day | Dropped and counted. |
+| Stored span data of one agent | 256 MiB | The app deletes the oldest traces of the agent first. |
+| Stored span data of the install | 2 GiB | The app deletes the oldest traces of the install first. |
+| Retention | 7 days | The hourly task deletes older spans. |
+
+The machine harness settings hold the values (`trace_retention_days`, 1
+to 90, and the limits). Each limit only stops a runaway. Report shows the
+dropped spans once for each hour. A span past a limit is never an error
+for the agent (TASK-210.18, AC 2).
+
+#### 5.10.4 Links between spans, messages and inbox items
+
+- **Inbox items.** For each inbox item, the app makes a new trace ID and
+  one app span: `hagent.inbox_item <ID>`, from the creation of the item
+  to its ack. The app stores this span itself. The item carries its
+  context as `traceparent` (section 5.7.6). The agent continues the
+  trace: its first span of the work has the app span as its parent. So
+  each span of the trace links to the item, and the trace ID is the ID
+  of the turn (section 18.3).
+- **Work that the agent starts.** The agent starts a new trace. The trace
+  ID is the ID of the turn. The turn has the cause `agent`.
+- **Messages.** `POST /messages` and `PATCH /messages/<id>` store the
+  trace context of their `traceparent` in `trace`. A step links to its
+  span this way (section 5.7.3).
+- **Channel calls.** The channel stores the trace ID and the span ID of
+  `traceparent` with each record of a model call, an HA call, an output
+  write and a harness request. So the trace view shows the app records
+  under the span that made them.
+- **Fallback.** An agent that does not continue the item context can set
+  the span attribute `hagent.inbox_item` to the item ID on its root span.
+  The app links the trace to the item when the item belongs to the
+  agent. The trace context wins when both exist.
+
+#### 5.10.5 GenAI conventions
+
+The trace view shows the spans of any instrumentation as a tree. It
+reads these attributes of the OTel GenAI conventions (repository
+`semantic-conventions-genai` 0.1.0, status Development) to show model,
+agent and tool spans:
+
+| Attribute | Shown as |
+|---|---|
+| `gen_ai.operation.name` | the span type: `chat`, `invoke_agent`, `execute_tool` and the other values of the convention |
+| `gen_ai.agent.name`, `gen_ai.conversation.id` | the agent run |
+| `gen_ai.request.model`, `gen_ai.response.model`, `gen_ai.provider.name` | the model |
+| `gen_ai.tool.name`, `gen_ai.tool.call.id` | the tool |
+| `gen_ai.tool.call.arguments`, `gen_ai.tool.call.result` (Pydantic AI) | the tool input and output |
+| `gen_ai.input.messages`, `gen_ai.output.messages`, `gen_ai.system_instructions` | the model input and output, folded |
+| `gen_ai.usage.input_tokens`, `gen_ai.usage.output_tokens`, `gen_ai.aggregated_usage.*` (Pydantic AI) | tokens "reported by the agent" |
+
+- The conventions are still Development. They moved out of the core
+  semantic conventions in core release 1.45.0. Pydantic AI 2.80.0 also
+  sets the deprecated `gen_ai.system`. The view reads
+  `gen_ai.provider.name` first.
+- The cost in the trace view comes from the meter records that the
+  channel linked to the span (section 5.10.4), never from a span
+  attribute. The view labels the token counts of a span as reported by
+  the agent.
+- No budget, meter, audit, scope or security check reads a span (TASK-210.18,
+  AC 3).
+
+#### 5.10.6 The default agent (TASK-210.19)
+
+Pydantic AI 2.80.0 has no `instrument` argument of `Agent`. The default
+agent sets the OTel SDK up by hand, with no Logfire:
+
+- a `TracerProvider` with a `BatchSpanProcessor` and the HTTP
+  `OTLPSpanExporter` (`opentelemetry-sdk` and
+  `opentelemetry-exporter-otlp-proto-http` 1.46.1). The exporter reads
+  `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` of the env file;
+- `Agent.instrument_all(InstrumentationSettings(version=5,
+  include_content=True, include_binary_content=False))`. Version 5 is the
+  default of 2.80.0. It names the spans `invoke_agent <agent>`,
+  `chat <model>` and `execute_tool <tool>`;
+- the trace context of each inbox item as the parent of its run.
 
 ## 6. Limits
 
