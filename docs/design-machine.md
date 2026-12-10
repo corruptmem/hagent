@@ -418,6 +418,7 @@ which check applies. "Budget" says whether the call pays.
 | `/ports/...` | hagent | the agent's own ports | no |
 | `/messages/...`, `/pins/...` | hagent | the agent's own chat | no |
 | `/inbox/...` | hagent | the agent's own inbox | no |
+| `/files/...` | hagent | the files of the agent's own chat | no (size limits) |
 | `/versions/...`, `/backup` | hagent | the agent's own machine | no (disk cap) |
 | `/requests/...` | hagent | the agent's own harness requests | no |
 | `/otel/v1/traces` | native (OTLP/HTTP) | the agent's own traces | no (size and rate limits) |
