@@ -1,9 +1,11 @@
 ---
 id: TASK-210.34
 title: 'Machine default agent: findings from the first real-model run on the VM'
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - '@claude'
 created_date: '2026-12-10 16:16'
+updated_date: '2026-12-10 16:57'
 labels:
   - machine
 dependencies: []
@@ -30,3 +32,26 @@ TASK-210.19 AC 2 on the VM (2026-12-10, gpt-5-mini, agent 'Machine AC2 210.19', 
 - [ ] #4 HA calls from shell commands of a turn count under that turn
 - [ ] #5 The chat timeline shows the cost and the model calls of a machine turn
 <!-- AC:END -->
+
+## Implementation Plan
+
+<!-- SECTION:PLAN:BEGIN -->
+1. Findings 1 and 2: each chat run of the default agent gets the output types text and an output tool for an explicit empty result (Pydantic AI ToolOutput). The worker posts the final text of a turn that nobody waits for as one message with in_reply_to the item, through the ready-answer and double-answer protections. An empty result posts nothing. A turn for an operator message refuses the empty result. A failure of such a turn still posts nothing. The rule is in the tool description and the prompt of the item, so machines with an old instructions.md follow it too.
+2. Finding 3: the field instructions has no meaning for a machine agent. The definition_changed wake names only the fields that the machine path reads (the whitelist of the view plus the harness fields). With no such field, there is no wake. State it in section 5.9 and docs/api.md.
+3. Finding 4: the shell tool points CURL_HOME at a packaged .curlrc that sends TRACEPARENT as the header traceparent. Document the header for other clients. Test with a real curl and in the end-to-end test.
+4. Finding 5: GET chat/timeline takes the cost and model_calls of a machine turn from the app records of the trace of its inbox item.
+5. Docs (3.5, 5.9, 5.11.6, 11, 18.7, api.md), changes/TASK-210.34.md, tests, report.
+<!-- SECTION:PLAN:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Built on branch machine-agent-findings. Not merged, not deployed.
+- Findings 1 and 2: a turn that nobody waits for posts the text that ends it, or ends with the output tool end_silently and posts nothing. A failed turn of this type still posts nothing.
+- Finding 3: instructions has no meaning for a machine agent (design-machine 5.9). The view hid it already. The definition_changed wake names only the fields that the machine path reads, and there is no wake without one.
+- Finding 4: the shell tool sets CURL_HOME to a packaged .curlrc that sends TRACEPARENT. curl and hagent_machine calls count under the turn. Other Python HTTP clients must send the header themselves; the instructions say so.
+- Finding 5: GET chat/timeline takes cost_usd and the new field model_calls from the records of the trace.
+- IMAGE_VERSION is 3: update-agent.sh skips a machine with the same version.
+- Open: build the image, update the VM machine, and check AC 1 to 5 with a real model. Only that run shows if the model uses end_silently.
+- Checks: check-machine-agent (58 tests), the end-to-end test with the real agent process, and the touched app tests pass. The full mise run check did not run.
+<!-- SECTION:NOTES:END -->
