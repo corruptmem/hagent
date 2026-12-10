@@ -47,10 +47,12 @@ class EmbeddingClient(Protocol):
         texts: Sequence[str],
         *,
         agent_id: str | None,
+        harness: str | None = None,
         dimensions: int | None = None,
         purpose: str = "embedding",
     ) -> EmbeddingResult:
-        """Embed ``texts``. Charge the cost to ``agent_id`` (None: installation).
+        """Embed ``texts``. Charge the cost to ``agent_id``, or with
+        ``None`` to the agent type ``harness`` (TASK-231.6).
 
         ``purpose`` is the purpose of the call record: ``embedding`` for
         documents, ``recall`` for a search query.
@@ -103,6 +105,7 @@ class EmbeddingAdapter:
         texts: Sequence[str],
         *,
         agent_id: str | None,
+        harness: str | None = None,
         dimensions: int | None = None,
         purpose: str = "embedding",
     ) -> EmbeddingResult:
@@ -115,7 +118,15 @@ class EmbeddingAdapter:
         }
         if dimensions is not None:
             body["dimensions"] = dimensions
-        spec = CallSpec(agent_id, provider, "embedding", model, provider, purpose)
+        spec = CallSpec(
+            agent_id,
+            provider,
+            "embedding",
+            model,
+            provider,
+            purpose,
+            harness=harness,
+        )
         chars = sum(len(t) for t in texts)
         estimate = TokenUsage(input_tokens=chars // CHARS_PER_TOKEN + len(texts))
         url = f"{self._http.base_url(provider)}/embeddings"

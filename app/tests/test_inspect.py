@@ -1110,6 +1110,9 @@ async def test_cost_by_agent_day_and_path(env: Env, api: TestClient[Any, Any]) -
     )
     by_agent = {a["agent_id"]: a["cost_usd"] for a in body["by_agent"]}
     assert by_agent == pytest.approx({None: 0.125, one.id: 0.5, two.id: 0.25})
+    # A call of no agent from before TASK-231.6 names no type.
+    by_kind = {a["kind"]: a["cost_usd"] for a in body["by_kind"]}
+    assert by_kind == pytest.approx({None: 0.125, "pipeline": 0.75})
     assert [d["day"] for d in body["by_day"]] == [today.isoformat()]
 
     _, body = await _get(api, "/api/inspect/cost?days=60")

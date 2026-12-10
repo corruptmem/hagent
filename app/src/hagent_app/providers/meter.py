@@ -184,7 +184,9 @@ def local_now() -> datetime:
 class CallSpec:
     """What a call is: who pays, which provider, which model.
 
-    ``agent_id`` is ``None`` for a cost that belongs to no agent.
+    ``agent_id`` is ``None`` for a cost that belongs to no agent. ``harness``
+    then names the agent type that pays (TASK-231.6). A call of an agent
+    leaves it ``None``: the type follows from the agent.
     ``price_provider`` is the provider name of the price table (see
     ``prices``). ``purpose`` says why the app makes the call. ``None``
     takes ``current_purpose``. ``cache`` is the prompt cache lifetime of the
@@ -203,6 +205,7 @@ class CallSpec:
     cache: CacheUse | None = None
     reasoning_effort: str | None = None
     reasoning_effort_sent: bool = False
+    harness: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -585,7 +588,7 @@ class Meter:
         # the calls of no agent.
         payers: list[str | None] = []
         if spec.agent_id is None:
-            payers = [None]
+            payers = [None if spec.harness is None else harness_payer(spec.harness)]
         else:
             agent_id = spec.agent_id
             if operator is None or operator.agent_id != agent_id:
@@ -606,9 +609,9 @@ class Meter:
                     return refused
                 cur = conn.execute(
                     "INSERT INTO budget_reservations"
-                    " (created_at, budget_day, agent_id, amount_pusd)"
-                    " VALUES (?, ?, ?, ?)",
-                    (now, day, spec.agent_id, amount_pusd),
+                    " (created_at, budget_day, agent_id, harness, amount_pusd)"
+                    " VALUES (?, ?, ?, ?, ?)",
+                    (now, day, spec.agent_id, _harness_of(spec), amount_pusd),
                 )
                 assert cur.lastrowid is not None  # noqa: S101 - sqlite always sets it
                 return Reservation(
@@ -616,6 +619,11 @@ class Meter:
                 )
 
         found = await self._db.run(run)
+        if isinstance(found, BudgetExceededError) and _harness_of(spec) is not None:
+            # A refused call of no agent stores no refusal: one large upload
+            # must not stop the turns of the agents of the type while its
+            # budget still has money for them (TASK-231.6).
+            raise found
         if isinstance(found, BudgetExceededError):
             # After the transaction: a row inside it would roll back with
             # the refusal (TASK-131).
@@ -976,6 +984,7 @@ class Meter:
             None if call.stream is None else json.dumps(call.stream),
             call.upstream,
             *(call.trace or (None, None)),
+            _harness_of(spec),
         )
         reservation_id = call.reservation.id
 
@@ -999,10 +1008,15 @@ _INSERT_CALL = (
     " reserved_pusd, invocation_id, reasoning_tokens, purpose, input_rate_pusd,"
     " cache_read_rate_pusd, cache_write_rate_pusd, output_rate_pusd,"
     " cache_lifetime, cache_lifetime_sent, reasoning_effort, reasoning_effort_sent,"
-    " request_id, stream_stats, upstream, trace_id, span_id)"
+    " request_id, stream_stats, upstream, trace_id, span_id, harness)"
     " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,"
-    " ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+    " ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
 )
+
+
+def _harness_of(spec: CallSpec) -> str | None:
+    """The agent type in the record of a call of no agent, else ``None``."""
+    return spec.harness if spec.agent_id is None else None
 
 
 def _refusal(name: str, budget: int, spent: int, held: int, needed: int) -> str:
@@ -1164,7 +1178,8 @@ def _totals(
     conn: sqlite3.Connection, day: str, agent_id: str | None
 ) -> tuple[int, int]:
     """Return (spent, reserved) in pico-USD of one payer: an agent, a
-    harness (all agents of its kind, TASK-208.4), or the calls of no agent
+    harness (all agents of its kind, TASK-208.4, and the calls of no agent
+    that name the kind, TASK-231.6), or the calls of no agent
     (``None``).
 
     The totals of an agent include its sub-agents at every depth, because
@@ -1173,12 +1188,12 @@ def _totals(
     where, args = ("budget_day = ?", [day])
     kind = harness_kind(agent_id)
     if agent_id is None:
-        where += " AND agent_id IS NULL"
+        where += " AND agent_id IS NULL AND harness IS NULL"
     elif kind is not None:
         # An agent ID with no agents row reads as the default kind.
         where += (
-            " AND agent_id IS NOT NULL AND COALESCE((SELECT a.kind FROM agents AS a"
-            " WHERE a.id = agent_id), ?) = ?"
+            " AND CASE WHEN agent_id IS NULL THEN harness ELSE COALESCE("
+            "(SELECT a.kind FROM agents AS a WHERE a.id = agent_id), ?) END = ?"
         )
         args.extend([DEFAULT_KIND, kind])
     else:

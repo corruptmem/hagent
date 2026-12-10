@@ -775,3 +775,73 @@ async def test_the_budgets_route_gives_the_credit_balance(
         assert data["credit"]["balance_usd"] is None
         assert data["credit"]["low"] is False
     assert data["harnesses"]["pipeline"]["budget_usd"] == 5.0
+
+
+# ------------------------------ the calls of no agent (TASK-231.6)
+
+
+def _type_spec(kind: str) -> CallSpec:
+    model = "text-embedding-3-small"
+    return CallSpec(None, "openai", "embedding", model, "openai", harness=kind)
+
+
+async def test_a_call_of_no_agent_pays_from_the_budget_of_its_type(
+    providers_env: StartEnv,
+) -> None:
+    """text-embedding-3-small costs USD 0.02 per million tokens."""
+    env = await providers_env(
+        agent_daily_budget_usd=5.0, installation_daily_budget_usd=0.05
+    )
+    meter = env.component.meter
+    async with meter.call(_type_spec("code"), MILLION_INPUT) as call:
+        # The reservation counts for the type while the call runs.
+        state = await meter.budget_state("harness:code")
+        assert state.reserved_usd == Decimal("0.02")
+        call.complete(MILLION_INPUT)
+    [row] = await env.calls()
+    assert (row["agent_id"], row["harness"]) == (None, "code")
+    assert (await meter.budget_state("harness:code")).spent_usd == Decimal("0.02")
+    assert (await meter.budget_state("harness:pipeline")).spent_usd == 0
+
+
+async def test_a_refused_call_of_no_agent_does_not_hold_the_budget_of_its_type(
+    providers_env: StartEnv,
+) -> None:
+    """A large upload that does not fit must not stop the agents of the type.
+    A spent type does not stop the other type."""
+    env = await providers_env(
+        agent_daily_budget_usd=5.0, installation_daily_budget_usd=0.05
+    )
+    meter = env.component.meter
+    large = TokenUsage(input_tokens=3_000_000)
+    with pytest.raises(BudgetExceededError) as info:
+        async with meter.call(_type_spec("pipeline"), large):
+            pass
+    assert (info.value.scope, info.value.payer) == ("installation", "harness:pipeline")
+    assert "daily budget of the pipeline harness" in str(info.value)
+    assert await env.calls() == []
+    # "a1" has no agents row, so it counts as a pipeline agent.
+    assert await meter.spent_budgets("a1") == []
+    assert await meter.installation_spent() == []
+    async with meter.call(_type_spec("code"), MILLION_INPUT) as call:
+        call.complete(MILLION_INPUT)
+
+
+async def test_a_call_of_an_agent_records_no_type(providers_env: StartEnv) -> None:
+    """The type of an agent follows from the agent, so a wrong argument
+    cannot move its cost to another type."""
+    env = await providers_env()
+    meter = env.component.meter
+    spec = CallSpec(
+        "a1",
+        "openai",
+        "embedding",
+        "text-embedding-3-small",
+        "openai",
+        harness="code",
+    )
+    async with meter.call(spec, MILLION_INPUT) as call:
+        call.complete(MILLION_INPUT)
+    [row] = await env.calls()
+    assert (row["agent_id"], row["harness"]) == ("a1", None)
+    assert (await meter.budget_state("harness:code")).spent_usd == 0

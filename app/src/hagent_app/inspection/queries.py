@@ -1096,8 +1096,11 @@ def _totals(row: sqlite3.Row) -> dict[str, Any]:
 def cost(
     conn: sqlite3.Connection, since_day: str, agent_id: str | None
 ) -> dict[str, Any]:
-    """Provider cost from ``since_day`` (local date), by agent, day, path,
-    call type, purpose, and day and agent together.
+    """Provider cost from ``since_day`` (local date), by agent, agent type
+    (``by_kind``), day, path, call type, purpose, and day and agent together.
+
+    The type of a call of no agent is the type that paid for it
+    (TASK-231.6). It is ``None`` for a call from before this rule.
 
     The path is the path of the linked invocation. A call without an
     invocation has the path ``embedding`` for an embedding, else ``other``.
@@ -1115,6 +1118,10 @@ def cost(
         "CASE WHEN p.invocation_id IS NULL THEN"
         " (CASE WHEN p.call_type = 'embedding' THEN 'embedding' ELSE 'other' END)"
         f" ELSE COALESCE({path_sql('i.')}, 'none') END"
+    )
+    kind = (
+        "CASE WHEN p.agent_id IS NULL THEN p.harness ELSE"
+        " (SELECT a.kind FROM agents a WHERE a.id = p.agent_id) END"
     )
     base = (
         " FROM provider_calls p LEFT JOIN invocations i ON i.id = p.invocation_id"
@@ -1143,6 +1150,7 @@ def cost(
         "since": since_day,
         "total": _totals(total),
         "by_agent": group("p.agent_id", "agent_id"),
+        "by_kind": group(kind, "kind"),
         "by_day": group("p.budget_day", "day"),
         "by_path": group(path, "path"),
         "by_type": group("p.call_type", "call_type"),
