@@ -19,6 +19,7 @@ from pydantic_ai.messages import (
     ModelResponse,
     TextContent,
     TextPart,
+    ThinkingPart,
     ToolCallPart,
     UserPromptPart,
 )
@@ -30,6 +31,15 @@ log = logging.getLogger(__name__)
 MAX_ENDED = 500
 # The ready answers that the agent keeps.
 MAX_READY = 20
+# What the operator reads when the provider refused the saved history.
+NO_REASONING = (
+    "The model provider refused my saved chat history. I removed my earlier"
+    " reasoning from it. The messages are still there."
+)
+NO_HISTORY = (
+    "The model provider refused my saved chat history. I started a new one, so I"
+    " lost the context of the earlier chat."
+)
 
 
 def _write(path: Path, data: bytes) -> None:
@@ -72,6 +82,22 @@ class History:
 
     def __init__(self, folder: Path) -> None:
         self._path = folder / "threads" / "chat.json"
+        self._note = folder / "threads" / "chat.lost"
+
+    @property
+    def lost(self) -> str:
+        """What the operator must still read about a lost history, or an
+        empty text. It is in a file, so it also arrives after a turn that
+        fails and after a restart."""
+        try:
+            return self._note.read_text()
+        except OSError:
+            return ""
+
+    def told(self) -> None:
+        """The operator has the text of ``lost``."""
+        with contextlib.suppress(OSError):
+            self._note.unlink(missing_ok=True)
 
     def load(self) -> list[ModelMessage]:
         try:
@@ -84,9 +110,17 @@ class History:
             self._path.replace(self._path.with_suffix(".bad"))
             return []
 
-    def save(self, messages: Sequence[ModelMessage]) -> None:
+    def save(self, messages: Sequence[ModelMessage], lost: str = "") -> None:
         """Save ``messages`` with no pinned prompt: only the prompt of the
-        current turn must survive the compaction."""
+        current turn must survive the compaction. With ``lost``, the messages
+        replace a history that the provider refused. The old file stays as
+        ``chat.bad``."""
+        if lost:
+            _write(self._note, lost.encode())
+            with contextlib.suppress(FileNotFoundError):
+                self._path.replace(self._path.with_suffix(".bad"))
+        if messages and _only_reasoning(messages[-1]):
+            messages = messages[:-1]
         plain = [_unpinned(m) for m in messages]
         _write(self._path, ModelMessagesTypeAdapter.dump_json(plain))
 
@@ -108,18 +142,55 @@ def _unpinned(message: ModelMessage) -> ModelMessage:
     return replace(message, parts=parts)
 
 
+def _only_reasoning(message: ModelMessage) -> bool:
+    """True for a response with no text and no tool call. A provider can
+    refuse a history with reasoning that nothing follows."""
+    return isinstance(message, ModelResponse) and all(
+        isinstance(p, ThinkingPart) for p in message.parts
+    )
+
+
+def without_reasoning(messages: Sequence[ModelMessage]) -> list[ModelMessage]:
+    """``messages`` with no reasoning of the model. The other parts lose the
+    IDs of the provider: OpenAI can refuse an ID without its reasoning."""
+    return [
+        replace(
+            m,
+            parts=[
+                replace(p, id=None) if isinstance(p, TextPart | ToolCallPart) else p
+                for p in m.parts
+                if not isinstance(p, ThinkingPart)
+            ],
+        )
+        if isinstance(m, ModelResponse)
+        else m
+        for m in messages
+        if not _only_reasoning(m)
+    ]
+
+
+def smaller(history: list[ModelMessage]) -> list[tuple[list[ModelMessage], str]]:
+    """The histories to try after the provider refused ``history``, each with
+    the text for the operator."""
+    if not history:
+        return []
+    plain = without_reasoning(history)
+    first = [(plain, NO_REASONING)] if plain and plain != history else []
+    return [*first, ([], NO_HISTORY)]
+
+
 def after_failure(messages: Sequence[ModelMessage], text: str) -> list[ModelMessage]:
     """The history after a failed run. It keeps the finished part and adds
     ``text`` as the answer, so the next turn knows what happened.
 
     The last response can be open: the stream broke, or a tool call has no
-    result. A provider refuses such a history. So this response goes, and only
-    its text stays."""
+    result. A provider refuses such a history, and one that ends with
+    reasoning. So this response goes, and only its text stays."""
     kept = list(messages)
     said: list[str] = []
     if kept and isinstance(last := kept[-1], ModelResponse):
         calls = any(isinstance(p, ToolCallPart) for p in last.parts)
-        if calls or last.state != "complete":
+        if calls or last.state != "complete" or _only_reasoning(last):
             kept.pop()
             said = [p.content for p in last.parts if isinstance(p, TextPart)]
     if not kept or not isinstance(kept[-1], ModelRequest):

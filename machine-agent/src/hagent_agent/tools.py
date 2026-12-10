@@ -32,16 +32,18 @@ from hagent_machine.channel import Notify
 log = logging.getLogger(__name__)
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(slots=True)
 class Turn:
     """The dependencies of a run: the channel and the inbox item. ``answer``
     is the text for the operator in a turn of the chat. ``reply`` is true when
-    the operator waits for it."""
+    the operator waits for it. ``called`` is true after the first model call
+    that worked."""
 
     channel: Channel
     item: Item
     answer: Answer | None = None
     reply: bool = False
+    called: bool = False
 
     @property
     def quiet(self) -> bool:
@@ -284,6 +286,7 @@ class EmptyEnd(AbstractCapability[Turn]):
         response: ModelResponse,
     ) -> ModelResponse:
         del request_context
+        ctx.deps.called = True
         if (
             not ctx.deps.quiet
             # A cut or refused response is a failure, not an end.

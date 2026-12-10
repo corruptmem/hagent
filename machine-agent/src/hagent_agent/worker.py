@@ -14,13 +14,14 @@
   chat.
 - When no model call works, such an item waits here. The agent renews its
   lease, so the wait costs no attempt. The causes are a spent budget, no
-  callable model, and a call that the provider refuses each time. The items go
+  callable model, and a run whose first call the provider refuses. The items go
   on when the budget day ends, or when the operator changes the budget or the
   model. After a refused call, they also go on when another run works, and
   after ``REFUSED_SECONDS``. The app shows the cause to the operator, so the
   agent posts nothing.
-- A refused call can also be the fault of one item. When its call fails again
-  after another run worked, the item goes back to the inbox as after each
+- A refused call can also be the fault of one item. This is so when an earlier
+  call of the same run worked, or when the first call fails again after another
+  turn of the chat worked. Then the item goes back to the inbox as after each
   other failure.
 """
 
@@ -64,6 +65,8 @@ PARK_ROUNDS = 10
 REFUSED_SECONDS = 600.0
 FIRST_WAIT = 1.0
 LAST_WAIT = 30.0
+# The items with a refused call that the agent remembers.
+MAX_REFUSED = 100
 # The kinds that the operator waits for. After a decision on a request, they
 # can wait for the work that needed it.
 REPLY_KINDS = frozenset({"message", "answer", "request_decision"})
@@ -117,8 +120,8 @@ class Worker:
         # the messages of the operator.
         self._parked: dict[str, Item] = {}
         self._blocked: Block | None = None
-        # The items with a refused call, and the number of the good runs at
-        # their first refusal.
+        # The items with a refused call, and the number of the good turns of
+        # the chat at their first refusal.
         self._refused: dict[str, int] = {}
         self._freed = asyncio.Event()
         self._chat: asyncio.Queue[Item] = asyncio.Queue()
@@ -240,6 +243,7 @@ class Worker:
                 for item_id in list(self._parked):
                     if not await self._lease(item_id, PARK_LEASE):
                         self._parked.pop(item_id, None)
+                        self._refused.pop(item_id, None)
 
     def _unpark(self) -> None:
         log.info("a model call can work again; %d items go on", len(self._parked))
@@ -288,10 +292,14 @@ class Worker:
         return Block(err.state, self._turns.worked, retry_at)
 
     def _own_fault(self, item: Item) -> bool:
-        """True when another run worked after the first refused call of
-        ``item``: the model takes calls, but not the call of this item."""
-        first = self._refused.setdefault(item.id, self._turns.worked)
-        return self._turns.worked > first
+        """True when another turn of the chat worked after the first refused
+        call of ``item``: the model takes calls, but not the call of this
+        item."""
+        first = self._refused.setdefault(item.id, self._turns.chats)
+        if len(self._refused) > MAX_REFUSED:
+            # The app never says that it ended an item in its inbox.
+            del self._refused[next(iter(self._refused))]
+        return self._turns.chats > first
 
     def _drop(self, item_id: str) -> None:
         self._held.pop(item_id, None)

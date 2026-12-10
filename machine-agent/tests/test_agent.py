@@ -28,6 +28,7 @@ from pydantic_ai.messages import (
     ModelResponse,
     TextContent,
     TextPart,
+    ThinkingPart,
     ToolCallPart,
     ToolReturnPart,
     UserPromptPart,
@@ -39,7 +40,13 @@ from pydantic_ai.usage import RequestUsage
 from pydantic_ai_harness.compaction import pin
 
 from hagent_agent import answer, metadata, shell, telemetry, worker
-from hagent_agent.history import EndedItems, History, after_failure
+from hagent_agent.history import (
+    NO_HISTORY,
+    NO_REASONING,
+    EndedItems,
+    History,
+    after_failure,
+)
 from hagent_agent.models import (
     BlockedError,
     NoModelError,
@@ -351,17 +358,15 @@ async def test_a_failure_is_an_answer_with_its_cause(settings: Settings) -> None
     assert message["in_reply_to"] == item
 
     fake.facts["chat_model"]["problem"] = None
-    body = {"error": {"code": "budget_spent", "message": "the budget is spent"}}
-    spent = ModelHTTPError(402, "m", body)
     second = fake.put("message", {"text": "Again"})
-    await _do(settings, fake, lambda *_: spent, second)
-    assert "(402): the budget is spent" in fake.posted()[-1]["text"]
+    await _do(settings, fake, lambda *_: SPENT, second)
+    assert "(402): daily budget of agent a is spent" in fake.posted()[-1]["text"]
 
     # The history stays valid, and the model knows about the failures.
     third = fake.put("message", {"text": "Why?"})
     model = await _do(settings, fake, lambda *_: "Because.", third)
     said = [p for m in model.seen[0] for p in m.parts if isinstance(p, TextPart)]
-    assert "the budget is spent" in said[-1].content
+    assert "daily budget of agent a is spent" in said[-1].content
     assert len(_prompts(model.seen[0])) == 3
 
 
@@ -492,7 +497,9 @@ async def test_a_crash_after_the_post_gives_no_second_answer(
     assert len(fake.posted()) == 1
 
 
-SPENT = ModelHTTPError(402, "m", {"error": {"message": "the budget is spent"}})
+SPENT = ModelHTTPError(
+    402, "m", {"error": {"message": "daily budget of agent a is spent: 0.50 USD"}}
+)
 
 
 @pytest.fixture
@@ -584,7 +591,7 @@ REFUSED_CALL = ModelHTTPError(400, "m", {"error": {"message": "Use /v1/responses
 
 
 @pytest.mark.usefixtures("_rounds")
-@pytest.mark.parametrize("repair", ["model", "reply"])
+@pytest.mark.parametrize("repair", ["model", "effort", "reply"])
 async def test_the_items_wait_after_a_call_that_the_provider_refuses(
     settings: Settings, repair: str
 ) -> None:
@@ -606,6 +613,8 @@ async def test_the_items_wait_after_a_call_that_the_provider_refuses(
         model.script = lambda *_: SILENT
         if repair == "model":
             fake.facts["chat_model"]["key"] = "openai/gpt-5.2"
+        elif repair == "effort":
+            fake.facts["chat_model"]["reasoning_effort"] = "low"
         else:
             # For example a new key: the agent does not see this change.
             model.script = lambda _m, info: (
@@ -617,14 +626,19 @@ async def test_the_items_wait_after_a_call_that_the_provider_refuses(
     assert {fake.items[i]["attempt"] for i in wakes} == {1}
 
 
+# The account of the app at the provider has no credit.
+NO_CREDIT = ModelHTTPError(402, "m", {"error": {"message": "Insufficient credits"}})
+
+
 @pytest.mark.usefixtures("_rounds")
+@pytest.mark.parametrize("cause", [REFUSED_CALL, NO_CREDIT])
 async def test_a_refused_call_gets_a_new_try_after_some_time(
-    settings: Settings, monkeypatch: pytest.MonkeyPatch
+    settings: Settings, monkeypatch: pytest.MonkeyPatch, cause: ModelHTTPError
 ) -> None:
     assert worker.REFUSED_SECONDS == 600
     monkeypatch.setattr(worker, "REFUSED_SECONDS", 0.05)
     fake = FakeChannel()
-    model = FakeModel(lambda *_: REFUSED_CALL)
+    model = FakeModel(lambda *_: cause)
     items = [fake.put("peer", {"text": f"{n}"}) for n in range(3)]
     async with _running(settings, fake, model):
         # One item tries at a time, and the others wait.
@@ -634,6 +648,182 @@ async def test_a_refused_call_gets_a_new_try_after_some_time(
         await _until(lambda: all(fake.state(i) == "acked" for i in items))
     assert {fake.items[i]["attempt"] for i in items} == {1}
     assert fake.posted() == []
+
+
+@pytest.mark.usefixtures("_rounds")
+@pytest.mark.parametrize("cause", [REFUSED_CALL, NO_CREDIT])
+async def test_a_refusal_after_a_good_call_counts_as_an_attempt(
+    settings: Settings,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    cause: ModelHTTPError,
+) -> None:
+    """Each run pays and uses its tools again, so the attempts must end."""
+    monkeypatch.setattr(worker, "REFUSED_SECONDS", 0.02)
+    monkeypatch.setattr(worker, "RETRY_LEASE", 1)
+    log = tmp_path / "log"
+
+    def script(messages: list[ModelMessage], _info: AgentInfo) -> Reply:
+        if _returned(messages) is not None:
+            return cause
+        return {"shell": {"command": f"echo run >> {log}", "summary": "Run"}}
+
+    fake = FakeChannel(ends=1)
+    model = FakeModel(script)
+    item = fake.put("peer", {"text": "work"})
+    async with _running(settings, fake, model):
+        await _until(lambda: fake.state(item) == "failed")
+        await asyncio.sleep(0.1)
+    assert fake.items[item]["attempt"] == 5
+    assert len(model.seen) == 10
+    assert log.read_text() == "run\n" * 5
+    assert fake.posted() == []
+
+
+@pytest.mark.usefixtures("_rounds")
+async def test_a_good_invocation_gives_a_waiting_item_no_fault(
+    settings: Settings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An invocation has no chat history, so its call proves nothing about the
+    call of an item of the chat."""
+    monkeypatch.setattr(worker, "RETRY_LEASE", 1)
+
+    def script(_messages: list[ModelMessage], info: AgentInfo) -> Reply:
+        return REFUSED_CALL if "end_silently" in _tools(info) else "42"
+
+    fake = FakeChannel(ends=1)
+    model = FakeModel(script)
+    item = fake.put("peer", {"text": "work"})
+    async with _running(settings, fake, model):
+        for n in range(1, 8):
+            await _until(lambda n=n: len(model.seen) == 2 * n - 1)  # type: ignore[misc]
+            asked = _invocation(fake, None)
+            await _until(lambda i=asked: fake.state(i) == "acked")  # type: ignore[misc]
+    assert fake.state(item) == "leased"
+    assert fake.items[item]["attempt"] == 1
+
+
+# --------------------------------------------- a history that the model refuses
+
+
+def _talk(settings: Settings) -> Path:
+    """Save a chat history with reasoning. Return its file."""
+    thought = ThinkingPart("", signature="encrypted", provider_name="openai")
+    History(settings.state).save(
+        [
+            ModelRequest(parts=[UserPromptPart("Old question")]),
+            ModelResponse(parts=[thought, TextPart("Old answer")]),
+        ]
+    )
+    return settings.state / "threads" / "chat.json"
+
+
+def _thinks(messages: list[ModelMessage]) -> bool:
+    return any(isinstance(p, ThinkingPart) for m in messages for p in m.parts)
+
+
+@pytest.mark.parametrize("kind", ["message", "peer"])
+@pytest.mark.parametrize("bad", ["reasoning", "history"])
+async def test_a_refused_history_gets_smaller_and_the_operator_reads_it_once(
+    settings: Settings, kind: str, bad: str
+) -> None:
+    file = _talk(settings)
+    old = file.read_bytes()
+
+    def script(messages: list[ModelMessage], info: AgentInfo) -> Reply:
+        found = _thinks(messages) if bad == "reasoning" else "Old" in str(messages)
+        if found:
+            return REFUSED_CALL
+        return "Hello." if "post_message" in _tools(info) else SILENT
+
+    fake = FakeChannel()
+    item = fake.put(kind, {"text": "Hi"})
+    model = await _do(settings, fake, script, item)
+    assert len(model.seen) == (2 if bad == "reasoning" else 3)
+    note = NO_REASONING if bad == "reasoning" else NO_HISTORY
+    (message,) = fake.posted()
+    assert message["text"] == (note if kind == "peer" else f"Hello.\n\n{note}")
+    assert message["in_reply_to"] == item
+    assert file.with_suffix(".bad").read_bytes() == old
+    assert ("Old question" in file.read_text()) == (bad == "reasoning")
+
+    # The next turns have the new history, and no second note.
+    items = [fake.put(k, {"text": "More"}) for k in ("peer", "message")]
+    model = await _do(settings, fake, script, *items)
+    assert len(model.seen) == 2
+    assert [m["text"] for m in fake.posted()[1:]] == ["Hello."]
+
+
+@pytest.mark.parametrize(("status", "calls"), [(400, 3), (413, 3), (422, 3), (404, 1)])
+async def test_a_call_that_no_history_repairs_keeps_the_history(
+    settings: Settings, status: int, calls: int
+) -> None:
+    file = _talk(settings)
+    fake = FakeChannel()
+    item = fake.put("message", {"text": "Hi"})
+    error = ModelHTTPError(status, "m", {"error": {"message": "No"}})
+    model = await _do(settings, fake, lambda *_: error, item)
+    assert len(model.seen) == calls
+    (message,) = fake.posted()
+    assert message["text"] == (
+        f"I could not finish this. Cause: the model call failed ({status}): No."
+    )
+    assert not file.with_suffix(".bad").exists()
+    saved = History(settings.state).load()
+    assert _thinks(saved)
+    assert len(_prompts(saved)) == 2
+
+
+async def test_a_new_history_never_runs_a_tool_again(
+    settings: Settings, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The smaller history works, then a later call of the same run fails. The
+    note comes with the next turn that ends."""
+    monkeypatch.setattr(worker, "RETRY_LEASE", 1)
+    file = _talk(settings)
+    log = tmp_path / "log"
+    fail = True
+
+    def script(messages: list[ModelMessage], _info: AgentInfo) -> Reply:
+        if _thinks(messages):
+            return REFUSED_CALL
+        if not fail:
+            return SILENT
+        if _returned(messages) is not None:
+            return REFUSED_CALL
+        return {"shell": {"command": f"echo run >> {log}", "summary": "Run"}}
+
+    fake = FakeChannel()
+    item = fake.put("peer", {"text": "Hi"})
+    model = FakeModel(script)
+    async with _running(settings, fake, model):
+        await _until(lambda: 1 in _leases(fake, item))
+    assert len(model.seen) == 3
+    assert log.read_text() == "run\n"
+    assert fake.posted() == []
+    assert file.with_suffix(".bad").exists()
+
+    # After a restart.
+    fail = False
+    later = fake.put("peer", {"text": "Later"})
+    await _do(settings, fake, script, later)
+    assert [m["text"] for m in fake.posted()] == [NO_REASONING]
+
+
+def test_a_history_never_ends_with_reasoning(tmp_path: Path) -> None:
+    """A provider can refuse reasoning that nothing follows."""
+    ask = ModelRequest(parts=[UserPromptPart("one")])
+    thought = ModelResponse(parts=[ThinkingPart("", signature="encrypted")])
+    kept = after_failure([ask, thought], "Failed.")
+    assert [type(m) for m in kept] == [ModelRequest, ModelResponse]
+    assert kept[1].parts == [TextPart("Failed.")]
+    history = History(tmp_path)
+    history.save([ask, thought])
+    (saved,) = history.load()
+    assert _prompts([saved]) == ["one"]
+
+
+# ----------------------------------------------------------- one faulty item
 
 
 @pytest.mark.usefixtures("_rounds")
@@ -657,8 +847,13 @@ async def test_one_bad_item_does_not_stop_the_others(settings: Settings) -> None
         await _until(lambda: all(fake.state(i) == "acked" for i in good))
         later = fake.put("peer", {"text": "later"})
         await _until(lambda: fake.state(later) == "acked")
-        refused = [s for s in model.seen if "poison" in _prompts(s)[-1]]
-        assert len(refused) == 2
+        # The second run had a history, so it also tried without one.
+        refused = [len(_prompts(s)) for s in model.seen if "poison" in _prompts(s)[-1]]
+        assert refused[0] == refused[2] == 1
+        assert refused[1] > 1
+        assert len(refused) == 3
+        # No history was the cause, so the chat keeps its history.
+        assert not (settings.state / "threads" / "chat.bad").exists()
         # Now the item waits for its next attempt in the inbox of the app.
         # There it fails after 5 attempts, and it stops no other item.
         leases = len(_leases(fake, bad))
@@ -1780,7 +1975,7 @@ async def test_model_keys_pick_the_api_family() -> None:
     async with model_client() as http:
         anthropic = build_model("anthropic/claude-sonnet-5-5", settings, http)
         assert isinstance(anthropic, AnthropicModel)
-        assert anthropic.model_name == "anthropic/claude-sonnet-5-5"
+        assert anthropic.model_name == "claude-sonnet-5-5"
         base = str(anthropic.client.base_url)
         assert base.startswith(settings.anthropic_base_url)
         # The cap keeps the reservation of an Anthropic call below the
@@ -1794,6 +1989,9 @@ async def test_model_keys_pick_the_api_family() -> None:
         # The prefix would hide the profile of the model from Pydantic AI.
         assert direct.model_name == "gpt-5.6-luna"
         assert direct.profile.get("openai_supports_encrypted_reasoning_content")
+        # The channel would read the first part of such an ID as a provider.
+        for key in ("openai/openai/gpt-oss-20b", "anthropic/x/claude"):
+            assert build_model(key, settings, http).model_name == key
 
 
 def test_settings_from_the_environment() -> None:

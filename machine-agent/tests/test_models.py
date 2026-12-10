@@ -5,6 +5,8 @@ from __future__ import annotations
 import json
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
+from dataclasses import replace
+from datetime import UTC, datetime, timedelta
 from itertools import permutations
 from pathlib import Path
 from typing import Any
@@ -19,7 +21,14 @@ from pydantic_ai.models import Model
 from pydantic_ai.models.openai import OpenAIChatModel
 from pydantic_ai.providers.openai import OpenAIProvider
 
-from hagent_agent.models import KEY_REFUSED, build_model, call_refused, model_client
+from hagent_agent.history import NO_REASONING
+from hagent_agent.models import (
+    KEY_REFUSED,
+    BlockedError,
+    build_model,
+    call_refused,
+    model_client,
+)
 from hagent_agent.settings import Settings
 from hagent_agent.turns import Turns
 from hagent_machine import trace_context
@@ -92,6 +101,136 @@ async def test_each_openai_compatible_model_gets_its_api(
     if key == OPENAI:
         # The output limit stays with the app, as before.
         assert "max_output_tokens" not in body
+
+
+EFFORTS = {
+    OPENAI: ("reasoning", {"effort": "high", "context": "all_turns"}),
+    OPENROUTER: ("reasoning", {"effort": "high", "enabled": True}),
+    ANTHROPIC: ("output_config", {"effort": "high"}),
+}
+
+
+@pytest.mark.parametrize("key", EFFORTS)
+async def test_the_reasoning_effort_is_in_the_request_of_each_api(
+    settings: Settings, key: str
+) -> None:
+    field, value = EFFORTS[key]
+    provider = Provider()
+    fake = FakeChannel()
+    async with _models(settings, provider) as make:
+        await _turn(settings, fake, make, key)
+        fake.facts["chat_model"]["reasoning_effort"] = "high"
+        await _turn(settings, fake, make, key)
+        # The operator chose the effort for the chat model only.
+        own = replace(settings, model=key)
+        await _turn(own, fake, make, key)
+    bodies = [body.get(field) for _, _, body in provider.seen]
+    assert bodies[2:4] == [value] * 2
+    assert bodies[:2] == bodies[4:]
+    assert value not in bodies[:2]
+
+
+async def test_an_effort_forces_no_tool_call_of_an_openrouter_model(
+    settings: Settings,
+) -> None:
+    provider = Provider()
+    fake = FakeChannel()
+    fake.facts["chat_model"] = {"key": OPENROUTER, "reasoning_effort": "high"}
+    schema = {"type": "object", "properties": {"warm": {"type": "boolean"}}}
+    later = (datetime.now(UTC) + timedelta(seconds=60)).isoformat()
+    fake.put("invocation", {"result_schema": schema}, deadline=later)
+    channel = fake.channel()
+    (item,) = channel.read()
+    seen: list[dict[str, Any]] = []
+
+    def handle(request: httpx2.Request) -> httpx2.Response:
+        seen.append(json.loads(request.content))
+        return httpx2.Response(400, json={"error": {"message": "enough"}})
+
+    provider.handle = handle  # type: ignore[method-assign]
+    async with _models(settings, provider) as make:
+        with pytest.raises(BlockedError):
+            await Turns(settings, channel, make).invocation(item)
+    (body,) = seen
+    assert "final_result" in {tool["function"]["name"] for tool in body["tools"]}
+    assert body["tool_choice"] == "auto"
+
+
+async def test_the_smaller_history_has_no_trace_of_the_reasoning(
+    settings: Settings,
+) -> None:
+    """For example after a key of another organisation: OpenAI cannot read the
+    old reasoning, and the IDs of the other parts need it."""
+    provider = Provider()
+    fake = FakeChannel()
+    async with _models(settings, provider) as make:
+        await _turn(settings, fake, make, OPENAI)
+    good = provider.handle
+
+    def handle(request: httpx2.Request) -> httpx2.Response:
+        if f"{SECRET}1" not in request.content.decode():
+            return good(request)
+        error = {"code": "invalid_encrypted_content", "message": "Not verified"}
+        return httpx2.Response(400, json={"error": error})
+
+    provider.handle = handle  # type: ignore[method-assign]
+    async with _models(settings, provider) as make:
+        assert await _turn(settings, fake, make, OPENAI) == f"Done 4.\n\n{NO_REASONING}"
+        assert await _turn(settings, fake, make, OPENAI) == "Done 6."
+    items = provider.seen[2][2]["input"]
+    assert [i.get("type", "message") for i in items][:3] == [
+        "message",
+        "function_call",
+        "function_call_output",
+    ]
+    assert not any(i.get("id") for i in items)
+    assert "Done 2." in json.dumps(items)
+
+
+async def test_a_model_with_no_reasoning_gets_no_effort(settings: Settings) -> None:
+    provider = Provider()
+    fake = FakeChannel()
+    fake.facts["chat_model"]["reasoning_effort"] = "high"
+    async with _models(settings, provider) as make:
+        await _turn(settings, fake, make, "openai/gpt-4.1")
+    assert all("reasoning" not in body for _, _, body in provider.seen)
+
+
+@pytest.mark.parametrize(
+    ("effort", "limit", "budget"),
+    [("low", 4096, 2048), ("high", 4096, 2048), ("high", 40_000, 16_384)],
+)
+async def test_the_effort_of_an_older_anthropic_model_stays_below_the_output_limit(
+    settings: Settings, effort: str, limit: int, budget: int
+) -> None:
+    """Anthropic refuses a thinking budget that is not below ``max_tokens``."""
+    provider = Provider()
+    fake = FakeChannel()
+    fake.facts["chat_model"]["reasoning_effort"] = effort
+    limited = replace(settings, max_tokens=limit)
+    async with _models(limited, provider) as make:
+        await _turn(limited, fake, make, "anthropic/claude-haiku-4-5")
+    for _, _, body in provider.seen:
+        assert body["max_tokens"] == limit
+        assert body["thinking"]["budget_tokens"] == budget
+
+
+async def test_a_spent_quota_of_the_provider_is_a_refused_call(
+    settings: Settings,
+) -> None:
+    """A rate limit has the same status, and it passes."""
+    error = {"code": "insufficient_quota", "type": "insufficient_quota", "message": "x"}
+
+    def handle(_request: httpx2.Request) -> httpx2.Response:
+        headers = {"x-should-retry": "false"}
+        return httpx2.Response(429, json={"error": error}, headers=headers)
+
+    transport = httpx2.MockTransport(handle)
+    async with httpx2.AsyncClient(transport=transport) as http:
+        for key in (OPENAI, OPENROUTER):
+            with pytest.raises(ModelHTTPError) as caught:
+                await Agent(build_model(key, settings, http)).run("Hi")
+            assert call_refused(caught.value)
 
 
 async def test_reasoning_continues_and_nothing_stays_at_openai(
@@ -167,7 +306,8 @@ async def test_a_change_between_openai_models_keeps_the_history(
         (403, "no price is known for openai/x", True),
         (404, "no such model", True),
         (502, f"{KEY_REFUSED} (HTTP 401)", True),
-        (402, "the budget is spent", False),
+        (402, "daily budget of agent a is spent: 0.50 USD", False),
+        (402, "Insufficient credits", True),
         (408, "no", False),
         (429, "no", False),
         (500, "no", False),
