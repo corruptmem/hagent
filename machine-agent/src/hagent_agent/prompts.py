@@ -10,17 +10,29 @@ from __future__ import annotations
 import json
 from collections.abc import Mapping
 from datetime import UTC, datetime
+from difflib import unified_diff
 from typing import Any
 
 from hagent_machine import Item
 
-# The text that ends such a turn goes to the chat, so the model must know how to
-# end a turn without one. It stands in the prompt, because the agent can change
-# its file of instructions.
+# The model must know the two ends of such a turn. They stand in the prompt,
+# because the agent can change its file of instructions.
 NOBODY_WAITS = (
-    "[Nobody waits for an answer to this item. Do the work that it needs. When"
-    " the operator must know something, end with a text: the chat shows it."
-    " Else end with the tool `end_silently`.]"
+    "[Nobody waits for an answer to this item. Do the work that it needs. Then"
+    " end with the tool `tell_operator` when the operator must know something"
+    " new. Else end with the tool `end_silently`. The chat shows no other text"
+    " of this turn.]"
+)
+
+# The operator decided a moment ago and can wait for the work that needed it.
+APPROVED = (
+    "[The operator decided on your request and can wait for the result. Your"
+    " text is the answer. When the operator asked for something that needed this"
+    " access, do it now and give the result.]"
+)
+REFUSED = (
+    "[Your request gave no new access. Your text goes to the operator: say in"
+    " short what you cannot do without the access.]"
 )
 
 # The item names only the parts of the request. An approval can change more, for
@@ -29,6 +41,49 @@ NEW_SCOPE = (
     "[The new Home Assistant scope applies now. `GET /self/scope` on the channel"
     " gives the whole scope.]"
 )
+
+# The bare event reads as news for the operator, but the operator made the
+# change. So the prompt says who knows what, and which work is left.
+NEW_DEFINITION = (
+    "[The operator changed your settings, so they know about the change."
+    " `fields` names the changed settings. Find what is different, also one"
+    " number or one word. When it can matter for something that you made, for"
+    " example a timer, a service or a file, look at that thing in the machine"
+    " and change what does not fit. Then tell the operator about a change that"
+    " you made or a problem that you found. When the change needs no work, end"
+    " with `end_silently`.]"
+)
+SAME_BRIEF = (
+    "[The brief is the same as at your last check, so an earlier turn can have"
+    " done the work of this change. Your instructions hold the brief.]"
+)
+# The most characters of two briefs in a prompt. The compaction never cuts the
+# prompt of the turn, and a brief can have 100,000 characters.
+MAX_BRIEFS = 16_000
+
+
+def brief_change(before: str | None, now: str) -> str:
+    """The text that shows a change of the brief. It is text of the operator,
+    so it stands in no data frame. Long briefs show only their changed lines."""
+    if before is None:
+        if len(now) > MAX_BRIEFS:
+            return "[Your brief is new. Your instructions hold it.]"
+        return f"[Your brief now:]\n\n{now or '(empty)'}"
+    if len(before) + len(now) <= MAX_BRIEFS:
+        return (
+            f"[Your brief before the change:]\n\n{before or '(empty)'}\n\n"
+            f"[Your brief now:]\n\n{now or '(empty)'}"
+        )
+    lines = unified_diff(
+        before.splitlines(), now.splitlines(), "before", "now", lineterm=""
+    )
+    diff = "\n".join(lines)
+    if len(diff) > MAX_BRIEFS:
+        diff = diff[:MAX_BRIEFS] + "\n[... more changed lines cut]"
+    return (
+        "[The changed lines of your brief. Your instructions hold the whole new"
+        f" brief:]\n\n{diff}"
+    )
 
 
 def frame(source: str, data: Any) -> str:
@@ -101,15 +156,32 @@ def _invocation(item: Item) -> list[str]:
     return parts
 
 
-def _other(item: Item) -> list[str]:
+def _decision(item: Item) -> list[str]:
     data = dict(item.data)
     # The operator writes the note of a decision, so it is not only data.
-    note = data.pop("note", None) if item.kind == "request_decision" else None
-    parts = [NOBODY_WAITS, frame(item.kind, {"cause_text": item.cause_text, **data})]
-    if item.kind == "request_decision" and data.get("version") is not None:
-        parts.append(NEW_SCOPE)
+    note = data.pop("note", None)
+    parts = [frame(item.kind, {"cause_text": item.cause_text, **data})]
+    parts += [REFUSED] if data.get("version") is None else [NEW_SCOPE, APPROVED]
     if note:
         parts.append(f"The operator writes about this decision:\n{note}")
+    return parts
+
+
+def _other(item: Item, before: str | None, brief: str | None) -> list[str]:
+    data = item.data
+    parts = [NOBODY_WAITS, frame(item.kind, {"cause_text": item.cause_text, **data})]
+    changed = item.kind == "wake" and data.get("event") == "definition_changed"
+    named = changed and "operator_instructions" in (data.get("fields") or ())
+    if item.kind == "wake" and brief is not None:
+        if before is None:
+            parts += [brief_change(None, brief)] if named else []
+        elif before != brief:
+            # Also after a revert: the files of the machine are older then.
+            parts.append(brief_change(before, brief))
+        elif named:
+            parts.append(SAME_BRIEF)
+    if changed:
+        parts.append(NEW_DEFINITION)
     return parts
 
 
@@ -118,9 +190,12 @@ def prompt(
     now: datetime | None = None,
     *,
     question: Mapping[str, Any] | None = None,
+    before: str | None = None,
+    brief: str | None = None,
 ) -> str:
     """The user prompt of ``item``. ``question`` is the message that an
-    ``answer`` item answers."""
+    ``answer`` item answers. ``before`` is the brief of the last check, and
+    ``brief`` is the brief of this turn."""
     parts = [_head(item, now or datetime.now(UTC))]
     match item.kind:
         case "message":
@@ -129,6 +204,8 @@ def prompt(
             parts += _answer(item, question)
         case "invocation":
             parts += _invocation(item)
+        case "request_decision":
+            parts += _decision(item)
         case _:
-            parts += _other(item)
+            parts += _other(item, before, brief)
     return "\n\n".join(p for p in parts if p)

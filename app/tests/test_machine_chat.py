@@ -50,7 +50,7 @@ from hagent_app.machine.component import MachineComponent
 from hagent_app.machine.config import MachineConfig
 from hagent_app.machine.files import FileError, Files
 from hagent_app.machine.lifecycle import machine_name
-from hagent_app.pins.component import PinsComponent
+from hagent_app.pins.component import MAX_NOTICES, PinsComponent
 from hagent_app.pins.notify import CRITICAL_DATA, HaPinNotifier, PinNotice, PinTargets
 from hagent_app.pins.phones import Delivery, PhoneMessage
 from hagent_app.pipeline.retention import prune_machine_batch
@@ -741,6 +741,27 @@ async def test_critical_needs_the_opt_in_of_the_agent(env: Env) -> None:
     assert found["notice"] == "sent"
     await wait_until(lambda: len(env.notifier.notices) == 2)
     assert env.notifier.notices[1].critical is True
+
+
+async def test_a_notice_with_no_target_is_not_sent(env: Env) -> None:
+    """TASK-210.34: the agent must not read ``sent`` when nobody got it."""
+    targets = PinTargets()
+    env.pins.targets = lambda: targets
+    agent = await env.machine_agent()
+    body = {"title": "Leak", "text": "Water under the sink.", "notify": "normal"}
+    # More than the runaway limit: no notice went out, so none counts.
+    for _ in range(MAX_NOTICES + 1):
+        found = await env.post(agent.id, body)
+        assert found["notice"] == "no_target"
+    pinned = await env.post(agent.id, {"title": "Leak", "text": "x", "pin": True})
+    assert (pinned["notice"], pinned["pin"]["open"]) == ("no_target", True)
+    assert env.notifier.notices == []
+
+    targets = PinTargets(users=("u1",))
+    assert (await env.post(agent.id, body))["notice"] == "sent"
+    targets = PinTargets(services=("phone",))
+    assert (await env.post(agent.id, body))["notice"] == "sent"
+    await wait_until(lambda: len(env.notifier.notices) == 2)
 
 
 async def test_a_critical_notice_carries_the_critical_keys_to_phones() -> None:

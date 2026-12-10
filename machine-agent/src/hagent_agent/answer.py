@@ -12,6 +12,7 @@ import asyncio
 import logging
 import time
 from collections.abc import AsyncIterable, Callable
+from dataclasses import dataclass, replace
 
 from pydantic_ai.messages import (
     AgentStreamEvent,
@@ -22,6 +23,7 @@ from pydantic_ai.messages import (
 )
 
 from hagent_machine import Channel, ChannelError, ChannelUnavailableError, Draft
+from hagent_machine.channel import Notify
 
 log = logging.getLogger(__name__)
 
@@ -55,6 +57,17 @@ async def must_arrive[T](call: Callable[[], T]) -> T:
 
 def _cut(text: str, limit: int = MAX_TEXT) -> str:
     return text if len(text) <= limit else text[: limit - len(CUT)] + CUT
+
+
+@dataclass(frozen=True, slots=True)
+class Post:
+    """The message that ends a turn. Only ``tell_operator`` sets a title, a
+    pin or a notice."""
+
+    text: str
+    title: str | None = None
+    pin: bool = False
+    notify: Notify | None = None
 
 
 class Answer:
@@ -141,18 +154,37 @@ class Answer:
             return False
         return await must_arrive(lambda: self._channel.reply_to(self._item)) is not None
 
-    async def finish(self, text: str) -> None:
-        """Post ``text`` as the final answer, one time."""
+    async def finish(self, post: Post) -> None:
+        """Post ``post`` as the final answer, one time. Only the answer of a
+        reply turn has a draft, and it has no other field than its text."""
         draft = self._draft
-        if draft is None or not await self._finish_draft(draft, text):
-            await must_arrive(lambda: self._post(text))
+        if draft is None or not await self._finish_draft(draft, post.text):
+            await must_arrive(lambda: self._post(post))
 
-    def _post(self, text: str) -> None:
+    def _post(self, post: Post) -> None:
         # A call that failed can have arrived: its response got lost.
         if self._unsure and self._channel.reply_to(self._item) is not None:
             return
         self._unsure = True
-        self._channel.post(text, in_reply_to=self._item, started_by=self._item)
+        try:
+            self._send(post)
+        except ChannelError as err:
+            if not post.pin or err.code != "rate_limited":
+                raise
+            # Too many open pins give this code too, and no wait helps then.
+            # A pin sends a notice, so the message without it asks for one.
+            log.warning("the message posts without its pin: %s", err)
+            self._send(replace(post, pin=False, notify=post.notify or "normal"))
+
+    def _send(self, post: Post) -> None:
+        self._channel.post(
+            post.text,
+            in_reply_to=self._item,
+            started_by=self._item,
+            title=post.title,
+            pin=post.pin,
+            notify=post.notify,
+        )
 
     async def _finish_draft(self, draft: Draft, text: str) -> bool:
         """Make the draft final. Return false when the app closed it."""
