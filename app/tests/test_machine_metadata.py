@@ -850,12 +850,40 @@ async def test_a_machine_with_a_blocked_mount_starts_without_it(
     assert META_DEVICE in instance["devices"]
 
 
-async def test_a_start_that_fails_for_another_reason_keeps_its_error_and_device(
-    env: Env,
+@pytest.mark.parametrize("tries", [5, 2])
+async def test_the_start_without_the_mount_waits_while_incus_is_busy(
+    env: Env, monkeypatch: pytest.MonkeyPatch, tries: int
 ) -> None:
+    """Seen on the VM: after a failed start, Incus runs its own "stop"
+    operation and refuses each write. The wait has a limit."""
+    monkeypatch.setattr("hagent_app.machine.lifecycle.BUSY_WAIT_SECONDS", 0.0)
+    monkeypatch.setattr("hagent_app.machine.lifecycle.BUSY_TRIES", tries)
     agent = await _machine(env)
     await _idle(env)
     assert env.fake is not None
+    instance = env.fake.instances[f"hagent-{agent.id}"]
+    await env.machine.halt(agent.id)
+    env.fake.blocked_devices.add(META_DEVICE)
+    env.fake.busy_after_failed_start = 4
+    if tries == 2:
+        with pytest.raises(IncusError, match="forkstart"):
+            await env.machine.ensure(agent.id)
+        assert META_DEVICE in instance["devices"]
+        return
+    await env.machine.ensure(agent.id)
+    assert _status(env, agent.id) == "Running"
+    assert META_DEVICE not in instance["devices"]
+
+
+@pytest.mark.parametrize("busy", [0, 3])
+async def test_a_start_that_fails_for_another_reason_keeps_its_error_and_device(
+    env: Env, monkeypatch: pytest.MonkeyPatch, busy: int
+) -> None:
+    monkeypatch.setattr("hagent_app.machine.lifecycle.BUSY_WAIT_SECONDS", 0.0)
+    agent = await _machine(env)
+    await _idle(env)
+    assert env.fake is not None
+    env.fake.busy_after_failed_start = busy
     instance = env.fake.instances[f"hagent-{agent.id}"]
     await env.machine.halt(agent.id)
     env.fake.blocked_devices.add(OPT_DEVICE)

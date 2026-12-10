@@ -7,7 +7,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-10 02:50'
-updated_date: '2026-12-10 12:30'
+updated_date: '2026-12-10 12:36'
 labels:
   - machine
 dependencies: []
@@ -41,6 +41,9 @@ The operator decided on 2026-12-10 that the app gives a machine agent all of its
 5. Show the definition field skills for machine agents, with a probe.
 6. Tests on the fake Incus and one test on a real Incus socket that skips without one.
 7. CHANGELOG fragment, deploy README, report.
+
+8. VM fix round: a failed start leaves Incus busy with its own stop. Wait for it in the fallback. Reproduce it on the fake Incus first.
+9. Give the unmount test its own machine. Make the metadata directory before the create in the pinned-base test. Run all of test_machine_incus.py on the VM.
 <!-- SECTION:PLAN:END -->
 
 ## Implementation Notes

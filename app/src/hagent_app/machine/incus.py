@@ -64,6 +64,17 @@ class IncusError(RuntimeError):
         message = self.message.lower()
         return any(text in message for text in _DISK_FULL)
 
+    @property
+    def busy(self) -> bool:
+        """True when another operation of Incus changes the instance. After a
+        failed start, Incus runs its own "stop" operation and refuses each
+        write until it ends (seen on the VM, TASK-210.21). 412 tells that
+        the instance changed between the read and the write."""
+        return (
+            self.status == HTTPStatus.PRECONDITION_FAILED
+            or "instance is busy" in self.message.lower()
+        )
+
 
 class IncusClient:
     """The Incus REST API of one project over a UNIX socket."""

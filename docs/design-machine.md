@@ -462,8 +462,8 @@ skills and the trigger data are text that the agent gets in any case.
   outer shell refuses each other source, path or mode.
 - A machine of an earlier app version gets the device when the app starts.
   Incus adds a disk device to a machine that runs, so the design needs no
-  restart. A test on a real Incus server exists for this step
-  (`test_machine_incus.py`), but no one has run it yet. A revert
+  restart. A test on a real Incus server proves this step
+  (`test_machine_incus.py`). A revert
   brings back the devices of the version, so the app sets the device again
   after each revert. The app checks the device once after each app start
   and once after each restore, not at each invocation.
@@ -475,6 +475,13 @@ skills and the trigger data are text that the agent gets in any case.
     starts the machine once more. When this start works, the app logs an
     error that names `/hagent` and the cause. When it fails too, the app
     adds the device again and gives the first error.
+  - On a real Incus server, root in the machine can unmount `/hagent` and
+    put a file there. LXC cannot mount a directory on a file, so the next
+    start with the device fails. The Incus error gives only `forkstart` and
+    the exit status. The cause is only in the LXC log of the machine.
+  - After a failed start, Incus cleans up with its own `stop` operation. It
+    refuses each write to the machine until this operation ends. So the app
+    tries a refused write again each 0.5 s, at most 60 times.
   - After a start without the device, the app tries to add the device once
     more at the next invocation. After a refusal, it tries again at the
     next app start or after a restore. The agent must first remove its file.

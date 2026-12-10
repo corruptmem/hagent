@@ -55,7 +55,8 @@ import tarfile
 import tempfile
 import textwrap
 from collections.abc import AsyncIterator
-from dataclasses import dataclass
+from contextlib import asynccontextmanager
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
@@ -822,10 +823,11 @@ async def _take_metadata_away(live: Live, script: str) -> None:
 
 
 async def _restart(live: Live) -> None:
-    await live.machines.stop(AGENT)
-    await live.machines.start(AGENT)
+    agent_id = live.machine.agent_id
+    await live.machines.stop(agent_id)
+    await live.machines.start(agent_id)
     await _wait_running(live)
-    assert await live.machines.state(AGENT) == "running"
+    assert await live.machines.state(agent_id) == "running"
     code, _, err = await sh(live, "curl -s -f http://127.0.0.1:3180/self")
     assert code == 0, err
 
@@ -843,8 +845,28 @@ async def _bring_metadata_back(live: Live) -> None:
 
 
 async def _write_brief(live: Live) -> None:
-    folder = live.machines.prepare_metadata(AGENT)
+    folder = live.machines.prepare_metadata(live.machine.agent_id)
     await asyncio.to_thread(write_set, folder, {"brief.md": "one"})
+
+
+@asynccontextmanager
+async def _second_machine(live: Live) -> AsyncIterator[Live]:
+    """A machine of its own, for a test that can break the start. The
+    shared machine stays good for the later tests."""
+    agent_id = "inttest2"
+    try:
+        machine = await live.machines.provision(agent_id)
+        await live.channel.open(
+            agent_id, Path(machine.paths.channel_socket), machine.idmap_base
+        )
+        other = replace(live, machine=machine)
+        await _write_brief(other)
+        await live.machines.start(agent_id)
+        await _wait_running(other)
+        yield other
+    finally:
+        await live.channel.close(agent_id)
+        await live.machines.remove(agent_id)
 
 
 async def test_a_running_machine_gets_the_metadata_directory(live: Live) -> None:
@@ -891,18 +913,38 @@ async def test_a_file_at_hagent_after_an_unmount_does_not_stop_the_machine(
     live: Live,
 ) -> None:
     """TASK-210.21, review S2. Root in the machine unmounts ``/hagent`` and
-    puts a file there. The next start works, if necessary without the
-    directory."""
-    await _write_brief(live)
-    try:
+    puts a file there. LXC cannot mount a directory on a file, so the start
+    with the device fails. The app starts the machine without it."""
+    async with _second_machine(live) as other:
+        name, agent_id = other.machine.name, other.machine.agent_id
+        assert await sh(other, "cat /hagent/brief.md") == (0, "one", "")
         code, _, err = await sh(
-            live, "umount /hagent && rmdir /hagent && echo mine > /hagent"
+            other, "umount /hagent && rmdir /hagent && echo mine > /hagent"
         )
-        # The kernel can refuse the unmount. Then no file gets there.
-        print(f"unmount and file: exit code {code} {err}")
-        await _restart(live)
-    finally:
-        await _bring_metadata_back(live)
+        assert code == 0, err
+        await _restart(other)
+        assert await sh(other, "cat /hagent") == (0, "mine\n", "")
+        assert META_DEVICE not in (await live.incus.instance(name))["devices"]
+        # The next start works too. After root removes the file, the app
+        # adds the directory again.
+        await _restart(other)
+        code, _, err = await sh(other, "rm /hagent")
+        assert code == 0, err
+        assert await live.machines.mount_metadata(agent_id)
+        assert await sh(other, "cat /hagent/brief.md") == (0, "one", "")
+        await _restart(other)
+        assert await sh(other, "cat /hagent/brief.md") == (0, "one", "")
+
+
+async def test_a_symlink_at_hagent_after_an_unmount_does_not_stop_the_machine(
+    live: Live,
+) -> None:
+    async with _second_machine(live) as other:
+        code, _, err = await sh(
+            other, "umount /hagent && rmdir /hagent && ln -s /nowhere /hagent"
+        )
+        assert code == 0, err
+        await _restart(other)
 
 
 async def test_no_app_secret_is_visible(live: Live) -> None:
@@ -1060,6 +1102,9 @@ async def test_incus_takes_a_pinned_base_that_is_in_use(live: Live) -> None:
     # Incus does not check a pinned base against other instances, so the
     # install lock and the overlap test of the outer shell must (review S1).
     paths = paths_for(live.config, "h210t-dup")
+    # Incus refuses a disk device with no source. ``provision`` makes the
+    # directory before its create too.
+    live.machines.prepare_metadata("dup")
     body = {
         "name": paths.machine,
         "type": "container",
@@ -1073,7 +1118,12 @@ async def test_incus_takes_a_pinned_base_that_is_in_use(live: Live) -> None:
         data = await live.incus.instance(paths.machine)
         assert data["config"]["security.idmap.base"] == str(live.machine.idmap_base)
     finally:
-        await live.incus.delete(paths.machine, paths)
+        try:
+            await live.incus.delete(paths.machine, paths)
+        except IncusError as err:
+            # A refused create leaves no instance. Show its error, not this.
+            if not err.not_found:
+                raise
 
 
 async def test_no_foreign_range_in_the_hagent_range(live: Live) -> None:
