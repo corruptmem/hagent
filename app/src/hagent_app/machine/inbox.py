@@ -261,6 +261,21 @@ def item_of_invocation(conn: sqlite3.Connection, invocation_id: str) -> Item | N
     return None if row is None else Item.from_row(row)
 
 
+def traces_of_invocations(
+    conn: sqlite3.Connection, agent_id: str, invocation_ids: Sequence[str]
+) -> dict[str, str]:
+    """The trace ID of the item of each invocation that has an item."""
+    if not invocation_ids:
+        return {}
+    marks = ",".join("?" * len(invocation_ids))
+    rows = conn.execute(
+        "SELECT invocation_id, trace_id FROM machine_inbox"  # noqa: S608 - marks
+        f" WHERE agent_id = ? AND invocation_id IN ({marks}) ORDER BY id DESC",
+        (agent_id, *invocation_ids),
+    ).fetchall()
+    return {r["invocation_id"]: r["trace_id"] for r in rows}
+
+
 def item_of_trace(conn: sqlite3.Connection, agent_id: str, trace_id: str) -> str | None:
     """The ID of the item of the agent with this trace ID, or ``None``."""
     row = conn.execute(
@@ -736,19 +751,6 @@ class Inbox:
 
     async def get(self, agent_id: str, ident: str) -> Item | None:
         return await self._db.run(lambda c: get_item(c, agent_id, ident))
-
-    async def has_wake(self, agent_id: str, event: str, version: int) -> bool:
-        """True when the agent has a ``wake`` item for ``event`` and the
-        definition ``version``."""
-        row = await self._db.run(
-            lambda c: c.execute(
-                "SELECT 1 FROM machine_inbox WHERE agent_id = ? AND kind = 'wake'"
-                " AND json_extract(data, '$.event') = ?"
-                " AND json_extract(data, '$.version') = ? LIMIT 1",
-                (agent_id, event, version),
-            ).fetchone()
-        )
-        return row is not None
 
     async def of_invocation(self, invocation_id: str) -> Item | None:
         return await self._db.run(lambda c: item_of_invocation(c, invocation_id))

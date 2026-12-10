@@ -22,6 +22,8 @@ import sqlite3
 from typing import Any
 
 from hagent_app.common.reviews import REVIEW_KEY, review_reason
+from hagent_app.machine import inbox as inbox_rows
+from hagent_app.machine.trace_view import Records, records_of
 from hagent_app.providers.prices import from_pusd
 from hagent_app.router.store import stored_path
 
@@ -191,6 +193,22 @@ def epochs_between(
     ]
 
 
+def _machine_records(
+    conn: sqlite3.Connection, agent_id: str, rows: list[sqlite3.Row]
+) -> dict[str, Records]:
+    """The app records of each machine turn, by invocation ID.
+
+    The calls of a machine carry the trace of the inbox item, not the
+    invocation ID, so the row of the invocation has no cost of its own
+    (design-machine section 18.2).
+    """
+    traces = inbox_rows.traces_of_invocations(conn, agent_id, [r["id"] for r in rows])
+    if not traces:
+        return {}
+    records = records_of(conn, agent_id, traces.values())
+    return {ident: records[trace] for ident, trace in traces.items()}
+
+
 def describe(
     conn: sqlite3.Connection, agent_id: str, rows: list[sqlite3.Row]
 ) -> list[dict[str, Any]]:
@@ -201,7 +219,9 @@ def describe(
     agent (source ``peer``) also names its sender in ``peer``; else
     ``peer`` is ``None``. A fork (source ``fork``, task-58) holds its task,
     its origin, the invocation that started it and, for a handler fork, the
-    handler in ``fork``; else ``fork`` is ``None``.
+    handler in ``fork``; else ``fork`` is ``None``. The cost and the model
+    calls of a machine turn come from the app records of its trace;
+    ``model_calls`` is ``None`` for an invocation with no inbox item.
     """
     ids = [r["id"] for r in rows]
     if not ids:
@@ -236,12 +256,16 @@ def describe(
                 "result_cut": cut,
             }
         )
+    machine = _machine_records(conn, agent_id, rows)
     items = []
     for row in rows:
         request = _load(row["request"]) or {}
         turn = turns.get(row["id"])
         pusd = row["cost_pusd"]
-        if row["status"] in {"queued", "running"}:
+        records = machine.get(row["id"])
+        if records is not None:
+            pusd = records.cost_pusd
+        elif row["status"] in {"queued", "running"}:
             # The row gets its cost when it ends. Until then, add the calls.
             pusd = conn.execute(
                 "SELECT COALESCE(SUM(cost_pusd), 0) FROM provider_calls"
@@ -293,6 +317,7 @@ def describe(
                 "stop_reason": turn["stop_reason"] if turn else None,
                 "tool_calls": calls.get(row["id"], []),
                 "cost_usd": float(from_pusd(pusd or 0)),
+                "model_calls": None if records is None else records.model_calls,
                 "peer": peer,
                 "fork": fork,
                 "review": review,

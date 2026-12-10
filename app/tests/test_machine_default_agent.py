@@ -251,3 +251,60 @@ async def test_the_agent_replies_to_an_answer_and_ends_an_invocation(
     assert len(env.upstream.seen) == 2
     # The prompt holds the text of the question from the channel.
     assert any(b"Is the tank full?" in r.content for r in env.upstream.seen)
+
+
+async def test_a_decision_turn_tells_the_operator_and_a_wake_stays_silent(
+    env: Env,  # noqa: F811
+    python: Path,
+    tmp_path: Path,
+) -> None:
+    """TASK-210.34: the real channel takes the text of a turn that nobody
+    waits for, and the provider API takes a history with ``end_silently``."""
+
+    def reply(request: httpx2.Request) -> httpx2.Response:
+        body = json.loads(request.content)
+        found = _chat_reply()
+        choice = found["choices"][0]
+        if "definition_changed" in json.dumps(body["messages"][-1]):
+            (tool,) = [
+                t["function"]
+                for t in body["tools"]
+                if t["function"]["name"] == "end_silently"
+            ]
+            call = {
+                "id": "call-1",
+                "type": "function",
+                "function": {"name": tool["name"], "arguments": "{}"},
+            }
+            choice["message"] = {"role": "assistant", "tool_calls": [call]}
+            choice["finish_reason"] = "tool_calls"
+        return _json(200, found)
+
+    env.upstream.reply = reply
+    event = {"event": "definition_changed", "version": 2, "fields": ["skills"]}
+    decision = {"request_id": "req-1", "decision": "approved"}
+    items = [
+        await env.inbox.put(A, kind, cause, kind, data)
+        for kind, cause, data in (
+            ("wake", "app", event),
+            ("request_decision", "request", decision),
+        )
+    ]
+    sql = "SELECT COUNT(*) FROM machine_inbox WHERE state = 'acked'"
+
+    async def ended() -> bool:
+        return bool(await env.one(sql) == 2)
+
+    async with _agent(python, env.folder, tmp_path):
+        await _until(ended)
+    _, raw, _ = await env.call("GET", "/messages")
+    (message,) = json.loads(raw)["messages"]
+    assert items[1].item is not None
+    assert message["in_reply_to"] == message["started_by"] == items[1].item.id
+    assert message["state"] == "final"
+    # The second call has the silent end of the first turn in its history.
+    second = env.upstream.body()["messages"]
+    assert [m["role"] for m in second if m["role"] in {"assistant", "tool"}] == [
+        "assistant",
+        "tool",
+    ]
