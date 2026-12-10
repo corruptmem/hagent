@@ -1,10 +1,11 @@
 ---
 id: TASK-210.35
 title: A large JSON body of an agent must not delay events
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - '@claude'
 created_date: '2026-12-10 17:48'
-updated_date: '2026-12-10 17:55'
+updated_date: '2026-12-10 18:23'
 labels:
   - machine
 dependencies: []

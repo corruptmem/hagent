@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-10 12:43'
-updated_date: '2026-12-10 17:53'
+updated_date: '2026-12-10 18:23'
 labels:
   - machine
   - security
@@ -84,4 +84,6 @@ Second fix round after the second review (branch machine-json-limits, main merge
 - Decision: a stop of up to 0.68 s for one string of 31 MiB is accepted (section 18.6).
 
 Correction (lead, 2026-12-10): the stop of up to 0.68 s for one string of 31 MiB is not accepted for good, because it delays the events of all agents. It is a known limit in section 18.6. TASK-210.35 will fix it.
+
+2026-12-10 lead: read the diff of the HA client, the state cache, the registry and the scheduler, and merged the branch into main. The full check and the VM release are open.
 <!-- SECTION:NOTES:END -->
