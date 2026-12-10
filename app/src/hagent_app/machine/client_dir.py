@@ -36,6 +36,11 @@ ENV: tuple[tuple[str, str], ...] = (
     ("https_proxy", "http://127.0.0.1:3128"),
     ("NO_PROXY", "127.0.0.1,localhost,::1"),
     ("no_proxy", "127.0.0.1,localhost,::1"),
+    # The trace endpoint (TASK-210.18). The channel takes traces only.
+    ("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT", "http://127.0.0.1:3180/otel/v1/traces"),
+    ("OTEL_EXPORTER_OTLP_PROTOCOL", "http/protobuf"),
+    ("OTEL_METRICS_EXPORTER", "none"),
+    ("OTEL_LOGS_EXPORTER", "none"),
 )
 
 PROGRAM = '''#!/usr/bin/env python3

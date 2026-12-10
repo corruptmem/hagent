@@ -104,6 +104,7 @@ import anyio
 
 # A module import, not a name import: guardrails.runtime imports the
 # providers package, which imports this module (an import cycle).
+from hagent_app.common.traces import TraceContext, current_trace, touch
 from hagent_app.guardrails import runtime as guardrails_runtime
 from hagent_app.harness.descriptor import DESCRIPTORS
 from hagent_app.harness.kinds import DEFAULT_KIND
@@ -318,6 +319,9 @@ class MeteredCall:
     # The upstream provider that served an OpenRouter call, as OpenRouter
     # names it (``chat.upstream_of``, TASK-198), or None.
     upstream: str | None = None
+    # The trace context of a call from the channel of a machine. It only
+    # groups the records: no budget reads it (``common/traces.py``).
+    trace: TraceContext | None = None
 
     def complete(
         self, usage: TokenUsage, provider_cost_usd: Decimal | float | None = None
@@ -832,6 +836,7 @@ class Meter:
             invocation_id=current_invocation.get(),
             purpose=spec.purpose or current_purpose.get(),
             estimate=estimate,
+            trace=current_trace.get(),
         )
         try:
             yield call
@@ -970,6 +975,7 @@ class Meter:
             request_id,
             None if call.stream is None else json.dumps(call.stream),
             call.upstream,
+            *(call.trace or (None, None)),
         )
         reservation_id = call.reservation.id
 
@@ -979,6 +985,8 @@ class Meter:
                     "DELETE FROM budget_reservations WHERE id = ?", (reservation_id,)
                 )
                 conn.execute(_INSERT_CALL, row)
+                if call.trace is not None and spec.agent_id is not None:
+                    touch(conn, spec.agent_id, call.trace[0], call.started_at)
 
         await self._db.run(run)
 
@@ -991,9 +999,9 @@ _INSERT_CALL = (
     " reserved_pusd, invocation_id, reasoning_tokens, purpose, input_rate_pusd,"
     " cache_read_rate_pusd, cache_write_rate_pusd, output_rate_pusd,"
     " cache_lifetime, cache_lifetime_sent, reasoning_effort, reasoning_effort_sent,"
-    " request_id, stream_stats, upstream)"
+    " request_id, stream_stats, upstream, trace_id, span_id)"
     " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,"
-    " ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+    " ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
 )
 
 

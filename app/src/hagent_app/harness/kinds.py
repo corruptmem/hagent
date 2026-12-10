@@ -216,10 +216,11 @@ MACHINE = HarnessDescriptor(
     shown_fields=MACHINE_SHOWN_FIELDS,
     new_agent_order=0,
     prerequisite=_machine_prerequisite,
-    # The harness settings of machine agents (TASK-208.4): the budgets and
-    # the models that the channel model API allows. The machine limits stay
-    # in the ``machine`` options section (TASK-210.3).
-    settings=("allowed_models",),
+    # The harness settings of machine agents (TASK-208.4): the budgets, the
+    # models that the channel model API allows, and the limits of the stored
+    # spans (TASK-210.18). The other machine limits stay in the ``machine``
+    # options section (TASK-210.3).
+    settings=("allowed_models", "trace_limits"),
     # The Code tab of a machine agent shows its machine: the versions,
     # the revert and /mnt/broken (TASK-210.7).
     tabs=("machine",),

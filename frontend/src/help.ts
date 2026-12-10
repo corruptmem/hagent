@@ -631,6 +631,30 @@ export const SETTINGS_FIELDS: Record<string, FieldText> = {
     label: "Turns per agent",
     help: "The most turns of one pipeline agent, 10 to 10,000,000. The oldest turns go first. Turns of the last day always stay. One turn can hold about 1 MB. A low cap makes older backtest cases read their context live. Empty: 500.",
   },
+  "trace_limits.retention_days": {
+    label: "Traces (days)",
+    help: "How long the app keeps the traces of a machine agent, 1 to 90 days. The cost and the audit log stay: they do not come from traces. Empty: 7.",
+  },
+  "trace_limits.agent_mib": {
+    label: "Trace size per agent (MiB)",
+    help: "The most stored trace data of one agent, with the model messages, 16 to 1,000,000. The oldest traces of the agent go first. Empty: 256.",
+  },
+  "trace_limits.install_mib": {
+    label: "Trace size of all agents (MiB)",
+    help: "The most stored trace data of all machine agents together, 16 to 1,000,000. The oldest traces go first. Empty: 2,048.",
+  },
+  "trace_limits.spans_per_request": {
+    label: "Spans per request",
+    help: "A span is one step of a trace. The app drops and counts the spans past this number in one request, 100 to 100,000. Empty: 5,000.",
+  },
+  "trace_limits.spans_per_hour": {
+    label: "Spans per hour",
+    help: "The most spans of one agent in one hour, 1,000 to 10,000,000. The app drops and counts the rest. Empty: 50,000.",
+  },
+  "trace_limits.spans_per_day": {
+    label: "Spans per day",
+    help: "The most spans of one agent in one day, 1,000 to 100,000,000. The app drops and counts the rest. Empty: 200,000.",
+  },
   database_warning_mb: {
     label: "Warn when the database is larger than (MiB)",
     help: "HA shows a repair issue when the database uses more than this size. The used size is the file less its free space: it falls when the app deletes rows, but the file keeps its size. The app reads the size every 15 minutes. 0 turns the warning off.",
@@ -813,6 +837,11 @@ export const SETTINGS_SECTIONS = {
     title: "Retention",
     intro:
       "The app deletes old turns of pipeline agents every hour, in small batches. A turn goes when it is older than the days or past the count of its agent. The app also deletes the turns, history and records of a deleted agent soon after the delete. Only you can change these values.",
+  },
+  traceLimits: {
+    title: "Traces",
+    intro:
+      "A machine agent can send traces: the steps of its work, as the agent reports them. These limits only stop a runaway. The app deletes old traces every hour. Only you can change these values.",
   },
   memoryGuard: {
     title: "Memory",

@@ -1,9 +1,11 @@
 ---
 id: TASK-210.18
 title: 'Machine channel: OpenTelemetry traces from the agent'
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - '@claude'
 created_date: '2026-12-10 01:39'
+updated_date: '2026-12-10 11:00'
 labels:
   - machine
   - observability
@@ -25,3 +27,17 @@ Build the trace interface of ADR docs/decisions/2026-12-10-split-the-machine-cha
 - [ ] #2 Size, rate and retention limits apply; a span past a limit is dropped and counted, never an error for the agent (test)
 - [ ] #3 No cost, budget or audit value comes from a span (test)
 <!-- AC:END -->
+
+## Implementation Plan
+
+<!-- SECTION:PLAN:BEGIN -->
+1. Add opentelemetry-proto, protobuf and googleapis-common-protos. Decode OTLP/HTTP (protobuf and JSON, gzip) in machine/otlp.py, off the event loop, span by span.
+2. Migration: traces, spans, message store, references, hourly counts, size counter; trace_id and span_id on provider_calls and tool_audit with partial indexes.
+3. machine/traces.py: cuts, content addresses, hourly and daily limits, size limits, retention, garbage collection of model messages. A dropped span adds only to an hourly count.
+4. machine/trace_routes.py: POST /otel/v1/traces, /metrics and /logs on the channel. No 429, 502 or 503 on this path. OTel variables in /opt/hagent/env.
+5. common/traces.py: the trace context of a channel call goes into each model call and HA call record, and into messages (POST and PATCH).
+6. machine/trace_api.py: the turn list (search, type and time filters, pages), one turn, the span tree with app records. Turn cost in the chat from the meter records.
+7. Harness setting trace_limits (machine) with its fields on the Retention page.
+8. Tests for AC 1 to 3 and for agent isolation; docs/api.md, docs/design-machine.md, changes/TASK-210.18.md, report.
+Out of scope: the trace panel (TASK-210.27), the default agent (TASK-210.19), the trace context of harness requests (TASK-210.17 branch), output writes (/outputs answers 501).
+<!-- SECTION:PLAN:END -->

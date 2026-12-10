@@ -27,11 +27,15 @@ from typing import TYPE_CHECKING, Any
 
 from aiohttp import web
 
+from hagent_app.common.traces import current_trace
 from hagent_app.harness.kinds import MACHINE
 from hagent_app.http.errors import json_response
 from hagent_app.machine.ha_routes import HARoutes
 from hagent_app.machine.harness import item_result_problem
 from hagent_app.machine.message_routes import MessageRoutes
+from hagent_app.machine.messages import parse_traceparent
+from hagent_app.machine.trace_routes import PREFIX as TRACE_PREFIX
+from hagent_app.machine.trace_routes import TraceRoutes
 from hagent_app.machine.ui_routes import UiRoutes
 from hagent_app.machine.version_routes import VersionRoutes
 from hagent_app.providers.relay import (
@@ -50,6 +54,7 @@ if TYPE_CHECKING:
     from hagent_app.machine.inbox import Inbox
     from hagent_app.machine.messages import Messages
     from hagent_app.machine.options import Options
+    from hagent_app.machine.traces import Traces
     from hagent_app.machine.ui import MachineUi
     from hagent_app.machine.versions import MachineVersions
 
@@ -126,6 +131,8 @@ class ChannelServices:
     scope: Scope | None = None
     # The ports (TASK-210.5).
     ui: MachineUi | None = None
+    # The OpenTelemetry traces (TASK-210.18).
+    traces: Traces | None = None
     # The messages, the pins and the inbox (TASK-210.16).
     messages: Messages | None = None
     inbox: Inbox | None = None
@@ -263,6 +270,8 @@ class ChannelServer:
             HARoutes(services.ha, services.ha_client, lambda r: r.app[AGENT]).add(app)
         if services.ui is not None:
             UiRoutes(services.ui, channel_error, lambda r: r.app[AGENT]).add(app)
+        if services.traces is not None:
+            TraceRoutes(services.traces, lambda r: r.app[AGENT]).add(app)
         if services.messages is not None and services.inbox is not None:
             MessageRoutes(
                 services.messages,
@@ -320,7 +329,15 @@ class ChannelServer:
         record = uuid.uuid4().hex
         request[RECORD] = record
         count = app[OPEN]
-        if count.value >= MAX_OPEN_REQUESTS:
+        # The records of this call get its trace context (section 5.11.4).
+        # A handler runs in the task of its connection, and that task serves
+        # the next request too: reset the value after the call.
+        trace = current_trace.set(parse_traceparent(request.headers.get("traceparent")))
+        # The trace paths have their own limits (``trace_routes``): an OTLP
+        # exporter sends a request again after a 429.
+        if count.value >= MAX_OPEN_REQUESTS and not request.path.startswith(
+            TRACE_PREFIX
+        ):
             response: web.StreamResponse = channel_error(
                 "rate_limited", "too many open channel requests", retry_after=1
             )
@@ -339,6 +356,7 @@ class ChannelServer:
                 response = channel_error("upstream_error", "the channel failed")
             finally:
                 count.value -= 1
+        current_trace.reset(trace)
         if not response.prepared:
             response.headers["Hagent-Request"] = record
         return response

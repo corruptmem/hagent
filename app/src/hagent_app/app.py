@@ -145,6 +145,9 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
     from hagent_app.machine.component import (  # noqa: PLC0415 - import cycle
         MachineComponent,
     )
+    from hagent_app.machine.trace_api import (  # noqa: PLC0415 - import cycle
+        MachineTraceApi,
+    )
     from hagent_app.manage import (  # noqa: PLC0415 - import cycle
         ManageComponent,
         ManageWriterComponent,
@@ -453,6 +456,7 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
     machine = MachineComponent(
         router.harnesses,
         default_budget=machine_settings.agent_daily_budget_usd,
+        trace_limits=machine_settings.trace_limits,
         providers=providers,
         tools=tools,
         events=http.events,
@@ -632,6 +636,8 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
             trust_any_peer=pins.trust_any_peer,
         ).routes()
     )
+    # The turns and the traces of machine agents (TASK-210.18).
+    http.add_routes(MachineTraceApi(chat, secrets=inspect_secrets).routes())
     catalog = CatalogComponent()
     http.add_routes(catalog.routes())
     # The read view of the manage tools (task-31). It uses the service code

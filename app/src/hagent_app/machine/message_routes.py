@@ -136,7 +136,10 @@ class MessageRoutes:
             return self._not_json()
         try:
             message = await self._messages.patch(
-                self._agent_of(request), request.match_info["id"], body
+                self._agent_of(request),
+                request.match_info["id"],
+                body,
+                request.headers.get("traceparent"),
             )
         except MessageError as err:
             return self._refused(err)

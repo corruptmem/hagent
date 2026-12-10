@@ -49,6 +49,7 @@ from hagent_app.machine.lifecycle import Machines
 from hagent_app.machine.messages import MessageError, Messages, PinHooks
 from hagent_app.machine.options import Options, OptionsError
 from hagent_app.machine.origins import SandboxOrigins
+from hagent_app.machine.traces import Traces
 from hagent_app.machine.ui import MachineUi
 from hagent_app.machine.version_api import VersionApi
 from hagent_app.machine.versions import MachineVersions
@@ -80,6 +81,8 @@ UPKEEP_SECONDS = 5.0
 # The prune of unused and orphaned attachments.
 FILE_PRUNE_SECONDS = 3600.0
 FILES_DIR = "machine-files"
+# The prune of the spans: the retention and the size limits (TASK-210.18).
+TRACE_PRUNE_SECONDS = 3600.0
 # How long the chat route waits for the inbox item of a message.
 CHAT_ITEM_SECONDS = 10.0
 # The change topic of the machine chat: the chat and Inspect read again.
@@ -95,11 +98,12 @@ class MachineComponent:
 
     name = "machine"
 
-    def __init__(
+    def __init__(  # noqa: PLR0913 - the services of the app
         self,
         harnesses: HarnessRuntimes,
         *,
         default_budget: Callable[[], float] | None = None,
+        trace_limits: Callable[[], Mapping[str, int]] | None = None,
         providers: ProvidersComponent | None = None,
         tools: ToolsComponent | None = None,
         events: ChangeEvents | None = None,
@@ -114,6 +118,8 @@ class MachineComponent:
         # The pin notices and the pin change events (``PinsComponent``).
         # The app binds it; without it a message sends no notice.
         self.pins: PinHooks | None = None
+        self._trace_limits = trace_limits
+        self.traces: Traces | None = None
         self.ui: MachineUi | None = None
         self.origins: SandboxOrigins | None = None
         self._providers = providers
@@ -158,6 +164,7 @@ class MachineComponent:
         machines = self.machines
         self.endpoints = Endpoints(ctx.db, machines.port_path)
         self.ui = MachineUi(ctx.db, machines.forward_port)
+        self.traces = Traces(ctx.db, self._trace_limits, self._publish)
         self.inbox = Inbox(ctx.db, self._publish)
         self.messages = Messages(
             ctx.db, self.inbox, pins=lambda: self.pins, publish=self._publish
@@ -191,6 +198,7 @@ class MachineComponent:
                 ha_client=ctx.ha,
                 scope=self._scope,
                 ui=self.ui,
+                traces=self.traces,
                 versions=self.versions,
                 messages=self.messages,
                 inbox=self.inbox,
@@ -212,6 +220,7 @@ class MachineComponent:
             await self._incus.close()
             self._incus = self.machines = self.channel = None
             self.endpoints = self.ui = self.origins = None
+            self.traces = None
             self.versions = None
             self.inbox = None
             self.messages = None
@@ -223,6 +232,7 @@ class MachineComponent:
         self._tasks = [
             asyncio.create_task(self._reconcile(managed), name="machine-reconcile"),
             asyncio.create_task(self._qgroup_watch(), name="machine-qgroup"),
+            asyncio.create_task(self._trace_upkeep(), name="machine-traces"),
             asyncio.create_task(self._version_upkeep(), name="machine-versions"),
             asyncio.create_task(self._inbox_upkeep(), name="machine-inbox"),
         ]
@@ -498,6 +508,17 @@ class MachineComponent:
             except Exception:
                 _LOG.exception("the inbox upkeep failed")
             await asyncio.sleep(UPKEEP_SECONDS)
+
+    async def _trace_upkeep(self) -> None:
+        """The retention and the size limits of the spans, at once and then
+        once an hour."""
+        while self.traces is not None:
+            try:
+                if gone := await self.traces.prune():
+                    _LOG.info("removed %d old trace rows", gone)
+            except Exception:
+                _LOG.exception("the trace upkeep failed")
+            await asyncio.sleep(TRACE_PRUNE_SECONDS)
 
     async def _version_upkeep(self) -> None:
         """Retention, the cap and the scheduled versions of each machine,

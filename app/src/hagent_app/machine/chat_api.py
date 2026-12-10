@@ -35,6 +35,7 @@ from hagent_app.machine import messages as message_rows
 from hagent_app.machine import options as option_rows
 from hagent_app.machine.files import FileError
 from hagent_app.machine.messages import MessageError
+from hagent_app.machine.trace_view import Records, records_of, turn_json
 
 if TYPE_CHECKING:
     from hagent_app.chat.component import ChatComponent
@@ -64,30 +65,21 @@ def _error(err: MessageError | FileError) -> ApiError:
     return ApiError(_STATUS.get(err.code, 400), err.code, err.message)
 
 
-def _turn(item: inbox_rows.Item | None, trace: dict[str, Any] | None) -> dict[str, Any]:
-    """The ``turn`` of an agent message (section 18.2). The cost of a turn
-    comes from its traces (TASK-210.18): ``null`` until then."""
-    if item is None:
-        return {
-            "trace_id": None if trace is None else trace.get("trace_id"),
-            "item_id": None,
-            "cause": "agent",
-            "cause_text": "Started by the agent",
-            "started_at": None,
-            "ended_at": None,
-            "cost_usd": None,
-            "model_calls": None,
-        }
-    return {
-        "trace_id": item.trace_id,
-        "item_id": item.id,
-        "cause": item.cause,
-        "cause_text": item.cause_text,
-        "started_at": item.created_at,
-        "ended_at": item.ended_at,
-        "cost_usd": None,
-        "model_calls": None,
-    }
+def _trace_id(item: inbox_rows.Item | None, trace: dict[str, Any] | None) -> str | None:
+    """The trace of an agent message, else the trace of its item."""
+    if trace:
+        return str(trace["trace_id"])
+    return None if item is None else item.trace_id
+
+
+def _turn(
+    item: inbox_rows.Item | None,
+    trace: dict[str, Any] | None,
+    records: dict[str, Records],
+) -> dict[str, Any]:
+    """The ``turn`` of an agent message (section 18.2)."""
+    trace_id = _trace_id(item, trace)
+    return turn_json(trace_id, item, records.get(trace_id) if trace_id else None)
 
 
 def chat_entries(
@@ -115,6 +107,17 @@ def chat_entries(
             items[ident] = inbox_rows.get_item(conn, agent_id, ident)
         return items[ident]
 
+    # The cost and the times of each turn come from the app records of its
+    # trace, never from a span (section 18.2).
+    records = records_of(
+        conn,
+        agent_id,
+        [
+            trace_id
+            for r in rows
+            if (trace_id := _trace_id(item_of(r.get("started_by")), r.get("trace")))
+        ],
+    )
     entries: list[dict[str, Any]] = []
     last_at = None if older is None else older["created_at"]
     seen: set[str] = set()
@@ -128,7 +131,7 @@ def chat_entries(
             last_at = row["created_at"]
             continue
         item = item_of(row.get("started_by"))
-        turn = _turn(item, row.get("trace"))
+        turn = _turn(item, row.get("trace"), records)
         if (
             item is not None
             and item.cause != "operator"

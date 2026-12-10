@@ -124,7 +124,7 @@ const AGENT_TYPE_PAGES: readonly AgentTypePage[] = [
     id: "retention",
     title: "Retention",
     Content: RetentionPage,
-    settings: ["code_retention", "pipeline_retention"],
+    settings: ["code_retention", "pipeline_retention", "trace_limits"],
   },
 ];
 

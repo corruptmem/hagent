@@ -179,7 +179,8 @@
       "settings": [
         "daily_budget_usd",
         "agent_daily_budget_usd",
-        "allowed_models"
+        "allowed_models",
+        "trace_limits"
       ],
       "available": false,
       "unavailable_reason": "app_install: Machines need a standalone install, not an HA app."

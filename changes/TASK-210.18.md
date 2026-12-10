@@ -1,0 +1,10 @@
+- A machine agent can send OpenTelemetry traces to its channel
+  (`/otel/v1/traces`, OTLP/HTTP). The app stores the spans for 7 days, with
+  each model message once, and links them to the inbox item, the messages,
+  the model calls and the HA calls of the turn. A span past a limit is
+  dropped and counted; it is never an error for the agent. No cost, budget
+  or audit value comes from a span.
+- The chat of a machine agent shows the cost and the number of model calls
+  of each turn, from the records of the app.
+- New setting `machine.trace_limits` (Settings, Machine agents, Retention):
+  the retention and the limits of the traces.

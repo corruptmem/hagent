@@ -800,6 +800,14 @@ describe("number fields of an agent type", () => {
       shadow_write_days: 30,
     },
     pipeline_retention: { turn_days: 30, turns_per_agent: 2000 },
+    trace_limits: {
+      retention_days: 7,
+      spans_per_request: 5000,
+      spans_per_hour: 50000,
+      spans_per_day: 200000,
+      agent_mib: 256,
+      install_mib: 2048,
+    },
   };
   const nulls = (parts: object) =>
     Object.fromEntries(Object.keys(parts).map((k) => [k, null]));
@@ -869,6 +877,19 @@ describe("number fields of an agent type", () => {
         "pipeline.pipeline_retention": {
           turn_days: null,
           turns_per_agent: 1000,
+        },
+      },
+    ],
+    [
+      "machine",
+      "retention",
+      "Trace size per agent (MiB)",
+      256,
+      512,
+      {
+        "machine.trace_limits": {
+          ...nulls(defaults.trace_limits),
+          agent_mib: 512,
         },
       },
     ],
@@ -967,6 +988,7 @@ describe("settings sidebar", () => {
     expect(links("Machine agents").map(([title]) => title)).toEqual([
       "Budget",
       "Models",
+      "Retention",
     ]);
     await userEvent.click(
       within(screen.getByRole("group", { name: "Code agents" })).getByRole(
