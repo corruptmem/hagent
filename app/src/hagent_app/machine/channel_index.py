@@ -1,0 +1,108 @@
+"""The route list of ``GET /self`` (design-machine section 5.4).
+
+The list comes from the router of the channel, so it names only the routes
+that this app serves. ``TEXTS`` holds one line for each route. A test fails
+when a route has no text or a text has no route.
+"""
+
+from __future__ import annotations
+
+import re
+from collections.abc import Mapping
+from typing import Any
+
+from aiohttp import hdrs, web
+
+_VARIABLE = re.compile(r"\{(\w+)\}")
+# The same route with another spelling.
+_ALIASES = frozenset({"/ha/api"})
+
+TEXTS: Mapping[str, str] = {
+    "GET /self": "These facts and this list.",
+    "GET /self/scope": "The entities and services of your HA scope.",
+    "GET /llm/openai/v1/models": "The models that you can call.",
+    "POST /llm/openai/v1/chat/completions": "OpenAI chat completions.",
+    "POST /llm/openai/v1/responses": "OpenAI responses.",
+    "POST /llm/anthropic/v1/messages": "Anthropic messages.",
+    "GET /ha/api/": "HA REST API: the API status.",
+    "GET /ha/api/websocket": "HA WebSocket API, a subset.",
+    "GET /ha/api/config": "HA REST API: the configuration.",
+    "GET /ha/api/states": "HA REST API: the states of your scope.",
+    "GET /ha/api/states/<entity_id>": "HA REST API: one state.",
+    "GET /ha/api/services": "HA REST API: the services.",
+    "POST /ha/api/services/<domain>/<service>": "HA REST API: call a service.",
+    "GET /ha/api/history/period": "HA REST API: the state history.",
+    "GET /ha/api/history/period/<time>": "The state history from a start time.",
+    "GET /ha/api/logbook": "HA REST API: the logbook.",
+    "GET /ha/api/logbook/<time>": "The logbook from a start time.",
+    "GET /ports": "Your declared ports.",
+    "PUT /ports/<name>": "Declare a port: {port, mode, path}. Mode: mcp.",
+    "DELETE /ports/<name>": "Remove a declared port.",
+    "POST /otel/v1/traces": "OTLP/HTTP traces. Inspect shows them.",
+    "POST /otel/v1/metrics": "Accepts OTLP metrics and drops them.",
+    "POST /otel/v1/logs": "Accepts OTLP logs and drops them.",
+    "GET /messages": "The chat. Query: after, limit.",
+    "POST /messages": (
+        "Post a message: {text, title, pin, notify, choices, expires_at,"
+        ' in_reply_to, draft, kind: "step"}.'
+    ),
+    "GET /messages/<id>": "One message.",
+    "PATCH /messages/<id>": "Grow a draft: {append} or {text}, {final: true}.",
+    "POST /messages/<id>/pin": "Pin a message.",
+    "DELETE /messages/<id>/question": "Withdraw an open question.",
+    "GET /messages/options": "The options of the message box that you declared.",
+    "PUT /messages/options": "Declare options of the message box.",
+    "GET /pins": "The pinned messages.",
+    "DELETE /pins/<id>": "Unpin a message.",
+    "POST /files": "Upload a file. Query: name. The body is the file.",
+    "GET /files/<id>": "A file that you uploaded.",
+    "GET /inbox": "Take inbox items. Query: wait, limit, lease.",
+    "POST /inbox/ack": "End items: {ids}. Read refused in the answer.",
+    "GET /inbox/<id>": "One inbox item.",
+    "POST /inbox/<id>/lease": "Hold an item longer: {seconds}.",
+    "POST /inbox/<id>/result": "The result of an invocation: {result}.",
+    "GET /inbox/<item>/files/<id>": "A file that the operator attached.",
+    "POST /requests": (
+        "Ask the operator for more HA scope: {kind, reason, ha}."
+        " The decision comes in the inbox."
+    ),
+    "GET /requests": "Your requests.",
+    "GET /requests/<id>": "One request.",
+    "DELETE /requests/<id>": "Withdraw an open request.",
+    "GET /versions": "The saved versions of this machine.",
+    "POST /versions": "Save a version: {label}.",
+    "GET /backup": "The paths that the backup of this machine skips.",
+    "PUT /backup": "Set the paths that the backup skips: {exclude}.",
+}
+
+
+def served(app: web.Application) -> list[str]:
+    """Each route of the channel as ``"METHOD /path"``. A catch-all route
+    only refuses, so it stays out."""
+    found: list[str] = []
+    for route in app.router.routes():
+        if route.resource is None or route.method in {hdrs.METH_HEAD, hdrs.METH_ANY}:
+            continue
+        # The canonical path of a variable is ``{id}``, without its pattern.
+        path = _VARIABLE.sub(r"<\1>", route.resource.canonical)
+        if path not in _ALIASES:
+            found.append(f"{route.method} {path}")
+    return found
+
+
+def route_list(app: web.Application) -> list[dict[str, Any]]:
+    """The ``routes`` of ``GET /self``: one entry for each path."""
+    paths: dict[str, dict[str, str]] = {}
+    for name in served(app):
+        method, _, path = name.partition(" ")
+        paths.setdefault(path, {})[method] = TEXTS.get(name, "")
+    return [
+        {
+            "path": path,
+            "methods": list(texts),
+            "doc": " ".join(f"{m}: {t}" for m, t in texts.items())
+            if len(texts) > 1
+            else next(iter(texts.values())),
+        }
+        for path, texts in paths.items()
+    ]

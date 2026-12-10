@@ -1,0 +1,55 @@
+"""The settings of the default agent, from the environment of its unit."""
+
+from __future__ import annotations
+
+from collections.abc import Mapping
+from dataclasses import dataclass
+from pathlib import Path
+
+
+@dataclass(frozen=True, slots=True)
+class Settings:
+    """The settings.
+
+    - ``model``: a model key, or empty for the chat model of ``/self``
+      (``HAGENT_AGENT_MODEL``).
+    - ``instructions``: the file of the starter instructions. The agent
+      can change it. Without the file, the packaged text applies.
+    - ``state``: the folder of the chat history and of the ended items.
+    - ``metadata``: the directory that the app fills (section 3.6).
+    - ``max_tokens``: the output limit of an Anthropic call
+      (``HAGENT_AGENT_MAX_TOKENS``). Without it, Pydantic AI asks for the
+      full output limit of the model, and the channel reserves its cost
+      from the budget: more than the default daily budget of 0.50 USD.
+    - ``history_tokens``: the size of the chat history that a model call
+      gets (``HAGENT_AGENT_HISTORY_TOKENS``, an estimate in tokens). The
+      agent drops the oldest part past it.
+    - ``max_requests`` and ``turn_seconds``: runaway limits of one turn.
+    """
+
+    model: str = ""
+    instructions: Path = Path("/etc/hagent-agent/instructions.md")
+    state: Path = Path("/var/lib/hagent-agent")
+    metadata: Path = Path("/hagent")
+    openai_base_url: str = "http://127.0.0.1:3180/llm/openai/v1"
+    anthropic_base_url: str = "http://127.0.0.1:3180/llm/anthropic"
+    max_tokens: int = 4096
+    history_tokens: int = 60_000
+    max_requests: int = 500
+    turn_seconds: int = 7200
+
+    @classmethod
+    def from_env(cls, env: Mapping[str, str]) -> Settings:
+        base = cls()
+        return cls(
+            model=env.get("HAGENT_AGENT_MODEL", "").strip(),
+            instructions=Path(env.get("HAGENT_AGENT_INSTRUCTIONS", base.instructions)),
+            state=Path(env.get("HAGENT_AGENT_STATE", base.state)),
+            metadata=Path(env.get("HAGENT_AGENT_METADATA", base.metadata)),
+            openai_base_url=env.get("OPENAI_BASE_URL", base.openai_base_url),
+            anthropic_base_url=env.get("ANTHROPIC_BASE_URL", base.anthropic_base_url),
+            max_tokens=int(env.get("HAGENT_AGENT_MAX_TOKENS", base.max_tokens)),
+            history_tokens=int(
+                env.get("HAGENT_AGENT_HISTORY_TOKENS", base.history_tokens)
+            ),
+        )

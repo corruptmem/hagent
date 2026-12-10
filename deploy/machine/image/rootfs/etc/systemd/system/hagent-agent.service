@@ -1,14 +1,16 @@
 [Unit]
-Description=hagent default agent (AG-UI chat)
+Description=hagent default agent (inbox and chat)
 Documentation=file:///etc/hagent-agent/instructions.md
 
 [Service]
 Type=simple
 EnvironmentFile=-/opt/hagent/env
 EnvironmentFile=-/etc/default/hagent-agent
-ExecStart=/usr/local/lib/hagent-agent/venv/bin/python -m hagent_agent.server
+ExecStart=/usr/local/lib/hagent-agent/venv/bin/python -m hagent_agent
 Restart=always
 RestartSec=2
+# The agent gives its open inbox items back before it stops.
+TimeoutStopSec=20
 StateDirectory=hagent-agent
 StateDirectoryMode=0700
 

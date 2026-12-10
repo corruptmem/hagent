@@ -72,9 +72,16 @@ class MessageRoutes:
         self._problem = problem
         self._options = options
         self._files = files
+        self._closing = False
+
+    async def _close(self, _app: web.Application) -> None:
+        self._closing = True
 
     def add(self, app: web.Application) -> None:
         r = app.router
+        # The stop of a server waits for its open requests. An agent always
+        # has a long poll open, so each poll must end at the stop.
+        app.on_shutdown.append(self._close)
         if self._options is not None:
             r.add_get("/messages/options", self._get_options)
             r.add_put("/messages/options", self._put_options)
@@ -214,9 +221,18 @@ class MessageRoutes:
             )
         except _BadQueryError as err:
             return self._error("bad_request", str(err))
+
+        def alive() -> bool:
+            transport = request.transport
+            return not (self._closing or transport is None or transport.is_closing())
+
         try:
             found = await self._inbox.read(
-                self._agent_of(request), wait=wait, limit=limit, lease=lease
+                self._agent_of(request),
+                wait=wait,
+                limit=limit,
+                lease=lease,
+                alive=alive,
             )
         except InboxError as err:
             return self._refused(err)

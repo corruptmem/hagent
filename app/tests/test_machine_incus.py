@@ -25,9 +25,10 @@ It covers:
 - TASK-210.4: one model call through a fake provider and one HA read
   through the fake HA, from inside the machine. The key of the app never
   shows in the machine.
-- TASK-210.5 and TASK-210.8 tested the AG-UI chat of the default agent.
-  TASK-210.16 removed AG-UI; TASK-210.19 moves the default agent to the
-  inbox and brings its live tests back.
+- TASK-210.8 and TASK-210.19: the default agent of the image takes an
+  operator message from its inbox, runs a shell command, and posts the
+  answer. It keeps the chat history, sends its traces, reads ``/hagent``,
+  and adds a systemd timer that stays after a restart of the machine.
 - TASK-210.4 AC #1 with the default image: the stock OpenAI SDK, the stock
   Anthropic SDK and Pydantic AI call the fake providers from inside the
   machine with only the base URLs of ``/opt/hagent/env``. Each call is
@@ -71,6 +72,7 @@ from hagent_app.machine.config import MachineConfig
 from hagent_app.machine.endpoint import Endpoints
 from hagent_app.machine.export import write_export
 from hagent_app.machine.ha_api import HAGateway, HAServices
+from hagent_app.machine.inbox import Inbox, Item
 from hagent_app.machine.incus import IncusClient, IncusError
 from hagent_app.machine.lifecycle import (
     Machine,
@@ -78,7 +80,9 @@ from hagent_app.machine.lifecycle import (
     foreign_overlaps,
     used_idmap_ranges,
 )
+from hagent_app.machine.messages import Messages
 from hagent_app.machine.metadata import write_set
+from hagent_app.machine.traces import Traces
 from hagent_app.machine.ui import MachineUi
 from hagent_app.machine.versions import MachineVersions
 from helpers.fake_providers import ANTHROPIC_BASE, OPENAI_BASE
@@ -137,6 +141,8 @@ class Live:
     endpoints: Endpoints
     versions: MachineVersions
     wakes: list[dict[str, Any]]
+    inbox: Inbox
+    messages: Messages
 
 
 class _OneAgent:
@@ -152,7 +158,7 @@ class _OneAgent:
 
 OPENAI_MODEL = "openai/gpt-4o-mini"
 ANTHROPIC_MODEL = "claude-opus-5-5"
-# A user message that starts with this marker makes the fake model call
+# A user message that holds this marker makes the fake model call
 # the shell tool with the rest of the text.
 SHELL = "SHELL: "
 
@@ -180,20 +186,22 @@ def _openai_turn(body: dict[str, Any]) -> tuple[str, str | None]:
     messages = body.get("messages") or []
     if messages and messages[-1].get("role") == "tool":
         return f"Done: {_last_text(messages, 'tool')}", None
-    user = _last_text(messages, "user")
-    if user.startswith(SHELL):
-        return "", user[len(SHELL) :]
+    # The default agent puts a line about the inbox item before the text.
+    _, marker, command = _last_text(messages, "user").partition(SHELL)
+    if marker:
+        return "", command
     return "Blue.", None
 
 
 def _openai_reply(body: dict[str, Any]) -> httpx2.Response:
     text, command = _openai_turn(body)
     usage = {"prompt_tokens": 20, "completion_tokens": 5, "total_tokens": 25}
+    arguments = json.dumps({"command": command, "summary": "Run the command"})
     call = {
         "index": 0,
         "id": "call_1",
         "type": "function",
-        "function": {"name": "shell", "arguments": json.dumps({"command": command})},
+        "function": {"name": "shell", "arguments": arguments},
     }
     finish = "stop" if command is None else "tool_calls"
     if not body.get("stream"):
@@ -378,6 +386,7 @@ async def live() -> AsyncIterator[Live]:
                 "kind": "machine",
                 "seen": agent_id,
                 "models": [OPENAI_MODEL],
+                "chat_model": {"key": OPENAI_MODEL, "problem": None},
                 "operator_instructions": "Answer in one line.",
             }
 
@@ -430,9 +439,14 @@ async def live() -> AsyncIterator[Live]:
                 agent_on=agent_on,
                 wake=wake,
             )
+            inbox = Inbox(providers.db)
+            messages = Messages(providers.db, inbox)
             channel = ChannelServer(
                 facts,
                 ChannelServices(
+                    inbox=inbox,
+                    messages=messages,
+                    traces=Traces(providers.db),
                     relay=providers.component.relay,
                     ha=gateway,
                     ha_client=h.client,
@@ -458,6 +472,8 @@ async def live() -> AsyncIterator[Live]:
                     endpoints,
                     versions,
                     wakes,
+                    inbox,
+                    messages,
                 )
                 await _wait_running(live)
                 yield live
@@ -649,6 +665,121 @@ async def test_stock_sdks_and_pydantic_ai_work_with_only_a_base_url(
         ("anthropic", "ok", AGENT),
     ]
     assert all(r["status"] != "ok" for r in rows[4:])
+
+
+async def _chat(live: Live, text: str) -> tuple[str, Item]:
+    """Send one operator message. Return the final answer and the ended
+    item."""
+    put = await live.inbox.put(
+        AGENT, "message", "operator", "Operator message", {"text": text}
+    )
+    assert put.item is not None
+    item = put.item
+    for _ in range(240):
+        found = await live.inbox.get(AGENT, item.id)
+        if found is not None and found.state == "acked":
+            break
+        await asyncio.sleep(0.5)
+    else:
+        _, out, _ = await sh(live, "journalctl -u hagent-agent -n 30 --no-pager")
+        msg = f"the default agent did not end its item: {out}"
+        raise AssertionError(msg)
+
+    chat, _ = await live.messages.read(AGENT, None, 200)
+    (answer,) = [m for m in chat if m.get("in_reply_to") == item.id]
+    assert answer["state"] == "final"
+    return str(answer["text"]), item
+
+
+async def test_the_default_agent_answers_and_runs_a_shell_command(live: Live) -> None:
+    """TASK-210.8 AC #1 and TASK-210.19 AC #1."""
+    folder = live.machines.prepare_metadata(AGENT)
+    await asyncio.to_thread(write_set, folder, {"brief.md": "Use one line."})
+    reply, item = await _chat(live, f"{SHELL}hostname > /root/from-agent && echo made")
+    assert reply.startswith("Done: exit code: 0")
+    assert "made" in reply
+    _, host, _ = await sh(live, "hostname")
+    _, out, _ = await sh(live, "cat /root/from-agent")
+    assert out == host
+    # The model got the instructions of the image and the brief of /hagent.
+    body = json.loads(live.upstream[-1].content)
+    system = " ".join(
+        str(m["content"])
+        for m in body["messages"]
+        if m["role"] in {"system", "developer"}
+    )
+    assert "systemctl daemon-reload" in system
+    assert "Use one line." in system
+
+    # The agent keeps the history of the chat.
+    assert (await _chat(live, "And now?"))[0] == "Blue."
+    body = json.loads(live.upstream[-1].content)
+    users = [m for m in body["messages"] if m["role"] == "user"]
+    assert SHELL in _last_text(users[:1], "user")
+    assert _last_text(users, "user").endswith("And now?")
+
+    # The exporter of the agent sends the spans of the turn (TASK-210.18).
+    def spans(conn: Any) -> set[str]:
+        rows = conn.execute(
+            "SELECT s.name FROM machine_spans s JOIN machine_traces t"
+            " ON t.id = s.trace WHERE t.agent_id = ? AND t.trace_id = ?",
+            (AGENT, item.trace_id),
+        )
+        return {str(row["name"]) for row in rows}
+
+    for _ in range(40):
+        names = await live.providers.db.run(spans)
+        if any(n.startswith("invoke_agent") for n in names):
+            break
+        await asyncio.sleep(0.5)
+    assert any(n.startswith("execute_tool shell") for n in names), names
+
+
+async def test_the_channel_library_works_for_code_of_the_agent(live: Live) -> None:
+    """TASK-210.19: a script in the machine posts with ``hagent_machine``."""
+    code, out, err = await sh(
+        live,
+        "/usr/local/lib/hagent-agent/venv/bin/python -c"
+        " 'import hagent_machine as h; print(h.post(\"From a script\").state)'",
+    )
+    assert (code, out.strip()) == (0, "final"), err
+    _, out, _ = await sh(live, "readlink /root/AGENTS.md")
+    assert out.strip() == "/hagent/AGENTS.md"
+
+
+# The timer that the agent adds: it writes a line at each start of the
+# machine.
+TIMER = (
+    r"printf '[Service]\nType=oneshot\n"
+    r"ExecStart=/bin/sh -c \"echo tick >> /root/ticks\"\n'"
+    " > /etc/systemd/system/tick.service && "
+    r"printf '[Timer]\nOnStartupSec=2s\n\n[Install]\nWantedBy=timers.target\n'"
+    " > /etc/systemd/system/tick.timer && "
+    "systemctl daemon-reload && systemctl enable --now tick.timer && echo timer"
+)
+
+
+async def test_the_agent_adds_a_timer_that_survives_a_restart(live: Live) -> None:
+    """TASK-210.8 AC #2: the agent adds its own systemd timer through its
+    shell tool, and the timer runs again after a restart of the machine."""
+    reply, _ = await _chat(live, f"{SHELL}{TIMER}")
+    assert "exit code: 0" in reply, reply
+    _, out, _ = await sh(live, "systemctl is-enabled tick.timer")
+    assert out.strip() == "enabled"
+    await sh(live, "rm -f /root/ticks")
+    await live.machines.stop(AGENT)
+    await live.machines.start(AGENT)
+    await _wait_running(live)
+    _, out, _ = await sh(live, "systemctl is-enabled tick.timer")
+    assert out.strip() == "enabled"
+    for _ in range(30):
+        code, _, _ = await sh(live, "test -s /root/ticks")
+        if code == 0:
+            break
+        await asyncio.sleep(1)
+    assert code == 0, "the timer did not run after the restart"
+    # The default agent starts again and takes its next item.
+    assert (await _chat(live, "Still there?"))[0] == "Blue."
 
 
 async def test_a_full_disk_stops_writes_and_gets_the_reserve(live: Live) -> None:

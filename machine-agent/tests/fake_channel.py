@@ -1,0 +1,207 @@
+"""A fake channel: the routes that the default agent and the library use."""
+
+from __future__ import annotations
+
+import json
+import threading
+import time
+from collections.abc import Mapping
+from dataclasses import dataclass, field
+from typing import Any
+
+import httpx2
+
+from hagent_machine import Channel
+
+TRACE = "ab" * 16
+SPAN = "cd" * 8
+TRACEPARENT = f"00-{TRACE}-{SPAN}-01"
+
+
+@dataclass
+class Call:
+    method: str
+    path: str
+    body: Any
+    traceparent: str | None
+
+
+@dataclass
+class FakeChannel:
+    """``down`` makes the next calls fail with a transport error.
+    ``refuse`` maps ``"METHOD /path"`` to a status and a code. ``lost_posts``
+    final messages arrive, but their responses get lost. ``page`` is the size
+    of a page of ``GET /messages``."""
+
+    facts: dict[str, Any] = field(
+        default_factory=lambda: {
+            "chat_model": {"key": "openai/gpt-4o-mini", "problem": None},
+            "operator_instructions": "Be brief.",
+        }
+    )
+    calls: list[Call] = field(default_factory=list)
+    items: dict[str, dict[str, Any]] = field(default_factory=dict)
+    messages: dict[str, dict[str, Any]] = field(default_factory=dict)
+    results: dict[str, Any] = field(default_factory=dict)
+    refuse: dict[str, tuple[int, str]] = field(default_factory=dict)
+    down: int = 0
+    lost_acks: int = 0
+    lost_posts: int = 0
+    page: int = 200
+
+    def __post_init__(self) -> None:
+        self._lock = threading.Lock()
+
+    def put(self, kind: str, data: Mapping[str, Any], **fields: Any) -> str:
+        with self._lock:
+            ident = f"inbox-{len(self.items) + 1}"
+            self.items[ident] = {
+                "id": ident,
+                "kind": kind,
+                "cause": "operator",
+                "cause_text": "Operator message",
+                "created_at": "2026-12-10T10:00:00+00:00",
+                "state": "queued",
+                "attempt": 0,
+                "deadline": None,
+                "traceparent": TRACEPARENT,
+                "data": dict(data),
+                **fields,
+            }
+            return ident
+
+    def state(self, ident: str) -> str:
+        return str(self.items[ident]["state"])
+
+    def posted(self, kind: str = "text") -> list[dict[str, Any]]:
+        found = self.messages.values()
+        return [m for m in found if m.get("kind", "text") == kind]
+
+    def channel(self) -> Channel:
+        return Channel(transport=httpx2.MockTransport(self.handle))
+
+    # ------------------------------------------------------------ routes
+
+    def handle(self, request: httpx2.Request) -> httpx2.Response:
+        path = request.url.path
+        body: Any = json.loads(request.content) if request.content else None
+        with self._lock:
+            if self.down:
+                self.down -= 1
+                msg = "no socket yet"
+                raise httpx2.ConnectError(msg, request=request)
+            self.calls.append(
+                Call(request.method, path, body, request.headers.get("traceparent"))
+            )
+            refused = self.refuse.get(f"{request.method} {path}")
+            if refused is not None:
+                return _error(*refused)
+            if path == "/inbox":
+                found = self._read(int(request.url.params["limit"]))
+            elif (request.method, path) == ("GET", "/messages"):
+                return self._chat(request.url.params.get("after"))
+            else:
+                answer = self._route(request.method, path, body)
+                posted = (request.method, path) == ("POST", "/messages")
+                if (
+                    self.lost_posts
+                    and posted
+                    and "kind" not in body
+                    and not body.get("draft")
+                ):
+                    self.lost_posts -= 1
+                    msg = "the response got lost"
+                    raise httpx2.ReadError(msg, request=request)
+                return answer
+        if not found:
+            # The real channel waits. A short wait keeps the test loop calm.
+            time.sleep(0.01)
+        return _json({"items": found, "queued": 0, "dropped": 0})
+
+    def _chat(self, after: str | None) -> httpx2.Response:
+        """The messages of the agent after a message or an inbox item."""
+        found = list(self.messages.values())
+        if after in self.messages:
+            found = found[list(self.messages).index(after) + 1 :]
+        elif after is not None and after not in self.items:
+            return _error(404, "not_found")
+        page = found[: self.page]
+        more = len(found) > len(page)
+        return _json({"messages": page, "next": page[-1]["id"] if more else None})
+
+    def _read(self, limit: int) -> list[dict[str, Any]]:
+        found = [i for i in self.items.values() if i["state"] == "queued"][:limit]
+        for item in found:
+            item["state"] = "leased"
+            item["attempt"] += 1
+        return [dict(i) for i in found]
+
+    def _route(  # noqa: PLR0911 - one return for each route
+        self, method: str, path: str, body: Any
+    ) -> httpx2.Response:
+        parts = path.strip("/").split("/")
+        match method, parts:
+            case "GET", ["self"]:
+                return _json(self.facts)
+            case "POST", ["messages"]:
+                ident = f"post-{len(self.messages):032x}"
+                state = "draft" if body.get("draft") else "final"
+                base = {"role": "agent", "kind": "text", "notice": "none"}
+                self.messages[ident] = {**base, **body, "id": ident}
+                self.messages[ident]["state"] = state
+                return _json(self.messages[ident], 201)
+            case "PATCH", ["messages", ident]:
+                return self._patch(self.messages[ident], body)
+            case "GET", ["messages", ident] if ident not in self.messages:
+                return _error(404, "not_found")
+            case "GET", ["messages", ident]:
+                return _json(self.messages[ident])
+            case "POST", ["inbox", "ack"]:
+                return self._ack(body["ids"])
+            case "POST", ["inbox", ident, "lease"]:
+                return _json(self.items[ident])
+            case "POST", ["inbox", ident, "result"]:
+                self.results[ident] = body["result"]
+                self.items[ident]["state"] = "acked"
+                return _json(self.items[ident])
+            case "POST", ["requests"]:
+                return _json({"id": "req-1", "state": "open", **body}, 201)
+        return _error(404, "not_supported")
+
+    def _patch(self, message: dict[str, Any], body: Any) -> httpx2.Response:
+        if message["state"] != "draft":
+            return _error(409, "conflict")
+        if "append" in body:
+            message["text"] += body["append"]
+        message.update({k: v for k, v in body.items() if k not in {"append", "final"}})
+        if body.get("final"):
+            message["state"] = "final"
+        return _json(message)
+
+    def _ack(self, ids: list[str]) -> httpx2.Response:
+        answer: dict[str, list[Any]] = {"acked": [], "not_found": [], "refused": []}
+        for ident in ids:
+            item = self.items.get(ident)
+            if item is None:
+                answer["not_found"].append(ident)
+            elif item["state"] in {"expired", "failed"}:
+                refused = {"id": ident, "state": item["state"], "code": "conflict"}
+                answer["refused"].append(refused)
+            elif self.lost_acks:
+                # The ack arrives nowhere, and the lease ends.
+                self.lost_acks -= 1
+                item["state"] = "queued"
+                answer["acked"].append(ident)
+            else:
+                item["state"] = "acked"
+                answer["acked"].append(ident)
+        return _json(answer)
+
+
+def _json(data: Any, status: int = 200) -> httpx2.Response:
+    return httpx2.Response(status, json=data)
+
+
+def _error(status: int, code: str) -> httpx2.Response:
+    error = {"code": code, "message": f"refused: {code}", "retry_after": None}
+    return httpx2.Response(status, json={"error": error})

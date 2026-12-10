@@ -24,7 +24,13 @@ cd /
 mkdir -p "$root/opt/hagent"
 ln -sf /opt/hagent/hagent "$root/usr/bin/hagent"
 
-# The default agent: its source, its venv and its starter instructions.
+# /hagent is a read-only disk device that the app fills (design-machine
+# section 3.6). It holds AGENTS.md for an agent program that starts in /root.
+mkdir -p "$root/hagent"
+ln -sf /hagent/AGENTS.md "$root/root/AGENTS.md"
+
+# The default agent: its source, the library hagent_machine, its venv and
+# its starter instructions.
 mkdir -p "$root$lib/src" "$root/etc/hagent-agent"
 tar -xf /out/stage/agent.tar -C "$root$lib/src" --no-same-owner
 install -m 0644 "$root$lib/src/hagent_agent/instructions.md" \

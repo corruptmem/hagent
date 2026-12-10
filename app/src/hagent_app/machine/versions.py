@@ -25,7 +25,7 @@ definition-change version and the time of each agent save.
 - Revert: only the operator. The outer shell saves the broken version,
   stops the machine, restores the version, mounts the broken version at
   ``/mnt/broken`` as an option, starts the machine when the agent is on,
-  and sends the AG-UI wake run with the event ``reverted``.
+  and adds a ``wake`` item with the event ``reverted`` to the inbox.
 """
 
 from __future__ import annotations
