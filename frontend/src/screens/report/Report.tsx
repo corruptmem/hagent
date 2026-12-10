@@ -28,7 +28,9 @@ export function Report({
   const total = day.data?.total;
   const problems = total ? problemCount(total.by_status) : 0;
   const turns = total
-    ? total.by_path.conversation + total.by_path.agent_turn
+    ? total.by_path.conversation +
+      total.by_path.agent_turn +
+      total.by_path.machine
     : 0;
   return (
     <section className="report">

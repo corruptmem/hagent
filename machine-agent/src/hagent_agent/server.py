@@ -163,13 +163,26 @@ class Server:
             log.warning("GET /self failed: %s", err)
             return {}
 
-    def model_key(self, facts: Mapping[str, Any]) -> str:
+    def model_key(self, facts: Mapping[str, Any]) -> tuple[str, str]:
+        """The model key of a run, and the cause when there is none.
+
+        ``HAGENT_AGENT_MODEL`` wins. Else the agent uses only the chat
+        model of ``GET /self``. It never falls back to another model: the
+        operator chose the chat model (TASK-210.12)."""
         if self.settings.model:
-            return self.settings.model
-        models = facts.get("models")
-        if isinstance(models, list) and models and isinstance(models[0], str):
-            return models[0]
-        return ""
+            return self.settings.model, ""
+        if not facts:
+            return "", "GET /self of the app failed"
+        chat = facts.get("chat_model")
+        if not isinstance(chat, Mapping):
+            return "", "GET /self of the app names no chat model"
+        key = chat.get("key")
+        problem = chat.get("problem")
+        if problem:
+            return "", f"the chat model {key} is not callable: {problem}"
+        if not isinstance(key, str) or not key:
+            return "", "GET /self of the app names no chat model"
+        return key, ""
 
     async def run(self, request: Request) -> Response:
         """One AG-UI run."""
@@ -179,10 +192,12 @@ class Server:
         except ValueError as err:
             return PlainTextResponse(f"bad AG-UI input: {err}", status_code=400)
         facts = await self._facts()
-        key = self.model_key(facts)
+        key, cause = self.model_key(facts)
         if not key:
             return PlainTextResponse(
-                "no model: set HAGENT_AGENT_MODEL or allow a model", status_code=503
+                f"no model: {cause}. Change the chat model of the agent or the"
+                " provider keys of the app, or set HAGENT_AGENT_MODEL.",
+                status_code=503,
             )
         thread = run_input.thread_id
         history = await asyncio.to_thread(self.history.load, thread)

@@ -736,6 +736,21 @@ async def test_the_anthropic_path_needs_the_key_of_the_provider(
     assert env.upstream.seen == []
 
 
+async def test_the_model_problem_names_the_cause_of_a_refusal(
+    make_env: Callable[..., Awaitable[Env]],
+) -> None:
+    """``GET /self`` names the cause when the chat model is not callable
+    (TASK-210.12). The relay gives it from the same checks as a call."""
+    env = await make_env(anthropic_api_key="")
+    relay = env.providers.component.relay()
+    assert relay.model_problem("openai/gpt-4o-mini", AGENT) is None
+    problem = relay.model_problem(f"anthropic/{ANTHROPIC_MODEL}", AGENT)
+    assert problem is not None
+    assert "anthropic is not set up" in problem
+    assert relay.model_problem("openai/no-such-model-xyz", AGENT) is not None
+    assert relay.model_problem("*", AGENT) is not None
+
+
 @pytest.mark.parametrize("cut", ["provider", "no_delta"])
 async def test_an_anthropic_stream_with_only_the_start_usage_is_an_estimate(
     make_env: Callable[..., Awaitable[Env]], cut: str

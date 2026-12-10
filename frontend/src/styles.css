@@ -2735,6 +2735,11 @@ summary:hover {
   background: var(--hg-color-info-text);
 }
 
+.activity-segment.path-machine,
+.activity-swatch.path-machine {
+  background: var(--hg-color-text);
+}
+
 .activity-axis {
   display: flex;
   justify-content: space-between;

@@ -243,7 +243,9 @@ fingerprint. The image metadata has the templates for `/etc/hostname` and
   (`/var/lib/hagent-agent/threads/`), with `manage_message_history`
   `server`.
 - The model is `HAGENT_AGENT_MODEL` from `/etc/default/hagent-agent`,
-  else the first model of `GET /self`. A key that starts with
+  else `chat_model.key` of `GET /self`. When `chat_model.problem` is set,
+  the agent refuses each run with 503 "no model" and the cause. It does
+  not fall back to another model of `models` (TASK-210.12). A key that starts with
   `anthropic/` uses the Anthropic path of the channel. Each other key uses
   the OpenAI chat completions path.
 - An Anthropic call has the output limit `HAGENT_AGENT_MAX_TOKENS`
@@ -629,6 +631,7 @@ budget day from the meter (TASK-210.4).
   "app_version": "0.6.0",
   "operator_instructions": "...",
   "budget": {"daily_usd": 0.5, "spent_today_usd": 0.12, "day_ends": "2026-12-10T00:00:00Z"},
+  "chat_model": {"key": "openai/gpt-5.2", "problem": null},
   "models": ["openai/gpt-5.2", "anthropic/claude-sonnet-5-5"],
   "limits": {"memory_mib": 1024, "cpu_percent": 100, "processes": 1000, "disk_gib": 10},
   "ha": {"level": "control", "entities": 42},
@@ -638,11 +641,19 @@ budget day from the meter (TASK-210.4).
 }
 ```
 
+- `chat_model` is the chat model of the definition. `problem` is null
+  when the agent can call the model now. Else it names the cause: the
+  provider has no key, `allowed_models` does not allow the model, the app
+  does not know the model, or the model providers of the app have not
+  started. The relay gives the cause from the same checks as a model call
+  (TASK-210.12).
 - `models` lists the model keys that the agent may call now: the models
   of the catalogue that `allowed_models` of the machine harness allows,
-  for each provider with a key. The chat model of the definition comes
-  first, so the default agent uses it. The list never holds a pattern of
-  `allowed_models` such as `*` (TASK-210.12).
+  for each provider with a key. The chat model comes first. The list
+  never holds a pattern of `allowed_models` such as `*`. When the agent
+  cannot call its chat model, the list is empty. So an agent that takes
+  the first key does not use a model that the operator did not choose
+  (TASK-210.12).
 - `GET /self/scope` returns the resolved read and control scope as lists
   of entity IDs, and the allowed services: `{"level", "read", "control",
   "outputs", "services"}`. The lists hold only entities that HA knows.

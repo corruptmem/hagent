@@ -131,6 +131,26 @@ describe("invocation activity log", () => {
     );
   });
 
+  it("shows a machine invocation in the row, the bars and the legend (TASK-210.12)", async () => {
+    const log = makeLog(4);
+    const machine = log[1];
+    if (!machine) throw new Error("no row");
+    machine.path = "machine";
+    renderWith({ rows: log }, `/agents/${AGENT_ID}/report`);
+    const list = await screen.findByRole("list", { name: "Invocations" });
+    const second = rows(list)[1];
+    if (!second) throw new Error("no row");
+    expect(within(second).getByText("Machine")).toBeInTheDocument();
+    const summary = await screen.findByRole("region", {
+      name: "Activity summary",
+    });
+    const legend = within(summary).getByRole("list", { name: "Paths" });
+    expect(within(legend).getByText("machine 1")).toBeInTheDocument();
+    expect(
+      summary.querySelector(".activity-segment.path-machine"),
+    ).not.toBeNull();
+  });
+
   it("shows a coalesced row with a link to the invocation that answered it", async () => {
     const log = makeLog(2);
     const head = log[0];

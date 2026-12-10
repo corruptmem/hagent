@@ -111,6 +111,13 @@ class _Relay:
         assert kind == "machine"
         return list(self.keys)
 
+    def model_problem(self, key: str, agent_id: str) -> str | None:
+        assert agent_id
+        if key in self.keys:
+            return None
+        provider = key.partition("/")[0]
+        return f"the provider {provider} is not set up in this installation"
+
 
 class _Providers:
     meter = _Meter()
@@ -170,6 +177,15 @@ async def env(tmp_path: Path) -> AsyncIterator[Env]:
 @pytest.fixture
 async def relayed(tmp_path: Path) -> AsyncIterator[Env]:
     async for item in _env(tmp_path, available=True, models=RELAY_MODELS):
+        yield item
+
+
+@pytest.fixture
+async def anthropic_only(tmp_path: Path) -> AsyncIterator[Env]:
+    """Only Anthropic has a key: the default chat model (OpenAI) is not
+    callable."""
+    keys = [k for k in RELAY_MODELS if k.startswith("anthropic/")]
+    async for item in _env(tmp_path, available=True, models=keys):
         yield item
 
 
@@ -234,16 +250,39 @@ async def test_self_lists_model_keys_with_the_chat_model_first(relayed: Env) -> 
     await wait_until(lambda: _status(relayed, agent.id) == "Running")
     sock = relayed.root / "channels" / f"hagent-{agent.id}" / "hagent.sock"
     facts = await _self(sock)
-    assert facts["models"][0] == f"{chat.provider}/{chat.model}"
+    key = f"{chat.provider}/{chat.model}"
+    assert facts["chat_model"] == {"key": key, "problem": None}
+    assert facts["models"][0] == key
     assert sorted(facts["models"]) == sorted(RELAY_MODELS)
     assert "*" not in facts["models"]
+
+
+async def test_self_names_the_cause_when_the_chat_model_is_not_callable(
+    anthropic_only: Env,
+) -> None:
+    """The chat model is ``openai/...`` and only Anthropic has a key.
+    ``GET /self`` lists no model, so an agent that takes the first key
+    does not fall back to an Anthropic model. ``chat_model`` names the
+    cause (TASK-210.12)."""
+    env = anthropic_only
+    agent = await env.h.agent(kind="machine")
+    chat = agent.definition.models.chat
+    assert chat.provider == "openai"
+    await wait_until(lambda: _status(env, agent.id) == "Running")
+    sock = env.root / "channels" / f"hagent-{agent.id}" / "hagent.sock"
+    facts = await _self(sock)
+    assert facts["models"] == []
+    assert facts["chat_model"]["key"] == f"{chat.provider}/{chat.model}"
+    assert "openai is not set up" in facts["chat_model"]["problem"]
 
 
 async def test_self_lists_no_model_without_the_relay(env: Env) -> None:
     agent = await env.h.agent(kind="machine")
     await wait_until(lambda: _status(env, agent.id) == "Running")
     sock = env.root / "channels" / f"hagent-{agent.id}" / "hagent.sock"
-    assert (await _self(sock))["models"] == []
+    facts = await _self(sock)
+    assert facts["models"] == []
+    assert "not started" in facts["chat_model"]["problem"]
 
 
 def _channel_dir(env: Env, agent_id: str) -> Path:
