@@ -18,7 +18,11 @@ A services list has two meanings (``tools.scope.service_permitted``). At
 list with entries permits only those. So a service that an approval adds
 to an empty list takes the other services away. The grant says so
 (``services_narrowed``), and ``services_to`` gives the list after the
-approval.
+approval. A level rise with an empty list permits each service that is not
+indirect (``services_unlimited``).
+
+A partial approval never opens a part that the operator refused: ``merge``
+compares the result with the whole request (``_check_refused``).
 """
 
 from __future__ import annotations
@@ -225,12 +229,24 @@ def parse_access(value: Any, what: str = "ha") -> Access:
     return found
 
 
+def _encodable(value: str) -> bool:
+    """False for text with a lone surrogate, which SQLite cannot store."""
+    try:
+        value.encode()
+    except UnicodeEncodeError:
+        return False
+    return True
+
+
 def parse_note(value: Any) -> str | None:
     """The optional note of the operator. Raise ``RequestError``."""
     if value is None:
         return None
     if not isinstance(value, str) or len(value) > MAX_NOTE:
         msg = f"note must be text of at most {MAX_NOTE} characters"
+        raise _bad(msg)
+    if not _encodable(value):
+        msg = "note has a lone surrogate, which is not valid text"
         raise _bad(msg)
     return value.strip() or None
 
@@ -255,6 +271,9 @@ def parse_request(body: Any) -> tuple[str, Access]:
     reason = body.get("reason")
     if not isinstance(reason, str) or not reason.strip() or len(reason) > MAX_REASON:
         msg = f"reason must be text of 1 to {MAX_REASON} characters"
+        raise _bad(msg)
+    if not _encodable(reason):
+        msg = "reason has a lone surrogate, which is not valid text"
         raise _bad(msg)
     return reason.strip(), parse_access(body.get("ha"))
 
@@ -367,6 +386,17 @@ def check_read_domains(access: Access, definition: AgentDefinition) -> None:
         raise _not_allowed(msg)
 
 
+def check_needs_scope(access: Access, definition: AgentDefinition) -> None:
+    """At the level ``none`` the scope is empty, and a higher level needs a
+    scope. So no approval of only services can work."""
+    if definition.tools.ha.level == "none" and not (access.read or access.control):
+        msg = (
+            "the agent has no HA scope, so a request must name an entity or a "
+            "domain next to the services"
+        )
+        raise _not_allowed(msg)
+
+
 # ---------------------------------------------------------------- subset
 
 
@@ -465,7 +495,9 @@ class Grant:
     controllable. ``newly_controllable_targets`` names the scope targets
     behind them (``all``, domains, devices, areas, floors, labels): an
     entity that joins such a target later is controllable too.
-    ``services_to`` is the services list after the approval."""
+    ``services_to`` is the services list after the approval.
+    ``services_unlimited`` is true for a rise to ``control`` with an empty
+    list: the agent can then call each service that is not indirect."""
 
     base_version: int
     level_from: str
@@ -475,6 +507,7 @@ class Grant:
     services_add: tuple[str, ...] = ()
     services_to: tuple[str, ...] = ()
     services_narrowed: bool = False
+    services_unlimited: bool = False
     newly_controllable: tuple[str, ...] = ()
     newly_controllable_targets: Mapping[str, Any] | None = None
 
@@ -488,6 +521,7 @@ class Grant:
             "services_add": list(self.services_add),
             "services_to": list(self.services_to),
             "services_narrowed": self.services_narrowed,
+            "services_unlimited": self.services_unlimited,
             "newly_controllable": list(self.newly_controllable),
             "newly_controllable_targets": dict(self.newly_controllable_targets or {}),
         }
@@ -524,15 +558,20 @@ def _risen(
 
 
 def merge(
-    access: Access, definition: AgentDefinition, version: int, view: HAView
+    asked: Access,
+    access: Access,
+    definition: AgentDefinition,
+    version: int,
+    view: HAView,
 ) -> tuple[Grant, AgentDefinition]:
-    """Map the granted ``access`` onto the current definition.
+    """Map the granted ``access`` onto the current definition. ``asked`` is
+    the whole request, equal to ``access`` for a full approval.
 
     Return the grant and the new definition. Raise
     ``DefinitionInvalidError`` when the definition has no place for a part,
-    and ``RequestError``: ``bad_request`` for a read-only part that the
-    result would make controllable, ``ha_unavailable`` when the app cannot
-    resolve the current scope."""
+    and ``RequestError``: ``bad_request`` when the result would open a part
+    of the request that the operator refused or granted for read only,
+    ``ha_unavailable`` when the app cannot resolve the current scope."""
     assert access.level is not None  # noqa: S101 - a granted part has a level
     ha = definition.tools.ha
     if ha.level == "admin":
@@ -583,11 +622,16 @@ def merge(
         services_narrowed=ha.level == "control"
         and not ha.services
         and bool(services_to),
+        services_unlimited=ha.level != "control"
+        and level == "control"
+        and not services_to,
         newly_controllable=entities,
         newly_controllable_targets=targets,
     )
     merged = _apply(definition, grant)
-    _check_result(access, before, merged, view)
+    after = agent_scope(merged, view.snapshot)
+    _check_refused(asked, access, before, after)
+    _check_result(access, after)
     return grant, merged
 
 
@@ -610,19 +654,80 @@ def _apply(definition: AgentDefinition, grant: Grant) -> AgentDefinition:
         raise DefinitionInvalidError(msg, details) from err
 
 
-def _check_result(
-    access: Access, before: AgentScope, merged: AgentDefinition, view: HAView
+def _refused_control(
+    asked: Access, access: Access, before: AgentScope, after: AgentScope
+) -> str | None:
+    """The first part of the request that the approval does not control, but
+    that the result makes controllable. The agent could not control it
+    before. An output counts as controlled before."""
+
+    def opened(entity: str) -> bool:
+        return (
+            after.control.contains(entity)
+            and not before.control.contains(entity)
+            and entity not in before.outputs
+        )
+
+    granted = access.control
+    for entity in (*asked.read.entities, *asked.control.entities):
+        if entity not in granted.entities and opened(entity):
+            return repr(entity)
+    for domain in (*asked.read.domains, *asked.control.domains):
+        if domain in granted.domains:
+            continue
+        if _has_domain(after.control, domain) and not _has_domain(
+            before.control, domain
+        ):
+            return f"the domain {domain!r}"
+        # The scope can hold single entities of the domain, also from an
+        # area, a device or a label.
+        for entity in sorted(after.control.entities):
+            if (
+                domain_of(entity) == domain
+                and entity not in granted.entities
+                and opened(entity)
+            ):
+                return f"{entity!r} of the domain {domain!r}"
+    return None
+
+
+def _permits_service(scope: AgentScope, name: str) -> bool:
+    """True if the scope permits the service for some entity."""
+    if scope.level == "read":
+        return name in scope.services or name in READ_ALLOWLIST
+    return service_permitted(scope.services, *name.split(".", 1))
+
+
+def _check_refused(
+    asked: Access, access: Access, before: AgentScope, after: AgentScope
 ) -> None:
-    """Check the resolved result against the decision. Each read-only
-    entity stays read-only, unless the agent could control it before."""
-    after = agent_scope(merged, view.snapshot)
-    for entity in access.read.entities:
-        if after.control.contains(entity) and not before.control.contains(entity):
+    """The result opens no part of the request that the operator refused or
+    granted for read only. Raise ``bad_request``.
+
+    A level rise gives control of the whole current scope, and an empty
+    services list at ``control`` permits each service that is not indirect.
+    So a refusal of one part can have no effect, or open more than the full
+    approval. The app then refuses the subset."""
+    opened = _refused_control(asked, access, before, after)
+    if opened is not None:
+        msg = (
+            f"the approval would give control of {opened}, which it does not "
+            "allow: the level control gives control of the whole scope of the "
+            "agent. Allow control of it too, or allow no control"
+        )
+        raise _bad(msg)
+    for name in asked.services:
+        if name not in access.services and _permits_service(after, name):
             msg = (
-                f"{entity!r} cannot be read-only: the level control gives control "
-                "of each entity in the current scope"
+                f"the approval does not allow the service {name!r}, but the agent "
+                "could still call it after the approval. Allow the service too, "
+                "or allow less access"
             )
             raise _bad(msg)
+
+
+def _check_result(access: Access, after: AgentScope) -> None:
+    """The resolved result holds each granted part."""
     held = after.control if access.level == "control" else EVERYTHING
     missing = [e for e in access.control.entities if not held.contains(e)]
     missing += [e for e in access.read.entities if not after.read.contains(e)]

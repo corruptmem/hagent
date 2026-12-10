@@ -85,6 +85,12 @@ export interface HaAccess {
   services: string[];
 }
 
+/** The part of a request that the operator did not grant. `level` is the
+ * requested level when the operator lowered it, else null. */
+export interface HaRest extends Omit<HaAccess, "level"> {
+  level: HaAccess["level"] | null;
+}
+
 /** What an approval changes in the definition now. */
 export interface RequestGrant {
   base_version: number;
@@ -96,9 +102,23 @@ export interface RequestGrant {
   services_to: string[];
   /** The services list now limits a control that had no limit. */
   services_narrowed: boolean;
+  /** A rise to control with no services list: no limit on the services. */
+  services_unlimited: boolean;
   newly_controllable: string[];
   /** The scope targets of the rise: `all`, `areas`, `domains` and more. */
   newly_controllable_targets: Record<string, string[] | boolean>;
+}
+
+/** Why the app cannot approve now. */
+export interface GrantProblem {
+  code: string;
+  message: string;
+}
+
+/** The answer of a dry run: the grant, or why there is none. */
+export interface GrantPreview {
+  grant: RequestGrant | null;
+  grant_problem: GrantProblem | null;
 }
 
 /** A harness request: the agent asks for more HA access (TASK-210.17). */
@@ -123,11 +143,14 @@ export interface HarnessRequest {
     at: string;
     note: string | null;
     version: number | null;
+    /** Null for a denied or expired request. */
+    granted: HaAccess | null;
+    not_granted: HaRest | null;
   } | null;
   entities: { entity_id: string; name: string | null; known: boolean | null }[];
   grant: RequestGrant | null;
   /** Why the app cannot approve the whole request now. */
-  grant_problem: { code: string; message: string } | null;
+  grant_problem: GrantProblem | null;
 }
 
 export interface MachineRequestEntry extends HarnessRequest {
@@ -139,7 +162,8 @@ export interface MachineRequestEntry extends HarnessRequest {
 export interface RequestApproval {
   note?: string;
   subset?: HaAccess;
-  base_version?: number;
+  /** The version of the grant that the operator saw. */
+  base_version: number;
 }
 
 export type MachineEntry =
@@ -187,14 +211,12 @@ export const machineChatApi = {
       )
     ).requests,
   /** The grant of an approval now. It saves nothing. */
-  previewGrant: async (agentId: string, requestId: string, subset: HaAccess) =>
-    (
-      await request<{ grant: RequestGrant }>(
-        "POST",
-        `${base(agentId)}/machine/requests/${encodeURIComponent(requestId)}/approve`,
-        { subset, dry_run: true },
-      )
-    ).grant,
+  previewGrant: (agentId: string, requestId: string, subset: HaAccess) =>
+    request<GrantPreview>(
+      "POST",
+      `${base(agentId)}/machine/requests/${encodeURIComponent(requestId)}/approve`,
+      { subset, dry_run: true },
+    ),
   approve: (agentId: string, requestId: string, body: RequestApproval) =>
     request<HarnessRequest>(
       "POST",

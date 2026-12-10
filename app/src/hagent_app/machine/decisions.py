@@ -20,7 +20,7 @@ from typing import TYPE_CHECKING, Any
 
 from hagent_app.agents.models import Agent, Amendment, DefinitionInvalidError
 from hagent_app.machine import grants
-from hagent_app.machine.grants import Access, RequestError
+from hagent_app.machine.grants import Access, HAView, RequestError
 from hagent_app.machine.inbox import iso
 from hagent_app.machine.requests import OPERATOR, Requests, end, find_open, request_json
 from hagent_app.storage.database import transaction
@@ -28,6 +28,17 @@ from hagent_app.storage.database import transaction
 if TYPE_CHECKING:
     from hagent_app.agents import AgentService
     from hagent_app.machine.component import MachineComponent
+
+
+def _problem(err: RequestError | DefinitionInvalidError) -> dict[str, str]:
+    """``grant_problem``: the error, with the first detail of a definition
+    that is not valid."""
+    message = err.message
+    if isinstance(err, DefinitionInvalidError) and err.details:
+        detail = err.details[0]["msg"]
+        if detail != message:
+            message = f"{message}: {detail}"
+    return {"code": err.code, "message": message}
 
 
 class RequestDecisions:
@@ -52,19 +63,34 @@ class RequestDecisions:
             return asked, asked
         return asked, grants.parse_subset(subset, asked)
 
+    def _grant(
+        self, asked: Access, granted: Access, agent: Agent, view: HAView
+    ) -> dict[str, Any]:
+        """The grant, after the outside check that the save also runs."""
+        grant, definition = grants.merge(
+            asked, granted, agent.definition, agent.version, view
+        )
+        self._service().check(definition)
+        return grant.to_json()
+
     async def preview(
         self, agent_id: str, ident: str, subset: Any = None
     ) -> dict[str, Any]:
-        """The grant of an approval now (``dry_run``). It saves nothing."""
+        """The grant of an approval now (``dry_run``): ``grant``, or
+        ``grant_problem`` when the definition would not be valid. It saves
+        nothing. Raise ``RequestError`` as ``approve`` does."""
         requests = self._requests()
         view, now = requests.view(), iso(requests.now())
         agent = await self._service().get(agent_id)
 
         def run(conn: sqlite3.Connection) -> dict[str, Any]:
             row = find_open(conn, agent_id, ident, now)
-            _, granted = self._granted(row, subset)
-            grant, _ = grants.merge(granted, agent.definition, agent.version, view)
-            return grant.to_json()
+            asked, granted = self._granted(row, subset)
+            try:
+                grant = self._grant(asked, granted, agent, view)
+            except DefinitionInvalidError as err:
+                return {"grant": None, "grant_problem": _problem(err)}
+            return {"grant": grant, "grant_problem": None}
 
         return await requests.db.run(run)
 
@@ -75,10 +101,11 @@ class RequestDecisions:
         *,
         note: str | None,
         subset: Any,
-        base_version: int | None,
+        base_version: int,
         user: str | None,
     ) -> dict[str, Any]:
-        """Save the grant and decide the request. Raise ``RequestError`` or
+        """Save the grant and decide the request. ``base_version`` is the
+        version of the grant that the operator saw. Raise ``RequestError`` or
         an ``AgentError``; the request then stays open."""
         requests = self._requests()
         view, now = requests.view(), requests.now()
@@ -87,7 +114,9 @@ class RequestDecisions:
         def change(conn: sqlite3.Connection, agent: Agent) -> Amendment:
             row = find_open(conn, agent_id, ident, iso(now))
             asked, granted = self._granted(row, subset)
-            _, definition = grants.merge(granted, agent.definition, agent.version, view)
+            _, definition = grants.merge(
+                asked, granted, agent.definition, agent.version, view
+            )
             parts.update(row=row, granted=granted)
             parts["rest"] = grants.not_granted(asked, granted)
             return Amendment(
@@ -151,11 +180,9 @@ class RequestDecisions:
             grant = problem = None
             if request["state"] == "open":
                 try:
-                    grant = grants.merge(asked, agent.definition, agent.version, view)[
-                        0
-                    ].to_json()
+                    grant = self._grant(asked, asked, agent, view)
                 except (RequestError, DefinitionInvalidError) as err:
-                    problem = {"code": err.code, "message": err.message}
+                    problem = _problem(err)
             found.append(
                 {
                     **request,

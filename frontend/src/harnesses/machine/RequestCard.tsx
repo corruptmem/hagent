@@ -11,6 +11,7 @@ import {
   machineChatApi,
   machineChatKeys,
   type HaAccess,
+  type HaRest,
   type HarnessRequest,
   type RequestGrant,
 } from "../../api/machineChat";
@@ -42,7 +43,7 @@ const STATE: Record<
 
 const VERB = { read: "Read", control: "Control", services: "Call" } as const;
 
-function partsOf(ha: HaAccess): Part[] {
+function partsOf(ha: HaAccess | HaRest): Part[] {
   const parts: Part[] = [];
   const add = (group: Part["group"], field: Part["field"], names: string[]) => {
     for (const name of names)
@@ -180,7 +181,7 @@ export function RequestCard({
         <OpenRequest agentId={agentId} request={request} />
       ) : (
         <>
-          <PartList request={request} />
+          <DecidedParts request={request} />
           {request.decision?.note ? (
             <p>
               <span className="muted">Your note: </span>
@@ -198,15 +199,46 @@ export function RequestCard({
   );
 }
 
-function PartList({ request }: { request: HarnessRequest }) {
+function PartList({
+  request,
+  ha = request.ha,
+  label = "Requested access",
+}: {
+  request: HarnessRequest;
+  ha?: HaAccess | HaRest;
+  label?: string;
+}) {
   return (
-    <ul aria-label="Requested access">
-      {partsOf(request.ha).map((p) => (
+    <ul aria-label={label}>
+      {partsOf(ha).map((p) => (
         <li key={p.key}>
           {VERB[p.group]} {partName(p, request)}
         </li>
       ))}
     </ul>
+  );
+}
+
+/** What the operator granted and what not (decision D8). A request without
+ * a grant shows what the agent asked for. */
+function DecidedParts({ request }: { request: HarnessRequest }) {
+  const granted = request.decision?.granted;
+  const rest = request.decision?.not_granted;
+  if (!granted) return <PartList request={request} />;
+  return (
+    <>
+      <p className="muted">Granted:</p>
+      <PartList request={request} ha={granted} label="Granted access" />
+      {rest && (rest.level !== null || partsOf(rest).length > 0) ? (
+        <>
+          <p className="muted">Not granted:</p>
+          {partsOf(rest).length > 0 ? (
+            <PartList request={request} ha={rest} label="Access not granted" />
+          ) : null}
+          {rest.level !== null ? <p>The HA level {rest.level}.</p> : null}
+        </>
+      ) : null}
+    </>
   );
 }
 
@@ -239,17 +271,23 @@ function OpenRequest({
   // parts on this version of the definition.
   const grant = choosing
     ? subset && !preview.isFetching && !preview.error
-      ? (preview.data ?? null)
+      ? (preview.data?.grant ?? null)
       : null
     : request.grant;
+  const problem = choosing
+    ? subset && !preview.isFetching
+      ? preview.data?.grant_problem
+      : null
+    : request.grant_problem;
   const decide = useMutation({
-    mutationFn: (approve: boolean) => {
+    // The grant to approve, or null to deny.
+    mutationFn: (approved: RequestGrant | null) => {
       const text = note.trim() ? { note: note.trim() } : {};
-      return approve
+      return approved
         ? machineChatApi.approve(agentId, request.id, {
             ...text,
             ...(subset ? { subset } : {}),
-            ...(grant ? { base_version: grant.base_version } : {}),
+            base_version: approved.base_version,
           })
         : machineChatApi.deny(agentId, request.id, text);
     },
@@ -297,9 +335,7 @@ function OpenRequest({
       {choosing && preview.isFetching ? <Loading inline /> : null}
       {choosing ? <ErrorMessage error={preview.error} /> : null}
       {grant ? <GrantEffects grant={grant} /> : null}
-      {!choosing && request.grant_problem ? (
-        <p role="alert">{request.grant_problem.message}</p>
-      ) : null}
+      {problem ? <p role="alert">{problem.message}</p> : null}
       <label>
         Note to the agent (optional){" "}
         <input
@@ -317,7 +353,7 @@ function OpenRequest({
           type="button"
           disabled={decide.isPending || !grant}
           onClick={() => {
-            decide.mutate(true);
+            if (grant) decide.mutate(grant);
           }}
         >
           {choosing ? "Approve selected" : "Approve"}
@@ -326,7 +362,7 @@ function OpenRequest({
           type="button"
           disabled={decide.isPending}
           onClick={() => {
-            decide.mutate(false);
+            decide.mutate(null);
           }}
         >
           Deny
@@ -386,7 +422,14 @@ function GrantEffects({ grant }: { grant: RequestGrant }) {
         </p>
       ) : grant.level_to === "control" && grant.services_to.length > 0 ? (
         <p>
-          The agent can call these services: {grant.services_to.join(", ")}.
+          The services list limits the agent. It can call only these:{" "}
+          {grant.services_to.join(", ")}.
+        </p>
+      ) : null}
+      {grant.services_unlimited ? (
+        <p role="alert">
+          The agent can call each service of these entities that is not
+          indirect.
         </p>
       ) : null}
     </>

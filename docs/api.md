@@ -3366,7 +3366,7 @@ of `state` is `open`.
  "grant": {"base_version": 3, "level_from": "read", "level_to": "control",
            "scope_add": {"entities": ["light.<room>"], "domains": []},
            "inputs_add": [], "services_add": [], "services_to": [],
-           "services_narrowed": false,
+           "services_narrowed": false, "services_unlimited": true,
            "newly_controllable": ["lock.<door>"],
            "newly_controllable_targets": {"areas": ["kitchen"]}},
  "grant_problem": null}
@@ -3383,11 +3383,18 @@ of `state` is `open`.
   and can control after a rise of the level.
   `newly_controllable_targets` names the scope targets (or `all`) that can
   get more entities later. `services_narrowed` is true when `services_to`
-  limits a control that had no limit before.
+  limits a control that had no limit before. `services_unlimited` is true
+  for a rise to `control` with an empty `services_to`: the agent can then
+  call each service that is not indirect.
 - `grant` is null for a decided request, and when the app cannot approve
   the whole request now. `grant_problem` then gives `code` and `message`.
+  The app runs the checks of a definition edit for it. So it also shows a
+  problem of another field, for example a chat model that is not allowed.
 - `decision` is null, or `{"by", "at", "note", "version", "granted",
   "not_granted"}`. `version` is the new definition version, or null.
+  `granted` and `not_granted` have the shape of `ha`. Both are null for a
+  denied or expired request. `not_granted.level` is the requested level
+  when the operator lowered it, else null.
 
 `POST api/agents/{id}/machine/requests/{request_id}/approve`
 
@@ -3396,19 +3403,27 @@ of `state` is `open`.
  "subset": {"level": "read", "read": {"entities": ["light.<room>"]}}}
 ```
 
-Each field is optional. The app saves the grant as a new definition
-version, and puts a `request_decision` item into the inbox.
+`base_version` is required, except with `dry_run: true`. The other fields
+are optional. The app saves the grant as a new definition version, and puts
+a `request_decision` item into the inbox.
 
 - `subset` is the part that the operator approves, in the shape of `ha`.
   Without it, the app grants the whole request. A requested control entity
   can be in `subset.read`: the agent then gets read access only.
-- `dry_run: true` saves nothing. It returns `{"grant": <grant>}` for the
-  subset.
+- The app refuses a subset that opens a part that the subset leaves out.
+  The result must not give control of a requested entity or domain that
+  the subset does not control, unless the agent controlled it before. The
+  result must not permit a requested service that the subset leaves out.
+- `dry_run: true` saves nothing. It returns `{"grant": <grant or null>,
+  "grant_problem": <problem or null>}` for the subset. `grant_problem` has
+  the code `definition_invalid`. Each other error is an error response, as
+  for an approval.
 - `base_version` is the `base_version` of the grant that the operator saw.
 - `note` is at most 2000 characters. The agent gets it.
 
-Returns the request (200). Errors: 400 `bad_request` (a wrong body, or a
-subset that is not a part of the request); 404 `not_found`; 409
+Returns the request (200). Errors: 400 `bad_request` (a wrong body, no
+`base_version`, a subset that is not a part of the request, or a subset
+that opens a part that it leaves out); 404 `not_found`; 409
 `conflict` (the request is not open); 409 `version_conflict` (the
 definition changed after `base_version`); 422 `definition_invalid` (the
 definition has no place for a part); 503 `ha_unavailable` (the app has no

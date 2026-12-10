@@ -133,6 +133,9 @@ class Env:
     async def decide(
         self, agent: Agent, request: Any, what: str, **body: Any
     ) -> tuple[int, Any]:
+        """A decision. An approval is for the current version by default."""
+        if what == "approve" and not body.get("dry_run"):
+            body.setdefault("base_version", (await self.current(agent)).version)
         return await self.manage(
             agent, "POST", f"/requests/{request['id']}/{what}", body
         )
@@ -150,11 +153,14 @@ class Env:
     def ha_calls(self) -> list[dict[str, Any]]:
         return self.h.ha.ha_commands()
 
-    async def turn_on(self, agent: Agent, entity_id: str) -> int:
-        status, _ = await self.call(
-            agent, "POST", "/ha/api/services/light/turn_on", {"entity_id": entity_id}
-        )
+    async def service(self, agent: Agent, name: str, entity_id: str) -> int:
+        """One HA service call of the agent."""
+        path = f"/ha/api/services/{name.replace('.', '/')}"
+        status, _ = await self.call(agent, "POST", path, {"entity_id": entity_id})
         return status
+
+    async def turn_on(self, agent: Agent, entity_id: str) -> int:
+        return await self.service(agent, "light.turn_on", entity_id)
 
 
 @pytest.fixture
@@ -275,6 +281,11 @@ async def test_a_refused_request_never_reaches_ha(env: Env) -> None:
         ({"ha": {"level": "read"}}, 400, "bad_request"),
         ({"ha": {"level": "read", "read": hall}, "reason": ""}, 400, "bad_request"),
         (
+            {"ha": {"level": "read", "read": hall}, "reason": "x\ud800"},
+            400,
+            "bad_request",
+        ),
+        (
             {"ha": {"level": "control", "control": {"entities": ["light.kitchen"]}}},
             409,
             "conflict",
@@ -284,6 +295,12 @@ async def test_a_refused_request_never_reaches_ha(env: Env) -> None:
         full = {"kind": "ha_scope", "reason": REASON, **body}
         got, reply = await env.call(agent, "POST", "/requests", full)
         assert (got, reply["error"]["code"]) == (status, code), body
+    # At the level none, a request for only services has no scope.
+    bare = await env.agent()
+    only = {"level": "control", "services": ["light.turn_on"]}
+    full = {"kind": "ha_scope", "reason": REASON, "ha": only}
+    got, reply = await env.call(bare, "POST", "/requests", full)
+    assert (got, reply["error"]["code"]) == (403, "request_not_allowed")
     assert await env.db("SELECT * FROM machine_requests") == []
     assert await env.db("SELECT * FROM code_pins") == []
     assert env.notifier.notices == []
@@ -474,8 +491,9 @@ async def test_approve_makes_a_version_and_the_agent_gets_the_scope(
         assert (await env.decide(agent, found, what))[0] == 409
 
 
-async def test_the_approval_saves_the_machine_before_the_change(env: Env) -> None:
-    """The approval is a normal definition change (section 11)."""
+async def test_an_approval_wakes_the_agent_as_a_definition_change(env: Env) -> None:
+    """The approval is a normal definition change: the agent gets the
+    ``definition_changed`` wake."""
     agent = await env.agent()
     found = await env.ask(agent, read={"entities": ["light.hall"]})
     assert (await env.decide(agent, found, "approve"))[0] == 200
@@ -541,6 +559,96 @@ async def test_a_subset_opens_only_its_parts(env: Env) -> None:
     assert env.ha_calls() == []
 
 
+async def test_a_refused_part_never_reaches_ha_after_a_rise(env: Env) -> None:
+    """Review B1: the agent reads the lock. The operator approves only the
+    light, but the level control would open the lock too."""
+    agent = await env.agent(READ_LOCK)
+    found = await env.ask(
+        agent, level="control", control={"entities": ["light.hall", "lock.front"]}
+    )
+    subset = {"level": "control", "control": {"entities": ["light.hall"]}}
+    for dry_run in (True, False):
+        status, body = await env.decide(
+            agent, found, "approve", subset=subset, dry_run=dry_run
+        )
+        assert (status, body["error"]["code"]) == (400, "bad_request")
+        assert "lock.front" in body["error"]["message"]
+    assert (await env.current(agent)).version == 1
+    assert await env.items(agent) == []
+    assert (await env.call(agent, "GET", "/requests"))[1]["requests"] == [found]
+    assert await env.service(agent, "lock.unlock", "lock.front") == 403
+    assert env.ha_calls() == []
+    # The same call passes after the full approval, so the 403 is the scope.
+    assert (await env.decide(agent, found, "approve"))[0] == 200
+    assert await env.service(agent, "lock.unlock", "lock.front") == 200
+    assert len(env.h.ha.commands_of("call_service")) == 1
+
+
+async def test_a_refused_service_never_reaches_ha(env: Env) -> None:
+    """Review B2: a refusal of each service would open all services."""
+    agent = await env.agent(READ_LOCK)
+    found = await env.ask(
+        agent,
+        level="control",
+        control={"entities": ["lock.front"]},
+        services=["lock.lock", "lock.unlock"],
+    )
+    part = {"level": "control", "control": {"entities": ["lock.front"]}}
+    status, body = await env.decide(agent, found, "approve", subset=part)
+    assert (status, body["error"]["code"]) == (400, "bad_request")
+    assert "lock.lock" in body["error"]["message"]
+    for name in ("lock.lock", "lock.unlock"):
+        assert await env.service(agent, name, "lock.front") == 403
+    assert env.ha_calls() == []
+    # With one service in the list, the other one stays closed.
+    status, done = await env.decide(
+        agent, found, "approve", subset={**part, "services": ["lock.lock"]}
+    )
+    assert (status, done["state"]) == (200, "partially_approved")
+    assert done["decision"]["not_granted"]["services"] == ["lock.unlock"]
+    assert await env.service(agent, "lock.unlock", "lock.front") == 403
+    assert env.ha_calls() == []
+    assert await env.service(agent, "lock.lock", "lock.front") == 200
+    assert len(env.h.ha.commands_of("call_service")) == 1
+
+
+async def test_an_approval_needs_the_base_version(env: Env) -> None:
+    agent = await env.agent()
+    found = await env.ask(agent, read={"entities": ["light.hall"]})
+    path = f"/requests/{found['id']}/approve"
+    for body in ({}, {"base_version": None}, {"base_version": True}):
+        status, reply = await env.manage(agent, "POST", path, body)
+        assert (status, reply["error"]["code"]) == (400, "bad_request")
+        assert "base_version" in reply["error"]["message"]
+    assert (await env.current(agent)).version == 1
+    assert (await env.manage(agent, "POST", path, {"dry_run": True}))[0] == 200
+
+
+async def test_the_card_shows_a_problem_of_another_field(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The outside check of the save also runs for the card and the dry run
+    (review N2). The approval fails, and the request stays open."""
+    agent = await env.agent()
+    found = await env.ask(agent, read={"entities": ["light.hall"]})
+    error = {"loc": ["models"], "msg": "the model is not allowed", "type": "x"}
+    monkeypatch.setattr(env.h.agents, "_check", lambda _: [error])
+    problem = {
+        "code": "definition_invalid",
+        "message": "the agent definition is not valid: the model is not allowed",
+    }
+    _, listed = await env.manage(agent, "GET", "/requests")
+    (card,) = listed["requests"]
+    assert (card["grant"], card["grant_problem"]) == (None, problem)
+    status, body = await env.decide(agent, found, "approve", dry_run=True)
+    assert (status, body) == (200, {"grant": None, "grant_problem": problem})
+    status, body = await env.decide(agent, found, "approve")
+    assert (status, body["error"]["code"]) == (422, "definition_invalid")
+    assert (await env.call(agent, "GET", "/requests"))[1]["requests"] == [found]
+    assert (await env.current(agent)).version == 1
+    assert env.ha_calls() == []
+
+
 async def test_a_bad_decision_keeps_the_request_open(env: Env) -> None:
     agent = await env.agent(READ_LOCK)
     found = await env.ask(agent, read={"entities": ["light.hall"]})
@@ -550,6 +658,7 @@ async def test_a_bad_decision_keeps_the_request_open(env: Env) -> None:
         ({"subset": extra}, 400, "bad_request"),
         ({"subset": higher}, 400, "bad_request"),
         ({"note": "x" * 2001}, 400, "bad_request"),
+        ({"note": "x\ud800"}, 400, "bad_request"),
         ({"dry_run": "yes"}, 400, "bad_request"),
         ({"version": 1}, 400, "bad_request"),
         ({"base_version": 7}, 409, "version_conflict"),

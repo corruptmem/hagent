@@ -227,6 +227,7 @@ class Requests:
         if access is None:
             raise RequestError("conflict", "the scope already holds it")
         grants.check_read_domains(access, agent.definition)
+        grants.check_needs_scope(access, agent.definition)
         title = grants.title(access)
         ha = json_text.dumps(access.to_json())
         now_dt = self.now()

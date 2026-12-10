@@ -131,7 +131,7 @@ def test_an_input_is_not_held_without_a_read_level() -> None:
     current = _def(inputs={"entities": ["light.hall"], "devices": []})
     asked = _access(read={"entities": ["light.hall"]})
     assert grants.without_held(asked, current, snapshot()) == asked
-    _, merged = grants.merge(asked, current, 1, _view())
+    _, merged = grants.merge(asked, asked, current, 1, _view())
     assert agent_scope(merged, snapshot()).can_read
 
 
@@ -152,6 +152,19 @@ def test_a_read_domain_has_no_place_at_control(current: str, asked: str) -> None
     )
 
 
+def test_only_services_need_a_scope() -> None:
+    access = _access("control", services=["light.turn_on"])
+    assert _code(grants.check_needs_scope, access, _def()) == "request_not_allowed"
+    current = _def(tools__ha=_scope("read", entities=["light.hall"]))
+    grants.check_needs_scope(access, current)
+    grants.check_needs_scope(_access(read={"entities": ["light.hall"]}), _def())
+
+
+def test_a_note_with_a_lone_surrogate_is_refused() -> None:
+    assert _code(grants.parse_note, "x\ud800") == "bad_request"
+    assert grants.parse_note(" \U0001f600 ") == "\U0001f600"
+
+
 # ------------------------------------------------------------------ grant
 
 
@@ -160,7 +173,7 @@ def test_a_read_grant_goes_into_the_scope() -> None:
         read={"entities": ["light.hall"], "domains": ["sensor"]},
         services=["media_player.browse_media"],
     )
-    grant, merged = grants.merge(asked, _def(), 3, _view())
+    grant, merged = grants.merge(asked, asked, _def(), 3, _view())
     assert (grant.level_from, grant.level_to, grant.base_version) == ("none", "read", 3)
     ha = merged.tools.ha
     assert ha.scope.entities == ("light.hall",)
@@ -172,7 +185,7 @@ def test_a_read_grant_goes_into_the_scope() -> None:
 def test_a_read_entity_at_control_goes_into_the_inputs() -> None:
     current = _def(tools__ha=_scope("control", entities=["light.kitchen"]))
     asked = _access(read={"entities": ["lock.front"]})
-    grant, merged = grants.merge(asked, current, 1, _view())
+    grant, merged = grants.merge(asked, asked, current, 1, _view())
     assert grant.inputs_add == ("lock.front",)
     scope = agent_scope(merged, snapshot())
     assert scope.read.contains("lock.front")
@@ -182,19 +195,19 @@ def test_a_read_entity_at_control_goes_into_the_inputs() -> None:
 def test_a_level_rise_lists_what_becomes_controllable() -> None:
     current = _def(tools__ha=_scope("read", entities=["lock.front"], areas=["kitchen"]))
     asked = _access("control", control={"entities": ["light.hall"]})
-    grant, merged = grants.merge(asked, current, 1, _view())
+    grant, merged = grants.merge(asked, asked, current, 1, _view())
     assert grant.newly_controllable == ("light.kitchen", "lock.front", "switch.kettle")
     assert grant.newly_controllable_targets == {"areas": ["kitchen"]}
     assert agent_scope(merged, snapshot()).control.contains("lock.front")
     # The app cannot list them while HA is not loaded: no grant.
     for view in (HAView(None, KNOWN), HAView(snapshot(), None)):
-        assert _code(grants.merge, asked, current, 1, view) == "ha_unavailable"
+        assert _code(grants.merge, asked, asked, current, 1, view) == "ha_unavailable"
 
 
 def test_a_level_rise_with_all_says_so() -> None:
     current = _def(tools__ha=_scope("read", all=True))
     asked = _access("control", control={"entities": ["light.hall"]})
-    grant, merged = grants.merge(asked, current, 1, _view())
+    grant, merged = grants.merge(asked, asked, current, 1, _view())
     assert grant.newly_controllable_targets == {"all": True}
     assert not grant.scope_add
     assert merged.tools.ha.scope.all
@@ -207,7 +220,7 @@ def test_a_service_in_an_empty_list_narrows_control_and_the_grant_says_so() -> N
     current = _def(tools__ha=_scope("control", entities=["light.hall"]))
     asked = _access("control", services=["light.turn_on", "script.morning"])
     assert grants.without_held(asked, current, snapshot()) == asked
-    grant, merged = grants.merge(asked, current, 1, _view())
+    grant, merged = grants.merge(asked, asked, current, 1, _view())
     assert grant.services_narrowed
     assert grant.services_to == ("light.turn_on", "script.morning")
     assert service_permitted(merged.tools.ha.services, "light", "turn_on")
@@ -222,7 +235,7 @@ def test_a_read_list_limits_the_services_after_a_rise() -> None:
         tools__ha=_scope("read", ["media_player.browse_media"], entities=["light.hall"])
     )
     asked = _access("control", control={"entities": ["light.kitchen"]})
-    grant, _ = grants.merge(asked, current, 1, _view())
+    grant, _ = grants.merge(asked, asked, current, 1, _view())
     assert grant.level_to == "control"
     assert grant.services_to == ("media_player.browse_media",)
 
@@ -232,7 +245,7 @@ def test_a_grant_never_lowers_the_level() -> None:
         scope = {} if level == "admin" else {"entities": ["light.kitchen"]}
         current = _def(tools__ha=_scope(level, **scope))
         asked = _access(read={"entities": ["light.hall"]})
-        grant, merged = grants.merge(asked, current, 1, _view())
+        grant, merged = grants.merge(asked, asked, current, 1, _view())
         assert grant.level_to == merged.tools.ha.level == level
 
 
@@ -240,9 +253,11 @@ def test_a_read_domain_fails_after_the_level_rose() -> None:
     current = _def(tools__ha=_scope("control", entities=["light.kitchen"]))
     asked = _access(read={"domains": ["sensor"], "entities": ["light.hall"]})
     with pytest.raises(DefinitionInvalidError):
-        grants.merge(asked, current, 1, _view())
+        grants.merge(asked, asked, current, 1, _view())
     subset = grants.parse_subset(_ha(read={"entities": ["light.hall"]}), asked)
-    assert grants.merge(subset, current, 1, _view())[0].inputs_add == ("light.hall",)
+    assert grants.merge(asked, subset, current, 1, _view())[0].inputs_add == (
+        "light.hall",
+    )
 
 
 # ------------------------------------------------------------------ subset
@@ -292,16 +307,17 @@ def test_read_only_means_read_only() -> None:
             "control",
             read={"entities": ["light.hall"]},
             control={"entities": ["light.kitchen"]},
+            services=list(ASKED.services),
         ),
         ASKED,
     )
-    _, merged = grants.merge(subset, _def(), 1, _view())
+    _, merged = grants.merge(ASKED, subset, _def(), 1, _view())
     scope = agent_scope(merged, snapshot())
     assert scope.read.contains("light.hall")
     assert not scope.control.contains("light.hall")
     # The current scope holds it, and the level rise would give control.
     current = _def(tools__ha=_scope("read", entities=["light.hall"]))
-    assert _code(grants.merge, subset, current, 1, _view()) == "bad_request"
+    assert _code(grants.merge, ASKED, subset, current, 1, _view()) == "bad_request"
     # A domain of the subset would give control.
     asked = _access(
         "control", control={"entities": ["light.hall"], "domains": ["light"]}
@@ -312,6 +328,181 @@ def test_read_only_means_read_only() -> None:
         control={"domains": ["light"]},
     )
     assert _code(grants.parse_subset, both, asked) == "bad_request"
+
+
+@pytest.mark.parametrize(
+    ("scope", "control", "subset", "name"),
+    [
+        # A refused entity in the current scope.
+        (
+            {"entities": ["lock.front"]},
+            {"entities": ["light.hall", "lock.front"]},
+            _ha("control", control={"entities": ["light.hall"]}),
+            "lock.front",
+        ),
+        # A refused entity that an area of the current scope holds.
+        (
+            {"areas": ["kitchen"]},
+            {"entities": ["light.hall", "light.kitchen"]},
+            _ha("control", control={"entities": ["light.hall"]}),
+            "light.kitchen",
+        ),
+        # A refused entity in a domain that the subset controls.
+        (
+            {"entities": ["sensor.lounge_temp"]},
+            {"entities": ["light.hall"], "domains": ["light"]},
+            _ha("control", control={"domains": ["light"]}),
+            "light.hall",
+        ),
+        # A domain for read only.
+        (
+            {"domains": ["light"]},
+            {"entities": ["switch.kettle"], "domains": ["light"]},
+            _ha(
+                "control",
+                read={"domains": ["light"]},
+                control={"entities": ["switch.kettle"]},
+            ),
+            "light",
+        ),
+        # A refused domain.
+        (
+            {"domains": ["light"]},
+            {"entities": ["switch.kettle"], "domains": ["light"]},
+            _ha("control", control={"entities": ["switch.kettle"]}),
+            "light",
+        ),
+        # The scope holds one entity of the refused domain, by its ID or
+        # through an area.
+        (
+            {"entities": ["light.bedroom"]},
+            {"entities": ["light.hall"], "domains": ["light"]},
+            _ha("control", control={"entities": ["light.hall"]}),
+            "light.bedroom",
+        ),
+        (
+            {"areas": ["kitchen"]},
+            {"entities": ["lock.front"], "domains": ["light"]},
+            _ha("control", control={"entities": ["lock.front"]}),
+            "light.kitchen",
+        ),
+        # The scope holds everything.
+        (
+            {"all": True},
+            {"entities": ["light.hall"], "domains": ["lock"]},
+            _ha("control", control={"entities": ["light.hall"]}),
+            "lock",
+        ),
+    ],
+)
+def test_a_rise_never_gives_control_of_a_refused_part(
+    scope: Any, control: Any, subset: Any, name: str
+) -> None:
+    """Review B1: the level control opens the whole current scope."""
+    current = _def(tools__ha=_scope("read", **scope))
+    asked = _access("control", control=control)
+    granted = grants.parse_subset(subset, asked)
+    with pytest.raises(RequestError) as err:
+        grants.merge(asked, granted, current, 1, _view())
+    assert err.value.code == "bad_request"
+    assert name in err.value.message
+    # The full approval works, and the scope then holds the part.
+    _, merged = grants.merge(asked, asked, current, 1, _view())
+    assert merged.tools.ha.level == "control"
+
+
+def test_a_refused_part_outside_the_result_is_no_problem() -> None:
+    asked = _access(
+        "control", control={"entities": ["light.hall"], "domains": ["lock", "light"]}
+    )
+    granted = grants.parse_subset(
+        _ha("control", control={"entities": ["light.hall"]}), asked
+    )
+    current = _def(tools__ha=_scope("read", entities=["switch.kettle"]))
+    _, merged = grants.merge(asked, granted, current, 1, _view())
+    control = agent_scope(merged, snapshot()).control
+    assert control.contains("light.hall")
+    assert not control.contains("light.bedroom")
+    assert not control.contains("lock.front")
+
+
+def test_a_refused_part_that_the_agent_controlled_before_is_no_problem() -> None:
+    """The operator gave the control by hand after the request. An approval
+    takes nothing away."""
+    asked = _access("control", control={"entities": ["light.hall", "lock.front"]})
+    granted = grants.parse_subset(
+        _ha("control", control={"entities": ["light.hall"]}), asked
+    )
+    current = _def(tools__ha=_scope("control", entities=["lock.front"]))
+    grant, _ = grants.merge(asked, granted, current, 1, _view())
+    assert grant.scope_add.entities == ("light.hall",)
+
+
+@pytest.mark.parametrize("current", [None, "read", "control"])
+def test_a_refused_service_never_opens_all_services(current: str | None) -> None:
+    """Review B2: an empty list at control permits each direct service."""
+    definition_now = (
+        _def()
+        if current is None
+        else _def(tools__ha=_scope(current, entities=["light.kitchen"]))
+    )
+    asked = _access(
+        "control",
+        control={"entities": ["lock.front"]},
+        services=["lock.lock", "lock.unlock"],
+    )
+    none = grants.parse_subset(
+        _ha("control", control={"entities": ["lock.front"]}), asked
+    )
+    with pytest.raises(RequestError) as err:
+        grants.merge(asked, none, definition_now, 1, _view())
+    assert err.value.code == "bad_request"
+    assert "lock.lock" in err.value.message
+
+
+def test_a_refused_service_stays_out_of_a_list_with_entries() -> None:
+    asked = _access(
+        "control",
+        control={"entities": ["lock.front"]},
+        services=["lock.lock", "lock.unlock"],
+    )
+    one = grants.parse_subset(
+        _ha("control", control={"entities": ["lock.front"]}, services=["lock.lock"]),
+        asked,
+    )
+    grant, merged = grants.merge(asked, one, _def(), 1, _view())
+    assert not grant.services_unlimited
+    assert merged.tools.ha.services == ("lock.lock",)
+    assert not service_permitted(merged.tools.ha.services, "lock", "unlock")
+    # With the level read, the agent can call neither service.
+    low = grants.parse_subset(_ha(read={"entities": ["lock.front"]}), asked)
+    _, merged = grants.merge(asked, low, _def(), 1, _view())
+    assert (merged.tools.ha.level, merged.tools.ha.services) == ("read", ())
+
+
+def test_a_refused_service_of_the_read_path() -> None:
+    """At read, the agent can always call the data-only services."""
+    asked = _access(
+        read={"entities": ["weather.home"]}, services=["weather.get_forecasts"]
+    )
+    subset = grants.parse_subset(_ha(read={"entities": ["weather.home"]}), asked)
+    assert _code(grants.merge, asked, subset, _def(), 1, _view()) == "bad_request"
+
+
+def test_a_rise_with_an_empty_list_says_so() -> None:
+    asked = _access("control", control={"entities": ["light.hall"]})
+    read = _scope("read", entities=["light.kitchen"])
+    control = _scope("control", entities=["light.kitchen"])
+    listed = _scope("read", ["media_player.browse_media"], entities=["light.kitchen"])
+    for current, unlimited in (
+        (_def(), True),
+        (_def(tools__ha=read), True),
+        (_def(tools__ha=control), False),
+        (_def(tools__ha=listed), False),
+    ):
+        grant, _ = grants.merge(asked, asked, current, 1, _view())
+        assert grant.services_unlimited is unlimited
+        assert grant.to_json()["services_unlimited"] is unlimited
 
 
 def test_not_granted_is_the_rest() -> None:

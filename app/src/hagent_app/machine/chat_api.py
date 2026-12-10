@@ -350,8 +350,16 @@ class MachineChatApi:
         try:
             note = grants.parse_note(body.get("note"))
             if dry_run:
-                grant = await decisions.preview(agent.id, ident, body.get("subset"))
-                return self._json({"grant": grant})
+                return self._json(
+                    await decisions.preview(agent.id, ident, body.get("subset"))
+                )
+            if base is None:
+                raise ApiError(
+                    400,
+                    "bad_request",
+                    "base_version is required: the base_version of the grant that "
+                    "the operator saw",
+                )
             found = await decisions.approve(
                 agent.id,
                 ident,
