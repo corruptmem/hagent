@@ -39,7 +39,11 @@ from hagent_app.agents.definition import (
 )
 from hagent_app.agents.prompts import MAX_PROMPT_CHARS
 from hagent_app.harness.descriptor import DESCRIPTORS, UnknownKindError
-from hagent_app.providers.allowed_models import MAX_ENTRIES, AllowedModelEntry
+from hagent_app.providers.allowed_models import (
+    DEFAULT_ALLOWED_MODELS,
+    MAX_ENTRIES,
+    AllowedModelEntry,
+)
 from hagent_app.providers.cache import CacheLifetime, RequestForm, entry_from_data
 from hagent_app.providers.reasoning import ReasoningEffort
 from hagent_app.skills_library import unknown_names
@@ -589,9 +593,9 @@ class HarnessPatch(_Strict):
     agent_daily_budget_usd: Usd | None = None
     # TASK-109: the models that agents may use, as patterns of
     # ``<provider>/<model>`` (``allowed_models.py``). ``None``: each model.
+    # An empty list becomes ``["*"]`` (TASK-231.5).
     allowed_models: (
-        Annotated[list[AllowedModelEntry], Field(min_length=1, max_length=MAX_ENTRIES)]
-        | None
+        Annotated[list[AllowedModelEntry], Field(max_length=MAX_ENTRIES)] | None
     ) = None
     # TASK-168: the default model of each job that ``models.jobs`` leaves
     # unset, and of a sub-agent (``sub_agent``): a model, or "chat". A job
@@ -632,6 +636,12 @@ class HarnessPatch(_Strict):
     code_retention: CodeRetention | None = None
     # TASK-219: the retention of the turns of live pipeline agents.
     pipeline_retention: PipelineRetention | None = None
+
+    @field_validator("allowed_models", mode="after")
+    @classmethod
+    def _empty_allows_each(cls, value: list[str] | None) -> list[str] | None:
+        """Change an empty list to ``["*"]``: each model."""
+        return list(DEFAULT_ALLOWED_MODELS) if value == [] else value
 
     @field_validator("job_models", mode="before")
     @classmethod

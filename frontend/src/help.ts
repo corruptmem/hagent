@@ -690,7 +690,7 @@ export const SETTINGS_FIELDS: Record<string, FieldText> = {
   },
   allowed_models: {
     label: "Allowed models",
-    help: "The models that agents may use, one entry on each line, as <provider>/<model>. * matches any text, for example openai/* or openrouter/anthropic/claude-*. An agent can choose its own models only inside this list. A save of an agent definition with another model fails, and the app refuses a model call of an agent with another model. The list has no price limits: the harness daily budget limits cost. It applies to the agents of this harness only. Empty: each model. Only a person can change this setting.",
+    help: "The models that agents may use. Each entry is a pattern of <provider>/<model>. * matches any text, for example openai/* or openrouter/anthropic/claude-*. * alone allows each model. An agent can choose its own models only inside this list. A save of an agent definition with another model fails, and the app refuses a model call of an agent with another model. The list has no price limits: the harness daily budget limits cost. It applies to the agents of this harness only. Only a person can change this setting.",
     example: "openai/* or openrouter/anthropic/claude-*",
   },
   library_skills_default: {
@@ -704,8 +704,8 @@ export const SETTINGS_FIELDS: Record<string, FieldText> = {
   decision_models: {
     label: "",
     name: "Decision models",
-    help: "Decision models that the providers offer and the built-in list does not hold. The app adds them to its list of decision models. The agent form does not check the decision model of an agent against this list.",
-    example: "openrouter · typesafe/jev-1.14",
+    help: "Decision models return typed answers with probabilities. The list has the built-in models, with a lock, and your own models. Add a model that the providers offer and the built-in list does not hold. The agent form does not check the decision model of an agent against this list.",
+    example: "openrouter:typesafe/jev-1.14",
   },
   review_prompt: {
     label: "Wake-up note",
@@ -732,22 +732,17 @@ export const SETTINGS_FIELDS: Record<string, FieldText> = {
     help: "The key for chat calls to Claude models through the Anthropic API. Claude models there compact the history at the provider, where the agent allows it. Anthropic has no decision models and no embeddings, and the app reads no credit balance for it.",
   },
   "embedding.provider": {
-    label: "Provider",
+    label: "Embedding provider",
     help: "The provider of the embedding model.",
   },
   "embedding.model": {
-    label: "Model",
+    label: "Embedding model",
     help: "The name of the embedding model at the provider.",
     example: "text-embedding-3-small",
   },
   "embedding.dimensions": {
     label: "Dimensions",
     help: "The length of each vector. Empty: the model default.",
-  },
-  embedding: {
-    label: "",
-    name: "Embedding model",
-    help: "The model in use, the search mode and the number of texts that wait for a vector.",
   },
 };
 
@@ -759,9 +754,9 @@ export const SETTINGS_SECTIONS = {
       "The app shows a key only in masked form. It never sends keys to HA and never writes them to the log. A key set here wins over the app options and the environment.",
   },
   embedding: {
-    title: "Embedding model",
+    title: "Knowledge search",
     intro:
-      "The embedding model turns text into vectors, lists of numbers that represent the meaning of the text. The search of all agents uses them. Without a model, search uses keywords only.",
+      "The embedding model turns text into vectors, lists of numbers that represent the meaning of the text. The search of all agents uses one model. Without a model, search uses keywords only. The waiting texts are the texts of the agents of this type and of their knowledge stores.",
   },
   budgets: {
     title: "Budgets",
@@ -773,11 +768,9 @@ export const SETTINGS_SECTIONS = {
     intro:
       "A code agent pins a chat message when it needs a response from you. These people and services get a notification for each new pin.",
   },
-  agents: {
-    title: "Models and skills",
-    intro:
-      "The models that the agents of this harness may use, and the defaults of a new agent.",
-  },
+  models: { title: "Models" },
+  skills: { title: "Skills" },
+  repository: { title: "Repository" },
   jobModels: {
     title: "Job models",
     intro:
@@ -795,13 +788,11 @@ export const SETTINGS_SECTIONS = {
   },
   decisionModels: {
     title: "Decision models",
-    intro:
-      "Decision models return typed answers with probabilities. Rules with a decision action and the decision calls of code agents use them. The agents of a harness can use the built-in list and the extra models of their own harness only.",
   },
   prompts: {
     title: "Prompts",
     intro:
-      "Each text replaces the built-in text for all agents of this harness. When a text is not set, the agents use the built-in text.",
+      "Each text replaces the built-in text for all agents of this harness. An empty text gives the built-in text.",
   },
   cache: {
     title: "Prompt cache",
@@ -835,11 +826,43 @@ export const SETTINGS_SECTIONS = {
   sandbox: {
     title: "Code sandbox",
     intro:
-      "Agents with the sandbox tool group run bash and Python code in an isolated sandbox. The sandbox has no network, sees only the workspace of its agent, and runs as a separate user for each workspace. At start, the app runs one test command in the sandbox. The status shows the result. These limits apply to each agent whose definition sets none.",
+      "Agents with the sandbox tool group run bash and Python code in an isolated sandbox. The sandbox has no network, sees only the workspace of its agent, and runs as a separate user for each workspace. These limits apply to each agent whose definition sets none.",
   },
   diagnostics: {
     title: "Troubleshooting",
     intro: "",
+  },
+} as const;
+
+/** The jobs of the job models table, each with what the model does. */
+export const JOB_TEXT = {
+  chat_compaction: {
+    label: "Chat compaction",
+    help: "Shortens old chat turns when you compact the history.",
+  },
+  advisor: {
+    label: "Advisor",
+    help: "Gives a second opinion on hard steps.",
+  },
+  trajectory_judge: {
+    label: "Trajectory judge",
+    help: "Reviews the recent steps of a turn and can steer it.",
+  },
+  smart_search: {
+    label: "Smart search",
+    help: "Judges the code that a search by description finds.",
+  },
+  file_understanding: {
+    label: "File understanding",
+    help: "Reads files that the chat model cannot read, for example images.",
+  },
+  goal_verify: {
+    label: "Goal verifier",
+    help: "Checks that a goal is really met.",
+  },
+  sub_agent: {
+    label: "Sub-agent",
+    help: "Runs delegated tasks.",
   },
 } as const;
 
@@ -1556,11 +1579,19 @@ export const NOTES = {
   chatActions:
     "A review runs the wake-up note now. A compaction starts a new history epoch: the summary model replaces the history with a summary, and keeps the latest conversation messages in full. Both count against the budget of the agent.",
   embeddingReset:
-    "Search then uses keywords only. Choose the model again to undo it.",
+    "The search of all agent types then uses keywords only. Choose the model again to undo it.",
   embeddingSends: (provider: string) =>
     `This model sends store texts, the agent history and HA entity names to ${provider}, at a cost.`,
   embeddingReindex:
-    "A change of model starts a full re-index in the background.",
+    "The model applies to all agent types. A change starts a full re-index in the background.",
+  dimensionsInvalid: "Dimensions must be a whole number of 1 or more.",
+  modelAdd: "Add a model or pattern",
+  decisionAdd: "Add a model",
+  modelListed: "The list already has this entry.",
+  patternInvalid:
+    "Write <provider>/<model>, for example openai/gpt-6-*, or a pattern that starts with *, for example *claude*.",
+  decisionModelInvalid:
+    "Write <provider>:<model>, for example openrouter:typesafe/jev-1.14. The provider is openai or openrouter.",
   notifyTargets: "Notification targets",
   notifySearch: "Add a person or notify service",
   notifyEmpty:
@@ -1574,15 +1605,6 @@ export const NOTES = {
     `Two rows have the model ${model}. Remove one.`,
   rowNoLabel: (row: string) => `Row ${row} needs a tier or a note.`,
   rowLifetime: (row: string) => `Row ${row}: write each lifetime as 12h=5.`,
-  promptOwn: "Own text.",
-  promptInherited: (source: string) =>
-    `Not set: the text comes from ${source}.`,
-  promptLevels: {
-    agent: "the agent definition",
-    settings: "the installation settings",
-    default: "the built-in default",
-  },
-  promptNextLevel: "the next level",
 } as const;
 
 /** Sub-agents (task-51.5): agents that a parent agent created. */

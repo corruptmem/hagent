@@ -444,8 +444,11 @@ export const api = {
       `${storePath(id)}/documents/${itemPath(path)}`,
       file,
     ),
-  knowledgeStatus: () =>
-    request<KnowledgeStatus>("GET", "api/knowledge/status"),
+  knowledgeStatus: (kind: string) =>
+    request<KnowledgeStatus>(
+      "GET",
+      `api/knowledge/status?kind=${encodeURIComponent(kind)}`,
+    ),
   knowledgeSettings: () =>
     request<{ embedding: EmbeddingModel | null }>(
       "GET",

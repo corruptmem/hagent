@@ -94,7 +94,7 @@ function settingsApi(
     if (call.method === "GET" && call.path === "/api/settings") return ok(data);
     if (call.method === "GET" && call.path === "/api/knowledge/settings")
       return ok({ embedding: null });
-    if (call.method === "GET" && call.path === "/api/knowledge/status")
+    if (call.method === "GET" && call.path.startsWith("/api/knowledge/status"))
       return ok({ search_mode: "keyword", pending_embeddings: 0 });
     if (call.method === "GET" && call.path === "/api/ha/users")
       return ok({ source: null, reason: "test", users: [] });
@@ -113,116 +113,7 @@ async function openSettings(scope: string, page: string) {
   });
 }
 
-function dialog() {
-  return screen.getByRole("dialog");
-}
-
 describe("settings defaults", () => {
-  it("marks modified settings and shows the defaults in the help text", async () => {
-    settingsApi(makeSettings(CHANGED));
-    await openSettings("pipeline", "budget");
-    expect(
-      screen.getByRole("button", {
-        name: "Reset Harness budget (USD per day) to default",
-      }),
-    ).toBeInTheDocument();
-    expect(
-      screen.queryByRole("button", {
-        name: "Reset Default agent budget (USD per day) to default",
-      }),
-    ).toBeNull();
-    expect(screen.getByText(/^Default: 5\.$/)).toBeInTheDocument();
-    expect(screen.getByText(/^Default: 0\.5\.$/)).toBeInTheDocument();
-  });
-
-  it("does not mark a stored value that equals its default", async () => {
-    settingsApi(makeSettings({ daily_budget_usd: 5 }));
-    await openSettings("pipeline", "budget");
-    expect(screen.queryByText("Modified")).toBeNull();
-  });
-
-  it("resets one setting after a confirmation", async () => {
-    const api = settingsApi(makeSettings(CHANGED), (call) =>
-      call.method === "POST" && call.path === "/api/settings/reset"
-        ? ok(makeSettings({ sandbox_limits: CHANGED.sandbox_limits }))
-        : undefined,
-    );
-    await openSettings("pipeline", "budget");
-    await userEvent.click(
-      screen.getByRole("button", {
-        name: "Reset Harness budget (USD per day) to default",
-      }),
-    );
-    expect(dialog()).toHaveTextContent("daily_budget_usd: 3 → 5");
-    await userEvent.click(
-      within(dialog()).getByRole("button", { name: "Reset" }),
-    );
-    await waitFor(() => {
-      expect(api.calls).toContainEqual({
-        method: "POST",
-        path: "/api/settings/reset",
-        body: { settings: ["pipeline.daily_budget_usd"] },
-      });
-    });
-  });
-
-  it("resets one part of a setting with a change", async () => {
-    const api = settingsApi(makeSettings(CHANGED), (call) =>
-      call.method === "PATCH" ? ok(makeSettings()) : undefined,
-    );
-    await openSettings("pipeline", "sandbox");
-    await userEvent.click(
-      screen.getByRole("button", {
-        name: "Reset Default CPU time (seconds) to default",
-      }),
-    );
-    expect(dialog()).toHaveTextContent("sandbox_limits.cpu_seconds: 90 → 30");
-    await userEvent.click(
-      within(dialog()).getByRole("button", { name: "Reset" }),
-    );
-    await waitFor(() => {
-      expect(api.calls).toContainEqual({
-        method: "PATCH",
-        path: "/api/settings",
-        body: {
-          "pipeline.sandbox_limits": {
-            ...CHANGED.sandbox_limits,
-            cpu_seconds: 30,
-          },
-        },
-      });
-    });
-  });
-
-  it("resets a section", async () => {
-    const api = settingsApi(
-      makeSettings({ ...CHANGED, agent_daily_budget_usd: 1 }),
-      (call) => (call.method === "POST" ? ok(makeSettings()) : undefined),
-    );
-    await openSettings("pipeline", "budget");
-    await userEvent.click(
-      screen.getByRole("button", {
-        name: "Reset the section Budgets to default",
-      }),
-    );
-    expect(within(dialog()).getAllByRole("listitem")).toHaveLength(2);
-    await userEvent.click(
-      within(dialog()).getByRole("button", { name: "Reset" }),
-    );
-    await waitFor(() => {
-      expect(api.calls).toContainEqual({
-        method: "POST",
-        path: "/api/settings/reset",
-        body: {
-          settings: [
-            "pipeline.daily_budget_usd",
-            "pipeline.agent_daily_budget_usd",
-          ],
-        },
-      });
-    });
-  });
-
   it("resets all settings and keeps the API keys unless selected", async () => {
     const api = settingsApi(makeSettings(CHANGED, "settings"), (call) => {
       if (call.path !== "/api/settings/reset") return undefined;
@@ -304,24 +195,6 @@ describe("settings defaults", () => {
     });
   });
 
-  it("reaches the reset actions with the keyboard", async () => {
-    settingsApi(makeSettings(CHANGED));
-    await openSettings("pipeline", "budget");
-    const user = userEvent.setup();
-    const target = screen.getByRole("button", {
-      name: "Reset Harness budget (USD per day) to default",
-    });
-    for (let i = 0; i < 60 && document.activeElement !== target; i++) {
-      await user.tab();
-    }
-    expect(document.activeElement).toBe(target);
-    await user.keyboard("{Enter}");
-    expect(dialog()).toBeInTheDocument();
-    await user.keyboard("{Escape}");
-    expect(screen.queryByRole("dialog")).toBeNull();
-    expect(document.activeElement).toBe(target);
-  });
-
   it("removes a key set here only after a confirmation", async () => {
     const api = settingsApi(makeSettings({}, "settings"), (call) =>
       call.method === "DELETE" ? ok(makeSettings()) : undefined,
@@ -344,46 +217,5 @@ describe("settings defaults", () => {
         body: undefined,
       });
     });
-  });
-
-  it("marks a prompt setting that is set and resets it to the built-in text", async () => {
-    const api = settingsApi(
-      makeSettings({ review_prompt: "Own review prompt." }),
-      (call) => (call.method === "POST" ? ok(makeSettings()) : undefined),
-    );
-    await openSettings("pipeline", "prompts");
-    expect(
-      screen.queryByRole("button", {
-        name: "Reset Summary instructions to default",
-      }),
-    ).toBeNull();
-    await userEvent.click(
-      screen.getByRole("button", { name: "Reset Wake-up note to default" }),
-    );
-    expect(dialog()).toHaveTextContent(
-      "review_prompt: Own review prompt. → the built-in text",
-    );
-    await userEvent.click(
-      within(dialog()).getByRole("button", { name: "Reset" }),
-    );
-    await waitFor(() => {
-      expect(api.calls).toContainEqual({
-        method: "POST",
-        path: "/api/settings/reset",
-        body: { settings: ["pipeline.review_prompt"] },
-      });
-    });
-  });
-
-  it("marks a prompt setting that equals the built-in text", async () => {
-    settingsApi(
-      makeSettings({ summary_instructions: DEFAULTS.summary_instructions }),
-    );
-    await openSettings("pipeline", "prompts");
-    expect(
-      screen.getByRole("button", {
-        name: "Reset Summary instructions to default",
-      }),
-    ).toBeInTheDocument();
   });
 });

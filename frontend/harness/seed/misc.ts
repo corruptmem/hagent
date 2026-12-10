@@ -755,6 +755,12 @@ export function skillDetail(id: string): SkillDetail | undefined {
 
 // ---------------------------------------------------------- settings
 
+const LIGHT_JOB = {
+  provider: "openai",
+  model: "gpt-6-luna",
+  reasoning_effort: "low",
+} as const;
+
 const SETTING_DEFAULTS: SettingValues = {
   daily_budget_usd: 5,
   agent_daily_budget_usd: 1,
@@ -792,6 +798,19 @@ const SETTING_DEFAULTS: SettingValues = {
   refusal_fallback_model: {
     provider: "openrouter",
     model: "anthropic/claude-opus-5.5",
+  },
+  job_models: {
+    chat_compaction: LIGHT_JOB,
+    advisor: {
+      provider: "openrouter",
+      model: "anthropic/claude-opus-5.5",
+      reasoning_effort: "high",
+    },
+    trajectory_judge: LIGHT_JOB,
+    smart_search: LIGHT_JOB,
+    file_understanding: { provider: "openai", model: "gpt-6-luna" },
+    goal_verify: "chat",
+    sub_agent: LIGHT_JOB,
   },
   allowed_models: ["*"],
   library_skills_default: [
@@ -875,6 +894,11 @@ export const SETTINGS: SettingsResponse = {
   settings: {
     ...stored({}),
     "code.daily_budget_usd": 8,
+    "code.allowed_models": [
+      "openai/gpt-6-*",
+      "openrouter/anthropic/claude-*",
+      "anthropic/claude-opus-5.5",
+    ],
     low_credit_threshold_usd: 10,
     price_overrides: {
       "openai:gpt-6-luna": { input: 1.25, output: 10, cache_read: 0.13 },

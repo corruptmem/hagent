@@ -187,8 +187,14 @@ class Embedder:
             self._query_cache[cache_key] = cached
         return model.key, cached
 
-    async def pending(self) -> int:
-        """The number of content hashes with no vector for the model."""
+    async def pending(
+        self, *, kind: str | None = None, store_ids: Sequence[str] = ()
+    ) -> int:
+        """The number of content hashes with no vector for the model.
+
+        With ``kind``: only the texts of the agents of that kind, and of
+        the stores ``store_ids`` (TASK-231.5).
+        """
         if self._model is None:
             return 0
         key = self._model.key
@@ -197,8 +203,11 @@ class Embedder:
             row = conn.execute(
                 "SELECT COUNT(DISTINCT content_hash) FROM search_passages p "
                 "WHERE NOT EXISTS (SELECT 1 FROM search_embeddings e "
-                "WHERE e.content_hash = p.content_hash AND e.model = ?)",
-                (key,),
+                "WHERE e.content_hash = p.content_hash AND e.model = ?) "
+                "AND (? IS NULL "
+                "OR p.agent_id IN (SELECT id FROM agents WHERE kind = ?) "
+                "OR p.store_id IN (SELECT value FROM json_each(?)))",
+                (key, kind, kind, json.dumps(list(store_ids))),
             ).fetchone()
             return int(row[0])
 

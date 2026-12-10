@@ -62,7 +62,7 @@ function settingsApi(extra: (call: Call) => unknown = () => undefined) {
       return ok(makeSettings());
     if (call.method === "GET" && call.path === "/api/knowledge/settings")
       return ok({ embedding: null });
-    if (call.method === "GET" && call.path === "/api/knowledge/status")
+    if (call.method === "GET" && call.path.startsWith("/api/knowledge/status"))
       return ok({
         search_mode: "keyword",
         fallback_reason: "no embedding model",
@@ -110,6 +110,7 @@ const PAGE_NAMES: Record<string, RegExp> = Object.fromEntries(
     "system",
     "budget",
     "models",
+    "skills",
     "knowledge",
     "prompts",
     "workspaces",
@@ -136,29 +137,32 @@ describe("settings", () => {
         : undefined,
     );
     await openSettings("code", "knowledge");
-    const fieldset = must(
-      (await screen.findByText("Embedding model")).closest("fieldset"),
+    const panel = within(
+      must(
+        (await screen.findByLabelText("Embedding model")).closest<HTMLElement>(
+          ".card",
+        ),
+      ),
     );
-    const panel = within(fieldset);
     expect(panel.queryByRole("note")).toBeNull();
     // TASK-195: Anthropic serves no embeddings.
-    expect(optionValues(panel.getByLabelText("Provider"))).toEqual([
+    expect(optionValues(panel.getByLabelText("Embedding provider"))).toEqual([
       "openai",
       "openrouter",
     ]);
     await userEvent.selectOptions(
-      panel.getByLabelText("Provider"),
+      panel.getByLabelText("Embedding provider"),
       "openrouter",
     );
     await userEvent.type(
-      panel.getByLabelText("Model"),
+      panel.getByLabelText("Embedding model"),
       "openai/text-embedding-3-small",
     );
     const note = panel.getByRole("note");
     expect(note).toHaveTextContent("HA entity names to OpenRouter");
     expect(note).toHaveTextContent("starts a full re-index");
     await userEvent.click(
-      panel.getByRole("button", { name: "Save and re-index" }),
+      panel.getByRole("button", { name: /^Save and re-index/ }),
     );
     await waitFor(() => {
       expect(api.calls).toContainEqual({
@@ -174,49 +178,135 @@ describe("settings", () => {
     });
   });
 
-  it("shows the default prompts, sets one and clears the other", async () => {
-    const stored = makeSettings({
-      settings: { summary_instructions: "Stored summary text." },
-    });
+  it("shows the prompt texts in use, saves one and reverts the other", async () => {
+    const values: Record<string, unknown> = {
+      summary_instructions: "Stored summary text.",
+    };
     const api = settingsApi((call) => {
-      if (call.method === "GET" && call.path === "/api/settings")
-        return ok(stored);
-      return call.method === "PATCH" ? ok(makeSettings()) : undefined;
+      if (call.path !== "/api/settings") return undefined;
+      for (const [name, value] of Object.entries(call.body ?? {}))
+        values[name.replace("pipeline.", "")] = value;
+      return ok(makeSettings({ settings: values }));
     });
     await openSettings("pipeline", "prompts");
-    const review = screen.getByLabelText<HTMLTextAreaElement>("Wake-up note");
-    // Not set: the field shows the built-in default, read-only.
-    expect(review.value).toBe("Built-in review prompt.");
-    expect(review).toHaveAttribute("readonly");
-    const summary = screen.getByLabelText<HTMLTextAreaElement>(
+    expect(screen.queryByText(/Not set|Write own text/)).toBeNull();
+    const review = within(screen.getByRole("form", { name: "Wake-up note" }));
+    const note = review.getByLabelText<HTMLTextAreaElement>("Wake-up note");
+    // Not set: the field shows the built-in text, ready for a change.
+    expect(note.value).toBe("Built-in review prompt.");
+    expect(review.queryByRole("button", { name: /^Revert/ })).toBeNull();
+    const summary = within(
+      screen.getByRole("form", { name: "Summary instructions" }),
+    );
+    const text = summary.getByLabelText<HTMLTextAreaElement>(
       "Summary instructions",
     );
-    expect(summary.value).toBe("Stored summary text.");
-    expect(summary).not.toHaveAttribute("readonly");
-    await userEvent.click(
-      within(must(review.closest<HTMLElement>(".field"))).getByRole("button", {
-        name: "Write own text",
-      }),
-    );
-    expect(review.value).toBe("Built-in review prompt.");
-    await userEvent.clear(review);
-    await userEvent.type(review, "Check the rules.");
-    await userEvent.click(
-      within(must(summary.closest<HTMLElement>(".field"))).getByRole("button", {
-        name: "Use inherited text",
-      }),
-    );
-    expect(summary.value).toBe("Built-in summary instructions.");
-    await userEvent.click(screen.getByRole("button", { name: "Save prompts" }));
+    expect(text.value).toBe("Stored summary text.");
+    await userEvent.clear(note);
+    await userEvent.type(note, "Check the rules.");
+    await userEvent.click(review.getByRole("button", { name: /^Save/ }));
+    await userEvent.click(summary.getByRole("button", { name: /^Revert/ }));
     await waitFor(() => {
-      expect(api.calls).toContainEqual({
-        method: "PATCH",
-        path: "/api/settings",
-        body: {
-          "pipeline.review_prompt": "Check the rules.",
-          "pipeline.summary_instructions": null,
-        },
-      });
+      expect(text.value).toBe("Built-in summary instructions.");
+    });
+    // An empty text gives the built-in text.
+    await userEvent.clear(note);
+    await userEvent.click(review.getByRole("button", { name: /^Save/ }));
+    await waitFor(() => {
+      expect(note.value).toBe("Built-in review prompt.");
+    });
+    expect(patches(api)).toEqual([
+      { "pipeline.review_prompt": "Check the rules." },
+      { "pipeline.summary_instructions": null },
+      { "pipeline.review_prompt": null },
+    ]);
+  });
+
+  it("refuses dimensions that are no positive whole number", async () => {
+    const api = settingsApi((call) =>
+      call.path === "/api/knowledge/settings"
+        ? ok(
+            call.method === "PUT"
+              ? { embedding: call.body }
+              : {
+                  embedding: {
+                    provider: "openai",
+                    model: "text-embedding-3-small",
+                    dimensions: 512,
+                  },
+                },
+          )
+        : undefined,
+    );
+    await openSettings("code", "knowledge");
+    const box = await screen.findByLabelText("Dimensions");
+    const save = screen.getByRole("button", { name: /^Save and re-index/ });
+    expect(box).toHaveValue("512");
+    for (const bad of ["12e", "0", "-5", "1.5", "many"]) {
+      await userEvent.clear(box);
+      await userEvent.type(box, bad);
+      expect(box).toBeInvalid();
+      expect(screen.getByText(/^Dimensions must be/)).toBeVisible();
+      expect(save).toBeDisabled();
+    }
+    await userEvent.clear(box);
+    await userEvent.type(box, "256");
+    expect(box).toBeValid();
+    expect(screen.queryByText(/^Dimensions must be/)).toBeNull();
+    await userEvent.click(save);
+    await waitFor(() => {
+      expect(api.calls.filter((c) => c.method === "PUT")).toEqual([
+        expect.objectContaining({
+          body: {
+            embedding: {
+              provider: "openai",
+              model: "text-embedding-3-small",
+              dimensions: 256,
+            },
+          },
+        }),
+      ]);
+    });
+  });
+
+  it("blocks the refusal fallback controls during a save", async () => {
+    settingsApi((call) =>
+      call.path === "/api/settings"
+        ? ok(
+            makeSettings({
+              defaults: {
+                refusal_fallback_model: { provider: "openai", model: "gpt-6" },
+              },
+            }),
+          )
+        : undefined,
+    );
+    // The save waits until the test lets it go.
+    let release = () => {};
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const answer = globalThis.fetch;
+    vi.stubGlobal("fetch", async (...args: Parameters<typeof fetch>) => {
+      if (args[1]?.method === "PATCH") await gate;
+      return answer(...args);
+    });
+    await openSettings("code", "models");
+    const form = within(
+      await screen.findByRole("form", { name: "Refusal fallback model" }),
+    );
+    const controls = [
+      form.getByRole("checkbox", { name: "Use a refusal fallback model" }),
+      form.getByLabelText("Refusal fallback provider"),
+      form.getByLabelText("Refusal fallback model"),
+    ];
+    for (const control of controls) expect(control).toBeEnabled();
+    await userEvent.type(must(controls[2]), "-mini");
+    await userEvent.click(form.getByRole("button", { name: /^Save/ }));
+    for (const control of controls) expect(control).toBeDisabled();
+    release();
+    await waitFor(() => {
+      for (const control of controls) expect(control).toBeEnabled();
     });
   });
 
@@ -237,13 +327,9 @@ describe("settings", () => {
       return undefined;
     });
     await openSettings("code", "models");
-    const section = (
-      await screen.findByText("Models and skills", {
-        selector: "legend",
-      })
-    ).closest("fieldset");
-    if (!section) throw new Error("no models section");
-    const scope = within(section);
+    const scope = within(
+      await screen.findByRole("form", { name: "Refusal fallback model" }),
+    );
     expect(scope.getByLabelText("Refusal fallback model")).toHaveValue(
       "anthropic/claude-opus-5.5",
     );
@@ -259,109 +345,253 @@ describe("settings", () => {
       scope.getByRole("checkbox", { name: "Use a refusal fallback model" }),
     );
     expect(scope.getByLabelText("Refusal fallback model")).toBeDisabled();
-    await userEvent.click(scope.getByRole("button", { name: "Save" }));
+    await userEvent.click(scope.getByRole("button", { name: /^Save/ }));
     await waitFor(() => {
       expect(api.calls).toContainEqual({
         method: "PATCH",
         path: "/api/settings",
-        body: {
-          "code.repo_git_warning_mb": null,
-          "code.commit_reminder_hours": null,
-          "code.refusal_fallback_model": "off",
-          "code.allowed_models": null,
-          "code.library_skills_default": null,
-        },
+        body: { "code.refusal_fallback_model": "off" },
       });
     });
   });
 
-  it("saves only the job models that differ from the default", async () => {
+  it("shows the job models as a table and edits one in its place", async () => {
     const luna = {
       provider: "openai" as const,
       model: "gpt-6-luna",
       reasoning_effort: "low" as const,
     };
-    const settings = makeSettings({
-      defaults: {
-        job_models: {
-          chat_compaction: luna,
-          advisor: "chat",
-          trajectory_judge: luna,
-          smart_search: luna,
-          file_understanding: luna,
-          goal_verify: "chat",
-          sub_agent: luna,
-        },
-      },
-    });
-    const api = fakeApi((call) => {
-      if (call.method === "GET" && call.path === "/api/settings")
-        return ok(settings);
-      if (call.method === "PATCH") return ok(settings);
-      if (call.path === "/api/knowledge/settings")
-        return ok({ embedding: null });
-      return undefined;
-    });
-    await openSettings("code", "models");
-    const section = (
-      await screen.findByText("Job models", { selector: "legend" })
-    ).closest("fieldset");
-    if (!section) throw new Error("no job models section");
-    const scope = within(section);
-    expect(scope.getByLabelText("Trajectory judge model")).toHaveValue(
-      "gpt-6-luna",
-    );
-    expect(scope.getByLabelText("Advisor model")).toBeDisabled();
-    expect(scope.getByLabelText("Sub-agent model")).toHaveValue("gpt-6-luna");
-    await userEvent.selectOptions(
-      scope.getByLabelText("Trajectory judge model provider"),
-      "chat",
-    );
-    await userEvent.click(scope.getByRole("button", { name: "Save" }));
-    await waitFor(() => {
-      expect(api.calls).toContainEqual({
-        method: "PATCH",
-        path: "/api/settings",
-        body: { "code.job_models": { trajectory_judge: "chat" } },
-      });
-    });
-  });
-
-  it("clears the job model and effort when the provider changes", async () => {
-    const luna = {
-      provider: "openai" as const,
-      model: "gpt-6-luna",
-      reasoning_effort: "low" as const,
+    let stored: unknown = {
+      // A row saves its own job and keeps this one.
+      sub_agent: { provider: "openai", model: "gpt-6.2-sol" },
     };
-    const settings = makeSettings({
-      defaults: { job_models: { chat_compaction: luna } },
-    });
-    fakeApi((call) => {
-      if (call.method === "GET" && call.path === "/api/settings")
-        return ok(settings);
-      if (call.path === "/api/knowledge/settings")
-        return ok({ embedding: null });
-      return undefined;
+    const api = settingsApi((call) => {
+      if (call.path !== "/api/settings") return undefined;
+      if (call.method === "PATCH")
+        stored = (call.body as Record<string, unknown>)["code.job_models"];
+      return ok(
+        makeSettings({
+          settings: { job_models: stored },
+          defaults: {
+            job_models: {
+              chat_compaction: luna,
+              advisor: { ...luna, reasoning_effort: "high" },
+              trajectory_judge: luna,
+              smart_search: luna,
+              file_understanding: luna,
+              goal_verify: "chat",
+              sub_agent: luna,
+            },
+          },
+        }),
+      );
     });
     await openSettings("code", "models");
-    const section = (
-      await screen.findByText("Job models", { selector: "legend" })
-    ).closest("fieldset");
-    if (!section) throw new Error("no job models section");
-    const scope = within(section);
-    expect(scope.getByLabelText("Chat compaction model")).toHaveValue(
-      "gpt-6-luna",
+    const row = (job: string) =>
+      must(
+        screen
+          .getAllByRole("row")
+          .find((r) => r.querySelector("th")?.textContent.startsWith(job)),
+      );
+    const edit = (job: string) =>
+      within(row(job)).getByRole("button", { name: `Change the ${job} model` });
+    // Read first: text, and no form control.
+    expect(
+      screen.getAllByRole("columnheader").map((h) => h.textContent),
+    ).toEqual(["Job", "Model", "Effort", "Change"]);
+    expect(row("Chat compaction")).toHaveTextContent("openai:gpt-6-luna");
+    expect(row("Advisor")).toHaveTextContent("high");
+    expect(row("Goal verifier")).toHaveTextContent("Same as the chat model");
+    expect(row("Sub-agent")).toHaveTextContent("gpt-6.2-sol");
+    expect(
+      must(row("Advisor").closest("table")).querySelector("input, select"),
+    ).toBeNull();
+
+    await userEvent.click(edit("Trajectory judge"));
+    let form = within(
+      screen.getByRole("form", { name: "Trajectory judge model" }),
     );
+    expect(form.getByLabelText("Provider")).toHaveFocus();
+    expect(form.getByRole("button", { name: "Save" })).toBeDisabled();
+    // A provider change clears the model and the effort.
     await userEvent.selectOptions(
-      scope.getByLabelText("Chat compaction model provider"),
+      form.getByLabelText("Provider"),
       "openrouter",
     );
-    expect(scope.getByLabelText("Chat compaction model")).toHaveValue("");
-    expect(scope.getByLabelText("Chat compaction model effort")).toHaveValue(
-      "",
+    expect(form.getByLabelText("Model")).toHaveValue("");
+    expect(form.getByLabelText("Effort")).toHaveValue("");
+    expect(form.getByRole("button", { name: "Save" })).toBeDisabled();
+    await userEvent.selectOptions(form.getByLabelText("Provider"), "chat");
+    await userEvent.click(form.getByRole("button", { name: "Save" }));
+    await waitFor(() => {
+      expect(row("Trajectory judge")).toHaveTextContent(
+        "Same as the chat model",
+      );
+    });
+    expect(edit("Trajectory judge")).toHaveFocus();
+
+    // Escape closes a row and drops the draft.
+    await userEvent.click(edit("Advisor"));
+    await userEvent.selectOptions(screen.getByLabelText("Effort"), "low");
+    await userEvent.keyboard("{Escape}");
+    expect(row("Advisor")).toHaveTextContent("high");
+
+    // Each job goes back to its default. With none left, the setting too.
+    for (const job of ["Trajectory judge", "Sub-agent"]) {
+      await userEvent.click(edit(job));
+      form = within(screen.getByRole("form", { name: `${job} model` }));
+      await userEvent.click(
+        form.getByRole("button", { name: "Revert to default" }),
+      );
+      await waitFor(() => {
+        expect(row(job)).toHaveTextContent("openai:gpt-6-luna");
+      });
+    }
+    const sub_agent = { provider: "openai", model: "gpt-6.2-sol" };
+    expect(patches(api)).toEqual([
+      { "code.job_models": { trajectory_judge: "chat", sub_agent } },
+      { "code.job_models": { sub_agent } },
+      { "code.job_models": null },
+    ]);
+  });
+
+  it("keeps the allowed models as chips with wildcard patterns", async () => {
+    let stored: unknown = null;
+    const api = settingsApi((call) => {
+      if (call.path !== "/api/settings") return undefined;
+      if (call.method === "PATCH")
+        stored = (call.body as Record<string, unknown>)["code.allowed_models"];
+      return ok(
+        makeSettings({
+          settings: { allowed_models: stored },
+          defaults: { allowed_models: ["*"] },
+        }),
+      );
+    });
+    await openSettings("code", "models");
+    const form = within(screen.getByRole("form", { name: "Allowed models" }));
+    const chips = () =>
+      within(form.getByRole("list", { name: "Allowed models" }))
+        .getAllByRole("listitem")
+        .map((chip) => chip.textContent);
+    const box = form.getByLabelText("Add to Allowed models");
+    const save = form.getByRole("button", { name: /^Save/ });
+    // The only "*" has no remove button.
+    expect(chips()).toEqual(["*any model"]);
+    expect(form.queryByRole("button", { name: /^Remove/ })).toBeNull();
+
+    // With no provider, only a "*" at the start can match a model.
+    for (const bad of ["gpt-6", "gpt-6*", "claude-*", "other:gpt-6-*"]) {
+      await userEvent.type(box, `${bad}{Enter}`);
+      expect(form.getByRole("alert")).toHaveTextContent("starts with *");
+      expect(chips()).toEqual(["*any model"]);
+      await userEvent.clear(box);
+    }
+    await userEvent.type(box, "*claude*{Enter}");
+    expect(chips()).toEqual(["*claude*"]);
+    await userEvent.click(form.getByRole("button", { name: /^Remove/ }));
+    expect(chips()).toEqual(["*any model"]);
+    // Enter adds a chip. It saves nothing. A first pattern replaces "*".
+    // The box changes the ":" after a provider to "/".
+    await userEvent.type(box, "openai:gpt-6-*{Enter}");
+    expect(chips()).toEqual(["OpenAIgpt-6-*"]);
+    await userEvent.type(box, "openai/gpt-6-*{Enter}");
+    expect(form.getByRole("alert")).toHaveTextContent("already");
+    await userEvent.clear(box);
+    expect(patches(api)).toEqual([]);
+    // Save also takes the text in the box.
+    await userEvent.type(box, "openrouter:anthropic/claude-*");
+    await userEvent.click(save);
+    await waitFor(() => {
+      expect(patches(api)).toEqual([
+        {
+          "code.allowed_models": [
+            "openai/gpt-6-*",
+            "openrouter/anthropic/claude-*",
+          ],
+        },
+      ]);
+    });
+    await waitFor(() => {
+      expect(save).toBeDisabled();
+    });
+    // With no pattern left, each model is allowed: the default.
+    for (const name of [/openai/, /openrouter/])
+      await userEvent.click(form.getByRole("button", { name }));
+    expect(chips()).toEqual(["*any model"]);
+    await userEvent.click(save);
+    await waitFor(() => {
+      expect(patches(api)[1]).toEqual({ "code.allowed_models": null });
+    });
+  });
+
+  it("switches the installed skills for new agents", async () => {
+    const skill = (name: string) => ({
+      name,
+      description: `About ${name}. Use it often.`,
+      license: null,
+    });
+    const api = settingsApi((call) => {
+      if (call.path === "/api/agents/library-skills")
+        return ok({ skills: [skill("agent-notes"), skill("writing-plans")] });
+      if (call.path !== "/api/settings") return undefined;
+      return ok(
+        makeSettings({
+          defaults: { library_skills_default: ["agent-notes"] },
+        }),
+      );
+    });
+    await openSettings("code", "skills");
+    const notes = await screen.findByRole("switch", {
+      name: "agent-notes on for new agents",
+    });
+    const plans = screen.getByRole("switch", {
+      name: "writing-plans on for new agents",
+    });
+    expect(notes).toBeChecked();
+    expect(plans).not.toBeChecked();
+    expect(screen.getByText("About writing-plans.")).toBeVisible();
+    // The finder is TASK-230: no search box yet.
+    expect(screen.queryByRole("searchbox")).toBeNull();
+    await userEvent.click(notes);
+    await userEvent.click(plans);
+    await userEvent.click(screen.getByRole("button", { name: "Save: Skills" }));
+    await waitFor(() => {
+      expect(patches(api)).toEqual([
+        { "code.library_skills_default": ["writing-plans"] },
+      ]);
+    });
+  });
+
+  it("shows the knowledge search of one agent type in three tiles", async () => {
+    const api = settingsApi((call) =>
+      call.path.startsWith("/api/knowledge/status")
+        ? ok({
+            search_mode: "keyword",
+            fallback_reason: "no embedding model is set",
+            pending_embeddings: call.path.endsWith("kind=pipeline") ? 7 : 0,
+          })
+        : undefined,
     );
-    // An empty model blocks the save.
-    expect(scope.getByRole("button", { name: "Save" })).toBeDisabled();
+    await openSettings("pipeline", "knowledge");
+    const tiles = await waitFor(() => {
+      const list = must(document.querySelector<HTMLElement>(".stat-tiles"));
+      expect(list).toHaveTextContent("7");
+      return Array.from(list.children).map((tile) => [
+        must(tile.querySelector("dt")).textContent,
+        must(tile.querySelector("dd")).textContent,
+      ]);
+    });
+    expect(tiles).toEqual([
+      ["Search mode", "Keyword only"],
+      ["Embedding model in use", "None"],
+      ["Texts waiting for a vector", "7"],
+    ]);
+    // Without a model, keyword search is no fault.
+    expect(screen.queryByText("no embedding model is set")).toBeNull();
+    expect(api.calls.map((c) => c.path)).toContain(
+      "/api/knowledge/status?kind=pipeline",
+    );
   });
 
   it("offers the catalogue models of the provider as fallback model suggestions", async () => {
@@ -378,7 +608,9 @@ describe("settings", () => {
       return undefined;
     });
     await openSettings("code", "models");
-    const input = await screen.findByLabelText("Refusal fallback model");
+    const input = await screen.findByRole("combobox", {
+      name: "Refusal fallback model",
+    });
     expect(input).toHaveAttribute("list", "refusal-fallback-models");
     const select = screen.getByLabelText<HTMLSelectElement>(
       "Refusal fallback provider",
@@ -400,27 +632,6 @@ describe("settings", () => {
     await userEvent.clear(input);
     await userEvent.type(input, "vendor/any-model");
     expect(input).toHaveValue("vendor/any-model");
-  });
-
-  it("saves the budgets, with an empty field as the default", async () => {
-    const api = settingsApi((call) =>
-      call.method === "PATCH" ? ok(makeSettings()) : undefined,
-    );
-    await openSettings("code", "budget");
-    const field = screen.getByLabelText("Harness budget (USD per day)");
-    expect(field).toHaveAttribute("placeholder", "5");
-    await userEvent.type(field, "2.5");
-    await userEvent.click(screen.getByRole("button", { name: "Save budgets" }));
-    await waitFor(() => {
-      expect(api.calls).toContainEqual({
-        method: "PATCH",
-        path: "/api/settings",
-        body: {
-          "code.daily_budget_usd": 2.5,
-          "code.agent_daily_budget_usd": null,
-        },
-      });
-    });
   });
 
   it("saves model labels; a suggestion is added, not stored", async () => {
@@ -495,40 +706,48 @@ describe("settings", () => {
     expect(api.calls.filter((c) => c.method === "PATCH")).toHaveLength(1);
   });
 
-  it("saves the decision models of a harness", async () => {
-    const api = settingsApi((call) =>
-      call.method === "PATCH" ? ok(makeSettings()) : undefined,
-    );
+  it("shows the built-in and the own decision models as one set", async () => {
+    const own = { provider: "openrouter" as const, model: "vendor/new-1" };
+    let stored: unknown = null;
+    const api = settingsApi((call) => {
+      if (call.path !== "/api/settings") return undefined;
+      if (call.method === "PATCH")
+        stored = (call.body as Record<string, unknown>)[
+          "pipeline.decision_models"
+        ];
+      return ok(makeSettings({ settings: { decision_models: stored } }));
+    });
     await openSettings("pipeline", "models");
-    // The decision models and the help of the judge model name it.
-    expect(
-      screen.getAllByText("gpt-6-luna", { exact: false }).length,
-    ).toBeGreaterThan(0);
-    await userEvent.click(screen.getByRole("button", { name: "Add model" }));
+    const form = within(screen.getByRole("form", { name: "Decision models" }));
+    const chips = () =>
+      form.getAllByRole("listitem").map((chip) => chip.textContent);
+    const box = form.getByLabelText("Add to Decision models");
+    // A built-in model has a lock and no remove button.
+    expect(chips()).toEqual(["OpenAIgpt-6-lunaBuilt in"]);
+    expect(form.queryByRole("button", { name: /^Remove/ })).toBeNull();
+    await userEvent.type(box, "openai:gpt-6-luna{Enter}");
+    expect(form.getByRole("alert")).toHaveTextContent("already");
+    await userEvent.clear(box);
     // TASK-195: Anthropic serves chat models only, so no decision model.
-    const decisionProvider = screen.getByLabelText("Decision provider 1");
-    expect(
-      Array.from(decisionProvider.querySelectorAll("option")).map(
-        (o) => o.textContent,
-      ),
-    ).toEqual(["OpenAI", "OpenRouter"]);
-    await userEvent.type(
-      screen.getByLabelText("Decision model 1"),
-      "vendor/new-1",
-    );
+    await userEvent.type(box, "anthropic:claude-opus-5.5{Enter}");
+    expect(form.getByRole("alert")).toHaveTextContent("openai or openrouter");
+    await userEvent.clear(box);
+    await userEvent.type(box, "openrouter:vendor/new-1");
+    await userEvent.click(form.getByRole("button", { name: "Add" }));
+    expect(chips()).toEqual([
+      "OpenAIgpt-6-lunaBuilt in",
+      "OpenRoutervendor/new-1",
+    ]);
+    const save = form.getByRole("button", { name: /^Save/ });
+    await userEvent.click(save);
+    await waitFor(() => {
+      expect(patches(api)).toEqual([{ "pipeline.decision_models": [own] }]);
+    });
     await userEvent.click(
-      screen.getByRole("button", { name: "Save decision models" }),
+      await form.findByRole("button", { name: /^Revert to default/ }),
     );
     await waitFor(() => {
-      expect(api.calls).toContainEqual({
-        method: "PATCH",
-        path: "/api/settings",
-        body: {
-          "pipeline.decision_models": [
-            { provider: "openrouter", model: "vendor/new-1" },
-          ],
-        },
-      });
+      expect(patches(api)[1]).toEqual({ "pipeline.decision_models": null });
     });
   });
 
@@ -537,11 +756,16 @@ describe("settings", () => {
       call.method === "PATCH" ? ok(makeSettings()) : undefined,
     );
     await openSettings("code", "prompts");
-    const select = await screen.findByLabelText("Default cache lifetime");
+    const select = await screen.findByRole("combobox", {
+      name: "Default cache lifetime",
+    });
     await waitFor(() => {
       expect(within(select).getAllByRole("option")).toHaveLength(7);
     });
     await userEvent.selectOptions(select, "12h");
+    await userEvent.click(
+      screen.getByRole("button", { name: "Save: Default cache lifetime" }),
+    );
     await waitFor(() => {
       expect(api.calls).toContainEqual({
         method: "PATCH",
@@ -552,68 +776,7 @@ describe("settings", () => {
   });
 });
 
-describe("settings of an agent type", () => {
-  it("saves the code retention with null for each empty field", async () => {
-    const api = settingsApi((call) =>
-      call.method === "PATCH" ? ok(makeSettings()) : undefined,
-    );
-    await openSettings("code", "retention");
-    const turns = await screen.findByLabelText("Turn records (days)");
-    await userEvent.type(turns, "90");
-    await userEvent.click(
-      screen.getByRole("button", { name: "Save retention" }),
-    );
-    await waitFor(() => {
-      expect(api.calls).toContainEqual({
-        method: "PATCH",
-        path: "/api/settings",
-        body: {
-          "code.code_retention": {
-            audit_read_days: null,
-            audit_reads_per_agent: null,
-            turn_days: 90,
-            turns_per_agent: null,
-            trace_days: null,
-            shadow_write_days: null,
-          },
-        },
-      });
-    });
-  });
-
-  it("saves the pipeline retention with null for an empty field", async () => {
-    const api = settingsApi((call) =>
-      call.method === "PATCH" ? ok(makeSettings()) : undefined,
-    );
-    await openSettings("pipeline", "retention");
-    const cap = await screen.findByLabelText("Turns per agent");
-    await userEvent.type(cap, "1000");
-    await userEvent.click(
-      screen.getByRole("button", { name: "Save retention" }),
-    );
-    await waitFor(() => {
-      expect(api.calls).toContainEqual({
-        method: "PATCH",
-        path: "/api/settings",
-        body: {
-          "pipeline.pipeline_retention": {
-            turn_days: null,
-            turns_per_agent: 1000,
-          },
-        },
-      });
-    });
-  });
-
-  it("allows up to 10000 sandbox runs in one turn", async () => {
-    settingsApi();
-    await openSettings("pipeline", "sandbox");
-    const runs = await screen.findByLabelText("Default runs per turn");
-    expect(runs).toHaveAttribute("max", "10000");
-  });
-});
-
-describe("code sandbox settings", () => {
+describe("number fields of an agent type", () => {
   const limits = {
     cpu_seconds: 30,
     wall_seconds: 60,
@@ -623,110 +786,142 @@ describe("code sandbox settings", () => {
     output_kb: 32,
     runs_per_turn: 10,
   };
-  const status = (available: boolean) => ({
-    available,
-    reason: available ? null : "the program bwrap is missing",
-    checked_at: "2026-11-22T04:00:00+00:00",
-    mode: "isolated_uid",
-    rootfs: "/opt/sandbox-root",
-    limits,
-  });
+  const defaults = {
+    daily_budget_usd: 5,
+    sandbox_limits: limits,
+    rule_backtest_cases: 50,
+    repo_git_warning_mb: 512,
+    code_retention: {
+      audit_read_days: 14,
+      audit_reads_per_agent: 100000,
+      turn_days: 400,
+      turns_per_agent: 20000,
+      trace_days: 30,
+      shadow_write_days: 30,
+    },
+    pipeline_retention: { turn_days: 30, turns_per_agent: 2000 },
+  };
+  const nulls = (parts: object) =>
+    Object.fromEntries(Object.keys(parts).map((k) => [k, null]));
 
-  it("shows why the sandbox does not work and checks it again", async () => {
-    let probes = 0;
-    const api = settingsApi((call) => {
-      if (call.method === "GET" && call.path === "/api/sandbox")
-        return ok(status(false));
-      if (call.method === "POST" && call.path === "/api/sandbox/probe") {
-        probes += 1;
-        return ok(status(true));
-      }
-      return undefined;
-    });
-    await openSettings("pipeline", "sandbox");
-    const view = await screen.findByRole("status", { name: "Sandbox status" });
-    await waitFor(() => {
-      expect(view).toHaveTextContent("the program bwrap is missing");
-    });
-    await userEvent.click(
-      screen.getByRole("button", { name: "Check the sandbox again" }),
-    );
-    await waitFor(() => {
-      expect(view).toHaveTextContent("The sandbox works");
-    });
-    expect(probes).toBe(1);
-    expect(api.calls).toContainEqual({
-      method: "POST",
-      path: "/api/sandbox/probe",
-      body: undefined,
-    });
-  });
-
-  it("saves the default limits as one object", async () => {
-    const api = settingsApi((call) => {
-      if (call.method === "GET" && call.path === "/api/settings")
-        return ok(makeSettings({ defaults: { sandbox_limits: limits } }));
-      if (call.method === "PATCH" && call.path === "/api/settings")
-        return ok(makeSettings());
-      return undefined;
-    });
-    await openSettings("pipeline", "sandbox");
-    const cpu = screen.getByLabelText("Default CPU time (seconds)");
-    expect(cpu).toHaveAttribute("placeholder", "30");
-    await userEvent.type(cpu, "5");
-    await userEvent.click(
-      screen.getByRole("button", { name: "Save sandbox limits" }),
-    );
-    await waitFor(() => {
-      expect(api.calls).toContainEqual({
-        method: "PATCH",
-        path: "/api/settings",
-        body: {
-          "pipeline.sandbox_limits": { ...limits, cpu_seconds: 5 },
-          "pipeline.sandbox_min_free_disk_mb": null,
-          "pipeline.rule_backtest_cases": null,
-          "pipeline.rule_backtest_seconds": null,
+  // [scope, page, label, default, new value, change]
+  const FIELDS: [string, string, string, number, number, object][] = [
+    [
+      "code",
+      "budget",
+      "Harness budget (USD per day)",
+      5,
+      2.5,
+      { "code.daily_budget_usd": 2.5 },
+    ],
+    [
+      "machine",
+      "budget",
+      "Harness budget (USD per day)",
+      5,
+      3,
+      { "machine.daily_budget_usd": 3 },
+    ],
+    [
+      "code",
+      "workspaces",
+      "Git size warning (MiB)",
+      512,
+      1024,
+      { "code.repo_git_warning_mb": 1024 },
+    ],
+    [
+      "pipeline",
+      "sandbox",
+      "Default CPU time (seconds)",
+      30,
+      5,
+      { "pipeline.sandbox_limits": { ...nulls(limits), cpu_seconds: 5 } },
+    ],
+    [
+      "pipeline",
+      "sandbox",
+      "Cases in a python rule backtest",
+      50,
+      10,
+      { "pipeline.rule_backtest_cases": 10 },
+    ],
+    [
+      "code",
+      "retention",
+      "Turn records (days)",
+      400,
+      90,
+      {
+        "code.code_retention": {
+          ...nulls(defaults.code_retention),
+          turn_days: 90,
         },
-      });
-    });
-  });
-
-  it("saves the limits of python rule backtests", async () => {
-    const api = settingsApi((call) => {
-      if (call.method === "GET" && call.path === "/api/settings")
-        return ok(
-          makeSettings({
-            defaults: { rule_backtest_cases: 50, rule_backtest_seconds: 120 },
-          }),
-        );
-      if (call.method === "PATCH" && call.path === "/api/settings")
-        return ok(makeSettings());
-      return undefined;
-    });
-    await openSettings("pipeline", "sandbox");
-    const cases = screen.getByLabelText("Cases in a python rule backtest");
-    expect(cases).toHaveAttribute("placeholder", "50");
-    const seconds = screen.getByLabelText(
-      "Time budget of a python rule backtest (s)",
-    );
-    expect(seconds).toHaveAttribute("placeholder", "120");
-    await userEvent.type(cases, "10");
-    await userEvent.type(seconds, "60");
-    await userEvent.click(
-      screen.getByRole("button", { name: "Save sandbox limits" }),
-    );
-    await waitFor(() => {
-      expect(api.calls).toContainEqual({
-        method: "PATCH",
-        path: "/api/settings",
-        body: {
-          "pipeline.sandbox_limits": null,
-          "pipeline.sandbox_min_free_disk_mb": null,
-          "pipeline.rule_backtest_cases": 10,
-          "pipeline.rule_backtest_seconds": 60,
+      },
+    ],
+    [
+      "pipeline",
+      "retention",
+      "Turns per agent",
+      2000,
+      1000,
+      {
+        "pipeline.pipeline_retention": {
+          turn_days: null,
+          turns_per_agent: 1000,
         },
+      },
+    ],
+  ];
+
+  it.each(FIELDS)(
+    "saves and reverts (%s %s) %s",
+    async (scope, page, label, defaultValue, next, change) => {
+      const values: Record<string, unknown> = {};
+      const api = settingsApi((call) => {
+        if (call.path !== "/api/settings") return undefined;
+        Object.assign(values, call.body);
+        return ok(makeSettings({ settings: values, defaults }));
       });
-    });
+      await openSettings(scope, page);
+      const field = within(await screen.findByRole("form", { name: label }));
+      const input = field.getByLabelText(label);
+      expect(input).toHaveValue(defaultValue);
+      await userEvent.clear(input);
+      await userEvent.type(input, String(next));
+      await userEvent.click(
+        field.getByRole("button", { name: `Save: ${label}` }),
+      );
+      await userEvent.click(
+        await field.findByRole("button", {
+          name: `Revert to default: ${label}`,
+        }),
+      );
+      await waitFor(() => {
+        expect(input).toHaveValue(defaultValue);
+      });
+      expect(patches(api)).toEqual([
+        change,
+        Object.fromEntries(Object.keys(change).map((name) => [name, null])),
+      ]);
+    },
+  );
+
+  it("shows no default line and no sandbox status", async () => {
+    const api = settingsApi((call) =>
+      call.path === "/api/settings"
+        ? ok(makeSettings({ defaults }))
+        : undefined,
+    );
+    await openSettings("pipeline", "sandbox");
+    for (const text of screen.getAllByText(/Default:/))
+      expect(text).toHaveClass("visually-hidden");
+    expect(screen.queryByRole("status", { name: /sandbox/i })).toBeNull();
+    expect(screen.queryByRole("button", { name: /Check/ })).toBeNull();
+    expect(api.calls.map((c) => c.path)).not.toContain("/api/sandbox");
+    expect(
+      screen.getByRole("spinbutton", { name: "Default runs per turn" }),
+    ).toHaveAttribute("max", "10000");
   });
 });
 
@@ -760,6 +955,7 @@ describe("settings sidebar", () => {
       expect(links("Code agents").map(([title]) => title)).toEqual([
         "Budget",
         "Models",
+        "Skills",
         "Knowledge",
         "Prompts",
         "Workspaces",
@@ -779,7 +975,9 @@ describe("settings sidebar", () => {
       ),
     );
     expect(
-      await screen.findByLabelText("Harness budget (USD per day)"),
+      await screen.findByRole("spinbutton", {
+        name: "Harness budget (USD per day)",
+      }),
     ).toBeVisible();
     expect(screen.queryByText("Providers and API keys")).toBeNull();
   });
@@ -836,7 +1034,9 @@ describe("settings sidebar", () => {
     );
     const { router } = renderApp("/settings/code/unknown");
     expect(
-      await screen.findByLabelText("Harness budget (USD per day)"),
+      await screen.findByRole("spinbutton", {
+        name: "Harness budget (USD per day)",
+      }),
     ).toBeVisible();
     expect(router.state.location.pathname).toBe("/settings/code/budget");
   });
@@ -1173,6 +1373,35 @@ describe("fields that save themselves", () => {
       ).toBeNull();
     },
   );
+
+  it("stores null for a number that equals the default", async () => {
+    const api = storeApi({
+      stall_threshold_ms: 700,
+      sandbox_memory_guard: { min_available_mb: 512, pressure_percent: 40 },
+    });
+    await openSettings("general", "system");
+    for (const [label, typed] of [
+      ["Report a stall after (ms)", "500"],
+      ["Reserved memory (MiB)", "256"],
+    ] as const) {
+      const field = within(screen.getByRole("form", { name: label }));
+      const input = field.getByLabelText(label);
+      await userEvent.clear(input);
+      await userEvent.type(input, `${typed}{Enter}`);
+      await waitFor(() => {
+        expect(
+          field.queryByRole("button", { name: /^Revert to default/ }),
+        ).toBeNull();
+      });
+      expect(input).toHaveValue(Number(typed));
+    }
+    expect(patches(api)).toEqual([
+      { stall_threshold_ms: null },
+      {
+        sandbox_memory_guard: { min_available_mb: null, pressure_percent: 40 },
+      },
+    ]);
+  });
 
   it("keeps the other field of the memory guard", async () => {
     const api = storeApi({

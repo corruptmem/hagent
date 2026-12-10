@@ -419,7 +419,18 @@ const GET: Route[] = [
     /^api\/knowledge\/stores\/(\w+)\/history\/(.*)$/,
     (m) => ok({ versions: itemHistory(m[1] ?? "", dec(m[2])) }),
   ],
-  [/^api\/knowledge\/status$/, () => ok(KNOWLEDGE_STATUS)],
+  // The waiting texts are those of one agent type.
+  [
+    /^api\/knowledge\/status$/,
+    (_m, q) =>
+      ok({
+        ...KNOWLEDGE_STATUS,
+        pending_embeddings:
+          q.get("kind") === "pipeline"
+            ? 0
+            : KNOWLEDGE_STATUS.pending_embeddings,
+      }),
+  ],
   [
     /^api\/knowledge\/settings$/,
     () => ok({ embedding: KNOWLEDGE_STATUS.embedding }),

@@ -254,6 +254,7 @@ describe("help text of the settings screen", () => {
         [
           "budget",
           "models",
+          "skills",
           "knowledge",
           "prompts",
           "workspaces",
@@ -276,7 +277,7 @@ describe("help text of the settings screen", () => {
           unmount();
           continue;
         }
-        if (container.querySelector("#allowed_models") && scope === "code") {
+        if (page === "skills") {
           // The skill list needs a request of its own.
           await waitFor(() => {
             expect(

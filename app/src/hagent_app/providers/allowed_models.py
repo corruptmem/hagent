@@ -10,13 +10,17 @@ Terms:
   ``openrouter/anthropic/claude-opus-5.5``.
 - **Entry**: one pattern of the list. ``fnmatch`` rules apply, case
   sensitive: ``*`` matches any text (also ``/``), ``?`` matches one
-  character. Examples: ``openai/*``, ``openrouter/anthropic/claude-*``.
+  character. Examples: ``*`` (each model), ``openai/*``,
+  ``openrouter/anthropic/claude-*``. An entry with no ``/`` must start
+  with ``*``, for example ``*claude*``. Each model key starts with a
+  provider and a ``/``, so ``claude-*`` can never match.
 
 Rules:
 
 - The list has no price limits. The installation daily budget limits cost.
 - An unset list allows each model (the default ``["*"]``), so an upgrade
-  does not stop a live agent.
+  does not stop a live agent. A save changes an empty list to ``["*"]``
+  (TASK-231.5).
 - An agent has no model list of its own (TASK-157). It can call each
   model that the app knows and that this list allows.
 - Two points check the list: the definition check at each save, and the
@@ -47,13 +51,15 @@ from hagent_app.providers.errors import ProviderError
 if TYPE_CHECKING:
     from hagent_app.agents.definition import AgentDefinition
 
-# One entry: a provider name, a slash, and a model pattern with no space.
-ENTRY_PATTERN = r"^[a-z0-9_-]+/\S+$"
+# One entry: a provider pattern, a slash and a model pattern, or a pattern
+# that starts with a ``*``, which can match the provider and the slash. No
+# spaces.
+ENTRY_PATTERN = r"^(?:[a-z0-9_*?\[\]!-]+/\S+|\*[^\s/]*)$"
 MAX_ENTRIES = 200
 DEFAULT_ALLOWED_MODELS: tuple[str, ...] = ("*",)
 
 AllowedModelEntry = Annotated[
-    str, Field(min_length=3, max_length=200, pattern=ENTRY_PATTERN)
+    str, Field(min_length=1, max_length=200, pattern=ENTRY_PATTERN)
 ]
 
 

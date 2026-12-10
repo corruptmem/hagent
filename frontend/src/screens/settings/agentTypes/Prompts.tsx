@@ -1,56 +1,88 @@
 import { useState } from "react";
-import { FormSection } from "../../../components/defaults";
-import { Field, PromptField } from "../../../components/fields";
-import { fieldProps } from "../../../components/helpProps";
+import { helpId } from "../../../components/helpProps";
 import { SETTINGS_SECTIONS as SECTION } from "../../../help";
-import { type PromptName, type ScopedSettings } from "../../../api/types";
-import { has, hasAny, text } from "../model";
+import type { PromptName, ScopedSettings } from "../../../api/types";
+import { has, hasAny } from "../model";
+import { SelfSaving, SettingCard } from "../parts";
 import { usePatch } from "../usePatch";
-import { SettingsError } from "../SettingsForm";
+import { CacheLifetimeSetting } from "./CacheLifetime";
 
-const PROMPT_FIELDS: readonly PromptName[] = [
+const PROMPTS: readonly PromptName[] = [
   "review_prompt",
   "summary_instructions",
 ];
 
-/** The wake-up note (of conversation triggers without instructions) and
- * the summary instructions of all agents (task-26). */
-export function PromptSettings({ data }: { data: ScopedSettings }) {
+/** The wake-up note (of conversation triggers without instructions), the
+ * summary instructions (task-26) and the prompt cache. */
+export function PromptsPage({ data }: { data: ScopedSettings }) {
+  return (
+    <>
+      {hasAny(data, PROMPTS) ? (
+        <SettingCard title={SECTION.prompts.title} help={SECTION.prompts.intro}>
+          {PROMPTS.filter((name) => has(data, name)).map((name) => (
+            <PromptSetting key={name} data={data} name={name} />
+          ))}
+        </SettingCard>
+      ) : null}
+      {has(data, "default_cache_lifetime") ? (
+        <CacheLifetimeSetting data={data} />
+      ) : null}
+    </>
+  );
+}
+
+/** A prompt text that saves itself. The field shows the text in use. An
+ * empty text, and the built-in text, store no text: the agents then get
+ * the built-in text, also after an app update changes it. */
+function PromptSetting({
+  data,
+  name,
+}: {
+  data: ScopedSettings;
+  name: PromptName;
+}) {
   const patch = usePatch();
-  const [values, setValues] = useState<Record<PromptName, string | null>>({
-    review_prompt: data.settings.review_prompt,
-    summary_instructions: data.settings.summary_instructions,
-  });
-  return !hasAny(data, PROMPT_FIELDS) ? null : (
-    <FormSection
-      legend={SECTION.prompts.title}
-      help={SECTION.prompts.intro}
-      paths={PROMPT_FIELDS.filter((n) => has(data, n))}
+  const [draft, setDraft] = useState<string | null>(null);
+  const stored = data.settings[name];
+  const builtIn = data.defaults[name] ?? "";
+  const current = stored ?? builtIn;
+  const value = draft ?? current;
+  const send = (next: string | null) => {
+    patch.mutate(
+      { [name]: next },
+      {
+        onSuccess: () => {
+          setDraft(null);
+        },
+      },
+    );
+  };
+  return (
+    <SelfSaving
+      path={name}
+      controlId={name}
+      defaultText="the built-in text"
+      dirty={value !== current}
+      modified={stored !== null}
+      busy={patch.isPending}
+      error={patch.error}
+      onSave={() => {
+        send(value.trim() && value !== builtIn ? value : null);
+      }}
+      onRevert={() => {
+        send(null);
+      }}
     >
-      {PROMPT_FIELDS.filter((n) => has(data, n)).map((name) => (
-        <Field key={name} path={name} {...fieldProps(text(name))}>
-          <PromptField
-            path={name}
-            value={values[name]}
-            inherited={{ text: data.defaults[name] ?? "", level: "default" }}
-            onChange={(value) => {
-              setValues((current) => ({ ...current, [name]: value }));
-            }}
-          />
-        </Field>
-      ))}
-      <SettingsError error={patch.error} />
-      <button
-        type="button"
-        className="primary"
-        disabled={patch.isPending}
-        aria-busy={patch.isPending}
-        onClick={() => {
-          patch.mutate(values);
+      <textarea
+        id={name}
+        rows={9}
+        aria-describedby={helpId(name)}
+        value={value}
+        readOnly={patch.isPending}
+        onChange={(e) => {
+          setDraft(e.target.value);
         }}
-      >
-        Save prompts
-      </button>
-    </FormSection>
+      />
+    </SelfSaving>
   );
 }

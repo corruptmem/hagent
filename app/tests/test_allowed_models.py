@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import contextlib
 import copy
 import json
+import sqlite3
 from typing import Any
 
 import pytest
@@ -33,6 +35,7 @@ from hagent_app.settings.model import (
     SettingsPatchError,
     parse_patch,
 )
+from hagent_app.storage.migrate import default_source
 from helpers.code import CODE_DEFINITION
 
 
@@ -52,6 +55,11 @@ def _definition(**changes: Any) -> AgentDefinition:
         (("openrouter/anthropic/claude-*",), "openrouter", "openai/gpt-6", False),
         (("openai/gpt-6",), "openai", "gpt-6-mini", False),
         (("openai/gpt-?",), "openai", "gpt-6", True),
+        # A pattern can span the provider and the model (TASK-231.5).
+        (("*/gpt-6*",), "openrouter", "openai/gpt-6-mini", True),
+        (("*claude*",), "openrouter", "anthropic/claude-x", True),
+        (("*claude*",), "openai", "gpt-6", False),
+        (("openai/gpt-[56]",), "openai", "gpt-6", True),
         # The match is case sensitive.
         (("OpenAI/*",), "openai", "gpt-6", False),
         ((), "openai", "gpt-6", False),
@@ -69,9 +77,77 @@ def test_the_setting_takes_patterns_with_no_price_limit() -> None:
     assert patch.changes() == {"code.allowed_models": patterns}
     none = parse_patch({"pipeline.allowed_models": None})
     assert none.changes() == {"pipeline.allowed_models": None}
-    for bad in (["gpt-6"], ["openai/ gpt"], [""], [], [{"provider": "openai"}]):
-        with pytest.raises(SettingsPatchError):
-            parse_patch({"code.allowed_models": bad})
+
+
+@pytest.mark.parametrize(
+    "entry",
+    [
+        # With no "/", only a "*" at the start can match the provider.
+        "gpt-6",
+        "gpt-6*",
+        "claude-*",
+        "openai:gpt-6-*",
+        "openai*",
+        "openai/ gpt",
+        "* claude",
+        "",
+        {"provider": "openai"},
+    ],
+)
+def test_the_setting_refuses_an_entry_that_is_no_pattern(entry: object) -> None:
+    with pytest.raises(SettingsPatchError):
+        parse_patch({"code.allowed_models": ["openai/*", entry]})
+
+
+def test_the_setting_takes_each_entry_that_an_older_version_stored() -> None:
+    """Before TASK-231.5 each entry held a provider and a "/". A save of a
+    list from before the upgrade must not fail."""
+    patterns = [
+        "openai/gpt-6",
+        "openrouter/anthropic/claude-*",
+        "openrouter/vendor/model:free",
+        "my-provider_2/[ab]?",
+    ]
+    patch = parse_patch({"code.allowed_models": patterns})
+    assert patch.changes() == {"code.allowed_models": patterns}
+
+
+@pytest.mark.parametrize(
+    "patterns", [["*"], ["*claude*"], ["*/gpt-6*"], ["openai/gpt-[56]", "openrouter/*"]]
+)
+def test_the_setting_takes_each_wildcard_pattern(patterns: list[str]) -> None:
+    patch = parse_patch({"machine.allowed_models": patterns})
+    assert patch.changes() == {"machine.allowed_models": patterns}
+
+
+def test_an_empty_list_becomes_each_model() -> None:
+    patch = parse_patch({"code.allowed_models": []})
+    assert patch.changes() == {"code.allowed_models": ["*"]}
+
+
+def test_the_migration_changes_a_stored_empty_list() -> None:
+    """TASK-231.5: only an empty list of allowed models changes."""
+    (path,) = (
+        item
+        for item in default_source().iterdir()
+        if item.name.endswith("_allowed_models_empty.sql")
+    )
+    rows = {
+        "code.allowed_models": "[]",
+        "machine.allowed_models": " [ ] ",
+        "pipeline.allowed_models": '["openai/*"]',
+        "code.library_skills_default": "[]",
+        "code.decision_models": "[]",
+    }
+    with contextlib.closing(sqlite3.connect(":memory:")) as conn:
+        conn.execute("CREATE TABLE app_settings (key TEXT PRIMARY KEY, value TEXT)")
+        conn.executemany("INSERT INTO app_settings VALUES (?, ?)", rows.items())
+        conn.executescript(path.read_text())
+        after = dict(conn.execute("SELECT key, value FROM app_settings"))
+    assert after == rows | {
+        "code.allowed_models": '["*"]',
+        "machine.allowed_models": '["*"]',
+    }
 
 
 def test_definition_errors_name_each_model_out_of_the_list() -> None:

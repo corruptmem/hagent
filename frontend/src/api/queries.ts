@@ -50,7 +50,7 @@ export const keys = {
     ["knowledge", "stores", id, "item", path, section] as const,
   history: (id: string, path: string) =>
     ["knowledge", "stores", id, "history", path] as const,
-  knowledgeStatus: ["knowledge", "status"] as const,
+  knowledgeStatus: (kind: string) => ["knowledge", "status", kind] as const,
   knowledgeSettings: ["knowledge", "settings"] as const,
   settings: ["settings"] as const,
   // Below "settings", so that a settings change event refreshes it.
@@ -305,10 +305,14 @@ export const historyQuery = (id: string, path: string) =>
     queryFn: () => api.history(id, path),
   });
 
-export const knowledgeStatusQuery = () =>
+/** The search status, with the waiting texts of one agent type. It loads
+ * again while texts wait. */
+export const knowledgeStatusQuery = (kind: string) =>
   queryOptions({
-    queryKey: keys.knowledgeStatus,
-    queryFn: api.knowledgeStatus,
+    queryKey: keys.knowledgeStatus(kind),
+    queryFn: () => api.knowledgeStatus(kind),
+    refetchInterval: (query) =>
+      query.state.data?.pending_embeddings ? 5000 : false,
   });
 
 export const knowledgeSettingsQuery = () =>
