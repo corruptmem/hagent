@@ -16,6 +16,7 @@ const SUMMARY_PATHS: { path: SummaryPath; label: string }[] = [
   { path: "fallback", label: "fallback" },
   { path: "code", label: "code" },
   { path: "conversation", label: "conversation" },
+  { path: "machine", label: "machine" },
   { path: "none", label: "not finished" },
 ];
 

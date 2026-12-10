@@ -126,7 +126,11 @@ async def test_a_chat_run_runs_a_shell_command_and_keeps_the_history(
 ) -> None:
     target = tmp_path / "from-agent"
     fake = FakeChannel(
-        {"models": ["openai/gpt-4o-mini"], "operator_instructions": "Be brief."}
+        {
+            "chat_model": {"key": "openai/gpt-4o-mini", "problem": None},
+            "models": ["openai/gpt-4o-mini", "openai/gpt-5.2"],
+            "operator_instructions": "Be brief.",
+        }
     )
     script = Script(f"echo machine > {target} && cat {target}")
     keys: list[str] = []
@@ -183,13 +187,45 @@ async def test_a_run_without_a_model_is_refused(settings: Settings) -> None:
     response = await _post(server, _input("Hi", "r1"))
     assert response.status_code == 503
     assert "no model" in response.text
+    assert "names no chat model" in response.text
+
+
+async def test_a_chat_model_that_is_not_callable_is_refused_with_its_cause(
+    settings: Settings,
+) -> None:
+    """The agent does not fall back to another model of the list: the
+    operator chose the chat model (TASK-210.12)."""
+    problem = "the provider openai is not set up in this installation"
+    fake = FakeChannel(
+        {
+            "chat_model": {"key": "openai/gpt-5-mini", "problem": problem},
+            "models": ["anthropic/claude-sonnet-5-5"],
+        }
+    )
+    keys: list[str] = []
+
+    def models(key: str) -> FunctionModel:
+        keys.append(key)
+        return FunctionModel(stream_function=Script("true").stream)
+
+    server = Server(settings, http=fake.client(), models=models)
+    response = await _post(server, _input("Hi", "r1"))
+    assert response.status_code == 503
+    assert "no model" in response.text
+    assert "openai/gpt-5-mini" in response.text
+    assert problem in response.text
+    assert keys == []
 
 
 async def test_the_model_setting_wins_over_self(tmp_path: Path) -> None:
     settings = Settings(model="openai/gpt-5.2", state=tmp_path)
-    server = Server(settings, http=FakeChannel({"models": ["x/y"]}).client())
-    assert server.model_key({"models": ["x/y"]}) == "openai/gpt-5.2"
-    assert Server(Settings(), http=httpx2.AsyncClient()).model_key({}) == ""
+    facts = {"chat_model": {"key": "x/y", "problem": None}, "models": ["x/y"]}
+    server = Server(settings, http=FakeChannel(facts).client())
+    assert server.model_key(facts) == ("openai/gpt-5.2", "")
+    plain = Server(Settings(), http=httpx2.AsyncClient())
+    assert plain.model_key(facts) == ("x/y", "")
+    assert plain.model_key({"models": ["x/y"]})[0] == ""
+    assert plain.model_key({})[0] == ""
 
 
 def test_model_keys_pick_the_api_family() -> None:

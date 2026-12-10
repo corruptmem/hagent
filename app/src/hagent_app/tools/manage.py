@@ -648,7 +648,10 @@ class InvocationsArgs(Args):
 
     agent_id: HexId | None = None
     source: ShortText | None = None
-    path: Literal["rule", "agent_turn", "fallback", "code"] | None = None
+    path: (
+        Literal["rule", "agent_turn", "fallback", "code", "conversation", "machine"]
+        | None
+    ) = None
     status: (
         Literal[
             "queued", "running", "ok", "fallback", "error", "cancelled", "coalesced"

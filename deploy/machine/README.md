@@ -114,27 +114,47 @@ sudo systemctl daemon-reload
 sudo systemctl restart hagent
 ```
 
-The drop-in makes two mounts. Each has the same path on the host and in
+The drop-in makes three mounts. Each has the same path on the host and in
 the container:
 
 | Host path | Mode | What the app uses |
 |---|---|---|
-| `/var/lib/incus` | read-only | The admin socket `unix.socket`, and the snapshots of the pool below `storage-pools/machines/`. |
+| `/var/lib/incus` | read-only, not recursive | The admin socket `unix.socket`. |
+| `/var/lib/incus/storage-pools/machines` | read-only | The pool: the snapshots that the export of a version reads (TASK-210.7). |
 | `/var/lib/hagent-machines` | read-write | The machine directory. |
 
 - The drop-in mounts the Incus directory, not the socket file. A restart
   of `incus.socket` (for example at a package update) makes a new socket
   file. A mount of the old file then refuses each connection. The mount
   of the directory shows the new file.
-- The app reads a version from the snapshots for its export (TASK-210.7).
-- The mount uses `rslave`, so a pool mount that Incus makes after the app
-  start also shows in the container.
-- The unit starts after `incus.service`. When Incus stops, the app runs
-  on, and the UI shows the machine harness as unavailable.
+- The mount of the Incus directory is not recursive (`bind`). The option
+  `ro` applies only to the top mount of a bind. A recursive bind brings
+  the mounts below `/var/lib/incus` (the pool and two tmpfs) in
+  read-write. Podman 5.4 has no recursive read-only option. So the pool
+  has its own read-only mount.
+- Each snapshot is a btrfs subvolume, not a mount. So the read-only mount
+  of the pool also shows each snapshot that Incus makes after the app
+  start.
+- The app mounts the pool at its start. The unit pulls in
+  `incus.service` (`Wants=`) and starts after it, because Incus mounts
+  the pool at its own start. When Incus does not start, the app starts,
+  the machine harness is unavailable, and the code agents run on.
 
-If you set `incus_socket` or `pool_dir` to a path outside
-`/var/lib/incus`, or change `root_dir`, change the drop-in to the same
-paths.
+When Incus stops or restarts after the app start:
+
+- The app does not check Incus again. The UI shows the machine harness as
+  available, and each machine operation fails until Incus answers again.
+- When `incus-startup.service` stops while Incus runs, Incus stops each
+  machine. A restart of `incus.socket` (for example at a package update)
+  stops this unit, because the unit requires the socket. The app does not
+  start the machines again. After such a restart, restart the app
+  (`sudo systemctl restart hagent`): the app then starts each enabled
+  machine.
+- When Incus was down at the app start, the machine harness stays
+  unavailable. Restart the app when Incus answers again.
+
+If you set `incus_socket`, `pool` or `pool_dir`, or change `root_dir`,
+change the drop-in to the same paths.
 
 Warning: the admin socket is root on the host. The app container also
 reads all Incus data (the server key, the database and the files of each
@@ -185,7 +205,7 @@ guardrail.
 | `disk_gib` | 10 | Disk limit of the root file system. |
 | `disk_reserve_mib` | 64 | The reserve that the app adds to a full disk, so that the machine can start. |
 | `timeout_seconds` | 120 | The time limit of one Incus operation. |
-| `pool_dir` | `/var/lib/incus/storage-pools/<pool>` | The host path of the pool. The default follows `pool`. `/mnt/broken` and the export use the snapshots below it. It must be below a mount of the drop-in. |
+| `pool_dir` | `/var/lib/incus/storage-pools/<pool>` | The host path of the pool. The default follows `pool`. `/mnt/broken` and the export use the snapshots below it. It must be a read-only mount of the drop-in. |
 | `version_cap_gib` | 10 | The version disk cap of a machine: the sum of the exclusive sizes of its versions. |
 | `versions_scheduled` | 14 | The daily versions that retention keeps. |
 | `versions_agent` | 20 | The agent versions that retention keeps. |

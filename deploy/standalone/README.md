@@ -468,13 +468,14 @@ A machine agent runs in its own Incus system container on the host
 image, the machine directory, the drop-in file and the qgroup check.
 
 The drop-in file `../machine/hagent.container.d-machine.conf` gives the
-app container two host directories. Each has the same path in the
+app container three host directories. Each has the same path in the
 container as on the host, because Incus reads each path that the app
 sends as a host path:
 
 | Host path | Mode | What the app uses |
 |---|---|---|
-| `/var/lib/incus` | read-only | The Incus admin socket `unix.socket` and the snapshots of the pool. |
+| `/var/lib/incus` | read-only, not recursive | The Incus admin socket `unix.socket`. |
+| `/var/lib/incus/storage-pools/machines` | read-only | The pool, with the snapshots that the export of a version reads. |
 | `/var/lib/hagent-machines` | read-write | `opt/` (the source of `/opt/hagent` in each machine) and `channels/<machine>/` (the channel socket of each machine). |
 
 The channel socket of a machine is a UNIX socket in
@@ -482,9 +483,18 @@ The channel socket of a machine is a UNIX socket in
 socket by its host path. So the app makes the socket at the same path as
 the path that it gives to Incus.
 
+The option `ro` applies only to the top mount of a bind. So the drop-in
+mounts the Incus directory without its sub-mounts (`bind`), and mounts
+the pool read-only by itself. `../machine/README.md` (step 5) gives the
+details.
+
 The AppArmor profile of the app allows UNIX sockets and file access, and
 the seccomp profile allows `connect`. Debian has no SELinux, so the
 mounts need no label.
+
+The drop-in mounts host paths of Incus. Podman does not start a
+container when the source of a mount is missing. So when you remove
+Incus from the host, also remove the drop-in, or hagent does not start.
 
 ### The risk of the admin socket (decision D1)
 
@@ -495,8 +505,9 @@ So:
 
 - A fault in the app that lets an agent send its own Incus request gives
   that agent root on the host.
-- The read-only mount of `/var/lib/incus` also shows the Incus server
-  key, the Incus database and the files of each instance to the app. This
+- The read-only mounts of `/var/lib/incus` and the pool also show the
+  Incus server key, the Incus database and the files of each instance to
+  the app. This
   gives no access that the socket does not give.
 - The outer shell writes only the config keys and device types of its
   allowlist (`app/src/hagent_app/machine/allowlist.py`). It never copies

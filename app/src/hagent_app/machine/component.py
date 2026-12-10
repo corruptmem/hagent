@@ -468,22 +468,35 @@ class MachineComponent:
                 return None
         return self._relay
 
-    def _models(self, definition: AgentDefinition) -> list[str]:
-        """The model keys of ``GET /self``: the models that the agent may
-        call now, its chat model first (TASK-210.12). The default agent
-        takes the first key. ``allowed_models`` holds patterns (the
-        default is ``*``), so the list comes from the catalogue, never from
-        the patterns."""
+    def _chat_model(self, agent_id: str, definition: AgentDefinition) -> dict[str, Any]:
+        """The chat model part of ``GET /self``: the chat model of the
+        definition, and ``problem``, the reason why the agent cannot call it
+        now (None when it can). The default agent uses only this model
+        (TASK-210.12)."""
+        chat = definition.models.chat
+        key = f"{chat.provider}/{chat.model}"
         relay = self._model_relay()
         if relay is None:
+            problem: str | None = "the model providers of the app have not started"
+        else:
+            problem = relay.model_problem(key, agent_id)
+        return {"key": key, "problem": problem}
+
+    def _models(self, chat: dict[str, Any]) -> list[str]:
+        """The model keys of ``GET /self``: the models that the agent may
+        call now, its chat model first (TASK-210.12). ``allowed_models``
+        holds patterns (the default is ``*``), so the list comes from the
+        catalogue, never from the patterns. When the agent cannot call its
+        chat model, the list is empty: an agent that takes the first key
+        must not fall back to a model that the operator did not choose."""
+        relay = self._model_relay()
+        if relay is None or chat["problem"] is not None:
             return []
         keys = relay.models(MACHINE.kind)
-        chat = definition.models.chat
-        first = f"{chat.provider}/{chat.model}"
+        first = chat["key"]
         if first in keys:
             keys.remove(first)
-            keys.insert(0, first)
-        return keys
+        return [first, *keys]
 
     async def _budget(self, agent_id: str, daily: float | None) -> dict[str, Any]:
         """The budget part of ``GET /self``."""
@@ -535,13 +548,15 @@ class MachineComponent:
             daily = self._default_budget()
         config = self._config
         machines = self._machines()
+        chat = self._chat_model(agent_id, definition)
         return {
             "name": agent.name,
             "kind": definition.kind,
             "app_version": __version__,
             "operator_instructions": definition.operator_instructions,
             "budget": await self._budget(agent_id, daily),
-            "models": self._models(definition),
+            "chat_model": chat,
+            "models": self._models(chat),
             "limits": {
                 "memory_mib": config.memory_mib,
                 "cpu_percent": config.cpu_percent,
