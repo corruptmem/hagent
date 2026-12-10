@@ -3,7 +3,8 @@
 Status: accepted on 2026-12-09 (TASK-210.2). TASK-210.3 settled details of
 sections 3, 5, 6, 14 and decision D3. TASK-210.15 (2026-12-10) replaced
 AG-UI with messages, the inbox, harness requests and OTel traces
-(sections 5.7, 5.10, 5.11, 7, 13 and 18). The operator has not accepted the
+(sections 5.7, 5.10, 5.11, 7, 13 and 18). The operator decided D4 to D11
+on 2026-12-10 (section 17). The operator has not accepted the other
 TASK-210.15 parts yet.
 
 This document specifies the interface and the rules of the machine
@@ -67,12 +68,15 @@ Sources:
 | Lease | The time for which the inbox gives an item to the agent. The agent acknowledges (acks) the item before the lease ends, or the item comes back. |
 | Turn | The work of the agent for one inbox item, or work that the agent starts itself. One trace ID identifies a turn (section 5.11). |
 | Harness request | A request of the agent to the outer shell to change a limit of the agent, for example more HA scope. The operator decides it (section 5.10). |
+| Partial approval | An approval of a harness request that grants only a part of it: some entities, domains or services, or a lower level. The request state is then `partially_approved` (section 5.10). |
 | OpenTelemetry (OTel) | An open standard for traces, metrics and logs. |
 | Trace | A tree of spans with one trace ID. |
 | Span | One timed step of a trace, with a name, attributes and a parent span. |
 | OTLP | The OpenTelemetry Protocol: the transport of OTel data. OTLP/HTTP sends protobuf or JSON in an HTTP POST. |
 | GenAI conventions | The OTel semantic conventions for model calls, agent runs and tool calls: span names and attributes such as `gen_ai.operation.name`. |
 | Trace context | The W3C header `traceparent`: the trace ID and the parent span ID of a request. |
+| Content address | The SHA-256 hash of the canonical JSON of a value, written `sha256:<64 hex>`. Two equal values have the same content address. |
+| Message store | The store of model messages of one agent, one row for each content address. Spans refer to the messages by content address, so a message that many model calls send is stored once (section 5.11.2). |
 
 ## 2. Overview
 
@@ -845,7 +849,7 @@ the management routes and what the UI shows.
 | `question` | `null` when `choices` is `null`. Else `{"state": "open" | "answered" | "expired" | "withdrawn", "answer": null | {"choice": "<id>", "text": "<optional text>", "user_id": "<HA user ID or null>", "at": "<time>"}}`. |
 | `pin` | `null`, or the pin of the message: `{"id": "<32 hex>", "open": true}`. |
 | `notify` | `null`, `normal` or `critical` (section 5.7.5). |
-| `notice` | What the app did with the notice: `none`, `sent`, `limited` (the runaway limit held it back), `downgraded` (`critical` went out as `normal`, section 5.7.5). |
+| `notice` | What the app did with the notice: `none`, `sent`, `limited` (the runaway limit held it back), `downgraded` (`critical` went out as `normal`, because `machine.notify_critical` is off, section 5.7.5). |
 | `expires_at` | The time at which an open question expires, or `null`. |
 | `trace` | The trace context of the request that posted the message (header `traceparent`), or `null`. |
 | `attachments` | 0 to 10 file references (section 5.7.8). |
@@ -981,10 +985,11 @@ setting `pin_notify` (`pins/notify.py`, `pins/phones.py`).
     for a message with no pin.
   - The `services` targets get the normal notice.
 - A critical notice needs the new definition field
-  `machine.notify_critical: true` (TASK-210.16 adds it) (default false, decision D4 of section
-  17). Without it, and above 3 critical notices for each agent in one
-  hour or 10 in one day, the notice goes out as `normal` and `notice` is
-  `downgraded`. The normal limit still applies.
+  `machine.notify_critical: true`. TASK-210.16 adds the field. Its
+  default is false (decision D4 of section 17). The operator turns it on
+  for each agent. Without it, the notice goes out as `normal`, and
+  `notice` is `downgraded`. Critical notices have no limit of their own.
+  They count against the runaway limit of 10 notices in one hour above.
 - A notice never fails the post. A send problem goes to the log, as for
   pins.
 
@@ -1030,7 +1035,7 @@ Kinds:
 | `trigger` | `schedule`, `event`, `review` or `input` | `trigger` (the caller data of the router: `trigger`, `schedule`, `subscription`, `review` or `input`), `data`, `count`, `first_at`, `last_at` | a trigger of the agent (section 7.1) |
 | `peer` | `peer` | `sender` (`{"agent_id", "name"}`), `text` (at most 4000 characters) | a peer message when the agent has no `a2a` port |
 | `wake` | `revert` or `app` | `event` (`reverted` or `definition_changed`) and its fields (section 11) | the app |
-| `request_decision` | `request` | `request_id`, `decision` (`approved`, `denied` or `expired`), `note` or `null`, `version` (the new definition version, or `null`) | a decision of a harness request (section 5.10) |
+| `request_decision` | `request` | `request_id`, `decision` (`approved`, `partially_approved`, `denied` or `expired`), `note` or `null`, `version` (the new definition version, or `null`), `granted` and `not_granted` (as `decision` of the request, section 5.10) | a decision of a harness request (section 5.10) |
 
 Data, not instructions: `text` of an operator message is the text of the
 operator. `text` of a peer item is text of another agent, and `sender`
@@ -1288,6 +1293,7 @@ definition view. `app/tests/test_machine_fields.py` proves each read.
 | `budget.daily_usd` | The meter, for each model call of the channel. `GET /self` gives it in `budget.daily_usd`. |
 | `concurrency.*` | The router: the queue of the agent. |
 | `on_failure.*` | The router: the result of an invocation that the machine cannot take (section 7.1). |
+| `machine.notify_critical` | The pin notifier: a critical notice goes out as critical only when it is true (section 5.7.5). TASK-210.16 adds the field. |
 
 The operator instructions have their own control. The machine harness
 does not take `scheduling`, `tool_results` or `models.cache_lifetime`:
@@ -1325,7 +1331,9 @@ Request object:
  "decision": null}
 ```
 
-- `state` is `open`, `approved`, `denied`, `expired` or `withdrawn`.
+- `state` is `open`, `approved`, `partially_approved`, `denied`,
+  `expired` or `withdrawn`. `partially_approved` means that the operator
+  granted a part of the request (below).
 - `reason` is model text, 1 to 2000 characters.
 - `ha.level` is the level that the request needs: `read` or `control`.
   It must be `control` when `ha.control` is not empty. The app raises the
@@ -1339,7 +1347,13 @@ Request object:
 - `message_id` is the chat message of the request (below).
 - `decision` is `null`, or `{"by": "<HA user ID or operator>", "at":
   "<time>", "note": "<text or null>", "version": <definition version or
-  null>}`.
+  null>, "granted": <ha or null>, "not_granted": <ha or null>}`.
+  `granted` and `not_granted` have the shape of `ha`. For `approved`,
+  `granted` is the whole request and `not_granted` has empty lists. For
+  `partially_approved`, `granted` is the part that the operator approved,
+  and `not_granted` is the rest of the request. Its `level` is the
+  requested level when the operator lowered the level, else `null`. For
+  `denied` and `expired`, both are `null`.
 
 Routes:
 
@@ -1405,21 +1419,53 @@ The chat and the decision:
   The card shows the grant, not the request text: what the agent will
   read, what it will control, the services, the level change, and each
   entity that a level rise makes controllable.
+- **Partial approval** (decision D8). The default is the whole request:
+  the operator approves all of it or denies all of it. The operator can
+  also expand the card and approve a subset: a part of the entities,
+  domains and services, and a lower level. The approve route then takes
+  `subset`, an object with the shape of `ha` (section 18.1). Rules:
+  - Each entity and domain of `subset.read` is in `ha.read` or in
+    `ha.control`. Read access is a part of control access, so the
+    operator can grant a requested control entity for read only.
+  - Each entity and domain of `subset.control` is in `ha.control`.
+  - Each service of `subset.services` is in `ha.services`.
+  - `subset.level` is `read` or `control`, and not higher than
+    `ha.level`. It must be `control` when `subset.control` is not empty.
+  - At least one entity, domain or service is in the subset. To grant
+    nothing, the operator denies the request.
+  - A subset that breaks a rule fails with 400 `bad_request`, and the
+    request stays open. The error names the first part that is not in
+    the request.
+  - The app maps the subset onto the current definition with the grant
+    rules above, in place of the whole request. So `newly_controllable`
+    comes from `subset.level`. A `ha.read` domain that has no place at
+    `control` does not block a partial approval when the operator leaves
+    it out.
+  - A subset that holds the whole request at the requested level is a
+    full approval: the state is `approved`.
 - **Approve.** The app saves the grant as a new definition version
-  through the normal definition save, with the author `operator` and the
-  note "harness request req-<ID>". So the normal rules apply: the
-  validation, the machine version before a definition change (section
-  11.1) and the clear of the scope cache (section 5.2). When the save
-  fails the validation, the request stays open and the operator gets the
-  error.
+  through the normal definition save, with the author `operator`. A
+  partial grant goes through the same save. The note of the version is
+  "harness request req-<ID>" for a full approval, and "harness request
+  req-<ID>, partly approved: granted <n> of <m> parts" for a partial
+  approval. A part is one entity, domain or service, or the level. The
+  request object holds the full lists of `granted` and `not_granted`,
+  so the note stays short. The normal rules apply: the validation, the
+  machine version before a definition change (section 11.1) and the
+  clear of the scope cache (section 5.2). When the save fails the
+  validation, the request stays open and the operator gets the error.
+- **The status for the agent.** `GET /requests/<id>` and the
+  `request_decision` item show `approved` or `partially_approved`, with
+  `granted` and `not_granted`. A decided request is final. The agent can
+  make a new request for a part that it did not get. The normal request
+  limits apply.
 - **Deny.** The app changes nothing.
-- Both decisions unpin the pin and put a `request_decision` item into the
+- Each decision unpins the pin and puts a `request_decision` item into the
   inbox. The operator can add a note of at most 2000 characters. The
   note goes into the item.
 - **Expiry.** An open request expires after 7 days. The app unpins it and
   puts a `request_decision` item with `expired` into the inbox.
-- The operator approves the whole request or denies it. The operator can
-  change the scope in the definition at any time.
+- The operator can change the scope in the definition at any time.
 
 Later kinds (not in the first version): egress hosts, the daily budget,
 the machine limits. Each new kind is a change of this document.
@@ -1472,8 +1518,9 @@ For each span: the trace ID, the span ID, the parent span ID, the name
 and the links (at most 16). For each request: the resource attributes
 (for example `service.name`) and the instrumentation scope name.
 
-- Each attribute value is cut to 8 KiB. A span keeps at most 128
-  attributes. A span is at most 64 KiB in the store. The app cuts the
+- Each attribute value is cut to 8 KiB, except the model content
+  (below). A span keeps at most 128 attributes. A span is at most 64 KiB
+  in the store. The app cuts the
   largest values first and adds the attribute `hagent.truncated: true`.
 - The app stores the agent from the host endpoint (section 3.1). A
   resource or span attribute that names an agent is stored as data. It
@@ -1483,15 +1530,67 @@ and the links (at most 16). For each request: the resource attributes
 - A span with the same trace ID and span ID as a stored span replaces it.
   So an exporter retry does not double a span.
 
+**Model content** (decision D9). The app keeps the full model input and
+output. It does not cut them. Each model call of a turn sends the history
+of the turn again, so the app stores each model message once, in the
+message store of the agent (section 1, "Message store").
+
+- **Attributes.** These attributes hold model content:
+  `gen_ai.input.messages`, `gen_ai.output.messages` and
+  `gen_ai.system_instructions`. The GenAI conventions give each one as a
+  JSON array: of messages, or of instruction parts. Each array element
+  is one stored item. The last attribute is an addition of this spec to
+  decision D9: the system instructions are long, and each model call
+  sends them again.
+- **Content address.** The address of an item is `sha256:` and the
+  lowercase hex SHA-256 of its canonical JSON: UTF-8, keys sorted, no
+  whitespace, no ASCII escapes (Python `json.dumps(item, sort_keys=True,
+  separators=(",", ":"), ensure_ascii=False)`).
+- **Store.** One row for each agent and address: the address, the
+  canonical JSON and its size. The store is per agent. Two agents never
+  share a row, so one agent cannot learn what another agent sent, and a
+  delete stays inside one agent.
+- **References in the span.** In place of the attribute, the app stores
+  an array of addresses, in the order of the elements:
+  `hagent.refs.input_messages`, `hagent.refs.output_messages` and
+  `hagent.refs.system_instructions`. Example:
+  `"hagent.refs.input_messages": ["sha256:9f2c…", "sha256:41ab…"]`. The
+  app drops each attribute with one of these names that the agent sends.
+- **Write.** The app writes the items, the span and its references in
+  one transaction. An item that the store already holds adds no row.
+- **Other forms.** A value of these attributes that is not a JSON array
+  stays a normal attribute, with the 8 KiB cut.
+- **Size rules.** The 8 KiB cut, the 128 attributes and the 64 KiB span
+  limit apply to the span without the stored items. A reference array
+  holds at most 10,000 addresses; the app cuts the rest and adds
+  `hagent.truncated: true`. No item has a size limit of its own. The
+  request body limit (32 MiB) and the store limits of section 5.11.3
+  bound it.
+- **Rebuild.** The trace route (section 18.1) returns the spans with
+  their reference arrays, and one map `messages` from each address of
+  the trace to its item. The trace view rebuilds the full list of a
+  model call from the addresses, in order. Each item is in the answer
+  once, also when 20 model calls refer to it. An address that the store
+  no longer holds shows as "removed".
+
 #### 5.11.3 Limits and retention
 
 | Limit | Default | When it is hit |
 |---|---|---|
 | Spans of one request | 5000 | The rest of the request is dropped and counted. |
 | Spans of one agent | 50,000 in one hour, 200,000 in one day | Dropped and counted. |
-| Stored span data of one agent | 256 MiB | The app deletes the oldest traces of the agent first. |
-| Stored span data of the install | 2 GiB | The app deletes the oldest traces of the install first. |
+| Stored span data of one agent | 256 MiB: the spans and the message store of the agent together | The app deletes the oldest traces of the agent first. |
+| Stored span data of the install | 2 GiB: the spans and the message stores of all agents together | The app deletes the oldest traces of the install first. |
 | Retention | 7 days | The hourly task deletes older spans. |
+
+The message store follows the spans. The app keeps one reference row for
+each span and address. When the app deletes a span (for the retention,
+for a limit, or for a replace), it deletes its reference rows. Then it
+deletes each item of the agent that no kept span refers to, in the same
+transaction. An item counts once in the size of the agent, however many
+spans refer to it. For a size limit, the app deletes the oldest trace,
+then the items that lost their last reference, and then checks the size
+again.
 
 The machine harness settings hold the values (`trace_retention_days`, 1
 to 90, and the limits). TASK-210.18 adds these settings. Each limit only stops a runaway. Report shows the
@@ -1535,7 +1634,7 @@ agent and tool spans:
 | `gen_ai.request.model`, `gen_ai.response.model`, `gen_ai.provider.name` | the model |
 | `gen_ai.tool.name`, `gen_ai.tool.call.id` | the tool |
 | `gen_ai.tool.call.arguments`, `gen_ai.tool.call.result` (Pydantic AI) | the tool input and output |
-| `gen_ai.input.messages`, `gen_ai.output.messages`, `gen_ai.system_instructions` | the model input and output, folded |
+| `gen_ai.input.messages`, `gen_ai.output.messages`, `gen_ai.system_instructions` | the model input and output, folded, in full. The app stores them as references (section 5.11.2). |
 | `gen_ai.usage.input_tokens`, `gen_ai.usage.output_tokens`, `gen_ai.aggregated_usage.*` (Pydantic AI) | tokens "reported by the agent" |
 
 - The conventions are still Development. They moved out of the core
@@ -1617,13 +1716,13 @@ reports an error. The outer shell reads the state after a stop error.
 | Pins | 20 open | pin service | `rate_limited` |
 | Drafts | 20 at the same time | message service | `rate_limited` |
 | Steps | 600 in one hour | message service | `rate_limited` |
-| Notices | 10 in one hour; critical: 3 in one hour, 10 in one day | pin notifier | the message posts; `notice` is `limited` or `downgraded` |
+| Notices | 10 in one hour, all kinds together | pin notifier | the message posts; `notice` is `limited` |
 | Inbox items waiting | 1000 queued or leased | inbox | trigger and peer items are dropped and counted; other kinds fail with `inbox_full` |
 | Waiting inbox reads | 4 | channel server | `rate_limited` |
 | Harness requests | 10 open, 30 new in 24 hours | request service | `rate_limited` |
 | Spans | 5000 for each request; 50,000 in one hour, 200,000 in one day | trace service | dropped and counted, `200` with `partialSuccess` |
 | Files | 25 MiB each, 10 on one message, 1 GiB for each agent, 10 GiB for the install, 120 agent uploads in one hour | file store | `too_large`, `bad_request`, `rate_limited` |
-| Stored spans | 256 MiB for each agent, 2 GiB for the install, 7 days | trace service | the oldest traces go first |
+| Stored spans | 256 MiB for each agent, 2 GiB for the install (spans and message stores together), 7 days | trace service | the oldest traces go first, then the model messages that no kept span refers to |
 | A2A sends | `peers.max_per_hour` for each pair | peer service | `peer_rate_limit` |
 | Egress | 1 GiB a day | egress proxy | `egress_denied` with HTTP 429 |
 
@@ -1710,6 +1809,13 @@ The modes `agui` and `mcp` of the first spec are removed (ADR
 `bad_request` after TASK-210.16. TASK-210.16 removes each declared port
 of these modes and its proxy device at the first start of a machine.
 
+TASK-210.16 does not remove the MCP Apps view code:
+`GET api/agents/{id}/machine/view`, `POST api/agents/{id}/machine/mcp`,
+the `/view-proxy` page and the view frame of the UI. That code stays
+until the later decision on rich views. A separate task removes it
+(decision D5, section 17). Without an `mcp` port, the view code has
+nothing to show.
+
 | Mode | Who calls it | Path in the app | Opt-in | Rules |
 |---|---|---|---|---|
 | `ui` | The operator, in a frame of the agent view | the sandbox origin of the agent, `/<name>/...` | none | Section 9 rules for agent content. The UI shows the port as a tab or a link. |
@@ -1746,7 +1852,8 @@ could call the management API as the operator.
   agent cannot read the ports of another agent. A `ui` page can call its
   own `api` and `ui` ports with normal same-origin requests.
 - **The sandbox origin serves:** the `ui` and `api` ports of its agent
-  (TASK-210.6).
+  (TASK-210.6), and the proxy page `/view-proxy` until the task of
+  decision D5 removes it.
 - **Origin check.** The management API refuses each request that has an
   `Origin` header that is not the origin of the UI. A request that
   changes data must have an `Origin` header or the header
@@ -1763,16 +1870,17 @@ could call the management API as the operator.
   mode is removed with AG-UI, because the views came to the chat as
   AG-UI events. ADR 2026-12-10 leaves the carrier of rich views to a
   later decision, probably a view attached to a message. Until then the
-  chat shows no view. Decision D5 (section 17) names the task that
-  removes the view code.
+  chat shows no view. The view code stays until that decision. A
+  separate task removes it, not TASK-210.16 (decision D5, section 17).
 
 ### 9.1 As built in TASK-210.5
 
 TASK-210.5 built the views and the Origin check. The Origin check, the
 sandbox port, "Publish the range" and the browser check stay. The other
-points describe the MCP Apps views and the AG-UI run records. They are
-history: the code goes with TASK-210.16 (AG-UI run records) and with the
-task of decision D5 (views). These points differ from the rules above, or
+points describe the MCP Apps views and the AG-UI run records. TASK-210.16
+removes the AG-UI run records. The view code stays until the later
+decision on rich views, and a separate task removes it (decision D5).
+These points differ from the rules above, or
 add to them:
 
 - **The event of a view.** Pydantic AI 2.80 sends one
@@ -2065,7 +2173,7 @@ shows them, but no cost, budget, audit or security value comes from them.
 | Message | the message object (section 5.7.1) | Chat |
 | Inbox item | the item (section 5.7.6), each lease and the ack | Chat (dividers); Report: turns |
 | Harness request | the request object and its decision (section 5.10) | Chat; Report; audit log |
-| Span | the span data of section 5.11.2 | Trace view, labelled "reported by the agent" |
+| Span | the span data of section 5.11.2, with the model content in the message store of the agent | Trace view, labelled "reported by the agent" |
 | A2A call | time, sender, receiver, method, peer check result, task ID | Report; timelines of both agents |
 | Egress request | time, host, port, allowed or denied, bytes | Report: turn trace and a list for each day |
 | Port call | time, port, mode, method, path, status, bytes | Report |
@@ -2256,71 +2364,98 @@ Decided on 2026-12-09:
   app watches the fill of the thin pool, because a full pool stops all
   machines.
 
-Open since TASK-210.15 (2026-12-10). The spec follows the recommended
-option of each.
+Decided on 2026-12-10 (TASK-210.15). The operator decided D4, D5, D8
+and D9, and accepted the recommendation of this spec for D6, D7, D10 and
+D11:
 
-**D4. Critical notices.**
+- D4: a per-agent opt-in, with no rate limits of its own.
+- D5: a separate task removes the MCP Apps view code, not TASK-210.16.
+- D6: option (a), lease and ack. Accepted by the operator, 2026-12-10.
+- D7: option (a), long poll only. Accepted by the operator, 2026-12-10.
+- D8: approve all or deny all by default, with a partial approval.
+- D9: the full model content, de-duplicated in a message store.
+- D10: option (a), the invocation ends at the ack. Accepted by the
+  operator, 2026-12-10.
+- D11: option (a), a gap of 30 minutes. Accepted by the operator,
+  2026-12-10.
 
-- (a) Recommended. A critical notice needs the definition field
-  `machine.notify_critical` (default false), and a limit of 3 in one hour
-  and 10 in one day. Reason: a critical notice passes Do Not Disturb, and
-  model text decides when to send it.
-- (b) Each agent may send critical notices within the limits.
+**D4. Critical notices.** Decided.
 
-**D5. The task that removes the MCP Apps view code.**
+A critical notice needs the definition field `machine.notify_critical`.
+Its default is false. The operator turns it on for each agent. Without
+it, a critical notice goes out as a normal notice, and `notice` is
+`downgraded`. Critical notices have no rate limit of their own. They
+count against the runaway limit of all notices (10 in one hour). Reason
+for the opt-in: a critical notice passes Do Not Disturb, and model text
+decides when to send it (section 5.7.5).
 
-TASK-210.16 AC 5 removes the AG-UI parts only. With the `mcp` mode gone,
-`GET api/agents/{id}/machine/view`, `POST api/agents/{id}/machine/mcp`,
-the `/view-proxy` page and the view frame of the UI have nothing to show.
-The sandbox origin listener stays for the `ui` and `api` ports
-(TASK-210.6).
+**D5. The task that removes the MCP Apps view code.** Decided.
 
-- (a) Recommended. Add the removal to TASK-210.16, which removes the
-  AG-UI events that carried the views.
-- (b) A new task removes them, when the rich view decision comes.
+The view code is `GET api/agents/{id}/machine/view`,
+`POST api/agents/{id}/machine/mcp`, the `/view-proxy` page and the view
+frame of the UI. It is not in TASK-210.16. It stays until the later
+decision on rich views. A separate backlog task tracks its removal. The
+sandbox origin listener stays for the `ui` and `api` ports (TASK-210.6).
+TASK-210.16 still removes the AG-UI parts and the `agui` and `mcp` port
+modes (section 8). Without an `mcp` port, the view code has nothing to
+show.
 
-**D6. Delivery of inbox items.**
+**D6. Delivery of inbox items.** Option (a), accepted by the operator,
+2026-12-10.
 
-- (a) Recommended. Lease and ack (section 5.7.6): an item that the agent
-  does not ack comes back. No item is lost when the agent stops during a
-  turn.
-- (b) Ack at read: each read acks its items. Simpler for the agent, but
-  an item is lost when the agent stops before it handles the item.
+- (a) Lease and ack (section 5.7.6): an item that the agent does not ack
+  comes back. No item is lost when the agent stops during a turn.
+- (b) Not chosen. Ack at read: each read acks its items. An item is lost
+  when the agent stops before it handles the item.
 
-**D7. How the agent reads the inbox.**
+**D7. How the agent reads the inbox.** Option (a), accepted by the
+operator, 2026-12-10.
 
-- (a) Recommended. Long poll only (`wait` up to 60 s). It works with any
-  HTTP client, and one request gives the lease.
-- (b) Long poll and an SSE stream. A stream saves requests, but it needs
-  a lease and an ack for each streamed item, and a client that reads SSE.
+- (a) Long poll only (`wait` up to 60 s). It works with any HTTP client,
+  and one request gives the lease.
+- (b) Not chosen. Long poll and an SSE stream. A stream needs a lease and
+  an ack for each streamed item, and a client that reads SSE.
 
-**D8. Approval of a harness request.**
+**D8. Approval of a harness request.** Decided.
 
-- (a) Recommended. The operator approves the whole request or denies it,
-  with a note. The operator changes the definition for a part.
-- (b) The operator approves a part (checkboxes in the card).
+The default is approve all or deny all, with an optional note. The
+operator can also expand the request card and approve a subset: a part
+of the entities, domains and services, and a lower level (section 5.10,
+"Partial approval").
 
-**D9. Model content in spans.**
+- The approve route takes an optional `subset` (section 18.1). A subset
+  that is not a subset of the request fails with 400 `bad_request`.
+- A partial grant goes through the normal definition save.
+- The saved definition version and the card show what the operator
+  granted and what not.
+- The status of the request for the agent is `approved` or
+  `partially_approved`, with `granted` and `not_granted`.
 
-- (a) Recommended. The app stores `gen_ai.input.messages` and
-  `gen_ai.output.messages`, cut to 8 KiB each, for 7 days. The operator
-  sees what the model saw. The data stays in the app.
-- (b) The default agent sets `include_content=False`, and the trace view
-  shows only names, times and tokens.
+**D9. Model content in spans.** Decided.
 
-**D10. The end of a chat invocation.**
+The app keeps the full input and output messages, with no 8 KiB cut. It
+stores each message once, by its content address, in the message store
+of the agent. A span refers to its messages by address. The message
+store counts in the 256 MiB limit of the agent. A message goes when no
+kept span refers to it. The retention stays 7 days. Section 5.11.2 gives
+the store, the reference shape and the rebuild in the trace view.
 
-- (a) Recommended. The chat invocation ends when the agent acks the
-  item, with the first answering message as its reply (section 7.1).
-- (b) The invocation ends at the first answering message. An agent that
-  answers with no `in_reply_to` then leaves the invocation open until
-  the item fails.
+**D10. The end of a chat invocation.** Option (a), accepted by the
+operator, 2026-12-10.
 
-**D11. The gap before a cause divider.**
+- (a) The chat invocation ends when the agent acks the item, with the
+  first answering message as its reply (section 7.1).
+- (b) Not chosen. The invocation ends at the first answering message. An
+  agent that answers with no `in_reply_to` then leaves the invocation
+  open until the item fails.
 
-- (a) Recommended. 30 minutes since the last entry of the chat.
-- (b) A divider before each turn that an operator message did not cause.
-  The chat then shows many lines for an agent with a frequent schedule.
+**D11. The gap before a cause divider.** Option (a), accepted by the
+operator, 2026-12-10.
+
+- (a) 30 minutes since the last entry of the chat (section 18.3).
+- (b) Not chosen. A divider before each turn that an operator message did
+  not cause. The chat then shows many lines for an agent with a frequent
+  schedule.
 
 ## 18. Management routes and the chat view (TASK-210.16, TASK-210.17, TASK-210.18)
 
@@ -2349,24 +2484,27 @@ of another harness.
 | Route | Body | Response |
 |---|---|---|
 | `GET api/agents/{id}/machine/requests?state=<open or all>` | none | `200` with `{"requests": [<request with "entities" and "grant">]}` |
-| `POST api/agents/{id}/machine/requests/{request_id}/approve` | `{"note": "<optional>"}` | `200` with `<request>` and the new definition version. 409 `conflict` (not open); 422 `definition_invalid` (the merge fails the validation; the request stays open). |
+| `POST api/agents/{id}/machine/requests/{request_id}/approve` | `{"note": "<optional>", "subset": <optional, shape of ha>, "dry_run": <optional, default false>}` | `200` with `<request>` and the new definition version. Without `subset`, the app grants the whole request. With `subset`, it grants that part (section 5.10, "Partial approval"); the state is `partially_approved`, or `approved` when the subset holds the whole request. With `dry_run: true`, the app saves nothing and returns `{"grant"}` for the subset, so the card can show the grant of a selection. 400 `bad_request` (the subset is empty or not a subset of the request); 409 `conflict` (not open); 422 `definition_invalid` (the merge fails the validation; the request stays open). |
 | `POST api/agents/{id}/machine/requests/{request_id}/deny` | `{"note": "<optional>"}` | `200` with `<request>`. 409 `conflict`. |
 
 The UI form of a request adds `entities`: for each requested entity, the
 entity ID, the friendly name and `known` (HA knows it). It also adds
 `grant`: `{"level_from", "level_to", "scope_add", "inputs_add",
-"services_add", "newly_controllable"}`, the changes that an approval
-makes now (section 5.10). The channel never returns these fields.
+"services_add", "newly_controllable"}`, the changes that an approval of
+the whole request makes now (section 5.10). A decided request keeps
+`decision.granted` and `decision.not_granted`. The channel never returns
+`entities` and `grant`.
 
 **Traces (TASK-210.18).**
 
 | Route | Body | Response |
 |---|---|---|
 | `GET api/agents/{id}/machine/turns/{trace_id}` | none | `200` with `<turn>` (section 18.2) |
-| `GET api/inspect/traces/{trace_id}?agent_id=<id>` | none | `200` with `{"trace_id", "agent_id", "spans": [<span>], "records": [<app record>], "dropped": <count>}`: the spans as a tree (each span has `children`), and the app records linked by span ID. 404 `trace_not_found`. |
+| `GET api/inspect/traces/{trace_id}?agent_id=<id>` | none | `200` with `{"trace_id", "agent_id", "spans": [<span>], "messages": {"sha256:<hex>": <item>}, "records": [<app record>], "dropped": <count>}`: the spans as a tree (each span has `children`), the model content of the trace once for each address (section 5.11.2), and the app records linked by span ID. 404 `trace_not_found`. |
 
 A `<span>` has `span_id`, `parent_span_id`, `name`, `kind`, `start`,
-`end`, `status`, `attributes`, `events`, `type` (from
+`end`, `status`, `attributes` (with the `hagent.refs.*` arrays of section
+5.11.2 in place of the model content), `events`, `type` (from
 `gen_ai.operation.name`, else `span`), `reported: true` and
 `children`. An app span (an inbox item) has `reported: false`.
 
@@ -2413,8 +2551,8 @@ where a point says otherwise:
 - **Dividers.** When the agent wakes for a cause other than an operator
   message (a schedule, an event, a trigger, a peer, a revert, the app), and
   more than 30 minutes passed since the last entry, the chat shows a thin
-  divider with `cause_text` in small text. The gap of 30 minutes is a
-  default of this spec, not an operator decision (decision D11). Without the gap, the chat
+  divider with `cause_text` in small text. The operator accepted the gap
+  of 30 minutes on 2026-12-10 (decision D11). Without the gap, the chat
   shows no divider.
 - **Drafts** show their text as it grows, at most one update each second.
   A cut draft shows the mark "cut".
@@ -2426,8 +2564,12 @@ where a point says otherwise:
 - **Harness requests** show as an app card: an app title, the reason of
   the agent (marked as agent text), the requested entities with their
   friendly names (an entity that HA does not know is marked), the
-  services, and Approve and Deny with an optional note. A decided card
-  shows the decision.
+  services, and Approve and Deny with an optional note. Approve grants
+  the whole request. The operator can expand the card: each entity,
+  domain and service then has a checkbox, and the level has a choice.
+  The card shows the grant of the selection, and the button reads
+  "Approve selected" (decision D8). A decided card shows the decision,
+  what the operator granted and what not.
 - **Pins.** The pinned bar shows the open pins, questions and requests of
   the agent, as for code agents.
 - **Failed items.** An operator message whose item failed shows "The
@@ -2442,7 +2584,8 @@ where a point says otherwise:
 
 The trace view (TASK-210.18) shows the span tree of one trace. Each span
 shows its name, its type and its time. Model spans show the model, the
-folded input and output, and the token counts reported by the agent. App
+folded input and output in full (rebuilt from the message store,
+section 5.11.2), and the token counts reported by the agent. App
 records under a span show their own values: the cost of a model call,
 the scope decision of an HA call. A banner says that the spans come from
 the agent and are not checked.
