@@ -55,7 +55,8 @@ import tarfile
 import tempfile
 import textwrap
 from collections.abc import AsyncIterator
-from dataclasses import dataclass
+from contextlib import asynccontextmanager
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
@@ -650,6 +651,50 @@ async def test_stock_sdks_and_pydantic_ai_work_with_only_a_base_url(
     assert all(r["status"] != "ok" for r in rows[4:])
 
 
+async def test_a_full_disk_stops_writes_and_gets_the_reserve(live: Live) -> None:
+    """This test must run before a test that removes a version or a machine.
+    The btrfs quota of the whole pool does not hold while its qgroups are
+    inconsistent, and the revert test leaves them so (design-machine D3,
+    TASK-210.8). The host timer repairs this state each hour."""
+    found = await asyncio.to_thread(
+        subprocess.run,
+        ["/usr/bin/btrfs", "qgroup", "show", live.config.pool_dir],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert "inconsistent" not in found.stderr, (
+        "the qgroups of the pool were inconsistent before this test: run"
+        " 'btrfs quota rescan -w' on the pool, or wait for the host timer"
+    )
+    code, _, err = await sh(
+        live,
+        f"dd if=/dev/urandom of=/root/fill bs=1M count={(DISK_GIB + 1) * 1024} "
+        "status=none",
+    )
+    assert code != 0
+    # Incus writes the exec output log into the volume of the instance
+    # (containers/<name>/exec-output), so a full volume can cut the
+    # message of dd after its first bytes.
+    assert "quota" in err.lower() or "space" in err.lower() or err.startswith("dd:")
+    await live.machines.stop(AGENT)
+    result = await live.machines.start(AGENT)
+    assert await live.machines.state(AGENT) == "running"
+    await _wait_running(live)
+    data = await live.incus.instance(live.machine.name)
+    # The patch kept each device of the outer shell, and the forwarded
+    # port of the AG-UI test (TASK-210.5).
+    devices = set(data["devices"])
+    fixed = {"root", "hagent-opt", "hagent-meta", "hagent-channel"}
+    assert fixed <= devices
+    assert devices - fixed <= set(PORT_DEVICES)
+    # A full btrfs volume cannot start: Incus writes backup.yaml into it.
+    assert result.grew
+    reserve = live.config.root_size_bytes(reserve=True)
+    assert data["devices"]["root"]["size"] == f"{reserve}B"
+    await sh(live, "rm -f /root/fill")
+
+
 async def test_a_revert_shows_the_broken_version_at_mnt_broken(
     live: Live,
 ) -> None:
@@ -822,10 +867,11 @@ async def _take_metadata_away(live: Live, script: str) -> None:
 
 
 async def _restart(live: Live) -> None:
-    await live.machines.stop(AGENT)
-    await live.machines.start(AGENT)
+    agent_id = live.machine.agent_id
+    await live.machines.stop(agent_id)
+    await live.machines.start(agent_id)
     await _wait_running(live)
-    assert await live.machines.state(AGENT) == "running"
+    assert await live.machines.state(agent_id) == "running"
     code, _, err = await sh(live, "curl -s -f http://127.0.0.1:3180/self")
     assert code == 0, err
 
@@ -843,8 +889,28 @@ async def _bring_metadata_back(live: Live) -> None:
 
 
 async def _write_brief(live: Live) -> None:
-    folder = live.machines.prepare_metadata(AGENT)
+    folder = live.machines.prepare_metadata(live.machine.agent_id)
     await asyncio.to_thread(write_set, folder, {"brief.md": "one"})
+
+
+@asynccontextmanager
+async def _second_machine(live: Live) -> AsyncIterator[Live]:
+    """A machine of its own, for a test that can break the start. The
+    shared machine stays good for the later tests."""
+    agent_id = "inttest2"
+    try:
+        machine = await live.machines.provision(agent_id)
+        await live.channel.open(
+            agent_id, Path(machine.paths.channel_socket), machine.idmap_base
+        )
+        other = replace(live, machine=machine)
+        await _write_brief(other)
+        await live.machines.start(agent_id)
+        await _wait_running(other)
+        yield other
+    finally:
+        await live.channel.close(agent_id)
+        await live.machines.remove(agent_id)
 
 
 async def test_a_running_machine_gets_the_metadata_directory(live: Live) -> None:
@@ -891,18 +957,38 @@ async def test_a_file_at_hagent_after_an_unmount_does_not_stop_the_machine(
     live: Live,
 ) -> None:
     """TASK-210.21, review S2. Root in the machine unmounts ``/hagent`` and
-    puts a file there. The next start works, if necessary without the
-    directory."""
-    await _write_brief(live)
-    try:
+    puts a file there. LXC cannot mount a directory on a file, so the start
+    with the device fails. The app starts the machine without it."""
+    async with _second_machine(live) as other:
+        name, agent_id = other.machine.name, other.machine.agent_id
+        assert await sh(other, "cat /hagent/brief.md") == (0, "one", "")
         code, _, err = await sh(
-            live, "umount /hagent && rmdir /hagent && echo mine > /hagent"
+            other, "umount /hagent && rmdir /hagent && echo mine > /hagent"
         )
-        # The kernel can refuse the unmount. Then no file gets there.
-        print(f"unmount and file: exit code {code} {err}")
-        await _restart(live)
-    finally:
-        await _bring_metadata_back(live)
+        assert code == 0, err
+        await _restart(other)
+        assert await sh(other, "cat /hagent") == (0, "mine\n", "")
+        assert META_DEVICE not in (await live.incus.instance(name))["devices"]
+        # The next start works too. After root removes the file, the app
+        # adds the directory again.
+        await _restart(other)
+        code, _, err = await sh(other, "rm /hagent")
+        assert code == 0, err
+        assert await live.machines.mount_metadata(agent_id)
+        assert await sh(other, "cat /hagent/brief.md") == (0, "one", "")
+        await _restart(other)
+        assert await sh(other, "cat /hagent/brief.md") == (0, "one", "")
+
+
+async def test_a_symlink_at_hagent_after_an_unmount_does_not_stop_the_machine(
+    live: Live,
+) -> None:
+    async with _second_machine(live) as other:
+        code, _, err = await sh(
+            other, "umount /hagent && rmdir /hagent && ln -s /nowhere /hagent"
+        )
+        assert code == 0, err
+        await _restart(other)
 
 
 async def test_no_app_secret_is_visible(live: Live) -> None:
@@ -976,35 +1062,6 @@ async def test_limits_stop_a_runaway_without_effect_on_the_app(live: Live) -> No
     assert json.loads(out)["agent_id"] == AGENT
 
 
-async def test_a_full_disk_stops_writes_and_gets_the_reserve(live: Live) -> None:
-    code, _, err = await sh(
-        live,
-        f"dd if=/dev/urandom of=/root/fill bs=1M count={(DISK_GIB + 1) * 1024} "
-        "status=none",
-    )
-    assert code != 0
-    # Incus writes the exec output log into the volume of the instance
-    # (containers/<name>/exec-output), so a full volume can cut the
-    # message of dd after its first bytes.
-    assert "quota" in err.lower() or "space" in err.lower() or err.startswith("dd:")
-    await live.machines.stop(AGENT)
-    result = await live.machines.start(AGENT)
-    assert await live.machines.state(AGENT) == "running"
-    await _wait_running(live)
-    data = await live.incus.instance(live.machine.name)
-    # The patch kept each device of the outer shell, and the forwarded
-    # port of the AG-UI test (TASK-210.5).
-    devices = set(data["devices"])
-    fixed = {"root", "hagent-opt", "hagent-meta", "hagent-channel"}
-    assert fixed <= devices
-    assert devices - fixed <= set(PORT_DEVICES)
-    # A full btrfs volume cannot start: Incus writes backup.yaml into it.
-    assert result.grew
-    reserve = live.config.root_size_bytes(reserve=True)
-    assert data["devices"]["root"]["size"] == f"{reserve}B"
-    await sh(live, "rm -f /root/fill")
-
-
 async def test_the_idmap_and_the_socket_owner_survive_a_restart(live: Live) -> None:
     await live.machines.stop(AGENT)
     await live.machines.start(AGENT)
@@ -1060,6 +1117,9 @@ async def test_incus_takes_a_pinned_base_that_is_in_use(live: Live) -> None:
     # Incus does not check a pinned base against other instances, so the
     # install lock and the overlap test of the outer shell must (review S1).
     paths = paths_for(live.config, "h210t-dup")
+    # Incus refuses a disk device with no source. ``provision`` makes the
+    # directory before its create too.
+    live.machines.prepare_metadata("dup")
     body = {
         "name": paths.machine,
         "type": "container",
@@ -1073,7 +1133,12 @@ async def test_incus_takes_a_pinned_base_that_is_in_use(live: Live) -> None:
         data = await live.incus.instance(paths.machine)
         assert data["config"]["security.idmap.base"] == str(live.machine.idmap_base)
     finally:
-        await live.incus.delete(paths.machine, paths)
+        try:
+            await live.incus.delete(paths.machine, paths)
+        except IncusError as err:
+            # A refused create leaves no instance. Show its error, not this.
+            if not err.not_found:
+                raise
 
 
 async def test_no_foreign_range_in_the_hagent_range(live: Live) -> None:

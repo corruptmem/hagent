@@ -76,6 +76,10 @@ class FakeIncus:
     # The devices that the root file system blocks, for example with a file
     # at the mount path: a start with one fails, and a hot-add fails.
     blocked_devices: set[str] = field(default_factory=set)
+    # The number of writes that Incus refuses after a failed start, while its
+    # own "stop" operation cleans up (seen on the VM, TASK-210.21).
+    busy_after_failed_start: int = 0
+    _busy: int = 0
     # The number of restores that fail with "In use".
     restores_in_use: int = 0
 
@@ -131,6 +135,17 @@ def _sync(metadata: Any) -> web.Response:
 def _error(status: int, message: str) -> web.Response:
     return web.json_response(
         {"type": "error", "error": message, "error_code": status}, status=status
+    )
+
+
+def _refuse_busy(fake: FakeIncus) -> web.Response | None:
+    if fake._busy == 0:
+        return None
+    fake._busy -= 1
+    return _error(
+        400,
+        "Failed to create instance update operation: Instance is busy running"
+        ' a "stop" operation',
     )
 
 
@@ -229,6 +244,8 @@ def _app(fake: FakeIncus) -> web.Application:  # noqa: PLR0915 - one fake API
         found = find(request)
         if found is None:
             return _error(404, "Instance not found")
+        if (busy := _refuse_busy(fake)) is not None:
+            return busy
         body = request[BODY]
         blocked = fake.blocked_devices & set(body.get("devices", {}))
         if blocked and found["status"] == "Running":
@@ -273,6 +290,8 @@ def _app(fake: FakeIncus) -> web.Application:  # noqa: PLR0915 - one fake API
         body = request[BODY]
         if "restore" in body:
             return restore(request, found)
+        if (busy := _refuse_busy(fake)) is not None:
+            return busy
         if request.headers.get("If-Match") not in {None, etag(found)}:
             return _error(412, "ETag doesn't match")
         found["config"] = dict(body["config"])
@@ -345,12 +364,16 @@ def _app(fake: FakeIncus) -> web.Application:  # noqa: PLR0915 - one fake API
             return _error(404, "Instance not found")
         action = request[BODY]["action"]
         if action == "start":
+            if (busy := _refuse_busy(fake)) is not None:
+                return busy
             if found["status"] == "Running":
                 return op(ok=False, err="The instance is already running")
             if fake.blocked_devices & set(found["devices"]):
+                fake._busy = fake.busy_after_failed_start
                 return op(ok=False, err="Failed to run: forkstart: exit status 1")
             if fake.full_disk_starts > 0:
                 fake.full_disk_starts -= 1
+                fake._busy = fake.busy_after_failed_start
                 return op(
                     ok=False,
                     err="Failed to write backup file: write backup.yaml: "

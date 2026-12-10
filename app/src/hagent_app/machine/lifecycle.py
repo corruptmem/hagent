@@ -29,7 +29,7 @@ import logging
 import os
 import re
 import shutil
-from collections.abc import Mapping
+from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
 from http import HTTPStatus
 from pathlib import Path
@@ -62,6 +62,10 @@ _LOG = logging.getLogger(__name__)
 # error did not come back; the cause is not known.
 RESTORE_TRIES = 5
 RESTORE_WAIT_SECONDS = 2.0
+# The tries of a write after a failed start. Incus cleans up with its own
+# "stop" operation and refuses writes until it ends (TASK-210.21).
+BUSY_TRIES = 60
+BUSY_WAIT_SECONDS = 0.5
 
 type MachineState = Literal["running", "stopped", "missing", "error"]
 
@@ -103,6 +107,19 @@ def machine_name(config: MachineConfig, agent_id: str) -> str:
 def _already(err: IncusError, state: str) -> bool:
     """True for the Incus error "The instance is already <state>"."""
     return f"already {state}" in err.message.lower()
+
+
+async def _when_idle[T](write: Callable[[], Awaitable[T]]) -> T:
+    """Run ``write`` after a failed start. Run it again while Incus is
+    busy with the instance."""
+    for _ in range(BUSY_TRIES - 1):
+        try:
+            return await write()
+        except IncusError as err:
+            if not err.busy:
+                raise
+        await asyncio.sleep(BUSY_WAIT_SECONDS)
+    return await write()
 
 
 @dataclass(frozen=True, slots=True)
@@ -323,7 +340,7 @@ class Machines:
                 paths.machine,
                 self._config.disk_reserve_mib,
             )
-            await self._grow(paths)
+            await _when_idle(lambda: self._grow(paths))
             self.reserve_used.add(agent_id)
             await self._incus.set_state(paths.machine, "start", paths)
             return StartResult(grew=True)
@@ -335,12 +352,17 @@ class Machines:
         """Take the device of ``/hagent`` away and start again after the
         error ``first``. The next ``mount_metadata`` tries to add it again.
         ``None`` when this start fails too: then the device comes back at
-        once, so that no version lacks it."""
+        once, so that no version lacks it.
+
+        Incus is busy with its own clean-up after a failed start, so each
+        write waits for it."""
         try:
-            if not await self._incus.remove_device(paths.machine, META_DEVICE, paths):
+            if not await _when_idle(
+                lambda: self._incus.remove_device(paths.machine, META_DEVICE, paths)
+            ):
                 return None
             self._meta_checked.discard(paths.machine)
-            result = await self._start(agent_id, paths)
+            result = await _when_idle(lambda: self._start(agent_id, paths))
         except IncusError as err:
             _LOG.warning(
                 "machine %s does not start without /hagent either: %s",
@@ -348,8 +370,12 @@ class Machines:
                 err,
             )
             try:
-                await self._incus.patch(
-                    paths.machine, {"devices": {META_DEVICE: meta_device(paths)}}, paths
+                await _when_idle(
+                    lambda: self._incus.patch(
+                        paths.machine,
+                        {"devices": {META_DEVICE: meta_device(paths)}},
+                        paths,
+                    )
                 )
             except IncusError as again:
                 _LOG.warning(

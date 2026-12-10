@@ -344,7 +344,12 @@ async def test_start_stop_and_remove(shell: Shell) -> None:
     assert await machines.remove("a1") is False
 
 
-async def test_a_full_disk_gets_the_reserve_once(shell: Shell) -> None:
+@pytest.mark.parametrize("busy", [0, 3])
+async def test_a_full_disk_gets_the_reserve_once(
+    shell: Shell, monkeypatch: pytest.MonkeyPatch, busy: int
+) -> None:
+    monkeypatch.setattr("hagent_app.machine.lifecycle.BUSY_WAIT_SECONDS", 0.0)
+    shell.fake.busy_after_failed_start = busy
     machines = shell.machines
     machine = await machines.provision("a1")
     shell.fake.full_disk_starts = 1
@@ -389,6 +394,13 @@ def test_the_full_disk_errors_of_incus() -> None:
     ):
         assert IncusError(500, message).disk_full
     assert not IncusError(500, "Instance is busy").disk_full
+
+
+def test_the_busy_errors_of_incus() -> None:
+    text = 'Instance is busy running a "stop" operation'
+    assert IncusError(400, f"Failed to create instance update operation: {text}").busy
+    assert IncusError(412, "Precondition failed").busy
+    assert not IncusError(500, "Failed to run: forkstart: exit status 1").busy
 
 
 async def test_another_start_error_passes(shell: Shell) -> None:
