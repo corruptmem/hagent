@@ -26,7 +26,7 @@ from hagent_app.agents.models import StoreInUseError
 from hagent_app.builtin.reference import (
     DOCS_DIR,
     REFERENCE_STORE_DESCRIPTION,
-    REFERENCE_STORE_ID,
+    REFERENCE_STORE_IDS,
     REFERENCE_STORE_NAME,
     ReferenceSourceError,
     reference_documents,
@@ -87,7 +87,8 @@ class BuiltinComponent:
         self._db = None
 
     async def sync_reference(self) -> dict[str, list[str]]:
-        """Write the reference store from the packaged documents."""
+        """Write the reference store of each agent type from the packaged
+        documents. Return the changes of all of them."""
         try:
             documents = reference_documents(self._docs_dir)
         except ReferenceSourceError:
@@ -99,15 +100,20 @@ class BuiltinComponent:
                     "reference documents. See the app log.\n"
                 )
             }
-        result = await self._knowledge.service().sync_builtin_store(
-            REFERENCE_STORE_ID,
-            REFERENCE_STORE_NAME,
-            REFERENCE_STORE_DESCRIPTION,
-            documents,
-        )
-        if any(result.values()):
-            _LOG.info("reference store: %s", result)
-        return result
+        total: dict[str, list[str]] = {"added": [], "replaced": [], "deleted": []}
+        for kind, store_id in REFERENCE_STORE_IDS.items():
+            result = await self._knowledge.service().sync_builtin_store(
+                store_id,
+                REFERENCE_STORE_NAME,
+                REFERENCE_STORE_DESCRIPTION,
+                documents,
+                kind=kind,
+            )
+            if any(result.values()):
+                _LOG.info("reference store of %s agents: %s", kind, result)
+            for key, paths in result.items():
+                total[key] += paths
+        return total
 
     async def remove_old_builtin(self) -> str | None:
         """Delete the live agent with the built-in key ``admin``, if any.

@@ -109,6 +109,8 @@ class ChangePlan:
     diff_json: str
     target_path: str | None = None
     owner_id: str | None = None
+    # The type of the calling agent, for a store or a file (TASK-231.6).
+    store_kind: str | None = None
 
     @property
     def payload(self) -> Any:
@@ -208,13 +210,14 @@ class ManageWriter(Protocol):
         ...
 
     async def plan_create_store(
-        self, name: str, description: str, size_limit: int | None
+        self, kind: str, name: str, description: str, size_limit: int | None
     ) -> ChangePlan:
-        """A new shared knowledge store."""
+        """A new shared knowledge store of the agent type ``kind``."""
         ...
 
     async def plan_update_store(
         self,
+        kind: str,
         store_id: str,
         name: str | None,
         description: str | None,
@@ -224,7 +227,12 @@ class ManageWriter(Protocol):
         ...
 
     async def plan_write_file(
-        self, store_id: str, path: str, content: str, base_version: int | None
+        self,
+        kind: str,
+        store_id: str,
+        path: str,
+        content: str,
+        base_version: int | None,
     ) -> ChangePlan:
         """The whole new text of a file in a store."""
         ...
@@ -694,8 +702,8 @@ class CreateStore(ManageChangeTool):
 
     name = "manage.create_store"
     description = (
-        "Create a shared knowledge store. Attach it to an agent with "
-        "manage.update_agent (definition field knowledge)."
+        "Create a shared knowledge store for agents of your type. Attach it to "
+        "an agent with manage.update_agent (definition field knowledge)."
     )
     args_model = CreateStoreArgs
 
@@ -703,7 +711,7 @@ class CreateStore(ManageChangeTool):
         self, writer: ManageWriter, ctx: ToolContext, env: ToolEnv, args: Any
     ) -> ChangePlan:
         return await writer.plan_create_store(
-            args.name, args.description, args.size_limit
+            ctx.agent.definition.kind, args.name, args.description, args.size_limit
         )
 
 
@@ -720,14 +728,21 @@ class UpdateStore(ManageChangeTool):
     """Change a knowledge store."""
 
     name = "manage.update_store"
-    description = "Change the name, the description or the size limit of a store."
+    description = (
+        "Change the name, the description or the size limit of a store of your "
+        "agent type."
+    )
     args_model = UpdateStoreArgs
 
     async def plan(
         self, writer: ManageWriter, ctx: ToolContext, env: ToolEnv, args: Any
     ) -> ChangePlan:
         return await writer.plan_update_store(
-            args.store_id, args.name, args.description, args.size_limit
+            ctx.agent.definition.kind,
+            args.store_id,
+            args.name,
+            args.description,
+            args.size_limit,
         )
 
 
@@ -741,13 +756,13 @@ class WriteFileArgs(Args):
 
 
 class WriteFile(ManageChangeTool):
-    """Write the whole text of a file in any store."""
+    """Write the whole text of a file in a store of the agent type."""
 
     name = "manage.write_file"
     description = (
-        "Write the whole text of a file in a knowledge store. Without "
-        "base_version the file must not exist. To change a file, give the "
-        "version that you read and the whole new text (manage.read_text "
+        "Write the whole text of a file in a knowledge store of your agent "
+        "type. Without base_version the file must not exist. To change a file, "
+        "give the version that you read and the whole new text (manage.read_text "
         "reads the full text). Documents cannot be changed."
     )
     args_model = WriteFileArgs
@@ -757,7 +772,11 @@ class WriteFile(ManageChangeTool):
     ) -> ChangePlan:
         _no_cut_text(args.content, "content")
         return await writer.plan_write_file(
-            args.store_id, args.path, args.content, args.base_version
+            ctx.agent.definition.kind,
+            args.store_id,
+            args.path,
+            args.content,
+            args.base_version,
         )
 
 

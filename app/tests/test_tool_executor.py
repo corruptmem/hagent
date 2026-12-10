@@ -1644,8 +1644,8 @@ async def _case_agent(h: Harness, case: Case) -> Agent:
         _plant_symlink(h, agent)
         return agent
     if case.setup == "other_store":
-        other = await h.agent(name="Other")
-        assert other.private_store is not None
+        # An agent attaches only stores of its own type (TASK-231.6).
+        other = await h.store(changes.get("kind", "pipeline"), "other")
         own = await h.agent(name="Probe", **changes)
         # A code agent has no private store (TASK-98).
         knowledge = [
@@ -1654,7 +1654,7 @@ async def _case_agent(h: Harness, case: Case) -> Agent:
                 if own.private_store is not None
                 else []
             ),
-            {"store_id": other.private_store.id, "access": "read"},
+            {"store_id": other, "access": "read"},
         ]
         definition = own.definition.to_data()
         definition["knowledge"] = knowledge

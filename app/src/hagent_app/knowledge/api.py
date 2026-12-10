@@ -8,15 +8,15 @@ from typing import TYPE_CHECKING, Any
 
 from aiohttp import web
 
-from hagent_app.harness.descriptor import DESCRIPTORS
+from hagent_app.harness.descriptor import DESCRIPTORS, Feature
 from hagent_app.http.errors import ApiError, json_response, read_json
 from hagent_app.knowledge.embedder import EmbeddingModel, parse_provider
+from hagent_app.knowledge.errors import KnowledgeError
 from hagent_app.knowledge.index import hit_json
 from hagent_app.knowledge.service import (
     FOLDER_PAGE,
     FOLDER_SORTS,
     MAX_FOLDER_PAGE,
-    KnowledgeError,
     KnowledgeService,
 )
 from hagent_app.knowledge.text import ExtractError, media_type_of, safe_name
@@ -80,6 +80,17 @@ def _query_int(request: web.Request, key: str) -> int | None:
         raise ApiError(400, "invalid_query", f"{key} must be an integer") from err
 
 
+def check_kind(kind: str) -> str:
+    """An agent type with knowledge stores."""
+    if kind not in DESCRIPTORS:
+        raise ApiError(400, "invalid_query", f"unknown agent kind {kind!r}")
+    if not DESCRIPTORS.get(kind).has(Feature.KNOWLEDGE_STORES):
+        raise ApiError(
+            422, "stores_not_supported", f"{kind} agents have no knowledge stores"
+        )
+    return kind
+
+
 class KnowledgeApi:
     """The routes of the knowledge area."""
 
@@ -127,15 +138,24 @@ class KnowledgeApi:
     # ------------------------------------------------------------ stores
 
     async def list_stores(self, request: web.Request) -> web.Response:
-        return json_response({"stores": await self._service().stores()})
+        kind = request.query.get("kind")
+        if kind is not None:
+            check_kind(kind)
+        return json_response({"stores": await self._service().stores(kind)})
 
     async def create_store(self, request: web.Request) -> web.Response:
         body = _object(await read_json(request))
         name = _opt_str(body, "name")
         if not name:
             raise ApiError(400, "invalid_body", "the body needs a name")
+        kind = _opt_str(body, "agent_kind")
+        if kind is None:
+            raise ApiError(400, "invalid_body", "the body needs an agent_kind")
         store = await self._service().create_store(
-            name, _opt_str(body, "description") or "", _opt_int(body, "size_limit")
+            name,
+            _opt_str(body, "description") or "",
+            _opt_int(body, "size_limit"),
+            kind=check_kind(kind),
         )
         return json_response(store, status=201)
 
@@ -304,9 +324,28 @@ class KnowledgeApi:
         limit = min(max(_query_int(request, "limit") or 10, 1), 50)
         service = self._service()
         store_ids = request.query.getall("store_id", [])
-        if not store_ids:
-            store_ids = [s["id"] for s in await service.stores()]
-        result = await service.search_stores(store_ids, query, limit)
+        kind = request.query.get("kind")
+        if kind is not None:
+            check_kind(kind)
+        stores = await service.stores(kind)
+        if store_ids:
+            stores = [s for s in stores if s["id"] in store_ids]
+            if not stores:
+                raise ApiError(404, "not_found", "the store does not exist")
+        # One search makes one query vector, so it takes one model.
+        kinds = {s["agent_kind"] for s in stores if s["agent_kind"] is not None}
+        if kind is None and len(kinds) != 1:
+            raise ApiError(
+                400,
+                "kind_required",
+                "a search covers the stores of one agent kind; give kind",
+            )
+        result = await service.search_stores(
+            [s["id"] for s in stores if s["agent_kind"] is not None],
+            query,
+            limit,
+            kind=kind or next(iter(kinds)),
+        )
         return json_response(
             {
                 "mode": result.mode,

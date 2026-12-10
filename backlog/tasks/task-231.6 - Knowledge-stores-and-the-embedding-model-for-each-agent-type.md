@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-10 06:16'
-updated_date: '2026-12-10 21:14'
+updated_date: '2026-12-10 21:36'
 labels:
   - app
   - knowledge
@@ -96,4 +96,6 @@ Order: 1 and 2 go into one merge, because the check needs the types. 3 goes befo
 2026-12-10: wrote the ADR and the plan (no code). The lead reviews the ADR and the open decisions before the build.
 
 2026-12-10 lead: accepts the ADR and the eight recommendations of the design. The build starts. The operator gets the decisions on copied stores, the missing separate limit and the manage group for a veto before a release.
+
+2026-12-10: steps 1 and 2 are complete on the branch: the migration with its revert, and the rule that an agent reaches only the stores of its type. With 100,000 passages that each go into a copy, the migration took 7.9 s, the write-ahead log was 483 MiB for a database of 458 MiB, and the revert took 1.0 s.
 <!-- SECTION:NOTES:END -->

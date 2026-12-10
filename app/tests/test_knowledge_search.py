@@ -19,7 +19,7 @@ MODEL_2 = EmbeddingModel("openrouter", "openai/text-embedding-3-large", 32)
 
 
 async def _store(k: KnowledgeEnv, name: str, description: str = "") -> str:
-    created = await k.service.create_store(name, description, None)
+    created = await k.service.create_store(name, description, None, kind="pipeline")
     return str(created["id"])
 
 
@@ -73,7 +73,7 @@ async def test_knowledge_search_is_hybrid_and_limited_to_attached_stores(
         furnace = next(r for r in result.data if r["path"] == "service.md")
         assert furnace["matched"] == ["vector"]
         assert "search_mode" not in furnace
-        direct = await k.service.search_stores([mine], "boiler", 5)
+        direct = await k.service.search_stores([mine], "boiler", 5, kind="pipeline")
         assert direct.mode == "hybrid"
 
         # A search query embedding is a recall; document passages are not.
@@ -336,7 +336,7 @@ async def test_keyword_only_without_a_model(tmp_path: Path) -> None:
         await k.service.put_file(
             sid, "a.md", "The furnace is old.\n\nThe boiler is new.", None
         )
-        result = await k.service.search_stores([sid], "boiler", 5)
+        result = await k.service.search_stores([sid], "boiler", 5, kind="pipeline")
         assert result.mode == "keyword"
         assert result.fallback_reason == "no embedding model is set"
         assert [h.matched for h in result.hits] == [("keyword",)]
@@ -356,7 +356,7 @@ async def test_keyword_only_when_sqlite_vec_is_off(tmp_path: Path) -> None:
     async with knowledge_env(tmp_path, options=options, model=MODEL) as k:
         sid = await _store(k, "plain")
         await k.service.put_file(sid, "a.md", "The boiler is new.", None)
-        result = await k.service.search_stores([sid], "boiler", 5)
+        result = await k.service.search_stores([sid], "boiler", 5, kind="pipeline")
         assert result.mode == "keyword"
         assert "sqlite-vec" in (result.fallback_reason or "")
         assert len(result.hits) == 1
@@ -369,12 +369,12 @@ async def test_the_status_counts_the_texts_of_one_agent_kind(tmp_path: Path) -> 
     """TASK-231.5: the Knowledge page of an agent type shows its own count."""
     async with knowledge_env(tmp_path, model=MODEL) as k:
         k.embeddings.fail = True
-        shared = await _store(k, "shared")
         mine = await _store(k, "mine")
         free = await _store(k, "free")
-        code = await k.agent("Coder", [{"store_id": shared}], kind="code")
-        await k.agent("Piper", [{"store_id": shared}, {"store_id": mine}])
-        await k.service.put_file(shared, "a.md", "The boiler is new.", None)
+        theirs = await k.service.create_store("theirs", "", None, kind="code")
+        code = await k.agent("Coder", [{"store_id": theirs["id"]}], kind="code")
+        await k.agent("Piper", [{"store_id": mine}])
+        await k.service.put_file(theirs["id"], "a.md", "The boiler is new.", None)
         await k.service.put_file(mine, "b.md", "The furnace is old.", None)
         await k.service.put_file(free, "c.md", "The roof is green.", None)
         history = k.component.history
@@ -390,7 +390,7 @@ async def test_the_status_counts_the_texts_of_one_agent_kind(tmp_path: Path) -> 
             assert status == 200
             return int(body["pending_embeddings"])
 
-        # The shared store counts for both kinds, and "free" for none.
+        # A store counts for its type, also with no agent.
         assert await pending(kind="code") == 2
         assert await pending(kind="pipeline") == 2
         assert await pending(kind="machine") == 0
@@ -407,7 +407,7 @@ async def test_keyword_only_when_the_provider_fails(tmp_path: Path) -> None:
         sid = await _store(k, "plain")
         await k.service.put_file(sid, "a.md", "The boiler is new.", None)
         await k.idle()
-        result = await k.service.search_stores([sid], "boiler", 5)
+        result = await k.service.search_stores([sid], "boiler", 5, kind="pipeline")
         assert result.mode == "keyword"
         assert "provider failed" in (result.fallback_reason or "")
         assert len(result.hits) == 1
@@ -428,7 +428,7 @@ async def test_keyword_only_when_the_provider_fails(tmp_path: Path) -> None:
         assert await embedder.pending() == 0
         stored = await k.rows("SELECT COUNT(*) FROM search_embeddings")
         assert stored[0][0] == distinct[0][0] > 0
-        result = await k.service.search_stores([sid], "boiler", 5)
+        result = await k.service.search_stores([sid], "boiler", 5, kind="pipeline")
         assert result.mode == "hybrid"
         assert result.hits[0].matched == ("keyword", "vector")
 

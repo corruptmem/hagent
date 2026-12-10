@@ -1582,6 +1582,35 @@ migration. Run it with the same steps. Limits:
 - A stall question that became a pin is pending again, and the pin stays.
 - A definition version that the new release wrote gets no approval rules.
 
+Migration `20261210211643_knowledge_store_types` (TASK-231.6) has one too.
+The migration gives each knowledge store an agent type, and it copies each
+store that agents of two types use. The release before it has one set of
+stores. The revert file
+`src/hagent_app/storage/revert/20261210211643_knowledge_store_types.sql` is
+one transaction. Run it with `sqlite3 -bail`, so that an error stops it and
+changes nothing:
+
+```sh
+sqlite3 -bail hagent.db < src/hagent_app/storage/revert/20261210211643_knowledge_store_types.sql
+```
+
+The file puts the original store IDs, the attachments of machine agents
+and the setting `no_agent_daily_budget_usd` back. It cannot restore these
+things:
+
+- Text that a pipeline agent wrote to a copied store after the upgrade.
+  The copy stays as a shared store that no agent attaches. Move the text
+  by hand.
+- The embedding model of each type. When a type uses another model than
+  before the upgrade, the file turns vector search off. Otherwise the older
+  release embeds each text again, for a price.
+- Vectors that a change of the model deleted.
+
+The migration itself runs in one transaction at the start of the app. With
+100,000 passages that each go into a copy, it took 8 seconds on a
+development host. The write-ahead log grew to the size of the database, so
+the disk needs two times the size of the database as free space.
+
 ## How to add configuration keys
 
 The Supervisor writes the app options to `/data/options.json`. The core keys

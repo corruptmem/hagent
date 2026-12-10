@@ -29,6 +29,9 @@ class Feature(StrEnum):
     not for a kind. Each name says what the surface may do for an agent of a
     harness with the feature."""
 
+    # An agent attaches knowledge stores. The stores belong to its type,
+    # and the type has its own embedding model (TASK-231.6).
+    KNOWLEDGE_STORES = "knowledge_stores"
     # The surface makes no agent of the harness while the setting
     # ``code_agents`` is off.
     OPT_IN = "opt_in"

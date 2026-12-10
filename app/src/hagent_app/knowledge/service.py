@@ -1,9 +1,10 @@
 """Knowledge stores, files, documents and change history (design section 13.4).
 
 ``KnowledgeService`` serves the management API and the knowledge tools. It
-implements the ``KnowledgeStore`` protocol of the tool executor. The
-executor checks the attachments before it calls the service, so the service
-trusts the store IDs that it receives.
+trusts the store IDs that it receives. An agent call never uses the service
+itself: ``for_kind`` gives a view of the stores of one agent type
+(``type_stores.py``, TASK-231.6). The executor also checks the attachments
+before each call.
 
 Terms:
 
@@ -31,8 +32,10 @@ from datetime import UTC, datetime
 from typing import Any
 
 from hagent_app.agents import AgentReader
-from hagent_app.agents.store import mark_store_deleted
+from hagent_app.agents.store import list_agents, mark_store_deleted
+from hagent_app.harness.descriptor import DESCRIPTORS, Feature
 from hagent_app.http.events import ChangeEvents
+from hagent_app.knowledge.errors import KnowledgeError
 from hagent_app.knowledge.index import (
     IndexEntry,
     Scope,
@@ -51,8 +54,9 @@ from hagent_app.knowledge.text import (
     markdown_sections,
     split,
 )
+from hagent_app.knowledge.type_stores import AgentTypeStores
 from hagent_app.storage import Database, transaction
-from hagent_app.tools.stores import StoreError, WriteMode
+from hagent_app.tools.stores import WriteMode
 
 MAIN_FILE = "MAIN.md"
 READ_PART_CHARS = 20_000
@@ -70,17 +74,6 @@ MAX_OUTLINE = 200
 FOLDER_PAGE = 200
 MAX_FOLDER_PAGE = 1000
 FOLDER_SORTS = ("name", "kind", "size", "version", "updated", "updated_by")
-
-
-class KnowledgeError(StoreError):
-    """A refused knowledge call. ``status`` is the HTTP status for the API."""
-
-    def __init__(
-        self, status: int, code: str, message: str, details: Any = None
-    ) -> None:
-        super().__init__(code, message)
-        self.status = status
-        self.details = details
 
 
 def _error(status: int, code: str, message: str, details: Any = None) -> KnowledgeError:
@@ -125,6 +118,11 @@ class StoreInfo:
     created_at: str
     updated_at: str | None
     builtin: bool = False
+    # The agent type of the store (TASK-231.6). No agent reaches a store
+    # with no type.
+    agent_kind: str | None = None
+    # The store that the migration of TASK-231.6 copied, or ``None``.
+    copy_of: str | None = None
 
     def to_data(self) -> dict[str, Any]:
         """The JSON form."""
@@ -132,6 +130,8 @@ class StoreInfo:
             "id": self.id,
             "name": self.name,
             "description": self.description,
+            "agent_kind": self.agent_kind,
+            "copy_of": self.copy_of,
             "private": self.private,
             "builtin": self.builtin,
             "owner_agent_id": self.owner_agent_id,
@@ -146,7 +146,7 @@ class StoreInfo:
 
 _STORE_SQL = (
     "SELECT s.id, s.name, s.description, s.private, s.owner_agent_id, "
-    "s.size_limit, s.created_at, s.updated_at, s.builtin, "
+    "s.size_limit, s.created_at, s.updated_at, s.builtin, s.agent_kind, s.copy_of, "
     "COALESCE(SUM(i.size), 0) AS size, "
     "COUNT(CASE WHEN i.kind = 'file' THEN 1 END) AS files, "
     "COUNT(CASE WHEN i.kind = 'document' THEN 1 END) AS documents "
@@ -170,6 +170,8 @@ def _store(row: sqlite3.Row) -> StoreInfo:
         created_at=row["created_at"],
         updated_at=row["updated_at"],
         builtin=bool(row["builtin"]),
+        agent_kind=row["agent_kind"],
+        copy_of=row["copy_of"],
     )
 
 
@@ -703,7 +705,7 @@ def _section(row: sqlite3.Row) -> Section:
 
 
 class KnowledgeService:
-    """Stores, files and documents. Implements ``KnowledgeStore``."""
+    """Stores, files and documents."""
 
     def __init__(
         self,
@@ -721,6 +723,10 @@ class KnowledgeService:
         self._default_size_limit = default_size_limit
         self._agents = AgentReader(db)
 
+    def for_kind(self, kind: str) -> AgentTypeStores:
+        """The stores of the agent type ``kind``, for the calls of an agent."""
+        return AgentTypeStores(self._db, self, kind)
+
     def _changed(self, action: str, store_id: str, data: dict[str, Any]) -> None:
         if self._on_change is not None:
             self._on_change()
@@ -729,11 +735,16 @@ class KnowledgeService:
 
     # ------------------------------------------------------------ stores
 
-    async def stores(self) -> list[dict[str, Any]]:
-        """Every store, with the agents that attach it."""
+    async def stores(self, kind: str | None = None) -> list[dict[str, Any]]:
+        """Every store, or the stores of the agent type ``kind``, with the
+        agents that attach it."""
         stores = await self._db.run(list_stores)
         attached = await self._attachments()
-        return [{**s.to_data(), "attached": attached.get(s.id, [])} for s in stores]
+        return [
+            {**s.to_data(), "attached": attached.get(s.id, [])}
+            for s in stores
+            if kind is None or s.agent_kind == kind
+        ]
 
     async def store(self, store_id: str) -> dict[str, Any]:
         """One store, with the agents that attach it."""
@@ -755,21 +766,11 @@ class KnowledgeService:
                 )
         return result
 
-    async def stores_of_kind(self, kind: str) -> list[str]:
-        """The stores that a live agent of ``kind`` attaches."""
-        return sorted(
-            {
-                a.store_id
-                for agent in await self._agents.list_agents()
-                if agent.definition.kind == kind
-                for a in agent.definition.knowledge
-            }
-        )
-
     async def create_store(
-        self, name: str, description: str, size_limit: int | None
+        self, name: str, description: str, size_limit: int | None, *, kind: str
     ) -> dict[str, Any]:
-        """Create a shared store."""
+        """Create a shared store of the agent type ``kind``."""
+        _check_kind(kind)
         _check_name(name)
         limit = self._default_size_limit if size_limit is None else size_limit
         _check_limit(limit)
@@ -777,11 +778,12 @@ class KnowledgeService:
 
         def create(conn: sqlite3.Connection) -> None:
             with transaction(conn):
-                _check_free_name(conn, name, None)
+                _check_free_name(conn, name, None, kind)
                 conn.execute(
                     "INSERT INTO knowledge_stores (id, name, description, private, "
-                    "size_limit, created_at, updated_at) VALUES (?, ?, ?, 0, ?, ?, ?)",
-                    (store_id, name, description, limit, _now(), _now()),
+                    "size_limit, created_at, updated_at, agent_kind) "
+                    "VALUES (?, ?, ?, 0, ?, ?, ?, ?)",
+                    (store_id, name, description, limit, _now(), _now(), kind),
                 )
 
         await self._db.run(create)
@@ -818,7 +820,7 @@ class KnowledgeService:
                     if current.get(key) != value:
                         raise _error(409, "stale", "the store changed")
                 if name is not None:
-                    _check_free_name(conn, name, store_id)
+                    _check_free_name(conn, name, store_id, store.agent_kind)
                 if size_limit is not None and size_limit < store.size:
                     raise _error(
                         409,
@@ -834,6 +836,44 @@ class KnowledgeService:
                 )
 
         await self._db.run(update)
+        self._changed("updated", store_id, {})
+        return await self.store(store_id)
+
+    async def change_kind(self, store_id: str, kind: str) -> dict[str, Any]:
+        """Give a store that no live agent attaches to another agent type.
+
+        The check of the attachments runs in the write transaction, as each
+        definition write does (``agents/store.py``). So no agent can attach
+        the store between the check and the change.
+        """
+        _check_kind(kind)
+
+        def change(conn: sqlite3.Connection) -> None:
+            with transaction(conn):
+                store = get_store(conn, store_id)
+                check_not_builtin(store)
+                if store.agent_kind == kind:
+                    return
+                users = [
+                    a.id
+                    for a in list_agents(conn)
+                    if any(k.store_id == store_id for k in a.definition.knowledge)
+                ]
+                if store.private or users:
+                    raise _error(
+                        409,
+                        "store_in_use",
+                        "live agents attach the store; detach it first",
+                        {"agent_ids": users},
+                    )
+                _check_free_name(conn, store.name, store_id, kind)
+                conn.execute(
+                    "UPDATE knowledge_stores SET agent_kind = ?, updated_at = ? "
+                    "WHERE id = ?",
+                    (kind, _now(), store_id),
+                )
+
+        await self._db.run(change)
         self._changed("updated", store_id, {})
         return await self.store(store_id)
 
@@ -883,7 +923,7 @@ class KnowledgeService:
         await self._db.run(lambda c: _mark_store(c, store_id))
         self._changed("deleted", store_id, {})
 
-    # ---------------------------------------------- KnowledgeStore protocol
+    # ------------------------------------- calls for agents (type_stores.py)
 
     async def describe(self, store_ids: Sequence[str]) -> list[dict[str, Any]]:
         """Name, description and size of each store."""
@@ -990,10 +1030,19 @@ class KnowledgeService:
         )
 
     async def search(
-        self, store_ids: Sequence[str], query: str, limit: int, *, agent_id: str
+        self,
+        store_ids: Sequence[str],
+        query: str,
+        limit: int,
+        *,
+        agent_id: str,
+        kind: str,
     ) -> list[dict[str, Any]]:
-        """Hybrid search across the named stores only, for an agent."""
-        result = await self.search_stores(store_ids, query, limit, agent_id=agent_id)
+        """Hybrid search across the named stores of the agent type ``kind``,
+        for an agent."""
+        result = await self.search_stores(
+            store_ids, query, limit, agent_id=agent_id, kind=kind
+        )
         names = {s["id"]: s["name"] for s in await self.describe(store_ids)}
         hits = []
         for hit in result.hits:
@@ -1013,12 +1062,14 @@ class KnowledgeService:
         query: str,
         limit: int,
         *,
+        kind: str,
         agent_id: str | None = None,
     ) -> SearchResult:
         """Hybrid search across the named stores, with the search mode.
 
-        The query embedding counts towards ``agent_id`` (``None``: the
-        installation, for a search from the management API).
+        The stores are of the agent type ``kind``: the search uses its
+        embedding model. The query embedding counts towards ``agent_id``, or
+        towards the type alone (a search from the management API).
         """
         # A marked store keeps its passages until the prune removes them.
         live = await self._db.run(lambda c: _live_store_ids(c, store_ids))
@@ -1235,6 +1286,8 @@ class KnowledgeService:
         name: str,
         description: str,
         documents: Mapping[str, str],
+        *,
+        kind: str,
     ) -> dict[str, list[str]]:
         """Make a built-in store hold exactly ``documents`` (task-31.3).
 
@@ -1259,6 +1312,7 @@ class KnowledgeService:
                 description=description,
                 documents=extracted,
                 size_limit=limit,
+                kind=kind,
             )
         )
         if any(result.values()):
@@ -1351,12 +1405,14 @@ def _mark_store(conn: sqlite3.Connection, store_id: str) -> None:
         mark_store_deleted(conn, store_id, _now())
 
 
-def _free_name(conn: sqlite3.Connection, name: str, store_id: str) -> str:
-    """``name``, or ``name`` with a number when another store uses it."""
+def _free_name(conn: sqlite3.Connection, name: str, store_id: str, kind: str) -> str:
+    """``name``, or ``name`` with a number when another store of the type
+    uses it."""
     candidate, n = name, 1
     while conn.execute(
-        "SELECT 1 FROM knowledge_stores WHERE name = ? COLLATE NOCASE AND id != ?",
-        (candidate, store_id),
+        "SELECT 1 FROM knowledge_stores WHERE agent_kind = ? "
+        "AND name = ? COLLATE NOCASE AND id != ?",
+        (kind, candidate, store_id),
     ).fetchone():
         n += 1
         candidate = f"{name}-{n}"
@@ -1371,6 +1427,7 @@ def _sync_builtin(  # noqa: PLR0913
     description: str,
     documents: Mapping[str, Extracted],
     size_limit: int,
+    kind: str,
 ) -> dict[str, list[str]]:
     now = _now()
     with transaction(conn):
@@ -1380,15 +1437,16 @@ def _sync_builtin(  # noqa: PLR0913
         if row is None:
             conn.execute(
                 "INSERT INTO knowledge_stores (id, name, description, private, "
-                "builtin, size_limit, created_at, updated_at) "
-                "VALUES (?, ?, ?, 0, 1, ?, ?, ?)",
+                "builtin, size_limit, created_at, updated_at, agent_kind) "
+                "VALUES (?, ?, ?, 0, 1, ?, ?, ?, ?)",
                 (
                     store_id,
-                    _free_name(conn, name, store_id),
+                    _free_name(conn, name, store_id, kind),
                     description,
                     size_limit,
                     now,
                     now,
+                    kind,
                 ),
             )
         else:
@@ -1443,9 +1501,23 @@ def _check_limit(limit: int) -> None:
         )
 
 
-def _check_free_name(conn: sqlite3.Connection, name: str, store_id: str | None) -> None:
+def _check_kind(kind: str) -> None:
+    if kind not in DESCRIPTORS or not DESCRIPTORS.get(kind).has(
+        Feature.KNOWLEDGE_STORES
+    ):
+        raise _error(
+            422, "stores_not_supported", f"the agent type {kind!r} has no stores"
+        )
+
+
+def _check_free_name(
+    conn: sqlite3.Connection, name: str, store_id: str | None, kind: str | None
+) -> None:
+    """A store name is unique in its type. The database index checks it too."""
     row = conn.execute(
-        "SELECT id FROM knowledge_stores WHERE name = ? COLLATE NOCASE", (name,)
+        "SELECT id FROM knowledge_stores WHERE agent_kind = ? "
+        "AND name = ? COLLATE NOCASE",
+        (kind, name),
     ).fetchone()
     if row is not None and row["id"] != store_id:
         raise _error(409, "name_conflict", f"a store named {name!r} exists")

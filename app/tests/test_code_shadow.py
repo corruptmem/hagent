@@ -205,16 +205,14 @@ async def _shared_store(h: Harness) -> Agent:
     """A code agent with read_write access to a store that it does not own.
 
     A code agent has no private store (TASK-66.17, TASK-98), so each store
-    that it reaches is a store of another agent or a shared store.
+    that it reaches is a shared store of the code agents.
     """
-    other = await h.agent(name="Other")
-    assert other.private_store is not None
-    h.knowledge.owners[other.private_store.id] = other.id
+    store_id = await h.store("code")
     agent = await h.agent(kind="code", mode="shadow")
     return await _set_definition(
         h,
         agent,
-        knowledge=[{"store_id": other.private_store.id, "access": "read_write"}],
+        knowledge=[{"store_id": store_id, "access": "read_write"}],
     )
 
 

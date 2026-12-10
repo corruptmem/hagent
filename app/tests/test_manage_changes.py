@@ -1017,7 +1017,7 @@ async def test_reads_redact_the_ha_token_and_a_shadowed_key(
     await running.settings.service().set_key("openai", STORED_KEY)
     assert running.settings.keys.key("openai").reveal() == STORED_KEY  # type: ignore[union-attr]
     knowledge = running.knowledge.service()
-    store = await knowledge.create_store("notes", "", None)
+    store = await knowledge.create_store("notes", "", None, kind="pipeline")
     text = f"token: {fake_ha.token}\nold key: {FALLBACK_KEY}\nkey: {STORED_KEY}\n"
     await knowledge.put_file(store["id"], "secrets.md", text, None)
     for tool, args in (

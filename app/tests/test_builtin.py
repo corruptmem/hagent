@@ -25,7 +25,7 @@ from hagent_app.builtin.component import REMOVED_KEY
 from hagent_app.builtin.reference import (
     DOCS_DIR,
     PARTS,
-    REFERENCE_STORE_ID,
+    REFERENCE_STORE_IDS,
     ReferenceSourceError,
     reference_documents,
     section,
@@ -39,6 +39,9 @@ from hagent_app.tools.stores import StoreError
 from helpers.agents import definition
 from helpers.fake_ha import FakeHA
 from helpers.home import populate
+
+# The store of the pipeline agents: the agents of these tests.
+REFERENCE_STORE_ID = REFERENCE_STORE_IDS["pipeline"]
 
 
 def _component[T](components: list[Any], cls: type[T]) -> T:
@@ -391,7 +394,9 @@ async def test_reference_store_holds_the_documents(install: Install) -> None:
     items = {i["path"]: i for i in await service.list_items(REFERENCE_STORE_ID)}
     assert set(items) == set(reference_documents())
     assert {i["kind"] for i in items.values()} == {"document"}
-    hits = await service.search_stores([REFERENCE_STORE_ID], "approval", 5)
+    hits = await service.search_stores(
+        [REFERENCE_STORE_ID], "approval", 5, kind="pipeline"
+    )
     assert hits
 
 
@@ -421,12 +426,26 @@ async def test_an_app_update_replaces_the_reference_text(
     assert "A new line." in json.dumps(text)
 
 
+async def test_each_agent_type_has_its_own_reference_store(install: Install) -> None:
+    service = install.knowledge.service()
+    for kind, store_id in REFERENCE_STORE_IDS.items():
+        info = await service.store(store_id)
+        assert (info["agent_kind"], info["name"]) == (kind, "hagent-reference")
+        assert {i["path"] for i in await service.list_items(store_id)} == set(
+            reference_documents()
+        )
+
+
 async def test_sync_deletes_documents_that_the_package_no_longer_has(
     install: Install,
 ) -> None:
     service = install.knowledge.service()
     result = await service.sync_builtin_store(
-        REFERENCE_STORE_ID, "hagent-reference", "d", {"README.md": "# Only\n\nx\n"}
+        REFERENCE_STORE_ID,
+        "hagent-reference",
+        "d",
+        {"README.md": "# Only\n\nx\n"},
+        kind="pipeline",
     )
     assert "README.md" in result["replaced"]
     assert "rule-templates.md" in result["deleted"]

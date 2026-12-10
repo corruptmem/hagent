@@ -22,7 +22,8 @@ async def _shared_store(api: Api) -> None:
     def run(conn: Any) -> None:
         conn.execute(
             "INSERT INTO knowledge_stores (id, name, description, private, "
-            "created_at) VALUES (?, 'shared', '', 0, '2026-01-01')",
+            "agent_kind, created_at) "
+            "VALUES (?, 'shared', '', 0, 'pipeline', '2026-01-01')",
             (SHARED_STORE,),
         )
         conn.commit()

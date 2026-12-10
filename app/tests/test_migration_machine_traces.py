@@ -80,7 +80,10 @@ def test_the_migration_adds_the_traces(tmp_path: Path) -> None:
     assert VERSION in migrate(conn, default_source())
     for name, (root, columns) in old_tables.items():
         # The migration writes no row of a large old table.
-        assert _table(conn, name) == (root, [*columns, "trace_id", "span_id"])
+        # (A later migration can add more columns.)
+        new = [*columns, "trace_id", "span_id"]
+        found_root, found = _table(conn, name)
+        assert (found_root, found[: len(new)]) == (root, new)
     # The messages with a trace get a row too. The item keeps its trace.
     traces = conn.execute(
         "SELECT trace_id, item_id, first_at, last_at, app_records"

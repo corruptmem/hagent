@@ -34,7 +34,7 @@ if TYPE_CHECKING:
         EntitySearch,
         ForkAccess,
         HistoryStore,
-        KnowledgeStore,
+        KnowledgeStores,
         ModelCaller,
         OutputAccess,
         PeerAccess,
@@ -208,7 +208,7 @@ class ToolEnv:
     ha: HAClient
     states: StateView
     registry: HARegistry
-    knowledge: KnowledgeStore | None = None
+    knowledge: KnowledgeStores | None = None
     history: HistoryStore | None = None
     agent_state: AgentStateStore | None = None
     pipeline: PipelineStore | None = None

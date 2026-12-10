@@ -66,7 +66,9 @@ async def _turn(
 
 async def _store(k: KnowledgeEnv, name: str, **body: Any) -> str:
     status, data = await k.request(
-        "POST", "/api/knowledge/stores", {"name": name, **body}
+        "POST",
+        "/api/knowledge/stores",
+        {"agent_kind": "pipeline", "name": name, **body},
     )
     assert status == 201, data
     return str(data["id"])

@@ -35,7 +35,9 @@ def _text() -> str:
 
 async def test_parts_join_to_the_stored_text(k: KnowledgeEnv) -> None:
     status, data = await k.request(
-        "POST", "/api/knowledge/stores", {"name": "notes", "size_limit": 10_000_000}
+        "POST",
+        "/api/knowledge/stores",
+        {"agent_kind": "pipeline", "name": "notes", "size_limit": 10_000_000},
     )
     assert status == 201, data
     sid = str(data["id"])

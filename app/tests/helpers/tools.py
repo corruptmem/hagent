@@ -58,6 +58,12 @@ class FakeKnowledge:
         self.written: dict[tuple[str, str], str] = {}
         # The owner of each private store (``private_owner``).
         self.owners: dict[str, str] = {}
+        # The agent type of each ``for_kind`` call.
+        self.kinds: list[str] = []
+
+    def for_kind(self, kind: str) -> FakeKnowledge:
+        self.kinds.append(kind)
+        return self
 
     async def describe(self, store_ids: Sequence[str]) -> list[dict[str, Any]]:
         self.calls.append(("describe", tuple(store_ids)))
@@ -720,6 +726,18 @@ class Harness:
             for p in base.rglob("*")
             if p.is_symlink() or not p.is_dir()
         )
+
+    async def store(self, kind: str, name: str = "shared") -> str:
+        """Create a shared store of the agent type ``kind``. Return its ID."""
+        store_id = uuid.uuid4().hex
+        await self.db.run(
+            lambda c: c.execute(
+                "INSERT INTO knowledge_stores (id, name, agent_kind, created_at) "
+                "VALUES (?, ?, ?, '2026-01-01T00:00:00+00:00')",
+                (store_id, name, kind),
+            )
+        )
+        return store_id
 
     async def agent(self, **changes: Any) -> Agent:
         """Create an agent with a definition from ``helpers.agents``.

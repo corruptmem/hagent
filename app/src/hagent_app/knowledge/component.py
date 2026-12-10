@@ -34,11 +34,11 @@ from hagent_app.knowledge.history import HistoryIndex
 from hagent_app.knowledge.index import SearchIndex
 from hagent_app.knowledge.prune import StorePrune
 from hagent_app.knowledge.service import KnowledgeService
+from hagent_app.knowledge.type_stores import AgentTypeStores
 from hagent_app.providers.embeddings import EmbeddingClient
 from hagent_app.storage import Database, transaction
 from hagent_app.tools.base import ToolUnavailableError
 from hagent_app.tools.registry import RegistryHandle, RegistrySnapshot
-from hagent_app.tools.stores import WriteMode
 
 if TYPE_CHECKING:
     from hagent_app.app import AppContext
@@ -239,7 +239,9 @@ class KnowledgeComponent:
             reason = "no embedding model is set"
         if reason is None and embedder.last_error:
             reason = f"the embedding provider failed: {embedder.last_error}"
-        stores = [] if kind is None else await self.service().stores_of_kind(kind)
+        stores = (
+            [] if kind is None else [s["id"] for s in await self.service().stores(kind)]
+        )
         return {
             "search_mode": "hybrid" if reason is None else "keyword",
             "fallback_reason": reason,
@@ -261,59 +263,13 @@ def _running(component: KnowledgeComponent) -> KnowledgeService:
 
 
 class _ToolsStore:
-    """The ``KnowledgeStore`` that the tool executor gets at build time."""
+    """The ``KnowledgeStores`` that the tool executor gets at build time."""
 
     def __init__(self, component: KnowledgeComponent) -> None:
         self._component = component
 
-    async def describe(self, store_ids: Sequence[str]) -> list[dict[str, Any]]:
-        return await _running(self._component).describe(store_ids)
-
-    async def private_owner(self, store_id: str) -> str | None:
-        return await _running(self._component).private_owner(store_id)
-
-    async def list_items(self, store_id: str) -> list[dict[str, Any]]:
-        return await _running(self._component).list_items(store_id)
-
-    async def read(
-        self, store_id: str, path: str, section: str | None, *, full: bool = False
-    ) -> dict[str, Any]:
-        return await _running(self._component).read(store_id, path, section, full=full)
-
-    async def search(
-        self, store_ids: Sequence[str], query: str, limit: int, *, agent_id: str
-    ) -> list[dict[str, Any]]:
-        return await _running(self._component).search(
-            store_ids, query, limit, agent_id=agent_id
-        )
-
-    async def write(  # noqa: PLR0913
-        self,
-        store_id: str,
-        path: str,
-        mode: WriteMode,
-        content: str,
-        *,
-        old_text: str | None,
-        base_version: int | None,
-        actor_agent_id: str,
-    ) -> dict[str, Any]:
-        return await _running(self._component).write(
-            store_id,
-            path,
-            mode,
-            content,
-            old_text=old_text,
-            base_version=base_version,
-            actor_agent_id=actor_agent_id,
-        )
-
-    async def delete_file(
-        self, store_id: str, path: str, *, base_version: int | None, actor_agent_id: str
-    ) -> None:
-        await _running(self._component).delete_file(
-            store_id, path, base_version=base_version, actor_agent_id=actor_agent_id
-        )
+    def for_kind(self, kind: str) -> AgentTypeStores:
+        return _running(self._component).for_kind(kind)
 
 
 class _EntitySearch:

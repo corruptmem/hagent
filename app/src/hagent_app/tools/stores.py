@@ -62,8 +62,20 @@ class EntitySearch(Protocol):
         ...
 
 
+class KnowledgeStores(Protocol):
+    """The stores of each agent type. A tool names the type of its agent
+    first, so no call can skip the check of the type (TASK-231.6)."""
+
+    def for_kind(self, kind: str) -> KnowledgeStore:
+        """The stores that an agent of the type ``kind`` reaches."""
+        ...
+
+
 class KnowledgeStore(Protocol):
-    """Knowledge store content (design section 13.4)."""
+    """Knowledge store content (design section 13.4).
+
+    Each method refuses a store of another agent type (``store_type``).
+    """
 
     async def describe(self, store_ids: Sequence[str]) -> list[dict[str, Any]]:
         """Name, description and size of each store."""

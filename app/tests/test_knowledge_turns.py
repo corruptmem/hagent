@@ -76,7 +76,7 @@ async def test_each_turn_includes_stores_index_and_main_files(tmp_path: Path) ->
     async with knowledge_env(tmp_path) as k:
         shared = (
             await k.service.create_store(
-                "household", "Facts about the occupants.", None
+                "household", "Facts about the occupants.", None, kind="pipeline"
             )
         )["id"]
         for n in range(60):
