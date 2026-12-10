@@ -1,9 +1,11 @@
 ---
 id: TASK-210.17
 title: 'Machine channel: harness requests (HA scope requests with operator approval)'
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - '@claude'
 created_date: '2026-12-10 01:38'
+updated_date: '2026-12-10 05:01'
 labels:
   - machine
   - security
