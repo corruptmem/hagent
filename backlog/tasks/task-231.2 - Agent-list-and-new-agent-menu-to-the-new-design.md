@@ -1,9 +1,11 @@
 ---
 id: TASK-231.2
 title: Agent list and new agent menu to the new design
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - '@claude'
 created_date: '2026-12-10 02:51'
+updated_date: '2026-12-10 04:17'
 labels:
   - frontend
 dependencies: []

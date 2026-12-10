@@ -1,9 +1,11 @@
 ---
 id: TASK-231.3
 title: New code agent page to the new design
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - '@claude'
 created_date: '2026-12-10 02:51'
+updated_date: '2026-12-10 04:17'
 labels:
   - frontend
 dependencies: []
