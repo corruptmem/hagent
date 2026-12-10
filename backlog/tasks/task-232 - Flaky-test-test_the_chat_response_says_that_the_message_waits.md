@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-10 15:45'
-updated_date: '2026-12-10 23:09'
+updated_date: '2026-12-10 23:25'
 labels:
   - test
   - flaky
@@ -29,4 +29,6 @@ Failed once in the full check on 2026-12-10 after the TASK-210.19 merge (sent['t
 
 <!-- SECTION:NOTES:BEGIN -->
 2026-12-10 lead: the race is in the product. ChatWakes.chat makes the ticket of the message, then saves the wake and calls maybe_start, and only then sets the reason. ChatComponent._code_turn looks at the ticket each few milliseconds, so it could return 'pending' with no reason. Now it looks again until the reason is there, at most 2 s as before. A new test holds the gap open; it fails with the old code. 50 runs of both tests with 4 busy processes pass.
+
+2026-12-10 lead: full check green, pushed (f34c38d0). Criterion 2 is open: the 50 runs had 4 busy processes as load, not the full suite. Run them again during the next full check.
 <!-- SECTION:NOTES:END -->

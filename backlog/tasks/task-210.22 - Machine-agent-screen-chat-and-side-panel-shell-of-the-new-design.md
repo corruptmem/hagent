@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-10 02:50'
-updated_date: '2026-12-10 22:43'
+updated_date: '2026-12-10 23:25'
 labels:
   - machine
   - frontend
@@ -61,4 +61,6 @@ Checks: `npm run check` passed with 803 tests. The touched Python tests and the 
 A critical message shows red only when the definition has `machine.notify_critical`. This is true for the pin, the pins button and the card in the chat. Without the permission, an agent cannot make the screen red.
 
 2026-12-10 lead: looked at the screenshots, merged into main. For the look task (TASK-231.7): the Reply button of a critical card is amber and not red; the controls of the message box wrap on a phone.
+
+2026-12-10 lead: full check of main f34c38d0 green (6426 app, 804 frontend, 132 + 21 integration, 211 agent tests). Pushed. Not on the VM yet: it goes there with the new look (TASK-231.7).
 <!-- SECTION:NOTES:END -->
