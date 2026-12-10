@@ -4,7 +4,7 @@ title: 'Machine agents: file browser for the machine''s files'
 status: To Do
 assignee: []
 created_date: '2026-12-10 00:44'
-updated_date: '2026-12-10 00:55'
+updated_date: '2026-12-10 01:55'
 labels:
   - machine
   - frontend
@@ -30,4 +30,6 @@ The operator has no way to see the files of a machine agent (its code, its harne
 
 <!-- SECTION:NOTES:BEGIN -->
 2026-12-10 design decision (design canvas): for a machine agent, the agent tab "Code" is named "Files". The Files tab holds the file browser (source picker: running machine or a saved version; breadcrumb; folder list; read-only text viewer with Download; binary files show a note) above the existing Versions card and table.
+
+2026-12-10 operator decision (design canvas): no Chat/Files/Monitor tabs on the machine agent page. The chat is the only page. Slash commands in the composer (/files, /versions, /monitor; list filters as you type, Enter runs the top match) open a side panel (about 560 px, right, close button); a new command swaps the panel. /files = file browser (directory list above the file view), /versions = disk use and versions with Revert/Export/Delete, /monitor = CPU, memory, disk, cost, processes, ports.
 <!-- SECTION:NOTES:END -->
