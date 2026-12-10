@@ -7,7 +7,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-10 01:38'
-updated_date: '2026-12-10 01:57'
+updated_date: '2026-12-10 02:09'
 labels:
   - machine
   - docs
@@ -61,4 +61,6 @@ Spec written in docs/design-machine.md (TASK-210.15):
 - External facts checked on primary sources: opentelemetry-proto 1.12.0, OTel spec 1.63.0, semantic-conventions-genai 0.1.0, pydantic-ai 2.80.0 (source: no traceparent on model requests, so the default agent injects it with an httpx hook), OTel Python 1.46.1, Logfire 6.2.0, HA Companion critical notices.
 - Merged main into the branch: TASK-210.13 section 5.9 stays; the new sections are 5.10 and 5.11.
 - Validation: app/tests/test_changelog.py passed (10 tests). Docs only; no code changed.
+
+2026-12-10: AC 2 is met for agui. The mcp port mode stays on purpose (operator decision D5): it serves views only until TASK-210.20. Spec merged to main at 466639c2; waiting for the operator's acceptance (AC 3).
 <!-- SECTION:NOTES:END -->
