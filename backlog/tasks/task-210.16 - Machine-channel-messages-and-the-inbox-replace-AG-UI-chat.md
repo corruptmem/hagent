@@ -1,10 +1,11 @@
 ---
 id: TASK-210.16
 title: 'Machine channel: messages and the inbox (replace AG-UI chat)'
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - '@claude'
 created_date: '2026-12-10 01:38'
-updated_date: '2026-12-10 02:09'
+updated_date: '2026-12-10 02:52'
 labels:
   - machine
 dependencies:

@@ -1,9 +1,10 @@
 ---
 id: TASK-231
 title: UI redesign to the dark-mode design canvas
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-10 02:51'
+updated_date: '2026-12-10 02:52'
 labels:
   - frontend
 dependencies: []
