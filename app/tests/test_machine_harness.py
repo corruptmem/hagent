@@ -251,7 +251,17 @@ async def test_self_lists_model_keys_with_the_chat_model_first(relayed: Env) -> 
     sock = relayed.root / "channels" / f"hagent-{agent.id}" / "hagent.sock"
     facts = await _self(sock)
     key = f"{chat.provider}/{chat.model}"
-    assert facts["chat_model"] == {"key": key, "problem": None}
+    assert facts["chat_model"] == {
+        "key": key,
+        "problem": None,
+        "reasoning_effort": None,
+    }
+    low = chat.model_copy(update={"reasoning_effort": "low"})
+    models = agent.definition.models.model_copy(update={"chat": low})
+    changed = agent.definition.model_copy(update={"models": models})
+    await relayed.h.agents.update(agent.id, changed)
+    facts = await _self(sock)
+    assert facts["chat_model"]["reasoning_effort"] == "low"
     assert facts["models"][0] == key
     assert sorted(facts["models"]) == sorted(RELAY_MODELS)
     assert "*" not in facts["models"]

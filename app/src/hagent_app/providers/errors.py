@@ -284,6 +284,17 @@ def retry_after(err: ModelAPIError | ProviderHTTPError) -> float | None:
     return None
 
 
+# The codes of an OpenAI HTTP 429 for an account with no credit or quota. Each
+# other 429 is a rate limit, and it passes.
+QUOTA_CODES = (
+    "insufficient_quota",
+    "billing_hard_limit_reached",
+    "credit_balance_exhausted",
+    "organization_spend_limit_exceeded",
+    "project_spend_limit_exceeded",
+    "organization_usage_limit_exceeded",
+)
+
 # The ``metadata.reason`` of an OpenRouter HTTP 402 that refuses a request
 # only for the cost of the other open requests (TASK-186). The balance can
 # cover the request after those requests end.

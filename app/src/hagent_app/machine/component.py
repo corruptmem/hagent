@@ -23,6 +23,7 @@ import json
 import logging
 import time
 from collections.abc import Callable, Mapping
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -52,6 +53,7 @@ from hagent_app.machine.messages import MessageError, Messages, PinHooks
 from hagent_app.machine.metadata import Metadata
 from hagent_app.machine.options import Options, OptionsError
 from hagent_app.machine.origins import SandboxOrigins
+from hagent_app.machine.problems import Problem, budget_problems, refused_call
 from hagent_app.machine.requests import Requests
 from hagent_app.machine.traces import Traces
 from hagent_app.machine.ui import MachineUi
@@ -59,9 +61,12 @@ from hagent_app.machine.version_api import VersionApi
 from hagent_app.machine.versions import MachineVersions
 from hagent_app.machine.view_routes import ViewRoutes
 from hagent_app.pins import store as pin_store
+from hagent_app.providers.errors import PriceUnknownError
+from hagent_app.providers.meter import CallSpec
+from hagent_app.providers.prices import TokenUsage
 
 if TYPE_CHECKING:
-    from hagent_app.agents import AgentDefinition
+    from hagent_app.agents import Agent, AgentDefinition
     from hagent_app.app import AppContext
     from hagent_app.harness.interface import HarnessRuntimes
     from hagent_app.http.events import ChangeEvents
@@ -697,9 +702,9 @@ class MachineComponent:
 
     def _chat_model(self, agent_id: str, definition: AgentDefinition) -> dict[str, Any]:
         """The chat model part of ``GET /self``: the chat model of the
-        definition, and ``problem``, the reason why the agent cannot call it
-        now (None when it can). The default agent uses only this model
-        (TASK-210.12)."""
+        definition with its reasoning effort, and ``problem``, the reason why
+        the agent cannot call it now (None when it can). The default agent uses
+        only this model (TASK-210.12)."""
         chat = definition.models.chat
         key = f"{chat.provider}/{chat.model}"
         relay = self._model_relay()
@@ -707,7 +712,40 @@ class MachineComponent:
             problem: str | None = "the model providers of the app have not started"
         else:
             problem = relay.model_problem(key, agent_id)
-        return {"key": key, "problem": problem}
+        return {
+            "key": key,
+            "problem": problem,
+            "reasoning_effort": chat.reasoning_effort,
+        }
+
+    async def problems(self, agent: Agent, *, waiting: bool) -> list[Problem]:
+        """What stops the model calls of the agent now (section 18.8).
+        ``waiting`` is true when its inbox has items that did not end."""
+        chat = agent.definition.models.chat
+        found = self._chat_model(agent.id, agent.definition)["problem"]
+        if self._db is None or self._providers is None or self._relay is None:
+            return [] if found is None else [Problem("model_not_callable", found)]
+        meter = self._providers.meter
+        if found is None:
+            # The relay refuses a call with no price, with no record of it.
+            spec = CallSpec(agent.id, chat.provider, "chat", chat.model, chat.provider)
+            try:
+                meter.estimate(spec, TokenUsage(input_tokens=1))
+            except PriceUnknownError:
+                found = f"no price is known for {chat.provider}/{chat.model}"
+        problems = budget_problems(await meter.spent_budgets(agent.id))
+        if found is not None:
+            return [Problem("model_not_callable", found), *problems]
+        if not agent.enabled:
+            # It makes no call, so the app cannot know if a call works.
+            return problems
+        key, now, day = (chat.provider, chat.model), datetime.now(UTC), meter.today()
+        refused = await self._db.run(
+            lambda c: refused_call(
+                c, agent.id, key, agent.updated_at, now, day, waiting=waiting
+            )
+        )
+        return [*problems, *([refused] if refused else [])]
 
     def _models(self, chat: dict[str, Any]) -> list[str]:
         """The model keys of ``GET /self``: the models that the agent may

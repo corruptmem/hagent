@@ -31,7 +31,8 @@ class FakeChannel:
     """``down`` makes the next calls fail with a transport error.
     ``refuse`` maps ``"METHOD /path"`` to a status and a code. ``lost_posts``
     final messages arrive, but their responses get lost. ``page`` is the size
-    of a page of ``GET /messages``."""
+    of a page of ``GET /messages``. A lease of ``ends`` seconds ends at once:
+    the item comes back, or it is failed after 5 attempts."""
 
     facts: dict[str, Any] = field(
         default_factory=lambda: {
@@ -48,6 +49,7 @@ class FakeChannel:
     lost_acks: int = 0
     lost_posts: int = 0
     page: int = 200
+    ends: int = 0
 
     def __post_init__(self) -> None:
         self._lock = threading.Lock()
@@ -159,7 +161,10 @@ class FakeChannel:
             case "POST", ["inbox", "ack"]:
                 return self._ack(body["ids"])
             case "POST", ["inbox", ident, "lease"]:
-                return _json(self.items[ident])
+                item = self.items[ident]
+                if body["seconds"] == self.ends:
+                    item["state"] = "queued" if item["attempt"] < 5 else "failed"
+                return _json(item)
             case "POST", ["inbox", ident, "result"]:
                 self.results[ident] = body["result"]
                 self.items[ident]["state"] = "acked"

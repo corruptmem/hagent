@@ -233,7 +233,7 @@ def _get(conn: sqlite3.Connection, agent_id: str, row_id: int) -> Item | None:
     return None if row is None else Item.from_row(row)
 
 
-def _waiting_count(conn: sqlite3.Connection, agent_id: str) -> int:
+def waiting_count(conn: sqlite3.Connection, agent_id: str) -> int:
     row = conn.execute(
         "SELECT COUNT(*) FROM machine_inbox WHERE agent_id = ?"
         " AND state IN ('queued', 'leased')",
@@ -326,7 +326,7 @@ def insert_item(  # noqa: PLR0913, PLR0917 - one value for each column
         merged = _merge(conn, agent_id, merge_key, body, stamp)
         if merged is not None:
             return Put(merged, merged=True)
-    if not over_limit and _waiting_count(conn, agent_id) >= MAX_WAITING_ITEMS:
+    if not over_limit and waiting_count(conn, agent_id) >= MAX_WAITING_ITEMS:
         if kind in DROPPABLE:
             conn.execute(
                 "INSERT INTO machine_inbox_drops (agent_id, kind,"
