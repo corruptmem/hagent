@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-10 02:51'
-updated_date: '2026-12-10 05:17'
+updated_date: '2026-12-10 05:38'
 labels:
   - frontend
 dependencies: []
@@ -69,4 +69,6 @@ Fix round after the review, commit 4eedc231. The task stays In Progress.
 - npm run check passes: 734 tests.
 
 Open: S2. The HA app schema has no option for the provider routing, the two output limits and the cache lifetime overrides. The operator decides.
+
+2026-12-10: merged into main (7a171a43). Full check green except one flaky test from TASK-210.16 (race in the test, fixed 2d7da5f0). Open: operator decision on HA app schema lines for the config-only settings (review S2). Not deployed.
 <!-- SECTION:NOTES:END -->
