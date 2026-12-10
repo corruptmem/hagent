@@ -5,8 +5,9 @@
 
 import { CACHE_LIFETIMES, LIBRARY_SKILLS } from "./seed/cache";
 import defaults from "../src/test/fixtures/defaults.json";
-import harnesses from "../src/test/fixtures/harnesses.json";
-import { AGENTS, AGENT_SUMMARIES, versionsOf } from "./seed/agents";
+import harnessFixture from "../src/test/fixtures/harnesses.json";
+import { AGENTS, AGENT_SUMMARIES, MACHINE, versionsOf } from "./seed/agents";
+import { machineAnswer, machinePins } from "./seed/machine";
 import {
   chatTimeline,
   conversation,
@@ -110,6 +111,15 @@ function catalogueOf(provider: string | null) {
   };
 }
 
+// The fixture is an HA app install, which has no machines. The harness
+// shows a standalone install, so that the machine agent runs.
+const harnesses = {
+  ...harnessFixture,
+  harnesses: harnessFixture.harnesses.map((h) =>
+    h.available ? h : { ...h, available: true, unavailable_reason: null },
+  ),
+};
+
 // Two open pins of each agent: a question of the agent to the operator.
 function pinOf(agentId: string, n: 1 | 2) {
   const first = n === 1;
@@ -194,10 +204,20 @@ const GET: Route[] = [
     (m) =>
       ok({
         agent_id: m[1],
-        pins: [pinOf(m[1] ?? "", 1), pinOf(m[1] ?? "", 2)],
+        pins:
+          m[1] === MACHINE
+            ? machinePins()
+            : [pinOf(m[1] ?? "", 1), pinOf(m[1] ?? "", 2)],
       }),
   ],
   [/^api\/pins$/, () => ok({ pins: [] })],
+  [
+    /^api\/agents\/(\w+)\/machine\/(.+)$/,
+    (m) => {
+      const body = m[1] === MACHINE ? machineAnswer(m[2] ?? "") : undefined;
+      return body === undefined ? notFound("The route") : ok(body);
+    },
+  ],
   [/^api\/models\/catalogue$/, (_m, q) => ok(catalogueOf(q.get("provider")))],
   [
     /^api\/agents\/(\w+)\/chat\/timeline$/,
@@ -222,7 +242,10 @@ const GET: Route[] = [
         agent_id: m[1],
         day: new Date().toISOString().slice(0, 10),
         resets_at: new Date(Date.now() + 6 * 3600_000).toISOString(),
-        agent: { spent_usd: 26.5, reserved_usd: 0.2, budget_usd: 50 },
+        agent:
+          m[1] === MACHINE
+            ? { spent_usd: 0.0049, reserved_usd: 0, budget_usd: 0.25 }
+            : { spent_usd: 26.5, reserved_usd: 0.2, budget_usd: 50 },
         harness: {
           kind: "code",
           spent_usd: 53.21,

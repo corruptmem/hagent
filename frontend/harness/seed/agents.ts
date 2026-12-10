@@ -17,6 +17,7 @@ export const ENERGY = hexId(0xa001, 3);
 export const ASSIST = hexId(0xa001, 4);
 export const GARDEN = hexId(0xa001, 5);
 export const NIGHT = hexId(0xa001, 6);
+export const MACHINE = hexId(0xa001, 7);
 
 export const STORE_HOUSE = hexId(0xb001, 1);
 export const STORE_ENERGY = hexId(0xb001, 2);
@@ -192,6 +193,37 @@ const seeds: AgentSeed[] = [
       name: "Night check (sub-agent)",
       models: { ...DEFAULTS.models, chat: MINI },
       instructions: "Check that the doors and windows are closed.",
+    }),
+  },
+  // The last one: the rows of `api/usage/today` follow this order.
+  {
+    summary: {
+      id: MACHINE,
+      name: "House watch",
+      enabled: true,
+      version: 3,
+      created_at: ago(6 * DAY),
+      updated_at: ago(5 * HOUR),
+      private_store: null,
+    },
+    definition: definition({
+      name: "House watch",
+      kind: "machine",
+      models: { ...DEFAULTS.models, chat: MINI },
+      operator_instructions:
+        "Watch the doors, the boiler pressure and the humidity. Tell me when something needs me. Never unlock a door.\n",
+      tools: {
+        ...DEFAULTS.tools,
+        ha: {
+          level: "read",
+          scope: {
+            ...ALL,
+            all: false,
+            entities: ["sun.sun", "sensor.boiler_pressure"],
+          },
+          services: [],
+        },
+      },
     }),
   },
 ];

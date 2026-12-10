@@ -14,14 +14,14 @@ screenshots before and after a UI change.
 
 ## Files
 
-| File             | Content                                                                                                     |
-| ---------------- | ----------------------------------------------------------------------------------------------------------- |
-| `index.html`     | The page of the harness.                                                                                    |
-| `main.ts`        | Replaces `fetch` with the fake API and `WebSocket` with a quiet socket, then loads `src/main.tsx`.          |
-| `fakeApi.ts`     | The routes of the fake API.                                                                                 |
-| `seed/`          | Six agents (two code agents), chat timelines, code-agent transcripts, a repository, invocations, cost, etc. |
-| `vite.config.ts` | The Vite server of the harness (port 5199).                                                                 |
-| `shots.mjs`      | Takes a full-page screenshot of each screen with Playwright.                                                |
+| File             | Content                                                                                                                          |
+| ---------------- | -------------------------------------------------------------------------------------------------------------------------------- |
+| `index.html`     | The page of the harness.                                                                                                         |
+| `main.ts`        | Replaces `fetch` with the fake API and `WebSocket` with a quiet socket, then loads `src/main.tsx`.                               |
+| `fakeApi.ts`     | The routes of the fake API.                                                                                                      |
+| `seed/`          | Seven agents (two code agents, one machine agent), chat timelines, code-agent transcripts, a repository, invocations, cost, etc. |
+| `vite.config.ts` | The Vite server of the harness (port 5199).                                                                                      |
+| `shots.mjs`      | Takes a full-page screenshot of each screen with Playwright.                                                                     |
 
 The seed data uses the types of `src/api/types.ts`, so `npm run typecheck`
 finds a seed that no longer matches the API.

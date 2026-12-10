@@ -5,7 +5,12 @@
  * never compares the kind with a kind name. A new harness adds its folder
  * and one import in `src/harnesses/index.ts`: no shared component changes.
  */
-import { lazy, type ComponentType, type LazyExoticComponent } from "react";
+import {
+  lazy,
+  type ComponentType,
+  type LazyExoticComponent,
+  type ReactNode,
+} from "react";
 import type { AgentKind } from "../api/types";
 import type { SlashCommand } from "../screens/chat/views";
 import { reloadOnChunkError } from "../chunkReload";
@@ -16,9 +21,18 @@ export interface NewAgentProps {
   kind: AgentKind;
 }
 
-/** The props of the chat view of a harness (TASK-210.16). */
+/**
+ * The props of the chat view of a harness (TASK-210.16). The view owns the
+ * layout of the chat page (TASK-210.22): the chat column and the panel
+ * next to it. It must show `notices`.
+ */
 export interface ChatViewProps {
   agentId: string;
+  /** The notes of the page: the agent is off, the result of an action. */
+  notices: ReactNode;
+  /** The open view of the address (`?view=`), or null. */
+  view: string | null;
+  onView: (view: string | null) => void;
   disabled: boolean;
   /** True while the agent state loads: Send waits. */
   agentLoading: boolean;
@@ -52,12 +66,16 @@ export interface HarnessUi {
    * screen shows it in place of the timeline.
    */
   chatView?: () => Promise<{ default: ComponentType<ChatViewProps> }>;
+  /** The import of a part of the top bar, left of the status pill, on the
+   * screens of an agent (TASK-210.22). */
+  topBar?: ScreenLoader;
 }
 
 interface Entry {
   ui: HarnessUi;
   newAgent: LazyExoticComponent<ComponentType<NewAgentProps>> | undefined;
   chatView: LazyExoticComponent<ComponentType<ChatViewProps>> | undefined;
+  topBar: LazyExoticComponent<ComponentType<HarnessScreenProps>> | undefined;
   screens: Map<string, LazyExoticComponent<ComponentType<HarnessScreenProps>>>;
 }
 
@@ -68,10 +86,12 @@ const entries = new Map<AgentKind, Entry>();
 export function registerHarnessUi(kind: AgentKind, ui: HarnessUi): void {
   const load = ui.newAgent;
   const chat = ui.chatView;
+  const bar = ui.topBar;
   entries.set(kind, {
     ui,
     newAgent: load ? lazy(reloadOnChunkError(load)) : undefined,
     chatView: chat ? lazy(reloadOnChunkError(chat)) : undefined,
+    topBar: bar ? lazy(reloadOnChunkError(bar)) : undefined,
     screens: new Map(
       Object.entries(ui.screens ?? {}).map(([tab, loader]) => [
         tab,
@@ -103,6 +123,13 @@ export function chatViewOf(
   kind: AgentKind | undefined,
 ): LazyExoticComponent<ComponentType<ChatViewProps>> | undefined {
   return kind === undefined ? undefined : entries.get(kind)?.chatView;
+}
+
+/** The top bar part of the harness of `kind`, or undefined. */
+export function topBarPart(
+  kind: AgentKind | undefined,
+): LazyExoticComponent<ComponentType<HarnessScreenProps>> | undefined {
+  return kind === undefined ? undefined : entries.get(kind)?.topBar;
 }
 
 /** The screen of the tab `tab` of the harness of `kind`, or undefined. */

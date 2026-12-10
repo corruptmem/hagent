@@ -1,0 +1,235 @@
+/**
+ * One row of the machine chat (TASK-210.22): an operator message, the wake
+ * of the agent, or a turn of the agent with its steps, messages and cards.
+ * The time and the cost of a turn come from the records of the app.
+ */
+import { useState } from "react";
+import {
+  machineChatApi,
+  type MachineFile,
+  type MachineMessageEntry,
+  type MachineStepEntry,
+  type MachineTurn,
+} from "../../api/machineChat";
+import { CommandText, Markdown } from "../../components/Markdown";
+import { Icon, StatusChip } from "../../components/ui";
+import { chatTime, formatUsd } from "../../screens/inspect/format";
+import { AgentCard, PinnedLabel } from "./AgentCard";
+import { QuestionCard } from "./QuestionCard";
+import { RequestCard } from "./RequestCard";
+import { partsOf, type Block, type TurnEntry } from "./entries";
+import { useMachineNav } from "./nav";
+
+/** A longer group of steps shows only its newest steps. */
+const STEPS_SHOWN = 3;
+
+export function ChatBlock({
+  agentId,
+  block,
+}: {
+  agentId: string;
+  block: Block;
+}) {
+  if (block.type === "wake") {
+    const cost = block.cost === null ? "" : ` · ${formatUsd(block.cost)}`;
+    return (
+      <div className="machine-wake">
+        <span>
+          <time dateTime={block.entry.at}>{chatTime(block.entry.at)}</time>
+          {` · ${block.entry.cause_text}${cost}`}
+        </span>
+      </div>
+    );
+  }
+  if (block.type === "operator")
+    return <OperatorMessage agentId={agentId} entry={block.entry} />;
+  const first = block.entries[0];
+  return (
+    <div className="machine-turn">
+      <span className="visually-hidden">Agent: </span>
+      {partsOf(block.entries).map((part) =>
+        part.type === "steps" ? (
+          <Steps key={part.key} steps={part.steps} />
+        ) : part.entry.type === "request" ? (
+          <RequestCard key={part.key} agentId={agentId} request={part.entry} />
+        ) : (
+          <AgentMessage key={part.key} agentId={agentId} entry={part.entry} />
+        ),
+      )}
+      {first && block.last ? (
+        <TurnMeta turn={block.turn} at={timeOf(first)} />
+      ) : null}
+    </div>
+  );
+}
+
+function timeOf(entry: TurnEntry): string {
+  return entry.type === "step" ? entry.at : entry.created_at;
+}
+
+/** The time and the cost of a turn. It opens the trace of the turn. */
+function TurnMeta({ turn, at }: { turn: MachineTurn | null; at: string }) {
+  const nav = useMachineNav();
+  const cost = turn?.cost_usd ?? null;
+  const trace = turn?.trace_id ?? null;
+  const text = (
+    <>
+      <time dateTime={at}>{chatTime(at)}</time>
+      {cost === null ? "" : ` · ${formatUsd(cost)}`}
+    </>
+  );
+  return trace === null ? (
+    <span className="machine-meta">{text}</span>
+  ) : (
+    <button
+      type="button"
+      className="machine-meta"
+      title="Open the trace of this turn"
+      onClick={() => {
+        nav.openTrace(trace);
+      }}
+    >
+      {text}
+    </button>
+  );
+}
+
+function Steps({ steps }: { steps: MachineStepEntry[] }) {
+  const [all, setAll] = useState(false);
+  const hidden =
+    all || steps.length <= STEPS_SHOWN + 1 ? 0 : steps.length - STEPS_SHOWN;
+  return (
+    <div className="machine-steps">
+      {hidden > 0 ? (
+        <button
+          type="button"
+          className="link"
+          onClick={() => {
+            setAll(true);
+          }}
+        >
+          {`${String(hidden)} earlier steps`}
+        </button>
+      ) : null}
+      {steps.slice(hidden).map((step) => (
+        <p key={step.id}>
+          <CommandText text={step.text} />
+        </p>
+      ))}
+    </div>
+  );
+}
+
+function AgentMessage({
+  agentId,
+  entry,
+}: {
+  agentId: string;
+  entry: MachineMessageEntry;
+}) {
+  const files = <Files agentId={agentId} files={entry.attachments ?? []} />;
+  if (entry.choices && entry.question)
+    return (
+      <>
+        <QuestionCard agentId={agentId} message={entry} />
+        {files}
+      </>
+    );
+  if (entry.notify === "critical")
+    return (
+      <AgentCard kind="critical" pinned={entry.pin?.open ?? false}>
+        <div className="agent-card-main">
+          {entry.title ? (
+            <p className="agent-card-title">
+              <CommandText text={entry.title} />
+            </p>
+          ) : null}
+          {entry.text && entry.text !== entry.title ? (
+            <Markdown text={entry.text} />
+          ) : null}
+        </div>
+        {files}
+      </AgentCard>
+    );
+  return (
+    <div className="machine-message">
+      {entry.title || entry.pin?.open ? (
+        <p className="machine-message-title">
+          {entry.title ? (
+            <strong>
+              <CommandText text={entry.title} />
+            </strong>
+          ) : null}
+          {entry.pin?.open ? (
+            <span className="machine-pinned">
+              <Icon name="pin" size={12} />
+              <PinnedLabel />
+            </span>
+          ) : null}
+        </p>
+      ) : null}
+      <Markdown text={entry.text} />
+      {files}
+      {entry.state === "draft" ? (
+        <StatusChip tone="info">Writing</StatusChip>
+      ) : entry.state === "cut" ? (
+        <StatusChip tone="warning">cut</StatusChip>
+      ) : null}
+    </div>
+  );
+}
+
+function OperatorMessage({
+  agentId,
+  entry,
+}: {
+  agentId: string;
+  entry: MachineMessageEntry;
+}) {
+  return (
+    <div className="machine-operator">
+      <div className="machine-bubble">
+        <span className="visually-hidden">You: </span>
+        <span className="chat-user-text">{entry.text}</span>
+      </div>
+      <Files agentId={agentId} files={entry.attachments ?? []} />
+      {entry.chips && entry.chips.length > 0 ? (
+        <div className="machine-chips">
+          {entry.chips.map((c) => (
+            <StatusChip key={c.key} tone="neutral">
+              {`${c.label}: ${c.value_label}`}
+            </StatusChip>
+          ))}
+        </div>
+      ) : null}
+      {entry.failed ? (
+        <StatusChip tone="error">
+          The agent did not take this message
+        </StatusChip>
+      ) : null}
+      <time className="machine-meta" dateTime={entry.created_at}>
+        {chatTime(entry.created_at)}
+      </time>
+    </div>
+  );
+}
+
+function Files({ agentId, files }: { agentId: string; files: MachineFile[] }) {
+  if (files.length === 0) return null;
+  return (
+    <ul className="machine-files" aria-label="Files">
+      {files.map((f) => (
+        <li key={f.id}>
+          <Icon name="file" size={14} />
+          <a
+            className="machine-file-name"
+            href={machineChatApi.fileUrl(agentId, f.id)}
+            download
+          >
+            {f.name}
+          </a>
+        </li>
+      ))}
+    </ul>
+  );
+}

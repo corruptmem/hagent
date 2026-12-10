@@ -27,6 +27,7 @@ const hexId = (tag, n) =>
 const HEATING = hexId(0xa001, 1);
 const ENERGY = hexId(0xa001, 3);
 const ASSIST = hexId(0xa001, 4);
+const MACHINE = hexId(0xa001, 7);
 const HOUSE = hexId(0xb001, 1);
 const SKILL = hexId(0x5c01, 1);
 const RULE = hexId(0xe001, 2);
@@ -135,7 +136,43 @@ const SCREENS = [
   ["pipeline-definition", `agents/${ENERGY}/chat?view=definition`],
   ["pipeline-report", `agents/${ENERGY}/report`],
   ["assist-chat", `agents/${ASSIST}/chat`],
+  // The chat scrolls in its own box, so each part has a screenshot.
+  ["machine-chat", `agents/${MACHINE}/chat`],
+  ["machine-chat-top", `agents/${MACHINE}/chat`, scrollChat(0)],
+  ["machine-chat-middle", `agents/${MACHINE}/chat`, scrollChat(0.5)],
+  [
+    "machine-slash",
+    `agents/${MACHINE}/chat`,
+    (page) => page.getByRole("button", { name: "Commands" }).click(),
+  ],
+  ["machine-code", `agents/${MACHINE}/code`],
+  ...[
+    "files",
+    "status",
+    "trace",
+    "skills",
+    "permissions",
+    "subscriptions",
+    "outputs",
+    "brief",
+    "budget",
+    "logs",
+    "inbox",
+    "pins",
+  ].map((name) => [
+    `machine-panel-${name}`,
+    `agents/${MACHINE}/chat?view=${name}`,
+  ]),
 ];
+
+/** Scroll the chat to a part of its height. */
+function scrollChat(part) {
+  return (page) =>
+    page.evaluate((p) => {
+      const box = document.querySelector(".chat-scroll");
+      box.scrollTop = (box.scrollHeight - box.clientHeight) * p;
+    }, part);
+}
 
 async function api(page, path) {
   return page.evaluate(async (p) => (await fetch(p)).json(), path);
@@ -202,6 +239,8 @@ function auditPage({ hits }) {
       continue;
     // An About button in a sentence is inline too (WCAG 2.5.8).
     if (el.matches("p .explain-button")) continue;
+    // A command link of the agent text too.
+    if (el.matches(".md-command")) continue;
     controls.push(el);
   }
   const small = [];

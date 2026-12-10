@@ -80,15 +80,28 @@ export function DefinitionView({ agentId }: { agentId: string }) {
           }}
         />
       ) : null}
-      <ShowRaw label="Definition" value={a.definition}>
-        <Sections
-          definition={a.definition}
-          harness={harness}
-          seedOnly={Boolean(a.runtime && "models.chat" in a.runtime.values)}
-        />
-      </ShowRaw>
+      <DefinitionRows agent={a} harness={harness} />
       {a.runtime ? <RuntimeSettings runtime={a.runtime} /> : null}
     </section>
+  );
+}
+
+/** The definition of the agent, read-only. */
+export function DefinitionRows({
+  agent: a,
+  harness,
+}: {
+  agent: Agent;
+  harness: HarnessDescriptor | undefined;
+}) {
+  return (
+    <ShowRaw label="Definition" value={a.definition}>
+      <Sections
+        definition={a.definition}
+        harness={harness}
+        seedOnly={Boolean(a.runtime && "models.chat" in a.runtime.values)}
+      />
+    </ShowRaw>
   );
 }
 
@@ -159,7 +172,7 @@ function runtimeRows(effective: Record<string, unknown>): [string, unknown][] {
 const SEED_ONLY = "Seed only: agent.toml sets the model";
 
 /** The on/off switch of the agent. */
-function OnOff({ agent }: { agent: Agent }) {
+export function OnOff({ agent }: { agent: Agent }) {
   const client = useQueryClient();
   const toggle = useMutation({
     mutationFn: () => api.setEnabled(agent.id, !agent.enabled),
@@ -192,7 +205,7 @@ function OnOff({ agent }: { agent: Agent }) {
  * definition with only this field changed. A version conflict keeps the
  * draft and loads the current definition.
  */
-function OperatorInstructions({
+export function OperatorInstructions({
   agent,
   onReload,
 }: {

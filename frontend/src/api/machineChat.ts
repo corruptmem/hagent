@@ -1,4 +1,5 @@
-import { request } from "./client";
+import { appUrl } from "../base";
+import { request, sendForm } from "./client";
 
 // The chat of a machine agent (TASK-210.16, docs/api.md "Chat of a machine
 // agent"). The agent posts messages, steps and questions; each operator
@@ -15,6 +16,52 @@ export interface MachineTurn {
   ended_at: string | null;
   cost_usd: number | null;
   model_calls: number | null;
+}
+
+/** A file of a message (design-machine 5.7.8). */
+export interface MachineFile {
+  id: string;
+  name: string;
+  size: number;
+  content_type: string;
+}
+
+/** A control that the agent declared for the composer (5.7.7). */
+export type MachineOption =
+  | {
+      key: string;
+      type: "choice";
+      label: string;
+      default: string;
+      choices: { value: string; label: string }[];
+    }
+  | { key: string; type: "toggle"; label: string; default: boolean };
+
+/** The values of the options that the operator changed. */
+export type OptionValues = Record<string, string | boolean>;
+
+/** An item of the inbox of the agent. */
+export interface MachineInboxItem {
+  id: string;
+  kind: string;
+  cause: string;
+  cause_text: string;
+  created_at: string;
+  state: "queued" | "leased" | "acked" | "expired" | "failed";
+  data: { text?: unknown } & Record<string, unknown>;
+}
+
+/** A turn of `GET .../machine/turns`, from the records of the app. */
+export interface MachineTurnRow {
+  trace_id: string;
+  cause_text: string;
+  started_at: string | null;
+  ended_at: string | null;
+  cost_usd: number | null;
+  model_calls: number | null;
+  ha_calls: number;
+  errors: number;
+  text: string | null;
 }
 
 export interface MachineChoice {
@@ -48,10 +95,17 @@ export interface MachineMessageEntry {
     } | null;
   } | null;
   pin?: { id: string; open: boolean } | null;
+  /** How the app notified the operator. */
+  notify?: "normal" | "critical" | null;
+  /** The time at which an open question ends. */
+  expires_at?: string | null;
+  attachments?: MachineFile[];
   turn?: MachineTurn;
   /** Operator messages. */
   chips?: { key: string; label: string; value_label: string }[];
   failed?: boolean;
+  /** The state of the inbox item of the message. */
+  item_state?: MachineInboxItem["state"] | null;
 }
 
 export interface MachineStepEntry {
@@ -207,12 +261,47 @@ export const machineChatApi = {
         before ? `&before=${encodeURIComponent(before)}` : ""
       }`,
     ),
-  send: (agentId: string, text: string) =>
+  /** `more` holds only the values that the operator set. */
+  send: (
+    agentId: string,
+    text: string,
+    more: { options?: OptionValues; attachments?: string[] } = {},
+  ) =>
     request<{ invocation_id: string; item_id: string | null }>(
       "POST",
       `${base(agentId)}/chat/messages`,
-      { text },
+      { text, ...more },
     ),
+  options: async (agentId: string) =>
+    (
+      await request<{ options: MachineOption[] }>(
+        "GET",
+        `${base(agentId)}/machine/options`,
+      )
+    ).options,
+  upload: (agentId: string, file: File) => {
+    const form = new FormData();
+    form.append("file", file);
+    return sendForm<MachineFile>(`${base(agentId)}/machine/files`, form);
+  },
+  fileUrl: (agentId: string, fileId: string) =>
+    appUrl(
+      `${base(agentId)}/machine/files/${encodeURIComponent(fileId)}`,
+    ).toString(),
+  inbox: async (agentId: string) =>
+    (
+      await request<{ items: MachineInboxItem[] }>(
+        "GET",
+        `${base(agentId)}/machine/inbox?limit=100`,
+      )
+    ).items,
+  turns: async (agentId: string) =>
+    (
+      await request<{ turns: MachineTurnRow[] }>(
+        "GET",
+        `${base(agentId)}/machine/turns?limit=100`,
+      )
+    ).turns,
   answer: (agentId: string, messageId: string, choice: string) =>
     request<MachineMessageEntry>(
       "POST",
@@ -255,6 +344,9 @@ export const machineChatKeys = {
   /** Below the key of the agent: a `machine_chat` event reloads them. */
   requests: (agentId: string) => ["machine-chat", agentId, "requests"] as const,
   problems: (agentId: string) => ["machine-chat", agentId, "problems"] as const,
+  options: (agentId: string) => ["machine-chat", agentId, "options"] as const,
+  inbox: (agentId: string) => ["machine-chat", agentId, "inbox"] as const,
+  turns: (agentId: string) => ["machine-chat", agentId, "turns"] as const,
   grant: (agentId: string, requestId: string, subset: string) =>
     ["machine-chat", agentId, "grant", requestId, subset] as const,
 };

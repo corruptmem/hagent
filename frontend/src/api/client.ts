@@ -142,6 +142,16 @@ async function upload<T>(method: string, path: string, file: Blob): Promise<T> {
   return send<T>(path, { method, headers, body: file });
 }
 
+/** Send a form with a file part (`multipart/form-data`). The browser sets
+ * the content type with its boundary. */
+export function sendForm<T>(path: string, form: FormData): Promise<T> {
+  return send<T>(path, {
+    method: "POST",
+    headers: { ...UI_HEADERS },
+    body: form,
+  });
+}
+
 async function send<T>(path: string, init: RequestInit): Promise<T> {
   let response: Response;
   try {
