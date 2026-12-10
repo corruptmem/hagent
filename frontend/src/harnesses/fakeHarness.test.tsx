@@ -117,7 +117,7 @@ describe("a new harness (TASK-208.3)", () => {
       await screen.findByText("The creation screen of the fake harness."),
     ).toBeInTheDocument();
     expect(
-      screen.getByRole("heading", { name: "New Fake agent" }),
+      screen.getByRole("heading", { name: "New fake agent" }),
     ).toBeInTheDocument();
   });
 

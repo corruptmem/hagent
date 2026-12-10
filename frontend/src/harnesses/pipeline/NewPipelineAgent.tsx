@@ -16,7 +16,9 @@ export default function NewPipelineAgent({ kind }: NewAgentProps) {
       })}
     >
       <label>
-        {DEFINITION_FIELDS.instructions?.label ?? "Instructions"}
+        <span className="new-agent-label">
+          {DEFINITION_FIELDS.instructions?.label ?? "Instructions"}
+        </span>
         <textarea
           data-path="instructions"
           rows={8}

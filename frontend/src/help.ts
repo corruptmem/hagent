@@ -1117,9 +1117,6 @@ export const RUNTIME_FIELDS: Record<string, FieldText> = {
 export const INSTALLATION_DEFAULT = "Installation default";
 
 export const INTROS = {
-  newAgent: {
-    all: "The other fields of the definition take their defaults.",
-  },
   definition: {
     all: "Here you change only the on/off state and the operator instructions.",
   },

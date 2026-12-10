@@ -1,7 +1,9 @@
 // The UI parts of the machine harness (TASK-210.3, design-machine).
+import { NEW_AGENT_TEXT } from "../../help";
 import { registerHarnessUi } from "../registry";
 
 registerHarnessUi("machine", {
+  newAgentIntro: NEW_AGENT_TEXT.machineIntro,
   newAgent: () => import("./NewMachineAgent"),
   // The AG-UI runs in the chat (TASK-210.5).
   runView: () => import("./RunView"),

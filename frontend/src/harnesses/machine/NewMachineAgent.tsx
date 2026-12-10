@@ -15,8 +15,10 @@ export default function NewMachineAgent({ kind }: NewAgentProps) {
       })}
     >
       <label>
-        {DEFINITION_FIELDS.operator_instructions?.label ??
-          "Operator instructions"}
+        <span className="new-agent-label">
+          {DEFINITION_FIELDS.operator_instructions?.label ??
+            "Operator instructions"}
+        </span>
         <textarea
           data-path="operator_instructions"
           rows={8}

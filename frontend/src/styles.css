@@ -7361,6 +7361,83 @@ button.status-button[aria-expanded="true"] {
   }
 }
 
+/* The creation screen of an agent (TASK-231.3). The head of the screen: the title and the description line on the
+ * left, the kind switch on the right. */
+.back-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 32px;
+  color: var(--hg-color-text-muted);
+  font-size: var(--hg-font-size-s);
+  text-decoration: none;
+}
+
+.back-link:hover {
+  color: var(--hg-color-text);
+}
+
+.back-link svg {
+  transform: rotate(180deg);
+}
+
+.new-agent-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: var(--hg-space-4);
+  margin: var(--hg-space-2) 0 var(--hg-space-5);
+}
+
+.new-agent-title {
+  flex: 1 1 360px;
+  min-width: 0;
+}
+
+.new-agent-title h1 {
+  margin: 0;
+  font-size: var(--hg-font-size-2xl);
+  font-weight: var(--hg-font-weight-semibold);
+  letter-spacing: -0.01em;
+}
+
+.new-agent-title p {
+  margin: 6px 0 0;
+  color: var(--hg-color-text-muted);
+}
+
+.kind-switch .segmented-link {
+  display: inline-flex;
+  align-items: center;
+  min-height: 32px;
+  padding: 0 14px;
+  border-radius: 7px;
+  color: var(--hg-color-text-muted);
+  font-size: var(--hg-font-size-s);
+  font-weight: var(--hg-font-weight-medium);
+  text-decoration: none;
+}
+
+.kind-switch .segmented-link:hover {
+  color: var(--hg-color-text);
+}
+
+.kind-switch .segmented-link[aria-current="page"] {
+  background: var(--hg-color-surface);
+  box-shadow:
+    0 1px 2px var(--hg-shadow-color),
+    0 0 0 1px var(--hg-color-border);
+  color: var(--hg-color-text);
+}
+
+@media (max-width: 720px) {
+  .back-link,
+  .kind-switch .segmented-link {
+    min-height: 44px;
+  }
+}
+
 /* The Create agent menu (TASK-231.2): a line between the kinds, the
  * mark of the default kind, and room for the reason of a disabled kind. */
 .split-menu .menu-item + .menu-item {

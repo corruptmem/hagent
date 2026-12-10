@@ -39,6 +39,9 @@ export interface HarnessUi {
    * one when the harness has no repository.
    */
   screens?: Record<string, ScreenLoader>;
+  /** The description line of the creation screen (TASK-231.3): one
+   * sentence from `help.ts`. */
+  newAgentIntro?: string;
   /** The import of the creation screen of the harness (its own chunk). */
   newAgent?: () => Promise<{ default: ComponentType<NewAgentProps> }>;
   /**
@@ -85,6 +88,11 @@ export function newAgentScreen(
   kind: AgentKind,
 ): LazyExoticComponent<ComponentType<NewAgentProps>> | undefined {
   return entries.get(kind)?.newAgent;
+}
+
+/** The description line of the creation screen of `kind`, or undefined. */
+export function newAgentIntro(kind: AgentKind): string | undefined {
+  return entries.get(kind)?.ui.newAgentIntro;
 }
 
 /** The run view of the harness of `kind`, or undefined. */

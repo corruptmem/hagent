@@ -56,7 +56,7 @@ describe("the machine harness (TASK-210.3)", () => {
     });
     await userEvent.click(main);
     expect(
-      await screen.findByRole("heading", { name: "New Machine agent" }),
+      await screen.findByRole("heading", { name: "New machine agent" }),
     ).toBeInTheDocument();
     // The screen is its own chunk: wait for it.
     await waitFor(() => {

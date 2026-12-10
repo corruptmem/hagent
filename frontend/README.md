@@ -103,6 +103,16 @@ To test the build with the app, run `npm run build`. The app serves
   (`/agents/new/<kind>`). `/agents/new` opens the screen of the main part
   of the Create agent button. A new harness adds its folder and one import
   in `src/harnesses/index.ts`; no shared component changes.
+- The creation screen (`NewAgentScreen`, TASK-231.3) has a link back to
+  the agents, the title, the description line of the harness
+  (`newAgentIntro` of its registration, text from `help.ts`) and the kind
+  switch: a link to the creation screen of each harness, in the order of
+  the Create agent menu. The screen of an unavailable harness shows its
+  reason. `NewAgentForm` is a card with the name, the fields of the
+  harness, Cancel and Create agent. Its `aside` shows beside the card and
+  wraps below it on a phone. The code harness puts the brief guide
+  (`BriefGuide`) there. Its field "Brief" is the operator instructions;
+  it is optional.
 - The Create agent button is a split button (`NewAgentButton`,
   TASK-231.2). The main part makes an agent of the available harness with
   the lowest `new_agent_order`. So when the default harness is
