@@ -192,7 +192,6 @@ def setting_defaults(base: ProvidersConfig) -> dict[str, Any]:
         "anthropic_max_output_tokens": base.anthropic_max_output_tokens,
         "compaction_max_output_tokens": base.compaction_max_output_tokens,
         "cache_lifetime_overrides": dict(base.cache_lifetime_overrides),
-        "no_agent_daily_budget_usd": base.installation_daily_budget_usd,
         "pin_notify": {"users": [], "services": []},
         "database_warning_mb": DEFAULT_DATABASE_WARNING_MB,
         "sandbox_memory_guard": dict(DEFAULT_SANDBOX_MEMORY_GUARD),

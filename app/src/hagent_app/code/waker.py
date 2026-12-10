@@ -446,7 +446,7 @@ class _Payer:
 
     agent: Agent
     state: str
-    depth: dict[str | None, int]
+    depth: dict[str, int]
 
 
 def _hold_depth(hold: DueHold, payers: Sequence[_Payer]) -> int:
@@ -464,7 +464,7 @@ class BudgetHolds(Protocol):
         """The holds that are due for a budget check."""
         ...
 
-    async def payers(self, agent_id: str) -> list[str | None]:
+    async def payers(self, agent_id: str) -> list[str]:
         """The budgets that the calls of ``agent_id`` pay from."""
         ...
 
@@ -2411,7 +2411,7 @@ class Waker:
                 stopped.update(p.agent.id for p in ready)
             _LOG.info(
                 "budget check of the hold of %s: next calls %s pico-USD, %s",
-                hold.payer or "the installation",
+                hold.payer,
                 needed,
                 "skipped (a newer refusal)"
                 if result is None

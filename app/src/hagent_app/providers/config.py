@@ -80,9 +80,9 @@ class ProvidersConfig:
     - ``agent_budgets_usd``: daily budgets for single agents, keyed by agent
       ID. They apply only when the definition of the agent has
       ``budget.daily_usd`` set to ``null`` (task-20).
-    - ``installation_daily_budget_usd``: the daily budget of the
-      installation. It counts the costs of all agents and the costs that
-      belong to no agent.
+    - ``installation_daily_budget_usd``: the default daily budget of
+      each agent type. It counts the costs of its agents and of its calls
+      of no agent, for example the vectors of a document.
     - ``unknown_price_reserve_usd``: the amount to reserve for a call when no
       price is known. ``None`` refuses such calls.
     - ``chat_max_output_tokens``: the output token limit that the chat

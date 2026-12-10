@@ -68,7 +68,11 @@ async def _use_every_call_type(component: ProvidersComponent) -> None:
         "openai", "text-embedding-3-small", ["a", "b"], agent_id="a1"
     )
     await component.embeddings.embed(
-        "openrouter", "openai/text-embedding-3-small", ["a", "b"], agent_id=None
+        "openrouter",
+        "openai/text-embedding-3-small",
+        ["a", "b"],
+        agent_id=None,
+        harness="code",
     )
     async with Agent(
         component.chat_model("openai", "gpt-4o-mini", agent_id="a1")

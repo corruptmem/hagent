@@ -98,7 +98,7 @@ After the upgrade, the app sends one `hello` message:
 - `database` (revision 13) is the size of the app database (see "Database
   size").
 - `installation_budgets` (revision 14) lists the spent budgets of the
-  harnesses and of the calls of no agent (see "Installation budgets").
+  harnesses (see "Installation budgets").
   The app leaves the field out when it cannot read the budgets.
 
 The `hello` list is complete. The integration removes the device of each
@@ -238,16 +238,14 @@ settings can change a budget, and at the full status refresh.
 ## Installation budgets
 
 Revision 14 (TASK-208.6). The snapshots name the budget of the harness of
-each agent only. The calls of no agent pay from their own budget, the
-setting `no_agent_daily_budget_usd`. An example of such a call is the
-index of a knowledge store that a person changes. No snapshot holds that
-budget. So the `hello` field and the message `installation_budgets` list
-each spent budget that is not the budget of one agent:
+each agent only. So the `hello` field and the message
+`installation_budgets` list each spent budget that is not the budget of one
+agent:
 
 | Field | Content |
 |---|---|
-| `scope` | `installation` (the budget of one harness) or `no_agent` (the budget of the calls of no agent). |
-| `harness` | The kind of the harness of an `installation` budget. A `no_agent` budget has no `harness`. |
+| `scope` | `installation` (the budget of one harness). |
+| `harness` | The kind of the harness. |
 | `budget_usd` | The daily budget in USD. |
 | `spent_usd` | The spend of the budget day in USD. |
 | `resets_at` | The start of the next budget day (ISO 8601 with offset). |
@@ -258,8 +256,13 @@ The app reads the list again after each invocation, after each change of
 the settings and at each full status refresh (`link.refresh_seconds`,
 default 300 seconds). It sends the message only when the list changed
 since its last send. After a `hello` without the field, the app
-sends the next list that it reads. The calls of no agent send no event, so the app
-finds their spent budget at the next refresh.
+sends the next list that it reads. A call of no agent (for example the
+index of a document that a person uploads) pays from the budget of a
+harness. It sends no event, so the app finds that spent budget at the next
+refresh.
+
+An app of revision 14 also sends an item with the scope `no_agent`. An
+integration of revision 15 or later ignores it.
 
 The snapshots still hold the `installation` items in `budgets`, for an
 integration before revision 14.
@@ -786,12 +789,11 @@ Error codes of the link:
   `installation` item raises one issue for its harness
   (`harness_budget_spent`). The issue names the harness, the budget, the
   spend and the reset time, and says that the agents of the other
-  harnesses continue. A `no_agent` item raises one issue
-  (`no_agent_budget_spent`) with the budget, the spend and the reset time.
-  So two spent harness budgets give two issues, each with its own
+  harnesses continue. So two spent harness budgets give two issues, each with its own
   numbers. An item that leaves the list removes its issue. The removal of
   the config entry removes the issues. A `hello` without the field changes
-  no such issue.
+  no such issue. The integration also removes the issue
+  `no_agent_budget_spent` of an older integration.
 - Repository size (revision 14, TASK-66.21). A snapshot with a
   `repo_size` object raises one HA repair issue for the agent
   (`repo_too_large`, severity warning: a notification only). The issue
@@ -925,3 +927,4 @@ knows. A new protocol number therefore stops every older integration.
 | 12 | Credit balance: the `hello` field and the message `credit`, and the repair issue `low_credit` (TASK-186). |
 | 13 | Database size: the `hello` field and the message `database`, and the repair issue `database_size` (TASK-219). |
 | 14 | Installation budgets and repository size: the `hello` field and the message `installation_budgets`, the snapshot field `repo_size`, and the repair issues `harness_budget_spent`, `no_agent_budget_spent` and `repo_too_large` (TASK-208.6, TASK-66.21). |
+| 15 | No budget of the calls of no agent: `installation_budgets` has no item with the scope `no_agent`, and the repair issue `no_agent_budget_spent` is gone (TASK-231.6). |

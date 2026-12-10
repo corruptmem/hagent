@@ -70,7 +70,7 @@ async def test_vector_count_mismatch_is_an_error(providers_env: StartEnv) -> Non
     env.fake.reply(route("openai", "/embeddings"), Reply(json_body=body))
     with pytest.raises(ProviderResponseError, match="2 vectors"):
         await env.component.embeddings.embed(
-            "openai", "text-embedding-3-small", TEXTS, agent_id=None
+            "openai", "text-embedding-3-small", TEXTS, agent_id=None, harness="code"
         )
     [row] = await env.calls()
     assert row["status"] == "error"

@@ -87,13 +87,15 @@ sends. It keeps HA in step with the app:
   without the field change no issue.
 - Installation budgets (link revision 14, TASK-208.6): the ``hello`` field
   and the message ``installation_budgets`` list the spent budgets of the
-  harnesses (scope ``installation``, with ``harness``) and of the calls of
-  no agent (scope ``no_agent``). Each item raises one repair issue
-  (severity warning). An item that leaves the list removes its issue. With
-  the list (in the ``hello`` or a message), the runtime ignores the
-  installation items of the snapshots, and removes the single installation
-  issue of an older app. A ``hello`` without the field keeps the behaviour
-  of revision 5 until the next message.
+  harnesses (scope ``installation``, with ``harness``). Each item raises
+  one repair issue (severity warning). The scope ``no_agent`` of revision
+  14 is gone (revision 15, TASK-231.6): the runtime ignores such an item
+  and removes the issue of an older integration. An item that leaves
+  the list removes its issue. With the list (in the ``hello``
+  or a message), the runtime ignores the installation items of the
+  snapshots, and removes the single installation issue of an older app. A
+  ``hello`` without the field keeps the behaviour of revision 5 until the
+  next message.
 - Repository size (link revision 14, TASK-66.21): the snapshot field
   ``repo_size`` of a code agent is an object while its git directory is
   above the warning limit, else null. An object raises one repair issue
@@ -291,8 +293,8 @@ def harness_issue_id(entry_id: str, harness: str) -> str:
 
 
 def no_agent_issue_id(entry_id: str) -> str:
-    """The ID of the repair issue of the spent budget of the calls of no
-    agent (TASK-208.6)."""
+    """The ID of the repair issue of the budget of the calls of no agent
+    (TASK-208.6). Only an older integration raised it."""
     return f"{ISSUE_NO_AGENT_BUDGET}_{entry_id}"
 
 
@@ -739,9 +741,8 @@ class HagentRuntime:
         )
 
     def _sync_installation_budgets(self, items: list[Any]) -> None:
-        """Raise one repair issue for each spent harness budget and for the
-        spent budget of the calls of no agent, and remove the issues of the
-        budgets that are not in ``items`` (TASK-208.6)."""
+        """Raise one repair issue for each spent harness budget, and remove
+        the issues of the budgets that are not in ``items`` (TASK-208.6)."""
         entry_id = self.entry.entry_id
         wanted: set[str] = set()
         for item in items:
@@ -754,15 +755,10 @@ class HagentRuntime:
                 "spent": _usd(item.get("spent_usd")),
                 "resets": _reset_time(item.get("resets_at")),
             }
-            if scope == "installation" and isinstance(harness, str) and harness:
-                ident = harness_issue_id(entry_id, harness)
-                key = ISSUE_HARNESS_BUDGET
-                placeholders["harness"] = harness
-            elif scope == "no_agent":
-                ident = no_agent_issue_id(entry_id)
-                key = ISSUE_NO_AGENT_BUDGET
-            else:
+            if scope != "installation" or not isinstance(harness, str) or not harness:
                 continue
+            ident = harness_issue_id(entry_id, harness)
+            placeholders["harness"] = harness
             wanted.add(ident)
             ir.async_create_issue(
                 self.hass,
@@ -771,7 +767,7 @@ class HagentRuntime:
                 is_fixable=False,
                 is_persistent=False,
                 severity=ir.IssueSeverity.WARNING,
-                translation_key=key,
+                translation_key=ISSUE_HARNESS_BUDGET,
                 translation_placeholders=placeholders,
             )
         prefix = harness_issue_id(entry_id, "")

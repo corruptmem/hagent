@@ -261,7 +261,7 @@ one harness reads the settings of the harness of the agent. Examples are
 the turn runner of a manual compaction (`/compact`) and the check of a
 decision model. The other settings are **general
 settings**: the provider keys, prices and routing, the low credit warning,
-the budget of calls of no agent and the pin notices. The database size
+and the pin notices. The database size
 warning and the host memory guard of the sandbox are general settings too:
 the app has one database, and the host has one memory, for all harnesses
 (TASK-219, TASK-189). Each harness has a
@@ -423,8 +423,8 @@ with `core_owned_by_user`. `manage.copy_agent` refuses a copy of the
 calling agent too: `manage.update_agent` could widen such a twin.
 `manage.create_agent` stays open: an agent with the `manage` group can
 create agents. `manage.change_settings` refuses each setting
-that would widen a limit of the calling agent: the budget of a harness
-and the budget of calls of no agent, the sandbox ceiling, the price overrides (the cost that budgets count),
+that would widen a limit of the calling agent: the budget of a harness,
+the sandbox ceiling, the price overrides (the cost that budgets count),
 and the default agent
 budget when the definition sets no budget of its own. An agent therefore cannot widen its own scope,
 outputs, store access, budget or other guardrails through any tool. An agent with the `manage` group can still
@@ -593,8 +593,7 @@ The General category has these pages:
   diagnostics.
 
 Some general settings have no field on the screen: the provider routing,
-the prompt cache overrides, the output limits and the daily budget of
-calls of no agent (section 17). The settings history also has no screen.
+the prompt cache overrides and the output limits. The settings history also has no screen.
 The management API has all of them.
 
 The category of a harness holds the settings that its descriptor names:
@@ -4166,9 +4165,11 @@ keys to HA and never writes them to logs.
   costs nothing (section 7.7).
 - Each harness has a daily budget too, set on its Budget page of the settings
   (TASK-208.4). It covers all agents of that harness. A spent harness
-  budget does not stop the agents of another harness. The costs that
-  belong to no agent, for example document embeddings, have their own
-  daily budget (the general setting `no_agent_daily_budget_usd`).
+  budget does not stop the agents of another harness. A call of no
+  agent, for example the embedding of a document, names the harness that
+  pays (TASK-231.6). It counts in the budget of that harness. The meter
+  refuses a call with no agent and no harness. A refused call of no agent
+  does not hold the budget, so a large upload does not stop the agents.
 - Each agent turn has a maximum number of tool calls and tokens.
 - Before each model call, the runtime reserves the expected cost against the
   budget, so that parallel turns cannot spend more than the budget. The

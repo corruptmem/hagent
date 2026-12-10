@@ -1050,7 +1050,6 @@ async def test_agent_cannot_change_the_backstop_settings(running: Running) -> No
         "code.daily_budget_usd": 100.0,
         "pipeline.sandbox_limits": None,
         "code.allowed_models": ["openai/*"],
-        "no_agent_daily_budget_usd": 100.0,
         # TASK-186: the low credit warning stays with the operator.
         "low_credit_threshold_usd": 0.0,
         # TASK-223: an agent must not rate the models that it chooses from.

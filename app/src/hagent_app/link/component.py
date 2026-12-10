@@ -117,8 +117,7 @@ type BlockedSource = Callable[[str], Awaitable[tuple[str, ...]]]
 type BudgetSource = Callable[[str], Awaitable[list[dict[str, Any]]]]
 # The open pins of a code agent (TASK-158): ``{"open", "titles"}``.
 type PinSource = Callable[[str], Awaitable[dict[str, Any]]]
-# The spent budgets of the harnesses and of the calls of no agent as JSON
-# objects (TASK-208.6).
+# The spent budgets of the harnesses as JSON objects (TASK-208.6).
 type InstallationBudgetSource = Callable[[], Awaitable[list[dict[str, Any]]]]
 # The git size warning of a code agent (TASK-66.21): ``{"git_mb",
 # "warning_mb"}`` above the limit, ``None`` at or below it, or the text
@@ -212,8 +211,8 @@ class LinkComponent:
         self.database: Callable[[], dict[str, Any]] | None = None
         # The spent daily budgets of an agent (TASK-131).
         self._budgets = budgets
-        # The spent budgets of the harnesses and of the calls of no agent
-        # (TASK-208.6), and the list that the link sent last. The refresher
+        # The spent budgets of the harnesses (TASK-208.6), and the list that
+        # the link sent last. The refresher
         # sends the list again when it changed (``_check_installation``).
         self.installation_budgets: InstallationBudgetSource | None = None
         self._installation_sent: list[dict[str, Any]] | None = None
@@ -585,8 +584,8 @@ class LinkComponent:
         # TASK-219: the database size. A large database raises one repair
         # issue in an integration of revision 13 or later.
         hello[DATABASE] = self._database_state()
-        # TASK-208.6: the spent budgets of the harnesses and of the calls of
-        # no agent. Each raises one repair issue in an integration of
+        # TASK-208.6: the spent budgets of the harnesses. Each raises
+        # one repair issue in an integration of
         # revision 14 or later.
         installation = await self._installation_budgets()
         if installation is not None:
@@ -777,8 +776,8 @@ class LinkComponent:
         self._mark(agent_id)
 
     async def _installation_budgets(self) -> list[dict[str, Any]] | None:
-        """The spent budgets of the harnesses and of the calls of no agent
-        (TASK-208.6). ``None`` when the app cannot read them."""
+        """The spent budgets of the harnesses (TASK-208.6). ``None``
+        when the app cannot read them."""
         if self.installation_budgets is None:
             return None
         try:

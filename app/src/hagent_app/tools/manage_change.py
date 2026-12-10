@@ -800,8 +800,8 @@ class ChangeSettings(ManageChangeTool):
         "pipeline.workspace_quota_mb. API keys are not settings: only a "
         "person can set them in the management UI. Only a person can change "
         "the daily budget, sandbox_limits, allowed_models and "
-        "library_skills_default of each harness, no_agent_daily_budget_usd, "
-        "pin_notify, low_credit_threshold_usd and model_labels."
+        "library_skills_default of each harness, pin_notify, "
+        "low_credit_threshold_usd and model_labels."
     )
     args_model = ChangeSettingsArgs
 

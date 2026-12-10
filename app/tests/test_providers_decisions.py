@@ -113,7 +113,7 @@ async def test_openrouter_decision_answers_cost_and_drift(
 ) -> None:
     env = await providers_env()
     env.fake.reply(openrouter_alpha("/decisions"), Reply("decision-openrouter"))
-    result = await env.component.decisions.decide(_request(JEV), agent_id=None)
+    result = await env.component.decisions.decide(_request(JEV), agent_id="a1")
 
     assert result.answers["should_heat"] == YesNoAnswer("should_heat", 0.95)
     urgency = result.answers["urgency"]
@@ -123,7 +123,7 @@ async def test_openrouter_decision_answers_cost_and_drift(
     assert env.fake.seen[0].url == "https://openrouter.test/api/alpha/decisions"
 
     [row] = await env.calls()
-    assert row["agent_id"] is None
+    assert row["agent_id"] == "a1"
     assert row["cost_source"] == "provider"
     assert row["provider_cost_pusd"] == 21_672_000
     assert row["cost_pusd"] == 21_672_000

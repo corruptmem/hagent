@@ -199,15 +199,13 @@ class ProvidersComponent:
         self._meter.budget_lookup = _definition_budgets(ctx)
         self._usage = ModelUsage(ctx.db, self._clock)
         if settings is not None:
-            # TASK-208.4: the budgets of each harness and of the calls of no
-            # agent are settings.
+            # TASK-208.4: the budgets of each harness are settings.
             self._meter.harness_budget = lambda kind: settings.harness(
                 kind
             ).daily_budget_usd()
             self._meter.agent_default = lambda kind: settings.harness(
                 kind
             ).agent_daily_budget_usd()
-            self._meter.no_agent_budget = settings.no_agent_daily_budget_usd
         cleared = await self._meter.clear_reservations()
         if cleared:
             _LOG.info("cleared %d budget reservations from the last run", cleared)

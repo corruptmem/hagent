@@ -85,8 +85,7 @@ class BudgetExceededError(ProviderError):
 
     ``scope`` is ``"agent"`` or ``"installation"``. ``payer`` is the payer
     whose budget refused (``meter.py``): the agent or an ancestor, the
-    harness of the agent (``harness:<kind>``, scope ``installation``), or
-    ``None`` for the calls of no agent.
+    harness of the call (``harness:<kind>``, scope ``installation``).
     """
 
     def __init__(self, message: str, scope: str, payer: str | None = None) -> None:

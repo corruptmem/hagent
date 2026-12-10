@@ -37,7 +37,9 @@ MILLION_INPUT = TokenUsage(input_tokens=1_000_000)
 
 
 def _spec(agent_id: str | None, model: str = "gpt-4o-mini") -> CallSpec:
-    return CallSpec(agent_id, "openai", "chat", model, "openai")
+    """With no agent, the code agents pay (TASK-231.6)."""
+    harness = "code" if agent_id is None else None
+    return CallSpec(agent_id, "openai", "chat", model, "openai", harness=harness)
 
 
 class Clock:
@@ -89,17 +91,18 @@ async def test_parallel_calls_cannot_overspend_agent_budget(
     assert await env.reservations() == 0
 
 
-async def test_the_harness_budget_covers_its_agents_and_none_pays_its_own(
+async def test_the_harness_budget_covers_its_agents_and_its_calls_of_no_agent(
     providers_env: StartEnv,
 ) -> None:
-    """TASK-208.4: the agents of one harness share its budget. The calls of
-    no agent pay from their own budget. Both start from the option."""
+    """TASK-208.4: the agents of one harness share its budget. A call of no
+    agent pays from the budget of the harness that it names. Both budgets
+    start from the option."""
     env = await providers_env(
         agent_daily_budget_usd=0.50, installation_daily_budget_usd=0.40
     )
     entered, refused, _ = await _parallel_calls(env, ["a1", "a2", None, "a3"])
-    # Two agent calls fit the harness budget; the call of no agent fits its
-    # own budget.
+    # Two agent calls fit the pipeline budget; the call of no agent fits the
+    # code budget.
     assert (entered, refused) == (3, 1)
     with pytest.raises(BudgetExceededError) as info:
         await env.component.meter.reserve(_spec("a4"), 200_000_000_000, priced=True)
@@ -107,15 +110,14 @@ async def test_the_harness_budget_covers_its_agents_and_none_pays_its_own(
     meter = env.component.meter
     state = await meter.budget_state("harness:pipeline")
     assert state.spent_usd == Decimal("0.30")
-    assert (await meter.budget_state(None)).spent_usd == Decimal("0.15")
+    assert (await meter.budget_state("harness:code")).spent_usd == Decimal("0.15")
 
 
-async def test_the_installation_list_names_each_spent_harness_and_no_agent(
+async def test_the_installation_list_names_each_spent_harness(
     providers_env: StartEnv,
 ) -> None:
     """TASK-208.6: ``installation_spent`` lists the spent budget of each
-    harness and of the calls of no agent, for the link and the HA repair
-    issues. A free budget is not in the list."""
+    harness, for the link and the HA repair issues. A free budget is not in the list."""
     env = await providers_env(
         agent_daily_budget_usd=5.0, installation_daily_budget_usd=0.20
     )
@@ -134,18 +136,6 @@ async def test_the_installation_list_names_each_spent_harness_and_no_agent(
     )
     assert harness.spent_usd == Decimal("0.15")
     assert harness.to_data()["harness"] == "pipeline"
-    await _parallel_calls(env, [None, None])
-    spent = await meter.installation_spent()
-    assert [(b.scope, b.harness) for b in spent] == [
-        ("installation", "pipeline"),
-        ("no_agent", None),
-    ]
-    assert spent[1].to_data() == {
-        "scope": "no_agent",
-        "budget_usd": 0.2,
-        "spent_usd": 0.15,
-        "resets_at": spent[1].resets_at.isoformat(),
-    }
 
 
 async def test_per_agent_budget_override(providers_env: StartEnv) -> None:
@@ -749,7 +739,7 @@ async def test_the_budgets_of_all_agents_agree_with_the_budget_check(
         "budget_usd": 5.0,
     }
     assert data["harnesses"]["code"]["spent_usd"] == 0.0
-    assert data["no_agent"]["budget_usd"] == 5.0
+    assert "no_agent" not in data
     assert held.amount_pusd == 100_000_000_000
 
 
@@ -845,3 +835,17 @@ async def test_a_call_of_an_agent_records_no_type(providers_env: StartEnv) -> No
     [row] = await env.calls()
     assert (row["agent_id"], row["harness"]) == ("a1", None)
     assert (await meter.budget_state("harness:code")).spent_usd == 0
+
+
+async def test_a_call_with_no_agent_and_no_type_sends_no_request(
+    providers_env: StartEnv,
+) -> None:
+    """No paid call is without a budget."""
+    env = await providers_env()
+    with pytest.raises(ValueError, match="agent type that pays"):
+        await env.component.embeddings.embed(
+            "openai", "text-embedding-3-small", ["text"], agent_id=None
+        )
+    assert env.fake.seen == []
+    assert await env.calls() == []
+    assert await env.reservations() == 0

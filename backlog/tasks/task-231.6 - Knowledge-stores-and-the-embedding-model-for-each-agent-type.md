@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-10 06:16'
-updated_date: '2026-12-10 21:36'
+updated_date: '2026-12-10 21:58'
 labels:
   - app
   - knowledge
@@ -98,4 +98,6 @@ Order: 1 and 2 go into one merge, because the check needs the types. 3 goes befo
 2026-12-10 lead: accepts the ADR and the eight recommendations of the design. The build starts. The operator gets the decisions on copied stores, the missing separate limit and the manage group for a veto before a release.
 
 2026-12-10: steps 1 and 2 are complete on the branch: the migration with its revert, and the rule that an agent reaches only the stores of its type. With 100,000 passages that each go into a copy, the migration took 7.9 s, the write-ahead log was 483 MiB for a database of 458 MiB, and the revert took 1.0 s.
+
+Steps 3 to 5 are done (2026-12-10). A call of no agent pays from the budget of an agent type, and the setting no_agent_daily_budget_usd is gone. Each type has its own embedding model, queue and status. A change of the model needs a confirmed estimate. The settings routes of step 6 came with step 4. Open: the documents, the frontend, the merge of main and the last checks.
 <!-- SECTION:NOTES:END -->

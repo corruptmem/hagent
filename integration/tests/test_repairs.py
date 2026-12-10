@@ -469,30 +469,30 @@ async def test_two_spent_harness_budgets_raise_one_issue_each(
     assert (issue.translation_placeholders or {})["harness"] == "pipeline"
 
 
-async def test_a_spent_no_agent_budget_raises_one_issue(
+async def test_the_removed_budget_of_no_agent_raises_no_issue(
     hass: HomeAssistant, fake_app: FakeApp
 ) -> None:
+    """Revision 15 (TASK-231.6): an app of revision 14 can still send the
+    scope ``no_agent``. The issue of an older integration goes."""
     fake_app.revision = 14
-    fake_app.hello_extra = {"installation_budgets": [NO_AGENT_BUDGET]}
     entry = await setup_entry(hass, fake_app)
-    await wait_for(hass, lambda: len(issues(hass)) == 1)
-    [issue] = issues(hass)
-    assert issue.issue_id == f"{ISSUE_NO_AGENT_BUDGET}_{entry.entry_id}"
-    assert issue.translation_key == ISSUE_NO_AGENT_BUDGET
-    assert issue.severity == ir.IssueSeverity.WARNING
-    placeholders = issue.translation_placeholders or {}
-    assert (placeholders["budget"], placeholders["spent"]) == ("1.00", "1.00")
-    # A hello without the field (an older app) changes no such issue.
-    fake_app.hello_extra = {"installation_budgets": None}
-    connects = fake_app.connects
-    await fake_app.drop()
-    await wait_for(hass, lambda: fake_app.connects > connects)
-    await hass.async_block_till_done()
+    await wait_for(hass, lambda: bool(fake_app.sockets))
+    ir.async_create_issue(
+        hass,
+        DOMAIN,
+        f"{ISSUE_NO_AGENT_BUDGET}_{entry.entry_id}",
+        is_fixable=False,
+        severity=ir.IssueSeverity.WARNING,
+        translation_key=ISSUE_NO_AGENT_BUDGET,
+    )
+    await fake_app.push(
+        {
+            "type": "installation_budgets",
+            "installation_budgets": [NO_AGENT_BUDGET, CODE_BUDGET],
+        }
+    )
+    await wait_for(hass, lambda: len(budget_issues(hass, ISSUE_HARNESS_BUDGET)) == 1)
     assert len(issues(hass)) == 1
-    # The removal of the entry removes it.
-    assert await hass.config_entries.async_remove(entry.entry_id)
-    await hass.async_block_till_done()
-    assert not issues(hass)
 
 
 async def test_the_list_replaces_the_installation_issue_of_an_older_app(
