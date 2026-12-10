@@ -6,7 +6,7 @@ title: >-
 status: To Do
 assignee: []
 created_date: '2026-12-10 19:53'
-updated_date: '2026-12-10 20:28'
+updated_date: '2026-12-10 21:15'
 labels:
   - machine
 dependencies: []
@@ -36,4 +36,6 @@ Second problem: with such an error each wake or trigger goes back to the inbox f
 
 <!-- SECTION:NOTES:BEGIN -->
 2026-12-10 lead: the review found one blocker (an item with paid calls before a refusal repeats without a limit) and 4 findings to fix. A fix round runs. It also adds the reasoning effort and the cost of a cut stream.
+
+2026-12-10 lead, trial of the fix round on the VM test agent with gpt-5.6-luna (agent code in place, app not updated): a timer change 3 of 3 done with one message each; 6 of 6 changes with no work ended in silence; an approval gave the answer. The denial did not run: the daily budget of the test agent ended, and the chat gave the cause. A second review of the fix round runs.
 <!-- SECTION:NOTES:END -->
