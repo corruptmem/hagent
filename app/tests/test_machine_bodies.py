@@ -469,6 +469,26 @@ async def test_all_agents_have_one_limit_together(env: Env) -> None:
     assert (await env.call("POST", HA_CALL, raw, OTHER))[0] == 200
 
 
+async def test_the_websockets_count_with_all_agents(env: Env) -> None:
+    """aiohttp holds an unfinished message of 4 MiB, and no count shows it."""
+    await env.open_other()
+    env.total.limit = 8 * MIB
+    url = f"{URL}/ha/api/websocket"
+    async with env.session() as first, env.session(OTHER) as second:
+        sockets = [await first.ws_connect(url) for _ in range(2)]
+        assert (env.total.held, env.bodies.held) == (8 * MIB, 0)
+        async with second.get(url) as answer:
+            assert answer.status == 429
+            assert (await answer.json())["code"] == "rate_limited"
+        assert (await env.call("POST", HA_CALL, b"{}", OTHER))[0] == 200
+        await sockets[0].close()
+        await wait_until(lambda: env.total.held == 4 * MIB)
+        async with second.ws_connect(url) as ws:
+            assert (await ws.receive_json())["type"] == "auth_required"
+        await sockets[1].close()
+    await wait_until(lambda: env.total.held == 0)
+
+
 async def test_one_parse_at_a_time_for_all_agents(
     env: Env, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -539,7 +559,8 @@ async def test_a_disconnect_gives_each_held_byte_back(env: Env) -> None:
         await ws.send_json({**call, "service_data": {"a": [[]] * 1_000}})
         await wait_until(lambda: len(env.service.calls) == 2 and len(env.sent) == 1)
         assert all(bodies.held for bodies in held)
-        assert env.total.held == sum(bodies.held for bodies in held)
+        # An open WebSocket holds the size of one message.
+        assert env.total.held == 4 * MIB + sum(bodies.held for bodies in held)
         for task in tasks:
             task.cancel()
     # The session closed each connection. The work in HA ends later.

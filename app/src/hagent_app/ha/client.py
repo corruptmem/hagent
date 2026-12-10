@@ -274,9 +274,9 @@ class HAClient:
                 await self._send_subscribe(sub)
             except HAConnectionError as err:
                 _LOG.info("subscribe deferred to the next connect: %s", err)
-            except BaseException:
-                # The caller gets no subscription. Without this, each later
-                # connect sends it again, fails and closes the connection.
+            except HACommandError, HATooLargeError:
+                # HA never accepts it. Without this, each later connect sends
+                # it again, fails and closes the connection.
                 self._subs.remove(sub)
                 raise
         return sub

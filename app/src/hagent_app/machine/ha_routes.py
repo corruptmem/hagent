@@ -72,8 +72,10 @@ WS_CODES: Mapping[str, str] = {
 # Runaway limit of design-machine section 6.
 MAX_SUBSCRIPTIONS = 200
 # The open WebSocket connections of one agent. aiohttp holds at most one
-# message of each connection before the app reads it.
-MAX_WEBSOCKETS = 32
+# message of each connection before the app reads it, and gives no count of its
+# bytes. So each connection holds the size of one message in the count of all
+# agents. With 16 connections, one agent does not fill that count.
+MAX_WEBSOCKETS = 16
 # The commands of one message between two pauses: other requests run then.
 COMMANDS_PER_PAUSE = 100
 # The events that wait for the machine on one connection. A slow reader
@@ -241,24 +243,33 @@ class HARoutes:
             msg = f"more than {MAX_WEBSOCKETS} WebSocket connections"
             return rest_error("rate_limited", msg)
         self._websockets += 1
+        bodies = request.app[BODIES]
         try:
-            # ``decode_text=False``: a text message stays bytes until the
-            # count of its values.
-            ws = web.WebSocketResponse(
-                autoping=True,
-                heartbeat=None,
-                max_msg_size=MAX_COMMAND_BYTES,
-                decode_text=False,
-            )
-            await ws.prepare(request)
-            bodies = request.app[BODIES]
-            session = _Session(self._gateway, self._ha, agent_id, ws, bodies)
-            try:
-                await session.run()
-            finally:
-                await session.close()
+            with Bodies(total=bodies.total).hold() as reserve:
+                reserve.resize(MAX_COMMAND_BYTES)
+                return await self._serve(request, agent_id, bodies)
+        except BodyError as err:
+            return rest_error(err.code, err.message)
         finally:
             self._websockets -= 1
+
+    async def _serve(
+        self, request: web.Request, agent_id: str, bodies: Bodies
+    ) -> web.WebSocketResponse:
+        # ``decode_text=False``: a text message stays bytes until the
+        # count of its values.
+        ws = web.WebSocketResponse(
+            autoping=True,
+            heartbeat=None,
+            max_msg_size=MAX_COMMAND_BYTES,
+            decode_text=False,
+        )
+        await ws.prepare(request)
+        session = _Session(self._gateway, self._ha, agent_id, ws, bodies)
+        try:
+            await session.run()
+        finally:
+            await session.close()
         return ws
 
 

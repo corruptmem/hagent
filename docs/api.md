@@ -3509,7 +3509,8 @@ Returns one page of the turns, newest first.
   reason: `request_limit`, `hourly_limit`, `daily_limit`, `hourly_bytes`
   (the size of one hour), `time` (older than the retention, or more than 1
   hour in the future) or `invalid`. The reason `open_requests` counts
-  requests, not spans: the app did not read them. At most 200 rows.
+  requests, not spans: the agent had too many open trace requests, or the
+  requests of all agents held too much memory. At most 200 rows.
 - `outside` gives the model calls and the HA calls without a trace for each
   hour (UTC) of the last 24 hours. Both lists are the same on each page.
 

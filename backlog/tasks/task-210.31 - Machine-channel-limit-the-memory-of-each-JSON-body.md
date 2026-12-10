@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-10 12:43'
-updated_date: '2026-12-10 15:26'
+updated_date: '2026-12-10 16:59'
 labels:
   - machine
   - security
@@ -63,5 +63,16 @@ Built on branch machine-json-limits. The task stays In Progress for the review a
 - MCP port: 8 open requests for each agent, 100,000 values, 10,000 SSE events. Fixed: the app read only the first part of a large answer.
 - A refused compressed body closes the connection. Before, aiohttp unpacked the rest.
 - Evidence: AC 1 and AC 3 test_each_path_refuses_a_hostile_body_before_the_parse and test_each_websocket_command_has_the_limits. AC 2 test_the_unparsed_bodies_of_one_agent_have_a_limit. AC 4 test_16_open_model_calls_hold_no_parsed_body. All in app/tests/test_machine_bodies.py.
+- Measured values: design-machine section 18.6.
+
+Fix round after the review (branch machine-json-limits, main merged):
+- S1: each Content-Encoding header counts.
+- S2 and N3: the app calculates the size after the dump from the text and counts it before the dump. Test: test_text_that_grows_counts_before_the_dump.
+- S3: the lines of one SSE event go into one buffer.
+- S4: HAClient.command refuses 4 MiB or more with HATooLargeError before the send. The executor and the channel answer too_large. Found in addition: a subscription that HA refused came back at each connect and closed the connection. The client now drops it.
+- S5: one count for all agents (machine.held_mib, 512 MiB) and one large parse at a time. The trace bodies, the mcp answers and the open HA WebSockets count too. An agent can have 16 HA WebSockets (before: 32).
+- N1, N2, N4: section 7.1, test_the_limits_of_an_open_channel, test_a_disconnect_gives_each_held_byte_back.
+- The default agent sends a message, a result and an ack again after rate_limited.
+- Evidence for AC 5: test_the_answers_of_the_mcp_port_have_the_limits.
 - Measured values: design-machine section 18.6.
 <!-- SECTION:NOTES:END -->

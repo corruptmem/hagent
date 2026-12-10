@@ -2013,7 +2013,7 @@ reports an error. The outer shell reads the state after a stop error.
 | One command to HA | less than 4 MiB of ASCII JSON, for each harness | HA client of the app | `too_large` |
 | Model calls running at the same time | 16 | channel server | `rate_limited` |
 | HA calls | 600 in 60 s | channel server | `rate_limited` |
-| HA WebSocket connections | 32 | channel server | `rate_limited` |
+| HA WebSocket connections | 16 | channel server | `rate_limited` |
 | HA WebSocket subscriptions | 200 for each connection | channel server | `rate_limited` |
 | Answer of the `mcp` port | 8 MiB, 100,000 values, 10,000 SSE events of at most 4 MiB | MCP client of the app | `agent_error` |
 | Open requests to the `mcp` port | 8 | MCP client of the app | `machine_busy` |
@@ -3148,10 +3148,11 @@ option for each one:
   for its model calls (256 MiB) and one for all other requests (128 MiB). So
   large open model calls do not stop its HA calls. The rules of a count:
   - One more count covers all agents together (512 MiB, the option
-    `machine.held_mib`). It also has the trace bodies and the answers of the
-    `mcp` port. The two counts of one agent have 384 MiB, so one agent cannot
+    `machine.held_mib`). It also has the trace bodies, the answers of the
+    `mcp` port and the open HA WebSocket connections. The two counts of one agent have 384 MiB, so one agent cannot
     fill it with these requests alone. A request that holds at most 64 KiB
-    always fits this count. So the small requests of an agent pass while other
+    always fits this count. A parsed text counts 4 times, so this is a text of
+    at most 16 KiB. So the small requests of an agent pass while other
     agents fill the count.
   - A body counts with the bytes that arrived. A parsed command then counts
     with 130 bytes for each value and 4 bytes for each byte of its text,
@@ -3219,15 +3220,17 @@ option for each one:
   | Model call, 31 MiB of DEL | not measured | not measured | 406 MiB | 0.68 s |
   | 2 model calls, 31 MiB of DEL in each | not measured | not measured | 437 MiB (1 gets `429`) | 0.59 s |
   | 4 model calls, 31 MiB of DEL in each | not measured | not measured | 499 MiB (3 get `429`) | 0.65 s |
-  | 32 WebSocket messages of 4 MiB, empty lists | 493 MiB | 1.2 s | 168 MiB | 0.09 s |
+  | 32 WebSocket messages of 4 MiB, empty lists | 493 MiB | 1.2 s | not possible: 16 connections | |
+  | 16 WebSocket messages of 4 MiB, empty lists | not measured | not measured | 99 MiB | 0.13 s |
   | 1 WebSocket message with 170,000 `ping` commands | 47 MiB | 1.7 s | 12 MiB (refused) | 0.01 s |
-  | 32 unfinished WebSocket messages of 4 MiB | 197 MiB | 0.07 s | 196 MiB | 0.11 s |
+  | 32 unfinished WebSocket messages of 4 MiB | 197 MiB | 0.07 s | not possible: 16 connections | |
+  | 16 unfinished WebSocket messages of 4 MiB | not measured | not measured | 124 MiB | 0.02 s |
   | `mcp` port, 8 SSE answers of 4 MiB, empty lists | 850 MiB | 1.4 s | 88 MiB (refused) | 0.09 s |
   | `mcp` port, 8 SSE answers with lines of 2 bytes, 8 MiB in each | not measured | not measured | 55 MiB (refused) | 0.37 s |
   | Gzip body, 4 MiB on the wire and 4 GiB unpacked | 320 MiB | 1.2 s | 9 MiB (`413`) | 0.04 s |
   | Gzip body, 2 GiB unpacked, two `Content-Encoding` headers | not measured | not measured | 9 MiB (closed) | 0.02 s |
-  | A mix of 80 requests: 32 WebSocket, 4 uploads, 14 model calls, 30 HA calls | not measured | not measured | 599 MiB | 0.59 s |
-  | The same mix, DEL in 7 model calls | not measured | not measured | 750 MiB | 0.54 s |
+  | A mix of 64 requests: 16 WebSocket, 4 uploads, 14 model calls, 30 HA calls | not measured | not measured | 639 MiB | 0.24 s |
+  | The same mix, DEL in 7 model calls | not measured | not measured | 693 MiB | 0.42 s |
 
   Measured with more agents. Each agent sends the requests of the row:
 
@@ -3239,9 +3242,11 @@ option for each one:
   | 4 | 8 open model calls with an image of 20 MiB | 576 MiB (25 pass, 7 get `429`) | 0.20 s |
   | 4 | 2 model calls, 31 MiB of DEL in each | 748 MiB (6 get `429`) | 0.49 s |
   | 2 | 16 open model calls of 990,000 values | 209 MiB, all pass | 0.33 s |
-  | 2 | 32 unfinished WebSocket messages of 4 MiB | 385 MiB | 0.10 s |
-  | 2 | The mix of 80 requests | 916 MiB | 0.88 s |
-  | 3 | The mix of 80 requests | 1,136 MiB, 6 calls fail at the cap | 1.1 s |
+  | 4 | 16 unfinished WebSocket messages of 4 MiB | 419 MiB | 0.08 s |
+  | 10 | 16 unfinished WebSocket messages of 4 MiB | 766 MiB (32 get `429`) | 0.12 s |
+  | 2 | The mix of 64 requests | 722 MiB | 0.44 s |
+  | 2 | The mix of 64 requests, DEL in 7 model calls | 891 MiB | 0.43 s |
+  | 3 | The mix of 64 requests | 891 MiB | 0.44 s |
 
   The cap of the probe was 1.5 GB of address space. Before the change, 256
   open requests could hold 8 GB of unparsed bodies (calculated, not
@@ -3251,23 +3256,24 @@ option for each one:
   dump, because Python holds the interpreter lock for one string. The longest
   measured stop for one string is 0.68 s, for 31 MiB of DEL.
 
-  The memory of one agent is the sum of these parts: the two counts, one body
-  in the parse for each count, the WebSocket messages that aiohttp holds (at
-  most 4 MiB for each of 32 connections, and its copies), one body on
-  `/otel/`, and the answers of the `mcp` port (8 requests of 8 MiB, and their
-  parsed values).
+  aiohttp gives no count of the bytes of an unfinished WebSocket message. So
+  each open HA WebSocket holds 4 MiB, the size of one message, in the count of
+  all agents. An agent can have 16 connections. With its two counts, this is
+  448 MiB, so one agent cannot fill the count in this way. An upgrade past the
+  limit gets `rate_limited`.
 
-  The count of all agents has these parts, except three: the WebSocket
-  messages that aiohttp holds, the part of an SSE event that did not arrive in
-  full, and the body in the parse with its copies. aiohttp gives no count of
-  the bytes of an unfinished WebSocket message. 32 connections of one agent can
-  hold about 196 MiB in this way (measured). This memory adds up over the
-  agents.
+  These parts are not in the count:
 
-  The default of 512 MiB is for a small HA host with 4 GiB of memory. The dump
-  of one model call needs at most about 400 MiB more for a short time
-  (measured: 406 MiB for one call with DEL). So the requests that count need at
-  most about 0.9 GiB (calculated).
+  - The body in the parse or in the dump, with its copies. One exists at a
+    time. It needs at most about 400 MiB for a short time (measured: 406 MiB for
+    one call with DEL).
+  - The spare memory of the buffers. 128 unfinished WebSocket messages count as
+    512 MiB and need 766 MiB (measured).
+  - The part of an SSE event that did not arrive in full: at most 8 MiB for each
+    of the 8 requests to the `mcp` port of an agent.
+
+  The default of 512 MiB is for a small HA host with 4 GiB of memory. The
+  largest measured use is 891 MiB, for 3 agents with the mix.
 - **WebSocket.** The HA WebSocket has the trace context of its upgrade
   request. Each command on the connection has this context. An agent that
   wants the trace of one turn opens a connection for the turn, or uses the
