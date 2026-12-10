@@ -3468,7 +3468,11 @@ option for each one:
     brief is the same as at the last check, the prompt says so.
   - A `reverted` wake shows the difference too. The revert also brings back
     the older `brief.json`.
-  - For each other setting, the prompt names only the field.
+  - After a failed write of `/hagent`, the wake can come before the new files
+    (section 3.6). The prompt then says that the brief is the same. The next
+    wake shows the change. The agent does not compare the versions.
+  - For each other setting, the prompt names only the field. A skill is a
+    folder of files, so it has no simple difference.
   - Two briefs with more than 16,000 characters together show only their
     changed lines, at most 16,000 characters. The compaction never cuts the
     prompt of the running turn. After the turn, the limit of the history

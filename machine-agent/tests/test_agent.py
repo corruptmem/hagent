@@ -823,6 +823,8 @@ async def test_brief_changes_do_not_grow_the_history_without_a_bound(
         sizes.append((small.state / "threads" / "chat.json").stat().st_size)
     assert max(sizes[6:]) <= max(sizes[:6]) * 1.1
     assert max(sizes) < 80_000
+    # No change needed work, so the chat stays empty.
+    assert fake.posted() == []
 
 
 async def test_a_wake_with_something_to_tell_posts_only_that(
