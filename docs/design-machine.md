@@ -956,7 +956,8 @@ place of reasoning and tool calls (section 18.3).
   the pin (`code_pin_replies`) with that invocation ID.
 - A question has one answer. A second answer fails with `conflict`.
 - At `expires_at`, the question becomes `expired`. The app unpins the pin
-  (by `app`) and puts a `question_expired` item into the inbox. An answer
+  (by `app`) and puts a `question_expired` item into the inbox, in one
+  transaction. An answer
   after the expiry fails with `expired`.
 - A message with a pin and no choices asks for a free answer. The
   operator replies to it in the chat. The reply is an operator message
@@ -1047,7 +1048,7 @@ Routes:
 | Request | Body | Response |
 |---|---|---|
 | `GET /inbox?wait=<s>&limit=<n>&lease=<s>` | none | `200` with `{"items": [<item>], "queued": <count>, "dropped": <count>}` |
-| `POST /inbox/ack` | `{"ids": ["inbox-1234"]}` (1 to 100 IDs) | `200` with `{"acked": [...], "not_found": [...]}` |
+| `POST /inbox/ack` | `{"ids": ["inbox-1234"]}` (1 to 100 IDs) | `200` with `{"acked": [...], "not_found": [...], "refused": [{"id", "state", "code"}]}` |
 | `POST /inbox/<id>/lease` | `{"seconds": 600}` | `200` with `<item>`: the lease starts again |
 | `POST /inbox/<id>/result` | `{"result": <JSON value>}` | `200` with `<item>` (state `acked`) |
 | `GET /inbox/<id>` | none | `200` with `<item>`, in any state |
@@ -1065,6 +1066,16 @@ Routes:
   lease with `POST /inbox/<id>/lease`.
 - `queued` counts the items that wait after this read. `dropped` counts
   the items that the limits dropped in the last 24 hours.
+
+`POST /inbox/ack`:
+
+- It acks each valid ID. A refused ID does not stop the ack of the other
+  IDs. The status is 200 also when the app refuses each ID.
+- `refused` lists each refused item with its state and an error code. The
+  code is `conflict` for a `failed` or `expired` item. It is
+  `bad_request` for an open `invocation` item: the agent posts the result
+  of that item with `POST /inbox/<id>/result`. The result acks the item.
+- `not_found` lists each ID that is not an item of the agent.
 
 Delivery contract (each point is a test of TASK-210.16):
 
@@ -1098,14 +1109,17 @@ Merges and limits:
   counted. Report shows the drop once for each hour. Operator messages,
   answers, invocations, wakes and decisions are never dropped: an
   operator message past the limit fails in the UI with `inbox_full`, an
-  invocation ends with the fallback result and the code `inbox_full`.
+  invocation ends with the fallback result and the code `inbox_full`
+  (section 18.4). A `question_expired` item goes into the inbox also at
+  the limit.
 - The pipeline retention deletes acked, expired and failed items after
-  30 days.
+  30 days. Operator messages and answers follow the age rule of the agent
+  messages (section 18.4).
 - A `kinds` filter does not exist. The agent reads each kind and decides
   what to do with it. This keeps the order of the items.
 
-Errors: `bad_request`, `not_found`, `conflict` (an ack or a renew of a
-`failed` or `expired` item), `expired` (a result after the deadline),
+Errors: `bad_request`, `not_found`, `conflict` (a renew of an
+item that is not leased, or a second result), `expired` (a result after the deadline),
 `rate_limited`.
 
 #### 5.7.7 Message options: `/messages/options`
@@ -1244,8 +1258,12 @@ Limits and storage:
   (`machine-files/<agent ID>/<file ID>`), and the reference in a database
   row. The content never goes into the machine unless the agent reads it.
 - A file that no message lists after 24 hours goes.
-- The pipeline retention deletes the files of a message with the
-  message, and all files of a deleted agent.
+- An upload reserves its room before it writes. So uploads at the same
+  time never pass a limit together.
+- The hourly file prune deletes the files of a message after the retention
+  deleted the message. It also deletes content that has no database row.
+- A deleted agent keeps its files while it has its rows. The pipeline
+  retention deletes the rows, and the next file prune deletes the content.
 - The `machine` section of the app options holds the limits (TASK-210.16,
   section 18.4): `file_mib`, `agent_files_gib`, `install_files_gib` and
   `agent_uploads_per_hour`.
@@ -2620,8 +2638,22 @@ option for each one:
 - **Merged trigger.** A trigger that merges into a waiting item ends its
   own invocation at once with the status `ok` and the result null. The
   invocation of the waiting item carries the work.
-- **Ack without a result.** An agent can ack an `invocation` item with
-  no result. The invocation then ends with the error `no_result`.
+- **Ack without a result.** The app refuses an ack of an open
+  `invocation` item with the code `bad_request` (section 5.7.6). The item
+  stays open, so the agent can still post the result before the deadline.
+- **Stop of the app.** A stop of the app keeps a waiting chat invocation.
+  Its item stays in the inbox. The next start resumes the wait, and the
+  reply of the agent reaches the invocation. The same applies after a
+  crash. Each other invocation ends with its fallback result.
+- **Cancel by the operator.** A cancel of an invocation ends its `queued`
+  item as `expired`, with `"ended_by": "cancel"` in `data`. The agent
+  never gets the item. A `leased` item stays, because the agent has it
+  already.
+- **Full inbox.** An `invocation` item past the limit ends its invocation
+  with the fallback reason `runtime_unavailable`. The error text starts
+  with `inbox_full:`. The code `machine_busy` uses the same form. The chat
+  route answers 409 `inbox_full`. A dropped trigger or peer item ends its
+  invocation with the status `error` and the code `inbox_full`.
 - **A machine that does not start.** The invocation falls back with
   `runtime_unavailable`. The item stays in the inbox, and the agent reads
   it when its machine runs again.
@@ -2646,13 +2678,18 @@ option for each one:
   install options: they protect the disk of the host, and the settings
   screen of the harness does not exist yet (TASK-231). A later task can
   move them.
-- **Retention.** An ended inbox item goes 30 days after its end. An
-  operator `message` or `answer` item stays: the chat shows the operator
-  side from it, and its attachments stay with it. A drop count goes after
-  24 hours. The rows of a deleted agent go with the agent. The pin store
-  keeps the text of an agent message, and the code retention deletes it
-  by its turn rule; the machine fields of the message go after it. A
-  pinned post stays. The build fixed the code retention for this: it
+- **Retention.** An ended inbox item goes 30 days after its end. A drop
+  count goes after 24 hours. The rows of a deleted agent go with the
+  agent.
+- **Retention of the chat.** The two sides of the chat follow the same age
+  rule. The pin store keeps the text of an agent message as a post with no
+  turn. The code retention deletes such a post when it is older than
+  `turn_days` (default 400). It also deletes a post past the newest
+  `turns_per_agent` posts of the agent (default 20,000), but no post of
+  the last 8 days. The code retention applies the same limits to the
+  ended operator `message` and `answer` items. It counts the posts and the
+  items separately. The machine fields and the files of a message go after
+  it. A pinned post stays. The build fixed the code retention for this: it
   compared the post ID with the `post-<ID>` of the pin, so before the fix
   no pinned post stayed.
 - **Turn cost.** `turn.cost_usd` and `turn.model_calls` are null until

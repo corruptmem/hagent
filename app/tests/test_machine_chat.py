@@ -21,7 +21,7 @@ import asyncio
 import json
 import sqlite3
 from collections.abc import AsyncIterator, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, cast
@@ -47,10 +47,12 @@ from hagent_app.machine.allowlist import (
 from hagent_app.machine.chat_api import MachineChatApi
 from hagent_app.machine.component import MachineComponent
 from hagent_app.machine.config import MachineConfig
+from hagent_app.machine.files import FileError, Files
 from hagent_app.machine.lifecycle import machine_name
 from hagent_app.pins.component import PinsComponent
 from hagent_app.pins.notify import CRITICAL_DATA, HaPinNotifier, PinNotice, PinTargets
 from hagent_app.pins.phones import Delivery, PhoneMessage
+from hagent_app.pipeline.retention import prune_machine_batch
 from hagent_app.router import InvocationRequest, RouterComponent
 from hagent_app.router.models import InvocationResult
 from helpers.fake_incus import FakeIncus, fake_incus, short_dir
@@ -740,6 +742,121 @@ async def test_a_pin_reply_of_a_machine_agent_becomes_an_item(env: Env) -> None:
     (item,) = await env.read(agent.id, wait=5)
     assert item["kind"] == "message"
     assert item["data"]["text"] == "Open the vent."
+
+
+# ---------------------------------------------------------------- files
+
+
+def _contents(files: Files) -> set[str]:
+    return {p.name for p in files._root.glob("*/*")}
+
+
+@pytest.mark.parametrize("limit", ["agent", "install"])
+async def test_concurrent_uploads_never_pass_a_limit(env: Env, limit: str) -> None:
+    """Uploads at the same time share the room: the bytes on the disk never
+    pass the limit of the agent or of the install, also while they run."""
+    files = env.machine.files
+    assert files is not None
+    room = 3 * 1024 * 1024
+    files.limits = replace(files.limits, **{f"{limit}_bytes": room})
+    block = b"x" * (256 * 1024)
+    peak = 0
+
+    async def chunks() -> AsyncIterator[bytes]:
+        nonlocal peak
+        for _ in range(8):  # 2 MiB for each upload
+            yield block
+            size = sum(p.stat().st_size for p in files._root.glob("*/*"))
+            peak = max(peak, size)
+            await asyncio.sleep(0)
+
+    agents = ["a1"] * 6 if limit == "agent" else [f"a{n}" for n in range(6)]
+    results = await asyncio.gather(
+        *(files.store(a, "operator", "f.bin", None, chunks()) for a in agents),
+        return_exceptions=True,
+    )
+    refused = [r for r in results if isinstance(r, BaseException)]
+    assert refused
+    assert all(isinstance(r, FileError) and r.code == "too_large" for r in refused)
+    assert 0 < peak <= room
+    (row,) = await env.db("SELECT COALESCE(SUM(size), 0) AS n FROM machine_files")
+    assert row["n"] <= room
+    assert len(_contents(files)) == len(results) - len(refused)
+    # The refused uploads gave their room back.
+    assert files._writing == {}
+
+    async def small() -> AsyncIterator[bytes]:
+        yield b"abc"
+
+    stored = await files.store("a1", "operator", "s.txt", None, small())
+    assert stored["size"] == 3
+
+
+async def test_a_deleted_agent_keeps_its_files_until_its_rows_go(env: Env) -> None:
+    """The file prune leaves the files of a deleted agent: a restore finds
+    them. The content goes after the retention deleted the rows."""
+    agent = await env.machine_agent()
+    files = env.machine.files
+    assert files is not None
+    status, upload = await env.call(agent.id, "POST", "/files?name=a.txt", data=b"abc")
+    assert status == 201, upload
+    await env.post(agent.id, {"text": "See this.", "attachments": [upload["id"]]})
+    await env.h.db.run(
+        lambda c: c.execute(
+            "UPDATE agents SET deleted_at = '2026-01-01' WHERE id = ?", (agent.id,)
+        )
+    )
+    assert await files.prune() == 0
+    assert (await files.get(agent.id, upload["id"])).path.read_bytes() == b"abc"
+
+    await env.h.db.run(lambda c: prune_machine_batch(c, agent.id, limit=100))
+    assert await files.prune() == 1
+    assert _contents(files) == set()
+
+
+async def test_an_operator_file_goes_with_its_item(env: Env) -> None:
+    """The file of an operator message stays with the inbox item and goes
+    after the retention deleted the item."""
+    agent = await env.machine_agent()
+    files = env.machine.files
+    assert files is not None
+
+    async def content() -> AsyncIterator[bytes]:
+        yield b"plan"
+
+    stored = await files.store(agent.id, "operator", "plan.txt", None, content())
+    sent = await env.chat.send(
+        agent.id, "See this.", machine={"attachments": [stored["id"]]}
+    )
+    (item,) = await env.read(agent.id, wait=5)
+    assert item["id"] == sent["item_id"]
+    await env.ack(agent.id, item["id"])
+    files.now = lambda: datetime.now(UTC) + timedelta(days=100)
+    assert await files.prune() == 0
+    await env.db("DELETE FROM machine_inbox WHERE agent_id = ?", agent.id)
+    assert await files.prune() == 1
+    assert _contents(files) == set()
+
+
+async def test_the_prune_never_takes_the_content_of_a_running_upload(
+    env: Env,
+) -> None:
+    files = env.machine.files
+    assert files is not None
+    orphan = files._path("gone", "0" * 32)
+    orphan.parent.mkdir(parents=True)
+    orphan.write_bytes(b"old")
+    removed: list[int] = []
+
+    async def chunks() -> AsyncIterator[bytes]:
+        yield b"one"
+        removed.append(await files.prune())
+        yield b"two"
+
+    stored = await files.store("a1", "operator", "f.txt", None, chunks())
+    assert removed == [1]
+    assert not orphan.exists()
+    assert (await files.get("a1", stored["id"])).path.read_bytes() == b"onetwo"
 
 
 # ---------------------------------------------------------------- scope

@@ -3321,7 +3321,8 @@ an operator message with `in_reply_to`.
 
 Returns `{"items": [<item>]}`, newest first, for Inspect. `state` is
 optional: `queued`, `leased`, `acked`, `expired` or `failed`. `limit` is
-1 to 200 (default 50).
+1 to 200 (default 50). An operator cancel of an invocation ends its queued
+item as `expired`, with `"ended_by": "cancel"` in `data`.
 
 ```json
 {"id": "inbox-1234", "kind": "message", "cause": "operator",
@@ -7288,6 +7289,7 @@ batch. The setting `code_retention` gives the limits:
 | Tool call index of a turn (`tool_calls` of the trace) | the turn started more than `trace_days` ago, or the turn goes |
 | Conversation turns, with their invocation row and their chat links | older than `turn_days`, or past the newest `turns_per_agent` turns of the agent |
 | Would-be writes of shadow mode | older than `shadow_write_days` |
+| Chat messages of a machine agent: its posts, and the ended operator messages and answers of its inbox | older than `turn_days`, or past the newest `turns_per_agent` rows of each of the two kinds |
 | Blocked fix attempts (repair issues) | past the newest 200 of the agent |
 | Each row above, the pending wake and the fix attempts | the agent is deleted |
 

@@ -66,10 +66,10 @@ rule never deletes:
 
 **Machine inbox (TASK-210.16).** An inbox item that ended (``acked``,
 ``expired`` or ``failed``) goes ``INBOX_DAYS`` after its end. An operator
-``message`` or ``answer`` item stays: the chat shows it. It goes with the
-agent. A drop
-count goes after 24 hours. The machine fields of a message whose post the
-code retention deleted go too.
+``message`` or ``answer`` item is the operator side of the chat: it follows
+the rule of the agent posts in the code retention (``code/retention.py``),
+not this rule. A drop count goes after 24 hours. The machine fields of a
+message whose post the code retention deleted go too.
 
 The history entries and the epochs of a live agent stay: they are the
 memory of the agent, and they are small. An entry can name a pruned turn.
@@ -485,8 +485,9 @@ def prune_machine_ended_batch(
         items = _delete_rowids(
             conn,
             "machine_inbox",
-            # The chat reads the operator messages and answers from their
-            # items: they stay until the agent is deleted.
+            # The operator messages and answers follow the rule of the agent
+            # posts (code/retention.py), so the two sides of the chat go
+            # together.
             "SELECT rowid FROM machine_inbox WHERE ended_at IS NOT NULL"
             " AND ended_at < ? AND kind NOT IN ('message', 'answer') LIMIT ?",
             (before, limit),
