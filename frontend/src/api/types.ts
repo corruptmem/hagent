@@ -503,7 +503,13 @@ export interface SandboxStatus {
   min_free_disk_mb: number;
   /** The host memory guard (TASK-189): its thresholds and its stops since
    * the start of the app. An older app has no field. */
-  memory_guard?: SandboxMemoryGuard & { stops: number };
+  memory_guard?: SandboxMemoryGuard & {
+    stops: number;
+    /** TASK-231.1: the last reading of the host (each second). null:
+     * unknown. An older app has no field. */
+    available_mb?: number | null;
+    pressure_now_percent?: number | null;
+  };
 }
 
 /** One stall of the event loop (docs/api.md, "Diagnostics"). */
@@ -519,6 +525,8 @@ export interface LoopFigures {
   running: boolean;
   started_at: string | null;
   stall_seconds: number;
+  /** TASK-231.1: the stall threshold in ms. An older app has no field. */
+  stall_ms?: number;
   beat_seconds: number;
   window_seconds: number;
   max_lag_seconds: number;
@@ -1063,6 +1071,9 @@ export interface SettingValues {
   /** General: the host memory guard of the sandbox (TASK-189). Each null:
    * the built-in default. An older app has no field. */
   sandbox_memory_guard?: SandboxMemoryGuard<number | null> | null;
+  /** General: the stall threshold of the app in ms (TASK-231.1). An older
+   * app has no field. */
+  stall_threshold_ms?: number | null;
   /** General: the operator tier and note of each model, by
    * `<provider>:<model>` (TASK-223). An older app has no field. */
   model_labels?: Record<string, ModelLabel> | null;

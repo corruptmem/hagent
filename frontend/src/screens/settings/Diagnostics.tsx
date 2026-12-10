@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import { api } from "../../api/client";
 import {
   agentsQuery,
@@ -9,9 +9,7 @@ import {
 } from "../../api/queries";
 import type {
   CgroupMemory,
-  DatabaseSize,
   DiagnosticsPatch,
-  LoopFigures,
   MemoryReport,
   MemorySum,
   ProcessRole,
@@ -42,40 +40,6 @@ function seconds(value: number): string {
 
 function bytes(value: number | null | undefined): string {
   return value == null ? "unknown" : formatBytes(value);
-}
-
-/** One line: the used and the file size of the database (TASK-219). */
-function databaseLine(db: DatabaseSize): string {
-  const parts = [
-    `Database: ${bytes(db.used_bytes)} used, file ${bytes(db.file_bytes)}, free ${bytes(db.free_bytes)}, WAL ${bytes(db.wal_bytes)}.`,
-  ];
-  if (db.warning_mb) {
-    parts.push(
-      db.large
-        ? `Above the warning of ${String(db.warning_mb)} MiB: HA shows a repair issue.`
-        : `Warning above ${String(db.warning_mb)} MiB.`,
-    );
-  }
-  return parts.join(" ");
-}
-
-/** One line: the recent and the largest loop delay, and the last stall. */
-function loopLine(loop: LoopFigures): string {
-  const minutes = Math.round(loop.window_seconds / 60);
-  const parts = [
-    `Largest loop delay: ${seconds(loop.recent_max_lag_seconds)} in the last ${String(minutes)} min, ${seconds(loop.max_lag_seconds)} since the start.`,
-  ];
-  if (loop.stalled) parts.push("The loop stalls now.");
-  const last = loop.stalls[0];
-  if (last) {
-    const length = last.seconds == null ? "" : ` (${seconds(last.seconds)})`;
-    parts.push(
-      `Stalls: ${String(loop.stall_count)}, the last at ${formatDate(last.started_at)}${length}.`,
-    );
-  } else {
-    parts.push("No stalls.");
-  }
-  return parts.join(" ");
 }
 
 /** The container line: memory use, then pressure and CPU throttle. */
@@ -186,79 +150,32 @@ function MemoryView({ report }: { report: MemoryReport }) {
   );
 }
 
-/** The Diagnostics section of the settings (TASK-180): the loop figures,
- * the stall threshold, the allocation trace and the memory report. */
-export function Diagnostics() {
+/** The Troubleshooting section of the settings (TASK-180, TASK-231.1):
+ * the stall threshold (`children`, a setting), the allocation trace and
+ * the memory report. The loop figures and the database size are on the
+ * System health page. */
+export function Diagnostics({ children }: { children?: ReactNode }) {
   const client = useQueryClient();
   const status = useQuery(diagnosticsQuery());
   const [wantMemory, setWantMemory] = useState(false);
   const memory = useQuery({ ...memoryReportQuery(), enabled: wantMemory });
-  const [threshold, setThreshold] = useState<string | null>(null);
   const patch = useMutation({
     mutationFn: (body: DiagnosticsPatch) => api.patchDiagnostics(body),
     onSuccess: (data) => {
       client.setQueryData(keys.diagnostics, data);
-      setThreshold(null);
     },
   });
   const data = status.data;
-  const shown = threshold ?? (data ? String(data.loop.stall_seconds) : "");
   return (
     <fieldset aria-labelledby="diagnostics-legend">
       <legend id="diagnostics-legend">
         {SECTION.title}{" "}
         <Toggletip name={SECTION.title}>{SECTION.intro}</Toggletip>
       </legend>
+      {children}
       <ErrorMessage error={status.error} />
-      <p role="status" aria-label="Loop status">
-        {data
-          ? loopLine(data.loop)
-          : status.isPending
-            ? "Reading the loop figures."
-            : "The loop figures are not available."}{" "}
-        <Toggletip name="Loop delay">{DIAGNOSTICS_TEXT.lag}</Toggletip>
-      </p>
-      {data?.database ? (
-        <p role="status" aria-label="Database size">
-          {databaseLine(data.database)}{" "}
-          <Toggletip name="Database size">
-            {DIAGNOSTICS_TEXT.database}
-          </Toggletip>
-        </p>
-      ) : null}
       {data ? (
         <div className="diagnostics-controls">
-          <label htmlFor="diagnostics-stall">
-            Stall threshold in seconds{" "}
-            <Toggletip name="Stall threshold">
-              {DIAGNOSTICS_TEXT.stallSeconds}
-            </Toggletip>
-          </label>
-          <input
-            id="diagnostics-stall"
-            aria-describedby="diagnostics-stall-help"
-            type="number"
-            min={0.5}
-            max={60}
-            step="0.5"
-            value={shown}
-            onChange={(e) => {
-              setThreshold(e.target.value);
-            }}
-          />
-          <button
-            type="button"
-            disabled={
-              patch.isPending ||
-              threshold == null ||
-              !Number.isFinite(Number(threshold))
-            }
-            onClick={() => {
-              patch.mutate({ stall_seconds: Number(threshold) });
-            }}
-          >
-            Save threshold
-          </button>
           <label className="checkbox">
             <input
               type="checkbox"
@@ -276,10 +193,7 @@ export function Diagnostics() {
           </label>
         </div>
       ) : null}
-      {/* The hidden copies describe the controls for a screen reader. */}
-      <span className="visually-hidden" id="diagnostics-stall-help">
-        {DIAGNOSTICS_TEXT.stallSeconds}
-      </span>
+      {/* The hidden copy describes the control for a screen reader. */}
       <span className="visually-hidden" id="diagnostics-trace-help">
         {DIAGNOSTICS_TEXT.trace}
       </span>

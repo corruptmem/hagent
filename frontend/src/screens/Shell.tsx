@@ -10,7 +10,8 @@ import { useEffect, useId, useRef, useState, type KeyboardEvent } from "react";
 import { agentQuery, agentsQuery, costQuery } from "../api/queries";
 import type { AgentSummary } from "../api/types";
 import { Icon } from "../components/ui";
-import { useChangeEvents, type EventsStatus } from "../events";
+import { useChangeEvents } from "../events";
+import { StatusPill } from "./health/StatusPill";
 import { formatUsd } from "./inspect/format";
 import { InspectAgentScope } from "./inspect/common";
 import { agentMode, initials, MODE_WORD } from "./agentMode";
@@ -23,15 +24,17 @@ import {
 /**
  * The page frame (TASK-161): one top bar and the page. The bar holds the
  * logo, the agent drop-down, the tabs of the agent (Chat, Code, Report),
- * the connection status and the settings gear. There is no sidebar.
+ * the status pill (TASK-231.1) and the settings gear. There is no sidebar.
+ * The pill also shows the state of the change-event socket: Connecting or
+ * Offline.
  */
 export function Shell() {
-  const events = useChangeEvents();
+  useChangeEvents();
   const pathname = useLocation({ select: (l) => l.pathname });
   const chat = /\/agents\/[^/]+\/chat\/?$/.test(pathname);
   return (
     <div className="shell">
-      <TopBar events={events} />
+      <TopBar />
       <main className={chat ? "main-chat" : undefined}>
         <div className={chat ? undefined : "content"}>
           <Outlet />
@@ -41,13 +44,7 @@ export function Shell() {
   );
 }
 
-const STATUS_WORD: Record<EventsStatus, string> = {
-  open: "Connected",
-  connecting: "Connecting",
-  closed: "Offline",
-};
-
-function TopBar({ events }: { events: EventsStatus }) {
+function TopBar() {
   const params: Record<string, unknown> = useParams({ strict: false });
   const raw = params.agentId;
   const agentId = typeof raw === "string" && raw !== "new" ? raw : null;
@@ -64,9 +61,7 @@ function TopBar({ events }: { events: EventsStatus }) {
       </div>
       {agentId ? <AgentTabs agentId={agentId} /> : <span />}
       <div className="topbar-end">
-        <span className={`status ${events}`} title="Change events from the app">
-          <span className="status-label">{STATUS_WORD[events]}</span>
-        </span>
+        <StatusPill />
         <Link
           to="/settings"
           className="ghost icon-only"

@@ -7,6 +7,7 @@ import { pinKeys } from "./api/pins";
 import { transcriptKeys } from "./api/transcript";
 import { budgetsKey } from "./api/usage";
 import { wsUrl } from "./base";
+import { pulseConnection, pulseReady, pulseTick } from "./pulse";
 
 interface ChangeEvent {
   topic: string;
@@ -61,6 +62,7 @@ export function useChangeEvents(): EventsStatus {
 
     const connect = () => {
       setStatus("connecting");
+      pulseConnection("connecting");
       socket = new WebSocket(wsUrl("api/events"));
       socket.onmessage = (message: MessageEvent<string>) => {
         let event: ChangeEvent;
@@ -69,7 +71,12 @@ export function useChangeEvents(): EventsStatus {
         } catch {
           return;
         }
-        if (event.topic === "events" && event.action === "ready") {
+        if (event.topic === "pulse") {
+          // The responsiveness of the app, each second (TASK-231.1). It
+          // changes no data: it goes to the pulse store only.
+          pulseTick(event.data);
+        } else if (event.topic === "events" && event.action === "ready") {
+          pulseReady(event.data);
           setStatus("open");
           delay = 1000;
           if (!first) void client.invalidateQueries();
@@ -168,6 +175,7 @@ export function useChangeEvents(): EventsStatus {
       };
       socket.onclose = () => {
         setStatus("closed");
+        pulseConnection("closed");
         if (stopped) return;
         timer = setTimeout(connect, delay);
         delay = Math.min(delay * 2, 30_000);

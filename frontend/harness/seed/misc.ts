@@ -809,6 +809,7 @@ const SETTING_DEFAULTS: SettingValues = {
   },
   pipeline_retention: { turn_days: 30, turns_per_agent: 500 },
   database_warning_mb: 4096,
+  stall_threshold_ms: 500,
 };
 
 /** The general settings (TASK-208.4); each other setting belongs to the
@@ -824,6 +825,8 @@ const GENERAL_SETTINGS = [
   "no_agent_daily_budget_usd",
   "pin_notify",
   "database_warning_mb",
+  "sandbox_memory_guard",
+  "stall_threshold_ms",
 ];
 
 /** The scopes of the settings, as `GET api/settings` gives them. */
@@ -932,6 +935,13 @@ export const SANDBOX: SandboxStatus = {
     runs_per_turn: 10,
   },
   min_free_disk_mb: 500,
+  memory_guard: {
+    min_available_mb: 256,
+    pressure_percent: 20,
+    stops: 0,
+    available_mb: 5222,
+    pressure_now_percent: 0.4,
+  },
 };
 
 const MIB = 1024 * 1024;
@@ -942,7 +952,8 @@ export const DIAGNOSTICS: DiagnosticsStatus = {
   loop: {
     running: true,
     started_at: ago(6 * HOUR),
-    stall_seconds: 2,
+    stall_seconds: 0.5,
+    stall_ms: 500,
     beat_seconds: 0.25,
     window_seconds: 300,
     max_lag_seconds: 13.6,

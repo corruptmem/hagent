@@ -41,6 +41,7 @@ const SCREENS = [
   ["skills", "skills"],
   ["skill", `skills/${SKILL}`],
   ["settings", "settings"],
+  ["health", "health"],
   ["settings-pipeline", "settings?tab=pipeline"],
   ["settings-code", "settings?tab=code"],
   ["code-chat", `agents/${HEATING}/chat`],

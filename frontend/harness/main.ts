@@ -35,7 +35,12 @@ window.fetch = (input: RequestInfo | URL, init?: RequestInit) => {
   });
 };
 
-/** A change-event socket that opens and stays quiet. */
+/** A synthetic pulse: a few ms, with a slow second now and then. */
+const pulseAt = (i: number) =>
+  6 + Math.round(Math.abs(Math.sin(i * 1.7)) * 14) + (i % 37 === 20 ? 120 : 0);
+
+/** A change-event socket that opens and sends only the pulse (TASK-231.1):
+ * 120 s of history, then one value each second. */
 class QuietSocket extends EventTarget {
   static readonly CONNECTING = 0;
   static readonly OPEN = 1;
@@ -53,14 +58,32 @@ class QuietSocket extends EventTarget {
       const e = new Event("open");
       this.onopen?.(e);
       this.dispatchEvent(e);
-      const ready = JSON.stringify({ topic: "events", action: "ready" });
+      const pulses = Array.from({ length: 120 }, (_, i) => pulseAt(i));
+      const ready = JSON.stringify({
+        topic: "events",
+        action: "ready",
+        data: { pulses, stall_ms: 500 },
+      });
       this.onmessage?.(new MessageEvent("message", { data: ready }));
+      let tick = 120;
+      this.timer = setInterval(() => {
+        tick += 1;
+        const data = JSON.stringify({
+          topic: "pulse",
+          action: "tick",
+          id: "",
+          data: { ms: pulseAt(tick), stall_ms: 500 },
+        });
+        this.onmessage?.(new MessageEvent("message", { data }));
+      }, 1000);
     }, 0);
   }
+  private timer: ReturnType<typeof setInterval> | undefined;
   send(): void {
     // The harness sends no events.
   }
   close(): void {
+    clearInterval(this.timer);
     this.readyState = 3;
   }
 }
