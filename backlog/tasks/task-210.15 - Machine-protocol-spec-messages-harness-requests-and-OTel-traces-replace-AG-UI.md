@@ -6,7 +6,7 @@ title: >-
 status: To Do
 assignee: []
 created_date: '2026-12-10 01:38'
-updated_date: '2026-12-10 01:43'
+updated_date: '2026-12-10 01:49'
 labels:
   - machine
   - docs
@@ -35,4 +35,6 @@ Rewrite docs/design-machine.md for ADR docs/decisions/2026-12-10-split-the-machi
 2026-12-10 operator design decision (design canvas, Machine agent – Chat): the chat shows no reasoning and no tool-call groups. Between outputs it shows one line per step: a short summary that the agent supplies (for example 'Read sensor data from Home Assistant'). On hover the line shows an icon that opens the trace with the full telemetry of that step. So the message interface needs a step/activity item with an agent-written summary, linked to its OTel trace or span ID.
 
 2026-12-10 operator design decision (design canvas, Machine agent – Chat): no turn header (no 'Answer to you', time or price shown by default). Time and cost show on hover of a turn; a click opens the trace of that turn. When the agent wakes for a cause other than an operator message (timer, trigger, schedule, peer, revert), the chat shows a thin divider with the cause in small text after a long gap. So each turn/inbox item needs its cause (and a readable cause text), its time, its cost (from the app's own records) and a link to its trace.
+
+2026-12-10 operator decision: composer options replace the model picker for machine agents. The agent declares message options (generic control types: choice, toggle; key, label, default; choices with value and label), for example a 'Model' tier (Fast/Thorough) and 'Plan only'. The composer draws them and remembers the last values per agent. Each operator message carries options {key: value}; the app checks the values against the declaration and stores them; non-default values show as chips on the message. The agent decides what they mean; hagent enforces nothing about them. Hard limits (allowed models, budget, scope) stay in the definition. No declaration: no controls.
 <!-- SECTION:NOTES:END -->
