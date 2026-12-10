@@ -7,7 +7,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-10 19:53'
-updated_date: '2026-12-10 20:53'
+updated_date: '2026-12-10 21:06'
 labels:
   - machine
 dependencies: []
@@ -28,9 +28,9 @@ Second problem: with such an error each wake or trigger goes back to the inbox f
 - [x] #1 The default agent uses the Responses API for openai/ models and Chat Completions for the other OpenAI-compatible models (test of both request forms, with tools, a stream and the trace header)
 - [x] #2 No response is stored at the provider, and reasoning continues over the tool calls of a turn and over turns (test)
 - [x] #3 A history from the older API form works after the update, and after a change between an OpenAI, an OpenRouter and an Anthropic model (test)
-- [ ] #4 The cost, the cache tokens and the output limit of a Responses call are correct in the app records (test)
+- [x] #4 The cost, the cache tokens and the output limit of a Responses call are correct in the app records (test)
 - [x] #5 When model calls of an agent fail with an error that a retry cannot repair, the operator sees the cause in the UI and the chat gets at most one message for one cause (test)
-- [ ] #6 The reasoning effort of the chat model reaches the model call in each API form (test)
+- [x] #6 The reasoning effort of the chat model reaches the model call in each API form (test)
 <!-- AC:END -->
 
 ## Implementation Plan
@@ -56,4 +56,13 @@ AC 4 is open. The records are correct for a completed call. The relay reads no u
 No test used a real provider. One real turn with an OpenAI model on the VM is still necessary.
 
 2026-12-10 lead: the review found one blocker (an item with paid calls before a refusal repeats without a limit) and 4 findings to fix. A fix round runs. It also adds the reasoning effort and the cost of a cut stream.
+
+2026-12-10 fix round. This note replaces the older note about AC 4.
+
+- A run waits in the agent only when the provider refused its first call. A refusal after a good call counts as an attempt.
+- The agent repairs a refused history: without the reasoning, then with no history. The old file stays as threads/chat.bad. The operator gets one note.
+- An account with no credit or quota at the provider is a problem in the UI. The box ignores an old refusal while items wait. With no waiting item, it names only the last call.
+- AC 4: the relay reads the usage of response.incomplete and response.failed. It records an error event of an open stream. Tests: test_a_responses_stream_that_hits_its_output_limit_has_its_real_cost, test_a_failed_responses_stream_has_its_real_cost_and_its_error, test_an_error_inside_a_stream_is_in_the_records.
+- AC 6: OpenAI gets reasoning.effort, OpenRouter gets reasoning, Anthropic gets output_config.effort or a thinking budget. Tests: test_the_reasoning_effort_is_in_the_request_of_each_api, test_a_model_with_no_reasoning_gets_no_effort.
+- Still open: one real turn with an OpenAI model on the VM. No test used a real provider.
 <!-- SECTION:NOTES:END -->
