@@ -7,7 +7,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-10 19:53'
-updated_date: '2026-12-10 20:01'
+updated_date: '2026-12-10 20:19'
 labels:
   - machine
 dependencies: []
@@ -25,11 +25,11 @@ Second problem: with such an error each wake or trigger goes back to the inbox f
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 The default agent uses the Responses API for openai/ models and Chat Completions for the other OpenAI-compatible models (test of both request forms, with tools, a stream and the trace header)
-- [ ] #2 No response is stored at the provider, and reasoning continues over the tool calls of a turn and over turns (test)
-- [ ] #3 A history from the older API form works after the update, and after a change between an OpenAI, an OpenRouter and an Anthropic model (test)
+- [x] #1 The default agent uses the Responses API for openai/ models and Chat Completions for the other OpenAI-compatible models (test of both request forms, with tools, a stream and the trace header)
+- [x] #2 No response is stored at the provider, and reasoning continues over the tool calls of a turn and over turns (test)
+- [x] #3 A history from the older API form works after the update, and after a change between an OpenAI, an OpenRouter and an Anthropic model (test)
 - [ ] #4 The cost, the cache tokens and the output limit of a Responses call are correct in the app records (test)
-- [ ] #5 When model calls of an agent fail with an error that a retry cannot repair, the operator sees the cause in the UI and the chat gets at most one message for one cause (test)
+- [x] #5 When model calls of an agent fail with an error that a retry cannot repair, the operator sees the cause in the UI and the chat gets at most one message for one cause (test)
 <!-- AC:END -->
 
 ## Implementation Plan
@@ -42,3 +42,13 @@ Second problem: with such an error each wake or trigger goes back to the inbox f
 5. Tests: request forms, store, reasoning over tool calls and turns, history of each API form, worker, meter records of a Responses call through the real relay, route, banner.
 6. Spec sections 3.5, 5.1, 13, 18.1 and 18.7, docs/api.md, changes/TASK-210.36.md. IMAGE_VERSION stays 4. providers/relay.py stays as it is (TASK-210.35): report each gap in it.
 <!-- SECTION:PLAN:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Built on branch machine-responses-api. The agent calls openai/ models with the Responses API, with the plain model ID, because Pydantic AI finds no profile for a prefixed ID. Items wait after a refused call. The app route machine/problems and one box in the UI show the cause (design-machine 18.8).
+
+AC 4 is open. The records are correct for a completed call. The relay reads no usage from response.incomplete, so a stream that hits its output limit has an estimated cost. A strict xfail test in test_machine_responses.py covers it. The fix is in providers/relay.py (_Seen.read), which TASK-210.35 changes.
+
+No test used a real provider. One real turn with an OpenAI model on the VM is still necessary.
+<!-- SECTION:NOTES:END -->
