@@ -3,9 +3,11 @@ id: TASK-210.19
 title: >-
   Machine default agent: library for messages, inbox, harness requests and
   traces
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - '@claude'
 created_date: '2026-12-10 01:39'
+updated_date: '2026-12-10 14:10'
 labels:
   - machine
 dependencies:
