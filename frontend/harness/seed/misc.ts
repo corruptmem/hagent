@@ -832,6 +832,7 @@ const SETTING_DEFAULTS: SettingValues = {
     spans_per_request: 5000,
     spans_per_hour: 50000,
     spans_per_day: 200000,
+    mib_per_hour: 256,
     agent_mib: 256,
     install_mib: 2048,
   },

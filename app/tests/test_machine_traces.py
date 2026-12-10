@@ -16,7 +16,10 @@ from __future__ import annotations
 import asyncio
 import gzip
 import json
+import re
 import sqlite3
+import time
+import tracemalloc
 import types
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
@@ -28,9 +31,12 @@ from typing import Any, cast
 import aiohttp
 import httpx2
 import pytest
-from aiohttp.test_utils import TestClient, TestServer
+from aiohttp import web
+from aiohttp.test_utils import TestClient, TestServer, make_mocked_request
 from google.protobuf import json_format
 from google.rpc.status_pb2 import Status
+from hagent_app import json_text
+from hagent_app.common.traces import current_trace
 from hagent_app.harness.kinds import CODE, MACHINE
 from hagent_app.http.errors import ApiError
 from hagent_app.http.server import HttpServer
@@ -72,6 +78,8 @@ PB = "application/x-protobuf"
 JSON = "application/json"
 TRACE = "1" * 32
 MODEL = "openai/gpt-4o-mini"
+# The model messages, without the resources and the scopes.
+MESSAGES = "SELECT COUNT(*) FROM machine_model_messages WHERE address LIKE 'sha256:%'"
 
 
 def _any(value: Any) -> AnyValue:
@@ -213,6 +221,11 @@ class Env:
         assert status == 200, body
         return body
 
+    async def raw_trace(self) -> tuple[int, bytes, Any]:
+        path = f"/api/inspect/traces/{TRACE}?agent_id={A}"
+        response = await self.api.get(path)
+        return response.status, await response.read(), response.headers
+
     async def turns(self, query: str = "", agent: str = A) -> list[Any]:
         status, body = await self.get(f"/api/agents/{agent}/machine/turns?{query}")
         assert status == 200, body
@@ -237,6 +250,16 @@ class Env:
             headers={} if traceparent is None else {"traceparent": traceparent},
         )
         return status
+
+
+def _trace_json(conn: sqlite3.Connection, agent_id: str) -> Any:
+    found = trace_view.read_trace(conn, agent_id, TRACE)
+    assert found is not None
+    return json.loads(b"".join(trace_view.trace_pieces(found)))
+
+
+def _any_attribute(key: str, value: Any) -> KeyValue:
+    return KeyValue(key=key, value=_any(value))
 
 
 class _Chat:
@@ -336,8 +359,10 @@ async def test_the_spans_come_back_as_a_tree_under_the_item(env: Env) -> None:
     assert lost["name"] == "lost parent"
     (run,) = root["children"]
     assert run["reported"] is True
-    assert run["resource"] == {"service.name": "bot"}
-    assert run["scope"]["name"] == "lib"
+    sources = body["sources"]
+    assert sources[run["resource"]] == {"attributes": {"service.name": "bot"}}
+    assert sources[run["scope"]] == {"attributes": {}, "name": "lib", "version": ""}
+    assert (root["resource"], root["scope"]) == (None, None)
     assert [(c["name"], c["type"]) for c in run["children"]] == [
         ("chat gpt", "chat"),
         ("execute_tool x", "span"),
@@ -503,7 +528,7 @@ async def test_an_ha_call_has_the_trace_of_its_channel_call(tmp_path: Path) -> N
                     "SELECT decision, trace_id, span_id FROM tool_audit ORDER BY id"
                 ).fetchall()
             )
-            body = await h.db.run(lambda c: trace_view.get_trace(c, agent.id, TRACE))
+            body = await h.db.run(lambda c: _trace_json(c, agent.id))
         finally:
             await server.close_all()
     linked = (TRACE, f"{7:016x}")
@@ -513,7 +538,6 @@ async def test_an_ha_call_has_the_trace_of_its_channel_call(tmp_path: Path) -> N
         ("allowed", linked),
         ("allowed", (None, None)),
     ]
-    assert body is not None
     assert [r["decision"] for r in body["records"]] == ["allowed", "denied", "allowed"]
     assert body["turn"]["ha_calls"] == 3
     assert body["turn"]["errors"] == 1
@@ -545,7 +569,7 @@ async def test_each_model_message_is_stored_once(env: Env) -> None:
     (ref,) = second["hagent.refs.system_instructions"]
     assert body["messages"][ref] == system[0]
     assert "hagent.truncated" not in second
-    assert await env.one("SELECT COUNT(*) FROM machine_model_messages") == 4
+    assert await env.one(MESSAGES) == 4
 
     # A replace drops the references of the old span; a message goes with
     # its last reference.
@@ -666,7 +690,7 @@ async def test_the_retention_deletes_spans_and_their_messages(env: Env) -> None:
     assert [r[0] for r in await env.rows("SELECT span_id FROM machine_spans")] == [
         f"{3:016x}"
     ]
-    assert await env.one("SELECT COUNT(*) FROM machine_model_messages") == 1
+    assert await env.one(MESSAGES) == 1
     assert len(await env.turns()) == 1
     env.clock.shift = timedelta(days=20)
     await env.traces.prune(0)
@@ -714,7 +738,7 @@ async def test_a_size_limit_deletes_the_oldest_trace_first(
 
     # The limit of the agent: the whole oldest trace goes, B keeps its own.
     await fill("3" * 32, B)
-    env.limits["agent_mib"] = size // 1000 + 1
+    env.limits["agent_mib"] = size // 1000 + 2
     await env.send(span(9, trace="2" * 32))
     assert await held() == [("a", "2", 6), ("b", "3", 5)]
     # The limit of the install: the oldest trace of all agents goes.
@@ -786,7 +810,6 @@ async def test_a_flood_of_empty_fields_is_refused(
     env: Env, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(otlp, "MAX_FIELDS", 1000)
-    monkeypatch.setattr(otlp._Fields.__init__, "__defaults__", (1000,))
     # A span with 2000 empty attributes (field 9, length 0).
     raw = b"\x4a\x00" * 2000
     for number in (2, 2, 1):
@@ -798,6 +821,288 @@ async def test_a_flood_of_empty_fields_is_refused(
     )
     assert status == 400
     assert "fields" in Status.FromString(body).message
+
+
+def _field(number: int, data: bytes) -> bytes:
+    """A length-delimited field of a protobuf message."""
+    size, head = len(data), bytearray([number << 3 | 2])
+    while size > 0x7F:
+        head.append(size & 0x7F | 0x80)
+        size >>= 7
+    return bytes([*head, size]) + data
+
+
+def _flood(values: int) -> bytes:
+    """One attribute with an array of empty values: 2 bytes for each."""
+    return _field(1, b"k") + _field(2, _field(5, b"\x0a\x00" * values))
+
+
+def _request(resource: bytes, scope: bytes, *spans: bytes) -> bytes:
+    scoped = _field(1, scope) + b"".join(_field(2, s) for s in spans)
+    return _field(1, _field(1, resource) + _field(2, scoped))
+
+
+def _decode(body: bytes, encoding: otlp.Encoding = "protobuf") -> traces.Decoded:
+    now = datetime.now(UTC)
+    return traces.decode(body, encoding, 5000, now, now - timedelta(days=7))
+
+
+@pytest.mark.parametrize("part", ["resource", "scope", "span", "event"])
+def test_nested_fields_count_against_the_limit(
+    monkeypatch: pytest.MonkeyPatch, part: str
+) -> None:
+    monkeypatch.setattr(otlp, "MAX_FIELDS", 1000)
+
+    def body(values: int) -> bytes:
+        flood = _flood(values)
+        one = span(1).SerializeToString()
+        if part == "span":
+            one += _field(9, flood)
+        if part == "event":
+            one += _field(11, _field(3, flood))
+        return _request(
+            _field(1, flood) if part == "resource" else b"",
+            _field(3, flood) if part == "scope" else b"",
+            one,
+        )
+
+    assert len(_decode(body(900)).rows) == 1
+    with pytest.raises(otlp.MalformedError, match="1000 fields"):
+        _decode(body(1000))
+
+
+def test_a_deep_protobuf_value_is_refused() -> None:
+    value = b""
+    for _ in range(200):
+        value = _field(5, _field(1, value))
+    attribute = _field(1, _field(1, b"k") + _field(2, value))
+    with pytest.raises(otlp.MalformedError, match="levels deep"):
+        _decode(_request(attribute, b"", span(1).SerializeToString()))
+
+
+async def test_a_json_body_past_a_limit_is_refused_before_the_parse(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def never(*_: object, **__: object) -> Any:
+        pytest.fail("the body was parsed")
+
+    async def post(raw: bytes) -> tuple[int, str]:
+        status, body, _ = await env.call(
+            "POST",
+            "/otel/v1/traces",
+            raw=gzip.compress(raw, 1),
+            headers={"Content-Type": JSON, "Content-Encoding": "gzip"},
+        )
+        return status, json.loads(body)["message"]
+
+    with monkeypatch.context() as patch:
+        patch.setattr(
+            json_text, "json", types.SimpleNamespace(loads=never, dumps=json.dumps)
+        )
+        for raw, text in (
+            (b'{"x":[' + b"[]," * 1_100_000 + b"[]]}", "values"),
+            (b'{"x":' + b"[" * 200 + b"]" * 200 + b"}", "levels deep"),
+            (b'{"x":' + b"1" * 5000 + b"}", "characters"),
+        ):
+            status, message = await post(raw)
+            assert status == 400
+            assert text in message
+    # The count reads UTF-8, so the parse must not read UTF-16.
+    assert (await post(json.dumps({"x": 1}).encode("utf-16")))[0] == 400
+    status, message = await post(b'{"x":"' + b"a" * trace_routes.MAX_JSON_BYTES + b'"}')
+    assert (status, message) == (413, "hagent: the JSON body is above 8 MiB")
+
+
+async def test_the_model_path_refuses_a_json_flood(env: Env) -> None:
+    for raw, text in (
+        (b'{"messages":[' + b"[]," * 1_100_000 + b"[]]}", "values"),
+        (b'{"messages":' + b"[" * 5000 + b"]" * 5000 + b"}", "levels deep"),
+        (b"{", "not JSON"),
+        (b"[]", "not an object"),
+    ):
+        status, body, headers = await env.call(
+            "POST", "/llm/openai/v1/chat/completions", raw=raw
+        )
+        assert status == 400
+        assert text in json.loads(body)["error"]["message"]
+        assert "Hagent-Request" in headers
+    assert await env.one("SELECT COUNT(*) FROM provider_calls") == 0
+
+
+async def test_the_cost_of_a_resource_does_not_grow_with_the_spans(env: Env) -> None:
+    """The review sent 4 MiB of values with 50 spans: 36 s."""
+    raw = [span(n).SerializeToString() for n in range(1, 101)]
+    body = _request(_field(1, _flood(200_000)), b"", *raw)
+    started = time.process_time()
+    found = _decode(body)
+    assert time.process_time() - started < 4
+    assert len(found.rows) == 100
+    assert len(found.messages) == 1
+    (resource,) = found.messages.values()
+    data = json.loads(resource)["attributes"]
+    assert len(data["k"]) == traces.MAX_VALUE_BYTES
+    assert data["hagent.truncated"] is True
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        ["é" * 3000, {"k": "\x00" * 2000}],
+        [[] for _ in range(9000)],
+        {str(n): n for n in range(3000)},
+        ["x" * 8190, "😀"],
+        [b"\xff" * 9000],
+    ],
+)
+def test_a_bounded_value_is_the_start_of_the_full_text(value: Any) -> None:
+    def build(item: Any) -> AnyValue:
+        if isinstance(item, bytes):
+            return AnyValue(bytes_value=item)
+        out = _any(item) if not isinstance(item, list) else AnyValue()
+        if isinstance(item, list):
+            out.array_value.values.extend(build(x) for x in item)
+            out.array_value.SetInParent()
+        return out
+
+    full = traces._dumps(traces._value(build(value)))
+    found, cut = traces._bounded(build(value), 8192)
+    assert cut is True
+    assert full.startswith(found)
+    assert 8189 <= len(found.encode()) <= 8192
+    found, cut = traces._bounded(build(value), len(full.encode()))
+    assert (traces._dumps(found), cut) == (full, False)
+
+
+async def test_a_large_resource_is_stored_and_returned_once(env: Env) -> None:
+    """The review sent 0.3 MiB and got 307 MiB of rows."""
+    big = b"".join(
+        _field(1, _any_attribute(f"k{n}", "x" * 8000).SerializeToString())
+        for n in range(8)
+    )
+    raw = [span(n).SerializeToString() for n in range(1, 1001)]
+    status, _, _ = await env.call(
+        "POST",
+        "/otel/v1/traces",
+        raw=_request(big, b"", *raw),
+        headers={"Content-Type": PB},
+    )
+    assert status == 200
+    assert await env.count("spans") == 1000
+    assert await env.one("SELECT bytes FROM machine_trace_usage") < 1_000_000
+    _, body, _ = await env.raw_trace()
+    assert len(body) < 2_000_000
+    answer = json.loads(body)
+    (resource,) = {s["resource"] for s in answer["spans"]}
+    assert len(answer["sources"][resource]["attributes"]["k7"]) == 8000
+    # The resource goes with its last span.
+    env.clock.shift = timedelta(days=20)
+    await env.traces.prune(0)
+    assert await env.count("model_messages") == 0
+
+
+async def test_the_written_bytes_of_an_hour_have_a_limit(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(traces, "MIB", 1000)
+    env.limits.update(mib_per_hour=10, agent_mib=10_000, install_mib=10_000)
+
+    def content(n: int) -> str:
+        return json.dumps([{"n": n, "text": "x" * 3000}])
+
+    found = await env.send(
+        *(span(n, gen_ai__input__messages=content(n)) for n in range(1, 6))
+    )
+    assert found.partial_success.error_message == (
+        "hagent: dropped 2 spans past the hourly size limit"
+    )
+    # The deleted spans count too: the limit is about the writes.
+    await env.rows("DELETE FROM machine_spans")
+    assert (await env.send(span(9))).partial_success.rejected_spans == 1
+    assert not (await env.send(span(9), agent=B)).HasField("partial_success")
+    env.clock.shift = timedelta(hours=1)
+    assert not (await env.send(span(9))).HasField("partial_success")
+    _, body = await env.get(f"/api/agents/{A}/machine/turns")
+    counts = [(d["reason"], d["count"]) for d in body["dropped_spans"]]
+    assert counts == [("hourly_bytes", 3)]
+
+
+async def test_a_flood_in_a_content_text_is_not_parsed(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(traces, "MAX_CONTENT_VALUES", 1000)
+    flood = '[{"a":[' + "[]," * 1000 + "[]]}]"
+    deep = '[{"a":' + "[" * 200 + "]" * 200 + "}]"
+    # ``json.loads`` of these bytes reads UTF-16.
+    wide = '[{"a":1}]'.encode("utf-16-le").decode()
+    good = json.dumps([{"a": 1}])
+    found = await env.send(
+        *(
+            span(n, gen_ai__input__messages=text)
+            for n, text in enumerate((flood, deep, wide, good), 1)
+        )
+    )
+    assert not found.HasField("partial_success")
+    body = await env.trace()
+    kept = [s["attributes"] for s in body["spans"]]
+    assert [a.get("gen_ai.input.messages") for a in kept] == [flood, deep, wide, None]
+    assert list(body["messages"].values()) == [{"a": 1}]
+    # The limit counts the values of the request, not of one text.
+    half = json.dumps([{"a": [0] * 600}])
+    await env.send(*(span(n, gen_ai__input__messages=half) for n in (11, 12)))
+    refs = "hagent.refs.input_messages"
+    spans = (await env.trace())["spans"]
+    assert [refs in s["attributes"] for s in spans[-2:]] == [True, False]
+
+
+async def test_waiting_trace_requests_leave_the_other_calls_free(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(channel_module, "MAX_OPEN_REQUESTS", 2)
+    monkeypatch.setattr(trace_routes, "MAX_OPEN", 4)
+    go, real, started = asyncio.Event(), env.traces.ingest, asyncio.Event()
+
+    async def slow(*args: Any) -> Any:
+        started.set()
+        await go.wait()
+        return await real(*args)
+
+    monkeypatch.setattr(env.traces, "ingest", slow)
+    waiting = [asyncio.create_task(env.send(span(n))) for n in range(1, 7)]
+    # The requests past the limit get their answer at once.
+    async with asyncio.timeout(20):
+        await started.wait()
+        early = asyncio.as_completed(waiting)
+        for _ in range(2):
+            await anext(early)
+    assert (await env.call("GET", "/self"))[0] == 200
+    assert await env.model_call(None) == 200
+    go.set()
+    answers = await asyncio.gather(*waiting)
+    texts = [a.partial_success.error_message for a in answers if a.partial_success]
+    refused = [t for t in texts if t]
+    assert refused == ["hagent: dropped: too many open trace requests"] * 2
+    assert await env.count("spans") == 4
+    _, body = await env.get(f"/api/agents/{A}/machine/turns")
+    counts = {d["reason"]: d["count"] for d in body["dropped_spans"]}
+    assert counts == {"open_requests": 2}
+
+
+async def test_a_cancelled_call_leaves_no_trace_context() -> None:
+    async def facts(_agent_id: str) -> dict[str, Any] | None:
+        return {}
+
+    async def cancelled(_request: web.Request) -> web.StreamResponse:
+        assert current_trace.get() == (TRACE, f"{1:016x}")
+        raise asyncio.CancelledError
+
+    app = web.Application()
+    app[channel_module.OPEN] = channel_module._Count()
+    header = {"traceparent": f"00-{TRACE}-{1:016x}-01"}
+    request = make_mocked_request("GET", "/self", headers=header, app=app)
+    with pytest.raises(asyncio.CancelledError):
+        await ChannelServer(facts)._middleware(request, cancelled)
+    assert current_trace.get() is None
+    assert app[channel_module.OPEN].value == 0
 
 
 async def test_the_trace_paths_never_ask_for_a_retry(
@@ -954,7 +1259,7 @@ async def test_an_agent_never_reaches_the_traces_of_another(env: Env) -> None:
 
     # The same message of B gets its own row; a delete of A leaves it.
     await env.send(span(2, trace="9" * 32, gen_ai__input__messages=content), agent=B)
-    assert await env.one("SELECT COUNT(*) FROM machine_model_messages") == 2
+    assert await env.one(MESSAGES) == 2
     await env.providers.db.run(lambda c: prune_machine_batch(c, A, limit=100))
     assert (
         await env.one("SELECT COUNT(*) FROM machine_spans WHERE agent_id = ?", A) == 0
@@ -971,8 +1276,9 @@ async def test_a_deleted_agent_leaves_no_rows(env: Env) -> None:
     await env.providers.db.run(
         lambda c: c.execute("UPDATE agents SET deleted_at = 'x' WHERE id = ?", (A,))
     )
-    assert (await env.send(span(1))).partial_success.rejected_spans == 1
-    for table in ("spans", "traces", "span_counts"):
+    # The span 0 has no valid ID: the app drops it before the store.
+    assert (await env.send(span(1), span(0))).partial_success.rejected_spans == 2
+    for table in ("spans", "traces", "span_counts", "model_messages"):
         assert await env.count(table) == 0, table
 
 
@@ -1005,7 +1311,8 @@ async def test_the_turn_list_filters_and_pages(env: Env) -> None:
     assert await env.turns(agent=B) == []
 
     _, page = await env.get(f"/api/agents/{A}/machine/turns?limit=3")
-    cursor = page["next_cursor"].replace("+", "%2B")
+    cursor = page["next_cursor"]
+    assert re.fullmatch(r"[0-9A-Za-z:.~-]+", cursor)
     _, rest = await env.get(f"/api/agents/{A}/machine/turns?limit=3&before={cursor}")
     assert causes(page["turns"] + rest["turns"]) == causes(await env.turns())
     assert rest["next_cursor"] is None
@@ -1020,6 +1327,128 @@ async def test_the_turn_list_filters_and_pages(env: Env) -> None:
     ):
         status, body = await env.get(f"/api/agents/{A}/machine/turns?{query}")
         assert (status, body["error"]["code"]) == (400, "invalid_query"), query
+
+
+async def test_only_a_cancel_is_no_error(env: Env) -> None:
+    for ended_by in ("cancel", "limit", None):
+        item = await env.item()
+        await env.rows(
+            "UPDATE machine_inbox SET state = 'failed',"
+            " data = json_set(data, '$.ended_by', ?) WHERE trace_id = ?",
+            ended_by,
+            item.trace_id,
+        )
+    found = await env.turns("type=error")
+    assert [t["errors"] for t in found] == [1, 1]
+    assert sorted(t["errors"] for t in await env.turns()) == [0, 1, 1]
+
+
+async def test_the_first_span_of_a_trace_pays_its_row(env: Env) -> None:
+    await env.send(span(1), span(2), span(1, trace="2" * 32))
+    # A replace changes nothing.
+    await env.send(span(1, trace="2" * 32))
+    rows = await env.rows("SELECT bytes FROM machine_spans ORDER BY id")
+    first, second, other = (r[0] for r in rows)
+    assert first == other == second + traces.TRACE_OVERHEAD
+
+
+async def test_one_trace_answer_has_byte_limits(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    contents = [json.dumps([{"n": n, "text": "x" * 2000}]) for n in range(4)]
+    await env.send(
+        *(
+            span(n + 1, text="y" * 3000, gen_ai__input__messages=text)
+            for n, text in enumerate(contents)
+        )
+    )
+
+    def calls(conn: sqlite3.Connection) -> None:
+        with conn:
+            conn.execute(
+                "INSERT INTO agent_versions (agent_id, version, definition, change,"
+                " created_at) VALUES (?, 1, '{}', 'create', 'x')",
+                (A,),
+            )
+            conn.executemany(
+                "INSERT INTO tool_audit (created_at, agent_id, agent_version, tool,"
+                " level, request, decision, status, trace_id) VALUES ('2026-12-10',"
+                " ?, 1, 'x', 'read', ?, 'allowed', 'ok', ?)",
+                [(A, json.dumps({"n": "z" * size}), TRACE) for size in (10, 5000, 20)],
+            )
+
+    await env.providers.db.run(calls)
+    full = await env.trace()
+    assert (len(full["spans"]), full["spans_omitted"]) == (4, 0)
+    assert len(full["messages"]) == 4
+    assert [r["request_omitted"] for r in full["records"]] == [False] * 3
+
+    monkeypatch.setattr(trace_view, "MAX_SPAN_BYTES", 12_000)
+    monkeypatch.setattr(trace_view, "MAX_MESSAGE_BYTES", 5000)
+    monkeypatch.setattr(trace_view, "MAX_REQUEST_BYTES", 1000)
+    body = await env.trace()
+    assert body["spans"] == full["spans"][:3]
+    assert (body["span_count"], body["spans_omitted"]) == (4, 1)
+    assert len(body["sources"]) == 2
+    # Only the messages of the spans in the answer.
+    assert len(body["messages"]) == 2
+    assert len(body["messages_omitted"]) == 1
+    assert [r["request"] for r in body["records"]] == [
+        {"n": "z" * 10},
+        None,
+        {"n": "z" * 20},
+    ]
+    assert [r["request_omitted"] for r in body["records"]] == [False, True, False]
+
+
+async def test_the_memory_of_a_trace_answer_follows_its_text(env: Env) -> None:
+    """The review measured 26 bytes of memory for each stored byte: the
+    parse of many empty lists."""
+    lists: dict[str, Any] = {f"k{n}": [[]] * 2700 for n in range(7)}
+    flood = json.dumps([{"a": [[]] * 100_000}])
+    await env.send(
+        *(span(n, **lists) for n in range(1, 11)),
+        span(11, gen_ai__input__messages=flood),
+    )
+    stored = await env.one("SELECT SUM(bytes) FROM machine_trace_usage")
+
+    def build(conn: sqlite3.Connection) -> tuple[int, int]:
+        tracemalloc.start()
+        try:
+            found = trace_view.read_trace(conn, A, TRACE)
+            assert found is not None
+            body = b"".join(trace_view.trace_pieces(found))
+            return len(body), tracemalloc.get_traced_memory()[1]
+        finally:
+            tracemalloc.stop()
+
+    size, peak = await env.providers.db.run(build)
+    assert 800_000 < size < 1.2 * stored
+    assert peak < 4 * stored
+    assert (await env.trace())["spans"][0]["attributes"]["k0"] == [[]] * 2700
+
+
+async def test_a_trace_answer_holds_no_secret(env: Env) -> None:
+    secrets = ["plain-key", 'a"é']
+    item = await env.item()
+    await env.send(
+        span(1, trace=item.trace_id, name="has plain-key", text='x a"é y'),
+        span(2, gen_ai__input__messages=json.dumps([{"a": 'a"é'}])),
+    )
+    chat = cast("Any", _Chat(env.providers.db))
+    api = MachineTraceApi(chat, secrets=lambda: secrets)
+    for trace in (item.trace_id, TRACE):
+        request = make_mocked_request(
+            "GET",
+            f"/api/inspect/traces/{trace}?agent_id={A}",
+            match_info={"trace_id": trace},
+        )
+        response = await api.trace(request)
+        assert isinstance(response.body, bytes)
+        text = json.dumps(json.loads(response.body), ensure_ascii=False)
+        assert "[redacted]" in text
+        assert "plain-key" not in text
+        assert 'a\\"é' not in text
 
 
 async def test_the_routes_refuse_other_agents(env: Env) -> None:
@@ -1067,8 +1496,10 @@ async def test_hostile_parents_still_make_a_tree(env: Env) -> None:
 
 
 async def test_a_large_request_leaves_the_loop_free(env: Env) -> None:
-    """The decode runs in a worker thread and the writes in batches."""
+    """The decode runs in a worker thread and the writes in batches. A
+    hostile body does not hold the interpreter lock for long."""
     body = export(*(span(n, text="x" * 3000) for n in range(1, 3001)))
+    flood = b'{"x":[' + b"[]," * 2_600_000 + b"[]]}"
     longest, last, done = 0.0, 0.0, False
     loop = asyncio.get_running_loop()
 
@@ -1082,6 +1513,8 @@ async def test_a_large_request_leaves_the_loop_free(env: Env) -> None:
 
     task = asyncio.create_task(watch())
     await env.traces.ingest(A, body, "protobuf")
+    with pytest.raises(otlp.MalformedError):
+        await env.traces.ingest(A, flood, "json")
     done = True
     await task
     assert await env.one("SELECT COUNT(*) FROM machine_spans") == 3000
@@ -1094,6 +1527,7 @@ def test_the_default_limits_are_the_limits_of_the_spec() -> None:
         "spans_per_request": 5000,
         "spans_per_hour": 50_000,
         "spans_per_day": 200_000,
+        "mib_per_hour": 256,
         "agent_mib": 256,
         "install_mib": 2048,
     }

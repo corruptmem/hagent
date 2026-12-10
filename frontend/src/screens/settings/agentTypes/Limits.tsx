@@ -134,6 +134,7 @@ const TRACE_PARTS = [
   ["spans_per_request", 100, 100000],
   ["spans_per_hour", 1000, 10000000],
   ["spans_per_day", 1000, 100000000],
+  ["mib_per_hour", 16, 1000000],
 ] as const satisfies readonly [keyof TraceLimits, number, number][];
 
 export function RetentionPage({ data }: { data: ScopedSettings }) {

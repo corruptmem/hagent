@@ -1560,9 +1560,17 @@ Rules (OTLP specification 1.12.0, `docs/specification.md`):
 - A body that does not parse, or another content type: `400`, with a
   `google.rpc.Status` body in the encoding of the request. OTLP clients
   do not retry a 400.
-- A body above 8 MiB (compressed) or 32 MiB (after gzip): `413`. The
+- A body above 8 MiB (compressed) or 32 MiB (after gzip): `413`. A JSON
+  body has a limit of 8 MiB after gzip. The
   Python exporter does not retry a 413. The default batch of the OTel SDK
   (512 spans) stays far below the limit.
+- A body with more than 1,000,000 fields, or with values more than 100
+  levels deep: `400`. The nested fields count too. In a JSON body, each key
+  and each value counts.
+- One agent can have 64 open trace requests. These requests do not count
+  against the other open requests of the agent. Past the limit, the app does
+  not read the request: `200` with the message "hagent: dropped: too many
+  open trace requests".
 - The channel never answers `429` or `503` on this path. OTLP clients
   retry them, and a retry adds load in a loop. The limits drop spans
   with a 200.
@@ -1578,8 +1586,11 @@ Rules (OTLP specification 1.12.0, `docs/specification.md`):
 For each span: the trace ID, the span ID, the parent span ID, the name
 (cut to 256 characters), the kind, the start and end times, the status
 (code and message, cut to 1 KiB), the attributes, the events (at most 32)
-and the links (at most 16). For each request: the resource attributes
-(for example `service.name`) and the instrumentation scope name.
+and the links (at most 16). Many spans share one resource (for example the
+attribute `service.name`) and one instrumentation scope. The app calls both
+a **source**. It stores each source once in the message store, under an
+address that starts with `source:`. The span holds the two addresses. A
+source is at most 64 KiB.
 
 - Each attribute value is cut to 8 KiB, except the model content
   (below). A span keeps at most 128 attributes. A span is at most 64 KiB
@@ -1624,7 +1635,9 @@ message store of the agent (section 1, "Message store").
   references in one transaction. A model message that the store already
   holds adds no row.
 - **Other forms.** A value of these attributes that is not a JSON array
-  stays a normal attribute, with the 8 KiB cut.
+  of objects stays a normal attribute, with the 8 KiB cut. The same applies
+  to a JSON text more than 100 levels deep, and to a text that brings the
+  request above 1,000,000 JSON values.
 - **Size rules.** The 8 KiB cut, the 128 attributes and the 64 KiB span
   limit apply to the span without the stored model messages. A reference
   array holds at most 10,000 addresses; the app cuts the rest and adds
@@ -1644,6 +1657,7 @@ message store of the agent (section 1, "Message store").
 |---|---|---|
 | Spans of one request | 5000 | The rest of the request is dropped and counted. |
 | Spans of one agent | 50,000 in one hour, 200,000 in one day | Dropped and counted. |
+| Written trace data of one agent | 256 MiB in one hour | Dropped and counted. The last span before the limit can pass it. |
 | Stored span data of one agent | 256 MiB: the spans and the message store of the agent together | The app deletes the oldest traces of the agent first. |
 | Stored span data of the install | 2 GiB: the spans and the message stores of all agents together | The app deletes the oldest traces of the install first. |
 | Retention | 7 days | The hourly task deletes older spans. |
@@ -2840,20 +2854,47 @@ option for each one:
   its state is always current. The app drops a span of the agent with the
   trace ID and the span ID of an item, and counts it as `invalid`.
 - **Dropped spans.** Each dropped span has one reason: `request_limit`,
-  `hourly_limit`, `daily_limit`, `time` or `invalid` (an ID with a wrong
-  length or only zeros). The app keeps the counts for each hour. The turn
+  `hourly_limit`, `daily_limit`, `hourly_bytes`, `time` or `invalid` (an ID
+  with a wrong length or only zeros). The app keeps the counts for each hour. The turn
   list returns them.
 - **Order of the limits.** A resent span counts against the hourly and the
   daily limit, because it costs the same work. It does not add a row.
 - **Size limits.** An eviction deletes the spans of the oldest trace in
   batches. A trace that has app records keeps its place in the turn list,
   with no spans.
-- **Memory.** One request of the install decodes at a time, in a worker
-  thread. The app parses one span at a time and limits the number of
-  fields of a request.
+- **Memory and time.** One request of the install decodes at a time, in a
+  worker thread. The app counts the nested fields of each resource, scope and
+  span before it parses them. For JSON, it counts the keys and the values
+  before the parse. It converts each source once, and it stops the conversion
+  of a value at 8 KiB. Measured on the development host, in one process:
+
+  | Request | Time | More memory | Longest stop of the other threads |
+  |---|---|---|---|
+  | Protobuf, 1.9 MiB with 990,000 empty values | 0.8 s | 43 MiB | 0.06 s |
+  | Protobuf, 8 and 16 MiB of empty values (`400`) | 0.7 and 1.0 s | 0 MiB | 0.01 s |
+  | JSON, 8 MiB of empty lists (`400`) | 0.7 s | 8 MiB | 0.01 s |
+  | JSON, 2.8 MiB with 980,000 empty values | 3.8 s | 104 MiB | 0.10 s |
+  | Resource of 1.8 MiB with 5,000 spans | 0.8 s | 44 MiB | 0.04 s |
+
+  The memory is beside the body (at most 32 MiB). So one request can hold the
+  decode for about 4 s. The other agents wait for this time with their traces
+  only. The HA host is slower than the development host.
 - **Open requests.** A call on `/otel/` does not count against the open
-  requests of the agent, because a 429 makes an exporter send again. An
-  app fault gives 500: OTLP clients do not retry it.
+  requests of the agent, and the open requests do not count against it. A
+  429 makes an exporter send again, so the trace paths have their own limit
+  with a 200. The app cannot know the spans of a request that it does not
+  read. It counts the request, with the reason `open_requests`. An app fault
+  gives 500: OTLP clients do not retry it.
+- **Sources.** The message store holds the resources and the scopes too, so
+  the same references, size rules and deletes apply to them.
+- **Trace answer.** The app stores the JSON of a span in the form of the
+  trace route. The route joins the stored texts and does not parse them. A
+  trace of 21.8 MiB raised the memory by 32 MiB (measured). The parse needed
+  589 MiB for it. One answer is made at a time.
+- **Model paths.** A body of `/llm/` has the same limits for its values and
+  its depth: `bad_request` in the error shape of the family. The parse runs
+  in a worker thread. One long string of 32 MiB can still hold the
+  interpreter lock for 0.4 s (measured).
 - **WebSocket.** The HA WebSocket has the trace context of its upgrade
   request. Each command on the connection has this context. An agent that
   wants the trace of one turn opens a connection for the turn, or uses the

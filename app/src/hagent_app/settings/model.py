@@ -133,6 +133,9 @@ DEFAULT_TRACE_LIMITS: dict[str, int] = {
     "spans_per_request": 5000,
     "spans_per_hour": 50_000,
     "spans_per_day": 200_000,
+    # The written spans and messages of one agent, also the ones that a size
+    # limit deletes again: it bounds the writes to the disk.
+    "mib_per_hour": 256,
     # The spans and the message store together, of one agent and of all.
     "agent_mib": 256,
     "install_mib": 2048,
@@ -548,6 +551,7 @@ class TraceLimits(_Strict):
     spans_per_request: Annotated[int, Field(ge=100, le=100_000)] | None = None
     spans_per_hour: Annotated[int, Field(ge=1000, le=10_000_000)] | None = None
     spans_per_day: Annotated[int, Field(ge=1000, le=100_000_000)] | None = None
+    mib_per_hour: Annotated[int, Field(ge=16, le=1_000_000)] | None = None
     agent_mib: Annotated[int, Field(ge=16, le=1_000_000)] | None = None
     install_mib: Annotated[int, Field(ge=16, le=1_000_000)] | None = None
 

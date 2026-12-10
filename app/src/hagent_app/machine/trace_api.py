@@ -15,7 +15,7 @@ from __future__ import annotations
 import asyncio
 import json
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
@@ -30,7 +30,7 @@ from hagent_app.machine import trace_view
 if TYPE_CHECKING:
     from hagent_app.chat.component import ChatComponent
 
-REDACTED = "[redacted]"
+REDACTED = b"[redacted]"
 DEFAULT_LIMIT = 50
 MAX_LIMIT = 200
 MAX_QUERY = 200
@@ -38,7 +38,7 @@ MAX_QUERY = 200
 OUTSIDE = timedelta(days=1)
 _AGENT_ID = re.compile(r"[a-f0-9]{32}")
 _LIMIT = re.compile(r"[0-9]{1,3}")
-_CURSOR = re.compile(r"([0-9T:.+-]{10,40})~([0-9]{1,18})")
+_CURSOR = re.compile(r"([0-9T:.-]{10,32})Z~([0-9]{1,18})")
 _TRACE = "{trace_id:[0-9a-f]{32}}"
 
 
@@ -69,6 +69,8 @@ class MachineTraceApi:
     ) -> None:
         self._chat = chat
         self._secrets = secrets
+        # One trace answer at a time: each one can hold many MiB.
+        self._lock = asyncio.Lock()
 
     def routes(self) -> list[web.RouteDef]:
         base = "/api/agents/{agent_id:[a-f0-9]{32}}/machine/turns"
@@ -78,18 +80,28 @@ class MachineTraceApi:
             web.get(f"/api/inspect/traces/{_TRACE}", self.trace),
         ]
 
-    async def _json(self, data: Any) -> web.Response:
-        """The answer with each secret replaced. A trace can hold 32 MiB of
-        model messages, so a worker thread makes the text."""
-        secrets = [s for s in self._secrets() if s]
+    async def _send(self, pieces: Iterable[bytes]) -> web.Response:
+        """The answer of pieces of JSON text, with each secret replaced. No
+        string of the JSON is in two pieces. A trace can hold many MiB, so a
+        worker thread makes the body."""
+        secrets = {
+            json.dumps(s, ensure_ascii=ascii_only)[1:-1].encode("utf-8", "replace")
+            for s in self._secrets()
+            if s
+            for ascii_only in (True, False)
+        }
 
-        def run() -> str:
-            text = json_text.dumps(data, ensure_ascii=False, default=str)
+        def clean(piece: bytes) -> bytes:
             for secret in secrets:
-                text = text.replace(json.dumps(secret)[1:-1], REDACTED)
-            return text
+                piece = piece.replace(secret, REDACTED)
+            return piece
 
-        return json_response(text=await asyncio.to_thread(run))
+        body = await asyncio.to_thread(lambda: b"".join(map(clean, pieces)))
+        return json_response(body=body)
+
+    async def _json(self, data: Any) -> web.Response:
+        text = json_text.dumps(data, ensure_ascii=False, default=str)
+        return await self._send([text.encode("utf-8", "replace")])
 
     async def _agent(self, agent_id: str) -> str:
         agent = await self._chat.agent(agent_id)
@@ -119,7 +131,7 @@ class MachineTraceApi:
             if found is None:
                 msg = "before must be a cursor"
                 raise _bad(msg)
-            before = (found[1], int(found[2]))
+            before = (f"{found[1]}+00:00", int(found[2]))
         filters = trace_view.TurnFilter(
             type=kind,
             query=query,
@@ -164,9 +176,10 @@ class MachineTraceApi:
             raise _bad(msg)
         agent_id = await self._agent(raw)
         trace_id = request.match_info["trace_id"]
-        found = await self._chat.db().run(
-            lambda c: trace_view.get_trace(c, agent_id, trace_id)
-        )
-        if found is None:
-            raise ApiError(404, "trace_not_found", "the agent has no such trace")
-        return await self._json(found)
+        async with self._lock:
+            found = await self._chat.db().run(
+                lambda c: trace_view.read_trace(c, agent_id, trace_id)
+            )
+            if found is None:
+                raise ApiError(404, "trace_not_found", "the agent has no such trace")
+            return await self._send(trace_view.trace_pieces(found))

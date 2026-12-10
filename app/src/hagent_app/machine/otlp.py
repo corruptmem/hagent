@@ -9,7 +9,12 @@ needs:
   itself and parses one span at a time. So a request with millions of empty
   spans makes no message for each of them, and the spans past the limit of
   one request are counted and not parsed.
-- ``MAX_FIELDS`` limits the fields that one request makes the walk read.
+- ``MAX_FIELDS`` limits the fields of one request. The walk counts the
+  nested fields of each resource, scope and span before ``protobuf`` makes a
+  message of them. So a small request with millions of empty values needs
+  little memory.
+- The JSON encoding has the same limit for its values
+  (``json_text.loads_bounded``), and ``trace_routes`` limits its size.
 
 The JSON encoding of OTLP gives ``traceId`` and ``spanId`` as hex text. The
 JSON mapping of protobuf expects base64 there, and hex text is also valid
@@ -19,13 +24,14 @@ base64. So ``_span_json`` converts the IDs first.
 from __future__ import annotations
 
 import base64
-import json
 import re
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
-from typing import Any, Literal
+from functools import cache
+from typing import Any, Literal, cast
 
 from google.protobuf import json_format
+from google.protobuf.descriptor import Descriptor
 from google.protobuf.message import DecodeError, Message
 from google.rpc.status_pb2 import Status
 from opentelemetry.proto.collector.logs.v1.logs_service_pb2 import (
@@ -41,15 +47,19 @@ from opentelemetry.proto.common.v1.common_pb2 import InstrumentationScope
 from opentelemetry.proto.resource.v1.resource_pb2 import Resource
 from opentelemetry.proto.trace.v1.trace_pb2 import Span
 
+from hagent_app import json_text
+
 type Encoding = Literal["protobuf", "json"]
 type Signal = Literal["traces", "metrics", "logs"]
 type OnSpan = Callable[[Resource, InstrumentationScope, Span], None]
 
 PROTOBUF_TYPE = "application/x-protobuf"
 JSON_TYPE = "application/json"
-# The fields that the walk of one request reads at most. The default batch
-# of the OTel SDK has 512 spans with about 20 fields each.
+# The fields of one request, with the nested ones. The default batch of the
+# OTel SDK has 512 spans with about 100 fields each.
 MAX_FIELDS = 1_000_000
+# The depth at which ``protobuf`` refuses a message too.
+MAX_DEPTH = 100
 INVALID_ARGUMENT = 3  # google.rpc.Code
 _HEX = re.compile(r"[0-9a-fA-F]*")
 
@@ -70,7 +80,7 @@ class MalformedError(ValueError):
 class _Fields:
     """The fields that the walk may still read."""
 
-    left: int = MAX_FIELDS
+    left: int
 
 
 def encoding_of(content_type: str | None) -> Encoding | None:
@@ -125,38 +135,66 @@ def _walk(data: memoryview, fields: _Fields) -> Iterator[tuple[int, memoryview]]
         at += size
 
 
-def _last(data: memoryview, number: int, fields: _Fields) -> bytes:
+@cache
+def _messages(kind: Descriptor) -> dict[int, Descriptor]:
+    """The fields of a message type that hold a message."""
+    return {f.number: f.message_type for f in kind.fields if f.message_type}
+
+
+def _count_nested(data: memoryview, kind: Descriptor, fields: _Fields) -> None:
+    """Count each field of a message, at any depth. It holds one open walk
+    for each level, not one object for each field."""
+    stack = [(_walk(data, fields), _messages(kind))]
+    while stack:
+        walk, inner = stack[-1]
+        for number, value in walk:
+            found = inner.get(number)
+            if found is None or not len(value):
+                continue
+            if len(stack) >= MAX_DEPTH:
+                msg = f"a message is more than {MAX_DEPTH} levels deep"
+                raise MalformedError(msg)
+            stack.append((_walk(value, fields), _messages(found)))
+            break
+        else:
+            stack.pop()
+
+
+def _parse[M: Message](kind: type[M], data: memoryview, fields: _Fields) -> M:
+    """A message, after the count of its fields."""
+    _count_nested(data, cast("Descriptor", kind.DESCRIPTOR), fields)
+    return kind.FromString(bytes(data))
+
+
+def _last(data: memoryview, number: int, fields: _Fields) -> memoryview:
     """The last field ``number`` of a message (the rule for one value)."""
-    found = b""
+    found = memoryview(b"")
     for field, value in _walk(data, fields):
         if field == number:
-            found = bytes(value)
+            found = value
     return found
 
 
 def _spans_pb(body: bytes, limit: int, on_span: OnSpan) -> int:
-    fields = _Fields()
+    fields = _Fields(MAX_FIELDS)
     count = 0
     # ResourceSpans = 1; its resource = 1 and scope_spans = 2; the scope = 1
     # and the spans = 2 of a ScopeSpans (trace.proto).
     for number, group in _walk(memoryview(body), fields):
         if number != 1:
             continue
-        resource = Resource.FromString(_last(group, 1, fields))
+        resource = _parse(Resource, _last(group, 1, fields), fields)
         for inner, scoped in _walk(group, fields):
             if inner != 2:  # noqa: PLR2004 - scope_spans
                 continue
-            scope = InstrumentationScope.FromString(_last(scoped, 1, fields))
+            scope = _parse(InstrumentationScope, _last(scoped, 1, fields), fields)
             for field, raw in _walk(scoped, fields):
                 if field != 2:  # noqa: PLR2004 - spans
                     continue
                 count += 1
                 if count > limit:
                     continue
-                # The walk of the fields of the span limits its attributes.
-                for _ in _walk(raw, fields):
-                    pass
-                on_span(resource, scope, Span.FromString(bytes(raw)))
+                on_span(resource, scope, _parse(Span, raw, fields))
     return count
 
 
@@ -230,7 +268,7 @@ def _spans_json(body: Any, limit: int, on_span: OnSpan) -> int:
 
 
 def _load(body: bytes) -> dict[str, Any]:
-    found = json.loads(body)
+    found = json_text.loads_bounded(body)
     if not isinstance(found, dict):
         msg = "the body is not an object"
         raise MalformedError(msg)
@@ -250,6 +288,8 @@ def read_spans(body: bytes, encoding: Encoding, limit: int, on_span: OnSpan) -> 
         return _spans_json(_load(body), limit, on_span)
     except MalformedError:
         raise
+    except json_text.JsonLimitError as err:
+        raise MalformedError(str(err)) from err
     except (DecodeError, json_format.ParseError, ValueError, RecursionError) as err:
         msg = f"the body does not parse: {type(err).__name__}"
         raise MalformedError(msg) from err
@@ -276,7 +316,7 @@ def count_items(body: bytes, encoding: Encoding, signal: Signal) -> int:
             path: tuple[int | frozenset[int], ...] = (
                 (1, 2, 2, _POINTS_PB, 1) if signal == "metrics" else (1, 2, 2)
             )
-            return _count_pb(memoryview(body), path, _Fields())
+            return _count_pb(memoryview(body), path, _Fields(MAX_FIELDS))
         data = _load(body)
         if signal == "logs":
             return sum(
@@ -293,6 +333,8 @@ def count_items(body: bytes, encoding: Encoding, signal: Signal) -> int:
         )
     except MalformedError:
         raise
+    except json_text.JsonLimitError as err:
+        raise MalformedError(str(err)) from err
     except (ValueError, RecursionError) as err:
         msg = f"the body does not parse: {type(err).__name__}"
         raise MalformedError(msg) from err

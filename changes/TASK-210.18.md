@@ -9,4 +9,8 @@
   each turn in the chat entries. The views of the UI come with a later
   change.
 - New setting `machine.trace_limits` (Settings, Machine agents, Retention):
-  the retention and the limits of the traces.
+  the retention and the limits of the traces, also the trace data that one
+  agent can write in one hour.
+- The channel refuses a model request with more than 1,000,000 JSON values, or
+  with values more than 100 levels deep. Such a body could use gigabytes of
+  memory.

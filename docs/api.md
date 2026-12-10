@@ -3502,9 +3502,10 @@ Returns one page of the turns, newest first.
 - `spans` counts the stored spans. `dropped` counts the spans of this trace
   that a limit dropped, when the trace has a stored span or an app record.
 - `dropped_spans` gives each dropped span of the agent by hour (UTC) and
-  reason: `request_limit`, `hourly_limit`, `daily_limit`, `time` (older
-  than the retention, or more than 1 hour in the future) or `invalid`. At
-  most 200 rows.
+  reason: `request_limit`, `hourly_limit`, `daily_limit`, `hourly_bytes`
+  (the size of one hour), `time` (older than the retention, or more than 1
+  hour in the future) or `invalid`. The reason `open_requests` counts
+  requests, not spans: the app did not read them. At most 200 rows.
 - `outside` gives the model calls and the HA calls without a trace for each
   hour (UTC) of the last 24 hours. Both lists are the same on each page.
 
@@ -3529,7 +3530,7 @@ can use the same trace ID, and each has its own trace.
     "kind": "internal", "start": "...", "end": "...",
     "status": {"code": "ok", "message": ""},
     "attributes": {"hagent.inbox_item": "inbox-1234"},
-    "events": [], "links": [], "resource": {}, "scope": {...},
+    "events": [], "links": [], "resource": null, "scope": null,
     "reported": false,
     "children": [
       {"span_id": "<16 hex>", "parent_span_id": "<16 hex>",
@@ -3539,10 +3540,14 @@ can use the same trace ID, and each has its own trace.
        "attributes": {"gen_ai.operation.name": "chat",
                       "hagent.refs.input_messages": ["sha256:<hex>"]},
        "events": [{"name": "...", "at": "...", "attributes": {}}],
-       "links": [], "resource": {"service.name": "bot"},
-       "scope": {"name": "...", "version": "...", "attributes": {}},
+       "links": [],
+       "resource": "source:<hex>", "scope": "source:<hex>",
        "reported": true, "children": []}]}],
  "span_count": 1,
+ "spans_omitted": 0,
+ "sources": {
+   "source:<hex>": {"attributes": {"service.name": "bot"}},
+   "source:<hex>": {"name": "...", "version": "...", "attributes": {}}},
  "messages": {"sha256:<hex>": {"role": "user", "parts": []}},
  "messages_omitted": [],
  "records": [
@@ -3559,17 +3564,26 @@ can use the same trace ID, and each has its own trace.
   the inbox.
 - `hagent.refs.input_messages`, `hagent.refs.output_messages` and
   `hagent.refs.system_instructions` hold addresses of `messages`, in order.
-  Each model message is in `messages` once. `messages_omitted` lists the
-  addresses past 32 MiB in one answer. An address in neither place: the app
-  deleted the message.
+  Each model message is in `messages` once.
+- `resource` and `scope` of a span are addresses of `sources`, or null when
+  the agent sent none. A **source** is the program (resource) or the library
+  (scope) that made the span. Each source is in `sources` once.
+- `messages_omitted` lists the addresses of the messages and the sources past
+  32 MiB in one answer. An address in no place: the app deleted the row.
 - The attribute `hagent.truncated` is `true` when the app cut the span.
 - `records` holds the app records, oldest first. `type` is `model_call`,
-  `ha_call` (`tool`, `request`, `decision`, `reason_code`, `reason`,
-  `status`, `error`), `message` or `request` (`kind`, `title`, `text`,
-  `request_id`). `id` is the ID of the row, or the message ID. `span_id`
+  `ha_call` (`tool`, `request`, `request_omitted`, `decision`,
+  `reason_code`, `reason`, `status`, `error`), `message` or `request`
+  (`kind`, `title`, `text`, `request_id`). `id` is the ID of the row, or the message ID. `span_id`
   links the record to the span that made it. That span can be missing.
-- The answer has at most 5,000 spans and 5,000 records of each kind.
-  `span_count` is the number of stored spans. The tree is at most 100
+- The answer has at most 5,000 spans with 16 MiB together, the earliest
+  first. `span_count` is the number of stored spans, and `spans_omitted` the
+  number of them that are not in the answer. It has the messages of its
+  spans only.
+- The answer has at most 5,000 records of each kind. The requests of the HA
+  calls have at most 8 MiB together. A request past it is null, with
+  `request_omitted: true`.
+- The tree is at most 100
   deep: a deeper span is a child of its ancestor at that depth.
 
 Errors: 400 `invalid_query`; 404 `agent_not_found`, `not_found` or
@@ -6260,7 +6274,7 @@ The settings (the plain names):
 | `pin_notify` | Who gets a notice of a new pin (TASK-158, see "Pin notice settings"). Only the operator changes it. The default is `{"users": [], "services": []}`: no notice. |
 | `code_retention` | Harness setting of the code harness. The retention of the audit and trace rows of code agents (TASK-66.16, see "Retention of code agent rows"). An object with 6 fields; each field can be `null` for its default. `audit_read_days` (1 to 3,660, default 14) and `audit_reads_per_agent` (1,000 to 100,000,000, default 100,000): the permitted reads from code in the audit log. `turn_days` (2 to 3,660, default 400) and `turns_per_agent` (100 to 10,000,000, default 20,000): the conversation turns. The cap can delete turns inside the 366 days of the cost report, and a cap below the turns of one day changes the pacing of turns (see "Retention of code agent rows"). `trace_days` (1 to 3,660, default 30): the tool call index of a turn. `shadow_write_days` (2 to 3,660, default 30): the would-be writes of shadow mode. Only the operator changes it, so that an agent cannot shorten its own audit trail. A change applies at the next prune. |
 | `pipeline_retention` | Harness setting of the pipeline harness. The retention of the turns of live pipeline agents (TASK-219, see "Retention of pipeline rows"). An object with 2 fields; each field can be `null` for its default. `turn_days` (1 to 3,660, default 30): a turn goes, with its tool calls and compactions, when it started more than this many days ago. `turns_per_agent` (10 to 10,000,000, default 500): the most turns of one agent; the cap never deletes a turn of the last day. A low cap makes older backtest cases read their context live. Only the operator changes it. A change applies at the next prune. |
-| `trace_limits` | Harness setting of the machine harness (TASK-210.18). The limits of the stored traces of machine agents (see "Turns and traces"). An object with 6 fields; each field can be `null` for its default. `retention_days` (1 to 90, default 7): a span goes this many days after its start. `spans_per_request` (100 to 100,000, default 5,000), `spans_per_hour` (1,000 to 10,000,000, default 50,000) and `spans_per_day` (1,000 to 100,000,000, default 200,000): the app drops and counts the spans of an agent past them. `agent_mib` (16 to 1,000,000, default 256) and `install_mib` (16 to 1,000,000, default 2,048): the stored data of one agent and of all agents; the oldest traces go first. Each limit only stops a runaway. Only the operator changes it. A change applies to the next request, and to the stored traces at the next hourly prune. |
+| `trace_limits` | Harness setting of the machine harness (TASK-210.18). The limits of the stored traces of machine agents (see "Turns and traces"). An object with 7 fields; each field can be `null` for its default. `retention_days` (1 to 90, default 7): a span goes this many days after its start. `spans_per_request` (100 to 100,000, default 5,000), `spans_per_hour` (1,000 to 10,000,000, default 50,000) and `spans_per_day` (1,000 to 100,000,000, default 200,000): the app drops and counts the spans of an agent past them. `mib_per_hour` (16 to 1,000,000, default 256): the trace data that the app writes for one agent in one hour; the app drops and counts the spans past it. `agent_mib` (16 to 1,000,000, default 256) and `install_mib` (16 to 1,000,000, default 2,048): the stored data of one agent and of all agents; the oldest traces go first. Each limit only stops a runaway. Only the operator changes it. A change applies to the next request, and to the stored traces at the next hourly prune. |
 | `stall_threshold_ms` | General setting (TASK-231.1). The stall threshold of the stall watch in ms, 500 to 60,000, default 500. A pause of the event loop above it is a stall: the app log gets its stack (see "Diagnostics"). The app applies a change at once. Only the operator changes it, so that an agent cannot hide the stalls that it causes. |
 | `database_warning_mb` | General setting (TASK-219). The used size of the database in MiB above which HA shows the repair issue `database_size`, 0 to 10,000,000. 0 turns the warning off. The default is 4,096. Only the operator changes it. See "Read the database size" and `docs/link.md`, "Database size". |
 | `model_labels` | General setting (TASK-223). The operator label of each model: an object keyed by `<provider>:<model>` (the provider `openai`, `openrouter` or `anthropic`), at most 500 entries. Each label has `tier` (`light`, `standard` or `heavy`, or `null`) and `note` (1 to 200 characters, or `null`); one of them at least. The **tier** is the weight class of the model in the judgement of the operator. A twin (the same model through another provider) does not share the label. The catalogue, `self.list_models` and `llm.list_models` return `tier` and `note` for each model, and the model menu of `delegate_task` shows the tier. The default is `{}`. `model_label_suggestions` of the settings object gives labels for the job model defaults (TASK-168); they are suggestions, not stored values. Only the operator changes it, so that an agent cannot rate the models that it chooses from. A change applies at the next listing or turn. |

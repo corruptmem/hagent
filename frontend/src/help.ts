@@ -655,6 +655,10 @@ export const SETTINGS_FIELDS: Record<string, FieldText> = {
     label: "Spans per day",
     help: "The most spans of one agent in one day, 1,000 to 100,000,000. The app drops and counts the rest. Empty: 200,000.",
   },
+  "trace_limits.mib_per_hour": {
+    label: "Trace data per hour (MiB)",
+    help: "The most trace data that the app writes for one agent in one hour, 16 to 1,000,000. The app drops and counts the spans past it. Empty: 256.",
+  },
   database_warning_mb: {
     label: "Warn when the database is larger than (MiB)",
     help: "HA shows a repair issue when the database uses more than this size. The used size is the file less its free space: it falls when the app deletes rows, but the file keeps its size. The app reads the size every 15 minutes. 0 turns the warning off.",

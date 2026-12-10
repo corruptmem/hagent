@@ -19,11 +19,38 @@ from helpers.migrations import before
 
 VERSION = 20261210110031
 NOW = "2026-12-10T00:00:00.000000+00:00"
+LATER = "2026-12-10T01:00:00.000000+00:00"
 DEFINITION = {
     "name": "Box",
     "instructions": "Keep the rooms warm.",
     "models": {"chat": {"provider": "openai", "model": "gpt-5-mini"}},
 }
+
+
+def _table(conn: sqlite3.Connection, name: str) -> tuple[int, list[str]]:
+    """The root page and the columns of a table. A rebuild changes the root
+    page, and an older release reads the columns in their order."""
+    root = conn.execute(
+        "SELECT rootpage FROM sqlite_master WHERE type = 'table' AND name = ?",
+        (name,),
+    ).fetchone()[0]
+    columns = [r["name"] for r in conn.execute(f"PRAGMA table_info({name})")]
+    return int(root), columns
+
+
+def _message(conn: sqlite3.Connection, agent_id: str, trace: str, at: str) -> None:
+    ident = conn.execute("SELECT COUNT(*) FROM code_chat_posts").fetchone()[0]
+    conn.execute(
+        "INSERT INTO code_chat_posts (id, agent_id, origin, text, created_at)"
+        " VALUES (?, ?, 'code', 'x', ?)",
+        (f"m{ident}", agent_id, at),
+    )
+    conn.execute(
+        "INSERT INTO machine_messages (id, agent_id, kind, state, started_by,"
+        " trace_id, span_id, created_at, updated_at)"
+        " VALUES (?, ?, 'text', 'final', 'agent', ?, 's', ?, ?)",
+        (f"m{ident}", agent_id, trace, at, at),
+    )
 
 
 def _usage(conn: sqlite3.Connection) -> int:
@@ -46,8 +73,24 @@ def test_the_migration_adds_the_traces(tmp_path: Path) -> None:
         " 'ok')",
         (NOW, agent.id),
     )
+    for trace, at in (("t", LATER), ("own", NOW), ("own", LATER)):
+        _message(conn, agent.id, trace, at)
+    old_tables = {n: _table(conn, n) for n in ("tool_audit", "provider_calls")}
 
     assert VERSION in migrate(conn, default_source())
+    for name, (root, columns) in old_tables.items():
+        # The migration writes no row of a large old table.
+        assert _table(conn, name) == (root, [*columns, "trace_id", "span_id"])
+    # The messages with a trace get a row too. The item keeps its trace.
+    traces = conn.execute(
+        "SELECT trace_id, item_id, first_at, last_at, app_records"
+        " FROM machine_traces ORDER BY trace_id"
+    ).fetchall()
+    assert [tuple(t) for t in traces] == [
+        ("own", None, NOW, LATER, 1),
+        ("t", 1, NOW, LATER, 1),
+    ]
+    conn.execute("DELETE FROM machine_traces WHERE trace_id = 'own'")
     row = conn.execute("SELECT * FROM machine_traces").fetchone()
     assert (row["agent_id"], row["trace_id"], row["item_id"]) == (agent.id, "t", 1)
     assert (row["first_at"], row["app_records"], row["spans"]) == (NOW, 1, 0)
@@ -57,9 +100,9 @@ def test_the_migration_adds_the_traces(tmp_path: Path) -> None:
     # The triggers count the spans and the bytes; the references of a span
     # go with it.
     conn.execute(
-        "INSERT INTO machine_spans (trace, agent_id, span_id, name, kind, status,"
-        " start_ns, data, refs, bytes) VALUES (?, ?, 'a', 'x', 'internal', 'ok', 1,"
-        " '{}', 1, 10)",
+        "INSERT INTO machine_spans (trace, agent_id, span_id, name, type, kind,"
+        " status, status_message, start_ns, data, refs, bytes)"
+        " VALUES (?, ?, 'a', 'x', 'span', 'internal', 'ok', '', 1, '{}', 1, 10)",
         (row["id"], agent.id),
     )
     conn.execute(

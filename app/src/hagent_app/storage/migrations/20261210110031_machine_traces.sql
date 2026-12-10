@@ -16,16 +16,19 @@
 --   spans        the stored spans (the triggers keep it).
 --   dropped      the dropped spans of the trace, when the row existed.
 --
--- machine_spans holds the spans. data is the JSON of the attributes,
--- events, links, resource and scope, with addresses in place of the model
--- content. bytes is the size that counts against the limits.
+-- machine_spans holds the spans. data is the JSON of the attributes, the
+-- events and the links, with addresses in place of the model content. The
+-- trace route returns this text as it is. resource and scope are addresses.
+-- bytes is the size that counts against the limits.
 --
 -- machine_model_messages is the message store: each model message of an
--- agent once, by its content address. machine_span_refs holds the
--- messages of each span. A message goes with its last reference.
+-- agent once, by its content address (sha256:), and each resource and scope
+-- of the spans once (source:). machine_span_refs holds the messages and the
+-- sources of each span. A row goes with its last reference.
 --
 -- machine_span_counts counts the stored and the dropped spans of each
--- clock hour (UTC), by reason. The limits for one hour and one day read it.
+-- clock hour (UTC), by reason. bytes is the size that the stored spans of
+-- the hour wrote. The limits for one hour and one day read it.
 --
 -- machine_trace_usage holds the bytes of the spans and the messages of each
 -- agent. The triggers keep it, so each write and each prune counts.
@@ -76,11 +79,15 @@ CREATE TABLE machine_spans (
     span_id TEXT NOT NULL,
     parent_span_id TEXT,
     name TEXT NOT NULL,
+    type TEXT NOT NULL,
     kind TEXT NOT NULL,
     status TEXT NOT NULL CHECK (status IN ('unset', 'ok', 'error')),
+    status_message TEXT NOT NULL,
     start_ns INTEGER NOT NULL,
     end_ns INTEGER,
     data TEXT NOT NULL,
+    resource TEXT,
+    scope TEXT,
     refs INTEGER NOT NULL,
     bytes INTEGER NOT NULL,
     UNIQUE (trace, span_id)
@@ -112,6 +119,7 @@ CREATE TABLE machine_span_counts (
     hour TEXT NOT NULL,
     reason TEXT NOT NULL,
     count INTEGER NOT NULL,
+    bytes INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (agent_id, hour, reason)
 ) STRICT;
 
@@ -152,3 +160,11 @@ INSERT INTO machine_traces (agent_id, trace_id, item_id, first_at, last_at,
 SELECT agent_id, trace_id, id, created_at, updated_at, 1 FROM machine_inbox
 WHERE true
 ON CONFLICT (agent_id, trace_id) DO NOTHING;
+
+-- The messages that have a trace already. The work of the agent itself has
+-- no inbox item.
+INSERT INTO machine_traces (agent_id, trace_id, first_at, last_at, app_records)
+SELECT agent_id, trace_id, MIN(created_at), MAX(created_at), 1
+FROM machine_messages WHERE trace_id IS NOT NULL GROUP BY agent_id, trace_id
+ON CONFLICT (agent_id, trace_id) DO UPDATE SET
+    last_at = MAX(last_at, excluded.last_at);

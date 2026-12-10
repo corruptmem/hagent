@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-10 01:39'
-updated_date: '2026-12-10 11:42'
+updated_date: '2026-12-10 12:43'
 labels:
   - machine
   - observability
@@ -40,6 +40,16 @@ Build the trace interface of ADR docs/decisions/2026-12-10-split-the-machine-cha
 7. Harness setting trace_limits (machine) with its fields on the Retention page.
 8. Tests for AC 1 to 3 and for agent isolation; docs/api.md, docs/design-machine.md, changes/TASK-210.18.md, report.
 Out of scope: the trace panel (TASK-210.27), the default agent (TASK-210.19), the trace context of harness requests (TASK-210.17 branch), output writes (/outputs answers 501).
+
+Fix round after the review (B1, B2, S1 to S5, N1 to N8):
+
+9. Count nested protobuf fields and JSON values, and limit the depth, before a parse (OTLP body, JSON text of a content attribute, /llm/ body). Limit an OTLP JSON body to 8 MiB.
+
+10. Store each resource and scope once by address. Stop a value conversion at 8 KiB. Add the hourly byte limit mib_per_hour.
+
+11. Build the trace answer from stored JSON text, with byte limits for spans, messages and records.
+
+12. Give the trace paths their own count of open requests. Fix the nits. Add a test with the hostile shape of each finding.
 <!-- SECTION:PLAN:END -->
 
 ## Implementation Notes
@@ -50,4 +60,10 @@ Built: the OTLP/HTTP endpoint on the channel, the span store with one copy of ea
 Evidence: app/tests/test_machine_traces.py (41 tests). AC 1: test_the_spans_come_back_as_a_tree_under_the_item. AC 2: test_spans_past_a_limit_are_dropped_and_counted, the retention test and the size limit tests. AC 3: test_no_cost_budget_or_audit_value_comes_from_a_span and test_only_the_trace_modules_read_the_span_tables. The frontend check passes.
 
 Not in this task: the trace panel (TASK-210.27), the default agent (TASK-210.19), and the trace context of output writes (the channel does not serve /outputs yet). Live data from a real agent is still open. Build notes: docs/design-machine.md section 18.6.
+
+Fix round after the review: B1, B2, S1 to S5 and N1 to N8 are fixed. The app counts nested fields and JSON values before a parse, converts and stores each resource and scope once, and stops a value at 8 KiB. The trace answer joins stored JSON text and has byte limits for spans, messages and HA requests. New setting field mib_per_hour (default 256). The trace paths have their own limit of 64 open requests. The same JSON limit applies to /llm/.
+
+The trace route changed for TASK-210.27: resource and scope of a span are addresses of the new map sources, and spans_omitted and request_omitted are new. The migration 20261210110031 changed in place, because no release has it: a database that already ran it from this branch must start again.
+
+Evidence: app/tests/test_machine_traces.py (64 tests) sends each hostile shape of the review. Measured costs: docs/design-machine.md section 18.6. The other JSON paths of the channel are a follow-up task.
 <!-- SECTION:NOTES:END -->

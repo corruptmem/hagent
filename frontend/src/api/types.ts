@@ -1109,6 +1109,7 @@ export interface TraceLimits<T = number> {
   spans_per_request: T;
   spans_per_hour: T;
   spans_per_day: T;
+  mib_per_hour: T;
   agent_mib: T;
   install_mib: T;
 }

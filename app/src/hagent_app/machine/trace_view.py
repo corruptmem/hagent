@@ -5,29 +5,43 @@ of the trace, or the agent started it. Its cost, its model calls and its
 times come from the records of the app (the meter, the audit log, the
 messages and the inbox), never from a span.
 
-The spans are text of the agent. The queries return them as JSON data with
+The spans are text of the agent. The answer gives them as JSON data with
 ``reported: true``.
+
+A trace can fill the size limit of its agent, and parsed JSON needs up to 30
+times the memory of its text. So ``read_trace`` limits the bytes of each part
+of one answer, and ``trace_pieces`` puts the stored JSON text into the answer
+without a parse.
 """
 
 from __future__ import annotations
 
 import json
 import sqlite3
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import datetime
 from typing import Any
 
+from hagent_app import json_text
 from hagent_app.common.traces import utc_text
 from hagent_app.machine import inbox as inbox_rows
-from hagent_app.machine.traces import STORED
+from hagent_app.machine.traces import (
+    MESSAGE_PREFIX,
+    SOURCE_PREFIX,
+    STORED,
+    time_text,
+)
 from hagent_app.providers.prices import from_pusd
 
-# The spans, the records of each kind and the bytes of model messages of one
-# answer. A normal turn is far below them.
+# The spans and the records of each kind in one answer, and the bytes of its
+# spans, its model messages with the sources, and the requests of its HA
+# calls. A normal turn is far below them.
 MAX_SPANS = 5000
 MAX_RECORDS = 5000
+MAX_SPAN_BYTES = 16 * 1024 * 1024
 MAX_MESSAGE_BYTES = 32 * 1024 * 1024
+MAX_REQUEST_BYTES = 8 * 1024 * 1024
 # The depth of the span tree: a deeper span hangs on its last ancestor in
 # this depth. A chain of spans must not break the JSON encoder.
 MAX_DEPTH = 100
@@ -189,7 +203,7 @@ def _failed(item: inbox_rows.Item) -> bool:
 
 _ERROR = (
     "((i.state IN ('failed', 'expired')"
-    " AND json_extract(i.data, '$.ended_by') IS NULL)"
+    " AND COALESCE(json_extract(i.data, '$.ended_by'), '') != 'cancel')"
     " OR EXISTS (SELECT 1 FROM machine_spans s WHERE s.trace = t.id"
     " AND s.status = 'error')"
     " OR EXISTS (SELECT 1 FROM provider_calls p WHERE p.agent_id = t.agent_id"
@@ -259,9 +273,14 @@ def list_turns(
     more = len(rows) > filters.limit
     rows = rows[: filters.limit]
     records = records_of(conn, agent_id, [r["trace_id"] for r in rows])
+    cursor = None
+    if more:
+        # ``Z`` in place of ``+00:00``: a query string reads ``+`` as a space.
+        at = str(rows[-1]["first_at"]).removesuffix("+00:00")
+        cursor = f"{at}Z~{rows[-1]['id']}"
     return {
         "turns": [_turn_entry(conn, r, agent_id, records[r["trace_id"]]) for r in rows],
-        "next_cursor": f"{rows[-1]['first_at']}~{rows[-1]['id']}" if more else None,
+        "next_cursor": cursor,
     }
 
 
@@ -342,50 +361,54 @@ def get_turn(
 # ------------------------------------------------------------ one trace
 
 
-def _time(ns: int | None) -> str | None:
-    if ns is None:
-        return None
-    seconds, rest = divmod(ns, 1_000_000_000)
-    moment = datetime.fromtimestamp(seconds, UTC).replace(microsecond=rest // 1000)
-    return utc_text(moment)
+@dataclass(slots=True)
+class Node:
+    """A span in the tree. ``text`` is its JSON object without the children
+    and without the last bracket."""
+
+    span_id: str
+    parent: str | None
+    text: bytes
+    children: list[Node] = field(default_factory=list)
 
 
-def _span(row: sqlite3.Row) -> dict[str, Any]:
-    data = json.loads(row["data"])
-    kind = data["attributes"].get("gen_ai.operation.name")
-    return {
-        "span_id": row["span_id"],
-        "parent_span_id": row["parent_span_id"],
-        "name": row["name"],
-        "type": kind if isinstance(kind, str) and kind else "span",
-        "kind": row["kind"],
-        "start": _time(row["start_ns"]),
-        "end": _time(row["end_ns"]),
-        "status": {"code": row["status"], "message": data["status_message"]},
-        "attributes": data["attributes"],
-        "events": [
-            {
-                "name": e["name"],
-                "at": _time(e["at_ns"]),
-                "attributes": e["attributes"],
-            }
-            for e in data["events"]
-        ],
-        "links": data["links"],
-        "resource": data["resource"],
-        "scope": data["scope"],
-        "reported": True,
-        "children": [],
-    }
+def _bytes(value: Any) -> bytes:
+    text = json_text.dumps(value, ensure_ascii=False, default=str)
+    return text.encode("utf-8", "replace")
 
 
-def _item_span(item: inbox_rows.Item) -> dict[str, Any]:
+def _node(head: dict[str, Any], data: bytes) -> Node:
+    """A node of the fields ``head`` and the stored JSON object ``data``."""
+    text = b"%b,%b" % (_bytes(head)[:-1], data[1:-1])
+    return Node(head["span_id"], head["parent_span_id"], text)
+
+
+def _span(row: sqlite3.Row) -> Node:
+    return _node(
+        {
+            "span_id": row["span_id"],
+            "parent_span_id": row["parent_span_id"],
+            "name": row["name"],
+            "type": row["type"],
+            "kind": row["kind"],
+            "start": time_text(row["start_ns"]),
+            "end": time_text(row["end_ns"]),
+            "status": {"code": row["status"], "message": row["status_message"]},
+            "resource": row["resource"],
+            "scope": row["scope"],
+            "reported": True,
+        },
+        row["data"],
+    )
+
+
+def _item_span(item: inbox_rows.Item) -> Node:
     """The app span of an inbox item (section 5.11.4): from its creation to
     its end. The inbox row is its only store."""
     status = "unset"
     if item.state in inbox_rows.ENDED:
         status = "error" if _failed(item) else "ok"
-    return {
+    head = {
         "span_id": item.span_id,
         "parent_span_id": None,
         "name": f"hagent.inbox_item {item.id}",
@@ -394,92 +417,150 @@ def _item_span(item: inbox_rows.Item) -> dict[str, Any]:
         "start": item.created_at,
         "end": item.ended_at,
         "status": {"code": status, "message": ""},
-        "attributes": {
-            "hagent.inbox_item": item.id,
-            "hagent.inbox_item.kind": item.kind,
-            "hagent.inbox_item.cause": item.cause,
-            "hagent.inbox_item.cause_text": item.cause_text,
-            "hagent.inbox_item.state": item.state,
-            "hagent.inbox_item.attempt": item.attempt,
-        },
-        "events": [],
-        "links": [],
-        "resource": {},
-        "scope": {"name": "hagent", "version": "", "attributes": {}},
+        "resource": None,
+        "scope": None,
         "reported": False,
-        "children": [],
     }
+    attributes = {
+        "hagent.inbox_item": item.id,
+        "hagent.inbox_item.kind": item.kind,
+        "hagent.inbox_item.cause": item.cause,
+        "hagent.inbox_item.cause_text": item.cause_text,
+        "hagent.inbox_item.state": item.state,
+        "hagent.inbox_item.attempt": item.attempt,
+    }
+    return _node(head, _bytes({"attributes": attributes, "events": [], "links": []}))
 
 
-def build_tree(spans: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:
+def build_tree(spans: Sequence[Node]) -> list[Node]:
     """The spans as a tree, in their order. A span whose parent is not in
     ``spans`` is a root. The agent chooses the parent IDs, so they can make
     a circle: the first span of a circle is a root too."""
-    known = {s["span_id"] for s in spans}
-    children: dict[str, list[dict[str, Any]]] = {}
-    starts: list[dict[str, Any]] = []
+    known = {s.span_id for s in spans}
+    children: dict[str, list[Node]] = {}
+    starts: list[Node] = []
     for span in spans:
-        parent = span["parent_span_id"]
-        if parent is None or parent not in known:
+        if span.parent is None or span.parent not in known:
             starts.append(span)
         else:
-            children.setdefault(parent, []).append(span)
-    roots: list[dict[str, Any]] = []
+            children.setdefault(span.parent, []).append(span)
+    roots: list[Node] = []
     seen: set[str] = set()
     for start in (*starts, *spans):
-        if start["span_id"] in seen:
+        if start.span_id in seen:
             continue
-        seen.add(start["span_id"])
+        seen.add(start.span_id)
         roots.append(start)
         # Each entry: a span, the list for its children, and their depth.
-        todo = [(start, start["children"], 1)]
+        todo = [(start, start.children, 1)]
         for span, place, depth in todo:
-            for child in children.get(span["span_id"], ()):
-                if child["span_id"] in seen:
+            for child in children.get(span.span_id, ()):
+                if child.span_id in seen:
                     continue
-                seen.add(child["span_id"])
+                seen.add(child.span_id)
                 place.append(child)
                 deeper = depth + 1 < MAX_DEPTH
                 todo.append(
                     (
                         child,
-                        child["children"] if deeper else place,
+                        child.children if deeper else place,
                         depth + 1 if deeper else depth,
                     )
                 )
     return roots
 
 
-def _model_messages(
-    conn: sqlite3.Connection, trace: int
-) -> tuple[dict[str, Any], list[str]]:
-    """The model messages of the first ``MAX_SPANS`` spans by address, and
-    the addresses past the size of one answer."""
-    found: dict[str, Any] = {}
+def _spans(conn: sqlite3.Connection, trace: int) -> tuple[list[Node], list[int]]:
+    """The first spans of a trace up to the limits of one answer, and their
+    row IDs."""
+    ids: list[int] = []
+    size = 0
+    for row in conn.execute(
+        "SELECT id, bytes FROM machine_spans WHERE trace = ?"
+        " ORDER BY start_ns, id LIMIT ?",
+        (trace, MAX_SPANS),
+    ):
+        size += int(row["bytes"])
+        if size > MAX_SPAN_BYTES:
+            break
+        ids.append(int(row["id"]))
+    nodes = [
+        _span(row)
+        for row in conn.execute(
+            "SELECT span_id, parent_span_id, name, type, kind, status,"
+            " status_message, start_ns, end_ns, resource, scope,"
+            " CAST(data AS BLOB) AS data FROM machine_spans"
+            " WHERE id IN (SELECT value FROM json_each(?)) ORDER BY start_ns, id",
+            (json.dumps(ids),),
+        )
+    ]
+    return nodes, ids
+
+
+def _contents(
+    conn: sqlite3.Connection, spans: list[int]
+) -> tuple[dict[str, bytes], list[str]]:
+    """The JSON text of the model messages and the sources of ``spans`` by
+    address, and the addresses past the size of one answer. The limit of the
+    spans also limits their references."""
+    found: dict[str, bytes] = {}
     omitted: list[str] = []
     size = 0
     for row in conn.execute(
-        "SELECT m.address, m.bytes, m.id FROM machine_model_messages m WHERE m.id IN"
-        " (SELECT r.message FROM machine_span_refs r WHERE r.span IN"
-        " (SELECT id FROM machine_spans WHERE trace = ?"
-        " ORDER BY start_ns, id LIMIT ?)) ORDER BY m.id",
-        (trace, MAX_SPANS),
-    ).fetchall():
-        size += int(row["bytes"])
-        if size > MAX_MESSAGE_BYTES:
+        "SELECT id, address, bytes FROM machine_model_messages WHERE id IN"
+        " (SELECT message FROM machine_span_refs WHERE span IN"
+        " (SELECT value FROM json_each(?))) ORDER BY id",
+        (json.dumps(spans),),
+    ):
+        if size + int(row["bytes"]) > MAX_MESSAGE_BYTES:
             omitted.append(row["address"])
             continue
-        text = conn.execute(
-            "SELECT content FROM machine_model_messages WHERE id = ?", (row["id"],)
+        size += int(row["bytes"])
+        found[row["address"]] = conn.execute(
+            "SELECT CAST(content AS BLOB) FROM machine_model_messages WHERE id = ?",
+            (row["id"],),
         ).fetchone()[0]
-        found[row["address"]] = json.loads(text)
     return found, omitted
 
 
-def _records(
-    conn: sqlite3.Connection, agent_id: str, trace_id: str
-) -> list[dict[str, Any]]:
-    """The app records of a trace, oldest first."""
+def _ha_calls(
+    conn: sqlite3.Connection, args: tuple[str, str, int]
+) -> Iterator[tuple[str, bytes]]:
+    """The time and the JSON text of each HA call. The agent chooses the size
+    of a request: the requests past the limit of one answer stay out."""
+    size = 0
+    for r in conn.execute(
+        "SELECT id, span_id, created_at, finished_at, tool, decision, reason_code,"
+        " reason, status, error, length(CAST(request AS BLOB)) AS size"
+        " FROM tool_audit WHERE agent_id = ? AND trace_id = ? ORDER BY id LIMIT ?",
+        args,
+    ):
+        fits = size + int(r["size"]) <= MAX_REQUEST_BYTES
+        request = b"null"
+        if fits:
+            size += int(r["size"])
+            request = conn.execute(
+                "SELECT CAST(request AS BLOB) FROM tool_audit WHERE id = ?", (r["id"],)
+            ).fetchone()[0]
+        head = {
+            "type": "ha_call",
+            "id": r["id"],
+            "span_id": r["span_id"],
+            "at": _utc(r["created_at"]),
+            "ended_at": _utc(r["finished_at"]),
+            "tool": r["tool"],
+            "decision": r["decision"],
+            "reason_code": r["reason_code"],
+            "reason": r["reason"],
+            "status": r["status"],
+            "error": r["error"],
+            "request_omitted": not fits,
+        }
+        yield head["at"] or "", b'%b,"request":%b}' % (_bytes(head)[:-1], request)
+
+
+def _records(conn: sqlite3.Connection, agent_id: str, trace_id: str) -> list[bytes]:
+    """The JSON text of each app record of a trace, oldest first."""
     args = (agent_id, trace_id, MAX_RECORDS)
     out: list[dict[str, Any]] = [
         {
@@ -506,27 +587,6 @@ def _records(
     ]
     out += [
         {
-            "type": "ha_call",
-            "id": r["id"],
-            "span_id": r["span_id"],
-            "at": _utc(r["created_at"]),
-            "ended_at": _utc(r["finished_at"]),
-            "tool": r["tool"],
-            "request": json.loads(r["request"]),
-            "decision": r["decision"],
-            "reason_code": r["reason_code"],
-            "reason": r["reason"],
-            "status": r["status"],
-            "error": r["error"],
-        }
-        for r in conn.execute(
-            "SELECT * FROM tool_audit WHERE agent_id = ? AND trace_id = ?"
-            " ORDER BY id LIMIT ?",
-            args,
-        )
-    ]
-    out += [
-        {
             # The card of a harness request is a message of the app.
             "type": "message" if r["request_id"] is None else "request",
             "id": f"post-{r['id']}",
@@ -546,15 +606,30 @@ def _records(
             (PREVIEW_CHARS, *args),
         )
     ]
-    out.sort(key=lambda r: r["at"] or "")
-    return out
+    texts = [(r["at"] or "", _bytes(r)) for r in out]
+    texts += _ha_calls(conn, args)
+    texts.sort(key=lambda r: r[0])
+    return [text for _, text in texts]
 
 
-def get_trace(
-    conn: sqlite3.Connection, agent_id: str, trace_id: str
-) -> dict[str, Any] | None:
-    """The spans of a trace as a tree, with the model messages and the app
-    records, or ``None``."""
+@dataclass(slots=True)
+class Trace:
+    """What one answer of the trace route needs from the database. The bytes
+    are JSON text."""
+
+    trace_id: str
+    agent_id: str
+    turn: dict[str, Any]
+    spans: list[Node]
+    spans_omitted: int
+    contents: dict[str, bytes]
+    omitted: list[str]
+    records: list[bytes]
+
+
+def read_trace(conn: sqlite3.Connection, agent_id: str, trace_id: str) -> Trace | None:
+    """The spans of a trace, with the model messages, the sources and the
+    app records, or ``None``."""
     turn = get_turn(conn, agent_id, trace_id)
     if turn is None:
         return None
@@ -562,30 +637,71 @@ def get_trace(
         "SELECT id FROM machine_traces WHERE agent_id = ? AND trace_id = ?",
         (agent_id, trace_id),
     ).fetchone()
-    spans: list[dict[str, Any]] = []
-    messages: dict[str, Any] = {}
-    omitted: list[str] = []
+    spans: list[Node] = []
+    ids: list[int] = []
     if row is not None:
-        spans = [
-            _span(r)
-            for r in conn.execute(
-                "SELECT * FROM machine_spans WHERE trace = ?"
-                " ORDER BY start_ns, id LIMIT ?",
-                (row["id"], MAX_SPANS),
-            )
-        ]
-        messages, omitted = _model_messages(conn, int(row["id"]))
+        spans, ids = _spans(conn, int(row["id"]))
+    contents, omitted = _contents(conn, ids)
     item = _item(conn, agent_id, trace_id)
     if item is not None and item.trace_id == trace_id:
         spans.insert(0, _item_span(item))
-    return {
-        "trace_id": trace_id,
-        "agent_id": agent_id,
+    return Trace(
+        trace_id=trace_id,
+        agent_id=agent_id,
+        turn=turn,
+        spans=spans,
+        spans_omitted=max(0, turn["spans"] - len(ids)),
+        contents=contents,
+        omitted=omitted,
+        records=_records(conn, agent_id, trace_id),
+    )
+
+
+def _tree(nodes: Iterable[Node]) -> Iterator[bytes]:
+    """The JSON array of the nodes. ``MAX_DEPTH`` limits the recursion."""
+    yield b"["
+    for n, node in enumerate(nodes):
+        yield b"," if n else b""
+        yield node.text
+        yield b',"children":'
+        yield from _tree(node.children)
+        yield b"}"
+    yield b"]"
+
+
+def _map(entries: Iterable[tuple[str, bytes]]) -> Iterator[bytes]:
+    """The JSON object of JSON texts by address."""
+    yield b"{"
+    for n, (address, text) in enumerate(entries):
+        yield b'%b"%b":' % (b"," if n else b"", address.encode())
+        yield text
+    yield b"}"
+
+
+def trace_pieces(trace: Trace) -> Iterator[bytes]:
+    """The answer of the trace route as pieces of JSON text. No string of
+    the JSON is in two pieces, so a filter can read each piece alone."""
+    turn = trace.turn
+    head = {
+        "trace_id": trace.trace_id,
+        "agent_id": trace.agent_id,
         "turn": turn,
-        "spans": build_tree(spans),
         "span_count": turn["spans"],
-        "messages": messages,
-        "messages_omitted": omitted,
-        "records": _records(conn, agent_id, trace_id),
+        "spans_omitted": trace.spans_omitted,
+        "messages_omitted": trace.omitted,
         "dropped": turn["dropped"],
     }
+    yield _bytes(head)[:-1]
+    yield b',"spans":'
+    yield from _tree(build_tree(trace.spans))
+    sources = [e for e in trace.contents.items() if e[0].startswith(SOURCE_PREFIX)]
+    messages = [e for e in trace.contents.items() if e[0].startswith(MESSAGE_PREFIX)]
+    yield b',"sources":'
+    yield from _map(sources)
+    yield b',"messages":'
+    yield from _map(messages)
+    yield b',"records":['
+    for n, record in enumerate(trace.records):
+        yield b"," if n else b""
+        yield record
+    yield b"]}"

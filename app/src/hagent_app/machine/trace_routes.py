@@ -6,8 +6,11 @@ of a refused request adds load in a loop, so these paths never answer one of
 them:
 
 - A limit drops spans and answers 200 with ``partialSuccess``.
-- The limit of open channel requests does not apply (``PREFIX``). One
-  request of an agent is read at a time; the others wait with no body in
+- These requests have their own limit, ``MAX_OPEN``. They never count
+  against the open requests of the agent (``PREFIX``), so a slow trace store
+  does not stop its model calls. Past the limit, the app answers 200 with a
+  text and reads nothing.
+- One request of an agent is read at a time; the others wait with no body in
   memory.
 - A fault of the app answers 500, which an exporter does not send again.
 
@@ -32,6 +35,12 @@ _LOG = logging.getLogger(__name__)
 
 PREFIX = "/otel/"
 MAX_COMPRESSED_BYTES = 8 * 1024 * 1024
+# One JSON value costs more time than its protobuf form. The default exporters
+# send protobuf.
+MAX_JSON_BYTES = 8 * 1024 * 1024
+# The open requests of one agent. An exporter of the OTel SDK sends one
+# request at a time.
+MAX_OPEN = 64
 INTERNAL = 13  # google.rpc.Code
 
 type AgentOf = Callable[[web.Request], str]
@@ -44,7 +53,7 @@ class _RefusedError(Exception):
         self.message = message
 
 
-async def _read(request: web.Request) -> bytes:
+async def _read(request: web.Request, encoding: otlp.Encoding) -> bytes:
     """The body after gzip. aiohttp removes the content encoding and stops
     at ``client_max_size`` bytes of the result."""
     packed = request.headers.get("Content-Encoding", "identity").lower() != "identity"
@@ -64,6 +73,8 @@ async def _read(request: web.Request) -> bytes:
         raise _RefusedError(400, msg) from None
     if packed and request.content.total_raw_bytes > MAX_COMPRESSED_BYTES:
         raise too_large
+    if encoding == "json" and len(body) > MAX_JSON_BYTES:
+        raise _RefusedError(413, "the JSON body is above 8 MiB")
     return body
 
 
@@ -74,6 +85,7 @@ class TraceRoutes:
         self._traces = traces
         self._agent_of = agent_of
         self._lock = asyncio.Lock()
+        self._open = 0
 
     def add(self, app: web.Application) -> None:
         app.router.add_post("/otel/v1/traces", self._spans)
@@ -96,9 +108,21 @@ class TraceRoutes:
             if encoding is None:
                 msg = f"send {otlp.PROTOBUF_TYPE} or {otlp.JSON_TYPE}"
                 raise _RefusedError(400, msg)  # noqa: TRY301 - one error path
-            async with self._lock:
-                body = await _read(request)
-                rejected, text = await self._take(request, body, encoding, signal)
+            if self._open >= MAX_OPEN:
+                # The count of the spans is not known without a decode.
+                if signal == "traces":
+                    self._traces.refuse(self._agent_of(request))
+                rejected, text = 0, "hagent: dropped: too many open trace requests"
+            else:
+                self._open += 1
+                try:
+                    async with self._lock:
+                        body = await _read(request, encoding)
+                        rejected, text = await self._take(
+                            request, body, encoding, signal
+                        )
+                finally:
+                    self._open -= 1
         except _RefusedError as err:
             return _error(shape, err.status, err.message)
         except otlp.MalformedError as err:

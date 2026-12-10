@@ -4,6 +4,10 @@ The agent sends OpenTelemetry spans to its channel. This module stores them
 with limits. A **span** is one timed step of a trace. The **message store**
 holds each model message of an agent once, under its **address**: the
 SHA-256 of its canonical JSON. A span refers to its messages by address.
+A **source** is a resource or a scope of OpenTelemetry: the program or the
+library that made the spans. Many spans have the same one, so the message
+store holds each source once too, under an address that starts with
+``source:``.
 
 The spans are not trusted. They are data for the trace view. No cost,
 budget, audit or security value comes from them, and no module of the meter
@@ -20,8 +24,10 @@ Rules:
   The triggers of ``machine_trace_usage`` keep it.
 - Each prune deletes the spans in batches. A batch also deletes the model
   messages that lost their last reference, in the same transaction.
-- One request of the install is decoded and stored at a time. A request can
-  hold 32 MiB, and its decoded form is larger.
+- One request of the install is decoded and stored at a time. The work and
+  the memory of one request follow its size, never a product of two parts of
+  it: a source is converted once, and the conversion of a value stops at
+  ``MAX_VALUE_BYTES``. ``otlp`` limits the fields.
 """
 
 from __future__ import annotations
@@ -70,15 +76,22 @@ MAX_SPAN_BYTES = 64 * 1024
 # The addresses of one reference array, and of one request together.
 MAX_REFS = 10_000
 MAX_REQUEST_REFS = 200_000
+# The JSON values in the content texts of one request.
+MAX_CONTENT_VALUES = json_text.MAX_VALUES
 FUTURE = timedelta(hours=1)
 # The size of a row beside its text, so that small rows count too.
 SPAN_OVERHEAD = 300
+# The row of a trace and its indexes: the first span of a trace pays it.
+TRACE_OVERHEAD = 450
 REF_OVERHEAD = 40
 MESSAGE_OVERHEAD = 200
 
 TRUNCATED = "hagent.truncated"
 REFS_PREFIX = "hagent.refs."
 ITEM_ATTRIBUTE = "hagent.inbox_item"
+TYPE_ATTRIBUTE = "gen_ai.operation.name"
+MESSAGE_PREFIX = "sha256:"
+SOURCE_PREFIX = "source:"
 # The attributes with model content, and the reference array of each one.
 CONTENT = {
     "gen_ai.input.messages": f"{REFS_PREFIX}input_messages",
@@ -100,9 +113,13 @@ REASONS = {
     "request_limit": "past the limit of one request",
     "hourly_limit": "past the hourly limit",
     "daily_limit": "past the daily limit",
+    "hourly_bytes": "past the hourly size limit",
     "time": "outside the time window",
     "invalid": "with no valid IDs",
 }
+
+# The reason that counts requests, not spans: the channel did not read them.
+REFUSED = "open_requests"
 
 # One transaction of a write or a prune holds at most this many spans and
 # references, so the database thread stays free for other work.
@@ -133,7 +150,7 @@ def address_of(message: Any) -> tuple[str, str]:
     )
     # A lone surrogate is not UTF-8: it becomes "?".
     raw = text.encode("utf-8", "replace")
-    return f"sha256:{hashlib.sha256(raw).hexdigest()}", raw.decode()
+    return f"{MESSAGE_PREFIX}{hashlib.sha256(raw).hexdigest()}", raw.decode()
 
 
 def _value(value: AnyValue) -> Any:  # noqa: PLR0911 - one return for each type
@@ -173,64 +190,150 @@ def _cut(value: Any, limit: int) -> tuple[Any, bool]:
     return value, False
 
 
-def _refuse(token: str) -> Any:
-    msg = f"{token} is not JSON"
-    raise ValueError(msg)
+class _FullError(Exception):
+    """The text reached its limit."""
 
 
-def _model_messages(value: Any) -> list[dict[str, Any]] | None:
-    """The elements of a content attribute, or ``None`` for another form.
-    The GenAI conventions permit the array and its JSON text."""
-    found = value
-    if isinstance(value, str):
-        try:
-            found = json.loads(value, parse_constant=_refuse)
-        except ValueError, RecursionError:
+class _Text:
+    """The JSON text of an ``AnyValue``. It stops at ``limit`` bytes, so a
+    large value costs no more than a small one."""
+
+    def __init__(self, limit: int) -> None:
+        self.parts: list[str] = []
+        self._left = limit
+
+    def _put(self, text: str) -> None:
+        self.parts.append(text)
+        self._left -= _size(text)
+        if self._left < 0:
+            raise _FullError
+
+    def _string(self, text: str) -> None:
+        # A cut text stays past the limit: the cut of a character of 4
+        # bytes can drop 3 bytes.
+        self._put(_dumps(_clip(text, max(self._left, 0) + 4)))
+
+    def add(self, value: AnyValue) -> None:
+        kind = value.WhichOneof("value")
+        if kind == "string_value":
+            self._string(value.string_value)
+        elif kind == "array_value":
+            self._put("[")
+            for n, item in enumerate(value.array_value.values):
+                if n:
+                    self._put(",")
+                self.add(item)
+            self._put("]")
+        elif kind == "kvlist_value":
+            self._put("{")
+            for n, pair in enumerate(value.kvlist_value.values):
+                if n:
+                    self._put(",")
+                self._string(pair.key)
+                self._put(":")
+                self.add(pair.value)
+            self._put("}")
+        elif kind == "bytes_value":
+            self._string(_base64(value.bytes_value, self._left))
+        else:
+            self._put(_dumps(_value(value)))
+
+
+def _base64(raw: bytes, limit: int) -> str:
+    """The base64 text of ``raw``. Of a long ``raw``, only a start that is
+    longer than ``limit`` characters."""
+    return base64.b64encode(raw[: max(limit, 0) + 4]).decode()
+
+
+def _bounded(value: AnyValue, limit: int) -> tuple[Any, bool]:
+    """The JSON value of an ``AnyValue`` with at most ``limit`` bytes, and
+    true when it was cut (see ``_cut``)."""
+    kind = value.WhichOneof("value")
+    if kind == "bytes_value":
+        return _cut(_base64(value.bytes_value, limit), limit)
+    if kind not in {"array_value", "kvlist_value"}:
+        return _cut(_value(value), limit)
+    text = _Text(limit)
+    try:
+        text.add(value)
+    except _FullError:
+        return _clip("".join(text.parts), limit), True
+    return json.loads("".join(text.parts)), False
+
+
+def _model_messages(value: AnyValue, out: Decoded) -> list[dict[str, Any]] | None:
+    """The elements of a content attribute, or ``None`` for another form or
+    for a text past a limit. The GenAI conventions permit the array and its
+    JSON text."""
+    kind = value.WhichOneof("value")
+    if kind == "array_value":
+        # ``otlp.MAX_FIELDS`` limits the elements.
+        items = value.array_value.values
+        if any(x.WhichOneof("value") != "kvlist_value" for x in items):
             return None
+        return [_value(x) for x in items]
+    text = value.string_value
+    if not text.lstrip().startswith("["):
+        return None
+    raw = text.encode("utf-8", "replace")
+    try:
+        out.values += json_text.count_values(raw, MAX_CONTENT_VALUES - out.values)
+        # Not ``raw``: ``json.loads`` can read bytes as UTF-16, and the count
+        # does not.
+        found = json.loads(text, parse_constant=json_text.refuse_constant)
+    except ValueError:
+        return None
     if not isinstance(found, list) or not all(isinstance(x, dict) for x in found):
         return None
     return found
 
 
 def _attributes(
-    pairs: Iterable[KeyValue], count: int, *, content: bool = False
+    pairs: Iterable[KeyValue], out_of: Decoded | None = None
 ) -> tuple[dict[str, Any], dict[str, list[dict[str, Any]]], bool]:
     """The attributes, the model content by its reference name, and true
-    when a limit cut something."""
+    when a limit cut something. Only a span has model content: it gives its
+    request as ``out_of``."""
     out: dict[str, Any] = {}
     messages: dict[str, list[dict[str, Any]]] = {}
     cut = False
     for seen, pair in enumerate(pairs):
-        if seen >= count:
+        if seen >= MAX_ATTRIBUTES:
             return out, messages, True
         key = _clip(pair.key, MAX_KEY)
         if key.startswith(REFS_PREFIX) or key == TRUNCATED:
             # Only the app writes these names.
             continue
-        value = _value(pair.value)
-        if content and key in CONTENT:
-            found = _model_messages(value)
+        if out_of is not None and key in CONTENT:
+            found = _model_messages(pair.value, out_of)
             if found is not None:
                 messages[CONTENT[key]] = found
                 continue
-        out[key], short = _cut(value, MAX_VALUE_BYTES)
+        out[key], short = _bounded(pair.value, MAX_VALUE_BYTES)
         cut = cut or short
     return out, messages, cut
 
 
 @dataclass(slots=True)
 class SpanRow:
-    """One span, ready for the database."""
+    """One span, ready for the database. ``data`` is the JSON text of the
+    attributes, the events and the links, in the form of the trace route.
+    ``resource`` and ``scope`` are addresses. ``addresses`` holds each
+    address of the span, with these two."""
 
     trace_id: str
     span_id: str
     parent: str | None
     name: str
+    type: str
     kind: str
     status: str
+    status_message: str
     start_ns: int
     end_ns: int | None
     data: str
+    resource: str | None
+    scope: str | None
     addresses: list[str]
     item: str | None
 
@@ -239,6 +342,8 @@ class SpanRow:
         return (
             _size(self.data)
             + _size(self.name)
+            + _size(self.type)
+            + _size(self.status_message)
             + SPAN_OVERHEAD
             + REF_OVERHEAD * len(self.addresses)
         )
@@ -247,28 +352,39 @@ class SpanRow:
 @dataclass(slots=True)
 class Decoded:
     """The spans of one request. ``messages`` holds the canonical JSON of
-    each model message by address."""
+    each model message and each source by address. ``refs`` counts the
+    references and ``values`` the JSON values of the content texts."""
 
     rows: list[SpanRow] = field(default_factory=list)
     messages: dict[str, str] = field(default_factory=dict)
     dropped: Counter[str] = field(default_factory=Counter)
     refs: int = 0
+    values: int = 0
 
 
 def _ns(moment: datetime) -> int:
     return int(moment.timestamp()) * 1_000_000_000
 
 
+def time_text(ns: int | None) -> str | None:
+    """A time of OpenTelemetry (nanoseconds) as UTC text."""
+    if ns is None:
+        return None
+    seconds, rest = divmod(ns, 1_000_000_000)
+    moment = datetime.fromtimestamp(seconds, UTC).replace(microsecond=rest // 1000)
+    return utc_text(moment)
+
+
 def _shrink(data: dict[str, Any]) -> tuple[str, bool]:
-    """The JSON of a span without its references, at most
+    """The JSON of a span or a source without its references, at most
     ``MAX_SPAN_BYTES``. It cuts the largest values first: each step lowers
     the limit of one value. Then it drops whole parts."""
     text = _dumps(data)
     if _size(text) <= MAX_SPAN_BYTES:
         return text, False
-    holders = [data["attributes"], data["resource"], data["scope"]["attributes"]]
-    holders += [e["attributes"] for e in data["events"]]
-    holders += [x["attributes"] for x in data["links"]]
+    holders = [data["attributes"]]
+    holders += [x["attributes"] for x in data.get("events", ())]
+    holders += [x["attributes"] for x in data.get("links", ())]
     for limit in (4096, 2048, 1024, 256, 64):
         for holder in holders:
             for key, value in holder.items():
@@ -276,25 +392,71 @@ def _shrink(data: dict[str, Any]) -> tuple[str, bool]:
         text = _dumps(data)
         if _size(text) <= MAX_SPAN_BYTES:
             return text, True
-    for part, empty in (("events", []), ("links", []), ("resource", {})):
-        data[part] = empty
-        text = _dumps(data)
-        if _size(text) <= MAX_SPAN_BYTES:
-            return text, True
-    data["scope"]["attributes"] = {}
+    for part in ("events", "links"):
+        if part in data:
+            data[part] = []
+    text = _dumps(data)
+    if _size(text) <= MAX_SPAN_BYTES:
+        return text, True
     data["attributes"] = dict(list(data["attributes"].items())[:32])
     return _dumps(data), True
 
 
-def _row(  # noqa: PLR0913, PLR0917 - one span and its request
-    resource: Resource,
-    scope: InstrumentationScope,
+def _source(source: Resource | InstrumentationScope, out: Decoded) -> str | None:
+    """The address of a source, or ``None`` for an empty one. ``out`` gets
+    its text."""
+    attributes, _, cut = _attributes(source.attributes)
+    data: dict[str, Any] = {"attributes": attributes}
+    if isinstance(source, InstrumentationScope):
+        data["name"] = _clip(source.name, MAX_NAME)
+        data["version"] = _clip(source.version, MAX_NAME)
+    if not any(data.values()):
+        return None
+    text, shrunk = _shrink(data)
+    data = json.loads(text)
+    if cut or shrunk:
+        data["attributes"][TRUNCATED] = True
+    address, canonical = address_of(data)
+    # An own prefix: a model message with the same JSON is another row.
+    address = SOURCE_PREFIX + address.removeprefix(MESSAGE_PREFIX)
+    out.messages[address] = canonical
+    return address
+
+
+def _marks(
+    marks: Iterable[Span.Event] | Iterable[Span.Link], latest: int
+) -> tuple[list[dict[str, Any]], bool]:
+    """The events or the links of a span, and true when a limit cut one."""
+    found = []
+    cut = False
+    for mark in marks:
+        attributes, _, short = _attributes(mark.attributes)
+        cut = cut or short
+        found.append(
+            {
+                "name": _clip(mark.name, MAX_NAME),
+                "at": time_text(min(mark.time_unix_nano, latest)),
+                "attributes": attributes,
+            }
+            if isinstance(mark, Span.Event)
+            else {
+                "trace_id": mark.trace_id[:16].hex(),
+                "span_id": mark.span_id[:8].hex(),
+                "attributes": attributes,
+            }
+        )
+    return found, cut
+
+
+def _row(
+    sources: tuple[str | None, str | None],
     span: Span,
     out: Decoded,
     now: datetime,
     oldest: datetime,
 ) -> SpanRow | str:
-    """The row of a span, or the reason of its drop."""
+    """The row of a span, or the reason of its drop. ``sources`` holds the
+    addresses of its resource and its scope."""
     if (
         len(span.trace_id) != 16  # noqa: PLR2004 - W3C trace context
         or len(span.span_id) != 8  # noqa: PLR2004 - W3C trace context
@@ -306,52 +468,17 @@ def _row(  # noqa: PLR0913, PLR0917 - one span and its request
     if not _ns(oldest) <= start <= latest:
         return "time"
     end = span.end_time_unix_nano
-    attributes, content, cut = _attributes(
-        span.attributes, MAX_ATTRIBUTES, content=True
-    )
-    events = []
-    for event in span.events[:MAX_EVENTS]:
-        found, _, short = _attributes(event.attributes, MAX_ATTRIBUTES)
-        cut = cut or short
-        events.append(
-            {
-                "name": _clip(event.name, MAX_NAME),
-                "at_ns": min(event.time_unix_nano, latest),
-                "attributes": found,
-            }
-        )
-    links = []
-    for link in span.links[:MAX_LINKS]:
-        found, _, short = _attributes(link.attributes, MAX_ATTRIBUTES)
-        cut = cut or short
-        links.append(
-            {
-                "trace_id": link.trace_id[:16].hex(),
-                "span_id": link.span_id[:8].hex(),
-                "attributes": found,
-            }
-        )
-    of_resource, _, short_resource = _attributes(resource.attributes, MAX_ATTRIBUTES)
-    of_scope, _, short_scope = _attributes(scope.attributes, MAX_ATTRIBUTES)
-    data: dict[str, Any] = {
-        "attributes": attributes,
-        "status_message": _clip(span.status.message, MAX_STATUS_TEXT),
-        "events": events,
-        "links": links,
-        "resource": of_resource,
-        "scope": {
-            "name": _clip(scope.name, MAX_NAME),
-            "version": _clip(scope.version, MAX_NAME),
-            "attributes": of_scope,
-        },
-    }
-    item = attributes.get(ITEM_ATTRIBUTE)
+    attributes, content, cut = _attributes(span.attributes, out)
+    events, short_events = _marks(span.events[:MAX_EVENTS], latest)
+    links, short_links = _marks(span.links[:MAX_LINKS], latest)
+    data: dict[str, Any] = {"attributes": attributes, "events": events, "links": links}
+    item, kind = attributes.get(ITEM_ATTRIBUTE), attributes.get(TYPE_ATTRIBUTE)
     text, shrunk = _shrink(data)
     cut = (
         cut
         or shrunk
-        or short_resource
-        or short_scope
+        or short_events
+        or short_links
         or len(span.events) > MAX_EVENTS
         or len(span.links) > MAX_LINKS
     )
@@ -375,18 +502,24 @@ def _row(  # noqa: PLR0913, PLR0917 - one span and its request
             data["attributes"][TRUNCATED] = True
         text = _dumps(data)
     parent = span.parent_span_id
+    resource, scope = sources
+    found = [*(a for a in sources if a), *(a for x in refs.values() for a in x)]
     return SpanRow(
         trace_id=span.trace_id.hex(),
         span_id=span.span_id.hex(),
         parent=parent.hex() if len(parent) == 8 and any(parent) else None,  # noqa: PLR2004
         name=_clip(span.name, MAX_NAME),
+        type=_clip(kind, MAX_NAME) if isinstance(kind, str) and kind else "span",
         kind=KINDS.get(span.kind, "unspecified"),
         status=STATUSES.get(span.status.code, "unset"),
+        status_message=_clip(span.status.message, MAX_STATUS_TEXT),
         start_ns=start,
         # An open span, or an end that cannot be true.
         end_ns=end if start <= end <= latest else None,
         data=text,
-        addresses=list(dict.fromkeys(a for found in refs.values() for a in found)),
+        resource=resource,
+        scope=scope,
+        addresses=list(dict.fromkeys(found)),
         item=item if isinstance(item, str) else None,
     )
 
@@ -397,9 +530,18 @@ def decode(
     """The rows of one request. It runs in a worker thread. Raise
     ``otlp.MalformedError``."""
     out = Decoded()
+    # The last resource and the last scope with their addresses. The spans of
+    # one group get the same objects, so each one is converted once.
+    last_resource: tuple[Resource | None, str | None] = (None, None)
+    last_scope: tuple[InstrumentationScope | None, str | None] = (None, None)
 
     def on_span(resource: Resource, scope: InstrumentationScope, span: Span) -> None:
-        found = _row(resource, scope, span, out, now, oldest)
+        nonlocal last_resource, last_scope
+        if last_resource[0] is not resource:
+            last_resource = (resource, _source(resource, out))
+        if last_scope[0] is not scope:
+            last_scope = (scope, _source(scope, out))
+        found = _row((last_resource[1], last_scope[1]), span, out, now, oldest)
         if isinstance(found, str):
             out.dropped[found] += 1
         else:
@@ -418,24 +560,58 @@ def _hour(moment: datetime) -> str:
     return moment.astimezone(UTC).strftime("%Y-%m-%dT%H")
 
 
-def _count(
-    conn: sqlite3.Connection, agent_id: str, hour: str, counts: Mapping[str, int]
-) -> None:
-    conn.executemany(
-        "INSERT INTO machine_span_counts (agent_id, hour, reason, count)"
-        " VALUES (?, ?, ?, ?) ON CONFLICT (agent_id, hour, reason)"
-        " DO UPDATE SET count = count + excluded.count",
-        [(agent_id, hour, reason, n) for reason, n in counts.items() if n],
+def _live(conn: sqlite3.Connection, agent_id: str) -> bool:
+    """False for a deleted agent: a late request of it must not leave rows."""
+    return (
+        conn.execute(
+            "SELECT 1 FROM agents WHERE id = ? AND deleted_at IS NULL", (agent_id,)
+        ).fetchone()
+        is not None
     )
 
 
-def _stored_since(conn: sqlite3.Connection, agent_id: str, hour: str) -> int:
+def _count(
+    conn: sqlite3.Connection,
+    agent_id: str,
+    hour: str,
+    counts: Mapping[str, int],
+    written: int = 0,
+) -> None:
+    """Add to the counts of the hour. ``written`` is the size of the stored
+    spans."""
+    conn.executemany(
+        "INSERT INTO machine_span_counts (agent_id, hour, reason, count, bytes)"
+        " VALUES (?, ?, ?, ?, ?) ON CONFLICT (agent_id, hour, reason)"
+        " DO UPDATE SET count = count + excluded.count,"
+        " bytes = bytes + excluded.bytes",
+        [
+            (agent_id, hour, reason, n, written if reason == STORED else 0)
+            for reason, n in counts.items()
+            if n
+        ],
+    )
+
+
+def count_dropped(
+    conn: sqlite3.Connection, agent_id: str, hour: str, counts: Mapping[str, int]
+) -> None:
+    """Count what the app dropped before the store."""
+    with transaction(conn):
+        if _live(conn, agent_id):
+            _count(conn, agent_id, hour, counts)
+
+
+def _stored_since(
+    conn: sqlite3.Connection, agent_id: str, hour: str
+) -> tuple[int, int]:
+    """The stored spans and their written bytes since ``hour``."""
     row = conn.execute(
-        "SELECT COALESCE(SUM(count), 0) FROM machine_span_counts"
+        "SELECT COALESCE(SUM(count), 0), COALESCE(SUM(bytes), 0)"
+        " FROM machine_span_counts"
         " WHERE agent_id = ? AND hour >= ? AND reason = ?",
         (agent_id, hour, STORED),
     ).fetchone()
-    return int(row[0])
+    return int(row[0]), int(row[1])
 
 
 def delete_spans(conn: sqlite3.Connection, ids: list[int]) -> None:
@@ -489,6 +665,7 @@ class Limits:
     spans_per_request: int
     spans_per_hour: int
     spans_per_day: int
+    mib_per_hour: int
     agent_mib: int
     install_mib: int
 
@@ -499,11 +676,12 @@ def _insert(
     row: SpanRow,
     messages: Mapping[str, str],
     now: str,
-) -> None:
+) -> int:
+    """Store one span with its messages. Return the written bytes."""
     trace = conn.execute(
         "INSERT INTO machine_traces (agent_id, trace_id, first_at, last_at)"
         " VALUES (?, ?, ?, ?) ON CONFLICT (agent_id, trace_id) DO UPDATE SET"
-        " last_at = MAX(last_at, excluded.last_at) RETURNING id, item_id",
+        " last_at = MAX(last_at, excluded.last_at) RETURNING id, item_id, spans",
         (agent_id, row.trace_id, now, now),
     ).fetchone()
     if row.item is not None and row.parent is None and trace["item_id"] is None:
@@ -528,39 +706,49 @@ def _insert(
             )
         ]
         conn.execute("DELETE FROM machine_spans WHERE id = ?", (old["id"],))
+    size = row.bytes
+    if int(trace["spans"]) <= int(old is not None):
+        size += TRACE_OVERHEAD
     span = conn.execute(
         "INSERT INTO machine_spans (trace, agent_id, span_id, parent_span_id, name,"
-        " kind, status, start_ns, end_ns, data, refs, bytes)"
-        " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        " type, kind, status, status_message, start_ns, end_ns, data, resource,"
+        " scope, refs, bytes)"
+        " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         (
             trace["id"],
             agent_id,
             row.span_id,
             row.parent,
             row.name,
+            row.type,
             row.kind,
             row.status,
+            row.status_message,
             row.start_ns,
             row.end_ns,
             row.data,
+            row.resource,
+            row.scope,
             len(row.addresses),
-            row.bytes,
+            size,
         ),
     ).lastrowid
-    conn.executemany(
-        "INSERT INTO machine_model_messages (agent_id, address, content, bytes)"
-        " VALUES (?, ?, ?, ?) ON CONFLICT (agent_id, address) DO NOTHING",
-        [
-            (agent_id, a, messages[a], _size(messages[a]) + MESSAGE_OVERHEAD)
-            for a in row.addresses
-        ],
-    )
+    for address in row.addresses:
+        content = messages[address]
+        held = _size(content) + MESSAGE_OVERHEAD
+        added = conn.execute(
+            "INSERT INTO machine_model_messages (agent_id, address, content, bytes)"
+            " VALUES (?, ?, ?, ?) ON CONFLICT (agent_id, address) DO NOTHING",
+            (agent_id, address, content, held),
+        ).rowcount
+        size += held * added
     conn.executemany(
         "INSERT INTO machine_span_refs (span, message) SELECT ?, id"
         " FROM machine_model_messages WHERE agent_id = ? AND address = ?",
         [(span, agent_id, a) for a in row.addresses],
     )
     collect(conn, lost)
+    return size
 
 
 def store_batch(  # noqa: PLR0913, PLR0917 - one batch and its limits
@@ -576,22 +764,23 @@ def store_batch(  # noqa: PLR0913, PLR0917 - one batch and its limits
     dropped: Counter[str] = Counter()
     hour, stamp = _hour(now), utc_text(now)
     with transaction(conn):
-        live = conn.execute(
-            "SELECT 1 FROM agents WHERE id = ? AND deleted_at IS NULL", (agent_id,)
-        ).fetchone()
-        if live is None:
-            # A late request of a deleted agent must not leave rows.
+        if not _live(conn, agent_id):
             return Counter(invalid=len(rows))
-        in_hour = limits.spans_per_hour - _stored_since(conn, agent_id, hour)
+        spans, size = _stored_since(conn, agent_id, hour)
+        in_hour = limits.spans_per_hour - spans
+        room = limits.mib_per_hour * MIB - size
         day = _hour(now - timedelta(hours=23))
-        in_day = limits.spans_per_day - _stored_since(conn, agent_id, day)
-        stored = 0
+        in_day = limits.spans_per_day - _stored_since(conn, agent_id, day)[0]
+        stored = written = 0
         for row in rows:
             reason = None
             if stored >= in_hour:
                 reason = "hourly_limit"
             elif stored >= in_day:
                 reason = "daily_limit"
+            elif written >= room:
+                # The last span before the limit can pass it.
+                reason = "hourly_bytes"
             elif conn.execute(
                 "SELECT 1 FROM machine_inbox WHERE agent_id = ? AND trace_id = ?"
                 " AND span_id = ?",
@@ -600,7 +789,7 @@ def store_batch(  # noqa: PLR0913, PLR0917 - one batch and its limits
                 # The span of an inbox item belongs to the app.
                 reason = "invalid"
             if reason is None:
-                _insert(conn, agent_id, row, messages, stamp)
+                written += _insert(conn, agent_id, row, messages, stamp)
                 stored += 1
                 continue
             dropped[reason] += 1
@@ -609,7 +798,7 @@ def store_batch(  # noqa: PLR0913, PLR0917 - one batch and its limits
                 " WHERE agent_id = ? AND trace_id = ?",
                 (agent_id, row.trace_id),
             )
-        _count(conn, agent_id, hour, {STORED: stored, **dropped})
+        _count(conn, agent_id, hour, {STORED: stored, **dropped}, written)
     return dropped
 
 
@@ -703,12 +892,19 @@ class Traces:
         # Module docstring: one request of the install at a time.
         self._lock = asyncio.Lock()
         self._warned: dict[str, str] = {}
+        # The requests that the channel refused since the last store.
+        self._refused: Counter[str] = Counter()
 
     def limits(self) -> Limits:
         values = dict(DEFAULT_TRACE_LIMITS)
         if self._limits is not None:
             values.update(self._limits())
         return Limits(**values)
+
+    def refuse(self, agent_id: str) -> None:
+        """Count a request that the channel did not read. The next request
+        that the app takes writes the count, so a flood writes no rows."""
+        self._refused[agent_id] += 1
 
     async def ingest(
         self, agent_id: str, body: bytes, encoding: Encoding
@@ -723,9 +919,11 @@ class Traces:
                 decode, body, encoding, limits.spans_per_request, now, oldest
             )
             dropped = found.dropped
-            if dropped:
-                first = dict(dropped)
-                await self._db.run(lambda c: _count(c, agent_id, _hour(now), first))
+            before = {**dropped, REFUSED: self._refused.pop(agent_id, 0)}
+            if any(before.values()):
+                await self._db.run(
+                    lambda c: count_dropped(c, agent_id, _hour(now), before)
+                )
             batch: list[SpanRow] = []
             refs = 0
             for index, row in enumerate(found.rows):
