@@ -29,16 +29,14 @@ describe("the machine harness (TASK-210.3)", () => {
   it("shows disabled with the reason of the check", async () => {
     fakeApi();
     renderApp("/agents");
-    const main = await screen.findByRole("link", { name: "New agent" });
+    const main = await screen.findByRole("link", { name: "Create agent" });
     await waitFor(() => {
       expect(main).toHaveAttribute("href", "/agents/new/code");
     });
-    await userEvent.click(
-      screen.getByRole("button", { name: "Other agent kinds" }),
-    );
-    const menu = screen.getByRole("menu", { name: "Other agent kinds" });
+    await userEvent.click(screen.getByRole("button", { name: "Agent kinds" }));
+    const menu = screen.getByRole("menu", { name: "Agent kinds" });
     const off = within(menu).getByRole("menuitem", {
-      name: /New Machine agent/,
+      name: /New machine agent/,
     });
     expect(off).toHaveAttribute("aria-disabled", "true");
     expect(off).toHaveTextContent(/app_install/);
@@ -52,7 +50,7 @@ describe("the machine harness (TASK-210.3)", () => {
         : undefined,
     );
     renderApp("/agents");
-    const main = await screen.findByRole("link", { name: "New agent" });
+    const main = await screen.findByRole("link", { name: "Create agent" });
     await waitFor(() => {
       expect(main).toHaveAttribute("href", "/agents/new/machine");
     });

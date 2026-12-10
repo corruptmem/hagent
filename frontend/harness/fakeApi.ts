@@ -140,8 +140,14 @@ type Route = [RegExp, (m: RegExpMatchArray, q: URLSearchParams) => Reply];
 
 const dec = (s: string | undefined) => decodeURIComponent(s ?? "");
 
+/** `?empty=1` on the first page load (TASK-231.2): the agents list is
+ * empty, for the empty state. */
+const EMPTY =
+  typeof location !== "undefined" &&
+  new URLSearchParams(location.search).get("empty") === "1";
+
 const GET: Route[] = [
-  [/^api\/agents$/, () => ok({ agents: AGENT_SUMMARIES })],
+  [/^api\/agents$/, () => ok({ agents: EMPTY ? [] : AGENT_SUMMARIES })],
   [/^api\/agents\/defaults$/, () => ok(defaults)],
   [/^api\/agents\/cache-lifetimes$/, () => ok(CACHE_LIFETIMES)],
   [/^api\/agents\/library-skills$/, () => ok({ skills: LIBRARY_SKILLS })],

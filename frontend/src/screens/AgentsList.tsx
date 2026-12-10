@@ -1,5 +1,4 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Intro } from "../components/helpText";
 import {
   createColumnHelper,
   createSortedRowModel,
@@ -21,18 +20,21 @@ import { PinnedList } from "./PinnedList";
 import { ago, formatCount, formatUsd, when } from "./inspect/format";
 import type { AgentSummary, DeleteChoice } from "../api/types";
 import { NewAgentButton } from "../harnesses/NewAgentButton";
-import { useHarness } from "../harnesses/descriptors";
+import {
+  newAgentHarness,
+  useHarness,
+  useHarnesses,
+} from "../harnesses/descriptors";
 import { ErrorMessage } from "../components/ErrorMessage";
 import {
   Dialog,
-  EmptyState,
   Icon,
   Loading,
   PageHeader,
   StatusChip,
   TableWrap,
 } from "../components/ui";
-import { BUDGET_TEXT, NOTES, PIN_TEXT, SUB_AGENTS } from "../help";
+import { AGENTS_TEXT, BUDGET_TEXT, NOTES, PIN_TEXT, SUB_AGENTS } from "../help";
 
 const features = tableFeatures({
   rowSortingFeature,
@@ -177,6 +179,37 @@ function AgentBudget({ name, b }: { name: string; b: BudgetUse | undefined }) {
         {none ? BUDGET_TEXT.none : `${usd(used(b))} / ${usd(b.budget_usd)}`}
       </span>
     </span>
+  );
+}
+
+/**
+ * The empty agents list (TASK-231.2): an invitation to make the first
+ * agent of the default harness. With no available harness, the button is
+ * disabled.
+ */
+function NoAgents() {
+  const main = newAgentHarness(useHarnesses().data);
+  return (
+    <div className="agents-empty">
+      <span className="agents-empty-icon" aria-hidden="true">
+        <Icon name="agents" size={32} />
+      </span>
+      <h2>{AGENTS_TEXT.emptyTitle}</h2>
+      <p>{AGENTS_TEXT.emptyText}</p>
+      {main ? (
+        <Link
+          to="/agents/new/$kind"
+          params={{ kind: main.kind }}
+          className="button primary"
+        >
+          {AGENTS_TEXT.emptyAction}
+        </Link>
+      ) : (
+        <button type="button" className="primary" disabled>
+          {AGENTS_TEXT.emptyAction}
+        </button>
+      )}
+    </div>
   );
 }
 
@@ -389,10 +422,21 @@ export function AgentsList() {
 
   return (
     <section>
-      <PageHeader title="Agents">
+      <PageHeader
+        title="Agents"
+        count={
+          agents.data ? (
+            <>
+              <span aria-hidden="true">{agents.data.length}</span>
+              <span className="visually-hidden">
+                {AGENTS_TEXT.count(agents.data.length)}
+              </span>
+            </>
+          ) : null
+        }
+      >
         <NewAgentButton />
       </PageHeader>
-      <Intro id="agents" />
       <ErrorMessage error={agents.error ?? actionError} />
       <PinnedList />
       {deleting ? (
@@ -447,7 +491,7 @@ export function AgentsList() {
       {agents.isPending ? (
         <Loading />
       ) : agents.isError ? null : agents.data.length === 0 ? (
-        <EmptyState>No agents yet.</EmptyState>
+        <NoAgents />
       ) : (
         <TableWrap>
           <table className="data cards" aria-label="Agents">

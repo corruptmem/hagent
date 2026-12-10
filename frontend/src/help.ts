@@ -1117,9 +1117,6 @@ export const RUNTIME_FIELDS: Record<string, FieldText> = {
 export const INSTALLATION_DEFAULT = "Installation default";
 
 export const INTROS = {
-  agents: {
-    all: "Open an agent to see its chat, activity and definition.",
-  },
   newAgent: {
     all: "The other fields of the definition take their defaults.",
   },
@@ -1755,4 +1752,62 @@ export const TURN_TEXT = {
     noReading: "No reading yet",
     help: "The context of the newest turn, and the spend of today against the daily budgets. The day is the local day of HA.",
   },
+} as const;
+
+/** The agents list and the Create agent menu (TASK-231.2). */
+export const AGENTS_TEXT = {
+  create: "Create agent",
+  kinds: "Agent kinds",
+  defaultMark: "Default",
+  count: (n: number) => `${n} ${n === 1 ? "agent" : "agents"}`,
+  emptyTitle: "No agents yet",
+  emptyText:
+    "Give an agent a brief and a scope, and it looks after that part of your home.",
+  emptyAction: "Create your first agent",
+  noKind: "This install can run no agent kind.",
+} as const;
+
+/**
+ * The creation screen of an agent (TASK-231.3). Each harness folder gives
+ * the description line of its own screen.
+ */
+export const NEW_AGENT_TEXT = {
+  back: "Agents",
+  kind: "Agent kind",
+  cancel: "Cancel",
+  create: "Create agent",
+  namePlaceholder: "Heating",
+  codeIntro:
+    "An agent with its own git repository. It writes Python, keeps notes and works towards the brief you give it.",
+  pipelineIntro:
+    "An agent that tries a pipeline of handlers in order before each agent turn.",
+  machineIntro: "An agent that runs its own harness in its own Linux machine.",
+  brief: "Brief",
+  briefHint:
+    "Tell the agent what to do, what it may touch and what it must never do. Or skip this and chat instead.",
+  briefPlaceholder:
+    "Keep the living room between 19 and 21 °C while someone is home. Use only the living room climate entity and its window sensor. Never change the boiler schedule. Tell me in chat when a window stays open for more than 15 minutes while heating.",
+  guideTitle: "What makes a good brief",
+  guide: [
+    {
+      title: "Purpose",
+      text: "One or two sentences on the job and the result you want. “Keep the house warm” is too vague; give the rooms, the times and the targets.",
+    },
+    {
+      title: "Scope",
+      text: "Name the entities, areas or devices it may read and control.",
+    },
+    {
+      title: "Hard rules",
+      text: "What it must never do, and the limits it must keep. For example: no changes between 23:00 and 07:00, never unlock a door.",
+    },
+    {
+      title: "Success",
+      text: "How you and the agent can tell that it works: a measurable target, or what you expect to see each day.",
+    },
+    {
+      title: "When to ask you",
+      text: "Which decisions need you, and how to reach you: a chat question, a pinned message, or an alert.",
+    },
+  ],
 } as const;

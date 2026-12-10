@@ -1,0 +1,1 @@
+- Agents list to the new design. The title shows the count of agents. The button is now "Create agent". Its menu lists every agent kind: the default kind first, with the mark "Default", then the others. An unavailable kind shows its reason and cannot be chosen. An empty list shows "No agents yet" and "Create your first agent" (TASK-231.2).

@@ -82,23 +82,33 @@ describe("a new harness (TASK-208.3)", () => {
     withHarness(fake());
     const { router } = renderApp("/agents");
     // The main part makes an agent of the default harness.
-    const main = await screen.findByRole("link", { name: "New agent" });
+    const main = await screen.findByRole("link", { name: "Create agent" });
     await waitFor(() => {
       expect(main).toHaveAttribute("href", "/agents/new/code");
     });
-    await userEvent.click(
-      screen.getByRole("button", { name: "Other agent kinds" }),
-    );
-    const menu = screen.getByRole("menu", { name: "Other agent kinds" });
-    // The machine harness of the fixture is unavailable (an HA app
-    // install), so it shows first and disabled (TASK-210.3).
+    await userEvent.click(screen.getByRole("button", { name: "Agent kinds" }));
+    const menu = screen.getByRole("menu", { name: "Agent kinds" });
+    // The default harness comes first with its mark (TASK-231.2). The
+    // machine harness of the fixture is unavailable (an HA app install),
+    // so it shows disabled (TASK-210.3). The others follow in the order.
     expect(
       within(menu)
         .getAllByRole("menuitem")
         .map((m) => m.querySelector(".menu-item-name")?.textContent),
-    ).toEqual(["New Machine agent", "New Pipeline agent", "New Fake agent"]);
+    ).toEqual([
+      "New code agent",
+      "New machine agent",
+      "New pipeline agent",
+      "New fake agent",
+    ]);
+    expect(
+      within(menu).getByRole("menuitem", { name: /New code agent/ }),
+    ).toHaveTextContent("Default");
+    expect(
+      within(menu).getByRole("menuitem", { name: /New machine agent/ }),
+    ).not.toHaveTextContent("Default");
     await userEvent.click(
-      within(menu).getByRole("menuitem", { name: "New Fake agent" }),
+      within(menu).getByRole("menuitem", { name: "New fake agent" }),
     );
     await waitFor(() => {
       expect(router.state.location.pathname).toBe("/agents/new/fake");
@@ -124,26 +134,33 @@ describe("a new harness (TASK-208.3)", () => {
     // The default harness (order 0) is unavailable: the main part opens
     // the next available harness in the order, code (order 1), not the
     // first registered one.
-    const main = await screen.findByRole("link", { name: "New agent" });
+    const main = await screen.findByRole("link", { name: "Create agent" });
     await waitFor(() => {
       expect(main).toHaveAttribute("href", "/agents/new/code");
     });
-    await userEvent.click(
-      screen.getByRole("button", { name: "Other agent kinds" }),
-    );
-    const menu = screen.getByRole("menu", { name: "Other agent kinds" });
-    // The menu follows the order too. A tie keeps the order of the list:
-    // the machine harness of the fixture comes before the fake harness.
+    await userEvent.click(screen.getByRole("button", { name: "Agent kinds" }));
+    const menu = screen.getByRole("menu", { name: "Agent kinds" });
+    // The menu starts with the fallback, which takes the mark "Default".
+    // The others follow the order. A tie keeps the order of the list: the
+    // machine harness of the fixture comes before the fake harness.
     expect(
       within(menu)
         .getAllByRole("menuitem")
         .map((m) => m.querySelector(".menu-item-name")?.textContent),
-    ).toEqual(["New Machine agent", "New Fake agent", "New Pipeline agent"]);
+    ).toEqual([
+      "New code agent",
+      "New machine agent",
+      "New fake agent",
+      "New pipeline agent",
+    ]);
     expect(
-      within(menu).getByRole("menuitem", { name: "New Pipeline agent" }),
+      within(menu).getByRole("menuitem", { name: /New code agent/ }),
+    ).toHaveTextContent("Default");
+    expect(
+      within(menu).getByRole("menuitem", { name: "New pipeline agent" }),
     ).not.toHaveAttribute("aria-disabled");
     const off = within(menu).getByRole("menuitem", {
-      name: /New Fake agent/,
+      name: /New fake agent/,
     });
     expect(off).toHaveAttribute("aria-disabled", "true");
     expect(off).toHaveTextContent(REASON);

@@ -101,14 +101,17 @@ To test the build with the app, run `npm run build`. The app serves
 - Each harness registers its UI parts in its folder (`index.ts`,
   `registerHarnessUi`). Today a part is the creation screen
   (`/agents/new/<kind>`). `/agents/new` opens the screen of the main part
-  of the New agent button. A new harness adds its folder and one import
+  of the Create agent button. A new harness adds its folder and one import
   in `src/harnesses/index.ts`; no shared component changes.
-- The New agent button is a split button (`NewAgentButton`). The main part
-  makes an agent of the available harness with the lowest
-  `new_agent_order`. So when the default harness is unavailable, the main
-  part falls back to the next one in that order. The menu lists the other
-  harnesses in the same order. An unavailable harness shows disabled, with
-  its reason.
+- The Create agent button is a split button (`NewAgentButton`,
+  TASK-231.2). The main part makes an agent of the available harness with
+  the lowest `new_agent_order`. So when the default harness is
+  unavailable, the main part falls back to the next one in that order.
+  The menu lists every harness: the harness of the main part first, with
+  the mark "Default", then the others in the same order
+  (`newAgentMenu`). An unavailable harness shows disabled, with its
+  reason. An empty agents list shows "Create your first agent", which
+  opens the same harness as the main part.
 - An agent of an unavailable harness shows the chip "Unavailable" in the
   agents list, and a note with the reason above each of its screens.
 - `src/test/fixtures/harnesses.json` is the body of `GET api/harnesses`

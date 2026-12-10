@@ -32,10 +32,19 @@ const SKILL = hexId(0x5c01, 1);
 const RULE = hexId(0xe001, 2);
 const NOW = Date.parse("2026-11-30T12:00:00Z");
 
-/** [name, path] of each screen. A function path reads IDs in the page. */
+/** [name, path, before] of each screen. A function path reads IDs in the
+ * page. `before` (optional) acts on the page before the screenshot. */
 const SCREENS = [
   ["agents", "agents"],
+  [
+    "agents-menu",
+    "agents",
+    (page) => page.getByRole("button", { name: "Agent kinds" }).click(),
+  ],
+  ["agents-empty", "agents?empty=1"],
   ["agent-new", "agents/new"],
+  ["agent-new-pipeline", "agents/new/pipeline"],
+  ["agent-new-machine", "agents/new/machine"],
   ["knowledge", "knowledge"],
   ["knowledge-store", `knowledge/${HOUSE}?path=notes&file=notes/tariff.md`],
   ["skills", "skills"],
@@ -291,11 +300,15 @@ for (const scheme of schemes) {
     page.on("pageerror", (e) => misses.push(`pageerror: ${e.message}`));
     await page.goto(APP + "agents");
     await page.waitForTimeout(500);
-    for (const [name, target] of SCREENS) {
+    for (const [name, target, before] of SCREENS) {
       if (!filter.test(name)) continue;
       const path = typeof target === "function" ? await target(page) : target;
       await page.goto(APP + path);
       await page.waitForTimeout(1200);
+      if (before) {
+        await before(page);
+        await page.waitForTimeout(300);
+      }
       const overflow = await page.evaluate(
         () => document.documentElement.scrollWidth - innerWidth,
       );
