@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-10 02:51'
-updated_date: '2026-12-10 03:44'
+updated_date: '2026-12-10 04:02'
 labels:
   - frontend
   - app
@@ -25,7 +25,7 @@ Every page gets a status pill in the top bar: Healthy, Slow or Stalled, and the 
 - [x] #1 The app serves a live responsiveness feed (one value each second) for the pill and the page (test)
 - [x] #2 The pill and popover show Healthy, Slow or Stalled from the feed, with the thresholds in the docs (test)
 - [x] #3 The page shows memory, database, sandbox check and stalls; Check again reruns the sandbox check
-- [ ] #4 The stall threshold setting is in ms, default 500; an existing value in seconds migrates (test)
+- [x] #4 The stall threshold setting is in ms, default 500; an existing value in seconds migrates (test)
 <!-- AC:END -->
 
 ## Implementation Plan
@@ -61,4 +61,16 @@ UI:
 Checks: pytest of touched files passed (test_diagnostics, test_http_server, test_host_guard, test_harness_settings, test_frontend_fixture, test_settings, test_manage_changes, test_scheduler_jobstore, test_agents_api, test_pipeline_retention, test_sandbox, test_changelog). Strict mypy on src/hagent_app and the changed tests: no issues. npm run check: 703 tests passed, eslint, prettier and tsc clean. harness/shots.mjs at 360 and 390 px: no top bar finding.
 
 AC #4 stays open: the lead must accept the stall_seconds alias as the migration path, because no stored seconds value existed.
+
+Fix round after the review (commit 4581e829):
+- AC #4: the review accepted the stall_seconds alias as the migration path. No stored seconds value existed. test_http_server.py proves the alias, the watch value and a restart.
+- Stall log limit: at most one stall record in 60 s (stack, starved and end records). Then one summary record with the count and the longest stall. The API keeps each stall. The threshold stays 500 ms.
+- Pulse: covers the heartbeats after the last pulse, at most 2 s back.
+- Host memory: available_mb and pressure_now_percent are null after a failed read, after the guard stops, and when the reading is older than 3 s.
+- Status pill: a click that opens the page closes the popover (second tap, Enter).
+- Pulse chart: square-root scale; the top is the largest value, at least the stall threshold.
+- Health: the Responsiveness line has aria-live off. The stack summary says Stack, with no cell label.
+- Settings: no Troubleshooting intro. useChangeEvents returns no status.
+- Not done (lead decision): review items 4 and 7.
+- Checks: pytest test_diagnostics, test_http_server, test_host_guard, test_changelog: 64 passed. ruff and strict mypy on the changed files: clean. npm run check: 706 tests passed.
 <!-- SECTION:NOTES:END -->
