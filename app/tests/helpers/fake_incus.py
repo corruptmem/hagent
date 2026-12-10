@@ -73,6 +73,9 @@ class FakeIncus:
     snaps: dict[str, list[dict[str, Any]]] = field(default_factory=dict)
     # The number of snapshots that fail with a full disk.
     full_disk_snapshots: int = 0
+    # The devices that the root file system blocks, for example with a file
+    # at the mount path: a start with one fails, and a hot-add fails.
+    blocked_devices: set[str] = field(default_factory=set)
     # The number of restores that fail with "In use".
     restores_in_use: int = 0
 
@@ -227,6 +230,9 @@ def _app(fake: FakeIncus) -> web.Application:  # noqa: PLR0915 - one fake API
         if found is None:
             return _error(404, "Instance not found")
         body = request[BODY]
+        blocked = fake.blocked_devices & set(body.get("devices", {}))
+        if blocked and found["status"] == "Running":
+            return _error(400, f"Failed to add device {min(blocked)!r}")
         found["config"].update(body.get("config", {}))
         found["devices"].update(copy.deepcopy(body.get("devices", {})))
         for device in body.get("devices", {}).values():
@@ -331,7 +337,9 @@ def _app(fake: FakeIncus) -> web.Application:  # noqa: PLR0915 - one fake API
             return _error(404, "Instance not found")
         return _sync({"status": found["status"]})
 
-    async def put_state(request: web.Request) -> web.Response:
+    async def put_state(  # noqa: PLR0911 - one return for each fault
+        request: web.Request,
+    ) -> web.Response:
         found = find(request)
         if found is None:
             return _error(404, "Instance not found")
@@ -339,6 +347,8 @@ def _app(fake: FakeIncus) -> web.Application:  # noqa: PLR0915 - one fake API
         if action == "start":
             if found["status"] == "Running":
                 return op(ok=False, err="The instance is already running")
+            if fake.blocked_devices & set(found["devices"]):
+                return op(ok=False, err="Failed to run: forkstart: exit status 1")
             if fake.full_disk_starts > 0:
                 fake.full_disk_starts -= 1
                 return op(

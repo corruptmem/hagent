@@ -7,7 +7,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-10 02:50'
-updated_date: '2026-12-10 11:51'
+updated_date: '2026-12-10 12:09'
 labels:
   - machine
 dependencies: []
@@ -56,4 +56,26 @@ Built the metadata directory /hagent.
 - Open: AC 5. The default agent does not read /hagent yet. TASK-210.19 changes the agent and the image.
 
 Second step: the app keeps at most two old sets of files. The check of each minute skips an agent whose lock is held, so one long Incus operation does not delay the other agents. AC 2 stays open until the real Incus test passes on the VM. The tests of AC 3 and AC 4 pass (test_machine_metadata.py, test_machine_requests.py).
+
+Fix round after the review (2026-12-10):
+- S1: a cancel of an invocation waits for the write of the files (run_to_end). The lock of the agent stays held until the write ends. Each check compares the target of .data with the set that the app wrote last, and repairs a difference.
+- S2: a file or a symlink at /hagent does not stop the machine. A refused hot-add gives a log error, and the machine runs on. When a start with the device fails, the app removes the device hagent-meta and starts the machine once more. It logs an error that names /hagent. Spec 3.6 states this rule.
+- N1: spec 3.6 says that the wake can come before the new files after a failed write.
+- N2: a revert and a failed revert write the files again before the start.
+- N3: the app checks the mount once for each app start and once after each restore.
+- N4: the app replaces a lone surrogate (half of a Unicode pair) with U+FFFD in the JSON files, the brief and the skills.
+- N5, N6: the test asserts the skip. The long line of the spec is wrapped.
+- deploy/machine/README.md warns: never put a secret in a brief.
+
+Lead checks on the VM. This host has no Incus socket, so the Incus tests skipped here:
+1. Run app/tests/test_machine_incus.py with HAGENT_INCUS_TEST=1 as root. Add -s to see the result of each hot-add and of the unmount.
+   - test_the_metadata_directory_is_read_only_and_updates_in_place proves AC 2.
+   - test_a_running_machine_gets_the_metadata_directory proves the hot-add with no restart.
+   - test_a_file_at_hagent_before_the_hot_add_does_not_stop_the_machine covers a file and a symlink at /hagent before the hot-add.
+   - test_a_file_at_hagent_after_an_unmount_does_not_stop_the_machine covers umount /hagent by root in the machine, then a file there.
+2. Upgrade the app with a machine that runs. Look for the log line 'added /hagent to the machine of agent'. Check that the machine did not restart.
+3. Put a file at /hagent in a machine with no device, then start the app. Check the log error 'cannot add /hagent to the machine of agent'. Stop and start the agent. The machine must run.
+4. Run umount /hagent as root in a machine and put a file there. Stop and start the agent. The machine must run. If the start with the device failed, the log shows 'started without /hagent'.
+5. Change the brief. /hagent/brief.md shows the new text in at most 60 s with no restart.
+6. AC 5 after TASK-210.19: the default agent reads its brief and its skills from /hagent.
 <!-- SECTION:NOTES:END -->

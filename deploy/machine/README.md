@@ -103,8 +103,12 @@ a socket counts as the agent of that machine.
 
 The app also makes `meta/` in it with mode 0711, and one directory for
 each machine. It holds the brief, the skills and the permissions of the
-agent as files. The machine sees it read-only at `/hagent`. The files hold
-no secret.
+agent as files. The machine sees it read-only at `/hagent`. The app writes
+no secret into the files.
+
+Warning: never put a secret in a brief. A host user who knows the ID of an
+agent can read the brief of that agent. The mode 0711 of `meta/` stops only
+a list of the agents. The agent can also read its brief.
 
 The directory must have the same path on the host and in the app
 container, because Incus reads each path as a host path.

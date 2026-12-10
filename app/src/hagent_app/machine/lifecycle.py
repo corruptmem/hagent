@@ -31,6 +31,7 @@ import re
 import shutil
 from collections.abc import Mapping
 from dataclasses import dataclass
+from http import HTTPStatus
 from pathlib import Path
 from typing import Any, Literal
 
@@ -193,6 +194,8 @@ class Machines:
         self._create_lock = asyncio.Lock()
         # The machines with the disk reserve in use, by agent ID.
         self.reserve_used: set[str] = set()
+        # The machines whose device of ``/hagent`` this app run checked.
+        self._meta_checked: set[str] = set()
 
     @property
     def config(self) -> MachineConfig:
@@ -287,28 +290,69 @@ class Machines:
 
     async def start(self, agent_id: str) -> StartResult:
         """Start the machine. A full root disk gets the reserve, then the
-        start runs once more."""
+        start runs once more. A start that fails for another reason runs
+        once more without ``/hagent``: root in the machine can put a file
+        there that the mount cannot use."""
         paths = self.paths(agent_id)
         async with self._lock(paths.machine):
             # A disk device with no source stops the start.
             self._meta_dir(paths)
             try:
-                await self._incus.set_state(paths.machine, "start", paths)
+                return await self._start(agent_id, paths)
             except IncusError as err:
-                if _already(err, "running"):
-                    return StartResult()
-                if not err.disk_full:
+                if err.not_found or err.status == HTTPStatus.GATEWAY_TIMEOUT:
+                    # After a timeout, Incus goes on with the start.
                     raise
-                _LOG.warning(
-                    "machine %s has a full disk; adding the reserve of %d MiB",
-                    paths.machine,
-                    self._config.disk_reserve_mib,
-                )
-                await self._grow(paths)
-                self.reserve_used.add(agent_id)
-                await self._incus.set_state(paths.machine, "start", paths)
-                return StartResult(grew=True)
-            return StartResult()
+                result = await self._start_without_metadata(agent_id, paths, err)
+                if result is None:
+                    raise
+                return result
+
+    async def _start(self, agent_id: str, paths: MachinePaths) -> StartResult:
+        try:
+            await self._incus.set_state(paths.machine, "start", paths)
+        except IncusError as err:
+            if _already(err, "running"):
+                return StartResult()
+            if not err.disk_full:
+                raise
+            _LOG.warning(
+                "machine %s has a full disk; adding the reserve of %d MiB",
+                paths.machine,
+                self._config.disk_reserve_mib,
+            )
+            await self._grow(paths)
+            self.reserve_used.add(agent_id)
+            await self._incus.set_state(paths.machine, "start", paths)
+            return StartResult(grew=True)
+        return StartResult()
+
+    async def _start_without_metadata(
+        self, agent_id: str, paths: MachinePaths, first: IncusError
+    ) -> StartResult | None:
+        """Take the device of ``/hagent`` away and start again after the
+        error ``first``. ``None`` when this start fails too. The next
+        ``mount_metadata`` tries to add the device again."""
+        try:
+            if not await self._incus.remove_device(paths.machine, META_DEVICE, paths):
+                return None
+            self._meta_checked.discard(paths.machine)
+            result = await self._start(agent_id, paths)
+        except IncusError as err:
+            _LOG.warning(
+                "machine %s does not start without /hagent either: %s",
+                paths.machine,
+                err,
+            )
+            return None
+        _LOG.error(
+            "machine %s started without /hagent, because the start with it"
+            " failed: %s. Make sure that /hagent in the machine is a directory"
+            " or does not exist, then restart the app",
+            paths.machine,
+            first,
+        )
+        return result
 
     async def stop(self, agent_id: str, *, force: bool = False) -> None:
         """Stop the machine. A missing or stopped machine is no error.
@@ -342,6 +386,7 @@ class Machines:
         """Remove the machine and its host endpoint directory. False when
         no machine existed."""
         paths = self.paths(agent_id)
+        self._meta_checked.discard(paths.machine)
         async with self._lock(paths.machine):
             found = await self.get(agent_id)
         if found is None:
@@ -412,17 +457,30 @@ class Machines:
     async def mount_metadata(self, agent_id: str) -> bool:
         """Give the machine the device of ``/hagent`` when it has none: an
         earlier app version made it. Incus adds the device to a machine
-        that runs. Return true when it was added."""
+        that runs. Return true when it was added.
+
+        Incus gets one check for each app run and one after each restore
+        and after each start without the device, not one for each
+        invocation. An Incus error ends the check too: root in the machine
+        can cause it, and it must not return at each invocation."""
         paths = self.paths(agent_id)
+        if paths.machine in self._meta_checked:
+            return False
         device = meta_device(paths)
         async with self._lock(paths.machine):
             data = await self._incus.instance(paths.machine)
             if (data.get("devices") or {}).get(META_DEVICE) == device:
+                self._meta_checked.add(paths.machine)
                 return False
             self._meta_dir(paths)
-            await self._incus.patch(
-                paths.machine, {"devices": {META_DEVICE: device}}, paths
-            )
+            try:
+                await self._incus.patch(
+                    paths.machine, {"devices": {META_DEVICE: device}}, paths
+                )
+            except IncusError:
+                self._meta_checked.add(paths.machine)
+                raise
+            self._meta_checked.add(paths.machine)
         return True
 
     async def forward_port(self, agent_id: str, mode: str, port: int) -> str:
@@ -527,6 +585,8 @@ class Machines:
         self.reserve_used.discard(agent_id)
 
     async def _restore(self, paths: MachinePaths, snapshot: str) -> None:
+        # The restore brings back the devices of the version.
+        self._meta_checked.discard(paths.machine)
         for attempt in range(1, RESTORE_TRIES + 1):
             try:
                 await self._incus.snapshot_restore(paths.machine, snapshot, paths)

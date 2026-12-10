@@ -462,8 +462,23 @@ skills and the trigger data are text that the agent gets in any case.
   outer shell refuses each other source, path or mode.
 - A machine of an earlier app version gets the device when the app starts.
   Incus adds a disk device to a machine that runs, so the design needs no
-  restart. TASK-210.21 tested this step only on a fake Incus API. A revert brings back the devices of the version, so the app
-  sets the device again after each revert.
+  restart. TASK-210.21 tested this step only on a fake Incus API. A revert
+  brings back the devices of the version, so the app sets the device again
+  after each revert. The app checks the device once after each app start
+  and once after each restore, not at each invocation.
+- Root in the machine can put a file or a symlink at `/hagent`. This does
+  not stop the machine:
+  - When Incus refuses to add the device to a machine that runs, the app
+    logs the error. The machine runs on without `/hagent`.
+  - When a start with the device fails, the app removes the device and
+    starts the machine once more. When this start works, the app logs an
+    error that names `/hagent` and the cause. When it fails too, the app
+    gives the first error.
+  - After a start without the device, the app tries to add the device once
+    more at the next invocation. After a refusal, it tries again at the
+    next app start or after a restore. The agent must first remove its file.
+  - An agent without `/hagent` still gets its brief from `GET /self`. The
+    channel enforces the limits in any case.
 - The app removes the host directory with the agent.
 
 **Atomic update.** The app writes a full set of files into a new
@@ -482,7 +497,7 @@ changed:
 |---|---|
 | A new definition version: the brief, the skills, the scope, the peers, the outputs or the budget. This includes an approved harness request (section 5.10). | After the app saved the machine version (section 11.1), and before the `definition_changed` wake goes into the inbox. At most 60 s after the change. |
 | A new version of a skill with no pinned version, a trigger, a managed output, the name of a peer, the default budget | At most 60 s after the change |
-| The machine starts | Before the start |
+| The machine starts, also after a revert | Before the start |
 
 - The 60 s come from a check that the app makes for each agent that is on.
   The check skips an agent while an Incus operation of its machine runs,
@@ -493,7 +508,15 @@ changed:
 - The agent does not restart. An agent that needs new values reads the
   files again at each run, or after the `definition_changed` wake.
 - A failed write leaves the old set in place. The app logs the error and
-  tries again at the next check. The machine runs in any case.
+  tries again at the next check. The machine runs in any case. After a
+  failed write, the `definition_changed` wake can come before the new
+  files. The agent compares `definition_version` with `version` of the wake.
+- A cancel of an invocation does not stop a write. The app holds the lock
+  of the agent until the write ends, so an older write never replaces a
+  newer set. Each check also compares the current set with the set that the
+  app wrote last, and writes a new set when they differ.
+- A lone surrogate is one half of a Unicode pair. UTF-8 cannot hold it. The
+  app replaces it with U+FFFD in each file.
 
 **Size limits.** All attached skills together have at most 8 MiB. The app
 takes the skills in the order of the definition. It leaves out a skill that

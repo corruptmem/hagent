@@ -199,6 +199,7 @@ class MachineComponent:
             agent_on=self._agent_on,
             wake=self._wake_reverted,
             reforward=self._reforward,
+            refresh=self._refresh_metadata,
         )
         self.channel = ChannelServer(
             self._facts,

@@ -30,6 +30,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from hagent_app.agents import AgentReader
+from hagent_app.common.threads import run_to_end
 from hagent_app.outputs import store as output_store
 from hagent_app.scheduler import store as trigger_store
 from hagent_app.scheduler.component import spec_block
@@ -127,11 +128,18 @@ class _Sources:
         return (self.version, self.files, [s.identity() for s in self.skills])
 
 
+def plain(text: str) -> str:
+    """``text`` with each lone surrogate (half of a Unicode pair) replaced by
+    U+FFFD. UTF-8 cannot hold one: without this, one bad character stops
+    every file of the agent."""
+    return text.encode("utf-16-le", "surrogatepass").decode("utf-16-le", "replace")
+
+
 def json_file(version: int, data: Mapping[str, Any]) -> str:
     """The text of one JSON file. A file past ``MAX_JSON_BYTES`` holds only
     the version and the error."""
     body = {"definition_version": version, **data}
-    text = json.dumps(body, ensure_ascii=False, indent=2) + "\n"
+    text = plain(json.dumps(body, ensure_ascii=False, indent=2)) + "\n"
     if len(text.encode()) > MAX_JSON_BYTES:
         body = {"definition_version": version, "error": "too_large"}
         text = json.dumps(body, indent=2) + "\n"
@@ -182,10 +190,10 @@ def skill_files(version: SkillVersion) -> dict[str, str] | None:
     """The files of a skill by relative path, or ``None`` when a path is
     not safe. The store checks each path too; old rows can be older than
     the checks."""
-    files = {SKILL_FILE: version.text}
+    files = {SKILL_FILE: plain(version.text)}
     try:
         for path, text in version.files.items():
-            files[check_path(path)] = text
+            files[check_path(path)] = plain(text)
     except SkillFormatError:
         return None
     # A path that is a file and also the folder of another file.
@@ -209,26 +217,35 @@ class Metadata:
         self._reader = reader
         self._skills = skills
         self._daily_usd = daily_usd
-        # The identity of the last set of each directory. It is empty after
-        # an app start, so each directory gets a new set then.
-        self._written: dict[Path, tuple[Any, ...]] = {}
+        # The identity and the directory name of the last set of each
+        # directory. It is empty after an app start, so each directory gets
+        # a new set then.
+        self._written: dict[Path, tuple[tuple[Any, ...], str]] = {}
 
     async def refresh(self, agent: Agent, folder: Path) -> bool:
         """Make ``folder`` show the facts of ``agent``. Return true when it
-        wrote a new set. The caller holds the lock of the agent."""
+        wrote a new set. The caller holds the lock of the agent.
+
+        A cancel waits for the write (``run_to_end``): else the caller frees
+        the lock while the thread still writes, and a late thread can put
+        an old set back."""
         sources = await self._sources(agent)
         identity = sources.identity()
-        current = self._written.get(folder) == identity
-        if current and await asyncio.to_thread((folder / CURRENT).is_dir):
-            await asyncio.to_thread(_clean, folder)
+        last = self._written.get(folder)
+        if (
+            last is not None
+            and last[0] == identity
+            and await asyncio.to_thread(_shows, folder, last[1])
+        ):
+            await run_to_end(_clean, folder)
             return False
         files = dict(sources.files)
         entries = await self._load_skills(sources.skills, files)
         files["skills.json"] = json_file(
             sources.version, {"note": SKILLS_NOTE, "skills": entries}
         )
-        await asyncio.to_thread(write_set, folder, files)
-        self._written[folder] = identity
+        name = await run_to_end(write_set, folder, files)
+        self._written[folder] = (identity, name)
         return True
 
     def forget(self, folder: Path) -> None:
@@ -284,7 +301,7 @@ class Metadata:
         }
         files = {name: json_file(version, data) for name, data in contents.items()}
         files["AGENTS.md"] = AGENTS_MD
-        files["brief.md"] = definition.operator_instructions or ""
+        files["brief.md"] = plain(definition.operator_instructions or "")
         return _Sources(version, files, await self._resolve(agent))
 
     def _library(self) -> SkillLibrary:
@@ -365,8 +382,18 @@ def _safe_name(name: str) -> bool:
 # ------------------------------------------------------------------ the disk
 
 
-def write_set(folder: Path, files: Mapping[str, str]) -> None:
+def _shows(folder: Path, name: str) -> bool:
+    """True when the set ``name`` is the current set of ``folder``."""
+    try:
+        current = os.readlink(folder / CURRENT)  # noqa: PTH115 - the link text
+    except OSError:
+        return False
+    return current == name and (folder / name).is_dir()
+
+
+def write_set(folder: Path, files: Mapping[str, str]) -> str:
     """Write ``files`` (text by relative path) as the new set of ``folder``.
+    Return the name of the directory of the set.
 
     The set goes into a new ``.gen-*`` directory. An atomic rename of the
     symlink ``.data`` then makes it current. Each top-level name is a
@@ -392,6 +419,7 @@ def write_set(folder: Path, files: Mapping[str, str]) -> None:
         if not path.is_symlink() or os.readlink(path) != target:  # noqa: PTH115
             _link(folder, name, target)
     _clean(folder)
+    return new.name
 
 
 def _mkdir(path: Path) -> None:
