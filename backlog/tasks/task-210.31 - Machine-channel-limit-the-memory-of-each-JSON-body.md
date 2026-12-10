@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-10 12:43'
-updated_date: '2026-12-10 17:48'
+updated_date: '2026-12-10 17:53'
 labels:
   - machine
   - security
@@ -82,4 +82,6 @@ Second fix round after the second review (branch machine-json-limits, main merge
 - S2: the default of machine.held_mib is a sixth of the host memory above 1 GiB, from 128 to 512 MiB. A lower cgroup limit counts. The smallest supported host has 2 GiB (calculated, not measured).
 - N1: test_the_limits_of_an_open_channel checks the 16 WebSocket connections. N2: section 18.6 and the fragment are correct now.
 - Decision: a stop of up to 0.68 s for one string of 31 MiB is accepted (section 18.6).
+
+Correction (lead, 2026-12-10): the stop of up to 0.68 s for one string of 31 MiB is not accepted for good, because it delays the events of all agents. It is a known limit in section 18.6. TASK-210.35 will fix it.
 <!-- SECTION:NOTES:END -->

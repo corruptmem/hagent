@@ -3347,9 +3347,10 @@ option for each one:
 
   One string still stops the event loop for the time of its parse or its
   dump, because Python holds the interpreter lock for one string. The longest
-  measured stop for one string is 0.68 s, for 31 MiB of DEL. This stop is
-  accepted (decision of 2026-12-10). One large text of the app is in the parse
-  at a time, so the stops of many agents do not add up in one stop.
+  measured stop for one string is 0.68 s, for 31 MiB of DEL. This is a
+  known limit: the stop delays the events of all agents. TASK-210.35 will fix
+  it. One large text of the app is in the parse at a time, so the stops of many
+  agents do not add up in one stop.
 
   aiohttp gives no count of the bytes of an unfinished WebSocket message. So
   each open HA WebSocket holds 4 MiB, the size of one message, in the share of
