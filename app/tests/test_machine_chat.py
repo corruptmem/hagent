@@ -358,6 +358,55 @@ async def test_a_stop_keeps_a_chat_invocation_and_the_start_resumes_it(
     assert (record["status"], record["result"]) == ("ok", "Yes."), record
 
 
+async def test_an_operator_cancel_ends_a_queued_item(env: Env) -> None:
+    """A cancel ends the queued item of the invocation: the agent never
+    reads it. A leased item stays: the agent has it already."""
+    agent = await env.machine_agent()
+    leased = await env.submit(_chat(agent.id, "first"))
+    (item,) = await env.read(agent.id, wait=5)
+    queued = await env.submit(_chat(agent.id, "second"))
+
+    async def has_item(invocation_id: str) -> bool:
+        rows = await env.db(
+            "SELECT 1 FROM machine_inbox WHERE invocation_id = ?", invocation_id
+        )
+        return bool(rows)
+
+    for _ in range(200):
+        if await has_item(queued.invocation_id):
+            break
+        await asyncio.sleep(0.05)
+    assert await env.router.cancel(queued.invocation_id)
+    assert (await _result(queued)).status == "cancelled"
+    (row,) = await env.db(
+        "SELECT state, json_extract(data, '$.ended_by') AS ended_by"
+        " FROM machine_inbox WHERE invocation_id = ?",
+        queued.invocation_id,
+    )
+    assert (row["state"], row["ended_by"]) == ("expired", "cancel")
+    assert await env.read(agent.id) == []
+
+    assert await env.router.cancel(leased.invocation_id)
+    assert (await _result(leased)).status == "cancelled"
+    _, body = await env.call(agent.id, "GET", f"/inbox/{item['id']}")
+    assert body["state"] == "leased"
+
+
+async def test_a_watch_of_an_item_that_ended_gives_its_end_at_once(
+    env: Env,
+) -> None:
+    """``Inbox.watch`` reads the item again after the waiter is in: an end
+    between the put and the wait is never lost."""
+    agent = await env.machine_agent()
+    inbox = env.machine.inbox
+    assert inbox is not None
+    put = await inbox.put(agent.id, "wake", "app", "x", {})
+    assert put.item is not None
+    await inbox.ack(agent.id, [put.item.id])
+    ended = await asyncio.wait_for(await inbox.watch(put.item), 5)
+    assert ended.state == "acked"
+
+
 async def test_items_stay_across_a_restart_of_the_inbox(env: Env) -> None:
     agent = await env.machine_agent()
     await env.submit(_chat(agent.id, "persist"))
@@ -450,6 +499,21 @@ async def test_a_draft_grows_and_ends_final(env: Env) -> None:
     entries = (await response.json())["entries"]
     assert [e["type"] for e in entries] == ["step", "message"]
     assert entries[1]["text"] == "Checking the hall."
+
+
+async def test_a_cut_draft_leaves_no_rate_entry(env: Env) -> None:
+    """A draft that the app cuts takes no more PATCH: its entry of the
+    change rate goes with the cut."""
+    agent = await env.machine_agent()
+    draft = await env.post(agent.id, {"draft": True, "text": "Checking"})
+    path = f"/messages/{draft['id']}"
+    status, _ = await env.call(agent.id, "PATCH", path, {"append": " more"})
+    assert status == 200
+    messages = env.machine.messages
+    assert messages is not None
+    assert draft["id"] in messages._draft_events
+    assert await messages.cut_drafts(agent.id) == 1
+    assert draft["id"] not in messages._draft_events
 
 
 async def test_a_question_is_a_pin_and_the_answer_is_an_item(env: Env) -> None:

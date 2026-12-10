@@ -38,7 +38,14 @@ export interface MachineMessageEntry {
   choices?: MachineChoice[] | null;
   question?: {
     state: "open" | "answered" | "expired" | "withdrawn";
-    answer: { choice?: MachineChoice; text?: string | null } | null;
+    /** `choice` is the ID of the chosen choice (design-machine 5.7.1):
+     * look up its label in `choices`. */
+    answer: {
+      choice?: string;
+      text?: string | null;
+      user_id?: string | null;
+      at?: string;
+    } | null;
   } | null;
   pin?: { id: string; open: boolean } | null;
   turn?: MachineTurn;

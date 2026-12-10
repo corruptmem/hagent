@@ -259,9 +259,7 @@ function EntryRow({
           ) : (
             <p className="muted">
               {QUESTION_STATE[entry.question.state]}
-              {entry.question.answer?.choice
-                ? `: ${entry.question.answer.choice.label}`
-                : ""}
+              {answerLabel(entry)}
             </p>
           )
         ) : null}
@@ -327,4 +325,12 @@ function Question({
       />
     </div>
   );
+}
+
+/** The label of the answer of a question, from the choice ID. */
+function answerLabel(entry: MachineMessageEntry): string {
+  const chosen = entry.question?.answer?.choice;
+  if (!chosen) return "";
+  const found = entry.choices?.find((c) => c.id === chosen);
+  return `: ${found?.label ?? chosen}`;
 }

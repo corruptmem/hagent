@@ -307,6 +307,15 @@ class MachineHarness(BaseHarness):
         in the inbox, and the next start resumes the wait (``resumes``)."""
         return run.request.source == "chat"
 
+    async def cancelled(self, run: HarnessRun) -> None:
+        """The operator cancelled the invocation: a queued item ends, so the
+        agent never does the work. A leased item stays: the agent has it
+        already."""
+        delivery = self._runtime.delivery()
+        if delivery is None:
+            return
+        await delivery.inbox.cancel(run.agent.id, run.invocation_id)
+
     async def run(  # noqa: PLR0911, PLR0912 - one end for each item state
         self, run: HarnessRun
     ) -> InvocationResult:

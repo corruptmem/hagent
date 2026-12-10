@@ -689,6 +689,30 @@ class Inbox:
         self._changed(agent_id, "acked")
         return item
 
+    async def cancel(self, agent_id: str, invocation_id: str) -> Item | None:
+        """End the ``queued`` item of a cancelled invocation as
+        ``expired``, with ``data.ended_by`` ``cancel``: the agent never
+        reads it. A leased item stays: the agent has it already. Return
+        the ended item, or ``None``."""
+        now = iso(self.now())
+
+        def run(conn: sqlite3.Connection) -> Item | None:
+            with transaction(conn):
+                row = conn.execute(
+                    "UPDATE machine_inbox SET state = 'expired', updated_at = ?,"
+                    " ended_at = ?, data = json_set(data, '$.ended_by', 'cancel')"
+                    " WHERE agent_id = ? AND invocation_id = ? AND state = 'queued'"
+                    " RETURNING id",
+                    (now, now, agent_id, invocation_id),
+                ).fetchone()
+                return None if row is None else _get(conn, agent_id, int(row[0]))
+
+        item = await self._db.run(run)
+        if item is not None:
+            self._ended([item])
+            self._changed(agent_id, "ended")
+        return item
+
     async def get(self, agent_id: str, ident: str) -> Item | None:
         return await self._db.run(lambda c: get_item(c, agent_id, ident))
 

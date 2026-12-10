@@ -122,6 +122,36 @@ describe("the chat of a machine agent (TASK-210.16)", () => {
     expect(within(list).getByText("The hall is humid.")).toBeVisible();
   });
 
+  it("shows the label of the choice of an answered question", async () => {
+    const answered = page();
+    const question = answered.entries[0];
+    if (question?.type !== "message") throw new Error("no question");
+    question.question = {
+      state: "answered",
+      answer: { choice: "no", text: null, user_id: null, at: "x" },
+    };
+    question.pin = { id: "p1", open: false };
+    fakeApi((call) => {
+      const path = call.path.split("?")[0] ?? "";
+      if (call.method === "GET" && path === `/api/agents/${AGENT_ID}`) {
+        const agent = makeAgent();
+        return {
+          status: 200,
+          body: {
+            ...agent,
+            definition: { ...agent.definition, kind: "machine" },
+          },
+        };
+      }
+      if (call.method === "GET" && path === `${BASE}/chat`)
+        return { status: 200, body: answered };
+      return undefined;
+    });
+    renderApp(`/agents/${AGENT_ID}/chat`);
+    const list = await screen.findByRole("list", { name: "Chat history" });
+    expect(await within(list).findByText("Answered: No")).toBeVisible();
+  });
+
   it("answers a question and sends a message", async () => {
     const { calls } = machineApp();
     renderApp(`/agents/${AGENT_ID}/chat`);

@@ -983,12 +983,12 @@ class Messages:
         now = iso(now_dt)
         idle = iso(now_dt - DRAFT_IDLE)
 
-        def run(conn: sqlite3.Connection) -> list[str]:
+        def run(conn: sqlite3.Connection) -> list[sqlite3.Row]:
             with transaction(conn):
                 if agent_id is None:
                     rows = conn.execute(
-                        "SELECT agent_id FROM machine_messages WHERE state = 'draft'"
-                        " AND updated_at <= ?",
+                        "SELECT id, agent_id FROM machine_messages"
+                        " WHERE state = 'draft' AND updated_at <= ?",
                         (idle,),
                     ).fetchall()
                     conn.execute(
@@ -998,8 +998,8 @@ class Messages:
                     )
                 else:
                     rows = conn.execute(
-                        "SELECT agent_id FROM machine_messages WHERE state = 'draft'"
-                        " AND agent_id = ?",
+                        "SELECT id, agent_id FROM machine_messages"
+                        " WHERE state = 'draft' AND agent_id = ?",
                         (agent_id,),
                     ).fetchall()
                     conn.execute(
@@ -1007,12 +1007,15 @@ class Messages:
                         " WHERE state = 'draft' AND agent_id = ?",
                         (now, agent_id),
                     )
-                return [r[0] for r in rows]
+                return rows
 
-        agents = await self._db.run(run)
-        for found in set(agents):
+        rows = await self._db.run(run)
+        for row in rows:
+            # A cut draft takes no more PATCH: its rate entry goes.
+            self._draft_events.pop(post_id(row["id"]), None)
+        for found in {r["agent_id"] for r in rows}:
             self._changed(found, "cut")
-        return len(agents)
+        return len(rows)
 
     async def expire_questions(self) -> int:
         """Expire the open questions past ``expires_at``: unpin by the app
