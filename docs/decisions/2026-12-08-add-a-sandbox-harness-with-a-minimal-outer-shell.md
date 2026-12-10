@@ -160,6 +160,12 @@ Accepted costs:
   decisions: the app uses the Incus admin socket with an allowlist;
   containers only for now.
 
+- 2026-12-10: ADR 2026-12-10 "Split the machine channel into messages,
+  harness requests and traces" replaces AG-UI. The `/ui/...` row, the
+  `agui` port and the AG-UI choice of the default agent no longer apply.
+  The agent reads an inbox and posts messages, makes harness requests,
+  and sends OpenTelemetry traces.
+
 - ADR 2026-12-08 "Host several agent harnesses behind one surface".
 - ADR 2026-12-08 "Run hagent on a dedicated VM next to HA".
 - ADR 2026-11-24 "Let peer agents send asynchronous messages" (A2A

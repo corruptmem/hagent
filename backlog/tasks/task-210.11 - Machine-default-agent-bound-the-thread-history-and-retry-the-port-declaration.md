@@ -4,6 +4,7 @@ title: 'Machine default agent: bound the thread history and retry the port decla
 status: To Do
 assignee: []
 created_date: '2026-12-09 23:17'
+updated_date: '2026-12-10 01:39'
 labels:
   - machine
 dependencies: []
@@ -23,3 +24,9 @@ From the TASK-210.8 review. L2: the default agent sends the full thread history 
 - [ ] #1 A long thread stays under a configured history size (test)
 - [ ] #2 A transient 4xx at start is retried and the port is declared (test)
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+2026-12-10: TASK-210.19 rewrites the default agent without AG-UI and covers this task where it still applies.
+<!-- SECTION:NOTES:END -->

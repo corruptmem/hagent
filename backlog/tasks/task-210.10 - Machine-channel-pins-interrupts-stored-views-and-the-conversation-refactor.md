@@ -4,7 +4,7 @@ title: 'Machine channel: pins, interrupts, stored views and the conversation ref
 status: To Do
 assignee: []
 created_date: '2026-12-09 10:24'
-updated_date: '2026-12-09 12:03'
+updated_date: '2026-12-10 01:39'
 labels:
   - machine
   - frontend
@@ -38,4 +38,6 @@ Follow-up of TASK-210.5. TASK-210.5 delivered chat over AG-UI, agent-started run
 
 <!-- SECTION:NOTES:BEGIN -->
 TASK-210.5 fix round (review S1-S5, B1, B2) left the nits above for this task: the head regex, the origin_host comment, delete_all and the proxy device of a deleted port, the quadratic stream_lines, the SystemRow label, a cancellation test, the CI browser test decision and retention for live machine agents. Done in 210.5: stop() clears origins, a duplicate run ID gives bad_request, the missing idle read timeout is a documented choice, WebRTC and the Pydantic AI version are notes in design 9.1.
+
+2026-12-10: ADR 2026-12-10 (split the machine channel) removes AG-UI. AC #1 (pins), AC #2 (interrupts) and AC #5 (busy retry) move to TASK-210.16 or no longer apply. AC #3/#4 (MCP Apps views) wait for a later decision on the view carrier. AC #9 items on machine/agui.py and the AG-UI run view no longer apply once TASK-210.16 removes that code. AC #6, #7, #8 and the other AC #9 items still apply.
 <!-- SECTION:NOTES:END -->

@@ -146,12 +146,16 @@ When Incus stops or restarts after the app start:
   available, and each machine operation fails until Incus answers again.
 - When `incus-startup.service` stops while Incus runs, Incus stops each
   machine. A restart of `incus.socket` (for example at a package update)
-  stops this unit, because the unit requires the socket. The app does not
-  start the machines again. After such a restart, restart the app
-  (`sudo systemctl restart hagent`): the app then starts each enabled
-  machine.
+  stops this unit, because the unit requires the socket. The app starts a
+  stopped machine again only at the next invocation of its agent, for
+  example a chat message. Until then, the agent does no work of its own.
+  After such a restart, restart the app (`sudo systemctl restart
+  hagent`): the app then starts each enabled machine at once.
 - When Incus was down at the app start, the machine harness stays
   unavailable. Restart the app when Incus answers again.
+- When Incus answered at the app start but had not mounted the pool yet,
+  the app does not see the pool. Each export of a version then answers
+  `export_unavailable`. Restart the app.
 
 If you set `incus_socket`, `pool` or `pool_dir`, or change `root_dir`,
 change the drop-in to the same paths.
