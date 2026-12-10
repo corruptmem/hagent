@@ -6,6 +6,7 @@ title: >-
 status: To Do
 assignee: []
 created_date: '2026-12-10 22:43'
+updated_date: '2026-12-10 22:44'
 labels:
   - machine
 dependencies: []
@@ -27,3 +28,9 @@ Found on the VM on 2026-12-10 with the real Incus tests, image 4. A process in t
 - [ ] #3 When the app cannot repair a full machine, the operator sees the cause and the next step
 - [ ] #4 A systemd timer with OnStartupSec that an agent made runs after each restart of the machine; 10 runs in a row on the VM pass
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+2026-12-10 lead, correction of the description: the timer test failed in 3 of 4 full runs where the agent set the timer, not 3 of 5.
+<!-- SECTION:NOTES:END -->
