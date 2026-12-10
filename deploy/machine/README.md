@@ -107,7 +107,25 @@ container, because Incus reads each path as a host path.
 ## 5. Give the app container the socket and the directory
 
 Copy `hagent.container.d-machine.conf` from this folder to
-`/etc/containers/systemd/hagent.container.d/machine.conf`. Then:
+`/etc/containers/systemd/hagent.container.d/machine.conf`.
+
+Then publish the view ports. A view is the MCP Apps view of a machine
+agent (TASK-210.5). The app gives each machine agent one listener port
+from `machine.origin_port_first` to `machine.origin_port_last` (default
+18000 to 18999). The browser opens the view on that port, at the host
+name of the UI. The drop-in has this line as a comment only, because it
+needs the LAN address of the host. Add it to `publish.conf` (standalone
+README, step 4.5), with the same address as the UI port:
+
+```sh
+printf 'PublishPort=<LAN address>:18000-18999:18000-18999\n' \
+  | sudo tee -a /etc/containers/systemd/hagent.container.d/publish.conf
+```
+
+Without this line, the app runs, but the machine screen shows no view.
+Do not publish the range on `0.0.0.0`.
+
+Then:
 
 ```sh
 sudo systemctl daemon-reload
