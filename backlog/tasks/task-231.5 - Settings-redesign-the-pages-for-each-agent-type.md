@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-10 02:51'
-updated_date: '2026-12-10 10:34'
+updated_date: '2026-12-10 10:50'
 labels:
   - frontend
   - app
@@ -55,4 +55,6 @@ Lead decision on acceptance criterion 3: Machine keeps the Models page, so the c
 Fix round after the review. S1: an allowed-models entry with no '/' must start with '*', in the app and in the UI. The app now refuses gpt-6*, claude-*, openai:gpt-6-* and openai*. The UI still changes openai:gpt-6-* to openai/gpt-6-*. Each entry that an older version stored stays valid, and the read path does not check the pattern.
 N1: a number that equals the default stores null. N2: Dimensions refuses a value that is not a positive whole number, and Save stays off. N3: the refusal fallback controls are disabled during a save. N4: docs/api.md says which texts count for no kind.
 Checks of the fix round: ruff, ruff format and strict mypy on the changed app files; test_allowed_models.py (41 tests); npm run check (726 tests). The new tests fail without the fixes.
+
+2026-12-10: merged into main (76f69f44). Full check green except one flaky machine test from TASK-210.16 (race with the upkeep prune, fixed on main). Not deployed.
 <!-- SECTION:NOTES:END -->
