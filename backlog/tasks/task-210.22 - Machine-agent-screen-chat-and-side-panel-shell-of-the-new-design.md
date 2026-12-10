@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-10 02:50'
-updated_date: '2026-12-10 22:39'
+updated_date: '2026-12-10 22:43'
 labels:
   - machine
   - frontend
@@ -59,4 +59,6 @@ Two commands of the old list are gone for a machine agent: /knowledge (it has no
 Checks: `npm run check` passed with 803 tests. The touched Python tests and the structure tests passed (83). ruff and mypy passed on the changed files. Screenshots at 390 px and 1440 px, light and dark, were compared with the board.
 
 A critical message shows red only when the definition has `machine.notify_critical`. This is true for the pin, the pins button and the card in the chat. Without the permission, an agent cannot make the screen red.
+
+2026-12-10 lead: looked at the screenshots, merged into main. For the look task (TASK-231.7): the Reply button of a critical card is amber and not red; the controls of the message box wrap on a phone.
 <!-- SECTION:NOTES:END -->
