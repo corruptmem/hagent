@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-10 16:16'
-updated_date: '2026-12-10 17:52'
+updated_date: '2026-12-10 18:57'
 labels:
   - machine
 dependencies: []
@@ -26,11 +26,11 @@ TASK-210.19 AC 2 on the VM (2026-12-10, gpt-5-mini, agent 'Machine AC2 210.19', 
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 A turn caused by a request decision, a trigger or a wake that ends with text for the operator posts it; a test covers the request_decision case
+- [x] #1 A turn caused by a request decision, a trigger or a wake that ends with text for the operator posts it; a test covers the request_decision case
 - [ ] #2 A definition_changed wake posts nothing unless the agent has something to tell the operator (test)
-- [ ] #3 The meaning of the field instructions for a machine agent is decided and the UI and the wake follow it
-- [ ] #4 The chat timeline shows the cost and the model calls of a machine turn
-- [ ] #5 HA calls from shell commands of a turn count under that turn when they use curl or hagent_machine; section 18.7 states that another HTTP client must send the header itself
+- [x] #3 The meaning of the field instructions for a machine agent is decided and the UI and the wake follow it
+- [x] #4 The chat timeline shows the cost and the model calls of a machine turn
+- [x] #5 HA calls from shell commands of a turn count under that turn when they use curl or hagent_machine; section 18.7 states that another HTTP client must send the header itself
 <!-- AC:END -->
 
 ## Implementation Plan
@@ -67,4 +67,8 @@ Fix round after the review (branch machine-agent-findings, not merged, not deplo
 - Nits: concurrency, on_failure and machine wake nobody, because the agent cannot see them. An empty response ends a turn silently when nobody waits. The shell tool keeps a curlrc in XDG_CONFIG_HOME or ~/.config. A test has a peer item.
 
 2026-12-10 lead: the old AC 4 named each shell command. The lead accepted the limit of the review (finding 5) and replaced the text. Merged into main.
+
+2026-12-10 VM release (main 847a07c7, app 0.6.0, image 3, fingerprint d9a7b0c87ab8, alias moved, image 2 kept as hagent-default-v2; data copy /var/lib/hagent.bak-20261210-pre21031; both machines updated). With gpt-5-mini: a request for sensor.sun_next_rising, approved, and the decision turn posted the state one time (AC 1). A change of only 'instructions' gave no wake (AC 3). The timeline shows cost and model calls (AC 4). A read with curl gave ha_calls 1 (AC 5). The update itself woke no agent.
+AC 2 fails: a brief change that needs no work gave 2 messages. A new prompt gave 2 silent of 4. A trial with the tools tell_operator and end_silently gave one turn with 7 post_message calls, each with a notice. The VM has no notice target, so no phone got one, but the app said 'sent'. Next: branch machine-quiet-end, one way to the chat in a turn that nobody waits for. The test agent is off.
+Incus note: 'incus snapshot create' reads stdin in a script; use </dev/null.
 <!-- SECTION:NOTES:END -->
