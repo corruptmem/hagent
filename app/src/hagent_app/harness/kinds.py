@@ -132,6 +132,47 @@ CODE = HarnessDescriptor(
 )
 
 
+# The rows of the definition view of a machine agent (TASK-210.13): the
+# definition fields that the machine path reads, and who reads each one.
+# The operator instructions have their own control, not a row.
+MACHINE_SHOWN_FIELDS = (
+    # The router picks the harness by the kind; GET /self names both.
+    "name",
+    "kind",
+    # GET /self lists the chat model first; the default agent takes it.
+    "models.chat",
+    # The HA path of the channel resolves the scope (``agent_scope``).
+    "tools.ha.level",
+    "tools.ha.scope.all",
+    "tools.ha.scope.entities",
+    "tools.ha.scope.devices",
+    "tools.ha.scope.areas",
+    "tools.ha.scope.floors",
+    "tools.ha.scope.labels",
+    "tools.ha.scope.domains",
+    "tools.ha.services",
+    "inputs.entities",
+    "inputs.devices",
+    "outputs",
+    # GET /self lists the peers; the peer checks read the limits of the
+    # receiver.
+    "peers.send_to",
+    "peers.accept_from",
+    "peers.max_depth",
+    "peers.max_per_hour",
+    # The meter reads the daily budget for each model call of the channel.
+    "budget.daily_usd",
+    # The router reads the queue settings and the on-failure result.
+    "concurrency.mode",
+    "concurrency.queue_size",
+    "concurrency.coalesce",
+    "concurrency.coalesce_sources",
+    "concurrency.coalesce_max_changes",
+    "on_failure.mode",
+    "on_failure.value",
+)
+
+
 def _machine_prerequisite(config: Any) -> str | None:
     """The availability check of the machine harness (design-machine
     section 14). The import is late, so that this module stays a leaf."""
@@ -148,17 +189,18 @@ MACHINE = HarnessDescriptor(
     kind="machine",
     title="Machine",
     features=frozenset(),
-    # The machine keeps the runtime settings in its definition: it has no
-    # agent.toml (TASK-82.2).
-    definition_fields=frozenset({"operator_instructions", *RUNTIME_FIELDS}),
-    # The common fields that the outer shell does not read: the machine
-    # runs its own loop, tools and memory.
-    hidden_fields=(
-        *CODE.hidden_fields,
-        "sandbox",
-        "turns",
-        "assist",
-    ),
+    # The machine has no agent.toml (TASK-82.2). It keeps the runtime
+    # settings that the surface applies to it in its definition: the
+    # router reads ``concurrency`` and ``on_failure`` for each agent. The
+    # machine creates no schedules, makes no model call through the app
+    # models and has no tool results, so it does not take ``scheduling``,
+    # ``models.cache_lifetime`` or ``tool_results`` (TASK-210.13).
+    definition_fields=frozenset({"operator_instructions", "concurrency", "on_failure"}),
+    # The definition view shows only the fields that the machine path reads
+    # (TASK-210.13). The machine runs its own loop, tools and memory, so
+    # most common fields do not apply. ``test_machine_fields.py`` proves
+    # that the machine path reads each one.
+    shown_fields=MACHINE_SHOWN_FIELDS,
     new_agent_order=0,
     prerequisite=_machine_prerequisite,
     # The harness settings of machine agents (TASK-208.4): the budgets and

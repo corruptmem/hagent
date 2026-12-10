@@ -15,6 +15,7 @@ from hagent_app.harness.descriptor import (
     DescriptorRegistry,
     HarnessDescriptor,
 )
+from hagent_app.harness.kinds import MACHINE_SHOWN_FIELDS
 from test_agents_api import Api, api  # noqa: F401 - the fixture
 
 # The configuration of an HA app install (no machines).
@@ -70,8 +71,18 @@ async def test_the_route_lists_each_harness(api: Api) -> None:  # noqa: F811
     assert code["unavailable_reason"] is None
     machine = by_kind["machine"]
     assert machine["new_agent_order"] < code["new_agent_order"]
-    # The machine has no agent.toml: it keeps the runtime settings.
-    assert machine["definition_fields"] == sorted(["operator_instructions", *runtime])
+    # The machine has no agent.toml: it keeps the runtime settings that the
+    # router reads for it (TASK-210.13).
+    assert machine["definition_fields"] == [
+        "concurrency",
+        "on_failure",
+        "operator_instructions",
+    ]
+    # TASK-210.13: only the machine has a whitelist of the definition view.
+    assert machine["shown_fields"] == list(MACHINE_SHOWN_FIELDS)
+    assert machine["hidden_fields"] == []
+    assert code["shown_fields"] is None
+    assert pipeline["shown_fields"] is None
     assert "conversation" not in machine["features"]
 
 

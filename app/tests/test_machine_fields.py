@@ -1,0 +1,360 @@
+"""TASK-210.13: the definition view of a machine agent shows only the fields
+that the machine path reads.
+
+``MACHINE.shown_fields`` is the whitelist of the view. For each path in
+it, a probe gives two machine agents two values of the field and reads
+what the machine path sees: ``GET /self``, ``GET /self/scope``, the
+router, the meter or the peer checks. The values must differ. A new path
+with no probe fails ``test_each_shown_field_has_a_probe``.
+"""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+import uuid
+from collections.abc import AsyncIterator, Awaitable, Callable
+from pathlib import Path
+from typing import Any, cast
+
+import pytest
+from hagent_app.agents import Agent, AgentDefinition
+from hagent_app.harness.kinds import CODE, MACHINE, PIPELINE
+from hagent_app.peers.service import PeerError
+from hagent_app.providers.service import _definition_budgets
+from hagent_app.router import InvocationRequest
+from hagent_app.router import store as router_store
+from hagent_app.router.component import _Lane, _set_merge, fallback_result
+from hagent_app.router.models import InvocationResult
+from helpers.home import DEV_BEDROOM
+from helpers.wait import wait_until
+from test_machine_harness import (
+    RELAY_MODELS,
+    Env,
+    _env,
+    _get,
+    _self,
+    _status,
+)
+
+type Pair = tuple[Any, Any]
+type Probe = Callable[[Env], Awaitable[Pair]]
+
+
+@pytest.fixture
+async def env(tmp_path: Path) -> AsyncIterator[Env]:
+    async for item in _env(tmp_path, available=True, models=RELAY_MODELS):
+        yield item
+
+
+async def _machine(env: Env, **changes: Any) -> Agent:
+    """A machine agent with ``changes``, with its machine running."""
+    agent = await env.h.agent(kind="machine", **changes)
+    await wait_until(lambda: _status(env, agent.id) == "Running")
+    return agent
+
+
+def _sock(env: Env, agent: Agent) -> Path:
+    return env.root / "channels" / f"hagent-{agent.id}" / "hagent.sock"
+
+
+async def _update(env: Env, agent: Agent, **changes: Any) -> Agent:
+    """``agent`` with nested ``changes`` (``peers__accept_from=...``)."""
+    data = agent.definition.to_data()
+    for key, value in changes.items():
+        target = data
+        *parents, last = key.split("__")
+        for part in parents:
+            target = target.setdefault(part, {})
+        target[last] = value
+    return await env.h.agents.update(
+        agent.id, AgentDefinition.from_json(json.dumps(data))
+    )
+
+
+def _facts(key: str, *path: str | int) -> Callable[[Env, Agent], Awaitable[Any]]:
+    """Read ``key`` (and ``path`` below it) of ``GET /self``."""
+
+    async def read(env: Env, agent: Agent) -> Any:
+        value = (await _self(_sock(env, agent)))[key]
+        for part in path:
+            value = value[part]
+        return value
+
+    return read
+
+
+def _scope(key: str) -> Callable[[Env, Agent], Awaitable[Any]]:
+    """Read ``key`` of ``GET /self/scope``: the scope of the HA path."""
+
+    async def read(env: Env, agent: Agent) -> Any:
+        status, data = await _get(_sock(env, agent), "/self/scope")
+        assert status == 200
+        return data[key]
+
+    return read
+
+
+def _pair(
+    base: dict[str, Any],
+    changed: dict[str, Any],
+    observe: Callable[[Env, Agent], Awaitable[Any]],
+) -> Probe:
+    """A probe: one machine agent with ``base``, one with ``base`` and
+    ``changed``, and what the machine path reads for each."""
+
+    async def probe(env: Env) -> Pair:
+        first = await _machine(env, **base)
+        second = await _machine(env, **{**base, **changed})
+        return await observe(env, first), await observe(env, second)
+
+    return probe
+
+
+async def _harness_of(env: Env, agent: Agent) -> str:
+    found = env.router.harnesses.find(agent)
+    return type(found).__name__
+
+
+async def _kind(env: Env) -> Pair:
+    machine = await _machine(env)
+    other = await env.h.agent(kind=PIPELINE.kind)
+    return await _harness_of(env, machine), await _harness_of(env, other)
+
+
+async def _budget(env: Env) -> Pair:
+    lookup = _definition_budgets(env.ctx)
+    first = await env.h.agent(kind="machine", budget__daily_usd=0.25)
+    second = await env.h.agent(kind="machine", budget__daily_usd=0.75)
+    return await lookup(first.id), await lookup(second.id)
+
+
+def _request(agent: Agent) -> InvocationRequest:
+    return InvocationRequest(agent.id, "event", caller={"subscription_id": "s1"})
+
+
+def _queue(**concurrency: Any) -> Probe:
+    """The concurrency mode and queue size of the router for the agent."""
+
+    async def probe(env: Env) -> Pair:
+        first = await env.h.agent(kind="machine")
+        second = await env.h.agent(kind="machine", concurrency=concurrency)
+        return tuple(  # type: ignore[return-value]
+            env.router._mode(a, _request(a)) for a in (first, second)
+        )
+
+    return probe
+
+
+def _merge(**concurrency: Any) -> Probe:
+    """The merge settings of the lane of an event of the agent."""
+
+    def lane_of(agent: Agent) -> tuple[frozenset[str], int]:
+        lane = _Lane("k")
+        _set_merge(lane, agent, _request(agent), "queued")
+        return lane.coalesce, lane.max_changes
+
+    async def probe(env: Env) -> Pair:
+        first = await env.h.agent(kind="machine")
+        second = await env.h.agent(kind="machine", concurrency=concurrency)
+        return lane_of(first), lane_of(second)
+
+    return probe
+
+
+def _on_failure(base: dict[str, Any], changed: dict[str, Any]) -> Probe:
+    """The result of the router when a machine invocation falls back
+    (``machine_busy``, design-machine section 7.2)."""
+
+    async def result(env: Env, on_failure: dict[str, Any]) -> tuple[str, Any]:
+        agent = await env.h.agent(kind="machine", on_failure=on_failure)
+        request = _request(agent)
+        done = await fallback_result(
+            env.h.db,
+            InvocationResult(uuid.uuid4().hex, agent.id, "error"),
+            request,
+            agent.definition,
+            "runtime_unavailable",
+        )
+        return done.status, done.result
+
+    async def probe(env: Env) -> Pair:
+        return await result(env, base), await result(env, {**base, **changed})
+
+    return probe
+
+
+async def _peer_row(env: Env, sender: Agent, receiver: Agent) -> str:
+    """A peer invocation of ``receiver`` from ``sender`` at depth 1, now."""
+    request = InvocationRequest(
+        receiver.id,
+        "peer",
+        text="x",
+        caller={"peer": {"agent_id": sender.id, "agent_name": sender.name, "depth": 1}},
+    )
+    invocation_id = uuid.uuid4().hex
+
+    def run(conn: sqlite3.Connection) -> None:
+        router_store.insert(conn, invocation_id, request, status="ok")
+
+    await env.h.db.run(run)
+    return invocation_id
+
+
+class _Rows:
+    """The invocation rows as the peer service reads them (``get``)."""
+
+    def __init__(self, env: Env) -> None:
+        self._env = env
+
+    async def get(self, invocation_id: str) -> dict[str, Any] | None:
+        found: dict[str, Any] | None = await self._env.h.db.run(
+            lambda c: router_store.get(c, invocation_id)
+        )
+        return found
+
+
+def _peer_limit(field: str, value: int) -> Probe:
+    """The peer check of a message to a machine agent: the limits of the
+    receiver apply (``peers.max_depth``, ``peers.max_per_hour``)."""
+
+    async def outcome(
+        env: Env, sender: Agent, receiver: Agent, invocation_id: str
+    ) -> str:
+        assert env.h.peers is not None
+        try:
+            await env.h.peers.service.check(sender, receiver.id, invocation_id)
+        except PeerError as err:
+            return err.code
+        return "ok"
+
+    async def probe(env: Env) -> Pair:
+        assert env.h.peers is not None
+        env.h.peers.service.use_router(cast("Any", _Rows(env)))
+        sender = await env.h.agent(kind=PIPELINE.kind, tools__peer=True)
+        first = await env.h.agent(kind="machine", peers__accept_from=[sender.id])
+        second = await env.h.agent(
+            kind="machine",
+            peers={"accept_from": [sender.id], field: value},
+        )
+        sender = await _update(env, sender, peers__send_to=[first.id, second.id])
+        # One message of the sender to each receiver in this hour, and an
+        # invocation of the sender at depth 1.
+        await _peer_row(env, sender, first)
+        await _peer_row(env, sender, second)
+        started = await _peer_row(env, first, sender)
+        return (
+            await outcome(env, sender, first, started),
+            await outcome(env, sender, second, started),
+        )
+
+    return probe
+
+
+async def _peer_list(env: Env, field: str) -> Pair:
+    other = await env.h.agent(kind=PIPELINE.kind, tools__peer=True)
+    first = await _machine(env)
+    second = await _machine(env, peers={field: [other.id]})
+    read = _facts("peers", field)
+    return await read(env, first), await read(env, second)
+
+
+async def _send_to(env: Env) -> Pair:
+    return await _peer_list(env, "send_to")
+
+
+async def _accept_from(env: Env) -> Pair:
+    return await _peer_list(env, "accept_from")
+
+
+# A read scope with one entity. A scope probe adds one target to it.
+_KETTLE = {"entities": ["switch.kettle"]}
+_READ = {"tools__ha__level": "read", "tools__ha__scope": _KETTLE}
+
+
+def _target(**target: Any) -> dict[str, Any]:
+    return {"tools__ha__scope": {**_KETTLE, **target}}
+
+
+# One probe for each row path of the definition view of a machine agent.
+PROBES: dict[str, Probe] = {
+    "name": _pair({"name": "First"}, {"name": "Second"}, _facts("name")),
+    "kind": _kind,
+    "models.chat": _pair(
+        {},
+        {"models": {"chat": {"provider": "openai", "model": "gpt-5.2"}}},
+        _facts("models", 0),
+    ),
+    "tools.ha.level": _pair(
+        _READ, {"tools__ha__level": "control"}, _facts("ha", "level")
+    ),
+    "tools.ha.scope.all": _pair(
+        _READ, {"tools__ha__scope": {"all": True}}, _scope("read")
+    ),
+    "tools.ha.scope.entities": _pair(
+        _READ, _target(entities=["switch.kettle", "light.hall"]), _scope("read")
+    ),
+    "tools.ha.scope.devices": _pair(
+        _READ, _target(devices=[DEV_BEDROOM]), _scope("read")
+    ),
+    "tools.ha.scope.areas": _pair(_READ, _target(areas=["lounge"]), _scope("read")),
+    "tools.ha.scope.floors": _pair(_READ, _target(floors=["upstairs"]), _scope("read")),
+    "tools.ha.scope.labels": _pair(_READ, _target(labels=["quiet"]), _scope("read")),
+    "tools.ha.scope.domains": _pair(_READ, _target(domains=["lock"]), _scope("read")),
+    "tools.ha.services": _pair(
+        {**_READ, "tools__ha__level": "control"},
+        {"tools__ha__services": ["script.turn_on"]},
+        _scope("services"),
+    ),
+    "inputs.entities": _pair({}, {"inputs__entities": ["light.hall"]}, _scope("read")),
+    "inputs.devices": _pair({}, {"inputs__devices": [DEV_BEDROOM]}, _scope("read")),
+    "outputs": _pair({}, {"outputs": ["input_boolean.guest"]}, _scope("outputs")),
+    "peers.send_to": _send_to,
+    "peers.accept_from": _accept_from,
+    "peers.max_depth": _peer_limit("max_depth", 1),
+    "peers.max_per_hour": _peer_limit("max_per_hour", 1),
+    "budget.daily_usd": _budget,
+    "concurrency.mode": _queue(mode="single"),
+    "concurrency.queue_size": _queue(queue_size=3),
+    "concurrency.coalesce": _merge(coalesce=False),
+    "concurrency.coalesce_sources": _merge(coalesce_sources=["schedule"]),
+    "concurrency.coalesce_max_changes": _merge(coalesce_max_changes=20),
+    "on_failure.mode": _on_failure({"mode": "no_change"}, {"mode": "error"}),
+    "on_failure.value": _on_failure(
+        {"mode": "fixed", "value": 1}, {"mode": "fixed", "value": 2}
+    ),
+}
+
+
+def test_each_shown_field_has_a_probe() -> None:
+    assert MACHINE.shown_fields is not None
+    assert sorted(PROBES) == sorted(MACHINE.shown_fields)
+
+
+def test_the_other_harnesses_have_no_whitelist() -> None:
+    assert CODE.shown_fields is None
+    assert PIPELINE.shown_fields is None
+
+
+@pytest.mark.parametrize("path", sorted(PROBES))
+async def test_the_machine_path_reads_each_shown_field(env: Env, path: str) -> None:
+    first, second = await PROBES[path](env)
+    assert first != second, f"the machine path does not read {path}"
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "scheduling.min_interval_seconds",
+        "models.cache_lifetime",
+        "tool_results.summaries",
+        "instructions",
+        "models.chat.reasoning_effort",
+        "guardrails.max_model_calls",
+        "knowledge",
+        "tools.memory",
+    ],
+)
+def test_a_field_that_the_machine_does_not_read_is_not_shown(path: str) -> None:
+    assert MACHINE.shown_fields is not None
+    assert path not in MACHINE.shown_fields

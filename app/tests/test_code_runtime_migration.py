@@ -2,8 +2,9 @@
 (TASK-82.2, AC3).
 
 A code definition no longer holds the runtime settings: an old definition
-loads, drops them, and the next save leaves them out. A pipeline and a
-machine definition keep them. The first repository sync of an agent of an
+loads, drops them, and the next save leaves them out. A pipeline
+definition keeps them. A machine definition keeps only ``concurrency`` and
+``on_failure`` (TASK-210.13). The first repository sync of an agent of an
 older release moves the old values of ``[core]`` into ``[runtime]`` of
 ``agent.toml``, once, as an accepted app write.
 """
@@ -86,12 +87,8 @@ def test_an_old_code_definition_loads_and_the_next_save_drops_the_fields() -> No
     assert AgentDefinition.from_json(code.to_json()) == code
 
 
-@pytest.mark.parametrize("kind", ["pipeline", "machine"])
-def test_a_pipeline_and_a_machine_definition_keep_the_fields(kind: str) -> None:
-    extra: dict[str, Any] = {}
-    if kind == "machine":
-        extra = {"tool_results": OLD["tool_results"]}
-    definition = _definition(kind, **extra)
+def test_a_pipeline_definition_keeps_the_fields() -> None:
+    definition = _definition("pipeline")
     assert definition.concurrency.queue_size == 4
     assert definition.on_failure.value == 3
     assert definition.scheduling.max_schedules == 7
@@ -99,6 +96,23 @@ def test_a_pipeline_and_a_machine_definition_keep_the_fields(kind: str) -> None:
     data = definition.to_data()
     assert data["concurrency"]["mode"] == "single"
     assert data["models"]["cache_lifetime"] == "1h"
+
+
+def test_a_machine_definition_keeps_only_the_fields_the_router_reads() -> None:
+    """TASK-210.13: the router reads ``concurrency`` and ``on_failure`` of
+    a machine agent. The machine creates no schedules, has no tool results
+    and makes no call through the app models, so the other runtime fields
+    get their defaults."""
+    definition = _definition("machine", tool_results=OLD["tool_results"])
+    assert definition.concurrency.queue_size == 4
+    assert definition.on_failure.value == 3
+    assert definition.scheduling.max_schedules == 20
+    assert definition.models.cache_lifetime is None
+    data = definition.to_data()
+    assert data["concurrency"]["mode"] == "single"
+    assert "scheduling" not in data
+    assert "tool_results" not in data
+    assert "cache_lifetime" not in data["models"]
 
 
 # ------------------------------------------------------------- the rewrite
