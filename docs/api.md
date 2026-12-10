@@ -583,6 +583,10 @@ The denial codes of the read path:
 | `out_of_scope` | An entity is outside the read scope, or the call names `all` or `none`. |
 | `registry_unavailable` | The registry data is not current. |
 
+A call fails with `too_large` when its JSON text for HA has 4 MiB or more.
+The app does not send it: HA would close the connection of all agents. Each
+tool that sends a command to HA has this code.
+
 The declared target and field checks (`target_not_declared`,
 `unknown_field`) and the template check (`template`) apply too.
 
@@ -3517,7 +3521,8 @@ Returns one page of the turns, newest first.
   reason: `request_limit`, `hourly_limit`, `daily_limit`, `hourly_bytes`
   (the size of one hour), `time` (older than the retention, or more than 1
   hour in the future) or `invalid`. The reason `open_requests` counts
-  requests, not spans: the app did not read them. At most 200 rows.
+  requests, not spans: the agent had too many open trace requests, or the
+  requests of all agents held too much memory. At most 200 rows.
 - `outside` gives the model calls and the HA calls without a trace for each
   hour (UTC) of the last 24 hours. Both lists are the same on each page.
 
@@ -3869,8 +3874,9 @@ Sends one MCP request of a view to the `mcp` port of the agent, and
 returns `{"result": <the JSON-RPC result>}`. `method` is `tools/call` or
 `resources/read`; other methods give 400 `bad_request`. The audit log
 records each request (tool `view.<method>`, level `view`, origin
-`machine`). 503 `machine_busy`: the agent has no `mcp` port. 502
-`agent_error`: the port gave an error.
+`machine`). 503 `machine_busy`: the agent has no `mcp` port, or 8 requests
+to it are open. 502 `agent_error`: the port gave an error, or its answer is
+past a limit (8 MiB, 100,000 JSON values, 100 levels, 10,000 SSE events).
 
 ### Versions of a machine agent
 
@@ -7774,6 +7780,11 @@ TASK-160. The route `api/inspect/schedules` is gone (404).
   ID in `agent.toml` of a code agent, else `null`.
 - `next_due_at` is the next run of an enabled time trigger, else `null`.
 - `last_run` is for a time trigger, `last_event` for an event trigger.
+- When HA refuses the event type of a trigger, `last_event` has the outcome
+  `denied` and a `detail` that starts with `ha_refused:`. The trigger stays
+  enabled and gets no events. The app tries again at each connect to HA. The
+  answers of `self.create`, `self.update` and `self.list` then have `error`
+  with the reason in the trigger.
 - `runs` and `events` list the newest 50 trigger runs and events (design
   section 12). A run of a conversation delivery has the source `review`.
   Runs of the minimum wake-up from before TASK-160 have no `item_id`.

@@ -45,6 +45,7 @@ from hagent_agent.prompts import NEW_SCOPE, NOBODY_WAITS, prompt
 from hagent_agent.settings import Settings
 from hagent_agent.turns import Turns, starter_instructions
 from hagent_agent.worker import Worker
+from hagent_machine import ChannelError
 
 type Reply = str | list[str] | dict[str, Any] | Exception
 type Script = Callable[[list[ModelMessage], AgentInfo], Reply]
@@ -932,6 +933,21 @@ async def test_a_refused_result_gets_a_second_try(settings: Settings) -> None:
 
     await _do(settings, fake, script, item)
     assert fake.results == {item: "right"}
+
+
+async def test_a_call_that_must_arrive_tries_again_when_the_app_is_full() -> None:
+    """The requests of other agents can fill the memory of the app."""
+    refusals = [ChannelError("rate_limited", "full", 429)] * 2
+    codes = [ChannelError("conflict", "ended", 409)]
+
+    def call(errors: list[ChannelError]) -> str:
+        if errors:
+            raise errors.pop()
+        return "done"
+
+    assert await answer.must_arrive(lambda: call(refusals)) == "done"
+    with pytest.raises(ChannelError, match="conflict"):
+        await answer.must_arrive(lambda: call(codes))
 
 
 async def test_an_invocation_stops_at_its_deadline(settings: Settings) -> None:

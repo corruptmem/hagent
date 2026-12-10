@@ -4,26 +4,34 @@ response."""
 
 from __future__ import annotations
 
-import json
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable, Callable
 from typing import Any
 
 # The most bytes of one SSE event.
 MAX_EVENT_BYTES = 4 * 1024 * 1024
+# The most events of one stream. A stream answers one request.
+MAX_EVENTS = 10_000
 
 
 class SseError(ValueError):
     """A stream or an event that the reader refuses."""
 
 
-async def read_sse(lines: AsyncIterator[bytes], *, limit: int) -> AsyncIterator[Any]:
-    """The JSON data of each SSE event in ``lines``. A comment line and an
-    event without data give nothing. Raise ``SseError`` for data that is
-    not JSON, for an event over ``MAX_EVENT_BYTES`` and for a stream over
-    ``limit`` bytes."""
-    total = 0
-    data: list[bytes] = []
-    size = 0
+async def read_sse(
+    lines: AsyncIterator[bytes],
+    *,
+    limit: int,
+    parse: Callable[[bytearray], Awaitable[Any]],
+) -> AsyncIterator[Any]:
+    """The JSON data of each SSE event in ``lines``, from ``parse``. A
+    comment line and an event without data give nothing. Raise ``SseError``
+    for an event over ``MAX_EVENT_BYTES``, for more than ``MAX_EVENTS``
+    events and for a stream over ``limit`` bytes.
+
+    The lines of one event go into one buffer: an object for each short line
+    would need far more memory than its bytes."""
+    total = events = 0
+    data: bytearray | None = None
     async for raw in lines:
         total += len(raw)
         if total > limit:
@@ -31,9 +39,13 @@ async def read_sse(lines: AsyncIterator[bytes], *, limit: int) -> AsyncIterator[
             raise SseError(msg)
         line = raw.rstrip(b"\r\n")
         if not line:
-            if data:
-                yield _json(b"\n".join(data))
-            data, size = [], 0
+            if data is not None:
+                events += 1
+                if events > MAX_EVENTS:
+                    msg = f"the stream sent more than {MAX_EVENTS} events"
+                    raise SseError(msg)
+                yield await parse(data)
+            data = None
             continue
         if line.startswith(b":"):
             continue
@@ -41,13 +53,16 @@ async def read_sse(lines: AsyncIterator[bytes], *, limit: int) -> AsyncIterator[
         if name != b"data":
             continue
         value = value.removeprefix(b" ")
-        size += len(value)
-        if size > MAX_EVENT_BYTES:
+        if data is None:
+            data = bytearray()
+        else:
+            data += b"\n"
+        data += value
+        if len(data) > MAX_EVENT_BYTES:
             msg = f"one event has more than {MAX_EVENT_BYTES} bytes"
             raise SseError(msg)
-        data.append(value)
-    if data:
-        yield _json(b"\n".join(data))
+    if data is not None:
+        yield await parse(data)
 
 
 async def stream_lines(content: Any) -> AsyncIterator[bytes]:
@@ -72,11 +87,3 @@ async def stream_lines(content: Any) -> AsyncIterator[bytes]:
             raise SseError(msg)
     if buffer:
         yield bytes(buffer)
-
-
-def _json(raw: bytes) -> Any:
-    try:
-        return json.loads(raw)
-    except ValueError:
-        msg = "an SSE event holds no JSON"
-        raise SseError(msg) from None

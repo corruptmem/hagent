@@ -37,7 +37,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
-from hagent_app.ha.client import HAError
+from hagent_app.ha.client import HAError, HATooLargeError
 from hagent_app.machine.grants import HAView
 from hagent_app.tools.audit import MACHINE_ORIGIN, AuditCall
 from hagent_app.tools.base import ToolContext
@@ -338,6 +338,8 @@ class HAGateway:
     async def _command(self, message: Mapping[str, Any]) -> Any:
         try:
             return await self._s.ha.command(message)
+        except HATooLargeError as err:
+            raise HAFailure("too_large", str(err)) from None
         except (HAError, TimeoutError) as err:
             code = "ha_unavailable" if not self._s.ha.connected else "upstream_error"
             raise HAFailure(code, f"HA failed: {err}") from None
@@ -618,6 +620,8 @@ def _result(result: ToolResult) -> dict[str, Any]:
     message = result.error or code
     if code == "invalid_arguments":
         raise HAFailure("bad_request", message)
+    if code == "too_large":
+        raise HAFailure("too_large", message)
     if code in _UNAVAILABLE:
         raise HAFailure("ha_unavailable", message)
     if code in _UPSTREAM:

@@ -10,7 +10,6 @@ another agent is ``not_found``.
 
 from __future__ import annotations
 
-import json
 import re
 from collections.abc import Callable
 from typing import Any
@@ -20,6 +19,7 @@ from aiohttp import web
 from hagent_app.http.errors import json_response
 from hagent_app.machine import inbox as inbox_rows
 from hagent_app.machine import messages as message_rows
+from hagent_app.machine.bodies import read_json
 from hagent_app.machine.files import FileError, Files, Stored
 from hagent_app.machine.inbox import Inbox, InboxError
 from hagent_app.machine.messages import MessageError, Messages
@@ -108,27 +108,16 @@ class MessageRoutes:
 
     # ------------------------------------------------------------ helpers
 
-    async def _body(self, request: web.Request) -> Any:
-        try:
-            return await request.json(loads=json.loads)
-        except ValueError:
-            return _NOT_JSON
-
     def _refused(
         self, err: MessageError | InboxError | OptionsError | FileError
     ) -> web.Response:
         retry = 60.0 if err.code == "rate_limited" else None
         return self._error(err.code, err.message, retry_after=retry)
 
-    def _not_json(self) -> web.Response:
-        return self._error("bad_request", "the body is not JSON")
-
     # ------------------------------------------------------------ messages
 
     async def _post(self, request: web.Request) -> web.Response:
-        body = await self._body(request)
-        if body is _NOT_JSON:
-            return self._not_json()
+        body = await read_json(request)
         try:
             message = await self._messages.post(
                 self._agent_of(request), body, request.headers.get("traceparent")
@@ -138,9 +127,7 @@ class MessageRoutes:
         return json_response(message, status=201)
 
     async def _patch(self, request: web.Request) -> web.Response:
-        body = await self._body(request)
-        if body is _NOT_JSON:
-            return self._not_json()
+        body = await read_json(request)
         try:
             message = await self._messages.patch(
                 self._agent_of(request),
@@ -181,9 +168,7 @@ class MessageRoutes:
         return json_response({"messages": found, "next": after})
 
     async def _pin(self, request: web.Request) -> web.Response:
-        body = await self._body(request)
-        if body is _NOT_JSON:
-            return self._not_json()
+        body = await read_json(request)
         try:
             message = await self._messages.pin(
                 self._agent_of(request), request.match_info["id"], body
@@ -260,7 +245,7 @@ class MessageRoutes:
         )
 
     async def _ack(self, request: web.Request) -> web.Response:
-        body = await self._body(request)
+        body = await read_json(request)
         ids = body.get("ids") if isinstance(body, dict) else None
         if (
             not isinstance(ids, list)
@@ -287,7 +272,7 @@ class MessageRoutes:
         return json_response(item.to_json())
 
     async def _renew(self, request: web.Request) -> web.Response:
-        body = await self._body(request)
+        body = await read_json(request)
         seconds = body.get("seconds") if isinstance(body, dict) else None
         low, high = inbox_rows.MIN_LEASE_SECONDS, inbox_rows.MAX_LEASE_SECONDS
         if (
@@ -305,7 +290,7 @@ class MessageRoutes:
         return json_response(item.to_json())
 
     async def _result(self, request: web.Request) -> web.Response:
-        body = await self._body(request)
+        body = await read_json(request)
         if not isinstance(body, dict) or "result" not in body:
             return self._error("bad_request", 'send {"result": <JSON value>}')
         try:
@@ -328,9 +313,7 @@ class MessageRoutes:
 
     async def _put_options(self, request: web.Request) -> web.Response:
         assert self._options is not None  # noqa: S101 - routes need it
-        body = await self._body(request)
-        if body is _NOT_JSON:
-            return self._not_json()
+        body = await read_json(request)
         try:
             found = await self._options.put(self._agent_of(request), body)
         except OptionsError as err:
@@ -381,6 +364,3 @@ def _content(found: Stored) -> web.FileResponse:
         found.path,
         headers={"Content-Type": str(found.ref["content_type"])},
     )
-
-
-_NOT_JSON = object()

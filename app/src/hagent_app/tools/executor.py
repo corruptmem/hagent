@@ -65,7 +65,7 @@ from pydantic import ValidationError
 from hagent_app import json_text
 from hagent_app.agents.definition import AgentDefinition
 from hagent_app.common.author import authored
-from hagent_app.ha.client import HAError
+from hagent_app.ha.client import HAError, HATooLargeError
 from hagent_app.tools.audit import AuditCall, AuditLog
 from hagent_app.tools.base import (
     Prepared,
@@ -398,6 +398,8 @@ class ToolExecutor:
         except StoreError as err:
             # A validation error or a missing target of a change tool.
             return await self._deny(call, err.code, err.message)
+        except HATooLargeError as err:
+            return await self._deny(call, "too_large", str(err))
         except (HAError, TimeoutError) as err:
             return await self._deny(call, "ha_error", f"the check failed: {err}")
         except Exception:
@@ -481,6 +483,9 @@ class ToolExecutor:
         except ToolUnavailableError as err:
             await self._finish(audit_id, "error", str(err))
             return ToolResult(False, error_code="unavailable", error=str(err))
+        except HATooLargeError as err:
+            await self._finish(audit_id, "error", str(err))
+            return ToolResult(False, error_code="too_large", error=str(err))
         except (HAError, TimeoutError) as err:
             await self._finish(audit_id, "error", str(err))
             return ToolResult(False, error_code="ha_error", error=str(err))

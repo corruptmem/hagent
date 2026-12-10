@@ -11,7 +11,6 @@ the ``mcp`` port. The chat and the invocations go through the inbox
 from __future__ import annotations
 
 import asyncio
-import json
 import logging
 import os
 from collections.abc import Callable
@@ -21,6 +20,7 @@ from typing import TYPE_CHECKING, Any
 import aiohttp
 
 from hagent_app.machine import ports as port_rows
+from hagent_app.machine.bodies import Bodies, BodyError, Hold, Total
 from hagent_app.machine.sse import read_sse, stream_lines
 
 if TYPE_CHECKING:
@@ -30,6 +30,9 @@ _LOG = logging.getLogger(__name__)
 
 MCP_SECONDS = 60.0
 MAX_MCP_BYTES = 8 * 1024 * 1024
+# The open MCP requests of one agent. The page of a view comes from the agent,
+# so it can send many.
+MAX_MCP_CALLS = 8
 MCP_PROTOCOL = "2025-06-18"
 
 type SocketOf = Callable[[str, str], str]
@@ -54,18 +57,23 @@ class Target:
 class Endpoints:
     """The agent endpoints of the machines of one install.
 
-    ``socket_of(agent_id, mode)`` gives the host socket of a port.
+    ``socket_of(agent_id, mode)`` gives the host socket of a port. ``total``
+    counts the memory of the answers with the requests of all agents.
     """
 
     def __init__(
         self,
         db: Database,
         socket_of: SocketOf,
+        total: Total | None = None,
     ) -> None:
         self._db = db
+        self._total = total or Total()
         self._socket_of = socket_of
         # The MCP session of each agent (``Mcp-Session-Id``).
         self._mcp_sessions: dict[str, str] = {}
+        # The answers of the agents with an open request.
+        self._answers: dict[str, _Answers] = {}
 
     async def declared(self, agent_id: str, mode: str) -> port_rows.Port | None:
         return await self._db.run(lambda c: port_rows.port_of(c, agent_id, mode))
@@ -91,12 +99,30 @@ class Endpoints:
         if target is None:
             msg = "the agent has no mcp port"
             raise EndpointBusyError(msg)
+        answers = self._answers.setdefault(
+            agent_id, _Answers(Bodies(self._total.share(agent_id)))
+        )
+        if answers.calls >= MAX_MCP_CALLS:
+            msg = f"more than {MAX_MCP_CALLS} requests to the mcp port are open"
+            raise EndpointBusyError(msg)
+        answers.calls += 1
+        try:
+            with answers.bodies.hold() as hold:
+                return await self._mcp(agent_id, target, hold, method, params)
+        finally:
+            answers.calls -= 1
+            if not answers.calls:
+                self._answers.pop(agent_id, None)
+
+    async def _mcp(
+        self, agent_id: str, target: Target, hold: Hold, method: str, params: Any
+    ) -> Any:
         for attempt in (1, 2):
             session = self._mcp_sessions.get(agent_id)
             if session is None:
-                session = await self._mcp_init(agent_id, target)
+                session = await self._mcp_init(agent_id, target, hold)
             try:
-                return await self._mcp_call(target, session, method, params)
+                return await self._mcp_call(target, hold, session, method, params)
             except _SessionGoneError:
                 self._mcp_sessions.pop(agent_id, None)
                 if attempt == 2:  # noqa: PLR2004
@@ -104,28 +130,35 @@ class Endpoints:
         msg = "the mcp port lost the session"
         raise EndpointError(msg)
 
-    async def _mcp_init(self, agent_id: str, target: Target) -> str:
+    async def _mcp_init(self, agent_id: str, target: Target, hold: Hold) -> str:
         params = {
             "protocolVersion": MCP_PROTOCOL,
             "capabilities": {},
             "clientInfo": {"name": "hagent", "version": "1"},
         }
-        result, session = await self._mcp_post(target, None, "initialize", params, 1)
+        result, session = await self._mcp_post(
+            target, hold, None, "initialize", params, 1
+        )
         del result
-        await self._mcp_post(target, session, "notifications/initialized", None, None)
+        await self._mcp_post(
+            target, hold, session, "notifications/initialized", None, None
+        )
         key = session or ""
         self._mcp_sessions[agent_id] = key
         return key
 
     async def _mcp_call(
-        self, target: Target, session: str, method: str, params: Any
+        self, target: Target, hold: Hold, session: str, method: str, params: Any
     ) -> Any:
-        result, _ = await self._mcp_post(target, session or None, method, params, 2)
+        result, _ = await self._mcp_post(
+            target, hold, session or None, method, params, 2
+        )
         return result
 
-    async def _mcp_post(
+    async def _mcp_post(  # noqa: PLR0913, PLR0917 - one request and its answer
         self,
         target: Target,
+        hold: Hold,
         session: str | None,
         method: str,
         params: Any,
@@ -159,16 +192,14 @@ class Endpoints:
                 if response.status != 200:  # noqa: PLR2004
                     msg = f"the mcp port answered HTTP {response.status}"
                     raise EndpointError(msg)
-                kind = response.headers.get("Content-Type", "")
-                if kind.startswith("text/event-stream"):
-                    message = await _sse_response(response.content, ident)
-                else:
-                    raw = await response.content.read(MAX_MCP_BYTES + 1)
-                    if len(raw) > MAX_MCP_BYTES:
-                        msg = "the mcp answer is too large"
-                        raise EndpointError(msg)
-                    message = json.loads(raw)
-        except (aiohttp.ClientError, OSError, TimeoutError, ValueError) as err:
+                message = await _answer(response, ident, hold)
+        except (
+            aiohttp.ClientError,
+            OSError,
+            TimeoutError,
+            ValueError,
+            BodyError,
+        ) as err:
             msg = f"the mcp port failed: {err}"
             raise EndpointError(msg) from err
         if not isinstance(message, dict):
@@ -186,9 +217,35 @@ class _SessionGoneError(Exception):
     """The MCP server lost the session (HTTP 404)."""
 
 
-async def _sse_response(content: aiohttp.StreamReader, ident: int) -> Any:
+@dataclass(slots=True)
+class _Answers:
+    """The open MCP requests of one agent and the memory of their answers."""
+
+    bodies: Bodies
+    calls: int = 0
+
+
+async def _answer(response: aiohttp.ClientResponse, ident: int, hold: Hold) -> Any:
+    """The JSON-RPC message of an answer: JSON or SSE."""
+    if response.headers.get("Content-Type", "").startswith("text/event-stream"):
+        return await _sse_response(response.content, ident, hold)
+    raw = bytearray()
+    async for chunk in response.content.iter_any():
+        raw += chunk
+        if len(raw) > MAX_MCP_BYTES:
+            msg = "the mcp answer is too large"
+            raise EndpointError(msg)
+        hold.resize(len(raw))
+    return await hold.parse(raw, constants=True)
+
+
+async def _sse_response(content: aiohttp.StreamReader, ident: int, hold: Hold) -> Any:
     """The JSON-RPC response with ``ident`` in an SSE answer."""
-    async for data in read_sse(stream_lines(content), limit=MAX_MCP_BYTES):
+    async for data in read_sse(
+        stream_lines(content),
+        limit=MAX_MCP_BYTES,
+        parse=lambda raw: hold.parse(raw, constants=True),
+    ):
         if isinstance(data, dict) and data.get("id") == ident:
             return data
     msg = "the mcp port sent no response"

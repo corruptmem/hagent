@@ -14,7 +14,6 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-import json
 import logging
 from collections.abc import Awaitable, Callable, Mapping
 from datetime import UTC, datetime, timedelta
@@ -23,8 +22,17 @@ from typing import TYPE_CHECKING, Any
 from aiohttp import WSMsgType, web
 
 from hagent_app import json_text
-from hagent_app.ha.client import HAError
+from hagent_app.ha.client import HAError, HATooLargeError
 from hagent_app.http.errors import json_response
+from hagent_app.machine.bodies import (
+    BODIES,
+    HOLD,
+    MAX_COMMAND_BYTES,
+    Bodies,
+    BodyError,
+    Hold,
+    read_body,
+)
 from hagent_app.machine.ha_api import (
     HAFailure,
     HAGateway,
@@ -33,6 +41,7 @@ from hagent_app.machine.ha_api import (
     split_target,
     state_data,
 )
+from hagent_app.tools.store_tools import UNFILTERED_EVENT_TYPES
 
 if TYPE_CHECKING:
     from hagent_app.ha.client import HAClient, Subscription
@@ -63,6 +72,13 @@ WS_CODES: Mapping[str, str] = {
 }
 # Runaway limit of design-machine section 6.
 MAX_SUBSCRIPTIONS = 200
+# The open WebSocket connections of one agent. aiohttp holds at most one
+# message of each connection before the app reads it, and gives no count of its
+# bytes. So each connection holds the size of one message in the share of the
+# agent and in the count of all agents.
+MAX_WEBSOCKETS = 16
+# The commands of one message between two pauses: other requests run then.
+COMMANDS_PER_PAUSE = 100
 # The events that wait for the machine on one connection. A slow reader
 # past this loses its subscriptions: each gets a result message with
 # success false (section 4.2).
@@ -118,6 +134,7 @@ class HARoutes:
         self._gateway = gateway
         self._ha = ha
         self._agent_of = agent_of
+        self._websockets = 0
 
     def add(self, app: web.Application) -> None:
         r = app.router
@@ -172,11 +189,12 @@ class HARoutes:
         domain = request.match_info["domain"]
         service = request.match_info["service"]
         wanted = "return_response" in request.query
-        raw = await request.read()
+        hold = request[HOLD]
         try:
-            body = json.loads(raw, parse_constant=_refuse) if raw else {}
-        except ValueError, UnicodeDecodeError:
-            return rest_error("bad_request", "Data should be valid JSON.")
+            raw = await read_body(request, hold, MAX_COMMAND_BYTES)
+            body = await hold.parse(raw) if raw else {}
+        except BodyError as err:
+            return rest_error(err.code, err.message)
         if not isinstance(body, dict):
             return rest_error("bad_request", "Data should be a JSON object.")
 
@@ -222,9 +240,33 @@ class HARoutes:
 
     async def _websocket(self, request: web.Request) -> web.StreamResponse:
         agent_id = self._agent_of(request)
-        ws = web.WebSocketResponse(autoping=True, heartbeat=None)
+        if self._websockets >= MAX_WEBSOCKETS:
+            msg = f"more than {MAX_WEBSOCKETS} WebSocket connections"
+            return rest_error("rate_limited", msg)
+        self._websockets += 1
+        bodies = request.app[BODIES]
+        try:
+            with Bodies(bodies.share).hold(reserve=True) as reserve:
+                reserve.resize(MAX_COMMAND_BYTES)
+                return await self._serve(request, agent_id, bodies)
+        except BodyError as err:
+            return rest_error(err.code, err.message)
+        finally:
+            self._websockets -= 1
+
+    async def _serve(
+        self, request: web.Request, agent_id: str, bodies: Bodies
+    ) -> web.WebSocketResponse:
+        # ``decode_text=False``: a text message stays bytes until the
+        # count of its values.
+        ws = web.WebSocketResponse(
+            autoping=True,
+            heartbeat=None,
+            max_msg_size=MAX_COMMAND_BYTES,
+            decode_text=False,
+        )
         await ws.prepare(request)
-        session = _Session(self._gateway, self._ha, agent_id, ws)
+        session = _Session(self._gateway, self._ha, agent_id, ws, bodies)
         try:
             await session.run()
         finally:
@@ -232,17 +274,18 @@ class HARoutes:
         return ws
 
 
-def _refuse(token: str) -> Any:
-    msg = f"{token} is not JSON"
-    raise ValueError(msg)
-
-
 class _Session:
     """One HA WebSocket connection of a machine."""
 
     def __init__(
-        self, gateway: HAGateway, ha: HAClient, agent_id: str, ws: web.WebSocketResponse
+        self,
+        gateway: HAGateway,
+        ha: HAClient,
+        agent_id: str,
+        ws: web.WebSocketResponse,
+        bodies: Bodies,
     ) -> None:
+        self._bodies = bodies
         self._gateway = gateway
         self._ha = ha
         self._agent_id = agent_id
@@ -255,6 +298,8 @@ class _Session:
         self._send_lock = asyncio.Lock()
         # The entity filter of each ``subscribe_entities`` (None: each).
         self._wanted: dict[int, set[str] | None] = {}
+        # The tasks that tell the machine about a refused subscription.
+        self._refusals: set[asyncio.Task[None]] = set()
         # The task that ends the subscriptions after a queue overflow.
         self._overflow: asyncio.Task[None] | None = None
 
@@ -271,10 +316,12 @@ class _Session:
         first = await self._ws.receive()
         if first.type != WSMsgType.TEXT:
             return
-        try:
-            auth = json.loads(first.data)
-        except ValueError:
-            auth = None
+        with self._bodies.hold() as hold:
+            try:
+                auth = await hold.parse(first.data)
+            except BodyError:
+                auth = None
+        del first
         if not isinstance(auth, dict) or auth.get("type") != "auth":
             await self.send({"type": "auth_invalid", "message": "auth expected"})
             return
@@ -284,13 +331,27 @@ class _Session:
         async for msg in self._ws:
             if msg.type != WSMsgType.TEXT:
                 break
-            try:
-                data = json.loads(msg.data, parse_constant=_refuse)
-            except ValueError:
-                continue
-            for item in data if isinstance(data, list) else [data]:
-                if isinstance(item, dict):
-                    await self._handle(item)
+            raw = msg.data
+            del msg  # an idle connection must not keep its last message
+            with self._bodies.hold() as hold:
+                await self._message(hold, raw)
+            del raw
+
+    async def _message(self, hold: Hold, raw: bytes) -> None:
+        """Run the commands of one message."""
+        try:
+            hold.resize(len(raw))
+            data = await hold.parse(raw)
+        except BodyError as err:
+            # The ID of the command is not known, as in HA for a message
+            # with no ID.
+            await self._error(None, err.code, err.message)
+            return
+        for index, item in enumerate(data if isinstance(data, list) else [data]):
+            if index % COMMANDS_PER_PAUSE == COMMANDS_PER_PAUSE - 1:
+                await asyncio.sleep(0)
+            if isinstance(item, dict):
+                await self._handle(item)
 
     async def close(self) -> None:
         for sub in list(self._subs.values()):
@@ -299,6 +360,7 @@ class _Session:
         self._subs.clear()
         if self._overflow is not None:
             await gather_quietly(self._overflow)
+        await gather_quietly(*self._refusals)
         if self._sender is not None:
             await gather_quietly(self._sender)
         with contextlib.suppress(Exception):
@@ -383,6 +445,11 @@ class _Session:
     ) -> None:
         if not isinstance(msg_id, int):
             raise HAFailure("bad_request", "a subscription needs an integer id")
+        if event_type is not None and not isinstance(event_type, str):
+            raise HAFailure("bad_request", "event_type must be a text")
+        if event_type in UNFILTERED_EVENT_TYPES:
+            msg = f"HA refuses a subscription to {event_type} events with no filter"
+            raise HAFailure("bad_request", msg)
         if len(self._subs) >= MAX_SUBSCRIPTIONS:
             msg = f"more than {MAX_SUBSCRIPTIONS} subscriptions on one connection"
             raise HAFailure("rate_limited", msg)
@@ -401,10 +468,20 @@ class _Session:
             except asyncio.QueueFull:
                 self._overflowed()
 
+        def refused(sub: Subscription, err: HAError) -> None:
+            # The result of the subscribe has the lock first, if it waits.
+            task = asyncio.create_task(self._end_refused(msg_id, sub, err))
+            self._refusals.add(task)
+            task.add_done_callback(self._refusals.discard)
+
         try:
             sub = await self._ha.subscribe_events(
-                handler, "state_changed" if entities else (event_type or None)
+                handler,
+                "state_changed" if entities else (event_type or None),
+                on_refused=refused,
             )
+        except HATooLargeError as err:
+            raise HAFailure("too_large", str(err)) from None
         except (HAError, TimeoutError) as err:
             raise HAFailure("ha_unavailable", f"HA failed: {err}") from None
         # The lock keeps each event of the subscription after its result
@@ -431,6 +508,18 @@ class _Session:
                 await self._send_unlocked(
                     {"id": msg_id, "type": "event", "event": {"a": added}}
                 )
+
+    async def _end_refused(self, msg_id: int, sub: Subscription, err: HAError) -> None:
+        """HA refused a subscription after a connect: the machine gets an
+        error result for its ID (section 4.2)."""
+        async with self._send_lock:
+            if self._subs.get(msg_id) is not sub:
+                return
+            del self._subs[msg_id]
+            self._wanted.pop(msg_id, None)
+            text = f"HA refused the subscription: {err}"[:300]
+            with contextlib.suppress(Exception):
+                await self._send_unlocked(_error_result(msg_id, "upstream_error", text))
 
     def _overflowed(self) -> None:
         """The event queue is full: end each subscription once (section 4.2)."""

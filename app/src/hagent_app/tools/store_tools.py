@@ -656,6 +656,11 @@ Debounce = Annotated[float, Field(ge=0, le=86400)]
 # notifications; the rule stays, because the data can still hold secrets.
 DENIED_EVENT_TYPES = frozenset({"call_service"})
 
+# HA refuses a subscription to this type without an event filter, and hagent
+# has no such filter. It is not in DENIED_EVENT_TYPES: the scheduler skips those
+# in silence, and an old trigger with this type must show its problem.
+UNFILTERED_EVENT_TYPES = frozenset({"state_reported"})
+
 type SpecCheck = Callable[[ToolContext, ToolEnv, Spec], dict[str, Any]]
 
 # ------------------------------------------------------------- triggers
@@ -826,6 +831,14 @@ def _trigger_spec(ctx: ToolContext, env: ToolEnv, spec: Spec) -> dict[str, Any]:
     elif kind == "event":
         model = EventTriggerSpec
         event_type = spec.get("event_type")
+        if event_type is not None and not isinstance(event_type, str):
+            raise ScopeDeniedError("invalid_spec", "spec.event_type: must be a text")
+        if event_type in UNFILTERED_EVENT_TYPES:
+            raise ScopeDeniedError(
+                "event_not_permitted",
+                f"Home Assistant refuses a subscription to {event_type} events; "
+                "use entity_ids for state changes",
+            )
         if event_type in DENIED_EVENT_TYPES:
             raise ScopeDeniedError(
                 "event_not_permitted",

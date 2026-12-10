@@ -10,7 +10,9 @@ from __future__ import annotations
 
 from pathlib import Path, PurePosixPath
 
-from hagent_app.machine.config import MachineConfig
+import pytest
+from hagent_app.common.host_memory import memory_limit
+from hagent_app.machine.config import MachineConfig, default_held_mib
 
 REPO = Path(__file__).resolve().parents[2]
 DROP_IN = REPO / "deploy/machine/hagent.container.d-machine.conf"
@@ -45,6 +47,42 @@ def test_each_mount_has_the_same_path_in_the_container() -> None:
     assert volumes
     for host, (container, _) in volumes.items():
         assert host == container
+
+
+def test_the_held_memory_follows_the_memory_of_the_host(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """TASK-210.31 S2: 512 MiB is too much for a host with 2 GB."""
+    gib = 1024**3
+    sizes = {None: 128, gib: 128, 2 * gib: 170, 3 * gib: 341, 4 * gib: 512}
+    for memory, held in {**sizes, 64 * gib: 512}.items():
+        assert default_held_mib(memory) == held
+    proc, cgroup = tmp_path / "proc", tmp_path / "cgroup"
+    (proc / "self").mkdir(parents=True)
+    cgroup.mkdir()
+    assert memory_limit(proc, cgroup) is None
+    (proc / "meminfo").write_text("MemTotal:  4194304 kB\nMemFree: 1 kB\n")
+    assert memory_limit(proc, cgroup) == 4 * gib
+    limits = {"max": 4 * gib, str(2 * gib): 2 * gib, str(8 * gib): 4 * gib}
+    for text, limit in limits.items():
+        (cgroup / "memory.max").write_text(f"{text}\n")
+        assert memory_limit(proc, cgroup) == limit
+    # Without a cgroup namespace, the limit of a group above counts too.
+    (proc / "self/cgroup").write_text("0::/a.slice/b.scope\n")
+    (cgroup / "a.slice/b.scope").mkdir(parents=True)
+    (cgroup / "a.slice/memory.max").write_text(f"{gib}\n")
+    assert memory_limit(proc, cgroup) == gib
+    v1 = tmp_path / "v1"
+    (v1 / "memory").mkdir(parents=True)
+    limit_file = v1 / "memory/memory.limit_in_bytes"
+    for limit, found in ((1 << 62, 4 * gib), (2 * gib, 2 * gib)):
+        limit_file.write_text(f"{limit}\n")
+        assert memory_limit(proc, v1) == found
+    monkeypatch.setattr("hagent_app.machine.config.memory_limit", lambda: 2 * gib)
+    assert MachineConfig().held_mib == 170
+    assert MachineConfig(held_mib=700).held_mib == 700
+    with pytest.raises(ValueError, match="held_mib must be positive"):
+        MachineConfig(held_mib=-1)
 
 
 def test_default_paths_are_inside_a_mount() -> None:

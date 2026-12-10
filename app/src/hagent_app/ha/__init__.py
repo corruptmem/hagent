@@ -6,6 +6,7 @@ from hagent_app.ha.client import (
     HACommandError,
     HAConnectionError,
     HAError,
+    HATooLargeError,
     ServiceResult,
     Subscription,
 )
@@ -17,6 +18,7 @@ __all__ = [
     "HACommandError",
     "HAConnectionError",
     "HAError",
+    "HATooLargeError",
     "ServiceResult",
     "State",
     "StateCache",

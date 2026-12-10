@@ -446,7 +446,10 @@ class HARegistry:
         self._failed = False
         self._dirty = False
         self._task: asyncio.Task[None] | None = None
-        self._subs: list[Subscription] = []
+        self._subs: dict[str, Subscription] = {}
+        # The event types that HA refused after a connect. The next load
+        # subscribes to them again first.
+        self._refused: set[str] = set()
         self._listeners: list[ReloadListener] = []
         self._loaded = asyncio.Event()
         self.reload_count = 0
@@ -493,9 +496,7 @@ class HARegistry:
     async def start(self) -> None:
         """Subscribe to the registry events and to connect events."""
         for event_type in REGISTRY_EVENTS:
-            self._subs.append(
-                await self._ha.subscribe_events(self._on_event, event_type)
-            )
+            await self._subscribe(event_type)
         self._ha.add_connect_listener(self._on_connect)
         self._ha.add_disconnect_listener(self._on_disconnect)
         if self._ha.connected:
@@ -503,14 +504,37 @@ class HARegistry:
 
     async def stop(self) -> None:
         """Remove the subscriptions and stop a running reload."""
-        subs, self._subs = self._subs, []
-        for sub in subs:
+        subs, self._subs = self._subs, {}
+        self._refused.clear()
+        for sub in subs.values():
             await sub.unsubscribe()
         task, self._task = self._task, None
         if task is not None:
             task.cancel()
             with contextlib.suppress(asyncio.CancelledError):
                 await task
+
+    async def _subscribe(self, event_type: str) -> None:
+        self._subs[event_type] = await self._ha.subscribe_events(
+            self._on_event, event_type, on_refused=self._on_refused
+        )
+
+    def _on_refused(self, sub: Subscription, err: HAError) -> None:
+        """HA refused a subscription after a connect. Without the events, a
+        snapshot can be wrong and no one knows it, and the scope checks use
+        it. So the registry stays stale until HA accepts the subscription."""
+        event_type = str(sub.event_type)
+        self._subs.pop(event_type, None)
+        self._refused.add(event_type)
+        self._stale = True
+        _LOG.error("the registry gets no %s events from HA: %s", event_type, err)
+
+    async def _load_all(self) -> RegistrySnapshot:
+        """Subscribe again to the refused event types, then load."""
+        for event_type in sorted(self._refused):
+            await self._subscribe(event_type)
+            self._refused.discard(event_type)
+        return await self._load()
 
     def _on_event(self, _event: Event) -> None:
         self._stale = True
@@ -539,7 +563,7 @@ class HARegistry:
         while self._dirty:
             self._dirty = False
             try:
-                snapshot = await self._load()
+                snapshot = await self._load_all()
             except (HAError, TimeoutError) as err:
                 _LOG.warning("cannot load the HA registries: %s", err)
                 self._failed = True

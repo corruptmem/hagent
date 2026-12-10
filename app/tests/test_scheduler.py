@@ -32,7 +32,7 @@ from hagent_app.scheduler import store as sched_store
 from hagent_app.scheduler.cron import cron_trigger, min_gap_seconds
 from hagent_app.tools import ToolContext, ToolResult, ToolsComponent
 from helpers.agents import definition
-from helpers.fake_ha import FakeHA
+from helpers.fake_ha import FakeCommandError, FakeHA
 from helpers.home import populate
 from helpers.router import with_pipeline_tools
 from helpers.runtime import seed_runtime
@@ -1459,6 +1459,167 @@ async def test_call_service_events_are_never_subscribed(
     async with scheduler_env(home, tmp_path) as env:
         types = [c.get("event_type") for c in home.commands_of("subscribe_events")]
         assert "call_service" not in types
+
+
+# ------------------------------ an event type that HA refuses (TASK-210.31)
+
+
+async def _event_row(env: Env, agent: Agent, event_type: str) -> str:
+    """Insert an event trigger as an older app stored it."""
+    item = await env.ctx.db.run(
+        lambda c: sched_store.insert_item(
+            c,
+            agent_id=agent.id,
+            kind="trigger",
+            spec={"type": "event", "event_type": event_type, "debounce_seconds": 0},
+            run_at=None,
+            limit=20,
+            now=datetime.now(UTC).isoformat(),
+        )
+    )
+    return item.id
+
+
+async def _fires(env: Env, agent: Agent, event_type: str) -> None:
+    before = len(env.router.of("event"))
+    await env.ha.fire_event(event_type, {"n": 1})
+    await wait_until(lambda: len(env.router.of("event")) == before + 1)
+    assert env.router.of("event")[-1].agent_id == agent.id
+
+
+@pytest.mark.parametrize("ha_first", [True, False])
+async def test_a_refused_event_type_does_not_stop_the_app_start(
+    home: FakeHA, tmp_path: Path, caplog: pytest.LogCaptureFixture, ha_first: bool
+) -> None:
+    async with scheduler_env(home, tmp_path) as env:
+        admin = await env.agent(
+            tools__self=True,
+            tools__ha={"level": "admin"},
+            scheduling__debounce_seconds=0,
+        )
+        bad = await _event_row(env, admin, "state_reported")
+        good = await _event_row(env, admin, "zone_event")
+        if ha_first:
+            # The client is connected before the scheduler starts.
+            await env.scheduler.stop()
+            await env.scheduler.start(env.ctx)
+            await _check_refused(env, admin, bad, good)
+            return
+    await home.restart()
+    up = asyncio.get_running_loop().call_later(0.3, home.up)
+    try:
+        async with scheduler_env(home, tmp_path) as env:
+            await _check_refused(env, admin, bad, good)
+    finally:
+        up.cancel()
+    assert "HA refuses the subscription to state_reported events" in caplog.text
+
+
+async def _check_refused(env: Env, admin: Agent, bad: str, good: str) -> None:
+    async def recorded() -> bool:
+        return bool(await env.events(admin))
+
+    await eventually(recorded)
+    [event] = await env.events(admin)
+    assert (event["subscription_id"], event["outcome"]) == (bad, "denied")
+    assert event["detail"].startswith("ha_refused: home_assistant_error: Event filter")
+    listed = await env.call(admin, "self.list", {"kind": "trigger"})
+    errors = {i["item_id"]: i.get("error") for i in listed.data}
+    assert errors[good] is None
+    assert errors[bad].startswith("HA refuses this event type: ")
+    assert all(i["enabled"] for i in listed.data)
+    await _fires(env, admin, "zone_event")
+    # The next connect tries once more. The same reason makes no new record.
+    sent = len(env.ha.commands_of("subscribe_events"))
+    count = env.ctx.ha.connect_count
+    await env.ha.restart()
+    env.ha.up()
+    await wait_until(lambda: env.ctx.ha.connect_count == count + 1)
+    await wait_until(
+        lambda: any(
+            c.get("event_type") == "state_reported"
+            for c in env.ha.commands_of("subscribe_events")[sent:]
+        )
+    )
+    await _fires(env, admin, "zone_event")
+    events = await env.events(admin)
+    assert [e["outcome"] for e in events].count("denied") == 1
+
+
+async def test_a_type_that_ha_refuses_later_shows_in_the_new_trigger(
+    home: FakeHA, tmp_path: Path
+) -> None:
+    """The app user lost its administrator right: HA then refuses a type that
+    worked. The trigger works again when the right is back."""
+    async with scheduler_env(home, tmp_path) as env:
+        admin = await env.agent(
+            tools__self=True,
+            tools__ha={"level": "admin"},
+            scheduling__debounce_seconds=0,
+        )
+        first = await env.create(admin, "subscription", {"event_type": "zone_event"})
+
+        def refuse(_ha: FakeHA, msg: dict[str, Any]) -> None:
+            if msg.get("event_type") == "zone_event":
+                raise FakeCommandError("unauthorized", "Unauthorized")
+
+        home.handlers["subscribe_events"] = refuse
+        await home.restart()
+        home.up()
+
+        async def recorded() -> bool:
+            return bool(await env.events(admin))
+
+        await eventually(recorded)
+        second = await env.call(
+            admin,
+            "self.create",
+            {
+                "kind": "trigger",
+                "spec": _trigger("subscription", {"event_type": "zone_event"}),
+            },
+        )
+        assert second.ok
+        assert "unauthorized" in second.data["error"]
+        events = await env.events(admin)
+        assert {e["subscription_id"] for e in events} == {
+            first,
+            second.data["item_id"],
+        }
+        del home.handlers["subscribe_events"]
+        await home.restart()
+        home.up()
+        await wait_until(lambda: "zone_event" in env.scheduler._ha_subs)
+        listed = await env.call(admin, "self.list", {"kind": "trigger"})
+        assert [i.get("error") for i in listed.data] == [None, None]
+
+
+async def test_a_subscription_with_no_answer_comes_back(
+    home: FakeHA, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A good type must not get lost when HA answers too late."""
+    monkeypatch.setattr("hagent_app.scheduler.component.SYNC_RETRY_SECONDS", 0)
+    async with scheduler_env(home, tmp_path) as env:
+        admin = await env.agent(
+            tools__self=True,
+            tools__ha={"level": "admin"},
+            scheduling__debounce_seconds=0,
+        )
+        real = env.ctx.ha.subscribe_events
+        calls: list[Any] = []
+
+        async def late(*args: Any, **kwargs: Any) -> Any:
+            calls.append(args)
+            if len(calls) == 1:
+                raise TimeoutError
+            return await real(*args, **kwargs)
+
+        monkeypatch.setattr(env.ctx.ha, "subscribe_events", late)
+        await env.create(admin, "subscription", {"event_type": "zone_event"})
+        await wait_until(lambda: "zone_event" in env.scheduler._ha_subs)
+        await _fires(env, admin, "zone_event")
+        assert await env.events(admin)
+        assert len(calls) == 2
 
 
 def test_redact_replaces_keys_and_values_at_every_depth() -> None:

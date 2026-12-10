@@ -7,12 +7,12 @@ route that decides one: only the management API does. No route calls HA.
 
 from __future__ import annotations
 
-import json
 from collections.abc import Callable
 
 from aiohttp import web
 
 from hagent_app.http.errors import json_response
+from hagent_app.machine.bodies import read_json
 from hagent_app.machine.grants import RequestError
 from hagent_app.machine.requests import Requests
 
@@ -44,10 +44,7 @@ class RequestRoutes:
         return self._error(err.code, err.message, retry_after=retry)
 
     async def _post(self, request: web.Request) -> web.Response:
-        try:
-            body = await request.json(loads=json.loads)
-        except ValueError:
-            return self._error("bad_request", "the body is not JSON")
+        body = await read_json(request)
         try:
             found, new = await self._requests.create(
                 self._agent_of(request), body, request.headers.get("traceparent")
