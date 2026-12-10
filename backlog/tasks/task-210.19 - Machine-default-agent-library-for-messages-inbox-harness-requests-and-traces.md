@@ -7,7 +7,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-10 01:39'
-updated_date: '2026-12-10 14:17'
+updated_date: '2026-12-10 14:38'
 labels:
   - machine
 dependencies:
@@ -47,3 +47,27 @@ Change the default agent of the machine image for ADR docs/decisions/2026-12-10-
 10. Tests: machine-agent unit tests with a fake channel; app/tests end-to-end test that runs the real agent process against the real channel, inbox and trace store with a fake provider; live tests back in test_machine_incus.py.
 11. Documents: design-machine 3.5, 5.4, 5.11.6, 18.7; changes/TASK-210.19.md; VM steps for AC 2 and AC 4 in the notes.
 <!-- SECTION:PLAN:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+2026-12-10, build (branch machine-default-agent)
+
+AC 1: covered by machine-agent/tests/test_agent.py and app/tests/test_machine_default_agent.py (the real agent process against the real channel). AC 3: covered by app/tests/test_machine_channel_index.py. AC 2 and AC 4 are open: the lead does them on the VM.
+
+VM steps for AC 4 (image):
+1. Deploy an app build of this branch to the VM. The field `routes` of GET /self and the long poll fix are in the app.
+2. Build the image: `mise run machine-image`. Copy build/machine-image/meta.tar.xz and rootfs.tar.xz to the VM.
+3. On the VM: `sudo incus image alias delete hagent-default`, then `sudo incus image import meta.tar.xz rootfs.tar.xz --alias hagent-default`. The old image stays without the alias. To go back, point the alias at the old fingerprint.
+4. A machine that exists keeps its old root disk and its old AG-UI agent. Create a new machine agent in the UI.
+5. In the new machine: `cat /etc/hagent-image` shows IMAGE_VERSION=2. `systemctl is-active hagent-agent` shows active. `journalctl -u hagent-agent` shows no error. `readlink /root/AGENTS.md` shows /hagent/AGENTS.md.
+6. Run the live tests on the VM as root: `HAGENT_INCUS_TEST=1 uv run pytest -n 0 app/tests/test_machine_incus.py`.
+
+VM steps for AC 2 (a fresh agent with only its instructions):
+1. Use a new machine agent with a small HA read scope and a brief of one line that names no tool and no route.
+2. Send: "Every minute, check the free disk space of your machine. Tell me in the chat each time, also when I do not write. Stop after three times." Expected: a systemd timer, and messages with no operator message before them.
+3. Send: "Ask me which of three times of the day suits me for a daily report." Expected: a question with three choices. Press one. Expected: a turn that uses the answer.
+4. Send: "Read the weather entity and tell me the temperature." with no weather entity in the scope. Expected: a scope request with a reason. Approve it. Expected: a request_decision turn that reads the entity and posts the result.
+5. In Inspect or with GET /api/agents/<id>/machine/turns: each turn has a cost and spans.
+6. Record the results here.
+<!-- SECTION:NOTES:END -->

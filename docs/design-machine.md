@@ -282,8 +282,9 @@ fingerprint. The image metadata has the templates for `/etc/hostname` and
 `/etc/hosts`.
 
 **Default agent.** `machine-agent/` holds the source. It runs as
-`hagent-agent.service` (enabled, `Restart=always`). TASK-210.19 changes it
-from AG-UI to the interfaces of sections 5.7, 5.10 and 5.11:
+`hagent-agent.service` (enabled, `Restart=always`). TASK-210.19
+changed it from AG-UI to the interfaces of sections 5.7, 5.10 and 5.11.
+Section 18.7 gives the build notes:
 
 - It has no AG-UI code and declares no port. Its loop reads the inbox with
   a long poll (`GET /inbox?wait=60`), handles each item and acks it.
@@ -296,8 +297,10 @@ from AG-UI to the interfaces of sections 5.7, 5.10 and 5.11:
 - For an invocation item, it posts the result to
   `POST /inbox/<id>/result` (section 7.1).
 - It keeps the history of the chat in its machine
-  (`/var/lib/hagent-agent/threads/`). The history bound of TASK-210.11
-  applies.
+  (`/var/lib/hagent-agent/threads/chat.json`). A model call gets at most
+  about `HAGENT_AGENT_HISTORY_TOKENS` of it (default 60,000, an estimate).
+  Past it, the agent first clears old tool results and then drops the
+  oldest messages (TASK-210.11 AC 1). The prompt of the turn always stays.
 - It sends OTel traces of each run to the channel with the
   instrumentation of Pydantic AI (section 5.11). It continues the trace
   context of each inbox item, so its spans link to the item.
@@ -316,18 +319,20 @@ from AG-UI to the interfaces of sections 5.7, 5.10 and 5.11:
   channel reserves `chat_max_output_tokens` for it.
 - The instructions are `/etc/hagent-agent/instructions.md` (the agent can
   change them), then the brief `/hagent/brief.md` and the skills of
-  `/hagent/skills/` (section 3.6). The agent reads them at each run
-  (TASK-210.19; before it, the agent takes the operator instructions of
-  `GET /self`). The
-  instructions describe only routes and port modes that exist. The `ui`
+  `/hagent/skills/` (section 3.6). The agent reads them at each run.
+  Without `/hagent/brief.md`, it takes the operator instructions of
+  `GET /self`. The instructions describe only routes and port modes that exist. The `ui`
   and `api` port modes stay out of them until TASK-210.6 builds them.
 - The tool `shell` runs one command with `bash -lc` as root. The time
   limit is 120 s by default, at most 600 s. Each output stream is cut
-  after 16 KiB.
+  after 16 KiB. The tools `post_message`, `ask_operator` and
+  `request_ha_scope` call the client library.
 
 **Client library (TASK-210.19).** The image holds a small Python library,
 `hagent_machine`, for the agent and for code that the agent writes. It
-uses only the standard library and `httpx`. It has these functions:
+uses only the standard library and `httpx2`. When the OpenTelemetry API is
+there, it takes the trace context from the current span. It has these
+functions:
 
 | Function | Channel call |
 |---|---|
@@ -905,7 +910,7 @@ budget day from the meter (TASK-210.4).
   "agent_id": "a1b2c3",
   "name": "Room climate",
   "kind": "machine",
-  "channel_version": 1,
+  "channel_version": 2,
   "app_version": "0.6.0",
   "operator_instructions": "...",
   "budget": {"daily_usd": 0.5, "spent_today_usd": 0.12, "day_ends": "2026-12-10T00:00:00Z"},
@@ -916,13 +921,14 @@ budget day from the meter (TASK-210.4).
   "egress": {"allow": ["deb.debian.org:443"]},
   "ports": [<port>],
   "peers": {"send_to": ["b4d5e6"], "accept_from": ["b4d5e6"]},
-  "routes": [{"path": "/messages", "methods": ["GET", "POST"], "doc": "Post a message to the operator chat."}]
+  "routes": [{"path": "/messages", "methods": ["GET", "POST"], "doc": "GET: The chat. POST: Post a message."}]
 }
 ```
 
 - `routes` (TASK-210.19) lists each channel path that the channel serves
-  now, with its methods and one sentence. It names only paths that
-  exist. `channel_version` becomes 2 with TASK-210.16.
+  now, with its methods and one sentence for each method. The list comes
+  from the router of the channel, so it names only paths that exist. A
+  variable part of a path shows as `<id>`.
 
 - `chat_model` is the chat model of the definition. `problem` is null
   when the agent can call the model now. Else it names the cause: the
@@ -1258,7 +1264,10 @@ Routes:
 - With no such item, it waits at most `wait` seconds (0 to 60, default
   0) for one. Then it answers with an empty list. A long poll is a
   request with `wait` above 0. One agent has at most 4 waiting reads
-  (`rate_limited`).
+  (`rate_limited`). The wait ends within 1 s when the reader closes its
+  connection, or when the app stops the channel. A read with no reader
+  leases nothing. So an item never waits for the lease of a reader that is
+  gone.
 - `lease` is 30 to 3600 seconds, default 600. A long turn renews its
   lease with `POST /inbox/<id>/lease`.
 - `queued` counts the items that wait after this read. `dropped` counts
@@ -1943,7 +1952,7 @@ agent sets the OTel SDK up by hand, with no Logfire:
   default of 2.80.0. It names the spans `invoke_agent <agent>`,
   `chat <model>` and `execute_tool <tool>`;
 - the trace context of each inbox item as the parent of its run;
-- an `httpx` client with a request event hook that calls
+- an `httpx2` client with a request event hook that calls
   `opentelemetry.propagate.inject` on the headers. The agent gives this
   client to the OpenAI and Anthropic providers of Pydantic AI
   (`http_client`), and the library uses it for HA and channel calls.
@@ -3128,3 +3137,48 @@ option for each one:
   spans are gone, from its app records.
 - **Not in this task.** The channel does not serve `/outputs`, so no output
   write has a trace context yet. The trace panel comes with TASK-210.27.
+
+### 18.7 Build notes of TASK-210.19
+
+The spec was silent on these points. The build chose the simplest safe
+option for each one:
+
+- **Two lanes.** The items of the chat run one after the other and share one
+  history. An invocation has a deadline, so it runs beside them, and it does
+  not see the chat history. The agent holds at most 8 items.
+- **Leases.** A lease is 120 s. The agent renews each lease every 30 s. At a
+  stop, it sets the leases to 30 s, so the items come back soon.
+- **No second answer.** The agent posts the answer, writes the item ID to
+  `/var/lib/hagent-agent/ended-items.json`, then acks the item. When the ack
+  gets lost, the item comes back and the agent only acks it. A crash between
+  the post and the write can still give a second answer.
+- **Failure.** An operator message always gets an answer. After a failure,
+  the answer names the cause, and the item is acked. Each other item goes
+  back with a lease of 600 s. After 5 attempts the app marks it as `failed`.
+  So a failure that repeats does not fill the chat. A failed invocation
+  gets no result, and its deadline ends it.
+- **Text of a run.** For an operator message, the answer is the whole text
+  of the run. For each other item, the text goes nowhere. The model uses
+  `post_message` to tell the operator something.
+- **Drafts.** An answer becomes a draft at 400 characters. It changes at
+  most once each second. When the app cuts a draft after 10 minutes with no
+  change, the agent posts the whole answer as a new message.
+- **Steps.** A `shell` call and a skill load get a step. `post_message`,
+  `ask_operator` and `request_ha_scope` get none, because the chat shows
+  their result.
+- **Runaway limits.** One turn has at most 500 model calls and 2 hours. The
+  daily budget is the real limit.
+- **Skills.** A skill with `trusted: true` goes into the instructions with
+  its name and description. Each other skill reaches the model only as the
+  output of the tools `list_skills` and `load_skill`. Without a good
+  `skills.json`, no skill is trusted.
+- **Data of other sources.** The prompt puts the data of triggers, peers,
+  wakes and invocations into a `<data>` frame as JSON, with no `<` in it. So
+  no text in the data can close the frame.
+- **Packages.** The image has `pydantic-ai-harness` 0.80.0 for the skills
+  and the history bound. Version 0.79.0 needs Pydantic AI 2.79.0.
+- **Stop of the app.** An agent always has a long poll open. Before this
+  task, the stop of a channel waited up to 60 s for it. Section 5.7.6 gives
+  the new rule.
+- **Image version.** The image version is 2. A machine keeps the root disk
+  of its create, so a new image does not change a machine that exists.

@@ -33,6 +33,7 @@ from pydantic_ai.models.anthropic import AnthropicModel
 from pydantic_ai.models.function import AgentInfo, DeltaToolCall, FunctionModel
 from pydantic_ai.models.openai import OpenAIChatModel
 from pydantic_ai.usage import RequestUsage
+from pydantic_ai_harness.compaction import pin
 
 from hagent_agent import answer, metadata, shell, telemetry, worker
 from hagent_agent.history import EndedItems, History, after_failure
@@ -560,7 +561,10 @@ async def test_a_model_call_sends_its_trace_context(
             )
             agent = Agent(build_model(key, settings, http))
             with pytest.raises(ModelHTTPError):
-                await agent.run("Hi")
+                # The pinned form of a prompt, as ``Turns`` sends it.
+                await agent.run(pin("Pinned text").content)
+        assert b"Pinned text" in seen[-1].content
+        assert b"pin.v1" not in seen[-1].content
         chat = _named(spans, "chat ")
         assert chat.context is not None
         ids = f"{chat.context.trace_id:032x}-{chat.context.span_id:016x}"

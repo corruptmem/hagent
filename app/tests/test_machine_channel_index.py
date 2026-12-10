@@ -61,11 +61,16 @@ async def _routes() -> list[dict[str, Any]]:
 
 async def test_self_lists_each_route_with_a_text() -> None:
     routes = await _routes()
-    names = [f"{r['method']} {r['path']}" for r in routes]
+    paths = [r["path"] for r in routes]
+    assert len(paths) == len(set(paths))
+    names = [f"{m} {r['path']}" for r in routes for m in r["methods"]]
     assert len(names) == len(set(names))
     # A new route needs a text, and a removed route must lose its text.
     assert set(names) == set(TEXTS)
-    assert all(r["text"] for r in routes)
+    assert all(TEXTS.values())
+    (one,) = [r for r in routes if r["path"] == "/versions"]
+    assert one["methods"] == ["GET", "POST"]
+    assert one["doc"].startswith("GET: The saved versions of this machine. POST: ")
     assert "POST /inbox/<id>/result" in names
     later = tuple(prefix for prefix, _ in LATER_PATHS)
     assert not [r for r in routes if r["path"].startswith(later)]

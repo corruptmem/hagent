@@ -91,9 +91,18 @@ def served(app: web.Application) -> list[str]:
 
 
 def route_list(app: web.Application) -> list[dict[str, Any]]:
-    """The ``routes`` of ``GET /self``."""
-    out = []
+    """The ``routes`` of ``GET /self``: one entry for each path."""
+    paths: dict[str, dict[str, str]] = {}
     for name in served(app):
         method, _, path = name.partition(" ")
-        out.append({"method": method, "path": path, "text": TEXTS.get(name, "")})
-    return out
+        paths.setdefault(path, {})[method] = TEXTS.get(name, "")
+    return [
+        {
+            "path": path,
+            "methods": list(texts),
+            "doc": " ".join(f"{m}: {t}" for m, t in texts.items())
+            if len(texts) > 1
+            else next(iter(texts.values())),
+        }
+        for path, texts in paths.items()
+    ]

@@ -22,7 +22,10 @@ def instrument(provider: TracerProvider) -> None:
     """Make Pydantic AI send its spans to ``provider``."""
     Agent.instrument_all(
         InstrumentationSettings(
-            tracer_provider=provider, version=5, include_binary_content=False
+            tracer_provider=provider,
+            version=5,
+            include_content=True,
+            include_binary_content=False,
         )
     )
 
