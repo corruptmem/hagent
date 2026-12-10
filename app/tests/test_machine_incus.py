@@ -852,12 +852,12 @@ async def test_a_running_machine_gets_the_metadata_directory(live: Live) -> None
     await _write_brief(live)
     try:
         await _take_metadata_away(live, "cat /proc/sys/kernel/random/boot_id")
-        started = await sh(live, "stat -c %Y /proc/1")
+        started = await sh(live, "cut -d' ' -f22 /proc/1/stat")
         assert await live.machines.mount_metadata(AGENT)
         assert await sh(live, "cat /hagent/brief.md") == (0, "one", "")
         code, _, _ = await sh(live, "touch /hagent/x")
         assert code != 0
-        assert await sh(live, "stat -c %Y /proc/1") == started
+        assert await sh(live, "cut -d' ' -f22 /proc/1/stat") == started
         await _restart(live)
         assert await sh(live, "cat /hagent/brief.md") == (0, "one", "")
     finally:

@@ -300,8 +300,10 @@ class Machines:
             try:
                 return await self._start(agent_id, paths)
             except IncusError as err:
-                if err.not_found or err.status == HTTPStatus.GATEWAY_TIMEOUT:
-                    # After a timeout, Incus goes on with the start.
+                # After a timeout, Incus goes on with the start. ``/hagent``
+                # never causes a full disk.
+                timeout = err.status == HTTPStatus.GATEWAY_TIMEOUT
+                if err.not_found or err.disk_full or timeout:
                     raise
                 result = await self._start_without_metadata(agent_id, paths, err)
                 if result is None:
@@ -331,8 +333,9 @@ class Machines:
         self, agent_id: str, paths: MachinePaths, first: IncusError
     ) -> StartResult | None:
         """Take the device of ``/hagent`` away and start again after the
-        error ``first``. ``None`` when this start fails too. The next
-        ``mount_metadata`` tries to add the device again."""
+        error ``first``. The next ``mount_metadata`` tries to add it again.
+        ``None`` when this start fails too: then the device comes back at
+        once, so that no version lacks it."""
         try:
             if not await self._incus.remove_device(paths.machine, META_DEVICE, paths):
                 return None
@@ -344,6 +347,14 @@ class Machines:
                 paths.machine,
                 err,
             )
+            try:
+                await self._incus.patch(
+                    paths.machine, {"devices": {META_DEVICE: meta_device(paths)}}, paths
+                )
+            except IncusError as again:
+                _LOG.warning(
+                    "cannot add /hagent to machine %s again: %s", paths.machine, again
+                )
             return None
         _LOG.error(
             "machine %s started without /hagent, because the start with it"

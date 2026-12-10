@@ -861,6 +861,7 @@ async def test_a_start_that_fails_for_another_reason_keeps_its_error_and_device(
     env.fake.blocked_devices.add(OPT_DEVICE)
     with pytest.raises(IncusError, match="forkstart"):
         await env.machine.ensure(agent.id)
+    assert META_DEVICE in instance["devices"]
     assert _status(env, agent.id) == "Stopped"
     env.fake.blocked_devices.clear()
     await env.machine.ensure(agent.id)
