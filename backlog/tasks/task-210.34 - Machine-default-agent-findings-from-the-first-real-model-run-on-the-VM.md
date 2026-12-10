@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-10 16:16'
-updated_date: '2026-12-10 19:31'
+updated_date: '2026-12-10 19:43'
 labels:
   - machine
 dependencies: []
@@ -85,4 +85,6 @@ Quiet end (branch machine-quiet-end, not merged, not deployed).
 After a self review: ask_operator does not end a quiet turn. A test shows that a model that asks again and again stops at the 20 open pins. check-machine-agent has 78 tests now. Each app test that uses machine_messages passes after the migration.
 
 Fix round after a VM test with gpt-5-mini (branch machine-quiet-end): a request_decision is a reply turn, so its plain text is the answer. A wake shows the brief of the last check and the new brief (brief.json in the state folder). The third plain text of a quiet turn posts as one message. check-machine-agent has 86 tests. The VM test must run again for AC 1 and AC 2.
+
+2026-12-10 lead, test of machine-quiet-end on the VM before the merge (agent code in place on the test agent, gpt-5-mini): a changed timer time 3 of 3 done, each with one message; an approval gave the answer; a denial gave a short explanation; 8 changes that need no work gave 5 silent ends and 3 messages of one line. The code permits at most one message. The rest is the choice of the model. Merged into main.
 <!-- SECTION:NOTES:END -->
