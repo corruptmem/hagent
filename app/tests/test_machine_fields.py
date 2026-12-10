@@ -33,6 +33,7 @@ from hagent_app.router.component import (
     fallback_result,
 )
 from hagent_app.router.models import InvocationResult
+from hagent_app.skills.service import SkillLibrary
 from helpers.agents import definition
 from helpers.home import DEV_BEDROOM
 from helpers.wait import wait_until
@@ -314,6 +315,21 @@ async def _notify_critical(env: Env) -> Pair:
     return found[0], found[1]
 
 
+async def _skills(env: Env) -> Pair:
+    """The skills that ``/hagent/skills.json`` lists (TASK-210.21)."""
+    library = SkillLibrary(env.h.db)
+    assert env.machine._metadata is not None
+    env.machine._metadata._skills = lambda: library
+
+    async def names(agent: Agent) -> list[str]:
+        path = env.root / "meta" / f"hagent-{agent.id}" / "skills.json"
+        return [s["name"] for s in json.loads(path.read_text())["skills"]]
+
+    first = await _machine(env)
+    second = await _machine(env, skills=[{"name": "notes"}])
+    return await names(first), await names(second)
+
+
 # One probe for each row path of the definition view of a machine agent.
 PROBES: dict[str, Probe] = {
     "name": _pair({"name": "First"}, {"name": "Second"}, _facts("name")),
@@ -347,6 +363,7 @@ PROBES: dict[str, Probe] = {
     "inputs.entities": _pair({}, {"inputs__entities": ["light.hall"]}, _scope("read")),
     "inputs.devices": _pair({}, {"inputs__devices": [DEV_BEDROOM]}, _scope("read")),
     "outputs": _pair({}, {"outputs": ["input_boolean.guest"]}, _scope("outputs")),
+    "skills": _skills,
     "peers.accept_from": _accept_from,
     "peers.max_depth": _peer_limit("max_depth", 1),
     "peers.max_per_hour": _peer_limit("max_per_hour", 1),

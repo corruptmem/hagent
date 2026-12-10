@@ -222,7 +222,12 @@ async def test_provision_builds_a_machine_without_profile_or_nic(shell: Shell) -
     machine = await shell.machines.provision("a1")
     data = shell.fake.instances[machine.name]
     assert data["profiles"] == []
-    assert set(data["devices"]) == {"root", "hagent-opt", "hagent-channel"}
+    assert set(data["devices"]) == {
+        "root",
+        "hagent-opt",
+        "hagent-meta",
+        "hagent-channel",
+    }
     assert all(d["type"] != "nic" for d in data["devices"].values())
     config = data["config"]
     assert config["security.idmap.isolated"] == "true"

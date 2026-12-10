@@ -14,7 +14,7 @@ the design. An HA app install cannot run machines.
 | Pool | The Incus storage pool of the machines. It is btrfs on a second virtual disk (decision D3). |
 | Admin socket | The UNIX socket of the Incus API, `/var/lib/incus/unix.socket`. Access to it is root on the host. |
 | Outer shell | The part of the app that makes, starts, stops and removes machines. |
-| Machine directory | `/var/lib/hagent-machines` on the host: `opt/` (the source of `/opt/hagent` in each machine) and `channels/<machine>/` (the channel socket of each machine). |
+| Machine directory | `/var/lib/hagent-machines` on the host: `opt/` (the source of `/opt/hagent` in each machine), `channels/<machine>/` (the channel socket of each machine) and `meta/<machine>/` (the source of `/hagent` in each machine). |
 | qgroup | A btrfs quota group. The disk limit of a machine is a qgroup limit. |
 
 ## What the app checks at start
@@ -100,6 +100,11 @@ The app makes `channels/` in it with mode 0711, and one directory for
 each machine with mode 0700, owned by root of that machine. Only host
 root and the machine may reach a channel socket: a host user who reaches
 a socket counts as the agent of that machine.
+
+The app also makes `meta/` in it with mode 0711, and one directory for
+each machine. It holds the brief, the skills and the permissions of the
+agent as files. The machine sees it read-only at `/hagent`. The files hold
+no secret.
 
 The directory must have the same path on the host and in the app
 container, because Incus reads each path as a host path.

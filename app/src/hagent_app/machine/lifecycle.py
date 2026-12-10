@@ -12,7 +12,9 @@ A machine is an unprivileged Incus system container:
 - the channel: a ``raw.lxc`` tmpfs on ``/run`` and the host endpoint
   directory at ``/run/hagent``, and a proxy device from
   ``127.0.0.1:3180`` in the machine to the host socket;
-- ``/opt/hagent``: a read-only directory device.
+- ``/opt/hagent``: a read-only directory device;
+- ``/hagent``: a read-only directory device with the metadata of the agent
+  (``metadata.py``).
 
 Each value comes from the machine settings and the machine name, never
 from agent input. The allowlist checks each write (``allowlist.py``).
@@ -26,8 +28,10 @@ import json
 import logging
 import os
 import re
+import shutil
 from collections.abc import Mapping
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any, Literal
 
 from hagent_app.machine.allowlist import (
@@ -36,12 +40,14 @@ from hagent_app.machine.allowlist import (
     CHANNEL_DEVICE,
     CHANNEL_TCP,
     MANAGED_KEY,
+    META_DEVICE,
     OPT_DEVICE,
     RETIRED_DEVICES,
     ROOT_DEVICE,
     MachinePaths,
     broken_device,
     broken_snapshot,
+    meta_device,
     paths_for,
 )
 from hagent_app.machine.config import IDMAP_SIZE, MachineConfig
@@ -266,6 +272,7 @@ class Machines:
             async with self._create_lock:
                 base = await self._free_idmap_base()
                 self._channel_dir(paths, base)
+                self._meta_dir(paths)
                 body = {
                     "name": paths.machine,
                     "type": "container",
@@ -283,6 +290,8 @@ class Machines:
         start runs once more."""
         paths = self.paths(agent_id)
         async with self._lock(paths.machine):
+            # A disk device with no source stops the start.
+            self._meta_dir(paths)
             try:
                 await self._incus.set_state(paths.machine, "start", paths)
             except IncusError as err:
@@ -337,11 +346,13 @@ class Machines:
             found = await self.get(agent_id)
         if found is None:
             self._remove_channel_dir(paths)
+            await asyncio.to_thread(self._remove_meta_dir, paths)
             return False
         await self.stop(agent_id, force=True)
         async with self._lock(paths.machine):
             await self._incus.delete(paths.machine, paths)
         self._remove_channel_dir(paths)
+        await asyncio.to_thread(self._remove_meta_dir, paths)
         self.reserve_used.discard(agent_id)
         _LOG.info("machine %s removed", paths.machine)
         return True
@@ -384,6 +395,7 @@ class Machines:
                 "readonly": "true",
                 "shift": "true",
             },
+            META_DEVICE: meta_device(paths),
             CHANNEL_DEVICE: {
                 "type": "proxy",
                 "bind": "instance",
@@ -391,6 +403,27 @@ class Machines:
                 "connect": f"unix:{paths.channel_socket}",
             },
         }
+
+    def prepare_metadata(self, agent_id: str) -> Path:
+        """Make the host source of ``/hagent`` and return it. It can exist
+        before the machine."""
+        return self._meta_dir(self.paths(agent_id))
+
+    async def mount_metadata(self, agent_id: str) -> bool:
+        """Give the machine the device of ``/hagent`` when it has none: an
+        earlier app version made it. Incus adds the device to a machine
+        that runs. Return true when it was added."""
+        paths = self.paths(agent_id)
+        device = meta_device(paths)
+        async with self._lock(paths.machine):
+            data = await self._incus.instance(paths.machine)
+            if (data.get("devices") or {}).get(META_DEVICE) == device:
+                return False
+            self._meta_dir(paths)
+            await self._incus.patch(
+                paths.machine, {"devices": {META_DEVICE: device}}, paths
+            )
+        return True
 
     async def forward_port(self, agent_id: str, mode: str, port: int) -> str:
         """Add or replace the proxy device of the port of ``mode``
@@ -471,17 +504,22 @@ class Machines:
     async def reset_after_restore(self, agent_id: str) -> None:
         """Set the values of the outer shell again after a restore. The
         restore brings back the config and the devices of the snapshot: so
-        the limits and the root disk of the settings, no ``/mnt/broken``
-        (its source can be gone), and no reserve."""
+        the limits and the root disk of the settings, the device of
+        ``/hagent`` (an old version can lack it), no ``/mnt/broken`` (its
+        source can be gone), and no reserve."""
         paths = self.paths(agent_id)
         async with self._lock(paths.machine):
             data = await self._incus.instance(paths.machine)
             base = int((data.get("config") or {})["security.idmap.base"])
+            self._meta_dir(paths)
             await self._incus.patch(
                 paths.machine,
                 {
                     "config": self._instance_config(agent_id, base, paths),
-                    "devices": {ROOT_DEVICE: self._root(paths, reserve=False)},
+                    "devices": {
+                        ROOT_DEVICE: self._root(paths, reserve=False),
+                        META_DEVICE: meta_device(paths),
+                    },
                 },
                 paths,
             )
@@ -599,6 +637,39 @@ class Machines:
                 owner,
                 err,
             )
+
+    def _meta_dir(self, paths: MachinePaths) -> Path:
+        """Make the host source of ``/hagent``. Never replace it: the mount
+        keeps the inode of the directory.
+
+        ``meta/`` has mode 0711, so no host user can list the agents. The
+        directory of the machine has mode 0755: each user of the machine
+        reads it. It holds no secret."""
+        metas = self._config.metas_dir
+        metas.mkdir(mode=0o711, parents=True, exist_ok=True)
+        os.chmod(metas, 0o711)  # noqa: PTH101, S103 - traverse only
+        folder = Path(paths.meta_dir)
+        folder.mkdir(mode=0o755, exist_ok=True)
+        os.chmod(folder, 0o755)  # noqa: PTH101, S103 - the machine reads it
+        return folder
+
+    def _remove_meta_dir(self, paths: MachinePaths) -> None:
+        """Remove the host source of ``/hagent``, and only a directory of a
+        machine of this install directly below ``meta/``."""
+        folder = Path(paths.meta_dir)
+        if (
+            folder.parent != self._config.metas_dir
+            or not folder.name.startswith(self._config.name_prefix)
+            or folder.is_symlink()
+        ):
+            msg = f"not a metadata directory: {folder}"
+            raise MachineError(msg)
+        try:
+            shutil.rmtree(folder)
+        except FileNotFoundError:
+            pass
+        except OSError as err:
+            _LOG.warning("metadata directory %s stays: %s", folder, err)
 
     def _remove_channel_dir(self, paths: MachinePaths) -> None:
         """Remove the socket files, then the empty directory. Nothing else."""

@@ -73,6 +73,7 @@ from hagent_app.machine.lifecycle import (
     foreign_overlaps,
     used_idmap_ranges,
 )
+from hagent_app.machine.metadata import write_set
 from hagent_app.machine.ui import MachineUi
 from hagent_app.machine.versions import MachineVersions
 from helpers.fake_providers import ANTHROPIC_BASE, OPENAI_BASE
@@ -775,12 +776,42 @@ async def test_opt_hagent_is_read_only(live: Live) -> None:
     assert code != 0
 
 
+async def test_the_metadata_directory_is_read_only_and_updates_in_place(
+    live: Live,
+) -> None:
+    """TASK-210.21: root in the machine cannot write to ``/hagent``, and a
+    new set shows with no restart."""
+    folder = live.machines.prepare_metadata(AGENT)
+    files = {"brief.md": "one", "skills/notes/SKILL.md": "a skill"}
+    await asyncio.to_thread(write_set, folder, files)
+    script = "cat /hagent/brief.md /hagent/skills/notes/SKILL.md"
+    assert await sh(live, script) == (0, "onea skill", "")
+    # A user of the machine that is not root reads it too.
+    code, out, _ = await sh(live, f"setpriv --reuid=65534 --clear-groups {script}")
+    assert (code, out) == (0, "onea skill")
+    for write in (
+        "touch /hagent/x",
+        "echo x > /hagent/brief.md",
+        "rm /hagent/brief.md",
+        "mkdir /hagent/skills/x",
+        "chmod 777 /hagent",
+        "mount -o remount,rw /hagent",
+        "mount -o remount,rw,bind /hagent && touch /hagent/x",
+    ):
+        code, _, _ = await sh(live, write)
+        assert code != 0, write
+    await asyncio.to_thread(write_set, folder, {**files, "brief.md": "two"})
+    _, out, _ = await sh(live, "cat /hagent/brief.md")
+    assert out == "two"
+    assert not (folder / "x").exists()
+
+
 async def test_no_app_secret_is_visible(live: Live) -> None:
     # The canary is in the environment of the outer shell (the stand-in
     # for the app). It must not reach the machine.
     script = (
-        f"grep -rs -l {CANARY} /proc/[0-9]*/environ /opt/hagent /run/hagent /etc "
-        "/root /home 2>/dev/null; true"
+        f"grep -rs -l {CANARY} /proc/[0-9]*/environ /opt/hagent /run/hagent /hagent "
+        "/etc /root /home 2>/dev/null; true"
     )
     _, out, _ = await sh(live, script)
     assert out.strip() == ""
@@ -865,8 +896,9 @@ async def test_a_full_disk_stops_writes_and_gets_the_reserve(live: Live) -> None
     # The patch kept each device of the outer shell, and the forwarded
     # port of the AG-UI test (TASK-210.5).
     devices = set(data["devices"])
-    assert {"root", "hagent-opt", "hagent-channel"} <= devices
-    assert devices - {"root", "hagent-opt", "hagent-channel"} <= set(PORT_DEVICES)
+    fixed = {"root", "hagent-opt", "hagent-meta", "hagent-channel"}
+    assert fixed <= devices
+    assert devices - fixed <= set(PORT_DEVICES)
     # A full btrfs volume cannot start: Incus writes backup.yaml into it.
     assert result.grew
     reserve = live.config.root_size_bytes(reserve=True)

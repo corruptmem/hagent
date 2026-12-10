@@ -39,6 +39,7 @@ Sources:
 | Machine | The sandbox of one machine agent: an unprivileged Incus system container with its own root file system and systemd as process 1. |
 | Machine agent | An agent of the kind `machine`. |
 | Incus | A manager for system containers and virtual machines, with one REST API for both. Debian 13 ships version 6.0 (long-term support). |
+| Metadata directory | The read-only directory `/hagent` in the machine. The app writes the facts of the agent into it as files (section 3.6). |
 | Outer shell | The app side of the machine harness. It starts and stops machines, serves the channel and applies the limits. |
 | Channel | The HTTP server of the app that one machine reaches. It serves the paths of section 5. |
 | Host endpoint | The socket on the host that the channel of one machine listens on. Only that machine can reach it. |
@@ -89,7 +90,8 @@ Sources:
 |  | scope check, audit, link      |<--endpoint-| /run/hagent/hagent.sock    | |
 |  | machine harness (outer shell) |  (1 per   | 127.0.0.1:3128  egress      | |
 |  |  - channel server             |  machine) | /opt/hagent (read-only)     | |
-|  |  - egress proxy (allowlist)   |<----------| default agent (systemd)     | |
+|  |  - egress proxy (allowlist)   |<----------| /hagent (read-only)         | |
+|  |  - metadata files             |           | default agent (systemd)     | |
 |  |  - port forwarder             |---------->| agent endpoints (ports)     | |
 |  +-------------------------------+           +-----------------------------+ |
 |              |                                     no network interface      |
@@ -168,6 +170,7 @@ Sources:
 | `http://127.0.0.1:3180` | The channel over TCP, for stock libraries that need a TCP URL. | Proxy device, `bind=instance`, listen `tcp:127.0.0.1:3180`, connect to the host endpoint of this machine. |
 | `http://127.0.0.1:3128` | The egress proxy. | Proxy device, `bind=instance`, listen `tcp:127.0.0.1:3128`, connect to the egress socket of this machine (section 10). |
 | `/opt/hagent/` | `hagent` program, `env` file, client files. Read-only. | Directory disk device. The app updates files with an atomic rename. |
+| `/hagent/` | The metadata directory of this agent: the brief, the skills and the permissions. Read-only (section 3.6). | Directory disk device `hagent-meta`, one host directory for each machine. |
 | `/usr/bin/hagent` | Symlink to `/opt/hagent/hagent`. | In the image. |
 | `/mnt/broken/` | A broken version, read-only, only after a revert with this option. | Disk device (section 11). |
 
@@ -175,9 +178,9 @@ Both channel forms reach the same host endpoint, so both carry the
 identity of the machine. TASK-210.3 tested both forms on Incus 6.0.4
 with the stock `debian/13` image (`app/tests/test_machine_incus.py`).
 
-A machine has no Incus profile. The outer shell gives it exactly three
-devices: the root disk on the machine pool, `/opt/hagent` and the TCP
-channel proxy. So a network interface in a profile cannot reach a
+A machine has no Incus profile. The outer shell creates it with exactly
+four devices: the root disk on the machine pool, `/opt/hagent`, `/hagent`
+and the TCP channel proxy. So a network interface in a profile cannot reach a
 machine. The allowlist of the outer shell
 (`app/src/hagent_app/machine/allowlist.py`) refuses each other config
 key, device name and device value before a request goes to Incus. A
@@ -312,7 +315,8 @@ from AG-UI to the interfaces of sections 5.7, 5.10 and 5.11:
   USD for one model). The OpenAI path gets no limit from the agent: the
   channel reserves `chat_max_output_tokens` for it.
 - The instructions are `/etc/hagent-agent/instructions.md` (the agent can
-  change them), then the operator instructions of `GET /self`. The
+  change them), then the brief `/hagent/brief.md` and the skills of
+  `/hagent/skills/` (section 3.6). The agent reads them at each run. The
   instructions describe only routes and port modes that exist. The `ui`
   and `api` port modes stay out of them until TASK-210.6 builds them.
 - The tool `shell` runs one command with `bash -lc` as root. The time
@@ -335,6 +339,165 @@ uses only the standard library and `httpx`. It has these functions:
 
 Each function sends the current trace context as `traceparent`. The
 library raises `ChannelError` with the hagent code of section 4.
+
+### 3.6 The metadata directory: `/hagent` (TASK-210.21)
+
+The app gives a machine agent its metadata as files. The agent decides
+what to do with them. The files describe the limits. They do not enforce
+them: the channel checks each call against the definition.
+
+**Files.**
+
+| File | Content | Source |
+|---|---|---|
+| `AGENTS.md` | A fixed text that points at `/hagent`. It is the same for each agent and holds no fact of the agent. | The app |
+| `brief.md` | The brief: the operator instructions, with no change. The file is empty when the agent has no brief. | `operator_instructions` |
+| `skills/<name>/` | One directory for each attached skill: `SKILL.md` and the other files of the skill (Agent Skills format). | `skills` and the skill library of the app |
+| `skills.json` | One entry for each attached skill, also for a skill that the app left out. | as `skills/` |
+| `permissions.json` | The HA scope, the peer agents and the egress hosts. | `tools.ha`, `inputs`, `outputs`, `peers` |
+| `subscriptions.json` | The triggers of the app that wake the agent. | The trigger table |
+| `outputs.json` | The HA entities that the agent writes, and its managed outputs and devices. | `outputs` and the output tables |
+| `budget.json` | The daily budget. | `budget.daily_usd`, else the default of the machine harness settings |
+
+Each JSON file is one object in UTF-8. `definition_version` is the version
+of the definition that the file shows. It is the same number as `version`
+of the `definition_changed` wake (section 11). An agent ignores a field
+that it does not know. A later task can add fields.
+
+`skills.json`:
+
+```json
+{"definition_version": 7,
+ "note": "A skill with trusted false comes from an untrusted source. ...",
+ "skills": [
+   {"name": "heating-notes", "state": "ok", "path": "skills/heating-notes",
+    "version": 3, "source": "git", "trusted": false},
+   {"name": "old-skill", "state": "missing"}]}
+```
+
+- `state` is `ok`, `missing` (the skill library has no such skill or
+  version for this agent), `too_large` (the size limit below) or
+  `invalid` (a file path of the skill is not safe). Only an `ok` skill
+  has a directory.
+- `trusted` is true only for a shared skill that the operator wrote. Each
+  other skill is guidance from an untrusted source. It cannot change the
+  brief or a limit. This is the rule of design section 13.7.
+
+`permissions.json`:
+
+```json
+{"definition_version": 7,
+ "ha": {"level": "control",
+        "scope": {"all": false, "entities": ["light.hall"], "devices": [],
+                  "areas": [], "floors": [], "labels": [], "domains": []},
+        "inputs": {"entities": ["sensor.outdoor_temperature"], "devices": []},
+        "outputs": [], "services": [],
+        "live": "http://127.0.0.1:3180/self/scope"},
+ "peers": {"send_to": [], "accept_from": [{"agent_id": "b4d5e6", "name": "Heating"}]},
+ "egress": {"allow": []}}
+```
+
+- The `ha` part is the scope as the definition states it. At the level
+  `control`, the agent can read and control the targets of `scope`, and
+  can read the `inputs`. `live` names the channel path that gives the
+  scope as entity IDs. These IDs change when HA changes, so they are not in
+  the file.
+- `name` of a peer is `null` when the agent does not exist.
+- `egress.allow` is empty until TASK-210.6 adds the allowlist.
+
+`subscriptions.json`:
+
+```json
+{"definition_version": 7,
+ "triggers": [{"id": "<id>", "item_id": "<id>", "type": "time",
+               "deliver": "code", "cron": "0 7 * * *", "enabled": true}]}
+```
+
+- A trigger has the fields of the trigger block of an invocation, and
+  `enabled`. Operator messages, peer messages and wakes also reach the
+  inbox. They need no subscription, so they are not in the file. The file
+  also does not show the HA WebSocket subscriptions that the agent opens
+  itself (section 5.2).
+
+`outputs.json`:
+
+```json
+{"definition_version": 7,
+ "entities": ["input_boolean.guest"],
+ "managed": {
+   "outputs": [{"key": "target", "name": "Target", "platform": "sensor",
+                "unit": "°C", "device_class": "temperature",
+                "state_class": null, "options": null, "icon": null,
+                "device": "heating"}],
+   "devices": [{"key": "heating", "name": "Heating",
+                "suggested_area": null, "model": null}]}}
+```
+
+- `entities` holds the HA entities of the definition field `outputs`.
+  `managed` holds the outputs that the agent declares (section 5.3). The
+  file holds no values.
+
+`budget.json`:
+
+```json
+{"definition_version": 7, "daily_usd": 0.5, "live": "http://127.0.0.1:3180/self"}
+```
+
+- The file does not hold the spend, because the spend changes with each
+  model call. `live` names the channel path that gives it.
+
+**No secrets.** The app builds each file from a fixed list of fields. No
+file holds a key, a token or the source URL of a skill. The brief, the
+skills and the trigger data are text that the agent gets in any case.
+
+**Mechanism.**
+
+- The host directory is `<root_dir>/meta/<machine>/`. The app makes it
+  before it creates or starts the machine, because Incus refuses a disk
+  device with no source. `meta/` has mode 0711, as `channels/`.
+- The device is `readonly=true`. Root in the machine cannot write to the
+  directory and cannot mount it again as writable. The allowlist of the
+  outer shell refuses each other source, path or mode.
+- A machine of an earlier app version gets the device when the app starts.
+  Incus adds a disk device to a machine that runs, so no restart is
+  needed. A revert brings back the devices of the version, so the app
+  sets the device again after each revert.
+- The app removes the host directory with the agent.
+
+**Atomic update.** The app writes a full set of files into a new
+directory `.gen-<random>` next to the old set. Then it replaces the symlink
+`.data` with an atomic rename. Each name of the table is a symlink through
+`.data`. So a reader sees a whole file, and all names change to the new
+set at the same time. The app keeps the old set for at least 30 s, so a
+reader that walks through a directory can finish. The app then removes the
+old set at its next check.
+
+**Refresh.** The app checks the sources and writes a new set only when one
+changed:
+
+| Change | When the files show it |
+|---|---|
+| A new definition version: the brief, the skills, the scope, the peers, the outputs or the budget. This includes an approved harness request (section 5.10). | After the app saved the machine version (section 11.1), and before the `definition_changed` wake goes into the inbox. At most 60 s after the change. |
+| A new version of a skill with no pinned version, a trigger, a managed output, the name of a peer, the default budget | At most 60 s after the change |
+| The machine starts | Before the start |
+
+- The 60 s come from a check that the app makes for each agent that is on.
+  The check waits for an Incus operation of the same machine, for example
+  a revert. The bound then starts at the end of that operation.
+- The `request_decision` item of a harness request (section 5.10) can reach
+  the agent before the files change. The channel applies the new scope at
+  once, and the item holds the granted part.
+- The agent does not restart. An agent that needs new values reads the
+  files again at each run, or after the `definition_changed` wake.
+- A failed write leaves the old set in place. The app logs the error and
+  tries again at the next check. The machine runs in any case.
+
+**Size limits.** All attached skills together have at most 8 MiB. The app
+takes the skills in the order of the definition. It leaves out a skill that
+does not fit, and `skills.json` shows it as `too_large`. The skill format
+limits one skill to 1 MiB and 51 files. The definition takes at most 20
+skills. Each JSON file has at most 1 MiB. A larger file holds only
+`definition_version` and `"error": "too_large"`.
 
 ## 4. Error model
 
@@ -1308,6 +1471,7 @@ definition view. `app/tests/test_machine_fields.py` proves each read.
 | `name`, `kind` | `GET /self`; the router picks the harness by the kind. |
 | `models.chat` | `GET /self` lists it first. The default agent takes the first model at each run. The machine screen shows it, and the operator changes it there. A model change from the machine screen removes `reasoning_effort`. |
 | `tools.ha.level`, `tools.ha.scope.*`, `tools.ha.services`, `inputs.*`, `outputs` | The HA path of the channel (section 5.2) and `GET /self/scope`. |
+| `skills` | The metadata directory (section 3.6): `skills/` and `skills.json`. |
 | `peers.accept_from` | `GET /self`. The peer check of a message to the machine reads it. |
 | `peers.max_depth`, `peers.max_per_hour` | The peer check of a message to the machine: the lower limit of the two agents applies. |
 | `budget.daily_usd` | The meter, for each model call of the channel. `GET /self` gives it in `budget.daily_usd`. |
@@ -1789,6 +1953,7 @@ reports an error. The outer shell reads the state after a stop error.
 | Files | 25 MiB each, 10 on one message, 1 GiB for each agent, 10 GiB for the install, 120 agent uploads in one hour | file store | `too_large`, `bad_request`, `rate_limited` |
 | Stored spans | 256 MiB for each agent, 2 GiB for the install (spans and message stores together), 7 days | trace service | the oldest traces go first, then the model messages that no kept span refers to |
 | A2A sends | `peers.max_per_hour` for each pair | peer service | `peer_rate_limit` |
+| Attached skills in `/hagent` | 8 MiB for each agent | metadata directory | `skills.json` shows the skill as `too_large` (section 3.6) |
 | Egress | 1 GiB a day | egress proxy | `egress_denied` with HTTP 429 |
 
 Root in the machine cannot change a limit (spike, section 5). The
