@@ -95,8 +95,9 @@ rules that the agent writes itself.
 - R14. Cost is a primary design goal.
 - R15. The design is generic. No feature exists for one use case only.
 - R16. Every default can be overridden, per agent, per rule or per call.
-  Installation-wide settings, for example the embedding model, are the
-  exception: the user changes them once for the installation.
+  The settings of an agent type, for example its embedding model, and the
+  installation-wide settings are the exception: the user changes them once
+  for the type or for the installation.
 
 ## 5. Prior art
 
@@ -613,23 +614,28 @@ The category of a harness holds the settings that its descriptor names:
 - The retention settings (TASK-66.16 for code agents, TASK-219 for
   pipeline agents).
 
-The embedding model (section 13.3) is one value for the installation. It
-shows on the Knowledge page of each harness that uses knowledge stores.
+Each harness that uses knowledge stores has its own embedding model
+(section 13.3, TASK-231.6). It shows on the Knowledge page of the harness. It
+is not a harness setting: it is not in the settings history, and no `manage`
+tool changes it. So only the operator can start a paid index.
 
 ### 7.3 Built-in reference store
 
 The app creates no agent itself. A person creates each agent.
 
 **Reference store.** A **built-in store** is a knowledge store that the app
-writes itself. The reference store `hagent-reference` is the only one. It
+writes itself. The reference store `hagent-reference` is the only one. Each
+agent type with stores has its own, with the same text (TASK-231.6). It
 holds reference text as documents: parts of this design (scopes, rules, scheduling, knowledge, history and epochs, caching, cost),
 the definition section of the management API, the rule template language
 and the JSON schema of a definition. The app builds the text on each start
 from the documents in the app image, so an app update replaces it. The
 start writes only the documents that changed, and deletes the documents
 that the new version does not have. People and agents can read and search
-the store. Nobody can change it. Any definition can attach it with `read`
-access only. The store has a fixed ID on each installation.
+the store. Nobody can change it. A definition can attach the one of its type,
+with `read` access only. Each of the two stores has a fixed ID on each
+installation: `00000000000000000000000000000a01` for code agents and
+`00000000000000000000000000000a02` for pipeline agents.
 
 **Removal of the admin agent.** App versions up to 0.5.2 created a
 built-in **admin agent** with the **built-in key** `admin`. The built-in
@@ -712,7 +718,7 @@ make the same guard current around their calls, so all of them share one
 call counter. The fallback turn's own chat calls run without it. Backtests and shadow
 runs use a guard that counts no calls. Embedding calls are not handler model
 calls: knowledge search in a rule context makes them with the embedding
-model of the settings. The guards of sub-agents nest (section 7.6): a
+model of the agent type. The guards of sub-agents nest (section 7.6): a
 call of a sub-agent must pass its own guard and the guard of each ancestor.
 
 **Automatic rollback.** The app watches each pipeline change by an agent.
@@ -2693,7 +2699,7 @@ necessary.
 
 | Collection | Content | Who can search it |
 |---|---|---|
-| Knowledge stores | Files and documents in each store, split into passages at headings, paragraphs and pages (section 13.4). | Agents attached to the store. |
+| Knowledge stores | Files and documents in each store, split into passages at headings, paragraphs and pages (section 13.4). | Agents attached to the store. They have the type of the store. |
 | History | A short text for each invocation (source, decision, result), review reports and compaction summaries. | One agent. |
 | Conversations | Assist messages. | One agent. |
 | Entities | The HA entity catalogue: names, aliases, areas, labels, domains and device names. | All agents. Each query is filtered to the agent's `ha` scope. |
@@ -2740,15 +2746,29 @@ every turn. Rules never use recall.
 
 **Embeddings**
 
-- One embedding model serves the whole installation, so that all vectors are
-  comparable. The user selects it in the management UI settings, from OpenAI
-  or OpenRouter. A change of model starts a full re-index in the background.
+- Each agent type with knowledge stores has its own embedding model and its
+  own queue (TASK-231.6, ADR "Give each agent type its own knowledge
+  stores"). One search covers one type, so its vectors are comparable. The
+  user selects the model on the Knowledge page of the type, from OpenAI or
+  OpenRouter. With no model, the search uses keywords only. A machine agent
+  has no model: the app indexes its history for keyword search only.
+- A change of the model needs a vector of each text of the type. The app
+  shows the cost first and asks for a confirmation. The search uses the old
+  model until each text has a new vector. Then the app deletes the vectors
+  that no type uses. When the user turns vector search off, the vectors stay.
+- Two types with the same model share the vector of an equal text. The text
+  costs one time.
+- A spent budget, a missing key or a provider error of one type does not stop
+  the queue of the other type.
 - The runtime creates embeddings when it writes a record, in batches, from a
   background queue. It does not create an embedding again for text that has
   the same content hash.
 - Embedding cost of text that an agent writes counts towards that agent's
-  budget. Uploaded documents and the entity catalogue are charged to the
-  installation.
+  budget. Uploaded documents, the reference store and the entity catalogue
+  count towards the budget of the type. The type also pays for a text whose
+  author is deleted or has another type.
+- The app embeds the entity catalogue and the reference store for a type only
+  while the type has a live agent.
 - Embedding sends text to the provider. The management UI states this when
   the user selects the model.
 - Both providers accept the OpenAI embeddings request, with a batch of
@@ -2773,10 +2793,20 @@ A knowledge store is a named collection of text that agents can read, and
 that some agents can write. The user creates and manages stores in the
 management UI.
 
+**The type of a store** (TASK-231.6). Each store belongs to one agent type,
+`pipeline` or `code`. Agents of two types never share a store. One rule
+(`store_fits` in `agents/store.py`) compares the type of the store with the
+type of the agent. The app applies it at each write of a definition, and again
+at each call of a `knowledge` or `manage` tool. So an agent of another type
+never reaches the store. The operator can change the type of a store while no
+live agent attaches it. Machine agents have no knowledge stores: they keep
+their knowledge in their machine.
+
 **Store properties**
 
 | Property | Content |
 |---|---|
+| Type | The agent type that can use the store: `pipeline` or `code`. |
 | Name | A short identifier, for example `heating` or `household`. |
 | Description | What belongs in the store, and what does not. For example: "Facts about the heating system: equipment, room warm-up times, settings that worked. Not occupant preferences." The runtime shows the description to every attached agent, so that agents write each fact to the correct store. |
 | Size limit | The maximum total text. The default is 1 MB. |
@@ -2790,7 +2820,7 @@ A store holds two kinds of content:
 
 **Private stores.** Each agent has a private store, with `read_write` access
 (section 7.1). It is where the agent keeps its own notes. The user can edit
-its description, and can attach it to other agents too.
+its description, and can attach it to other agents of the same type too.
 
 **Attachments.** The agent definition lists the stores that the agent can
 use. Each attachment has:
@@ -2800,7 +2830,8 @@ use. Each attachment has:
 | Access | `read` or `read_write`. |
 | Inject main file | If on, `MAIN.md` of the store goes into each agent turn. The default is on for the private store and off for shared stores. |
 
-One agent can attach many stores, and one store can attach to many agents.
+One agent can attach many stores, and one store can attach to many agents of
+its type.
 An agent cannot attach a store to itself, or change its own access. Only the
 user does this, in the management UI.
 
@@ -4280,7 +4311,7 @@ keys to HA and never writes them to logs.
 | The OpenRouter credit balance is low (TASK-186). | The app reads the balance every 15 minutes, and soon after an OpenRouter HTTP 402. OpenAI and Anthropic have no balance endpoint, so they give no warning (TASK-195). Below the setting `low_credit_threshold_usd` (default 5 USD), HA shows the repair issue `low_credit` through the link. A balance at or above the threshold clears it. |
 | The database is large (TASK-219). | The app reads the size of the database every 15 minutes. Above the setting `database_warning_mb` (default 4,096 MiB of used pages), HA shows the repair issue `database_size` through the link. A prune of old turns, or a higher threshold, clears it. The file keeps its size after a prune; SQLite uses the free pages again. |
 | A chat model stream stops. | No chunk for `chat_read_timeout_seconds`: the call fails with a timeout and the runtime retries it. A request that runs longer than `chat_request_timeout_seconds` fails with `ModelRequestTimeout`, with no retry. After the first chunk, a stopped stream with no usage costs an estimate from the input and the streamed output, at most the reservation (section 16). |
-| The embedding provider fails. | Search falls back to keyword search. The runtime embeds the queued texts later. |
+| The embedding provider fails, or its budget is spent. | Search of the agent type falls back to keyword search. The runtime embeds the queued texts later. The other agent type continues. |
 | A rule fails. | The runtime records the error against the rule, and starts an agent turn. |
 | A service call fails. | The tool returns the error to the model. |
 | The budget is spent. | Rules continue. Agent turns return the fallback until the next day. |

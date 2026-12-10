@@ -109,7 +109,8 @@ For `definition_invalid`, each item of `details` has these fields:
 | `type` | A stable identifier of the error kind. |
 
 The app checks the knowledge stores of a definition against its database.
-These checks use the `type` values `store_not_found`,
+These checks use the `type` values `store_not_found`, `store_type`,
+`stores_not_supported`,
 `private_store_missing`, `private_store_access` and
 `builtin_store_access`. A sub-agent core that passes the core of an
 ancestor (design section 7.6) gives one item for each part, with the
@@ -607,6 +608,10 @@ Each attachment is
 The defaults are `read` and `false`.
 
 - The store must exist.
+- The store must have the type of the agent: `agent_kind` of the store is the
+  kind of the agent. Another type fails with `store_type` (TASK-231.6).
+- A machine agent has no knowledge stores. Each attachment fails with
+  `stores_not_supported`.
 - A store can be attached only once.
 - The private store of the agent must stay attached, with `read_write`
   access.
@@ -5394,9 +5399,12 @@ These routes manage knowledge stores, their files and their documents
 
 Terms:
 
-- **Store**: a named collection of text. Each agent has a private store.
-  The user creates shared stores. An agent definition attaches stores in
-  `knowledge` (see "Knowledge attachments").
+- **Store**: a named collection of text. Each pipeline agent has a private
+  store. The user creates shared stores. An agent definition attaches stores
+  in `knowledge` (see "Knowledge attachments").
+- **Type of a store**: the agent kind that can use the store, `pipeline` or
+  `code` (TASK-231.6). Agents of two kinds never share a store. Each type
+  has its own embedding model. Machine agents have no stores.
 - **File**: Markdown text that agents and the user write. `MAIN.md` is the
   main file of a store.
 - **Document**: a file that the user uploads. The app extracts its text,
@@ -5417,7 +5425,9 @@ Terms:
   creates with an agent starts with 1000000 bytes. The user can change the
   limit of each store.
 
-Errors of all knowledge routes: 404 `not_found`, 503 `not_ready`.
+Errors of all knowledge routes: 404 `not_found`, 503 `not_ready`. A route
+that takes a kind gives 400 `invalid_query` for an unknown kind, and 422
+`stores_not_supported` for a kind with no stores (`machine`).
 
 ### Store object
 
@@ -5426,6 +5436,7 @@ Errors of all knowledge routes: 404 `not_found`, 503 `not_ready`.
   "id": "<store ID>", "name": "heating",
   "description": "Facts about the heating system.",
   "private": false, "builtin": false, "owner_agent_id": null,
+  "agent_kind": "code", "copy_of": null,
   "size_limit": 1000000, "size": 5120, "files": 3, "documents": 1,
   "created_at": "<time>", "updated_at": "<time>",
   "attached": [
@@ -5439,30 +5450,38 @@ Errors of all knowledge routes: 404 `not_found`, 503 `not_ready`.
 store. A store with `private` true is the private store of
 `owner_agent_id`.
 
+`agent_kind` is the type of the store. `copy_of` is the ID of the original
+when the store is a copy. The upgrade to TASK-231.6 makes a copy of each
+store that agents of two kinds attach: the code agents keep the original,
+and the pipeline agents get the copy. The two stores do not stay equal. The
+original can be deleted, and `copy_of` then names no store.
+
 A store with `builtin` true is a **built-in store**: the app writes its
 content itself on each start. The reference store (`hagent-reference`) is
-the only built-in store. Any agent can attach it with `read` access. It holds documents with
+the only one. Each type has its own reference store, with the same text. An
+agent can attach the one of its type with `read` access. It holds documents with
 reference text from the documents of the installed app version (design
 section 7.3). People and agents can read and search it. Each change fails
 with 409 `builtin_store`: a file write, an upload, a delete of an item or
-of the store, a restore, and a change of the name, description or size
-limit. The `manage` change tools refuse it too.
+of the store, a restore, and a change of the name, description, size
+limit or type. The `manage` change tools refuse it too.
 
 ### List stores
 
 `GET api/knowledge/stores` returns `{"stores": [<store>, ...]}`, sorted by
-name.
+name. With `?kind=<kind>`, it returns the stores of that type only.
 
 ### Create a store
 
 `POST api/knowledge/stores` with
-`{"name": "heating", "description": "...", "size_limit": 1000000}`.
+`{"name": "heating", "agent_kind": "code", "description": "...",
+"size_limit": 1000000}`. `agent_kind` is the type of the store.
 `description` and `size_limit` are optional. The response is 201 with the
 store. A name has 1 to 64 letters, digits, `_` or `-`, and starts with a
 letter or a digit.
 
-Errors: 409 `name_conflict` (names do not depend on case), 422
-`invalid_name`, 422 `invalid_size_limit`.
+Errors: 409 `name_conflict` (the type has a store with this name; names do
+not depend on case), 422 `invalid_name`, 422 `invalid_size_limit`.
 
 ### Read, edit and delete a store
 
@@ -5470,6 +5489,15 @@ Errors: 409 `name_conflict` (names do not depend on case), 422
 - `PATCH api/knowledge/stores/{store_id}` with any of `name`,
   `description` and `size_limit`. It returns the store. A size limit below
   the current size fails with 409 `size_limit`.
+- `PATCH api/knowledge/stores/{store_id}` with
+  `{"agent_kind": "pipeline", "confirm": true}` gives the store to another
+  type. The body holds no other field. It fails with 409 `store_in_use`
+  while a live agent attaches the store, or while the store is the private
+  store of a live agent. It fails with 409 `name_conflict` when the other
+  type has a store with this name. When texts of the store have no vector of
+  the embedding model of that type, it fails with 409
+  `reindex_confirm_required` until `confirm` is true. `details` is then the
+  estimate (see "Embedding model of an agent type").
 - `DELETE api/knowledge/stores/{store_id}` deletes the store, its items,
   their history and their index entries. It returns
   `{"deleted": "<store ID>"}`. It fails with 409 `store_in_use` while a
@@ -5678,7 +5706,13 @@ text layer).
 
 `GET api/knowledge/search?q=<text>&store_id=<ID>&limit=10` runs the hybrid
 search of `knowledge.search`. Repeat `store_id` to name several stores.
-With no `store_id`, it searches all stores. `limit` is 1 to 50.
+With no `store_id`, it searches all stores of the type `kind`
+(`&kind=<kind>`). One search uses one embedding model, so it covers the
+stores of one type only. With no `kind`, all named stores must have the same
+type. Otherwise the route fails with 400 `kind_required`. Named stores that
+do not exist, or that have another type than `kind`, are left out. When no
+store is left, the route fails with 404 `not_found`. `limit` is 1 to 50.
+The embedding of the query counts in the budget of the type.
 
 ```json
 {"mode": "hybrid", "fallback_reason": null,
@@ -5695,27 +5729,31 @@ model is set, or the embedding provider failed.
 
 ### Status
 
-`GET api/knowledge/status` returns the state of the search index:
+`GET api/knowledge/status?kind=<kind>` returns the state of the search index
+of one agent type. With no `kind`, it fails with 400 `kind_required`.
 
 ```json
-{"search_mode": "hybrid", "fallback_reason": null, "sqlite_vec": true,
+{"kind": "code", "search_mode": "hybrid", "fallback_reason": null,
+ "sqlite_vec": true,
  "embedding": {"provider": "openai", "model": "text-embedding-3-small",
                "dimensions": null},
+ "search_embedding": {"provider": "openai",
+                      "model": "text-embedding-3-small", "dimensions": null},
  "pending_embeddings": 0, "last_error": null,
  "budget_skipped_agents": [], "entity_catalog": 214}
 ```
 
-`pending_embeddings` is the number of texts that wait for a vector. With
-`?kind=<kind>`, for example `?kind=code`, it counts only the texts of the
-agents of that kind and of the knowledge stores that they attach
-(TASK-231.5). The texts of the entity catalogue and of the stores that no
-agent attaches count for no kind, so the counts of all kinds can be less
-than the total. The other fields do not change, because the installation has
-one embedding model. An unknown kind gives 400 `invalid_query`.
+`embedding` is the chosen model, or `null` when vector search is off.
+`search_embedding` is the model that the search uses. After a change of the
+model, it stays the old model until each text has a vector of the new one.
+`pending_embeddings` is the number of texts of the type that wait for a
+vector: the texts of its stores, the history of its agents and, while the
+type has a live agent, the entity catalogue and its reference store.
 `budget_skipped_agents` lists the agents whose budget refused the
-embeddings of their text. The app embeds the text of other agents, the
-documents and the entity catalogue first, and tries these agents again
-later. This does not change `search_mode`.
+embeddings of their text. The app embeds the other texts of the type first,
+and tries these agents again later. This does not change `search_mode`. A
+spent budget, a missing key or a provider error of one type does not stop
+the other type.
 `entity_catalog` is the number of HA entities in the search index.
 
 ### Skills
@@ -6100,21 +6138,60 @@ stored copy.
 | 409 | `refresh_disabled` | The option `refresh_openrouter_prices` is off. |
 | 502 | `refresh_failed` | The fetch failed. The message gives the reason. |
 
-## Settings
+### Embedding model of an agent type
 
-- `GET api/knowledge/settings` returns `{"embedding": <model or null>}`.
-- `PUT api/knowledge/settings` with
+Each agent type with knowledge stores has its own embedding model
+(TASK-231.6). Only the operator changes it. It is not in the settings
+object and not in the settings history, so that a restore of old settings
+and a `manage` tool cannot start a paid index.
+
+- `GET api/knowledge/settings/{kind}` returns
+  `{"embedding": <model or null>}`.
+- `GET api/knowledge/settings/{kind}/estimate?provider=openai&model=<model>`
+  returns what a change to that model costs. `dimensions` is optional.
+- `PUT api/knowledge/settings/{kind}` with
   `{"embedding": {"provider": "openai", "model": "text-embedding-3-small",
-  "dimensions": 512}}` selects the embedding model of the installation.
-  `provider` is `openai` or `openrouter`. `dimensions` is optional. Send
-  `{"embedding": null}` to turn vector search off. A change of model
-  starts a full re-index in the background. Embedding sends text to the
-  provider: the UI must state this when the user selects a model (design
-  section 13.3).
+  "dimensions": 512}, "confirm": true}` selects the model. `provider` is
+  `openai` or `openrouter`. `dimensions` is optional. Send
+  `{"embedding": null}` to turn vector search off: the app keeps the
+  vectors. When texts need a vector of the new model, the route fails with
+  409 `reindex_confirm_required` until `confirm` is true. `details` is then
+  the estimate. Embedding sends text to the provider: the UI must state this
+  when the user selects a model (design section 13.3).
+
+The estimate:
+
+```json
+{"embedding": {"provider": "openai", "model": "text-embedding-3-large",
+               "dimensions": null},
+ "texts": 1840, "tokens": 412000, "cost_usd": 0.0536,
+ "payers": [{"agent_id": null, "texts": 1700, "tokens": 390000,
+             "cost_usd": 0.0507},
+            {"agent_id": "<agent ID>", "texts": 140, "tokens": 22000,
+             "cost_usd": 0.0029}],
+ "budget_usd": 5.0, "budget_left_usd": 4.2}
+```
+
+- `texts` counts the different texts that have no vector of the model. Equal
+  texts share one vector. A vector of the same model that the other type made
+  counts too. `tokens` is the estimate that the budget reservation uses.
+- `payers` splits the sum. `agent_id` `null` is the budget of the type. Text
+  that a live agent of the type wrote counts in the budget of that agent.
+- `cost_usd` is `null` when the price is unknown and the option
+  `unknown_price_reserve_usd` is set.
+- `budget_usd` and `budget_left_usd` are the daily budget of the type and its
+  rest of today. The index also uses this budget. When it is spent, the
+  index continues on the next day.
+
+| Status | Code | Reason |
+|---|---|---|
+| 409 | `reindex_confirm_required` | Texts need a vector, and `confirm` is not true. |
+| 422 | `no_api_key` | The provider has no API key. |
+| 422 | `price_unknown` | No price is known, and the option `unknown_price_reserve_usd` is not set. |
 
 The default comes from the options `knowledge.embedding_provider`,
 `knowledge.embedding_model` and `knowledge.embedding_dimensions`. A model
-that the user selects replaces the default.
+that the user selects for a type replaces the default.
 
 Other options of the `knowledge` section: `max_upload_bytes`,
 `default_size_limit`, `max_vector_distance` (the cosine distance
@@ -6125,8 +6202,8 @@ value depends on the model), `embed_batch_size`, `embed_retry_seconds` and
 ## Settings
 
 These routes manage the settings of the installation (design section 7.2).
-The settings area of the UI uses them, and also `api/knowledge/settings`
-for the embedding model.
+The settings area of the UI uses them, and also
+`api/knowledge/settings/{kind}` for the embedding model of a type.
 
 Terms:
 
@@ -6167,7 +6244,6 @@ The app never writes a key to the log.
   "settings": {
     "low_credit_threshold_usd": null,
     "price_overrides": null,
-    "no_agent_daily_budget_usd": null,
     "...": null,
     "pipeline.daily_budget_usd": 5.0,
     "pipeline.decision_models": null,
@@ -6179,7 +6255,6 @@ The app never writes a key to the log.
   "defaults": {
     "low_credit_threshold_usd": 5.0,
     "price_overrides": {},
-    "no_agent_daily_budget_usd": 5.0,
     "...": null,
     "pipeline.daily_budget_usd": 5.0,
     "pipeline.decision_models": [],
@@ -6235,7 +6310,7 @@ settings hold no key: `environment`, `options` or `null`. A key with
 The general settings are `low_credit_threshold_usd`, `price_overrides`,
 `genai_prices_auto_update`, `openrouter_anthropic_first_party`,
 `anthropic_max_output_tokens`, `compaction_max_output_tokens`,
-`cache_lifetime_overrides`, `no_agent_daily_budget_usd`, `pin_notify`,
+`cache_lifetime_overrides`, `pin_notify`,
 `database_warning_mb`, `sandbox_memory_guard`, `stall_threshold_ms` and `model_labels`. Each other setting is a harness setting. A harness
 has a harness setting only when its descriptor lists it. For example, only
 the pipeline harness has `review_prompt` and `pipeline_retention`, and only
@@ -6253,20 +6328,20 @@ The upgrade to TASK-208.4 (the migration
 `20261209032602_harness_settings`) copies each stored value of a setting
 of the earlier version into each harness that used it. The behaviour does
 not change. `installation_daily_budget_usd` goes into
-`pipeline.daily_budget_usd`, `code.daily_budget_usd` and
-`no_agent_daily_budget_usd`. `job_models` goes to the code harness only:
+`pipeline.daily_budget_usd` and `code.daily_budget_usd`. `job_models` goes to the code harness only:
 no pipeline agent reads it. `decision_models` and `summary_instructions`
 go to both harnesses. The migration does not change the settings history.
 The app reads the setting names of an old history entry as the scoped
 names that took their values (`legacy_names` and `legacy_values` in
 `settings/model.py`). A restore of an old entry therefore works.
+TASK-231.6 removed the setting `no_agent_daily_budget_usd`. An old history
+entry with this name names no setting.
 
 The settings (the plain names):
 
 | Setting | Content |
 |---|---|
-| `daily_budget_usd` | Harness setting. The daily budget of all agents of the harness together, in USD, 0 to 10000. When it is spent, the turns of these agents stop until the next day. Agents of another harness continue. The default is the option `installation_daily_budget_usd`. |
-| `no_agent_daily_budget_usd` | General setting. The daily budget of the model calls of no agent (for example document embeddings), in USD, 0 to 10000. The default is the option `installation_daily_budget_usd`. |
+| `daily_budget_usd` | Harness setting. The daily budget of all agents of the harness together, in USD, 0 to 10000. The calls of no agent that the harness pays, for example the embedding of a document, count too (TASK-231.6). When it is spent, the turns of these agents stop until the next day. Agents of another harness continue. The default is the option `installation_daily_budget_usd`. |
 | `agent_daily_budget_usd` | Harness setting. The default daily budget of an agent of the harness in USD, 0 to 10000. It applies to an agent whose definition has `budget.daily_usd` set to `null`, and it is the budget of a new agent in `GET api/agents/defaults?kind=<kind>`. |
 | `low_credit_threshold_usd` | TASK-186. The credit balance of the OpenRouter account below which HA shows the repair issue `low_credit`, in USD, 0 to 10000. 0 turns the warning off. The default is 5. Only the operator changes it, so that an agent cannot turn off the warning. See "Budgets of all agents today" and `docs/link.md`, "Credit balance". |
 | `price_overrides` | Prices in USD per million tokens, keyed by `"<price provider>:<model>"`, for example `"openai:gpt-6"`. Each value has `input`, and can have `output`, `cache_read`, `cache_write` and `cache_write_lifetimes`. `cache_write_lifetimes` maps a cache lifetime to its cache-write rate, for example `{"12h": 5.0}`. An override wins over the other price sources. |
@@ -6305,7 +6380,7 @@ The settings (the plain names):
 A change takes effect for the next call. It needs no restart.
 
 Only the operator changes the backstop settings (TASK-109):
-`daily_budget_usd` and `no_agent_daily_budget_usd`, `sandbox_limits` and
+`daily_budget_usd`, `sandbox_limits` and
 `allowed_models`. The rule applies to the scoped name of each harness.
 TASK-159 removed the settings `approvals` and `guard_judge_model`. Only the
 operator changes `pin_notify` (TASK-158) and
@@ -7825,8 +7900,8 @@ shows them next to the message box.
 
 ### Budgets of all agents today
 
-TASK-182. `GET api/usage/today` returns the daily budget of each agent, of
-each harness and of the calls of no agent. The agent list shows a budget bar for each agent from
+TASK-182. `GET api/usage/today` returns the daily budget of each agent and of
+each harness. The agent list shows a budget bar for each agent from
 this one request.
 
 ```json
@@ -7835,7 +7910,6 @@ this one request.
                         "budget_usd": 120.0},
                "pipeline": {"spent_usd": 0.0, "reserved_usd": 0.0,
                             "budget_usd": 5.0}},
- "no_agent": {"spent_usd": 0.01, "reserved_usd": 0.0, "budget_usd": 5.0},
  "agents": [{"agent_id": "<32 hex>", "kind": "code", "spent_usd": 26.7,
              "reserved_usd": 0.0, "budget_usd": 50.0}],
  "credit": {"balance_usd": 42.5, "total_usd": 100.0, "used_usd": 57.5,
@@ -7848,9 +7922,9 @@ this one request.
 - Each entry has the same numbers as `agent` in "Use of an agent today":
   the spend of the agent and of each sub-agent below it, the reservations
   of the calls that run now, and the daily budget.
-- `harnesses` holds the budget of each harness, by kind. `no_agent` is
-  the budget of the model calls of no agent (the setting
-  `no_agent_daily_budget_usd`). Each agent entry has the `kind` of its
+- `harnesses` holds the budget of each harness, by kind. A
+  call of no agent, for example the embedding of a document, counts in the
+  harness that pays for it (TASK-231.6). Each agent entry has the `kind` of its
   harness.
 - `day` and `resets_at` are as in "Use of an agent today".
 - The route gives no calls and no tokens. Use the route of one agent for
@@ -7881,6 +7955,7 @@ by local day of HA, with today included:
            "cache_read_tokens": 30000, "cache_write_tokens": 0,
            "output_tokens": 2000, "reasoning_tokens": 500},
  "by_agent": [{"agent_id": "<32 hex>", "...": "the total fields"}],
+ "by_kind": [{"kind": "code", "...": "the total fields"}],
  "by_day": [{"day": "2026-11-15", "...": "the total fields"}],
  "by_path": [{"path": "agent_turn", "...": "the total fields"}],
  "by_type": [{"call_type": "chat", "...": "the total fields"}],
@@ -7891,6 +7966,9 @@ by local day of HA, with today included:
 
 - `by_agent` has `agent_id` `null` for cost that belongs to no agent, for
   example a document embedding.
+- `by_kind` groups the cost by agent type. Cost that belongs to no agent
+  counts for the type that paid (TASK-231.6). `kind` is `null` for such a
+  call from before this rule.
 - `path` is the path of the linked invocation: `rule`, `agent_turn`,
   `fallback`, `code` or `conversation`. A call without an invocation has
   `embedding` or `other`. An invocation that did not finish has `none`.

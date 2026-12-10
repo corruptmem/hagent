@@ -2660,7 +2660,10 @@ records them when the operator accepts this spec.
 
 ## 16. Out of the channel in the first version
 
-- Knowledge stores. A machine agent keeps its knowledge in its machine.
+- Knowledge stores. A machine agent keeps its knowledge in its machine. The
+  app refuses a definition with an attachment (`stores_not_supported`,
+  TASK-231.6). The app indexes the history of a machine agent for keyword
+  search only, with no embedding.
 - Decision models (`llm.decide`). The agent can call a decision model
   through the OpenAI path when the provider offers one there.
 - The `manage`, `memory`, `skill`, `workspace` and `sandbox` tool
