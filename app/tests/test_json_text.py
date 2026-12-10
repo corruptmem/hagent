@@ -51,7 +51,17 @@ def test_the_count_reads_only_the_values(value: Any, count: int) -> None:
 
 @pytest.mark.parametrize(
     "raw",
-    [b"", b"{", b'"a', b"]", b"[NaN]", b"\xff", b"[1,]", '{"a":1}'.encode("utf-16")],
+    [
+        b"",
+        b"{",
+        b'"a',
+        b"]",
+        b"[NaN]",
+        b"\xff",
+        b"[1,]",
+        '{"a":1}'.encode("utf-16"),
+        '{"a":1}'.encode("utf-16-le"),
+    ],
 )
 def test_a_bad_text_is_a_value_error(raw: bytes) -> None:
     with pytest.raises(ValueError):
@@ -68,3 +78,21 @@ def test_the_limits_of_a_json_text() -> None:
     ):
         with pytest.raises(json_text.JsonLimitError):
             json_text.loads_bounded(raw)
+
+
+def test_a_byte_order_mark_of_utf_8_is_no_error() -> None:
+    raw = '{"a": "é"}'.encode("utf-8-sig")
+    assert json_text.loads_bounded(raw) == json.loads(raw) == {"a": "é"}
+
+
+@pytest.mark.parametrize(
+    ("raw", "size"),
+    [
+        (b"[]", 1),  # the bracket
+        (b'[{"a": [1, "]}"]}, {"b": 2}]', len(b'{"a": [1, "]}"]}')),
+        (b'[1, "a,b,c", {}]', len(b'"a,b,c"')),
+        ('[{}, {"é": [[]]}]'.encode(), len('{"é": [[]]}'.encode())),
+    ],
+)
+def test_the_longest_item_of_an_array(raw: bytes, size: int) -> None:
+    assert json_text.longest_item(raw) == size

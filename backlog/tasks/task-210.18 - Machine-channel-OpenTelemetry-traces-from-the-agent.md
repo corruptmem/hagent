@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-10 01:39'
-updated_date: '2026-12-10 12:43'
+updated_date: '2026-12-10 13:44'
 labels:
   - machine
   - observability
@@ -50,6 +50,10 @@ Fix round after the review (B1, B2, S1 to S5, N1 to N8):
 11. Build the trace answer from stored JSON text, with byte limits for spans, messages and records.
 
 12. Give the trace paths their own count of open requests. Fix the nits. Add a test with the hostile shape of each finding.
+
+Second fix round after the re-review (S1, S2, N1, N2):
+
+13. Merge main. Limit one model message to 4 MiB before the conversion, keep the canonical JSON as bytes, and convert one message at a time. End the count of the request after a refused text. Accept a UTF-8 byte order mark. Extend TASK-210.31.
 <!-- SECTION:PLAN:END -->
 
 ## Implementation Notes
@@ -66,4 +70,8 @@ Fix round after the review: B1, B2, S1 to S5 and N1 to N8 are fixed. The app cou
 The trace route changed for TASK-210.27: resource and scope of a span are addresses of the new map sources, and spans_omitted and request_omitted are new. The migration 20261210110031 changed in place, because no release has it: a database that already ran it from this branch must start again.
 
 Evidence: app/tests/test_machine_traces.py (64 tests) sends each hostile shape of the review. Measured costs: docs/design-machine.md section 18.6. The other JSON paths of the channel are a follow-up task.
+
+Second fix round after the re-review: S1, S2, N1 and N2 are fixed. main is merged (TASK-210.21). A content attribute with a model message above 4 MiB stays a normal attribute, cut at 8 KiB. This limit alone was not enough: 8 messages of 3.9 MiB still raised the memory by 923 MiB. The decoder now keeps the canonical JSON as UTF-8 bytes and converts one message at a time, and the same request raises it by 348 MiB. A content text past 1,000,000 values ends the parse of the later content texts of the request: 16 such texts now need 0.5 s. loads_bounded accepts a UTF-8 byte order mark, on /llm/ and on /otel/. TASK-210.31 has the four new cases.
+
+Evidence: app/tests/test_machine_traces.py (68 tests) and app/tests/test_json_text.py (23 tests). Measured costs: docs/design-machine.md section 18.6.
 <!-- SECTION:NOTES:END -->

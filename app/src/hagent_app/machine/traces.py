@@ -78,6 +78,9 @@ MAX_REFS = 10_000
 MAX_REQUEST_REFS = 200_000
 # The JSON values in the content texts of one request.
 MAX_CONTENT_VALUES = json_text.MAX_VALUES
+# The size of one model message in its attribute. The canonical JSON can need
+# 6 bytes for one byte of it, and Python 4 bytes for each of these.
+MAX_MESSAGE_BYTES = 4 * MIB
 FUTURE = timedelta(hours=1)
 # The size of a row beside its text, so that small rows count too.
 SPAN_OVERHEAD = 300
@@ -143,14 +146,15 @@ def _size(text: str) -> int:
     return len(text.encode("utf-8", "replace"))
 
 
-def address_of(message: Any) -> tuple[str, str]:
-    """The content address of a model message and its canonical JSON."""
+def address_of(message: Any) -> tuple[str, bytes]:
+    """The content address of a model message and its canonical JSON, as
+    UTF-8: a Python string needs up to 4 times as much."""
     text = json_text.dumps(
         message, sort_keys=True, separators=(",", ":"), ensure_ascii=False
     )
     # A lone surrogate is not UTF-8: it becomes "?".
     raw = text.encode("utf-8", "replace")
-    return f"{MESSAGE_PREFIX}{hashlib.sha256(raw).hexdigest()}", raw.decode()
+    return f"{MESSAGE_PREFIX}{hashlib.sha256(raw).hexdigest()}", raw
 
 
 def _value(value: AnyValue) -> Any:  # noqa: PLR0911 - one return for each type
@@ -261,26 +265,45 @@ def _bounded(value: AnyValue, limit: int) -> tuple[Any, bool]:
     return json.loads("".join(text.parts)), False
 
 
-def _model_messages(value: AnyValue, out: Decoded) -> list[dict[str, Any]] | None:
+def _model_messages(value: AnyValue, out: Decoded) -> list[Any] | None:
     """The elements of a content attribute, or ``None`` for another form or
-    for a text past a limit. The GenAI conventions permit the array and its
-    JSON text."""
+    for content past a limit. The GenAI conventions permit the array and its
+    JSON text. An element of the array stays an ``AnyValue``, so that the
+    caller converts one at a time."""
     kind = value.WhichOneof("value")
     if kind == "array_value":
         # ``otlp.MAX_FIELDS`` limits the elements.
         items = value.array_value.values
-        if any(x.WhichOneof("value") != "kvlist_value" for x in items):
+        if any(
+            x.WhichOneof("value") != "kvlist_value" or x.ByteSize() > MAX_MESSAGE_BYTES
+            for x in items
+        ):
             return None
-        return [_value(x) for x in items]
-    text = value.string_value
-    if not text.lstrip().startswith("["):
+        return list(items)
+    return _text_messages(value.string_value, out)
+
+
+def _text_messages(text: str, out: Decoded) -> list[Any] | None:
+    """The elements of a content attribute that is JSON text (see
+    ``_model_messages``)."""
+    if out.values >= MAX_CONTENT_VALUES or not text.lstrip().startswith("["):
         return None
     raw = text.encode("utf-8", "replace")
     try:
         out.values += json_text.count_values(raw, MAX_CONTENT_VALUES - out.values)
+        if (
+            len(raw) > MAX_MESSAGE_BYTES
+            and json_text.longest_item(raw) > MAX_MESSAGE_BYTES
+        ):
+            return None
         # Not ``raw``: ``json.loads`` can read bytes as UTF-16, and the count
         # does not.
         found = json.loads(text, parse_constant=json_text.refuse_constant)
+    except json_text.JsonLimitError:
+        # The count stopped at the limit. The next text must not cost a new
+        # full count.
+        out.values = MAX_CONTENT_VALUES
+        return None
     except ValueError:
         return None
     if not isinstance(found, list) or not all(isinstance(x, dict) for x in found):
@@ -290,12 +313,12 @@ def _model_messages(value: AnyValue, out: Decoded) -> list[dict[str, Any]] | Non
 
 def _attributes(
     pairs: Iterable[KeyValue], out_of: Decoded | None = None
-) -> tuple[dict[str, Any], dict[str, list[dict[str, Any]]], bool]:
+) -> tuple[dict[str, Any], dict[str, list[Any]], bool]:
     """The attributes, the model content by its reference name, and true
     when a limit cut something. Only a span has model content: it gives its
     request as ``out_of``."""
     out: dict[str, Any] = {}
-    messages: dict[str, list[dict[str, Any]]] = {}
+    messages: dict[str, list[Any]] = {}
     cut = False
     for seen, pair in enumerate(pairs):
         if seen >= MAX_ATTRIBUTES:
@@ -352,11 +375,11 @@ class SpanRow:
 @dataclass(slots=True)
 class Decoded:
     """The spans of one request. ``messages`` holds the canonical JSON of
-    each model message and each source by address. ``refs`` counts the
+    each model message and each source by address, as UTF-8. ``refs`` counts the
     references and ``values`` the JSON values of the content texts."""
 
     rows: list[SpanRow] = field(default_factory=list)
-    messages: dict[str, str] = field(default_factory=dict)
+    messages: dict[str, bytes] = field(default_factory=dict)
     dropped: Counter[str] = field(default_factory=Counter)
     refs: int = 0
     values: int = 0
@@ -492,7 +515,9 @@ def _row(
         out.refs += len(kept)
         refs[name] = []
         for message in kept:
-            address, canonical = address_of(message)
+            address, canonical = address_of(
+                _value(message) if isinstance(message, AnyValue) else message
+            )
             out.messages.setdefault(address, canonical)
             refs[name].append(address)
     if refs or cut:
@@ -674,7 +699,7 @@ def _insert(
     conn: sqlite3.Connection,
     agent_id: str,
     row: SpanRow,
-    messages: Mapping[str, str],
+    messages: Mapping[str, bytes],
     now: str,
 ) -> int:
     """Store one span with its messages. Return the written bytes."""
@@ -735,10 +760,11 @@ def _insert(
     ).lastrowid
     for address in row.addresses:
         content = messages[address]
-        held = _size(content) + MESSAGE_OVERHEAD
+        held = len(content) + MESSAGE_OVERHEAD
         added = conn.execute(
             "INSERT INTO machine_model_messages (agent_id, address, content, bytes)"
-            " VALUES (?, ?, ?, ?) ON CONFLICT (agent_id, address) DO NOTHING",
+            " VALUES (?, ?, CAST(? AS TEXT), ?)"
+            " ON CONFLICT (agent_id, address) DO NOTHING",
             (agent_id, address, content, held),
         ).rowcount
         size += held * added
@@ -755,7 +781,7 @@ def store_batch(  # noqa: PLR0913, PLR0917 - one batch and its limits
     conn: sqlite3.Connection,
     agent_id: str,
     rows: list[SpanRow],
-    messages: Mapping[str, str],
+    messages: Mapping[str, bytes],
     limits: Limits,
     now: datetime,
 ) -> Counter[str]:

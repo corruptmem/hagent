@@ -1038,13 +1038,13 @@ async def test_a_flood_in_a_content_text_is_not_parsed(
     found = await env.send(
         *(
             span(n, gen_ai__input__messages=text)
-            for n, text in enumerate((flood, deep, wide, good), 1)
+            for n, text in enumerate((good, wide, flood, deep), 1)
         )
     )
     assert not found.HasField("partial_success")
     body = await env.trace()
     kept = [s["attributes"] for s in body["spans"]]
-    assert [a.get("gen_ai.input.messages") for a in kept] == [flood, deep, wide, None]
+    assert [a.get("gen_ai.input.messages") for a in kept] == [None, wide, flood, deep]
     assert list(body["messages"].values()) == [{"a": 1}]
     # The limit counts the values of the request, not of one text.
     half = json.dumps([{"a": [0] * 600}])
@@ -1052,6 +1052,108 @@ async def test_a_flood_in_a_content_text_is_not_parsed(
     refs = "hagent.refs.input_messages"
     spans = (await env.trace())["spans"]
     assert [refs in s["attributes"] for s in spans[-2:]] == [True, False]
+
+
+async def test_a_text_past_the_limit_ends_the_count_of_the_request(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The review sent 16 such texts: each one cost a new full count."""
+    monkeypatch.setattr(traces, "MAX_CONTENT_VALUES", 1000)
+    counted = []
+    count = json_text.count_values
+
+    def spy(raw: bytes, *limits: int) -> int:
+        counted.append(len(raw))
+        return count(raw, *limits)
+
+    monkeypatch.setattr(json_text, "count_values", spy)
+    flood = '[{"a":[' + "[]," * 1000 + "[]]}]"
+    await env.send(*(span(n, gen_ai__input__messages=flood) for n in range(1, 6)))
+    assert counted == [len(flood)]
+    spans = (await env.trace())["spans"]
+    assert [s["attributes"]["gen_ai.input.messages"] for s in spans] == [flood] * 5
+
+
+@pytest.mark.parametrize("form", ["array", "text"])
+async def test_a_large_model_message_stays_a_cut_attribute(
+    env: Env, monkeypatch: pytest.MonkeyPatch, form: str
+) -> None:
+    """The review sent control characters and one emoji: the canonical JSON
+    needs 6 characters for each one, and Python 4 bytes for each of these."""
+    monkeypatch.setattr(traces, "MAX_MESSAGE_BYTES", 40_000)
+
+    def content(size: int) -> Any:
+        found = [{"a": 1}, {"a": "\x01" * size + "😀"}]
+        return found if form == "array" else json.dumps(found, ensure_ascii=False)
+
+    # The JSON text has 6 characters for a control character already.
+    fits = 39_000 if form == "array" else 6_500
+    converted = []
+    address = traces.address_of
+
+    def spy(message: Any) -> tuple[str, bytes]:
+        if "attributes" not in message:  # not a source
+            converted.append(message)
+        return address(message)
+
+    monkeypatch.setattr(traces, "address_of", spy)
+    await env.send(span(1, gen_ai__input__messages=content(fits + 1000)))
+    assert converted == []
+    (found,) = (await env.trace())["spans"]
+    text = found["attributes"]["gen_ai.input.messages"]
+    assert text.startswith('[{"a":') and "\\u0001" in text
+    assert traces.MAX_VALUE_BYTES - 3 <= len(text.encode()) <= traces.MAX_VALUE_BYTES
+    assert found["attributes"]["hagent.truncated"] is True
+    assert await env.one(MESSAGES) == 0
+
+    # The limit is for one message, not for the attribute.
+    await env.send(span(1, gen_ai__input__messages=content(fits)))
+    many = [{"n": n, "a": "x" * 30_000} for n in range(4)]
+    await env.send(
+        span(2, gen_ai__input__messages=many if form == "array" else json.dumps(many))
+    )
+    body = await env.trace()
+    assert all("hagent.truncated" not in s["attributes"] for s in body["spans"])
+    stored = list(body["messages"].values())
+    assert {"a": "\x01" * fits + "😀"} in stored
+    assert all(m in stored for m in many)
+
+
+def test_the_memory_of_one_request_of_control_characters() -> None:
+    """The review: one message of 8 MiB took 480 MiB. Many messages below the
+    limit of one message must not add up to the same."""
+    size = traces.MAX_MESSAGE_BYTES // 16
+
+    def body(messages: int) -> bytes:
+        items = b"".join(
+            _field(
+                1,
+                _field(
+                    6,
+                    _field(
+                        1,
+                        _field(1, b"a")
+                        + _field(2, _field(1, b"\x01" * size + f"😀{n}".encode())),
+                    ),
+                ),
+            )
+            for n in range(messages)
+        )
+        attribute = _field(1, b"gen_ai.input.messages") + _field(2, _field(5, items))
+        one = span(1).SerializeToString() + _field(9, attribute)
+        return _request(b"", b"", one)
+
+    raw = body(16)
+    _decode(body(1))
+    tracemalloc.start()
+    try:
+        found = _decode(raw)
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    assert len(found.messages) == 16
+    # The stored text is 6 times the body. As Python strings it was 24 times.
+    assert peak < 16 * len(raw)
 
 
 async def test_waiting_trace_requests_leave_the_other_calls_free(

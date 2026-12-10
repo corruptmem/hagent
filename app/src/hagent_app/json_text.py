@@ -71,6 +71,24 @@ def count_values(
     return count
 
 
+def longest_item(raw: bytes) -> int:
+    """The bytes of the longest item of a JSON array. Call ``count_values``
+    first: it limits the work. Like the count, it makes no object for a
+    value."""
+    longest = depth = start = 0
+    for match in _TOKEN.finditer(raw):
+        first = raw[match.start()]
+        if first in _CLOSE:
+            depth -= 1
+        elif depth == 1:
+            start = match.start()
+        if first in _OPEN:
+            depth += 1
+        if depth == 1:
+            longest = max(longest, match.end() - start)
+    return longest
+
+
 def refuse_constant(token: str) -> Any:
     """``parse_constant`` of ``json.loads``: ``NaN`` and the infinities are
     not JSON."""
@@ -82,8 +100,9 @@ def loads_bounded(raw: bytes) -> Any:
     """The value of a JSON text of an agent. Raise ``ValueError`` when it is
     not UTF-8 JSON, or ``JsonLimitError`` when it passes a limit. Run it in a
     worker thread for a large text."""
-    # ``json.loads`` of bytes also reads UTF-16, and the count does not.
-    text = raw.decode()
+    # ``json.loads`` of bytes also reads UTF-16, and the count does not. It
+    # permits a byte order mark of UTF-8, and so does this function.
+    text = raw.decode("utf-8-sig")
     count_values(raw)
     return json.loads(text, parse_constant=refuse_constant)
 

@@ -1828,13 +1828,15 @@ message store of the agent (section 1, "Message store").
 - **Other forms.** A value of these attributes that is not a JSON array
   of objects stays a normal attribute, with the 8 KiB cut. The same applies
   to a JSON text more than 100 levels deep, and to a text that brings the
-  request above 1,000,000 JSON values.
+  request above 1,000,000 JSON values. After such a text, the app parses no
+  later content text of the request. The cut also applies to content with a
+  model message above 4 MiB.
 - **Size rules.** The 8 KiB cut, the 128 attributes and the 64 KiB span
   limit apply to the span without the stored model messages. A reference
   array holds at most 10,000 addresses; the app cuts the rest and adds
-  `hagent.truncated: true`. A model message has no size limit of its own. The
-  request body limit (32 MiB) and the store limits of section 5.11.3
-  bound it.
+  `hagent.truncated: true`. A model message has at most 4 MiB in its
+  attribute. The request body limit (32 MiB) and the store limits of
+  section 5.11.3 bound all of them.
 - **Rebuild.** The trace route (section 18.1) returns the spans with
   their reference arrays, and one map `messages` from each address of
   the trace to its model message. The trace view rebuilds the full list
@@ -3058,7 +3060,11 @@ option for each one:
   worker thread. The app counts the nested fields of each resource, scope and
   span before it parses them. For JSON, it counts the keys and the values
   before the parse. It converts each source once, and it stops the conversion
-  of a value at 8 KiB. Measured on the development host, in one process:
+  of a value at 8 KiB. A content attribute with a model message above 4 MiB
+  stays a normal attribute, cut at 8 KiB. For JSON text, the app finds the
+  longest message before the parse. It converts one message at a time and
+  keeps the canonical JSON as UTF-8 bytes. Measured on the development host,
+  in one process:
 
   | Request | Time | More memory | Longest stop of the other threads |
   |---|---|---|---|
@@ -3067,9 +3073,20 @@ option for each one:
   | JSON, 8 MiB of empty lists (`400`) | 0.7 s | 8 MiB | 0.01 s |
   | JSON, 2.8 MiB with 980,000 empty values | 3.8 s | 104 MiB | 0.10 s |
   | Resource of 1.8 MiB with 5,000 spans | 0.8 s | 44 MiB | 0.04 s |
+  | One message of 31 MiB: control characters and one emoji | 0.2 s | 124 MiB | 0.16 s |
+  | The same in 8 messages of 3.9 MiB (stores 185 MiB) | 1.8 s | 348 MiB | 0.21 s |
+  | JSON text of 30 MiB in 16 spans, 660,000 empty lists in each | 0.5 s | 40 MiB | not measured |
 
-  The memory is beside the body (at most 32 MiB). So one request can hold the
-  decode for about 4 s. The other agents wait for this time with their traces
+  These rows are the decode only. With the store, the request with 8 messages
+  needs 3.0 s and 404 MiB, and stops the event loop for 0.22 s. A request of
+  3.3 MiB with 140,000 small model messages needs 5.9 s with the store.
+
+  After a content text passes the limit of 1,000,000 values or of 100 levels,
+  the app parses no later content text of the request. Each one stays a normal
+  attribute.
+
+  The memory is beside the body (at most 32 MiB). So one request can keep the
+  trace store busy for about 6 s. The other agents wait for this time with their traces
   only. The HA host is slower than the development host.
 - **Open requests.** A call on `/otel/` does not count against the open
   requests of the agent, and the open requests do not count against it. A
