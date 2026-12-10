@@ -7,7 +7,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-10 19:53'
-updated_date: '2026-12-10 21:06'
+updated_date: '2026-12-10 21:58'
 labels:
   - machine
 dependencies: []
@@ -44,6 +44,8 @@ Second problem: with such an error each wake or trigger goes back to the inbox f
 6. Spec sections 3.5, 5.1, 13, 18.1 and 18.7, docs/api.md, changes/TASK-210.36.md. IMAGE_VERSION stays 4. providers/relay.py stays as it is (TASK-210.35): report each gap in it.
 
 7. Fix round after the review: B1, S1 to S4, the nits, reasoning_effort, then the gap of AC 4 in providers/relay.py after the merge of main.
+
+8. Second fix round: S1 to S4 and the nits of the second review.
 <!-- SECTION:PLAN:END -->
 
 ## Implementation Notes
@@ -65,4 +67,15 @@ No test used a real provider. One real turn with an OpenAI model on the VM is st
 - AC 4: the relay reads the usage of response.incomplete and response.failed. It records an error event of an open stream. Tests: test_a_responses_stream_that_hits_its_output_limit_has_its_real_cost, test_a_failed_responses_stream_has_its_real_cost_and_its_error, test_an_error_inside_a_stream_is_in_the_records.
 - AC 6: OpenAI gets reasoning.effort, OpenRouter gets reasoning, Anthropic gets output_config.effort or a thinking budget. Tests: test_the_reasoning_effort_is_in_the_request_of_each_api, test_a_model_with_no_reasoning_gets_no_effort.
 - Still open: one real turn with an OpenAI model on the VM. No test used a real provider.
+
+2026-12-10 lead, trial of the fix round on the VM test agent with gpt-5.6-luna (agent code in place, app not updated): a timer change 3 of 3 done with one message each; 6 of 6 changes with no work ended in silence; an approval gave the answer. The denial did not run: the daily budget of the test agent ended, and the chat gave the cause. A second review of the fix round runs.
+
+2026-12-10 second fix round, after the second review.
+
+- The history never gets content that the provider refused with HTTP 400, 413 or 422. Tests: test_a_refused_message_does_not_cost_the_old_talk, test_a_refused_tool_output_does_not_cost_the_old_talk.
+- A refused history gets smaller in steps: without reasoning (also as a second try of the same messages), the newest half, no history. One run has at most 4 refused calls. The note of the operator names the loss of the step that worked.
+- The save of a smaller history is safe. A full disk keeps the old history and gives no note. After a crash at any step, chat.json has the old or the new history. chat.bad never replaces a larger file. Tests: test_a_full_disk_keeps_the_refused_history, test_a_stop_at_any_step_of_the_save_loses_nothing.
+- An open result schema goes into the prompt of the invocation, for each model. This also applies to a part with a list of types, because Pydantic AI fails for it on Anthropic models. Test: test_an_open_result_schema_goes_into_the_prompt.
+- The relay keeps the first stream error with a code. It also reads an error text and an error in a choice. Test: test_each_form_of_a_stream_error_is_in_the_records.
+- The trial on the VM ran with the code before this round. No test of this round used a real provider.
 <!-- SECTION:NOTES:END -->
