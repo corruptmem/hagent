@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-10 00:44'
-updated_date: '2026-12-10 01:12'
+updated_date: '2026-12-10 01:49'
 labels:
   - machine
   - frontend
@@ -56,4 +56,14 @@ On the VM (2026-12-10) the definition view of a machine agent shows many code an
 Second merge of machine-deploy at 183ba54b (the fix-210.12 commits: S3, /self chat_model). After it, the touched pytest files pass (66) and npm run check passes (691). The first note named aea4658c; the first merge took 0066f151.
 
 After review: added assist.enabled to the machine whitelist. The router reads it for each agent (_agent_refusal), and MachineHarness takes an Assist request as an invocation. Probe: assist_off versus None. Read-only GET of the VM agent: scheduling, tool_results and models.cache_lifetime hold the defaults, so the next load drops no operator value. test_machine_fields + test_harnesses_api: 44 passed; strict mypy passes; vitest definition + harnesses: 39 passed.
+
+Fix round after the review (commit 205bc293, after a merge of main at c1bde9c9 and later):
+- S1: .machine-screen has grid-template-columns: minmax(0, 1fr). Headless Chrome at 360 px: the versions section is 360 px wide, and the table scrolls inside .table-wrap. Without the rule, the section is 815 px wide. A vitest checks the rule.
+- S2: MachineHarness.refusal refuses the source assist with machine_assist_unsupported. A machine definition loads with assist.enabled false (AgentDefinition._machine_assist). The view hides assist.enabled. Read-only GET on the VM: the one machine agent has Assist off.
+- S3: the budget.daily_usd probe reads GET /self budget.daily_usd through a real meter with the app budget lookup.
+- Question 4: the view hides peers.send_to (no /a2a yet).
+- Question 6: design-machine 5.9 says that a model change from the machine screen removes reasoning_effort, and names the hidden fields.
+- N2: the chat model panel shows a catalogue error. N3: no useMemo.
+- Question 8: follow-up TASK-229.
+- Checks: touched pytests 206 passed, ruff, strict mypy on changed files, npm run check (693 passed).
 <!-- SECTION:NOTES:END -->
