@@ -860,7 +860,10 @@ async def test_the_prune_never_takes_the_content_of_a_running_upload(
         yield b"two"
 
     stored = await files.store("a1", "operator", "f.txt", None, chunks())
-    assert removed == [1]
+    # The upkeep of the component also prunes once at its start, so it can
+    # take the orphan before this prune runs.
+    assert len(removed) == 1
+    assert removed[0] in (0, 1)
     assert not orphan.exists()
     assert (await files.get("a1", stored["id"])).path.read_bytes() == b"onetwo"
 
