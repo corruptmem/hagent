@@ -533,6 +533,32 @@ async def test_a_draft_grows_and_ends_final(env: Env) -> None:
     assert entries[1]["text"] == "Checking the hall."
 
 
+async def test_the_chat_has_pages(env: Env) -> None:
+    """A chat with more entries than the limit gives a cursor, and the next
+    page holds the older entries."""
+    agent = await env.machine_agent()
+    for n in range(5):
+        await env.post(agent.id, {"text": f"Message {n}"})
+    url = f"/api/agents/{agent.id}/machine/chat"
+    response = await env.api.get(url, params={"limit": "3"})
+    assert response.status == 200, await response.text()
+    first = await response.json()
+    # The newest entry comes first.
+    assert [e["text"] for e in first["entries"]] == [
+        "Message 4",
+        "Message 3",
+        "Message 2",
+    ]
+    assert first["next_cursor"] is not None
+    response = await env.api.get(
+        url, params={"limit": "3", "before": first["next_cursor"]}
+    )
+    assert response.status == 200, await response.text()
+    second = await response.json()
+    assert [e["text"] for e in second["entries"]] == ["Message 1", "Message 0"]
+    assert second["next_cursor"] is None
+
+
 async def test_a_cut_draft_leaves_no_rate_entry(env: Env) -> None:
     """A draft that the app cuts takes no more PATCH: its entry of the
     change rate goes with the cut."""
