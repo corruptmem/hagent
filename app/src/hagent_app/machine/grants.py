@@ -303,6 +303,13 @@ def current_scope(
         return AgentScope(ha.level, read, control, outputs, ha.services)
 
 
+def _direct_outputs(outputs: Iterable[str]) -> frozenset[str]:
+    """The outputs that the agent controls at each level. The outputs never
+    permit an indirect service, so an output of an indirect domain is not
+    one of them."""
+    return frozenset(e for e in outputs if domain_of(e) not in INDIRECT_DOMAINS)
+
+
 def _has_domain(scope: ResolvedScope, domain: str) -> bool:
     return scope.all or domain in scope.domains
 
@@ -340,14 +347,16 @@ def without_held(
     """The access without the parts that the current scope holds, or
     ``None`` when nothing is left. What the agent asks to control is not
     in ``read`` again. With nothing to control and no service left, the
-    level is ``read``: a request never raises the level for nothing."""
+    level is ``read``: a request never raises the level for nothing. An
+    output of an indirect domain is not held for control."""
     assert access.level is not None  # noqa: S101 - parse_access gives a level
     scope = current_scope(definition, snapshot)
+    outputs = _direct_outputs(scope.outputs)
     control = Targets(
         tuple(
             e
             for e in access.control.entities
-            if not scope.control.contains(e) and e not in scope.outputs
+            if not scope.control.contains(e) and e not in outputs
         ),
         tuple(d for d in access.control.domains if not _has_domain(scope.control, d)),
     )
@@ -633,7 +642,11 @@ def merge(
     )
     merged = _apply(definition, grant)
     after = agent_scope(merged, view.snapshot)
-    _check_refused(asked, access, before, after, unlimited=grant.services_unlimited)
+    # New control with an empty services list, from a rise or from a new part.
+    unlimited = grant.services_unlimited or (
+        level == "control" and not services_to and bool(add)
+    )
+    _check_refused(asked, access, before, after, unlimited=unlimited)
     _check_result(access, after)
     return grant, merged
 
@@ -655,13 +668,6 @@ def _apply(definition: AgentDefinition, grant: Grant) -> AgentDefinition:
             for e in err.errors(include_url=False, include_context=False)
         ]
         raise DefinitionInvalidError(msg, details) from err
-
-
-def _direct_outputs(outputs: Iterable[str]) -> frozenset[str]:
-    """The outputs that the agent controls at each level. The outputs never
-    permit an indirect service, so an output of an indirect domain is not
-    one of them."""
-    return frozenset(e for e in outputs if domain_of(e) not in INDIRECT_DOMAINS)
 
 
 def _opened_part(
@@ -748,7 +754,8 @@ def _check_refused(
     A domain of the subset, or a rise from ``none``, can make a refused part
     readable. So a refusal of one part can have no effect, or open more than
     the full approval. The app then refuses the subset. ``unlimited`` is
-    ``services_unlimited`` of the grant."""
+    true when the approval gives new control with an empty services list: by
+    a level rise, or by a new part for an agent at ``control``."""
     opened = _refused_control(asked, access, before, after)
     if opened is not None:
         msg = (

@@ -612,10 +612,14 @@ async def test_a_refused_service_never_reaches_ha(env: Env) -> None:
     assert len(env.h.ha.commands_of("call_service")) == 1
 
 
-async def test_a_refused_indirect_service_never_opens_ha(env: Env) -> None:
+@pytest.mark.parametrize("scope", [READ_LOCK, KITCHEN])
+async def test_a_refused_indirect_service_never_opens_ha(
+    env: Env, scope: dict[str, Any]
+) -> None:
     """Review R1: without script.turn_on the list is empty, and an empty
-    list at control permits lock.unlock."""
-    agent = await env.agent(READ_LOCK)
+    list at control permits lock.unlock. This applies to a level rise and to
+    a new part for an agent at control."""
+    agent = await env.agent(scope)
     control = {"entities": ["lock.front"]}
     found = await env.ask(
         agent, level="control", control=control, services=["script.turn_on"]

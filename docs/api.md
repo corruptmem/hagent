@@ -3416,8 +3416,9 @@ a `request_decision` item into the inbox.
   result must not give read access to a requested entity or domain that the
   subset leaves out, unless the agent could read it before. The result must
   not permit a requested service that the subset leaves out. When the grant
-  has `services_unlimited`, the app refuses each subset that leaves out a
-  requested service. The services list does not limit an output: the agent
+  has `services_unlimited`, or adds control of a new part while the services
+  list stays empty, the app refuses each subset that leaves out a requested
+  service. The services list does not limit an output: the agent
   can call each direct service of its domain on it, before and after the
   approval.
 - `dry_run: true` saves nothing. It returns `{"grant": <grant or null>,

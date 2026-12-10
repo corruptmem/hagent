@@ -1488,6 +1488,8 @@ The chat and the decision:
     that is not indirect. So the app also refuses a subset that leaves out
     a requested service, direct or indirect, when the approval raises the
     level to `control` with an empty list (`services_unlimited`). The
+    same applies when the agent is already at `control` with an empty list
+    and the approval adds control of a new part. The
     approval then fails with 400 `bad_request`, and the request stays open.
     An output is an exception: the agent can call each direct service of
     its domain on it, with any services list. The agent had this access
@@ -2750,7 +2752,8 @@ option for each one:
   unpin and the inbox item commit together. A failure changes nothing.
 - **Held parts.** At the level `none`, the agent cannot read its inputs
   over HA. So an input is not held then. While the registry is not
-  current, only the listed entities and domains count as held.
+  current, only the listed entities and domains count as held. An output
+  counts as held for control, unless its domain is indirect.
 - **Level of the request.** When the app removes the held parts and no
   control part and no service stays, the level of the request becomes
   `read`. So a request never raises the level for nothing. An entity that
@@ -2788,7 +2791,9 @@ option for each one:
   then allow the service, or allow less access. A refused indirect service
   stays closed with an empty list, but the empty list permits each direct
   service. So the app also refuses the subset when the approval has
-  `services_unlimited`.
+  `services_unlimited`, or when it adds control of a new part and the list
+  stays empty. A refusal never gives more than the full approval gives for
+  the new part.
 - **Services on outputs.** The services list does not limit the direct
   services on an output. The agent can call them before and after each
   approval, also when the operator refused the service.

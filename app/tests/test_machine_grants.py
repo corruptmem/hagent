@@ -488,6 +488,71 @@ def test_a_refused_indirect_service_never_opens_the_direct_services(
     assert not service_permitted(merged.tools.ha.services, "lock", "unlock")
 
 
+@pytest.mark.parametrize("new", [{"entities": ["lock.front"]}, {"domains": ["lock"]}])
+@pytest.mark.parametrize("allowed", [[], ["light.turn_on"]])
+def test_a_refused_service_never_opens_a_new_part_at_control(
+    new: Any, allowed: list[str]
+) -> None:
+    """The agent is at control with an empty list. The full approval limits
+    the list. Without script.turn_on the list stays empty, so the new part
+    would get each direct service."""
+    current = _def(tools__ha=_scope("control", entities=["light.kitchen"]))
+    asked = _access(
+        "control", control=new, services=["light.turn_on", "script.turn_on"]
+    )
+    subset = grants.parse_subset(_ha("control", control=new, services=allowed), asked)
+    with pytest.raises(RequestError) as err:
+        grants.merge(asked, subset, current, 1, _view())
+    assert err.value.code == "bad_request"
+    # With only script.turn_on in the request, the same rule applies.
+    asked = _access("control", control=new, services=["script.turn_on"])
+    subset = grants.parse_subset(_ha("control", control=new), asked)
+    with pytest.raises(RequestError) as err:
+        grants.merge(asked, subset, current, 1, _view())
+    assert "script.turn_on" in err.value.message
+    _, merged = grants.merge(asked, asked, current, 1, _view())
+    assert not service_permitted(merged.tools.ha.services, "lock", "unlock")
+
+
+def test_a_refused_service_without_new_control_is_no_problem() -> None:
+    """The agent is at control with an empty list, and the subset adds only
+    read access. The control of the agent does not change."""
+    current = _def(tools__ha=_scope("control", entities=["light.kitchen"]))
+    asked = _access(
+        "control", control={"entities": ["lock.front"]}, services=["script.turn_on"]
+    )
+    subset = grants.parse_subset(_ha(read={"entities": ["lock.front"]}), asked)
+    grant, merged = grants.merge(asked, subset, current, 1, _view())
+    assert grant.inputs_add == ("lock.front",)
+    assert agent_scope(merged, snapshot()).control == (
+        agent_scope(current, snapshot()).control
+    )
+
+
+def test_an_output_of_an_indirect_domain_is_not_held_for_control() -> None:
+    current = _def(
+        tools__ha=_scope("read", entities=["light.kitchen"]),
+        outputs=["script.morning", "light.hall"],
+    )
+    asked = _access(
+        "control",
+        control={"entities": ["light.hall", "script.morning"]},
+        services=["script.turn_on"],
+    )
+    for registry in (snapshot(), None):
+        left = grants.without_held(asked, current, registry)
+        # The agent controls light.hall already, as an output.
+        assert left == _access(
+            "control",
+            control={"entities": ["script.morning"]},
+            services=["script.turn_on"],
+        )
+    assert left is not None
+    _, merged = grants.merge(left, left, current, 1, _view())
+    assert agent_scope(merged, snapshot()).control.contains("script.morning")
+    assert grants.without_held(asked, merged, snapshot()) is None
+
+
 def test_one_refused_service_next_to_an_allowed_one_is_no_problem() -> None:
     """The list has an entry, so it limits the agent."""
     control = {"entities": ["lock.front"]}
