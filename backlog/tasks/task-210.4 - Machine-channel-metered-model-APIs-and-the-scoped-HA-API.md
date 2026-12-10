@@ -1,11 +1,11 @@
 ---
 id: TASK-210.4
 title: 'Machine channel: metered model APIs and the scoped HA API'
-status: In Progress
+status: Done
 assignee:
   - '@claude'
 created_date: '2026-12-08 18:06'
-updated_date: '2026-12-09 17:19'
+updated_date: '2026-12-10 00:08'
 labels:
   - machine
   - providers
@@ -62,4 +62,12 @@ Fix round (ad20978d, after a merge of main with TASK-195): B1 audit migration is
 2026-12-09 lead: merged into main (all but AC #1). AC #1 (stock OpenAI and Anthropic SDKs and Pydantic AI inside a machine with only a base URL change) is checked with the default image of TASK-210.8.
 
 AC #1 proved with the default image of TASK-210.8 (VM, test_stock_sdks_and_pydantic_ai_work_with_only_a_base_url): stock openai 3.66.0, stock anthropic 2.18.0 and Pydantic AI 2.80.0 (OpenAI chat and Anthropic models) call the fake providers from inside a real machine with no URL or key argument (only /opt/hagent/env via the service drop-in). Each call has a provider_calls row with status ok and the machine agent; a call past the budget gets 402 with x-should-retry false and never reaches the provider.
+
+2026-12-10 lead: plan step 4 (machine status values and state records) moved to TASK-210.9; /self budget and HA facts are built (machine/channel.py).
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Built the machine channel's metered model relay (OpenAI chat/responses/models, Anthropic messages; meter purpose machine, budget 402, header allowlist) and the scoped HA REST/WebSocket gateway (read-scope filter, service calls through the executor with origin machine, per-event filter, audit flag column). Verified with test_machine_models and test_machine_ha (out-of-scope and over-budget calls never reach HA or the provider) and, on the VM with the TASK-210.8 default image, stock openai 3.66.0, anthropic 2.18.0 and Pydantic AI 2.80.0 working with only the base URL. Machine state records moved to TASK-210.9.
+<!-- SECTION:FINAL_SUMMARY:END -->
