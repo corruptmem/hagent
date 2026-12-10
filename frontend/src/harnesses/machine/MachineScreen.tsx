@@ -24,6 +24,7 @@ import {
 } from "../../components/ui";
 import type { HarnessScreenProps } from "../registry";
 import { MachineChatModel } from "./MachineChatModel";
+import { MachineProblems } from "./MachineProblems";
 
 export interface MachineVersion {
   id: string;
@@ -66,6 +67,7 @@ const machineVersionsKey = (agentId: string) => ["machine-versions", agentId];
 export default function MachineScreen({ agentId }: HarnessScreenProps) {
   return (
     <div className="machine-screen">
+      <MachineProblems agentId={agentId} />
       <MachineChatModel agentId={agentId} />
       <MachineVersionsView agentId={agentId} />
     </div>

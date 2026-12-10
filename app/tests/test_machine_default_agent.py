@@ -29,6 +29,9 @@ from test_machine_traces import MODEL, A, Env, env  # noqa: F401
 
 PROJECT = Path(__file__).parents[2] / "machine-agent"
 PYTHON = PROJECT / ".venv/bin/python"
+# The fake provider of this file speaks chat completions.
+# ``test_machine_responses.py`` runs the agent with an OpenAI model.
+CHAT_MODEL = MODEL.replace("openai/", "openrouter/openai/", 1)
 ANSWER = "The machine runs. " * 40
 TOLD = "It is 4 degrees."
 RESULT = "The garden has 4 degrees."
@@ -71,7 +74,9 @@ async def _tcp(sock: Path) -> AsyncIterator[int]:
 
 
 @asynccontextmanager
-async def _agent(python: Path, folder: Path, state: Path) -> AsyncIterator[None]:
+async def _agent(
+    python: Path, folder: Path, state: Path, model: str = CHAT_MODEL
+) -> AsyncIterator[None]:
     sock = folder / f"{A[:1]}.sock"
     log = state / "agent.log"
     async with _tcp(sock) as port:
@@ -85,7 +90,7 @@ async def _agent(python: Path, folder: Path, state: Path) -> AsyncIterator[None]
             "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT": f"{base}/otel/v1/traces",
             "OTEL_EXPORTER_OTLP_PROTOCOL": "http/protobuf",
             "OTEL_BSP_SCHEDULE_DELAY": "200",
-            "HAGENT_AGENT_MODEL": MODEL,
+            "HAGENT_AGENT_MODEL": model,
             "HAGENT_AGENT_STATE": str(state),
             "HAGENT_AGENT_METADATA": str(state / "none"),
         }

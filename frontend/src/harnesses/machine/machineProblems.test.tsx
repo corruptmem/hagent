@@ -1,0 +1,85 @@
+/**
+ * TASK-210.36: the chat and the machine screen name the cause when no model
+ * call of the agent works, and how many inbox items wait.
+ */
+import { screen, within } from "@testing-library/react";
+import { describe, expect, it } from "vitest";
+import type { MachineProblems } from "../../api/machineChat";
+import { AGENT_ID, fakeApi, makeAgent } from "../../test/fakeApi";
+import { renderApp } from "../../test/render";
+
+const BASE = `/api/agents/${AGENT_ID}/machine`;
+const CAUSE =
+  "The provider refused the call of openai/gpt-5.6-luna (HTTP 400): use /v1/responses";
+
+function machineApp(problems: MachineProblems) {
+  const agent = makeAgent();
+  const bodies: Record<string, unknown> = {
+    [`/api/agents/${AGENT_ID}`]: {
+      ...agent,
+      definition: { ...agent.definition, kind: "machine" },
+    },
+    [`${BASE}/problems`]: problems,
+    [`${BASE}/chat`]: { agent_id: AGENT_ID, entries: [], next_cursor: null },
+    [`${BASE}/requests`]: { requests: [] },
+    [`${BASE}/versions`]: {
+      disk_used_bytes: 0,
+      disk_cap_bytes: 0,
+      broken_mounted: null,
+      versions: [],
+    },
+  };
+  return fakeApi((call) => {
+    const body = bodies[call.path.split("?")[0] ?? ""];
+    return call.method === "GET" && body ? { status: 200, body } : undefined;
+  });
+}
+
+describe("the problems of a machine agent (TASK-210.36)", () => {
+  it.each(["chat", "code"])("shows the cause in the %s tab", async (tab) => {
+    machineApp({
+      problems: [
+        {
+          code: "model_call_refused",
+          message: CAUSE,
+          since: "2026-12-10T10:00:00+00:00",
+          until: null,
+        },
+      ],
+      waiting: 10,
+    });
+    renderApp(`/agents/${AGENT_ID}/${tab}`);
+    const title = await screen.findByText("The agent cannot call its model");
+    const box = title.parentElement as HTMLElement;
+    expect(box).toHaveAttribute("role", "status");
+    expect(within(box).getByText(CAUSE)).toBeVisible();
+    expect(within(box).getByText(/^Last try: /)).toBeVisible();
+    expect(within(box).getByText("10 inbox items wait.")).toBeVisible();
+  });
+
+  it("shows nothing when the model calls work", async () => {
+    const { calls } = machineApp({ problems: [], waiting: 3 });
+    renderApp(`/agents/${AGENT_ID}/chat`);
+    await screen.findByText(/Write a message to start/);
+    expect(calls.some((c) => c.path === `${BASE}/problems`)).toBe(true);
+    expect(screen.queryByText(/cannot call its model/)).toBeNull();
+  });
+
+  it("names only the last call when no item waits", async () => {
+    machineApp({
+      problems: [
+        {
+          code: "model_call_refused",
+          message: CAUSE,
+          since: "2026-12-10T10:00:00+00:00",
+          until: null,
+        },
+      ],
+      waiting: 0,
+    });
+    renderApp(`/agents/${AGENT_ID}/chat`);
+    expect(await screen.findByText("The last model call failed")).toBeVisible();
+    expect(screen.getByText(/^Time: /)).toBeVisible();
+    expect(screen.queryByText(/inbox items? wait/)).toBeNull();
+  });
+});

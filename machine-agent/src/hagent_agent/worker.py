@@ -12,17 +12,26 @@
   item that fails goes back to the inbox. After 5 attempts the app marks it
   as failed, and Report shows it. So a failure that repeats never fills the
   chat.
-- With a spent budget or no callable model, such an item waits here. The
-  agent renews its lease, so the wait costs no attempt. It goes on when the
-  budget day ends, or when the operator changes the budget or the model.
+- When no model call works, such an item waits here. The agent renews its
+  lease, so the wait costs no attempt. The causes are a spent budget, no
+  callable model, and a run whose first call the provider refuses. The items go
+  on when the budget day ends, or when the operator changes the budget or the
+  model. After a refused call, they also go on when another run works, and
+  after ``REFUSED_SECONDS``. The app shows the cause to the operator, so the
+  agent posts nothing.
+- A refused call can also be the fault of one item. This is so when an earlier
+  call of the same run worked, or when the first call fails again after another
+  turn of the chat worked. Then the item goes back to the inbox as after each
+  other failure.
 """
 
 from __future__ import annotations
 
 import asyncio
 import logging
+import time
 from collections.abc import Callable
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from typing import Any
 
 from hagent_agent.answer import must_arrive
@@ -51,8 +60,13 @@ RETRY_LEASE = 600
 # of renew rounds between two renewals.
 PARK_LEASE = 600
 PARK_ROUNDS = 10
+# The time to the next try after a refused call: the repair can be outside the
+# things that the agent sees, for example a new key.
+REFUSED_SECONDS = 600.0
 FIRST_WAIT = 1.0
 LAST_WAIT = 30.0
+# The items with a refused call that the agent remembers.
+MAX_REFUSED = 100
 # The kinds that the operator waits for. After a decision on a request, they
 # can wait for the work that needed it.
 REPLY_KINDS = frozenset({"message", "answer", "request_decision"})
@@ -75,6 +89,24 @@ def _count(item: Item) -> int:
     return int(item.data.get("count") or 1)
 
 
+@dataclass(frozen=True, slots=True)
+class Block:
+    """Why the items wait. After a refused call, ``worked`` is the number of
+    the good runs at that time, and ``retry_at`` is the time of the next try
+    (``time.monotonic``)."""
+
+    state: CallState
+    worked: int = 0
+    retry_at: float | None = None
+
+    def ended(self, now: CallState, worked: int) -> bool:
+        if now != self.state:
+            return True
+        if self.retry_at is None:
+            return False
+        return worked > self.worked or time.monotonic() >= self.retry_at
+
+
 class Worker:
     """Takes the items of the inbox and ends each one."""
 
@@ -83,11 +115,14 @@ class Worker:
         self._turns = turns
         self._ended = EndedItems(settings.state)
         self._held: dict[str, Item] = {}
-        # The items that wait for the budget or a model, and the state that
+        # The items that wait for the budget or a model, and the cause that
         # stops them. They do not count as held: the agent must still read
         # the messages of the operator.
         self._parked: dict[str, Item] = {}
-        self._blocked: CallState | None = None
+        self._blocked: Block | None = None
+        # The items with a refused call, and the number of the good turns of
+        # the chat at their first refusal.
+        self._refused: dict[str, int] = {}
         self._freed = asyncio.Event()
         self._chat: asyncio.Queue[Item] = asyncio.Queue()
 
@@ -163,11 +198,11 @@ class Worker:
 
     # ------------------------------------------------ no budget or no model
 
-    async def _park(self, item: Item, state: CallState) -> None:
-        """Keep ``item`` until ``state`` changes."""
+    async def _park(self, item: Item, block: Block) -> None:
+        """Keep ``item`` until ``block`` ends."""
         if self._blocked is None:
-            log.warning("no model call works now; the items wait: %s", state)
-        self._blocked = state
+            log.warning("no model call works now; the items wait: %s", block.state)
+        self._blocked = block
         name = _trigger_of(item)
         older = [i for i in self._parked.values() if name and _trigger_of(i) == name]
         # The app merges only queued triggers. Without a merge here, each tick
@@ -176,6 +211,8 @@ class Worker:
             data: dict[str, Any] = {**item.data, "count": _count(old) + _count(item)}
             item = replace(item, data=data, attempt=max(old.attempt, item.attempt))
             del self._parked[old.id]
+            if old.id in self._refused:
+                self._refused[item.id] = self._refused.pop(old.id)
         self._parked[item.id] = item
         self._drop(item.id)
         await self._lease(item.id, PARK_LEASE)
@@ -198,7 +235,7 @@ class Worker:
             except ChannelError as err:
                 log.info("cannot read the budget: %s", err)
                 continue
-            if now != self._blocked:
+            if self._blocked.ended(now, self._turns.worked):
                 self._unpark()
                 continue
             rounds += 1
@@ -208,9 +245,12 @@ class Worker:
                         self._parked.pop(item_id, None)
 
     def _unpark(self) -> None:
-        log.info("the budget or the model changed; %d items go on", len(self._parked))
+        log.info("a model call can work again; %d items go on", len(self._parked))
         self._blocked = None
-        for item in self._parked.values():
+        # An item with a refused call goes last. When the fault is in this
+        # item, the others run before it stops them again.
+        items = sorted(self._parked.values(), key=lambda i: i.id in self._refused)
+        for item in items:
             self._held[item.id] = item
             self._chat.put_nowait(item)
         self._parked.clear()
@@ -224,9 +264,15 @@ class Worker:
         except BlockedError as err:
             log.warning("%s (%s) cannot run: %s", item.id, item.kind, err)
             if item.kind != "invocation":
+                if err.refused and self._own_fault(item):
+                    await self._lease(item.id, RETRY_LEASE)
+                    self._drop(item.id)
+                    return
                 # The run can have done a part of its work, so the prompt of
                 # the next one says that an attempt stopped.
-                await self._park(replace(item, attempt=item.attempt + 1), err.state)
+                await self._park(
+                    replace(item, attempt=item.attempt + 1), self._block(err)
+                )
                 return
         except Exception as err:
             log.warning(
@@ -237,6 +283,22 @@ class Worker:
                 away = isinstance(err, ChannelUnavailableError)
                 await self._lease(item.id, STOP_LEASE if away else RETRY_LEASE)
         self._drop(item.id)
+
+    def _block(self, err: BlockedError) -> Block:
+        if not err.refused:
+            return Block(err.state)
+        retry_at = time.monotonic() + REFUSED_SECONDS
+        return Block(err.state, self._turns.worked, retry_at)
+
+    def _own_fault(self, item: Item) -> bool:
+        """True when another turn of the chat worked after the first refused
+        call of ``item``: the model takes calls, but not the call of this
+        item."""
+        first = self._refused.setdefault(item.id, self._turns.chats)
+        if len(self._refused) > MAX_REFUSED:
+            # The app never says that it ended an item in its inbox.
+            del self._refused[next(iter(self._refused))]
+        return self._turns.chats > first
 
     def _drop(self, item_id: str) -> None:
         self._held.pop(item_id, None)
@@ -251,6 +313,7 @@ class Worker:
             await asyncio.to_thread(self._ended.add, item.id)
         # After the mark of the end: a second attempt must show the same change.
         await self._turns.settle(item)
+        self._refused.pop(item.id, None)
         await self._ack(item.ack)
 
     async def _ack(self, ack: Callable[[], None]) -> None:

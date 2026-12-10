@@ -178,6 +178,22 @@ export interface MachineChatPage {
   next_cursor: string | null;
 }
 
+/** A cause that stops the model calls of the agent (TASK-210.36). */
+export interface MachineProblem {
+  code: string;
+  message: string;
+  /** The time of the last refused call. */
+  since: string | null;
+  /** The time at which the problem ends with no action. */
+  until: string | null;
+}
+
+export interface MachineProblems {
+  problems: MachineProblem[];
+  /** The inbox items that the agent did not end. */
+  waiting: number;
+}
+
 const base = (id: string) => `api/agents/${encodeURIComponent(id)}`;
 
 /** Entries of the newest page. */
@@ -203,6 +219,8 @@ export const machineChatApi = {
       `${base(agentId)}/machine/messages/${encodeURIComponent(messageId)}/answer`,
       { choice },
     ),
+  problems: (agentId: string) =>
+    request<MachineProblems>("GET", `${base(agentId)}/machine/problems`),
   openRequests: async (agentId: string) =>
     (
       await request<{ requests: HarnessRequest[] }>(
@@ -236,6 +254,7 @@ export const machineChatKeys = {
   agent: (agentId: string) => ["machine-chat", agentId] as const,
   /** Below the key of the agent: a `machine_chat` event reloads them. */
   requests: (agentId: string) => ["machine-chat", agentId, "requests"] as const,
+  problems: (agentId: string) => ["machine-chat", agentId, "problems"] as const,
   grant: (agentId: string, requestId: string, subset: string) =>
     ["machine-chat", agentId, "grant", requestId, subset] as const,
 };
