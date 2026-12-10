@@ -66,6 +66,9 @@ export interface CatalogueModel {
   sources: string[];
   /** True when the allowed_models setting allows the model. */
   allowed: boolean;
+  /** The kinds of the harnesses whose allowed_models setting allows the
+   * model (TASK-208.4). An older app has no field. */
+  allowed_kinds?: string[];
   /** The operator label (setting model_labels, TASK-223), or null. An
    * older app has no field. */
   tier?: ModelTier | null;
@@ -228,6 +231,9 @@ export interface HarnessDescriptor {
   other_fields: string[];
   /** The common fields (or path prefixes) that the harness does not read. */
   hidden_fields: string[];
+  /** The whitelist of the definition view (TASK-210.13): when set, the
+   * view shows only the rows with these exact paths. Null: no whitelist. */
+  shown_fields?: string[] | null;
   /** The screens of the harness below the Code tab, the first one first. */
   tabs: string[];
   /** The chat commands that only this harness has. */

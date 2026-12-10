@@ -436,6 +436,10 @@ def descriptor_json(descriptor: HarnessDescriptor) -> dict[str, Any]:
         "definition_fields": sorted(descriptor.definition_fields),
         "other_fields": sorted(HARNESS_FIELDS - descriptor.definition_fields),
         "hidden_fields": list(descriptor.hidden_fields),
+        # TASK-210.13: the whitelist of the definition view, or null.
+        "shown_fields": (
+            None if descriptor.shown_fields is None else list(descriptor.shown_fields)
+        ),
         "tabs": list(descriptor.tabs),
         "commands": list(descriptor.commands),
         "new_agent_order": descriptor.new_agent_order,

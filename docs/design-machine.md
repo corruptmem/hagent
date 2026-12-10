@@ -3,7 +3,7 @@
 Status: accepted on 2026-12-09 (TASK-210.2). TASK-210.3 settled details of
 sections 3, 5, 6, 14 and decision D3. TASK-210.15 (2026-12-10) replaced
 AG-UI with messages, the inbox, harness requests and OTel traces
-(sections 5.7, 5.9, 5.10, 7, 13 and 18). The operator has not accepted the
+(sections 5.7, 5.10, 5.11, 7, 13 and 18). The operator has not accepted the
 TASK-210.15 parts yet.
 
 This document specifies the interface and the rules of the machine
@@ -65,8 +65,8 @@ Sources:
 | Inbox | The queue of items for one machine agent: operator messages, answers, invocations, triggers, wakes, peer messages and decisions. The agent reads it from the channel (section 5.7). |
 | Inbox item | One entry of the inbox, with an ID, a kind, a cause and data. |
 | Lease | The time for which the inbox gives an item to the agent. The agent acknowledges (acks) the item before the lease ends, or the item comes back. |
-| Turn | The work of the agent for one inbox item, or work that the agent starts itself. One trace ID identifies a turn (section 5.10). |
-| Harness request | A request of the agent to the outer shell to change a limit of the agent, for example more HA scope. The operator decides it (section 5.9). |
+| Turn | The work of the agent for one inbox item, or work that the agent starts itself. One trace ID identifies a turn (section 5.11). |
+| Harness request | A request of the agent to the outer shell to change a limit of the agent, for example more HA scope. The operator decides it (section 5.10). |
 | OpenTelemetry (OTel) | An open standard for traces, metrics and logs. |
 | Trace | A tree of spans with one trace ID. |
 | Span | One timed step of a trace, with a name, attributes and a parent span. |
@@ -214,7 +214,7 @@ Reasons:
   `/v1/messages` to its base URL. The values follow these rules.
 - `NO_PROXY` keeps channel calls out of the egress proxy.
 - The OTel variables (TASK-210.18) point an OTel exporter at the trace
-  endpoint of section 5.10. The env file sets the signal variable
+  endpoint of section 5.11. The env file sets the signal variable
   `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`, not `OTEL_EXPORTER_OTLP_ENDPOINT`.
   An exporter uses the signal variable as it is. It appends `v1/traces`
   only to the generic variable (OTel specification 1.63.0,
@@ -230,7 +230,7 @@ Reasons:
 - A request has an optional header `traceparent` (W3C trace context): the
   trace ID and the span ID of the agent work that makes the call. The
   surface uses it only to link its records to a turn and a span (sections
-  5.10 and 13). It never changes a scope, a budget or an identity.
+  5.11 and 13). It never changes a scope, a budget or an identity.
   The header `Hagent-Run` of the first spec goes. Nothing built it.
   TASK-210.9 (AC 3) groups records by the trace context in its place.
 - Each response has the header `Hagent-Request`: the ID of the record of
@@ -276,7 +276,7 @@ fingerprint. The image metadata has the templates for `/etc/hostname` and
 
 **Default agent.** `machine-agent/` holds the source. It runs as
 `hagent-agent.service` (enabled, `Restart=always`). TASK-210.19 changes it
-from AG-UI to the interfaces of sections 5.7, 5.9 and 5.10:
+from AG-UI to the interfaces of sections 5.7, 5.10 and 5.11:
 
 - It has no AG-UI code and declares no port. Its loop reads the inbox with
   a long poll (`GET /inbox?wait=60`), handles each item and acks it.
@@ -292,7 +292,7 @@ from AG-UI to the interfaces of sections 5.7, 5.9 and 5.10:
   (`/var/lib/hagent-agent/threads/`). The history bound of TASK-210.11
   applies.
 - It sends OTel traces of each run to the channel with the
-  instrumentation of Pydantic AI (section 5.10). It continues the trace
+  instrumentation of Pydantic AI (section 5.11). It continues the trace
   context of each inbox item, so its spans link to the item.
 - The model is `HAGENT_AGENT_MODEL` from `/etc/default/hagent-agent`,
   else `chat_model.key` of `GET /self`. When `chat_model.problem` is set,
@@ -368,9 +368,9 @@ of its own error shape that best fits it.
 | `ha_unavailable` | The HA connection is down. | 503 | n/a | n/a | 503 | `home_assistant_error` |
 | `upstream_error` | The provider or HA failed. | 502 | `api_error` | `api_error` | 500 | `home_assistant_error` |
 | `machine_busy` | The agent endpoint did not answer. Inbound only: A2A and port calls (section 7). | 503 | n/a | n/a | n/a | n/a |
-| `conflict` | The target is not in a state that permits the call: a final message, an answered question, an acked item, a decided request (sections 5.7, 5.9). | 409 | n/a | n/a | n/a | n/a |
+| `conflict` | The target is not in a state that permits the call: a final message, an answered question, an acked item, a decided request (sections 5.7, 5.10). | 409 | n/a | n/a | n/a | n/a |
 | `expired` | The target expired: a question past `expires_at`, an invocation past its deadline (sections 5.7, 7.1). | 409 | n/a | n/a | n/a | n/a |
-| `request_not_allowed` | The kind or the content of a harness request is not allowed, for example the level `admin` (section 5.9). | 403 | n/a | n/a | n/a | n/a |
+| `request_not_allowed` | The kind or the content of a harness request is not allowed, for example the level `admin` (section 5.10). | 403 | n/a | n/a | n/a | n/a |
 
 Rules:
 
@@ -913,7 +913,7 @@ Pins:
   characters, at most one open pin for each message.
 - `DELETE /pins/<id>` unpins a pin. For the pin of an open question, the
   question becomes `withdrawn`. A pin that the app made (a harness
-  request, section 5.9) fails with `conflict`.
+  request, section 5.10) fails with `conflict`.
 - `DELETE /messages/<id>/question` withdraws an open question and unpins
   its pin. A question that is not open fails with `conflict`.
 
@@ -1015,7 +1015,7 @@ Inbox item:
 - `state` is `queued`, `leased`, `acked`, `expired` or `failed`.
 - `traceparent` is a trace context that the app makes for the item: a
   new trace ID and the span ID of an app span for the item (section
-  5.10.4). The agent continues this trace for the work of the item.
+  5.11.4). The agent continues this trace for the work of the item.
 - `deadline` is the time after which the item expires, or `null`
   (section 7.1).
 
@@ -1030,7 +1030,7 @@ Kinds:
 | `trigger` | `schedule`, `event`, `review` or `input` | `trigger` (the caller data of the router: `trigger`, `schedule`, `subscription`, `review` or `input`), `data`, `count`, `first_at`, `last_at` | a trigger of the agent (section 7.1) |
 | `peer` | `peer` | `sender` (`{"agent_id", "name"}`), `text` (at most 4000 characters) | a peer message when the agent has no `a2a` port |
 | `wake` | `revert` or `app` | `event` (`reverted` or `definition_changed`) and its fields (section 11) | the app |
-| `request_decision` | `request` | `request_id`, `decision` (`approved`, `denied` or `expired`), `note` or `null`, `version` (the new definition version, or `null`) | a decision of a harness request (section 5.9) |
+| `request_decision` | `request` | `request_id`, `decision` (`approved`, `denied` or `expired`), `note` or `null`, `version` (the new definition version, or `null`) | a decision of a harness request (section 5.10) |
 
 Data, not instructions: `text` of an operator message is the text of the
 operator. `text` of a peer item is text of another agent, and `sender`
@@ -1271,7 +1271,39 @@ Rules:
 - `exclude` holds at most 100 absolute glob patterns in the machine.
   The exclusions apply to the export only, not to versions.
 
-### 5.9 Harness requests: `/requests/...` (TASK-210.17)
+### 5.9 The definition fields that the machine path reads (TASK-210.13)
+
+The machine runs its own loop, tools and memory. So the outer shell and
+the surface read only a few fields of the agent definition. The descriptor
+of the machine harness lists them in `shown_fields`, the whitelist of the
+definition view. `app/tests/test_machine_fields.py` proves each read.
+
+| Field | Reader |
+|---|---|
+| `name`, `kind` | `GET /self`; the router picks the harness by the kind. |
+| `models.chat` | `GET /self` lists it first. The default agent takes the first model at each run. The machine screen shows it, and the operator changes it there. A model change from the machine screen removes `reasoning_effort`. |
+| `tools.ha.level`, `tools.ha.scope.*`, `tools.ha.services`, `inputs.*`, `outputs` | The HA path of the channel (section 5.2) and `GET /self/scope`. |
+| `peers.accept_from` | `GET /self`. The peer check of a message to the machine reads it. |
+| `peers.max_depth`, `peers.max_per_hour` | The peer check of a message to the machine: the lower limit of the two agents applies. |
+| `budget.daily_usd` | The meter, for each model call of the channel. `GET /self` gives it in `budget.daily_usd`. |
+| `concurrency.*` | The router: the queue of the agent. |
+| `on_failure.*` | The router: the result of an invocation that the machine cannot take (section 7.1). |
+
+The operator instructions have their own control. The machine harness
+does not take `scheduling`, `tool_results` or `models.cache_lifetime`:
+the machine creates no schedules, has no tool results and makes no call
+through the app models. A stored value of these fields gets its default.
+
+The view hides two more fields:
+
+- `peers.send_to`: the machine has no `/a2a` route yet, so it cannot send
+  a message to a peer. The task that adds A2A shows the field again.
+- `assist.enabled`: Assist is not designed for machines. The machine
+  harness refuses the source `assist` with the code
+  `machine_assist_unsupported`. A machine definition always loads with
+  Assist off, so HA makes no conversation entity for a machine agent.
+
+### 5.10 Harness requests: `/requests/...` (TASK-210.17)
 
 A **harness request** asks the outer shell to change a limit of the
 agent. The outer shell owns the request. The operator decides it in the
@@ -1392,13 +1424,13 @@ The chat and the decision:
 Later kinds (not in the first version): egress hosts, the daily budget,
 the machine limits. Each new kind is a change of this document.
 
-### 5.10 Traces: `/otel/v1/traces` (TASK-210.18)
+### 5.11 Traces: `/otel/v1/traces` (TASK-210.18)
 
 The agent sends OTel traces to the channel. The app stores the spans and
 shows them in the trace view. The spans are not trusted: the app records
 of section 13 stay the source of cost, budget, audit and security data.
 
-#### 5.10.1 The endpoint
+#### 5.11.1 The endpoint
 
 | Request | Body | Response |
 |---|---|---|
@@ -1432,7 +1464,7 @@ Rules (OTLP specification 1.12.0, `docs/specification.md`):
   `rejectedLogRecords` set to the count, and the message "hagent: traces
   only". A 404 would make the exporter log one error for each export.
 
-#### 5.10.2 What the app stores
+#### 5.11.2 What the app stores
 
 For each span: the trace ID, the span ID, the parent span ID, the name
 (cut to 256 characters), the kind, the start and end times, the status
@@ -1451,7 +1483,7 @@ and the links (at most 16). For each request: the resource attributes
 - A span with the same trace ID and span ID as a stored span replaces it.
   So an exporter retry does not double a span.
 
-#### 5.10.3 Limits and retention
+#### 5.11.3 Limits and retention
 
 | Limit | Default | When it is hit |
 |---|---|---|
@@ -1466,7 +1498,7 @@ to 90, and the limits). TASK-210.18 adds these settings. Each limit only stops a
 dropped spans once for each hour. A span past a limit is never an error
 for the agent (TASK-210.18, AC 2).
 
-#### 5.10.4 Links between spans, messages and inbox items
+#### 5.11.4 Links between spans, messages and inbox items
 
 - **Inbox items.** For each inbox item, the app makes a new trace ID and
   one app span: `hagent.inbox_item <ID>`, from the creation of the item
@@ -1489,7 +1521,7 @@ for the agent (TASK-210.18, AC 2).
   The app links the trace to the item when the item belongs to the
   agent. The trace context wins when both exist.
 
-#### 5.10.5 GenAI conventions
+#### 5.11.5 GenAI conventions
 
 The trace view shows the spans of any instrumentation as a tree. It
 reads these attributes of the OTel GenAI conventions (repository
@@ -1511,13 +1543,13 @@ agent and tool spans:
   sets the deprecated `gen_ai.system`. The view reads
   `gen_ai.provider.name` first.
 - The cost in the trace view comes from the meter records that the
-  channel linked to the span (section 5.10.4), never from a span
+  channel linked to the span (section 5.11.4), never from a span
   attribute. The view labels the token counts of a span as reported by
   the agent.
 - No budget, meter, audit, scope or security check reads a span (TASK-210.18,
   AC 3).
 
-#### 5.10.6 The default agent (TASK-210.19)
+#### 5.11.6 The default agent (TASK-210.19)
 
 Pydantic AI 2.80.0 has no `instrument` argument of `Agent`. The default
 agent sets the OTel SDK up by hand, with no Logfire:
@@ -1619,9 +1651,10 @@ table gives the item for each router source.
 | `schedule`, `event`, `review`, `input` | `trigger` (merges, section 5.7.6) | when the agent acks the item | `null` |
 | `peer` (no `a2a` port) | `peer` | when the agent acks the item | `null` |
 | `system` | `wake`, cause `app` | when the agent acks the item | `null` |
-| `invoke`, `ai_task`, `ai_task_evaluate`, `assist`, `parent` | `invocation` | when the agent posts a result, or at the deadline | the result of `POST /inbox/<id>/result` |
+| `invoke`, `ai_task`, `ai_task_evaluate`, `parent` | `invocation` | when the agent posts a result, or at the deadline | the result of `POST /inbox/<id>/result` |
 | `test` | none | at once | refused with `not_supported`, as before |
 | `fork`, `operator` | none | at once | refused with `not_supported`: a machine agent has no forks and no operator requests |
+| `assist` | none | at once | refused with `machine_assist_unsupported`, as TASK-210.13 built it (section 5.9) |
 
 Rules:
 
@@ -1952,7 +1985,7 @@ add to them:
 - **Definition change (TASK-210.16).** A saved definition change puts a
   `wake` item with `event: "definition_changed"`, the new `version` and
   the names of the changed fields into the inbox. An approved harness
-  request gives a `request_decision` item in its place (section 5.9).
+  request gives a `request_decision` item in its place (section 5.10).
 - **Device removal.** Incus removes a device only with a PUT of the
   whole instance. The client reads the instance, drops only
   `/mnt/broken` (or a port device), checks the other devices against the
@@ -2021,7 +2054,7 @@ A change of a pinned version is a change of this document.
 Every model call, HA call, output write, message, inbox item, harness
 request, agent call and egress request crosses the channel or the egress
 proxy. The surface records them. It does not trust the records of the
-agent. The spans of section 5.10 are records of the agent: the trace view
+agent. The spans of section 5.11 are records of the agent: the trace view
 shows them, but no cost, budget, audit or security value comes from them.
 
 | Record | Content | View |
@@ -2031,8 +2064,8 @@ shows them, but no cost, budget, audit or security value comes from them.
 | Output write | time, key, value, changed or not, trace ID and span ID | `/outputs` view |
 | Message | the message object (section 5.7.1) | Chat |
 | Inbox item | the item (section 5.7.6), each lease and the ack | Chat (dividers); Report: turns |
-| Harness request | the request object and its decision (section 5.9) | Chat; Report; audit log |
-| Span | the span data of section 5.10.2 | Trace view, labelled "reported by the agent" |
+| Harness request | the request object and its decision (section 5.10) | Chat; Report; audit log |
+| Span | the span data of section 5.11.2 | Trace view, labelled "reported by the agent" |
 | A2A call | time, sender, receiver, method, peer check result, task ID | Report; timelines of both agents |
 | Egress request | time, host, port, allowed or denied, bytes | Report: turn trace and a list for each day |
 | Port call | time, port, mode, method, path, status, bytes | Report |
@@ -2041,7 +2074,7 @@ shows them, but no cost, budget, audit or security value comes from them.
 | Machine state | start, stop, crash, OOM kill, with times | Report: problems; status sensor |
 
 **Grouping (TASK-210.18, TASK-210.9).** Report and the chat group the
-records by turn. A turn is one trace ID (section 5.10.4):
+records by turn. A turn is one trace ID (section 5.11.4):
 
 - the trace of an inbox item, for work that the item started; the turn
   also belongs to the invocation of the item;
@@ -2136,7 +2169,7 @@ records them when the operator accepts this spec.
 |---|---|---|
 | The channel is a UNIX socket at `/run/hagent/hagent.sock`. | The socket, and also the TCP address `127.0.0.1:3180` to the same host endpoint. | Stock SDKs and HA libraries take a TCP URL, not a socket path. |
 | `/ha/websocket` | `/ha/api/websocket` | HA libraries append `/api/websocket` to the base URL. |
-| `/ui/...`: AG-UI events in both directions. | Removed. `/messages/...`, `/inbox/...`, `/requests/...` and `/otel/v1/traces` (sections 5.7, 5.9, 5.10). | ADR 2026-12-10. The first spec had the `agui` port and `/ui/events`. |
+| `/ui/...`: AG-UI events in both directions. | Removed. `/messages/...`, `/inbox/...`, `/requests/...` and `/otel/v1/traces` (sections 5.7, 5.10, 5.11). | ADR 2026-12-10. The first spec had the `agui` port and `/ui/events`. |
 | Port modes `ui`, `api`, `a2a`, `webhook`. | The same four modes. The first spec added `agui` and `mcp`; ADR 2026-12-10 removed them. | The agent pulls its chat and invocations from the inbox. |
 | A2A calls through the channel. | A2A 1.0, HTTP+JSON binding. Peer messages to and from other kinds map to A2A. | A2A 1.0 renamed the methods. Peers must work across kinds. |
 | `/bin/hagent` | `/opt/hagent/hagent`, with the symlink `/usr/bin/hagent`. | Spike, section 3. |
@@ -2323,7 +2356,7 @@ The UI form of a request adds `entities`: for each requested entity, the
 entity ID, the friendly name and `known` (HA knows it). It also adds
 `grant`: `{"level_from", "level_to", "scope_add", "inputs_add",
 "services_add", "newly_controllable"}`, the changes that an approval
-makes now (section 5.9). The channel never returns these fields.
+makes now (section 5.10). The channel never returns these fields.
 
 **Traces (TASK-210.18).**
 
