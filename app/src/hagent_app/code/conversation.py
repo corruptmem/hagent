@@ -1633,6 +1633,8 @@ _SHAPE_EXCLUDED = frozenset(
         "capabilities",
         "turns",
         "peers",
+        # Machine agents only (TASK-210.16): no code agent request reads it.
+        "machine",
     }
 )
 
