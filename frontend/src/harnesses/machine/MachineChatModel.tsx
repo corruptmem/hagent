@@ -13,6 +13,7 @@ import {
 } from "@tanstack/react-query";
 import { useState } from "react";
 import { ApiError, api } from "../../api/client";
+import { machineChatKeys } from "../../api/machineChat";
 import { agentQuery, keys, modelCatalogueQuery } from "../../api/queries";
 import { PROVIDERS, type Agent, type CatalogueModel } from "../../api/types";
 import { ErrorMessage } from "../../components/ErrorMessage";
@@ -87,6 +88,9 @@ function ChatModelPanel({
       client.setQueryData(keys.agent(agent.id), result);
       setOpen(false);
       setQuery("");
+      await client.invalidateQueries({
+        queryKey: machineChatKeys.problems(agent.id),
+      });
       await client.invalidateQueries({ queryKey: keys.agents });
     },
     onError: async (err) => {

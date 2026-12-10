@@ -1,0 +1,334 @@
+"""TASK-210.36: the Responses API of the machine channel in the app records,
+and the problems that stop the model calls of a machine agent."""
+
+# ruff: noqa: F811 - pytest fixtures of other test files
+
+from __future__ import annotations
+
+import json
+from collections.abc import Awaitable, Callable
+from dataclasses import replace
+from datetime import datetime, timedelta
+from pathlib import Path
+from typing import Any, cast
+
+import httpx2
+import pytest
+from hagent_app.agents import AgentDefinition
+from hagent_app.machine.problems import REFUSED
+from hagent_app.providers.prices import TokenUsage, to_pusd
+from hagent_app.providers.service import ProvidersComponent
+from helpers.fake_providers import OPENAI_KEY, provider_options, sse_from_json
+from test_machine_chat import Env as ChatEnv
+
+# These names are fixtures.
+from test_machine_chat import env as chat_env  # noqa: F401
+from test_machine_default_agent import _agent, _until, python  # noqa: F401
+from test_machine_models import Env, Upstream, _json, make_env  # noqa: F401
+from test_machine_traces import Env as TraceEnv
+from test_machine_traces import env  # noqa: F401
+
+MODEL = "openai/gpt-5.2"
+PATH = "/llm/openai/v1/responses"
+USAGE = {
+    "input_tokens": 1000,
+    "input_tokens_details": {"cached_tokens": 600, "cache_write_tokens": 0},
+    "output_tokens": 50,
+    "output_tokens_details": {"reasoning_tokens": 30},
+    "total_tokens": 1050,
+}
+TOKENS = TokenUsage(
+    input_tokens=1000, cache_read_tokens=600, output_tokens=50, reasoning_tokens=30
+)
+
+
+def _answer(*output: dict[str, Any], **fields: Any) -> dict[str, Any]:
+    return {
+        "id": "resp_1",
+        "object": "response",
+        "created_at": 1,
+        "status": "completed",
+        "model": "gpt-5.2",
+        "output": list(output),
+        "parallel_tool_calls": True,
+        "tool_choice": "auto",
+        "tools": [],
+        "usage": USAGE,
+        **fields,
+    }
+
+
+def _text(text: str) -> dict[str, Any]:
+    part = {"type": "output_text", "text": text, "annotations": []}
+    return {
+        "id": "msg_1",
+        "type": "message",
+        "role": "assistant",
+        "status": "completed",
+        "content": [part],
+    }
+
+
+def _stream(
+    body: dict[str, Any], *, end: str = "response.completed"
+) -> httpx2.Response:
+    text = sse_from_json(body)
+    assert text is not None
+    text = text.replace("response.completed", end)
+    return httpx2.Response(
+        200, content=text.encode(), headers={"content-type": "text/event-stream"}
+    )
+
+
+def _provider(request: httpx2.Request) -> httpx2.Response:
+    """Reasoning and a shell command, then an answer."""
+    body = json.loads(request.content)
+    if body["input"][-1].get("type") == "function_call_output":
+        return _stream(_answer(_text("It is 4 degrees.")))
+    reasoning = {
+        "id": "rs_1",
+        "type": "reasoning",
+        "summary": [],
+        "encrypted_content": "encrypted-1",
+    }
+    call = {
+        "id": "fc_1",
+        "type": "function_call",
+        "call_id": "call_1",
+        "name": "shell",
+        "arguments": json.dumps({"command": "echo 4", "summary": "Read it"}),
+        "status": "completed",
+    }
+    return _stream(_answer(reasoning, call))
+
+
+async def test_the_real_agent_works_with_the_responses_api(
+    env: TraceEnv,
+    python: Path,
+    tmp_path: Path,
+) -> None:
+    env.upstream.reply = _provider
+    item = await env.item()
+
+    async def ended() -> bool:
+        sql = "SELECT COUNT(*) FROM machine_inbox WHERE state = 'acked'"
+        return bool(await env.one(sql))
+
+    async with _agent(python, env.folder, tmp_path, MODEL):
+        await _until(ended)
+    _, raw, _ = await env.call("GET", "/messages")
+    assert json.loads(raw)["messages"][-1]["text"] == "It is 4 degrees."
+    assert {r.url.path for r in env.upstream.seen} == {"/v1/responses"}
+    first, second = (env.upstream.body(n) for n in (0, 1))
+    for body in (first, second):
+        assert (body["model"], body["store"]) == ("gpt-5.2", False)
+        assert body["include"] == ["reasoning.encrypted_content"]
+    kept = [i for i in second["input"] if i.get("type") == "reasoning"]
+    assert [i["encrypted_content"] for i in kept] == ["encrypted-1"]
+
+    cost = to_pusd(
+        env.providers.component.meter.prices.cost("openai", "gpt-5.2", TOKENS).usd
+    )
+    rows = await env.providers.calls()
+    assert len(rows) == 2
+    for row in rows:
+        assert (row["status"], row["cost_source"]) == ("ok", "price_table")
+        assert row["cost_pusd"] == cost
+        assert (row["input_tokens"], row["cache_read_tokens"]) == (1000, 600)
+        assert (row["output_tokens"], row["reasoning_tokens"]) == (50, 30)
+    turn = (await env.trace(item.trace_id))["turn"]
+    assert turn["model_calls"] == 2
+    assert turn["cost_usd"] == pytest.approx(cost * 2 / 10**12)
+
+
+async def _reserved(env: Env, **fields: Any) -> int:
+    body = {"model": "gpt-5.2", "input": "Hi", **fields}
+    status, raw, _ = await env.call("POST", PATH, body)
+    assert status == 200, raw
+    return int((await env.rows())[-1]["reserved_pusd"])
+
+
+async def test_the_output_limit_of_a_responses_call_sets_its_reservation(
+    make_env: Callable[..., Awaitable[Env]],
+) -> None:
+    """With no limit, the app reserves ``chat_max_output_tokens``."""
+    env = await make_env(chat_max_output_tokens=3000)
+    env.upstream.reply = lambda _r: _json(200, _answer(_text("Hi")))
+    prices = env.providers.component.meter.prices
+
+    def output(tokens: int) -> int:
+        usage = TokenUsage(output_tokens=tokens)
+        return to_pusd(prices.cost("openai", "gpt-5.2", usage).usd)
+
+    small, none = await _reserved(env, max_output_tokens=100), await _reserved(env)
+    # The input of the two requests differs by some characters.
+    assert none - small == pytest.approx(output(3000) - output(100), rel=0.01)
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason="the relay reads no usage from response.incomplete (providers/relay.py)",
+)
+async def test_a_responses_stream_that_hits_its_output_limit_has_its_real_cost(
+    make_env: Callable[..., Awaitable[Env]],
+) -> None:
+    env = await make_env()
+    body = _answer(
+        _text("Cut"),
+        status="incomplete",
+        incomplete_details={"reason": "max_output_tokens"},
+    )
+    env.upstream.reply = lambda _r: _stream(body, end="response.incomplete")
+    await _reserved(env, stream=True, max_output_tokens=50)
+    [row] = await env.rows()
+    assert (row["cost_source"], row["output_tokens"]) == ("price_table", 50)
+
+
+# ------------------------------------------------------------ the problems
+
+
+@pytest.fixture
+async def calls(chat_env: ChatEnv) -> Any:
+    """The machine chat with the real relay and the real meter."""
+    upstream = Upstream()
+    client = httpx2.AsyncClient(transport=httpx2.MockTransport(upstream.handle))
+    providers = ProvidersComponent(http_client=client)
+    config = chat_env.ctx.config
+    options = {**config.options, "providers": provider_options()}
+    ctx = replace(chat_env.ctx, config=replace(config, options=options))
+    await providers.start(ctx)
+    chat_env.machine._providers = providers
+    try:
+        yield chat_env, upstream, providers
+    finally:
+        await providers.stop()
+
+
+async def _problems(env: ChatEnv, agent_id: str) -> dict[str, Any]:
+    response = await env.api.get(f"/api/agents/{agent_id}/machine/problems")
+    assert response.status == 200
+    return cast("dict[str, Any]", await response.json())
+
+
+type Calls = tuple[ChatEnv, Upstream, ProvidersComponent]
+
+
+def _with_chat(definition: AgentDefinition, model: str) -> AgentDefinition:
+    chat = definition.models.chat.model_copy(update={"model": model})
+    models = definition.models.model_copy(update={"chat": chat})
+    return definition.model_copy(update={"models": models})
+
+
+async def _model_call(env: ChatEnv, agent_id: str, model: str) -> int:
+    body = {"model": model, "input": "Hi"}
+    return (await env.call(agent_id, "POST", PATH, body))[0]
+
+
+def _error(status: int, message: str) -> Callable[[httpx2.Request], httpx2.Response]:
+    # A long body: the meter cuts it, so it is no JSON any more.
+    error = {"message": message, "type": "x", "extra": "y" * 900}
+    return lambda _r: _json(status, {"error": error})
+
+
+async def test_a_refused_model_call_shows_its_cause_until_a_call_works(
+    calls: Calls,
+) -> None:
+    env, upstream, _ = calls
+    agent = await env.machine_agent()
+    chat = agent.definition.models.chat
+    key = f"{chat.provider}/{chat.model}"
+    assert await _problems(env, agent.id) == {"problems": [], "waiting": 0}
+
+    cause = 'Function tools are not "supported"; use /v1/responses'
+    upstream.reply = _error(400, cause)
+    assert await _model_call(env, agent.id, key) == 400
+    inbox = env.machine.inbox
+    assert inbox is not None
+    for n in range(3):
+        await inbox.put(agent.id, "peer", "peer", "Peer", {"text": f"{n}"})
+    found = await _problems(env, agent.id)
+    assert found["waiting"] == 3
+    (problem,) = found["problems"]
+    assert problem["code"] == "model_call_refused"
+    assert problem["message"] == (
+        f"The provider refused the call of {key} (HTTP 400): {cause}"
+    )
+    assert datetime.fromisoformat(problem["since"]).tzinfo is not None
+
+    # Another model that works does not hide the problem of the chat model.
+    upstream.reply = lambda _r: _json(200, _answer(_text("Hi")))
+    assert await _model_call(env, agent.id, "openai/gpt-5.2") == 200
+    assert len((await _problems(env, agent.id))["problems"]) == 1
+    assert await _model_call(env, agent.id, key) == 200
+    assert (await _problems(env, agent.id))["problems"] == []
+
+
+@pytest.mark.parametrize("status", [402, 408, 429, 500, 503])
+async def test_an_error_that_can_pass_is_no_problem(calls: Calls, status: int) -> None:
+    env, upstream, _ = calls
+    agent = await env.machine_agent()
+    upstream.reply = _error(status, "Later")
+    chat = agent.definition.models.chat
+    assert await _model_call(env, agent.id, f"{chat.provider}/{chat.model}") == status
+    assert (await _problems(env, agent.id))["problems"] == []
+
+
+async def test_a_refused_key_never_shows_the_key(calls: Calls) -> None:
+    env, upstream, _ = calls
+    agent = await env.machine_agent()
+    upstream.reply = _error(401, f"Incorrect API key: sk-...{OPENAI_KEY[-4:]}")
+    chat = agent.definition.models.chat
+    body = {"model": f"{chat.provider}/{chat.model}", "input": "Hi"}
+    status, reply = await env.call(agent.id, "POST", PATH, body)
+    # The default agent knows the problem by this text (its ``KEY_REFUSED``).
+    models = Path(__file__).parents[2] / "machine-agent/src/hagent_agent/models.py"
+    text = reply["error"]["message"].partition(" (HTTP")[0]
+    assert status == 502
+    source = models.read_text()
+    assert f'KEY_REFUSED = "{text}"' in source
+    assert f"REFUSED = frozenset({{{', '.join(map(str, sorted(REFUSED)))}}})" in source
+    (problem,) = (await _problems(env, agent.id))["problems"]
+    assert "refused the key of the app" in problem["message"]
+    assert "(HTTP 401)" in problem["message"]
+    assert OPENAI_KEY[-4:] not in json.dumps(problem)
+
+
+async def test_a_new_chat_model_ends_the_problem_of_the_old_one(calls: Calls) -> None:
+    env, upstream, _ = calls
+    agent = await env.machine_agent()
+    upstream.reply = _error(404, "No such model")
+    chat = agent.definition.models.chat
+    await _model_call(env, agent.id, f"{chat.provider}/{chat.model}")
+    assert len((await _problems(env, agent.id))["problems"]) == 1
+    await env.h.agents.update(agent.id, _with_chat(agent.definition, "gpt-5.2"))
+    assert (await _problems(env, agent.id))["problems"] == []
+    # The agent has its own model (``HAGENT_AGENT_MODEL``): it calls it again.
+    await _model_call(env, agent.id, f"{chat.provider}/{chat.model}")
+    assert len((await _problems(env, agent.id))["problems"]) == 1
+
+
+async def test_a_spent_budget_and_a_model_with_no_price_are_problems(
+    calls: Calls,
+) -> None:
+    env, upstream, providers = calls
+    agent = await env.machine_agent()
+    upstream.reply = lambda _r: _json(200, _answer(_text("Hi")))
+    providers.meter.set_agent_budgets({agent.id: 0.0000001})
+    chat = agent.definition.models.chat
+    assert await _model_call(env, agent.id, f"{chat.provider}/{chat.model}") == 402
+    (problem,) = (await _problems(env, agent.id))["problems"]
+    assert problem["code"] == "budget_spent"
+    assert problem["message"].startswith("The daily budget of this agent is spent")
+    until = datetime.fromisoformat(problem["until"])
+    assert until - datetime.now(until.tzinfo) <= timedelta(days=1, hours=1)
+
+    changed = replace(agent, definition=_with_chat(agent.definition, "no-such"))
+    found = await env.machine.problems(changed)
+    assert found[0].code == "model_not_callable"
+
+
+async def test_only_a_machine_agent_has_the_route(calls: Calls) -> None:
+    env, _, _ = calls
+    other = await env.h.agent()
+    response = await env.api.get(f"/api/agents/{other.id}/machine/problems")
+    assert response.status == 404

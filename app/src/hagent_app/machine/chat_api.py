@@ -5,6 +5,8 @@ TASK-210.16).
 - ``POST api/agents/{id}/machine/messages/{message_id}/answer``: the
   answer of the operator to a question.
 - ``GET api/agents/{id}/machine/inbox``: the inbox items, for Inspect.
+- ``GET api/agents/{id}/machine/problems``: what stops the model calls of
+  the agent, and the number of the waiting items (section 18.8).
 - ``GET api/agents/{id}/machine/options``: the message options.
 - ``GET api/agents/{id}/machine/requests`` and ``POST
   .../requests/{request_id}/approve`` and ``.../deny``: the harness
@@ -241,6 +243,7 @@ class MachineChatApi:
             web.post(f"{_REQUEST}/approve", self.approve),
             web.post(f"{_REQUEST}/deny", self.deny),
             web.get(f"{_BASE}/inbox", self.inbox),
+            web.get(f"{_BASE}/problems", self.problems),
             web.get(f"{_BASE}/options", self.options),
             web.post(f"{_BASE}/files", self.upload),
             web.get(f"{_BASE}/files/{{file_id:file-[0-9a-f]{{32}}}}", self.download),
@@ -449,6 +452,17 @@ class MachineChatApi:
             lambda c: inbox_rows.list_items(c, agent_id, state=state, limit=limit)
         )
         return self._json({"items": [i.to_json() for i in items]})
+
+    async def problems(self, request: web.Request) -> web.Response:
+        """GET: what stops the model calls now (section 18.8)."""
+        agent = await self._machine_agent(request)
+        found = await self._parts().problems(agent)
+        waiting = await self._chat.db().run(
+            lambda c: inbox_rows.waiting_count(c, agent.id)
+        )
+        return self._json(
+            {"problems": [p.to_json() for p in found], "waiting": waiting}
+        )
 
     async def options(self, request: web.Request) -> web.Response:
         """GET: the message options of the agent (section 5.7.7)."""

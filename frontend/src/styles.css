@@ -7590,6 +7590,11 @@ button.status-button[aria-expanded="true"] {
   padding: var(--hg-space-2) var(--hg-space-4);
 }
 
+/* The cause in a problem can hold a long text of the provider. */
+.machine-problems {
+  overflow-wrap: anywhere;
+}
+
 /* A harness request of a machine agent (TASK-210.17). */
 .machine-request {
   display: grid;

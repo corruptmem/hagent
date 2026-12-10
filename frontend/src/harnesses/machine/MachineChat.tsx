@@ -29,6 +29,7 @@ import { useAgentHarness } from "../descriptors";
 import type { ChatViewProps } from "../registry";
 import { chatTime } from "../../screens/inspect/format";
 import { ChatComposer } from "../../screens/chat/ChatComposer";
+import { MachineProblems } from "./MachineProblems";
 import { RequestBar, RequestCard } from "./RequestCard";
 
 const QUESTION_STATE: Record<string, string> = {
@@ -127,6 +128,7 @@ export default function MachineChat({
       aria-label="Chat"
       style={height ? { height } : undefined}
     >
+      <MachineProblems agentId={agentId} />
       {pages.isPending ? <Loading /> : null}
       <ErrorMessage error={pages.error ?? answer.error} />
       {open.length > 0 ? (
