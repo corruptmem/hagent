@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-10 01:38'
-updated_date: '2026-12-10 10:58'
+updated_date: '2026-12-10 11:12'
 labels:
   - machine
   - security
@@ -53,4 +53,6 @@ Fix round after the review. Merged main into the branch. A partial approval now 
 Second fix round after the re-review. The app refuses a subset that leaves out a requested service, direct or indirect, when the grant has services_unlimited (R1). The app refuses a subset when a requested part that the subset gives neither for read nor for control becomes readable, and the agent could not read it before (R2). An output of an indirect domain does not count as controlled before, and newly_controllable lists it (R3). The documents and the card say that the services list does not limit the direct services of an output (R4). Each rule has tests. One test goes through the channel and proves that the refused call never reaches HA (R5). The touched tests, ruff, strict mypy and npm run check pass. The full mise run check and a look in a browser are open.
 
 Third pass. The app also refuses a subset that leaves out a requested service when the agent is already at control with an empty services list and the subset adds control of a new part. So a refusal never gives more than the full approval gives for the new part. An output of an indirect domain no longer counts as held for control, so the request keeps it. Both rules have tests, the first one also through the channel. The touched tests, ruff and strict mypy pass.
+
+2026-12-10: merged into main (87f02d79) after two security fix rounds and a re-review. Full check green except test_api_doc (doc used {request_id}; test fixed on main). Open text points: on a rise from none the read-access error suggests 'allow less' though no smaller approval helps; the outputs sentence on the card shows for agents with no outputs. Card not yet seen in a browser. Not deployed (needs TASK-210.19).
 <!-- SECTION:NOTES:END -->
