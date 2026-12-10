@@ -456,10 +456,10 @@ class MachineChatApi:
     async def problems(self, request: web.Request) -> web.Response:
         """GET: what stops the model calls now (section 18.8)."""
         agent = await self._machine_agent(request)
-        found = await self._parts().problems(agent)
         waiting = await self._chat.db().run(
             lambda c: inbox_rows.waiting_count(c, agent.id)
         )
+        found = await self._parts().problems(agent, waiting=waiting > 0)
         return self._json(
             {"problems": [p.to_json() for p in found], "waiting": waiting}
         )

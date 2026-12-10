@@ -7595,6 +7595,14 @@ button.status-button[aria-expanded="true"] {
   overflow-wrap: anywhere;
 }
 
+.machine-problem-cause {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  line-clamp: 3;
+}
+
 /* A harness request of a machine agent (TASK-210.17). */
 .machine-request {
   display: grid;

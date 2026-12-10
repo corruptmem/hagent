@@ -3380,7 +3380,12 @@ Returns what stops the model calls of the agent now (TASK-210.36,
 
 - `code` is `model_not_callable`, `budget_spent` or `model_call_refused`.
 - `message` is text for a person, at most 500 characters for a refused call.
+  It can hold a text of the provider.
 - `since` is the time of the last refused call, else `null`.
+- With `waiting` above 0, `model_call_refused` is a refusal of the last 30
+  minutes. With `waiting` 0, it is the last model call of the agent, and the
+  cause can be gone.
+- A switched-off agent has no `model_call_refused`.
 - `until` is the start of the next budget day for `budget_spent`, else `null`.
 - `waiting` counts the inbox items that are `queued` or `leased`.
 

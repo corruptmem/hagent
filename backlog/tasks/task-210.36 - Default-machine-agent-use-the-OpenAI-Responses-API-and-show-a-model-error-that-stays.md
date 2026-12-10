@@ -7,7 +7,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-10 19:53'
-updated_date: '2026-12-10 20:19'
+updated_date: '2026-12-10 20:39'
 labels:
   - machine
 dependencies: []
@@ -41,6 +41,8 @@ Second problem: with such an error each wake or trigger goes back to the inbox f
 4. UI: one banner with the causes and the number of waiting items, in the chat and on the machine screen.
 5. Tests: request forms, store, reasoning over tool calls and turns, history of each API form, worker, meter records of a Responses call through the real relay, route, banner.
 6. Spec sections 3.5, 5.1, 13, 18.1 and 18.7, docs/api.md, changes/TASK-210.36.md. IMAGE_VERSION stays 4. providers/relay.py stays as it is (TASK-210.35): report each gap in it.
+
+7. Fix round after the review: B1, S1 to S4, the nits, reasoning_effort, then the gap of AC 4 in providers/relay.py after the merge of main.
 <!-- SECTION:PLAN:END -->
 
 ## Implementation Notes

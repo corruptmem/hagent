@@ -6,15 +6,17 @@ and the problems that stop the model calls of a machine agent."""
 from __future__ import annotations
 
 import json
+import re
+import sqlite3
 from collections.abc import Awaitable, Callable
 from dataclasses import replace
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, cast
 
 import httpx2
 import pytest
-from hagent_app.agents import AgentDefinition
+from hagent_app.agents import Agent, AgentDefinition
 from hagent_app.machine.problems import REFUSED
 from hagent_app.providers.prices import TokenUsage, to_pusd
 from hagent_app.providers.service import ProvidersComponent
@@ -224,6 +226,32 @@ async def _model_call(env: ChatEnv, agent_id: str, model: str) -> int:
     return (await env.call(agent_id, "POST", PATH, body))[0]
 
 
+def _key(agent: Agent) -> str:
+    chat = agent.definition.models.chat
+    return f"{chat.provider}/{chat.model}"
+
+
+def _works(_request: httpx2.Request) -> httpx2.Response:
+    return _json(200, _answer(_text("Hi")))
+
+
+async def _wait(env: ChatEnv, agent_id: str) -> None:
+    """Put an item into the inbox. It waits: no agent runs."""
+    assert env.machine.inbox is not None
+    await env.machine.inbox.put(agent_id, "peer", "peer", "Peer", {"text": "Hi"})
+
+
+async def _age(env: ChatEnv, minutes: int) -> None:
+    """Make each model call of the records older."""
+    old = (datetime.now(UTC) - timedelta(minutes=minutes)).isoformat()
+
+    def run(conn: sqlite3.Connection) -> None:
+        with conn:
+            conn.execute("UPDATE provider_calls SET finished_at = ?", (old,))
+
+    await env.ctx.db.run(run)
+
+
 def _error(status: int, message: str) -> Callable[[httpx2.Request], httpx2.Response]:
     # A long body: the meter cuts it, so it is no JSON any more.
     error = {"message": message, "type": "x", "extra": "y" * 900}
@@ -263,14 +291,175 @@ async def test_a_refused_model_call_shows_its_cause_until_a_call_works(
     assert (await _problems(env, agent.id))["problems"] == []
 
 
-@pytest.mark.parametrize("status", [402, 408, 429, 500, 503])
-async def test_an_error_that_can_pass_is_no_problem(calls: Calls, status: int) -> None:
+@pytest.mark.parametrize(
+    ("status", "message"),
+    [
+        (402, '"reason": "in_flight_budget_exhausted"'),
+        (408, "Later"),
+        (429, "Rate limit"),
+        (500, "Later"),
+        (503, "Later"),
+    ],
+)
+async def test_an_error_that_can_pass_is_no_problem(
+    calls: Calls, status: int, message: str
+) -> None:
     env, upstream, _ = calls
     agent = await env.machine_agent()
-    upstream.reply = _error(status, "Later")
-    chat = agent.definition.models.chat
-    assert await _model_call(env, agent.id, f"{chat.provider}/{chat.model}") == status
+    upstream.reply = _error(status, message)
+    await _wait(env, agent.id)
+    assert await _model_call(env, agent.id, _key(agent)) == status
     assert (await _problems(env, agent.id))["problems"] == []
+
+
+@pytest.mark.parametrize(
+    ("status", "code"), [(402, "402"), (429, "insufficient_quota")]
+)
+async def test_an_account_with_no_credit_is_a_problem(
+    calls: Calls, status: int, code: str
+) -> None:
+    env, upstream, _ = calls
+    agent = await env.machine_agent()
+    error = {"message": "Buy more credit", "type": code, "code": code}
+    upstream.reply = lambda _r: _json(status, {"error": error})
+    assert await _model_call(env, agent.id, _key(agent)) == status
+    (problem,) = (await _problems(env, agent.id))["problems"]
+    provider = agent.definition.models.chat.provider
+    assert problem["message"] == (
+        f"The account of the app at {provider} has no credit or no quota for"
+        f" {_key(agent)} (HTTP {status}). This is not a budget of hagent:"
+        " Buy more credit"
+    )
+
+
+async def test_the_default_agent_knows_the_budget_of_hagent(calls: Calls) -> None:
+    """It tells a spent budget from an account with no credit by the text. An
+    Anthropic error has no code for it."""
+    env, upstream, providers = calls
+    agent = await env.machine_agent()
+    upstream.reply = _works
+    providers.meter.set_agent_budgets({agent.id: 0.0000001})
+    body = {"model": _key(agent), "input": "Hi"}
+    status, reply = await env.call(agent.id, "POST", PATH, body)
+    assert status == 402
+    models = Path(__file__).parents[2] / "machine-agent/src/hagent_agent/models.py"
+    (start,) = re.findall(r'^BUDGET_SPENT = "(.*)"$', models.read_text(), re.M)
+    assert reply["error"]["message"].startswith(start)
+
+
+# ------------------------------------------ which refused call is a problem
+
+
+async def test_with_waiting_items_only_a_new_refusal_is_a_problem(
+    calls: Calls,
+) -> None:
+    """The agent tries again every 10 minutes."""
+    env, upstream, _ = calls
+    agent = await env.machine_agent()
+    upstream.reply = _error(400, "No")
+    await _model_call(env, agent.id, _key(agent))
+    await _age(env, 31)
+    # No new call comes, so the app still shows the last one with its time.
+    assert len((await _problems(env, agent.id))["problems"]) == 1
+    await _wait(env, agent.id)
+    assert (await _problems(env, agent.id))["problems"] == []
+    await _age(env, 29)
+    assert len((await _problems(env, agent.id))["problems"]) == 1
+
+
+async def test_a_program_with_a_bad_call_is_a_problem_only_for_waiting_items(
+    calls: Calls,
+) -> None:
+    env, upstream, _ = calls
+    agent = await env.machine_agent()
+    upstream.reply = _works
+    await _model_call(env, agent.id, _key(agent))
+    upstream.reply = _error(400, "A bad parameter")
+    await _model_call(env, agent.id, MODEL)
+    assert (await _problems(env, agent.id))["problems"] == []
+    # It can also be the own model of the agent (``HAGENT_AGENT_MODEL``).
+    await _wait(env, agent.id)
+    assert len((await _problems(env, agent.id))["problems"]) == 1
+
+
+async def test_an_old_refusal_ends_when_the_agent_uses_another_model(
+    calls: Calls,
+) -> None:
+    env, upstream, _ = calls
+    agent = await env.machine_agent()
+    upstream.reply = _error(400, "Old")
+    await _model_call(env, agent.id, _key(agent))
+    upstream.reply = _works
+    await _model_call(env, agent.id, MODEL)
+    assert (await _problems(env, agent.id))["problems"] == []
+    # And after a change to the other model and back.
+    await env.h.agents.update(agent.id, _with_chat(agent.definition, "gpt-5.2"))
+    await env.h.agents.update(agent.id, agent.definition)
+    assert (await _problems(env, agent.id))["problems"] == []
+
+
+async def test_a_switched_off_agent_has_no_refused_call(calls: Calls) -> None:
+    env, upstream, _ = calls
+    agent = await env.machine_agent()
+    upstream.reply = _error(400, "No")
+    await _model_call(env, agent.id, _key(agent))
+    await env.h.agents.set_enabled(agent.id, False)
+    assert (await _problems(env, agent.id))["problems"] == []
+
+
+async def test_before_the_providers_start_the_model_is_not_callable(
+    calls: Calls,
+) -> None:
+    env, _, _ = calls
+    agent = await env.machine_agent()
+    env.machine._providers = None
+    (problem,) = (await _problems(env, agent.id))["problems"]
+    assert problem["code"] == "model_not_callable"
+    assert "have not started" in problem["message"]
+
+
+# ------------------------------------------------- the text of the provider
+
+
+async def _cause_of(calls: Calls, body: bytes) -> str:
+    env, upstream, _ = calls
+    agent = await env.machine_agent()
+    headers = {"content-type": "application/json"}
+    upstream.reply = lambda _r: httpx2.Response(400, content=body, headers=headers)
+    await _model_call(env, agent.id, _key(agent))
+    (problem,) = (await _problems(env, agent.id))["problems"]
+    return str(problem["message"]).partition("(HTTP 400): ")[2]
+
+
+async def test_a_cut_between_the_halves_of_a_character_is_no_fault(
+    calls: Calls,
+) -> None:
+    for pad in range(12):
+        message = "x" * pad + "\U0001f600" * 60
+        body = json.dumps({"error": {"message": message}}).encode()
+        assert (await _cause_of(calls, body)).startswith("x" * pad + "\U0001f600")
+    half = rb'{"error": {"message": "bad \ud83d"}}'
+    assert await _cause_of(calls, half) == "bad ?"
+
+
+async def test_the_cause_of_openrouter_is_the_one_of_the_real_provider(
+    calls: Calls,
+) -> None:
+    for raw, cause in (
+        (json.dumps({"error": {"message": "A wrong schema"}}), "A wrong schema"),
+        ("plain text", "plain text"),
+        ("", "Provider returned error"),
+        (json.dumps({"error": {"message": "A " + "y" * 900}}), "A yyy"),
+    ):
+        metadata = {"raw": raw, "provider_name": "Z"}
+        error = {"message": "Provider returned error", "code": 400}
+        body = json.dumps({"error": {**error, "metadata": metadata}}).encode()
+        assert (await _cause_of(calls, body)).startswith(cause)
+
+
+async def test_the_cause_has_no_control_characters(calls: Calls) -> None:
+    body = json.dumps({"error": {"message": "safe \u202eevil\u0007\n text"}}).encode()
+    assert await _cause_of(calls, body) == "safe evil text"
 
 
 async def test_a_refused_key_never_shows_the_key(calls: Calls) -> None:
@@ -288,8 +477,9 @@ async def test_a_refused_key_never_shows_the_key(calls: Calls) -> None:
     assert f'KEY_REFUSED = "{text}"' in source
     assert f"REFUSED = frozenset({{{', '.join(map(str, sorted(REFUSED)))}}})" in source
     (problem,) = (await _problems(env, agent.id))["problems"]
-    assert "refused the key of the app" in problem["message"]
-    assert "(HTTP 401)" in problem["message"]
+    assert problem["message"] == (
+        f"The provider refused the key or the access for {_key(agent)} (HTTP 401)"
+    )
     assert OPENAI_KEY[-4:] not in json.dumps(problem)
 
 
@@ -303,6 +493,7 @@ async def test_a_new_chat_model_ends_the_problem_of_the_old_one(calls: Calls) ->
     await env.h.agents.update(agent.id, _with_chat(agent.definition, "gpt-5.2"))
     assert (await _problems(env, agent.id))["problems"] == []
     # The agent has its own model (``HAGENT_AGENT_MODEL``): it calls it again.
+    await _wait(env, agent.id)
     await _model_call(env, agent.id, f"{chat.provider}/{chat.model}")
     assert len((await _problems(env, agent.id))["problems"]) == 1
 
@@ -323,7 +514,7 @@ async def test_a_spent_budget_and_a_model_with_no_price_are_problems(
     assert until - datetime.now(until.tzinfo) <= timedelta(days=1, hours=1)
 
     changed = replace(agent, definition=_with_chat(agent.definition, "no-such"))
-    found = await env.machine.problems(changed)
+    found = await env.machine.problems(changed, waiting=False)
     assert found[0].code == "model_not_callable"
 
 
@@ -343,8 +534,9 @@ async def test_a_refused_openrouter_model_is_found_behind_a_model_that_works(
     body = {"model": "openrouter/openai/gpt-4o-mini", "messages": []}
     upstream.reply = _error(404, "No endpoints found")
     assert (await env.call(agent.id, "POST", path, body))[0] == 404
-    upstream.reply = lambda _r: _json(200, _answer(_text("Hi")))
+    upstream.reply = _works
     assert await _model_call(env, agent.id, MODEL) == 200
+    await _wait(env, agent.id)
     (problem,) = (await _problems(env, agent.id))["problems"]
     assert problem["message"] == (
         "The provider refused the call of openrouter/openai/gpt-4o-mini"

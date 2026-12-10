@@ -49,7 +49,9 @@ describe("the problems of a machine agent (TASK-210.36)", () => {
       waiting: 10,
     });
     renderApp(`/agents/${AGENT_ID}/${tab}`);
-    const box = await screen.findByRole("alert");
+    const title = await screen.findByText("The agent cannot call its model");
+    const box = title.parentElement as HTMLElement;
+    expect(box).toHaveAttribute("role", "status");
     expect(within(box).getByText(CAUSE)).toBeVisible();
     expect(within(box).getByText(/^Last try: /)).toBeVisible();
     expect(within(box).getByText("10 inbox items wait.")).toBeVisible();
@@ -60,6 +62,24 @@ describe("the problems of a machine agent (TASK-210.36)", () => {
     renderApp(`/agents/${AGENT_ID}/chat`);
     await screen.findByText(/Write a message to start/);
     expect(calls.some((c) => c.path === `${BASE}/problems`)).toBe(true);
-    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.queryByText(/cannot call its model/)).toBeNull();
+  });
+
+  it("names only the last call when no item waits", async () => {
+    machineApp({
+      problems: [
+        {
+          code: "model_call_refused",
+          message: CAUSE,
+          since: "2026-12-10T10:00:00+00:00",
+          until: null,
+        },
+      ],
+      waiting: 0,
+    });
+    renderApp(`/agents/${AGENT_ID}/chat`);
+    expect(await screen.findByText("The last model call failed")).toBeVisible();
+    expect(screen.getByText(/^Time: /)).toBeVisible();
+    expect(screen.queryByText(/inbox items? wait/)).toBeNull();
   });
 });

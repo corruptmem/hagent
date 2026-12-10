@@ -925,7 +925,7 @@ budget day from the meter (TASK-210.4).
   "app_version": "0.6.0",
   "operator_instructions": "...",
   "budget": {"daily_usd": 0.5, "spent_today_usd": 0.12, "day_ends": "2026-12-10T00:00:00Z"},
-  "chat_model": {"key": "openai/gpt-5.2", "problem": null},
+  "chat_model": {"key": "openai/gpt-5.2", "problem": null, "reasoning_effort": "low"},
   "models": ["openai/gpt-5.2", "anthropic/claude-sonnet-5-5"],
   "limits": {"memory_mib": 1024, "cpu_percent": 100, "processes": 1000, "disk_gib": 10},
   "ha": {"level": "control", "entities": 42},
@@ -948,6 +948,9 @@ budget day from the meter (TASK-210.4).
   started. The relay gives the cause from the key, provider and model
   checks of a model call (TASK-210.12). A model with no known price
   passes here; a call to it fails with `model_not_allowed` and the cause.
+  `reasoning_effort` is the reasoning effort of the definition: `minimal`,
+  `low`, `medium` or `high`, or null for the default of the provider
+  (TASK-210.36).
 - `models` lists the model keys that the agent may call now: the models
   of the catalogue that `allowed_models` of the machine harness allows,
   for each provider with a key. The chat model comes first. The list
@@ -3424,53 +3427,92 @@ option for each one:
   - The agent sends the model ID without `openai/`. The channel sends such an
     ID to OpenAI (section 5.1). Pydantic AI finds the profile of a model by
     its plain ID. With the prefix, it finds no profile, and then it does not
-    ask for the encrypted reasoning.
+    ask for the encrypted reasoning. The agent also removes `anthropic/`, for
+    the same reason. An ID with a slash of its own keeps the prefix, because
+    the channel reads the first part of an ID as a provider.
   - Each request has `store: false`, so OpenAI keeps no response. The history
     in the machine is the only copy.
   - OpenAI returns its reasoning in encrypted form. The agent keeps it in the
     history and sends it back with each call. So the reasoning continues over
     the tool calls of a turn and over the turns. Pydantic AI asks for the
     reasoning of all turns (`reasoning.context`) when the model takes it.
-  - The agent sets no prompt cache key and no reasoning effort. `GET /self`
-    does not give the `reasoning_effort` of the definition.
+  - The agent sets no prompt cache key.
+- **Reasoning effort (TASK-210.36).** The agent sends `reasoning_effort` of
+  `GET /self` with each call of the chat model. A model of
+  `HAGENT_AGENT_MODEL` gets none, because the operator chose the effort for the
+  chat model.
+  - OpenAI gets `reasoning.effort`. An OpenAI model with no reasoning gets no
+    effort.
+  - OpenRouter gets `reasoning`, for each model, as from the code harness.
+    OpenRouter decides what a model does with it. Some models refuse a forced
+    tool call with reasoning. So the agent then forces none for the result of an
+    invocation.
+  - A newer Anthropic model gets `output_config.effort`. An older one gets a
+    **thinking budget**: the tokens that it can use to think. Anthropic refuses
+    a budget that is not below the output limit. So the agent sends at most
+    half of `HAGENT_AGENT_MAX_TOKENS`. With the default of 4096, `low`,
+    `medium` and `high` all give 2048 tokens.
+  - The records of the app do not show the effort of a relay call.
 - **Change of the model API (TASK-210.36).** The history file has no API form
   of its own: Pydantic AI writes it for the API of each call. A history of an
   older agent, and a history after a change between an OpenAI, an OpenRouter
   and an Anthropic model, goes on. The other provider gets the texts, the tool
   calls and their results. It never gets the encrypted reasoning or the
   signature of the first one.
-- **No budget or no model.** HTTP 402 and a chat model that is not callable
-  stop each model call. A reply turn gives an answer with the cause.
+- **No budget or no model.** A spent budget of hagent (HTTP 402 of the app) and
+  a chat model that is not callable stop each model call. A reply turn gives an answer with the cause.
   Each other item of the chat waits in the agent. The agent renews its lease,
   so the wait costs no attempt. It reads `GET /self` every 30 s. The items
   go on when the budget day, the daily budget or the chat model changes. A
   restart of the agent gives the items back and costs one attempt. Two
   waiting items of the same trigger become one, as in the queue of the app
-  (section 5.7.6). An HTTP 402 of the provider also waits for such a change,
-  at most until the next budget day.
+  (section 5.7.6). The count of the merged triggers is only in the agent: after
+  a restart, the app gives the item with its own count.
 - **Refused call (TASK-210.36).** A model call can fail in the same way each
-  time: HTTP 400, 401, 403, 404, 413 or 422. The channel changes 401 and 403
-  of the provider to 502, so the agent knows this case by its message (section
-  5.1). On the VM, ten items went back to the inbox each 600 s, and the
-  operator saw nothing. Now these items wait in the agent, as with a spent
-  budget. The agent posts nothing about the wait. The app shows the cause
-  (section 18.8). A reply turn still gives an answer with the cause.
-  - The items go on when the budget or the chat model changes, when another
-    run works, and after 600 s. The agent cannot see each repair, for example
-    a new key. Then one item tries, and the others wait for its result. A
-    refused call costs nothing.
-  - The fault can be in one item, for example in its content. The items with a
-    refused call go last, so they do not stop the others again. When the call
-    of such an item fails again after another run worked, the item goes back to
-    the inbox with a lease of 600 s ("Failure"). After 5 attempts the app marks
-    it as `failed`.
+  time: HTTP 400, 401, 403, 404, 413 or 422, or an account of the app at the
+  provider with no credit (HTTP 402, or HTTP 429 with a code such as
+  `insufficient_quota`). The channel changes 401 and 403 of the provider to 502,
+  so the agent knows this case by its message (section 5.1). An HTTP 402 of the
+  app starts with "daily budget of", so the agent knows it too. On the VM, ten
+  items went back to the inbox each 600 s, and the operator saw nothing. Now an
+  item waits in the agent when the provider refuses the **first** call of its
+  run. The agent posts nothing about the wait. The app shows the cause (section
+  18.8). A reply turn still gives an answer with the cause.
+  - The items go on when the budget, the chat model or its effort changes, when
+    another run works, and after 600 s. The agent cannot see each repair, for
+    example a new key or a payment. Then one item tries, and the others wait for
+    its result. A refused call costs nothing.
+  - A run can also make calls that work, and then a refused call. The model
+    takes calls, so the fault is in this run. Each new run pays and uses its
+    tools again. So the item goes back to the inbox with a lease of 600 s
+    ("Failure"), and 5 attempts end it.
+  - The first call of one item can fail each time, for example for its content.
+    The items with a refused call go last, so they do not stop the others again.
+    When such an item fails again after another turn of the chat worked, it also
+    goes back to the inbox. An invocation does not count here: it has no chat
+    history, so it proves nothing about the call of a chat item.
+- **Refused history (TASK-210.36).** Each turn of the chat sends the saved
+  history. A provider can refuse it, for example when a new OpenAI key cannot
+  read the old encrypted reasoning. Then each later turn fails too.
+  - After HTTP 400, 413 or 422 for the first call of a turn with a history, the
+    agent tries again without the reasoning. After one more refusal, it tries
+    without a history. So one run has at most 3 refused calls. No tool ran
+    before such a try.
+  - When the first call of a try works, its history replaces the saved one. The
+    old file stays as `threads/chat.bad`. When no try works, the saved history
+    stays.
+  - The operator gets one note that says what the agent lost. The note is in the
+    next message that ends a turn. A quiet turn with nothing to tell posts the
+    note alone. The file `threads/chat.lost` keeps the note until the message is
+    in the chat.
+  - The agent saves no last response that holds only reasoning.
 - **Question of an answer.** The prompt of an `answer` item holds the
   `cause_text`, the question and its choices. The agent reads the question
   with `GET /messages/<id>`, because the history does not always hold it.
 - **Failure.** An item of a reply turn always gets an answer. After a failure,
   the answer names the cause, and the item is acked. After another failure
-  than a missing budget, a missing model or a refused call, each other item goes
-  back with a lease of 600 s. After 5 attempts the app marks it as `failed`.
+  than a missing budget, a missing model or a refused first call, each other
+  item goes back with a lease of 600 s. After 5 attempts the app marks it as `failed`.
   So a failure that repeats does not fill the chat. A failed invocation
   gets no result, and its deadline ends it.
 - **Two kinds of turn (TASK-210.34).** The operator waits for the end of a
@@ -3621,25 +3663,49 @@ shows each cause and the number of the items that wait.
 |---|---|---|
 | `model_not_callable` | The agent cannot call its chat model: no key, not allowed, not known, or no price. | the checks of the relay, as `chat_model.problem` of `GET /self`, and the price table |
 | `budget_spent` | The budget of the agent or of the machine agents is spent. `until` is the start of the next budget day. | the meter |
-| `model_call_refused` | The provider refused the last model call with HTTP 400, 401, 403, 404, 413 or 422. `since` is the time of that call. | the model calls of the meter |
+| `model_call_refused` | The provider refused the last model call: HTTP 400, 401, 403, 404, 413 or 422, or an account with no credit or quota (402, or 429 with a quota code). `since` is the time of that call. | the model calls of the meter |
 
 - **The app finds each problem.** No value comes from the agent. So the box also
   shows for an agent that the operator or the agent itself wrote, and for an
   agent that stopped. The agent posts no message about a problem, so the chat
   has no repeat of a cause. An answer to an operator message still names it.
-- **Refused call.** The app reads the last model call of the agent, and the last
-  call of its chat model. A program in the machine can use another model that
-  works, and that does not hide the problem of the chat model. The next call that
-  works ends the problem. A call of another model from before the last change of
-  the definition does not count. The app reads the calls of the last 7 days.
-- **No key.** The reply of a provider with HTTP 401 or 403 can hold a part of
-  the key. The message then names only the model and the status.
-- **No problem.** HTTP 402 is a budget. HTTP 408, 429 and 5xx can pass, so the
-  agent tries again (section 18.7, "Failure").
-- **Limits.** The channel refuses some requests before the provider gets them,
-  for example a body that is too large. The meter has no record of such a call,
-  so the box does not show it. An error inside an open stream has no status, so
-  the box does not show it either.
+- **Refused call with waiting items.** The default agent tries again every 10
+  minutes. So only a refusal of the last 30 minutes counts. The app reads the
+  last model call of the agent, and the last call of its chat model. A program
+  in the machine can use another model that works, and that does not hide the
+  problem of the chat model. A call of another model from before the last change
+  of the definition does not count: the operator can have replaced this model.
+- **Refused call with no waiting item.** No new call comes, so the app cannot
+  know if the cause is still there. The title of the box is then "The last model
+  call failed", with the time of the call. Only the last call of the agent
+  counts, and only when it called the chat model. The app reads the last 7 days.
+- **Switched-off agent.** It makes no call, so the box shows no refused call.
+- **Account of the provider.** The text of a 402 or a spent quota names the
+  account of the app at the provider, and says that it is not a budget of
+  hagent. The app refuses a call for its own budget with no record, so each 402
+  in the records comes from the provider.
+- **Text of the provider.** The reply of a provider with HTTP 401 or 403 can
+  hold a part of the key. The message then names only the model and the status.
+  OpenRouter gives the cause of the real provider in `error.metadata.raw`, and
+  the box shows this cause. The app removes control and format characters. The
+  UI shows at most three lines of a cause.
+- **No problem.** HTTP 408, 429 for a rate limit, and 5xx can pass, so the agent
+  tries again (section 18.7, "Failure"). An OpenRouter 402 for the cost of the
+  other open calls (`in_flight_budget_exhausted`) passes too.
+- **What the box cannot know.**
+  - The app does not know if the agent or a program in the machine made a call.
+    With waiting items, a bad call of a program shows as a problem until the
+    next call, at most 30 minutes.
+  - The app does not know the model of `HAGENT_AGENT_MODEL`. With no waiting
+    item, a refusal of this model does not show.
+  - The app does not see a repair, for example a new key. The box stays until
+    the next call.
+  - An agent that stopped makes no call. With waiting items, its refused call
+    shows for 30 minutes only.
+  - The channel refuses some requests before the provider gets them, for example
+    a body that is too large. The meter has no record of such a call, so the box
+    does not show it.
+  - An error inside an open stream has no status, so the box does not show it.
 - **Next cause.** TASK-210.33 finds a machine that does not read its inbox. Its
   warning can be one more `code` in this list. The title of the box then needs a
   text for that case.

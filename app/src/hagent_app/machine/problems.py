@@ -15,27 +15,44 @@ from __future__ import annotations
 import json
 import re
 import sqlite3
+import unicodedata
 from collections.abc import Sequence
 from dataclasses import asdict, dataclass
 from datetime import date, datetime, timedelta
 from typing import Any
 
+from hagent_app.providers.errors import IN_FLIGHT_REASON
 from hagent_app.providers.meter import SpentBudget
 
-# The statuses of a call that fails again in the same way. HTTP 402 is a
-# budget, 408 and 429 pass, and so does a 5xx. The default agent has the same
-# list (``machine-agent/src/hagent_agent/models.py``).
+# The statuses of a call that fails again in the same way. 408 and 429 pass,
+# and so does a 5xx. The default agent has the same list
+# (``machine-agent/src/hagent_agent/models.py``). An account with no credit
+# gives 402, or 429 with one of these codes.
 REFUSED = frozenset({400, 401, 403, 404, 413, 422})
+PAYMENT_REQUIRED = 402
+TOO_MANY = 429
+QUOTA_CODES = (
+    "insufficient_quota",
+    "billing_hard_limit_reached",
+    "credit_balance_exhausted",
+    "organization_spend_limit_exceeded",
+    "project_spend_limit_exceeded",
+    "organization_usage_limit_exceeded",
+)
 # These replies can hold a part of the key, so their text stays out.
 KEY_REFUSED = frozenset({401, 403})
-# The age of the last call that can still be a problem. A waiting item makes
-# the default agent try again every 10 minutes, so a real problem is new.
+# The age of the last call that the app still shows.
 DAYS = 7
+# A waiting item makes the default agent try again every 10 minutes, so a
+# refusal that still stops it is not older than this.
+WAITING_AGE = timedelta(minutes=30)
 MAX_MESSAGE = 500
 # The error of a refused call in ``provider_calls`` (``relay.UpstreamError``).
 _ERROR = re.compile(r"UpstreamError: the provider returned HTTP (\d{3}): (.*)", re.S)
-# The message of a JSON error body that the meter cut.
-_MESSAGE = re.compile(r'"message"\s*:\s*"((?:[^"\\]|\\.)*)')
+# Two texts of a JSON error body that the meter cut.
+_TEXT = r'\s*:\s*"((?:[^"\\]|\\u[0-9a-fA-F]{4}|\\[^u])*)'
+_MESSAGE = re.compile(r'"message"' + _TEXT)
+_RAW = re.compile(r'"raw"' + _TEXT)
 
 
 @dataclass(frozen=True, slots=True)
@@ -68,65 +85,127 @@ def budget_problems(spent: Sequence[SpentBudget]) -> list[Problem]:
 _OWNER = {"installation": "all machine agents"}
 
 
-def refused_call(
+def refused_call(  # noqa: PLR0913, PLR0917 - what decides if a call counts
     conn: sqlite3.Connection,
     agent_id: str,
     chat: tuple[str, str],
     changed_at: str,
+    now: datetime,
     today: str,
+    *,
+    waiting: bool,
 ) -> Problem | None:
-    """The refused call that stops the agent, or ``None``.
+    """The refused call that stops the agent, or ``None``. ``chat`` is its chat
+    model (provider, model).
 
-    It is the last model call of the agent, or the last one of its chat model
-    ``chat`` (provider, model): a program in the machine can use another model
-    that works. A call of another model from before the last change of the
-    definition (``changed_at``) does not count: the operator can have replaced
-    this model."""
+    With waiting items, the agent tries again every 10 minutes. So only a new
+    refusal counts: the one of the last call, or of the last call of the chat
+    model. A program in the machine can use another model that works.
+
+    With no waiting item, no new call comes. Then only the last call counts,
+    and only when it called the chat model.
+
+    A call of another model from before the last change of the definition
+    (``changed_at``) does not count: the operator can have replaced it."""
     first = date.fromisoformat(today)
     days = [(first - timedelta(days=n)).isoformat() for n in range(DAYS)]
-    sql = (
-        "SELECT provider, model, error, finished_at FROM provider_calls"  # noqa: S608 - only marks
-        f" WHERE budget_day IN ({','.join('?' * DAYS)}) AND agent_id = ?"
-        " AND purpose = 'machine'"
-    )
-    newest = " ORDER BY id DESC LIMIT 1"
-    last = conn.execute(sql + newest, (*days, agent_id)).fetchone()
+    last = _last_call(conn, agent_id, days)
     if last is None:
         return None
+    at = datetime.fromisoformat(last["finished_at"])
+    own = (last["provider"], last["model"]) == chat
+    if not waiting:
+        return _refusal(last) if own else None
+    oldest = now - WAITING_AGE
+    if at < oldest:
+        return None
     changed = datetime.fromisoformat(changed_at).timestamp()
-    old = datetime.fromisoformat(last["finished_at"]).timestamp() < changed
-    if (last["provider"], last["model"]) == chat or not old:
+    if own or at.timestamp() >= changed:
         found = _refusal(last)
-        if found is not None:
+        if found is not None or own:
             return found
-    row = conn.execute(
-        sql + " AND provider = ? AND model = ?" + newest, (*days, agent_id, *chat)
-    ).fetchone()
-    return None if row is None else _refusal(row)
+    # The calls of the last ``WAITING_AGE`` are from two days at most.
+    row = _last_call(conn, agent_id, days[:2], chat)
+    if row is None or datetime.fromisoformat(row["finished_at"]) < oldest:
+        return None
+    return _refusal(row)
+
+
+def _last_call(
+    conn: sqlite3.Connection,
+    agent_id: str,
+    days: Sequence[str],
+    chat: tuple[str, str] | None = None,
+) -> sqlite3.Row | None:
+    """The last model call of the agent in ``days`` (the newest day first). One
+    query for each day reads the index ``provider_calls_day`` from its end,
+    with no sort."""
+    sql = (
+        "SELECT provider, model, error, finished_at FROM provider_calls"
+        " WHERE budget_day = ? AND agent_id = ? AND purpose = 'machine'"
+    )
+    if chat is not None:
+        sql += " AND provider = ? AND model = ?"
+    for day in days:
+        row: sqlite3.Row | None = conn.execute(
+            sql + " ORDER BY id DESC LIMIT 1", (day, agent_id, *(chat or ()))
+        ).fetchone()
+        if row is not None:
+            return row
+    return None
 
 
 def _refusal(row: sqlite3.Row) -> Problem | None:
     found = _ERROR.match(row["error"] or "")
-    if found is None or int(found[1]) not in REFUSED:
+    if found is None:
         return None
-    status = int(found[1])
+    status, body = int(found[1]), found[2]
     model = f"{row['provider']}/{row['model']}"
     if status in KEY_REFUSED:
-        text = f"The provider refused the key of the app for {model} (HTTP {status})"
-    else:
+        text = f"The provider refused the key or the access for {model} (HTTP {status})"
+        return Problem("model_call_refused", text, since=row["finished_at"])
+    if _no_credit(status, body):
+        text = (
+            f"The account of the app at {row['provider']} has no credit or no quota"
+            f" for {model} (HTTP {status}). This is not a budget of hagent"
+        )
+    elif status in REFUSED:
         text = f"The provider refused the call of {model} (HTTP {status})"
-        if cause := _cause(found[2]):
-            text += f": {cause}"
+    else:
+        return None
+    if cause := _cause(body):
+        text += f": {cause}"
     return Problem("model_call_refused", text[:MAX_MESSAGE], since=row["finished_at"])
 
 
+def _no_credit(status: int, body: str) -> bool:
+    """True when the account of the app at the provider has no credit. A 402
+    in the records always comes from the provider: the app refuses a call for
+    a budget of hagent with no record. A 402 for the cost of the other open
+    calls passes."""
+    if status == PAYMENT_REQUIRED:
+        return IN_FLIGHT_REASON not in body
+    return status == TOO_MANY and any(f'"{code}"' in body for code in QUOTA_CODES)
+
+
 def _cause(body: str) -> str:
-    """The message in an error body of the provider, else its start."""
-    match = _MESSAGE.search(body)
+    """The message in an error body of the provider, else its start. OpenRouter
+    puts the body of the real provider as a text into ``raw``."""
+    if (raw := _field(_RAW, body)) and raw.strip():
+        return _cause(raw)
+    text = _field(_MESSAGE, body)
+    text = " ".join((body if text is None else text).split())
+    # A control or format character can change how the text looks.
+    text = "".join(c for c in text if unicodedata.category(c) not in {"Cc", "Cf"})
+    # The meter can cut the text between the two halves of a character.
+    return text.encode("utf-8", "replace").decode()
+
+
+def _field(pattern: re.Pattern[str], body: str) -> str | None:
+    match = pattern.search(body)
     if match is None:
-        return " ".join(body.split())
+        return None
     try:
-        text = json.loads(f'"{match[1]}"')
+        return str(json.loads(f'"{match[1]}"', strict=False))
     except ValueError:
-        text = match[1]
-    return " ".join(str(text).split())
+        return match[1]

@@ -23,6 +23,7 @@ import json
 import logging
 import time
 from collections.abc import Callable, Mapping
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -701,9 +702,9 @@ class MachineComponent:
 
     def _chat_model(self, agent_id: str, definition: AgentDefinition) -> dict[str, Any]:
         """The chat model part of ``GET /self``: the chat model of the
-        definition, and ``problem``, the reason why the agent cannot call it
-        now (None when it can). The default agent uses only this model
-        (TASK-210.12)."""
+        definition with its reasoning effort, and ``problem``, the reason why
+        the agent cannot call it now (None when it can). The default agent uses
+        only this model (TASK-210.12)."""
         chat = definition.models.chat
         key = f"{chat.provider}/{chat.model}"
         relay = self._model_relay()
@@ -711,14 +712,19 @@ class MachineComponent:
             problem: str | None = "the model providers of the app have not started"
         else:
             problem = relay.model_problem(key, agent_id)
-        return {"key": key, "problem": problem}
+        return {
+            "key": key,
+            "problem": problem,
+            "reasoning_effort": chat.reasoning_effort,
+        }
 
-    async def problems(self, agent: Agent) -> list[Problem]:
-        """What stops the model calls of the agent now (section 18.8)."""
+    async def problems(self, agent: Agent, *, waiting: bool) -> list[Problem]:
+        """What stops the model calls of the agent now (section 18.8).
+        ``waiting`` is true when its inbox has items that did not end."""
         chat = agent.definition.models.chat
         found = self._chat_model(agent.id, agent.definition)["problem"]
         if self._db is None or self._providers is None or self._relay is None:
-            return []
+            return [] if found is None else [Problem("model_not_callable", found)]
         meter = self._providers.meter
         if found is None:
             # The relay refuses a call with no price, with no record of it.
@@ -730,9 +736,14 @@ class MachineComponent:
         problems = budget_problems(await meter.spent_budgets(agent.id))
         if found is not None:
             return [Problem("model_not_callable", found), *problems]
-        key, day = (chat.provider, chat.model), meter.today()
+        if not agent.enabled:
+            # It makes no call, so the app cannot know if a call works.
+            return problems
+        key, now, day = (chat.provider, chat.model), datetime.now(UTC), meter.today()
         refused = await self._db.run(
-            lambda c: refused_call(c, agent.id, key, agent.updated_at, day)
+            lambda c: refused_call(
+                c, agent.id, key, agent.updated_at, now, day, waiting=waiting
+            )
         )
         return [*problems, *([refused] if refused else [])]
 

@@ -18,14 +18,27 @@ export function MachineProblems({ agentId }: { agentId: string }) {
     refetchInterval: REFRESH_MS,
   });
   if (!data || data.problems.length === 0) return null;
+  // With no waiting item, the agent makes no new call. So the app does not
+  // know if the cause of a refused call is still there.
+  const past =
+    data.waiting === 0 &&
+    data.problems.every((p) => p.code === "model_call_refused");
   return (
-    <div className="warning-box machine-problems" role="alert">
-      <strong>The agent cannot call its model</strong>
+    <div className="warning-box machine-problems" role="status">
+      <strong>
+        {past
+          ? "The last model call failed"
+          : "The agent cannot call its model"}
+      </strong>
       {data.problems.map((p) => (
         <div key={p.code + p.message}>
-          <p>{p.message}</p>
+          <p className="machine-problem-cause" title={p.message}>
+            {p.message}
+          </p>
           {p.since ? (
-            <p className="meta">Last try: {formatDate(p.since)}</p>
+            <p className="meta">
+              {past ? "Time" : "Last try"}: {formatDate(p.since)}
+            </p>
           ) : null}
           {p.until ? (
             <p className="meta">New budget: {formatDate(p.until)}</p>
