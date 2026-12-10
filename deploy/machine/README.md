@@ -144,10 +144,12 @@ When Incus stops or restarts after the app start:
 
 - The app does not check Incus again. The UI shows the machine harness as
   available, and each machine operation fails until Incus answers again.
-- A stop or restart of `incus.service` stops each machine. A restart of
-  `incus.socket` also restarts `incus.service`. The app does not start
-  the machines again. Restart the app (`sudo systemctl restart hagent`)
-  after each restart of Incus: the app then starts each enabled machine.
+- When `incus-startup.service` stops while Incus runs, Incus stops each
+  machine. A restart of `incus.socket` (for example at a package update)
+  stops this unit, because the unit requires the socket. The app does not
+  start the machines again. After such a restart, restart the app
+  (`sudo systemctl restart hagent`): the app then starts each enabled
+  machine.
 - When Incus was down at the app start, the machine harness stays
   unavailable. Restart the app when Incus answers again.
 
