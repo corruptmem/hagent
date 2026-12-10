@@ -61,6 +61,7 @@ Sources:
 | Question | An agent message with `choices`. The operator answers it with one choice. |
 | Step | An agent message of the kind `step`: one line that the agent writes to tell what it did, for example "Read sensor data from Home Assistant". It links to the trace of that work. |
 | Message option | A control of the chat composer that the agent declares: a choice or a toggle. Each operator message carries the values. The agent interprets them; hagent enforces nothing (section 5.7.7). |
+| Attachment | A file on an operator message or an agent message. The app stores it; the message holds a reference (section 5.7.8). |
 | Inbox | The queue of items for one machine agent: operator messages, answers, invocations, triggers, wakes, peer messages and decisions. The agent reads it from the channel (section 5.7). |
 | Inbox item | One entry of the inbox, with an ID, a kind, a cause and data. |
 | Lease | The time for which the inbox gives an item to the agent. The agent acknowledges (acks) the item before the lease ends, or the item comes back. |
@@ -846,6 +847,7 @@ the management routes and what the UI shows.
 | `notice` | What the app did with the notice: `none`, `sent`, `limited` (the runaway limit held it back), `downgraded` (`critical` went out as `normal`, section 5.7.5). |
 | `expires_at` | The time at which an open question expires, or `null`. |
 | `trace` | The trace context of the request that posted the message (header `traceparent`), or `null`. |
+| `attachments` | 0 to 10 file references (section 5.7.8). |
 
 #### 5.7.2 Post, extend and read messages
 
@@ -875,6 +877,7 @@ Fields of `POST /messages`:
 | `expires_at` | time or `null` | Only with `choices`. 1 minute to 30 days after now. |
 | `notify` | `null`, `normal` or `critical` | Section 5.7.5. |
 | `traceparent` | text | Optional. The W3C `traceparent` value, for a client that cannot set the header. The header wins. |
+| `attachments` | list of file IDs | 0 to 10 files that the agent uploaded (section 5.7.8). |
 
 Drafts:
 
@@ -941,9 +944,11 @@ place of reasoning and tool calls (section 18.3).
   withdraws it, or it expires.
 - The operator answers each open question on its own, at any time. The
   chat stays usable while questions wait.
-- An answer holds one choice and an optional text. The app records it in
-  the question, unpins the pin (by the operator), stores a reply of the
-  pin (`code_pin_replies`) and puts an `answer` item into the inbox.
+- An answer holds one choice and an optional text. It goes through the
+  chat path, as a pin reply of a code agent does: it makes one `chat`
+  invocation whose item is an `answer` item. The app records the answer
+  in the question, unpins the pin (by the operator) and stores a reply of
+  the pin (`code_pin_replies`) with that invocation ID.
 - A question has one answer. A second answer fails with `conflict`.
 - At `expires_at`, the question becomes `expired`. The app unpins the pin
   (by `app`) and puts a `question_expired` item into the inbox. An answer
@@ -975,7 +980,7 @@ setting `pin_notify` (`pins/notify.py`, `pins/phones.py`).
     for a message with no pin.
   - The `services` targets get the normal notice.
 - A critical notice needs the new definition field
-  `machine.notify_critical: true` (default false, decision D4 of section
+  `machine.notify_critical: true` (TASK-210.16 adds it) (default false, decision D4 of section
   17). Without it, and above 3 critical notices for each agent in one
   hour or 10 in one day, the notice goes out as `normal` and `notice` is
   `downgraded`. The normal limit still applies.
@@ -1017,7 +1022,7 @@ Kinds:
 
 | Kind | Cause | `data` | Made by |
 |---|---|---|---|
-| `message` | `operator` | `text` (1 to 8000 characters), `options` and `options_version` (section 5.7.7), `in_reply_to` (`null` or `{"id", "title", "quote"}`: the message that the operator answers, with a quote of at most 2000 characters), `user_id` | an operator message in the chat (section 18) |
+| `message` | `operator` | `text` (1 to 8000 characters), `options` and `options_version` (section 5.7.7), `attachments` (section 5.7.8), `in_reply_to` (`null` or `{"id", "title", "quote"}`: the message that the operator answers, with a quote of at most 2000 characters), `user_id` | an operator message in the chat (section 18) |
 | `answer` | `operator` | `message_id`, `choice` (`{"id", "label"}`), `text` or `null`, `user_id` | an answer to a question |
 | `question_expired` | `question` | `message_id`, `title` | the expiry of a question |
 | `invocation` | `invocation` | `source` (the router source), `text`, `data`, `result_schema` or `null` | an invocation that waits for a result (section 7.1) |
@@ -1158,6 +1163,90 @@ Values:
   to an expensive model is still metered and stops at the budget.
 
 
+#### 5.7.8 Attachments: `/files/...`
+
+Operator messages and agent messages can carry files (operator decision
+of 2026-12-10). The app stores each file. A message lists references to
+its files. The agent reads the content of an operator file through the
+inbox routes.
+
+File reference:
+
+```json
+{"id": "file-<32 hex>", "name": "plan.pdf", "size": 182044,
+ "content_type": "application/pdf", "sha256": "<64 hex>",
+ "origin": "operator", "created_at": "2026-12-10T10:00:00Z"}
+```
+
+- `origin` is `operator` or `agent`.
+- `name` is 1 to 255 characters. The app removes each path part (`/`,
+  `\`) and each control character. The name is text of its author: an
+  agent name is model text.
+- `content_type` is the type that the uploader gave. The app checks only
+  its form (`type/subtype`). Without a type it is
+  `application/octet-stream`.
+
+The message field `attachments` holds 0 to 10 file references. An
+operator message (`message` item, section 5.7.6) and an agent message
+(section 5.7.1) have it. A step has none.
+
+Channel routes (the agent):
+
+| Request | Body | Response |
+|---|---|---|
+| `GET /inbox/<item>/files/<file>` | none | `200` with the content, `Content-Type` of the file, `Content-Length` |
+| `POST /files?name=<name>` | the raw content, with `Content-Type` | `201` with `<file>` (`origin: "agent"`) |
+| `GET /files/<file>` | none | `200` with the content of a file of the agent's own chat |
+
+- `GET /inbox/<item>/files/<file>` serves a file that the item lists.
+  `GET /files/<file>` serves each file of a message of the agent's own
+  chat. A file of another agent is `not_found`.
+- The agent attaches its files with `"attachments": ["file-<ID>"]` in
+  `POST /messages` (or in the final `PATCH` of a draft). Only a file that
+  the agent uploaded and that is not on another message is valid, else
+  `bad_request`.
+
+Management routes (the operator, TASK-210.16):
+
+| Route | Body | Response |
+|---|---|---|
+| `POST api/agents/{id}/machine/files` | `multipart/form-data` with one part `file` | `201` with `<file>` (`origin: "operator"`) |
+| `GET api/agents/{id}/machine/files/{file_id}` | none | `200` with the content as a download |
+
+- The chat route takes `"attachments": ["file-<ID>"]` with the text
+  (section 18.1). Only an operator file of this agent that is not on
+  another message is valid, else 400 `bad_request`.
+- The download always has `Content-Disposition: attachment`,
+  `X-Content-Type-Options: nosniff` and `Content-Security-Policy:
+  sandbox`. So a file of the agent never runs as a page on the origin of
+  the UI.
+- The UI shows a preview only for `image/png`, `image/jpeg`, `image/gif`
+  and `image/webp`, in an `img` element. It never shows SVG or HTML
+  inline.
+
+Limits and storage:
+
+| Limit | Default | When it is hit |
+|---|---|---|
+| One file | 25 MiB | `too_large` (413) |
+| Files on one message | 10 | `bad_request` |
+| Stored files of one agent | 1 GiB | `too_large`; the upload stores nothing |
+| Stored files of the install | 10 GiB | `too_large` |
+| Agent uploads | 120 in one hour | `rate_limited` |
+
+- The app stores the content in its data folder
+  (`machine-files/<agent ID>/<file ID>`), and the reference in a database
+  row. The content never goes into the machine unless the agent reads it.
+- A file that no message lists after 24 hours goes.
+- The pipeline retention deletes the files of a message with the
+  message, and all files of a deleted agent.
+- The machine harness settings hold the limits (TASK-210.16 adds them).
+
+The composer has an attach button. Each chosen file shows as a chip with
+its name, its size and a remove button, until the operator sends the
+message. The sent message shows its files with name and size, as
+downloads.
+
 ### 5.8 Versions and backup: `/versions/...` and `/backup`
 
 | Request | Body | Response |
@@ -1206,10 +1295,11 @@ Request object:
 - `state` is `open`, `approved`, `denied`, `expired` or `withdrawn`.
 - `reason` is model text, 1 to 2000 characters.
 - `ha.level` is the level that the request needs: `read` or `control`.
-  The app raises the level of the definition to it, never lowers it.
-- `ha.read` and `ha.control` hold `entities` (at most 200 entity IDs
-  together) and `domains` (at most 20 together). They use the fields of
-  the HA scope of `docs/api.md` ("HA scope"). The first version takes no
+  It must be `control` when `ha.control` is not empty. The app raises the
+  level of the definition to it, never lowers it.
+- `ha.read` holds what the agent wants to read, `ha.control` what it
+  wants to control. Each holds `entities` and `domains`: at most 200
+  entity IDs and 20 domains in the request. The first version takes no
   devices, areas, floors or labels.
 - `ha.services` holds at most 50 exact service names, as `tools.ha.services`
   of the definition. A wildcard fails.
@@ -1258,15 +1348,37 @@ The chat and the decision:
 - The operator approves or denies the request in the chat (section
   18.1). Only the management API decides a request. The channel has no
   route for it.
-- **Approve.** The app merges the request into the current definition,
-  not into the definition of the request time: the union of the entity,
-  domain and service lists, and the higher level. It saves the result as
-  a new definition version through the normal definition save, with the
-  author `operator` and the note "harness request req-<ID>". So the
-  normal rules apply: the validation, the machine version before a
-  definition change (section 11.1) and the clear of the scope cache
-  (section 5.2). When the save fails the validation, the request stays
-  open and the operator gets the error.
+- **The grant.** The definition has one level (`tools.ha.level`) and one
+  scope (`tools.ha.scope`). The read scope is that scope plus
+  `inputs.entities` and the outputs (`docs/api.md`, "Agent definition").
+  So the app maps the request onto the current definition, not onto the
+  definition of the request time. The new level `L` is the higher of the
+  current level and `ha.level`.
+  - `ha.control` entities and domains go into `tools.ha.scope`.
+  - At `L` = `read`: `ha.read` entities and domains go into
+    `tools.ha.scope`.
+  - At `L` = `control`: `ha.read` entities go into `inputs.entities`, so
+    that the agent can read them and not control them. A `ha.read`
+    domain has no read-only place at `control`. The request route refuses
+    it with `request_not_allowed` when the level is already `control`. An
+    approval that meets it (the level rose after the request) fails, and
+    the request stays open.
+  - `ha.services` go into `tools.ha.services`. At `read` they are
+    response-only services, at `control` control services, as the
+    definition defines them.
+  - A rise from `read` to `control` gives control of each entity that
+    the current scope already holds. The grant lists them.
+- The app computes the grant again at each read of the request card.
+  The card shows the grant, not the request text: what the agent will
+  read, what it will control, the services, the level change, and each
+  entity that a level rise makes controllable.
+- **Approve.** The app saves the grant as a new definition version
+  through the normal definition save, with the author `operator` and the
+  note "harness request req-<ID>". So the normal rules apply: the
+  validation, the machine version before a definition change (section
+  11.1) and the clear of the scope cache (section 5.2). When the save
+  fails the validation, the request stays open and the operator gets the
+  error.
 - **Deny.** The app changes nothing.
 - Both decisions unpin the pin and put a `request_decision` item into the
   inbox. The operator can add a note of at most 2000 characters. The
@@ -1349,7 +1461,7 @@ and the links (at most 16). For each request: the resource attributes
 | Retention | 7 days | The hourly task deletes older spans. |
 
 The machine harness settings hold the values (`trace_retention_days`, 1
-to 90, and the limits). Each limit only stops a runaway. Report shows the
+to 90, and the limits). TASK-210.18 adds these settings. Each limit only stops a runaway. Report shows the
 dropped spans once for each hour. A span past a limit is never an error
 for the agent (TASK-210.18, AC 2).
 
@@ -1417,7 +1529,24 @@ agent sets the OTel SDK up by hand, with no Logfire:
   include_content=True, include_binary_content=False))`. Version 5 is the
   default of 2.80.0. It names the spans `invoke_agent <agent>`,
   `chat <model>` and `execute_tool <tool>`;
-- the trace context of each inbox item as the parent of its run.
+- the trace context of each inbox item as the parent of its run;
+- an `httpx` client with a request event hook that calls
+  `opentelemetry.propagate.inject` on the headers. The agent gives this
+  client to the OpenAI and Anthropic providers of Pydantic AI
+  (`http_client`), and the library uses it for HA and channel calls.
+  Pydantic AI 2.80.0 does not send `traceparent` on its model requests
+  (checked in the source: it only reads the current context for its run
+  metadata). Without the hook, the meter records of model calls carry no
+  trace ID;
+- each step posted inside the span that it describes, for example inside
+  the `execute_tool <tool>` span of the tool call. So `trace.span_id` of
+  the step names the span of the tool, and the icon of the step opens
+  that span.
+
+A channel call without trace context goes into the "outside a turn"
+group of its hour (section 13). It adds nothing to the cost of a turn.
+An agent of its own makes the same choice: it sends the header, or its
+turns show no cost.
 
 ## 6. Limits
 
@@ -1460,6 +1589,7 @@ reports an error. The outer shell reads the state after a stop error.
 | Waiting inbox reads | 4 | channel server | `rate_limited` |
 | Harness requests | 10 open, 30 new in 24 hours | request service | `rate_limited` |
 | Spans | 5000 for each request; 50,000 in one hour, 200,000 in one day | trace service | dropped and counted, `200` with `partialSuccess` |
+| Files | 25 MiB each, 10 on one message, 1 GiB for each agent, 10 GiB for the install, 120 agent uploads in one hour | file store | `too_large`, `bad_request`, `rate_limited` |
 | Stored spans | 256 MiB for each agent, 2 GiB for the install, 7 days | trace service | the oldest traces go first |
 | A2A sends | `peers.max_per_hour` for each pair | peer service | `peer_rate_limit` |
 | Egress | 1 GiB a day | egress proxy | `egress_denied` with HTTP 429 |
@@ -1484,7 +1614,7 @@ table gives the item for each router source.
 
 | Router source | Inbox item | The invocation ends | Result |
 |---|---|---|---|
-| `chat` | `message`, cause `operator` | when the agent acks the item | `reply`: the text of the first final agent message with `in_reply_to` the item, posted before the ack, else `null` |
+| `chat` | `message` or `answer`, cause `operator` | when the agent acks the item | `reply`: the text of the first final agent message with `in_reply_to` the item, posted before the ack, else `null` |
 | `schedule`, `event`, `review`, `input` | `trigger` (merges, section 5.7.6) | when the agent acks the item | `null` |
 | `peer` (no `a2a` port) | `peer` | when the agent acks the item | `null` |
 | `system` | `wake`, cause `app` | when the agent acks the item | `null` |
@@ -1495,7 +1625,8 @@ table gives the item for each router source.
 Rules:
 
 - **Deadline.** An `invocation` item has the deadline of the machine
-  harness setting `invocation_seconds` (default 60, 5 to 600), counted
+  harness setting `invocation_seconds` (default 60, 5 to 600; TASK-210.16
+  adds it), counted
   from the creation of the item. The time includes a start of the
   machine. At the deadline, the item becomes `expired`, a read no longer
   returns it, and the invocation ends with the fallback result of the
@@ -2151,6 +2282,12 @@ The sandbox origin listener stays for the `ui` and `api` ports
   answers with no `in_reply_to` then leaves the invocation open until
   the item fails.
 
+**D11. The gap before a cause divider.**
+
+- (a) Recommended. 30 minutes since the last entry of the chat.
+- (b) A divider before each turn that an operator message did not cause.
+  The chat then shows many lines for an agent with a frequent schedule.
+
 ## 18. Management routes and the chat view (TASK-210.16, TASK-210.17, TASK-210.18)
 
 This section gives the management routes that the new interfaces need,
@@ -2165,8 +2302,9 @@ of another harness.
 
 | Route | Body | Response |
 |---|---|---|
-| `POST api/agents/{id}/chat/messages` | `{"text": "...", "in_reply_to": "<message ID or null>", "options": {"<key>": <value>}}` | `202` with `{"invocation_id", "item_id", "options"}`. The existing chat route; for a machine agent it puts a `message` item into the inbox (section 7.1). `options` follows section 5.7.7; `model` and `reasoning_effort` of the route are refused for a machine agent (400 `bad_request`). 400 `invalid_options`; 409 `agent_off`; 409 `inbox_full`. |
+| `POST api/agents/{id}/chat/messages` | `{"text": "...", "in_reply_to": "<message ID or null>", "options": {"<key>": <value>}, "attachments": ["file-<ID>"]}` | `202` with `{"invocation_id", "item_id", "options"}`. The existing chat route; for a machine agent it puts a `message` item into the inbox (section 7.1). `options` follows section 5.7.7; `model` and `reasoning_effort` of the route are refused for a machine agent (400 `bad_request`). 400 `invalid_options`; 409 `agent_off`; 409 `inbox_full`. |
 | `GET api/agents/{id}/machine/options` | none | `200` with the declaration of section 5.7.7 |
+| `POST api/agents/{id}/machine/files`, `GET api/agents/{id}/machine/files/{file_id}` | section 5.7.8 | section 5.7.8 |
 | `GET api/agents/{id}/machine/chat?before=<cursor>&limit=<n>` | none | `200` with `{"entries": [<entry>], "next_cursor"}`, newest first (section 18.2) |
 | `POST api/agents/{id}/machine/messages/{message_id}/answer` | `{"choice": "<id>", "text": "<optional, at most 2000 characters>"}` | `200` with `<message>`. 404 `not_found`; 409 `conflict` (answered or withdrawn); 409 `expired`. |
 | `GET api/agents/{id}/pins`, `POST api/agents/{id}/pins/{pin_id}/reply`, `POST api/agents/{id}/pins/{pin_id}/unpin`, `GET api/pins` | as in `docs/api.md` ("Pins") | The pin routes also serve machine agents. A reply is an operator message with `in_reply_to`. |
@@ -2176,13 +2314,15 @@ of another harness.
 
 | Route | Body | Response |
 |---|---|---|
-| `GET api/agents/{id}/machine/requests?state=<open or all>` | none | `200` with `{"requests": [<request with "entities">]}` |
+| `GET api/agents/{id}/machine/requests?state=<open or all>` | none | `200` with `{"requests": [<request with "entities" and "grant">]}` |
 | `POST api/agents/{id}/machine/requests/{request_id}/approve` | `{"note": "<optional>"}` | `200` with `<request>` and the new definition version. 409 `conflict` (not open); 422 `definition_invalid` (the merge fails the validation; the request stays open). |
 | `POST api/agents/{id}/machine/requests/{request_id}/deny` | `{"note": "<optional>"}` | `200` with `<request>`. 409 `conflict`. |
 
 The UI form of a request adds `entities`: for each requested entity, the
-entity ID, the friendly name and `known` (HA knows it). The channel never
-returns this list.
+entity ID, the friendly name and `known` (HA knows it). It also adds
+`grant`: `{"level_from", "level_to", "scope_add", "inputs_add",
+"services_add", "newly_controllable"}`, the changes that an approval
+makes now (section 5.9). The channel never returns these fields.
 
 **Traces (TASK-210.18).**
 
@@ -2227,7 +2367,8 @@ Each agent message and step of a turn has `turn`:
 
 ### 18.3 What the chat shows
 
-These are operator decisions of 2026-12-10 (TASK-210.15 notes):
+These are operator decisions of 2026-12-10 (TASK-210.15 notes), except
+where a point says otherwise:
 
 - **No reasoning and no tool-call groups.** Between the messages of the
   agent, the chat shows one line for each step: the text that the agent
@@ -2238,7 +2379,8 @@ These are operator decisions of 2026-12-10 (TASK-210.15 notes):
 - **Dividers.** When the agent wakes for a cause other than an operator
   message (a schedule, an event, a trigger, a peer, a revert, the app), and
   more than 30 minutes passed since the last entry, the chat shows a thin
-  divider with `cause_text` in small text. Without the gap, the chat
+  divider with `cause_text` in small text. The gap of 30 minutes is a
+  default of this spec, not an operator decision (decision D11). Without the gap, the chat
   shows no divider.
 - **Drafts** show their text as it grows, at most one update each second.
   A cut draft shows the mark "cut".
@@ -2256,6 +2398,9 @@ These are operator decisions of 2026-12-10 (TASK-210.15 notes):
   the agent, as for code agents.
 - **Failed items.** An operator message whose item failed shows "The
   agent did not take this message".
+- **Attachments.** The composer has an attach button; each chosen file
+  is a chip with name, size and remove. A sent message lists its files as
+  downloads (section 5.7.8).
 - **Composer options** replace the model picker (section 5.7.7). The
   composer draws the declared controls, and none when the agent declared
   none. It remembers the last values for each agent. Each value that is
