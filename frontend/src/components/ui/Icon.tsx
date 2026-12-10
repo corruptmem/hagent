@@ -52,6 +52,8 @@ const PATHS = {
   monitor: "M4 5h16v11H4zM8 20h8M12 16v4",
   lock: "M6 11h12v9H6zM8.5 11V8a3.5 3.5 0 0 1 7 0v3",
   revert: "M9 14L4 9l5-5M4 9h10a6 6 0 0 1 0 12h-3",
+  edit: "M4 20l1-4.5L16.5 4a1.8 1.8 0 0 1 2.5 0l1 1a1.8 1.8 0 0 1 0 2.5L8.5 19z",
+  search: "M11 18a7 7 0 1 0 0-14 7 7 0 0 0 0 14zM16 16l4.5 4.5",
 } as const;
 
 export type IconName = keyof typeof PATHS;

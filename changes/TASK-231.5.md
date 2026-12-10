@@ -1,0 +1,5 @@
+- Settings: the pages of each agent type have the new card design. Each field saves itself and has "Revert to default". The "Default:" lines, the "Modified" marks and the sandbox status are gone. System health shows the sandbox check (TASK-231.5).
+- Allowed models and decision models show as chips. The allowed models take wildcard patterns, for example `openai/gpt-6-*`. An empty list now means `["*"]` (each model), in the API and in the stored settings. A migration changes a stored empty list (TASK-231.5).
+- The job models of code agents show as a table. The edit button opens a row in its place (TASK-231.5).
+- Code agents have a Skills page. A switch turns each library skill on for new agents. The git size warning and the commit reminder are now on the Workspaces page (TASK-231.5).
+- The Knowledge page shows the search mode, the embedding model in use and the number of texts that wait for a vector. The API route `GET api/knowledge/status` takes `kind` to count the texts of one agent type (TASK-231.5).

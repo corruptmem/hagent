@@ -1,5 +1,5 @@
-/** Helpers of the settings pages: the help text, the value in use and the
- * text of a setting value. */
+/** Helpers of the settings pages: the help text and the text of a setting
+ * value. */
 import { SETTINGS_FIELDS } from "../../help";
 import type {
   DecisionModelRef,
@@ -7,7 +7,6 @@ import type {
   Provider,
   ScopedSettings,
   SettingName,
-  SettingValues,
 } from "../../api/types";
 
 /** The help module entry of a settings field. */
@@ -36,55 +35,8 @@ export function hasAny(
   return names.some((n) => has(data, n));
 }
 
-/** The paths of `paths` whose setting the scope holds. */
-export function inScope(
-  data: ScopedSettings,
-  paths: readonly string[],
-): string[] {
-  return paths.filter((p) => has(data, p.split(".")[0] as SettingName));
-}
-
-/**
- * Settings that inherit a built-in text when they are `null`. Such a
- * setting is modified when its stored value is not `null`.
- */
-const INHERITED: readonly SettingName[] = [
-  "review_prompt",
-  "summary_instructions",
-];
-
-/** Each setting with its value in use: the stored value or the default. */
-export function effective(data: ScopedSettings): SettingValues {
-  const out = { ...data.settings };
-  for (const name of data.names) {
-    if (
-      (out[name] === null || out[name] === undefined) &&
-      !INHERITED.includes(name)
-    ) {
-      (out as Record<string, unknown>)[name] = data.defaults[name];
-    }
-  }
-  // TASK-168: a job that the stored map does not name keeps its default.
-  if (data.settings.job_models && data.defaults.job_models) {
-    out.job_models = {
-      ...data.defaults.job_models,
-      ...data.settings.job_models,
-    };
-  }
-  return out;
-}
-
 function count(n: number, one: string, many: string): string {
   return `${n} ${n === 1 ? one : many}`;
-}
-
-/** The defaults for the marks: an inherited text has the default `null`. */
-export function markDefaults(data: ScopedSettings): SettingValues {
-  const out = { ...data.defaults };
-  for (const name of INHERITED) {
-    (out as Record<string, unknown>)[name] = null;
-  }
-  return out;
 }
 
 /** The text of a setting value in help texts and dialogs. */
@@ -92,10 +44,6 @@ export function formatSetting(
   path: string,
   value: unknown,
 ): string | undefined {
-  if ((INHERITED as readonly string[]).includes(path) && value === null)
-    return "the built-in text";
-  if (path === "embedding")
-    return value ? undefined : "none (keyword search only)";
   if (path === "price_overrides" && value && typeof value === "object")
     return Object.keys(value).length
       ? count(Object.keys(value).length, "override", "overrides")

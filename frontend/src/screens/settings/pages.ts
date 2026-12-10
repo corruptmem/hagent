@@ -11,15 +11,16 @@ import type {
   SettingName,
 } from "../../api/types";
 import { showsField } from "../../harnesses/descriptors";
+import { KnowledgePage } from "./agentTypes/Knowledge";
 import {
   BudgetPage,
-  KnowledgePage,
-  ModelsPage,
-  PromptsPage,
   RetentionPage,
   SandboxPage,
   WorkspacesPage,
-} from "./agentTypes/AgentTypePages";
+} from "./agentTypes/Limits";
+import { ModelsPage } from "./agentTypes/Models";
+import { PromptsPage } from "./agentTypes/Prompts";
+import { SkillsPage } from "./agentTypes/Skills";
 import { Appearance } from "./general/Appearance";
 import { Notifications } from "./general/Notifications";
 import { Pricing } from "./general/Pricing";
@@ -69,10 +70,13 @@ const AGENT_TYPE_PAGES: readonly AgentTypePage[] = [
       "job_models",
       "decision_models",
       "refusal_fallback_model",
-      "library_skills_default",
-      "repo_git_warning_mb",
-      "commit_reminder_hours",
     ],
+  },
+  {
+    id: "skills",
+    title: "Skills",
+    Content: SkillsPage,
+    settings: ["library_skills_default"],
   },
   // The embedding model is one value for all agent types. It is not a
   // setting of `api/settings`.
@@ -101,6 +105,8 @@ const AGENT_TYPE_PAGES: readonly AgentTypePage[] = [
       "workspace_max_entries",
       "tool_result_threshold_chars",
       "tool_result_retention_days",
+      "repo_git_warning_mb",
+      "commit_reminder_hours",
     ],
   },
   {

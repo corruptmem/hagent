@@ -20,16 +20,3 @@ export function helpContent(text: FieldText): ReactNode {
     </>
   );
 }
-
-/** The `label`, `name` and `help` props of `Field` from a help module entry. */
-export function fieldProps(text: FieldText): {
-  label: string;
-  help: ReactNode;
-  name?: string;
-} {
-  return {
-    label: text.label,
-    help: helpContent(text),
-    ...(text.name ? { name: text.name } : {}),
-  };
-}

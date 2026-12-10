@@ -365,6 +365,42 @@ async def test_keyword_only_when_sqlite_vec_is_off(tmp_path: Path) -> None:
         assert k.embeddings.calls == []
 
 
+async def test_the_status_counts_the_texts_of_one_agent_kind(tmp_path: Path) -> None:
+    """TASK-231.5: the Knowledge page of an agent type shows its own count."""
+    async with knowledge_env(tmp_path, model=MODEL) as k:
+        k.embeddings.fail = True
+        shared = await _store(k, "shared")
+        mine = await _store(k, "mine")
+        free = await _store(k, "free")
+        code = await k.agent("Coder", [{"store_id": shared}], kind="code")
+        await k.agent("Piper", [{"store_id": shared}, {"store_id": mine}])
+        await k.service.put_file(shared, "a.md", "The boiler is new.", None)
+        await k.service.put_file(mine, "b.md", "The furnace is old.", None)
+        await k.service.put_file(free, "c.md", "The roof is green.", None)
+        history = k.component.history
+        assert history is not None
+        await history.index_record(
+            code.id, "r1", "The lamp was on.", kind="turn", at="2026-12-10T00:00:00Z"
+        )
+
+        async def pending(**params: str) -> int:
+            status, body = await k.request(
+                "GET", "/api/knowledge/status", params=params
+            )
+            assert status == 200
+            return int(body["pending_embeddings"])
+
+        # The shared store counts for both kinds, and "free" for none.
+        assert await pending(kind="code") == 2
+        assert await pending(kind="pipeline") == 2
+        assert await pending(kind="machine") == 0
+        assert await pending() >= 4
+        status, body = await k.request(
+            "GET", "/api/knowledge/status", params={"kind": "nope"}
+        )
+        assert status == 400 and body["error"]["code"] == "invalid_query"
+
+
 async def test_keyword_only_when_the_provider_fails(tmp_path: Path) -> None:
     async with knowledge_env(tmp_path, model=MODEL) as k:
         k.embeddings.fail = True

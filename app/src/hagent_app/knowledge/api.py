@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING, Any
 
 from aiohttp import web
 
+from hagent_app.harness.descriptor import DESCRIPTORS
 from hagent_app.http.errors import ApiError, json_response, read_json
 from hagent_app.knowledge.embedder import EmbeddingModel, parse_provider
 from hagent_app.knowledge.index import hit_json
@@ -315,7 +316,10 @@ class KnowledgeApi:
         )
 
     async def status(self, request: web.Request) -> web.Response:
-        return json_response(await self._component.status())
+        kind = request.query.get("kind")
+        if kind is not None and kind not in DESCRIPTORS.kinds():
+            raise ApiError(400, "invalid_query", f"unknown agent kind {kind!r}")
+        return json_response(await self._component.status(kind))
 
     async def get_settings(self, request: web.Request) -> web.Response:
         status = await self._component.status()

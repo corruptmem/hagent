@@ -1,12 +1,10 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { ModelSuggestions } from "../../../components/ModelSuggestions";
-import { FormSection } from "../../../components/defaults";
 import { sameValue } from "../../../components/defaultsContext";
-import { Field } from "../../../components/fields";
-import { fieldProps, helpId } from "../../../components/helpProps";
-import { DEFINITION_FIELDS, SETTINGS_SECTIONS as SECTION } from "../../../help";
+import { helpContent, helpId } from "../../../components/helpProps";
+import { Icon } from "../../../components/ui";
+import { JOB_TEXT, SETTINGS_SECTIONS as SECTION } from "../../../help";
 import { EFFORTS } from "../../chat/modelChoice";
-import { TableWrap } from "../../../components/ui";
 import {
   PROVIDERS,
   type DefaultJob,
@@ -14,8 +12,10 @@ import {
   type Provider,
   type ReasoningEffort,
   type ScopedSettings,
+  type SettingValues,
 } from "../../../api/types";
-import { PROVIDER_NAMES, has, text } from "../model";
+import { PROVIDER_NAMES, formatSetting, text } from "../model";
+import { HiddenHelp, SettingCard } from "../parts";
 import { usePatch } from "../usePatch";
 import { SettingsError } from "../SettingsForm";
 
@@ -30,172 +30,297 @@ const JOBS: readonly DefaultJob[] = [
   "goal_verify",
   "sub_agent",
 ];
-const SUB_AGENT_LABEL = "Sub-agent model";
 
-/** The choice of one job: the chat model, or a model of a provider. */
-interface JobRow {
-  provider: Provider | "chat";
-  model: string;
-  effort: ReasoningEffort | "";
-}
-function jobRow(value: ModelRef | "chat" | undefined): JobRow {
-  if (!value || value === "chat")
-    return { provider: "chat", model: "", effort: "" };
-  return {
-    provider: value.provider,
-    model: value.model,
-    effort: value.reasoning_effort ?? "",
-  };
-}
+type JobModel = ModelRef | "chat";
+type Stored = SettingValues["job_models"];
 
-function jobValue(row: JobRow): ModelRef | "chat" {
-  if (row.provider === "chat") return "chat";
-  return {
-    provider: row.provider,
-    model: row.model.trim(),
-    reasoning_effort: row.effort || null,
-  };
+/** The stored map with one new value (null: the default of the job). The
+ * map holds only the jobs that differ from their default. */
+function withJob(
+  stored: Stored,
+  defaults: Stored,
+  job: DefaultJob,
+  value: JobModel | null,
+): NonNullable<Stored> | null {
+  const merged = { ...stored, ...(value === null ? {} : { [job]: value }) };
+  const changed = Object.fromEntries(
+    Object.entries(merged).filter(
+      ([name, model]) =>
+        !(name === job && value === null) &&
+        !sameModel(model, defaults?.[name as DefaultJob]),
+    ),
+  );
+  return Object.keys(changed).length ? changed : null;
 }
 
-/**
- * The default model of each job of a code agent (TASK-168). The save
- * sends only the jobs that differ from the built-in default, or null when
- * no job differs.
- */
+/** A missing effort and a null effort are the same. */
+function sameModel(a: JobModel, b: JobModel | undefined): boolean {
+  if (a === "chat" || !b || b === "chat") return a === (b ?? "chat");
+  return sameValue(
+    [a.provider, a.model, a.reasoning_effort ?? null],
+    [b.provider, b.model, b.reasoning_effort ?? null],
+  );
+}
+
+/** The default model of each job of a code agent (TASK-168). Each row
+ * opens for a change in its place, and saves itself. */
 export function JobModels({ data }: { data: ScopedSettings }) {
-  const patch = usePatch();
-  const defaults = data.defaults.job_models ?? {};
-  const stored = data.settings.job_models ?? {};
-  const [rows, setRows] = useState<Record<DefaultJob, JobRow>>(
-    () =>
-      Object.fromEntries(
-        JOBS.map((job) => [job, jobRow(stored[job] ?? defaults[job])]),
-      ) as Record<DefaultJob, JobRow>,
-  );
-  function setRow(job: DefaultJob, change: Partial<JobRow>) {
-    setRows({ ...rows, [job]: { ...rows[job], ...change } });
-  }
-  function storedValue(): Partial<
-    Record<DefaultJob, ModelRef | "chat">
-  > | null {
-    const out: Partial<Record<DefaultJob, ModelRef | "chat">> = {};
-    for (const job of JOBS) {
-      const value = jobValue(rows[job]);
-      if (!sameValue(value, jobValue(jobRow(defaults[job])))) out[job] = value;
-    }
-    return Object.keys(out).length ? out : null;
-  }
-  const incomplete = JOBS.some(
-    (job) => rows[job].provider !== "chat" && !rows[job].model.trim(),
-  );
-  const describedBy = helpId("job_models");
-  return !has(data, "job_models") ? null : (
-    <FormSection
-      legend={SECTION.jobModels.title}
-      help={SECTION.jobModels.intro}
-      paths={["job_models"]}
+  const defaults = data.defaults.job_models;
+  return (
+    <SettingCard
+      title={SECTION.jobModels.title}
+      help={
+        <>
+          {SECTION.jobModels.intro} {helpContent(text("job_models"))}
+        </>
+      }
     >
-      <Field path="job_models" {...fieldProps(text("job_models"))}>
-        <TableWrap>
-          <table data-path="job_models">
-            <thead>
-              <tr>
-                <th scope="col">Job</th>
-                <th scope="col">Provider</th>
-                <th scope="col">Model</th>
-                <th scope="col">Effort</th>
-              </tr>
-            </thead>
-            <tbody>
-              {JOBS.map((job) => {
-                const row = rows[job];
-                const label =
-                  job === "sub_agent"
-                    ? SUB_AGENT_LABEL
-                    : (DEFINITION_FIELDS[`models.jobs.${job}`]?.label ?? job);
-                const chat = row.provider === "chat";
-                return (
-                  <tr key={job} data-path={`job_models.${job}`}>
-                    <th scope="row">{label}</th>
-                    <td>
-                      <select
-                        aria-label={`${label} provider`}
-                        aria-describedby={describedBy}
-                        value={row.provider}
-                        onChange={(e) => {
-                          // A model ID of one provider is no model ID of
-                          // another, so a provider change clears the model
-                          // and the effort.
-                          setRow(job, {
-                            provider: e.target.value as JobRow["provider"],
-                            model: "",
-                            effort: "",
-                          });
-                        }}
-                      >
-                        <option value="chat">Chat model</option>
-                        {PROVIDERS.map((p) => (
-                          <option key={p} value={p}>
-                            {PROVIDER_NAMES[p]}
-                          </option>
-                        ))}
-                      </select>
-                    </td>
-                    <td>
-                      <input
-                        aria-label={label}
-                        aria-describedby={describedBy}
-                        list={chat ? undefined : `job-models-${job}`}
-                        disabled={chat}
-                        value={row.model}
-                        onChange={(e) => {
-                          setRow(job, { model: e.target.value });
-                        }}
-                      />
-                      {chat ? null : (
-                        <ModelSuggestions
-                          id={`job-models-${job}`}
-                          provider={row.provider as Provider}
-                        />
-                      )}
-                    </td>
-                    <td>
-                      <select
-                        aria-label={`${label} effort`}
-                        aria-describedby={describedBy}
-                        disabled={chat}
-                        value={row.effort}
-                        onChange={(e) => {
-                          setRow(job, {
-                            effort: e.target.value as JobRow["effort"],
-                          });
-                        }}
-                      >
-                        <option value="">Provider default</option>
-                        {EFFORTS.map((effort) => (
-                          <option key={effort} value={effort}>
-                            {effort}
-                          </option>
-                        ))}
-                      </select>
-                    </td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
-        </TableWrap>
-      </Field>
-      <button
-        type="button"
-        disabled={patch.isPending || incomplete}
-        onClick={() => {
-          patch.mutate({ job_models: storedValue() });
-        }}
-      >
-        Save
-      </button>
+      <div className="setting-table">
+        <table className="data job-table" data-path="job_models">
+          <thead>
+            <tr>
+              <th scope="col">Job</th>
+              <th scope="col">Model</th>
+              <th scope="col">Effort</th>
+              <th scope="col">
+                <span className="visually-hidden">Change</span>
+              </th>
+            </tr>
+          </thead>
+          <tbody>
+            {JOBS.map((job) => (
+              <JobRow
+                key={job}
+                job={job}
+                value={
+                  data.settings.job_models?.[job] ?? defaults?.[job] ?? "chat"
+                }
+                defaultValue={defaults?.[job] ?? "chat"}
+                defaults={defaults}
+              />
+            ))}
+          </tbody>
+        </table>
+      </div>
+      <HiddenHelp
+        path="job_models"
+        defaultText={formatSetting("job_models", defaults) ?? "the chat model"}
+      />
+    </SettingCard>
+  );
+}
+
+function JobRow({
+  job,
+  value,
+  defaultValue,
+  defaults,
+}: {
+  job: DefaultJob;
+  value: JobModel;
+  defaultValue: JobModel;
+  defaults: Stored;
+}) {
+  const [open, setOpen] = useState(false);
+  const edit = useRef<HTMLButtonElement>(null);
+  const wasOpen = useRef(false);
+  // The focus returns to the edit button when the row closes.
+  useEffect(() => {
+    if (wasOpen.current && !open) edit.current?.focus();
+    wasOpen.current = open;
+  }, [open]);
+  const { label, help } = JOB_TEXT[job];
+  const effort = value === "chat" ? null : (value.reasoning_effort ?? null);
+  return (
+    <tr className={open ? "job-open" : undefined}>
+      <th scope="row">
+        {label}
+        <span className="job-help">{help}</span>
+      </th>
+      {open ? (
+        <td colSpan={3} className="job-edit">
+          <JobEditor
+            job={job}
+            value={value}
+            defaultValue={defaultValue}
+            defaults={defaults}
+            onClose={() => {
+              setOpen(false);
+            }}
+          />
+        </td>
+      ) : (
+        <>
+          <td className="job-model">
+            {value === "chat" ? (
+              <span className="muted">Same as the chat model</span>
+            ) : (
+              <>
+                <span className="model-provider">{value.provider}:</span>
+                <code>{value.model}</code>
+              </>
+            )}
+          </td>
+          <td>
+            <span
+              className={effort === "high" ? "effort effort-high" : "effort"}
+            >
+              {effort ?? "Default"}
+            </span>
+          </td>
+          <td className="col-remove">
+            <button
+              ref={edit}
+              type="button"
+              className="icon-button"
+              aria-label={`Change the ${label} model`}
+              aria-describedby={helpId("job_models")}
+              title="Change"
+              onClick={() => {
+                setOpen(true);
+              }}
+            >
+              <Icon name="edit" size={15} />
+            </button>
+          </td>
+        </>
+      )}
+    </tr>
+  );
+}
+
+function JobEditor({
+  job,
+  value,
+  defaultValue,
+  defaults,
+  onClose,
+}: {
+  job: DefaultJob;
+  value: JobModel;
+  defaultValue: JobModel;
+  defaults: Stored;
+  onClose: () => void;
+}) {
+  const patch = usePatch();
+  const first = useRef<HTMLSelectElement>(null);
+  useEffect(() => {
+    first.current?.focus();
+  }, []);
+  const [provider, setProvider] = useState<Provider | "chat">(
+    value === "chat" ? "chat" : value.provider,
+  );
+  const [model, setModel] = useState(value === "chat" ? "" : value.model);
+  const [effort, setEffort] = useState<ReasoningEffort | "">(
+    value === "chat" ? "" : (value.reasoning_effort ?? ""),
+  );
+  const { label } = JOB_TEXT[job];
+  const chat = provider === "chat";
+  const next: JobModel = chat
+    ? "chat"
+    : { provider, model: model.trim(), reasoning_effort: effort || null };
+  const ready =
+    (next === "chat" || next.model !== "") && !sameModel(next, value);
+  const send = (change: JobModel | null) => {
+    patch.mutate(
+      (stored) => ({
+        job_models: withJob(stored.job_models, defaults, job, change),
+      }),
+      { onSuccess: onClose },
+    );
+  };
+  const listId = `job-models-${job}`;
+  const describedBy = helpId("job_models");
+  return (
+    <form
+      aria-label={`${label} model`}
+      onSubmit={(e) => {
+        e.preventDefault();
+        if (ready && !patch.isPending) send(next);
+      }}
+      onKeyDown={(e) => {
+        if (e.key === "Escape") onClose();
+      }}
+    >
+      <div className="model-fields">
+        <select
+          ref={first}
+          aria-label="Provider"
+          aria-describedby={describedBy}
+          value={provider}
+          onChange={(e) => {
+            // A model ID of one provider is no model ID of another, so a
+            // provider change clears the model and the effort.
+            setProvider(e.target.value as Provider | "chat");
+            setModel("");
+            setEffort("");
+          }}
+        >
+          <option value="chat">Chat model</option>
+          {PROVIDERS.map((p) => (
+            <option key={p} value={p}>
+              {PROVIDER_NAMES[p]}
+            </option>
+          ))}
+        </select>
+        {chat ? null : (
+          <>
+            <input
+              aria-label="Model"
+              aria-describedby={describedBy}
+              className="mono"
+              list={listId}
+              value={model}
+              onChange={(e) => {
+                setModel(e.target.value);
+              }}
+            />
+            <ModelSuggestions id={listId} provider={provider} />
+            <select
+              aria-label="Effort"
+              aria-describedby={describedBy}
+              value={effort}
+              onChange={(e) => {
+                setEffort(e.target.value as ReasoningEffort | "");
+              }}
+            >
+              <option value="">Default effort</option>
+              {EFFORTS.map((e) => (
+                <option key={e} value={e}>
+                  {e}
+                </option>
+              ))}
+            </select>
+          </>
+        )}
+      </div>
       <SettingsError error={patch.error} />
-    </FormSection>
+      <div className="setting-actions">
+        {sameModel(value, defaultValue) ? null : (
+          <button
+            type="button"
+            disabled={patch.isPending}
+            title={`Revert to the default (${formatSetting(`job_models.${job}`, defaultValue) ?? ""})`}
+            onClick={() => {
+              send(null);
+            }}
+          >
+            <Icon name="revert" size={14} />
+            Revert to default
+          </button>
+        )}
+        <button type="button" disabled={patch.isPending} onClick={onClose}>
+          Cancel
+        </button>
+        <button
+          type="submit"
+          className="primary"
+          disabled={!ready || patch.isPending}
+          aria-busy={patch.isPending}
+        >
+          Save
+        </button>
+      </div>
+    </form>
   );
 }

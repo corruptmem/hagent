@@ -55,8 +55,39 @@ const SCREENS = [
   ["settings-notifications", "settings/general/notifications"],
   ["settings-system", "settings/general/system"],
   ["health", "health"],
-  ["settings-pipeline", "settings/pipeline/budget"],
-  ["settings-code", "settings/code/models"],
+  ...Object.entries({
+    pipeline: [
+      "budget",
+      "models",
+      "knowledge",
+      "prompts",
+      "workspaces",
+      "sandbox",
+      "retention",
+    ],
+    code: [
+      "budget",
+      "models",
+      "skills",
+      "knowledge",
+      "prompts",
+      "workspaces",
+      "sandbox",
+      "retention",
+    ],
+    machine: ["budget", "models"],
+  }).flatMap(([kind, pages]) =>
+    pages.map((page) => [
+      `settings-${kind}-${page}`,
+      `settings/${kind}/${page}`,
+    ]),
+  ),
+  [
+    "settings-code-job-edit",
+    "settings/code/models",
+    (page) =>
+      page.getByRole("button", { name: "Change the Advisor model" }).click(),
+  ],
   ["code-chat", `agents/${HEATING}/chat`],
   ["code-folder", `agents/${HEATING}/code?path=src%2Fheating`],
   [

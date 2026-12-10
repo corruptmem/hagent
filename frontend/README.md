@@ -356,43 +356,11 @@ The workspace screen and the knowledge store view share one file explorer
 
 ## Defaults and reset
 
-A field is **modified** when its value differs from its default. The
-settings pages of an agent type mark each modified field and offer reset
-actions. `src/components/defaults.tsx` and
-`src/components/defaultsContext.ts` hold the generic parts. The General
-pages use other parts: see "Settings pages".
-
-### How a field gets the mark
-
-1. The form puts a `DefaultsProvider` around its fields. Its `source` has
-   the current `values`, the `defaults` with the same shape, and `apply`.
-2. Each `Field`, `Checkbox` and `FormSection` reads the value and the
-   default at its `path` (a dotted path, for example `retrieval.mode`).
-3. When they differ, `Field` and `Checkbox` show the "Modified" mark and a
-   reset button. The line below the control shows `Default: <value>.`
-4. `FormSection` replaces `<fieldset><legend>`. It takes the paths of the
-   section and shows "Reset section" when a field under them differs.
-5. Each reset opens a confirmation dialog that lists each changed value.
-   After the person confirms, `apply(paths, next)` receives the paths and
-   a copy of the values with the defaults in place.
-
-A new field therefore gets the mark and the reset when it uses `Field` or
-`Checkbox` with a `path` that the defaults hold. It needs no other code.
-Give `Field` a `name` when its `label` is empty, for the button label.
-`source.format` changes the text of a default, for example "3 users".
-
-### Where the defaults come from
-
-| Form                  | Defaults                                                                                                       | `apply`                                                                                                      |
-| --------------------- | -------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------ |
-| Installation settings | `defaults` of `GET api/settings`. The values are the stored values, or the default when a value is not stored. | `POST api/settings/reset` when each changed setting returns fully to its default, else `PATCH api/settings`. |
-| Embedding model       | No model (keyword search only).                                                                                | Turns off the embedding model.                                                                               |
-
-A field that inherits a text when it is `null` (the prompt fields of
-task-26) has the default `null`. It is therefore modified when its value
-is not `null`, and a reset returns it to the inherited text. The settings
-screen replaces the built-in texts with `null` in its mark defaults for
-this reason (`markDefaults`).
+A setting with no stored value uses its default. `GET api/settings` gives
+the stored values in `settings` and the defaults in `defaults`. A field
+shows the value in use. When the stored value differs from the default,
+the field shows "Revert to default". A revert stores `null`: the setting
+then follows its default, also after an app update changes it.
 
 "Reset all settings" loads a preview from the API and lists each change
 before the person confirms. "Reset all settings" keeps the API keys and the embedding
@@ -406,30 +374,48 @@ the categories, and each page has the stable URL
 type. The old URL `/settings?tab=<scope>` opens the first page of the
 scope. At phone width, one page selector takes the place of the sidebar.
 
-| File           | Content                                                                      |
-| -------------- | ---------------------------------------------------------------------------- |
-| `Settings.tsx` | The screen: the sidebar, the open page and "Reset all settings".             |
-| `pages.ts`     | The list of pages of General and of an agent type, in the sidebar order.     |
-| `parts.tsx`    | `SettingCard`, and `NumberSetting`: a field that saves itself.               |
-| `usePatch.ts`  | The save of a change. The saves run one after the other.                     |
-| `general/`     | One file for each General page, and the model labels card.                   |
-| `agentTypes/`  | One file for each section of an agent type. `AgentTypePages.tsx` joins them. |
+| File           | Content                                                                    |
+| -------------- | -------------------------------------------------------------------------- |
+| `Settings.tsx` | The screen: the sidebar, the open page and "Reset all settings".           |
+| `pages.ts`     | The list of pages of General and of an agent type, in the sidebar order.   |
+| `parts.tsx`    | `SettingCard`, and the fields that save themselves.                        |
+| `usePatch.ts`  | The save of a change. The saves run one after the other.                   |
+| `general/`     | One file for each General page, and the model labels card.                 |
+| `agentTypes/`  | The pages of an agent type. `Limits.tsx` holds the pages of number fields. |
 
 To add a page, add it to `pages.ts`. The list names no agent type: an
 agent type shows a page when it has a setting of the page. The Knowledge
 page depends on the harness descriptor. When the descriptors do not load,
 its URL stays and the screen shows the error.
 
-A General card has one save level:
+A card has one save level:
 
-- A number saves itself (`NumberSetting`). It has its own Save. "Revert to
+- A field saves itself (`SelfSaving`). It has its own Save. "Revert to
   default" shows when the stored value differs from the default.
+  `NumberSetting` is the number field. `PlainNumber` is a setting that is
+  one number. `NumberParts` is a setting that is an object of numbers: each
+  part saves itself and keeps the other parts.
 - A card with no such field has one Save (`save` of `SettingCard`). When
   the card has a row that it cannot save, `blocked` gives the reason. The
   reason shows beside Save, and Save is off.
 
-A General page shows no "Default:" line. The "?" toggletip and the
-description for a screen reader name the default.
+No page shows a "Default:" line. The "?" toggletip and the description
+for a screen reader name the default.
+
+The pages of an agent type (TASK-231.5):
+
+- `ModelSet.tsx` shows a set of models as chips: the allowed models and the
+  decision models. `modelEntries.ts` reads the text that a person types.
+  Enter adds a chip, and Save stores the set. A built-in decision model
+  has a lock and no remove button.
+- `JobModels.tsx` shows the job models as a table. The edit button opens
+  the row in its place. Each row saves itself.
+- `Skills.tsx` shows the skills of the library with a switch for new
+  agents. The finder of TASK-230 goes above the list, in the same card.
+- `Knowledge.tsx` shows the search mode, the embedding model in use and the
+  number of texts that wait for a vector. The number is for one agent type
+  (`GET api/knowledge/status?kind=<kind>`). The app has one embedding
+  model, so a change of it applies to all agent types.
 
 An API key shows in masked form with its source. Replace opens an empty
 input. Remove shows only for a key that the settings hold, and it asks for

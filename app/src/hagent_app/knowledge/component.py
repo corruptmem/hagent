@@ -226,8 +226,10 @@ class KnowledgeComponent:
             raise ApiError(503, "not_ready", "the knowledge component is not running")
         return self._db
 
-    async def status(self) -> dict[str, Any]:
-        """The state of the index, for the status sensor and the UI."""
+    async def status(self, kind: str | None = None) -> dict[str, Any]:
+        """The state of the index, for the status sensor and the UI. With
+        ``kind``, ``pending_embeddings`` counts only the texts of the agents
+        of that kind and of the stores that they attach."""
         index, embedder = self.index, self.embedder
         if index is None or embedder is None:
             raise ApiError(503, "not_ready", "the knowledge component is not running")
@@ -237,12 +239,13 @@ class KnowledgeComponent:
             reason = "no embedding model is set"
         if reason is None and embedder.last_error:
             reason = f"the embedding provider failed: {embedder.last_error}"
+        stores = [] if kind is None else await self.service().stores_of_kind(kind)
         return {
             "search_mode": "hybrid" if reason is None else "keyword",
             "fallback_reason": reason,
             "sqlite_vec": index.vectors_loaded,
             "embedding": model.to_data() if model else None,
-            "pending_embeddings": await embedder.pending(),
+            "pending_embeddings": await embedder.pending(kind=kind, store_ids=stores),
             "last_error": embedder.last_error,
             "budget_skipped_agents": list(embedder.budget_skipped),
             "entity_catalog": self.catalog.size if self.catalog else 0,

@@ -755,6 +755,17 @@ class KnowledgeService:
                 )
         return result
 
+    async def stores_of_kind(self, kind: str) -> list[str]:
+        """The stores that a live agent of ``kind`` attaches."""
+        return sorted(
+            {
+                a.store_id
+                for agent in await self._agents.list_agents()
+                if agent.definition.kind == kind
+                for a in agent.definition.knowledge
+            }
+        )
+
     async def create_store(
         self, name: str, description: str, size_limit: int | None
     ) -> dict[str, Any]:
