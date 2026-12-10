@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-10 12:43'
-updated_date: '2026-12-10 16:59'
+updated_date: '2026-12-10 17:48'
 labels:
   - machine
   - security
@@ -75,4 +75,11 @@ Fix round after the review (branch machine-json-limits, main merged):
 - The default agent sends a message, a result and an ack again after rate_limited.
 - Evidence for AC 5: test_the_answers_of_the_mcp_port_have_the_limits.
 - Measured values: design-machine section 18.6.
+
+Second fix round after the second review (branch machine-json-limits, main merged):
+- B1: the HA client drops only the subscription that HA refuses after a connect, and tells its owner. A subscribe that raises leaves nothing in the client. The wait after a failed setup starts at 1 s and doubles up to 30 s. The scheduler logs a refused type, records a denied event for the trigger (detail ha_refused) and continues. It tries again at each connect, and after 60 s when HA did not answer. The state cache and the registry stay not current until HA accepts the subscription. The channel sends success false for the ID. The trigger check and the channel refuse state_reported and a type that is not a text.
+- S1: an upload ends after 30 s with no new part. The sum of all counts of one agent is at most half of machine.held_mib. The worst model call counts with 208 MiB, so half of 512 MiB is enough. With a smaller value, the call passes when the agent has no other large request open.
+- S2: the default of machine.held_mib is a sixth of the host memory above 1 GiB, from 128 to 512 MiB. A lower cgroup limit counts. The smallest supported host has 2 GiB (calculated, not measured).
+- N1: test_the_limits_of_an_open_channel checks the 16 WebSocket connections. N2: section 18.6 and the fragment are correct now.
+- Decision: a stop of up to 0.68 s for one string of 31 MiB is accepted (section 18.6).
 <!-- SECTION:NOTES:END -->
