@@ -3564,7 +3564,8 @@ can use the same trace ID, and each has its own trace.
   the inbox.
 - `hagent.refs.input_messages`, `hagent.refs.output_messages` and
   `hagent.refs.system_instructions` hold addresses of `messages`, in order.
-  Each model message is in `messages` once.
+  Each model message is in `messages` once. Content with a model message
+  above 4 MiB has no addresses: it stays a normal attribute, cut at 8 KiB.
 - `resource` and `scope` of a span are addresses of `sources`, or null when
   the agent sent none. A **source** is the program (resource) or the library
   (scope) that made the span. Each source is in `sources` once.

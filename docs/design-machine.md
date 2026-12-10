@@ -1828,7 +1828,8 @@ message store of the agent (section 1, "Message store").
 - **Other forms.** A value of these attributes that is not a JSON array
   of objects stays a normal attribute, with the 8 KiB cut. The same applies
   to a JSON text more than 100 levels deep, and to a text that brings the
-  request above 1,000,000 JSON values. After such a text, the app parses no
+  request above 1,000,000 JSON values. When the count of a text stops at one
+  of these limits, the app parses no
   later content text of the request. The cut also applies to content with a
   model message above 4 MiB.
 - **Size rules.** The 8 KiB cut, the 128 attributes and the 64 KiB span
@@ -2712,7 +2713,8 @@ of the entities, domains and services, and a lower level (section 5.10,
 
 **D9. Model content in spans.** Decided.
 
-The app keeps the full input and output messages, with no 8 KiB cut. It
+The app keeps the full input and output messages, with no 8 KiB cut, up to
+4 MiB for each message (section 5.11.2, "Other forms"). It
 stores each message once, by its content address, in the message store
 of the agent. A span refers to its messages by address. The message
 store counts in the 256 MiB limit of the agent. A message goes when no
@@ -3075,15 +3077,17 @@ option for each one:
   | Resource of 1.8 MiB with 5,000 spans | 0.8 s | 44 MiB | 0.04 s |
   | One message of 31 MiB: control characters and one emoji | 0.2 s | 124 MiB | 0.16 s |
   | The same in 8 messages of 3.9 MiB (stores 185 MiB) | 1.8 s | 348 MiB | 0.21 s |
+  | JSON text with one message of 31 MiB: control characters and one emoji | 1.1 s | 217 MiB | 0.42 s |
   | JSON text of 30 MiB in 16 spans, 660,000 empty lists in each | 0.5 s | 40 MiB | not measured |
 
   These rows are the decode only. With the store, the request with 8 messages
   needs 3.0 s and 404 MiB, and stops the event loop for 0.22 s. A request of
   3.3 MiB with 140,000 small model messages needs 5.9 s with the store.
 
-  After a content text passes the limit of 1,000,000 values or of 100 levels,
-  the app parses no later content text of the request. Each one stays a normal
-  attribute.
+  The count of a content text can stop at a limit: 1,000,000 values, 100
+  levels, a number of more than 400 characters, or a bracket that closes
+  nothing. Then the app parses no later content text of the request. Each one
+  stays a normal attribute.
 
   The memory is beside the body (at most 32 MiB). So one request can keep the
   trace store busy for about 6 s. The other agents wait for this time with their traces
