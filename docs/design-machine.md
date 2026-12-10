@@ -1749,9 +1749,10 @@ the agent and into Report.
 
 ADR 2026-12-10 changes the direction of the chat and the invocations.
 The agent pulls them from its inbox (section 5.7.6). The app calls into
-the machine only for A2A calls and for the traffic of `ui`, `api` and
-`webhook` ports. The first spec had the modes `agui` and `mcp` for this.
-They are removed (section 8).
+the machine only for A2A calls, for the traffic of `ui`, `api` and
+`webhook` ports, and for views from an `mcp` port. The first spec also
+used the mode `agui` for the chat. It is removed (section 8). The `mcp`
+mode serves views only, until TASK-210.20.
 
 ### 7.1 Invocations through the inbox (TASK-210.16)
 
@@ -1818,18 +1819,20 @@ address. The spike did not test proxy devices with `bind=host`
 
 The agent declares each port through `/ports` (section 5.6).
 
-The modes `agui` and `mcp` of the first spec are removed (ADR
-2026-12-10). The chat and the invocations go through the inbox (section
-7.1). `PUT /ports/<name>` with one of these modes fails with
-`bad_request` after TASK-210.16. TASK-210.16 removes each declared port
-of these modes and its proxy device at the first start of a machine.
+The mode `agui` of the first spec is removed (ADR 2026-12-10). The chat
+and the invocations go through the inbox (section 7.1). `PUT
+/ports/<name>` with the mode `agui` fails with `bad_request` after
+TASK-210.16. TASK-210.16 removes each declared `agui` port and its proxy
+device at the first start of a machine.
 
-TASK-210.16 does not remove the MCP Apps view code:
+The mode `mcp` stays, with the MCP Apps view code:
 `GET api/agents/{id}/machine/view`, `POST api/agents/{id}/machine/mcp`,
-the `/view-proxy` page and the view frame of the UI. That code stays
-until the later decision on rich views. A separate task removes it
-(decision D5, section 17). Without an `mcp` port, the view code has
-nothing to show.
+the `/view-proxy` page and the view frame of the UI. The `mcp` port is
+the only source of a view, so the view code works only while the mode
+stays. Both stay unchanged until the later decision on rich views.
+TASK-210.20 then removes or replaces them together (decision D5, section
+17). The `mcp` port is not a chat or invocation path. It serves views
+only.
 
 | Mode | Who calls it | Path in the app | Opt-in | Rules |
 |---|---|---|---|---|
@@ -2294,7 +2297,7 @@ records them when the operator accepts this spec.
 | The channel is a UNIX socket at `/run/hagent/hagent.sock`. | The socket, and also the TCP address `127.0.0.1:3180` to the same host endpoint. | Stock SDKs and HA libraries take a TCP URL, not a socket path. |
 | `/ha/websocket` | `/ha/api/websocket` | HA libraries append `/api/websocket` to the base URL. |
 | `/ui/...`: AG-UI events in both directions. | Removed. `/messages/...`, `/inbox/...`, `/requests/...` and `/otel/v1/traces` (sections 5.7, 5.10, 5.11). | ADR 2026-12-10. The first spec had the `agui` port and `/ui/events`. |
-| Port modes `ui`, `api`, `a2a`, `webhook`. | The same four modes. The first spec added `agui` and `mcp`; ADR 2026-12-10 removed them. | The agent pulls its chat and invocations from the inbox. |
+| Port modes `ui`, `api`, `a2a`, `webhook`. | The same four modes, plus `mcp` for views until TASK-210.20. The first spec added `agui` and `mcp`; ADR 2026-12-10 removed `agui`. | The agent pulls its chat and invocations from the inbox. |
 | A2A calls through the channel. | A2A 1.0, HTTP+JSON binding. Peer messages to and from other kinds map to A2A. | A2A 1.0 renamed the methods. Peers must work across kinds. |
 | `/bin/hagent` | `/opt/hagent/hagent`, with the symlink `/usr/bin/hagent`. | Spike, section 3. |
 | The runtime is a microVM if possible, else a container. | An unprivileged Incus system container. A VM is decision D2. | Spike recommendation. |
@@ -2411,11 +2414,11 @@ decides when to send it (section 5.7.5).
 The view code is `GET api/agents/{id}/machine/view`,
 `POST api/agents/{id}/machine/mcp`, the `/view-proxy` page and the view
 frame of the UI. It is not in TASK-210.16. It stays until the later
-decision on rich views. A separate backlog task tracks its removal. The
+decision on rich views. TASK-210.20 tracks its removal or replacement. The
 sandbox origin listener stays for the `ui` and `api` ports (TASK-210.6).
-TASK-210.16 still removes the AG-UI parts and the `agui` and `mcp` port
-modes (section 8). Without an `mcp` port, the view code has nothing to
-show.
+TASK-210.16 removes the AG-UI parts and the `agui` port mode only. The
+`mcp` port mode stays with the view code, so views keep working until
+TASK-210.20 (section 8).
 
 **D6. Delivery of inbox items.** Option (a), accepted by the operator,
 2026-12-10.
