@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-10 00:44'
-updated_date: '2026-12-10 01:05'
+updated_date: '2026-12-10 01:09'
 labels:
   - machine
   - frontend
@@ -52,4 +52,6 @@ On the VM (2026-12-10) the definition view of a machine agent shows many code an
 - AC 1: test_harnesses_api.py; DefinitionView.test.tsx (machine rows equal shown_fields; no scheduling, cache_lifetime, tool_results, reasoning_effort, instructions or knowledge; no empty section). AC 2: test_machine_fields.py: one probe for each shown field, and a test that each shown field has a probe. AC 3: machineScreen.test.tsx (shows the model, saves a new one with base_version).
 - Checks: touched pytest files (test_machine_fields, test_harnesses_api, test_machine_harness, test_code_runtime_migration, test_harness_reach, test_machine_versions, test_harness_imports, test_agents_api, test_changelog) pass; ruff and strict mypy on changed files pass; npm run check passes (690 tests).
 - Not done: no UI run on the VM. Keep In Progress until the lead checks it after the merge.
+
+Second merge of machine-deploy at 183ba54b (the fix-210.12 commits: S3, /self chat_model). After it, the touched pytest files pass (66) and npm run check passes (691). The first note named aea4658c; the first merge took 0066f151.
 <!-- SECTION:NOTES:END -->
