@@ -163,6 +163,8 @@ A pure Python handler with a timer:
 
 4. Run `systemctl daemon-reload && systemctl enable --now poll.timer`.
    An enabled timer stays after a restart of the machine.
+   systemd can run a timer up to one minute late. If the job needs an exact
+   time, add `AccuracySec=1s` to `[Timer]`.
 5. Read its log with `journalctl -u poll.service -n 50`.
 
 A long-running service uses `Type=simple`, `Restart=on-failure` and

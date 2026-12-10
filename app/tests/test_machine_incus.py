@@ -811,11 +811,15 @@ async def test_the_channel_library_works_for_code_of_the_agent(live: Live) -> No
 
 # The timer that the agent adds: it writes a line at each start of the
 # machine.
+# systemd can run a timer up to one minute late (AccuracySec), at a time
+# that depends on the machine ID. Without AccuracySec=1s, the timer ran 2 to
+# 40 seconds after the start on the VM (TASK-210.38).
 TIMER = (
     r"printf '[Service]\nType=oneshot\n"
     r"ExecStart=/bin/sh -c \"echo tick >> /root/ticks\"\n'"
     " > /etc/systemd/system/tick.service && "
-    r"printf '[Timer]\nOnStartupSec=2s\n\n[Install]\nWantedBy=timers.target\n'"
+    r"printf '[Timer]\nOnStartupSec=2s\nAccuracySec=1s\n\n"
+    r"[Install]\nWantedBy=timers.target\n'"
     " > /etc/systemd/system/tick.timer && "
     "systemctl daemon-reload && systemctl enable --now tick.timer && echo timer"
 )
