@@ -327,6 +327,31 @@ async def test_a_spent_budget_and_a_model_with_no_price_are_problems(
     assert found[0].code == "model_not_callable"
 
 
+async def test_a_refused_openrouter_model_is_found_behind_a_model_that_works(
+    calls: Calls,
+) -> None:
+    """The model ID of OpenRouter has a slash of its own."""
+    env, upstream, _ = calls
+    agent = await env.machine_agent()
+    chat = agent.definition.models.chat.model_copy(
+        update={"provider": "openrouter", "model": "openai/gpt-4o-mini"}
+    )
+    models = agent.definition.models.model_copy(update={"chat": chat})
+    changed = agent.definition.model_copy(update={"models": models})
+    await env.h.agents.update(agent.id, changed)
+    path = "/llm/openai/v1/chat/completions"
+    body = {"model": "openrouter/openai/gpt-4o-mini", "messages": []}
+    upstream.reply = _error(404, "No endpoints found")
+    assert (await env.call(agent.id, "POST", path, body))[0] == 404
+    upstream.reply = lambda _r: _json(200, _answer(_text("Hi")))
+    assert await _model_call(env, agent.id, MODEL) == 200
+    (problem,) = (await _problems(env, agent.id))["problems"]
+    assert problem["message"] == (
+        "The provider refused the call of openrouter/openai/gpt-4o-mini"
+        " (HTTP 404): No endpoints found"
+    )
+
+
 async def test_only_a_machine_agent_has_the_route(calls: Calls) -> None:
     env, _, _ = calls
     other = await env.h.agent()
