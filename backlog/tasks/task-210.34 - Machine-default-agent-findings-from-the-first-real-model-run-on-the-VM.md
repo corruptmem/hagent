@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-10 16:16'
-updated_date: '2026-12-10 19:43'
+updated_date: '2026-12-10 19:53'
 labels:
   - machine
 dependencies: []
@@ -27,7 +27,7 @@ TASK-210.19 AC 2 on the VM (2026-12-10, gpt-5-mini, agent 'Machine AC2 210.19', 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
 - [x] #1 A turn caused by a request decision, a trigger or a wake that ends with text for the operator posts it; a test covers the request_decision case
-- [ ] #2 A definition_changed wake posts nothing unless the agent has something to tell the operator (test)
+- [x] #2 A definition_changed wake posts nothing unless the agent has something to tell the operator (test)
 - [x] #3 The meaning of the field instructions for a machine agent is decided and the UI and the wake follow it
 - [x] #4 The chat timeline shows the cost and the model calls of a machine turn
 - [x] #5 HA calls from shell commands of a turn count under that turn when they use curl or hagent_machine; section 18.7 states that another HTTP client must send the header itself
@@ -87,4 +87,6 @@ After a self review: ask_operator does not end a quiet turn. A test shows that a
 Fix round after a VM test with gpt-5-mini (branch machine-quiet-end): a request_decision is a reply turn, so its plain text is the answer. A wake shows the brief of the last check and the new brief (brief.json in the state folder). The third plain text of a quiet turn posts as one message. check-machine-agent has 86 tests. The VM test must run again for AC 1 and AC 2.
 
 2026-12-10 lead, test of machine-quiet-end on the VM before the merge (agent code in place on the test agent, gpt-5-mini): a changed timer time 3 of 3 done, each with one message; an approval gave the answer; a denial gave a short explanation; 8 changes that need no work gave 5 silent ends and 3 messages of one line. The code permits at most one message. The rest is the choice of the model. Merged into main.
+
+2026-12-10 lead: with gpt-5.6-luna (through a trial of the Responses API, TASK-210.36) 6 of 6 changes that need no work ended in silence, and a changed timer time was done with one message. With gpt-5-mini 5 of 8. So the rest of the noise comes from the model. AC 2 is met. Open: the release of image 4 or later on the VM.
 <!-- SECTION:NOTES:END -->
