@@ -37,8 +37,9 @@ PAYMENT_REQUIRED = 402
 # from the provider: its account has no credit.
 BUDGET_SPENT = "daily budget of "
 # The start of the message that the channel sends in place of an HTTP 401 or
-# 403 of the provider (section 5.1). The status of this reply is 502.
-KEY_REFUSED = "the provider refused the key of the app"
+# 403 of the provider (section 5.1), also in an older app. The status of this
+# reply is 502.
+KEY_REFUSED = "the provider refused the key "
 
 
 class NoModelError(Exception):

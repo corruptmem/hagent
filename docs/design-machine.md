@@ -744,8 +744,18 @@ and other tools read it to check a key.
   each 4 bytes, at most the reservation. The same rule applies to a
   stream that the machine or the provider cuts before its usage, and to
   an Anthropic stream with `message_start` but no `message_delta`.
+- An OpenAI Responses stream ends with `response.completed`,
+  `response.incomplete` (for example at the output limit) or
+  `response.failed`. The relay reads the usage of each one (TASK-210.36).
+- A provider can send an error event in an open stream. The stream goes to the
+  machine as it is. The record of the call has the status `error`, the text of
+  the event, and the usage or the estimate. It also has the HTTP status that the
+  same error has before a stream, when the code of the error gives one: a
+  number, `context_length_exceeded` (400), or a quota code (429)
+  (TASK-210.36).
 - A provider reply with HTTP 401 or 403 can hold a part of the key. The
-  machine gets `upstream_error` (502) in its place. Only the headers
+  machine gets `upstream_error` (502) in its place, with the message "the
+  provider refused the key or the access of the app". Only the headers
   `content-type`, `retry-after`, `retry-after-ms`, `x-request-id`,
   `request-id`, `openai-processing-ms` and `x-should-retry` of a provider
   reply reach the machine.
@@ -3848,7 +3858,8 @@ shows each cause and the number of the items that wait.
   - The channel refuses some requests before the provider gets them, for example
     a body that is too large. The meter has no record of such a call, so the box
     does not show it.
-  - An error inside an open stream has no status, so the box does not show it.
+  - An error inside an open stream shows only when its code gives a status of
+    the table (section 5.1).
 - **Next cause.** TASK-210.33 finds a machine that does not read its inbox. Its
   warning can be one more `code` in this list. The title of the box then needs a
   text for that case.

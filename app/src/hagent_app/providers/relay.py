@@ -45,6 +45,11 @@ arguments) and gives ``estimated_output_tokens`` to the meter in
 ``MeteredCall.stream``. An Anthropic stream that sent ``message_start``
 but no ``message_delta`` has only the input usage, so it also settles as
 an estimate.
+
+Error in a stream: a provider can send an error event after the HTTP 200. The
+stream goes to the agent as it is. The record of the call then has the error,
+with the HTTP status that the same error has before a stream (when its code
+gives one), and the usage or the estimate.
 """
 
 from __future__ import annotations
@@ -75,6 +80,7 @@ from hagent_app.providers.config import (
     redact,
 )
 from hagent_app.providers.errors import (
+    QUOTA_CODES,
     BudgetExceededError,
     PriceUnknownError,
     ProviderHTTPError,
@@ -139,6 +145,13 @@ _DELTA_META = frozenset(
         "stop_sequence",
     }
 )
+# The last events of a Responses stream. Each has the usage in ``response``.
+_RESPONSE_ENDS = frozenset(
+    {"response.completed", "response.incomplete", "response.failed"}
+)
+# The HTTP status of an error with this code. The agent library of the default
+# agent reads an error event in the same way.
+_STREAM_STATUSES = {"context_length_exceeded": 400, **dict.fromkeys(QUOTA_CODES, 429)}
 MAX_ERROR_BYTES = 64 * 1024
 # A provider reply with one of these statuses can echo a part of the key.
 _AUTH_STATUSES = frozenset({401, 403})
@@ -294,6 +307,8 @@ class _Seen:
     # An Anthropic stream sent message_start but no message_delta yet: its
     # usage holds the input only, so it is not the usage of the call.
     partial: bool = False
+    # The error event of a stream.
+    error: Mapping[str, Any] | None = None
     # The UTF-8 bytes of the streamed output: the text, the thinking text
     # and the tool call arguments of each delta.
     output_bytes: int = 0
@@ -316,6 +331,7 @@ class _Seen:
         if isinstance(event, Mapping):
             for kind in _new_parts(family, event, self._part_keys):
                 self.parts[kind] = self.parts.get(kind, 0) + 1
+            self.error = _event_error(event) or self.error
         self.read(family, event)
 
     def stats(self) -> dict[str, Any]:
@@ -346,7 +362,7 @@ class _Seen:
         if family == "anthropic_messages":
             self._anthropic(body)
             return
-        if body.get("type") == "response.completed":
+        if body.get("type") in _RESPONSE_ENDS:
             body = body.get("response") or {}
         usage = body.get("usage") if isinstance(body, Mapping) else None
         if isinstance(usage, Mapping):
@@ -368,6 +384,32 @@ class _Seen:
             if isinstance(value, int) and not isinstance(value, bool):
                 self.anthropic[key] = value
         self.usage = anthropic_usage(self.anthropic)
+
+
+def _event_error(event: Mapping[str, Any]) -> Mapping[str, Any] | None:
+    """The error in a stream event, or ``None``."""
+    if event.get("type") == "response.failed":
+        response = event.get("response")
+        event = response if isinstance(response, Mapping) else {}
+        found = event.get("error")
+        return found if isinstance(found, Mapping) else {"message": "no cause"}
+    found = event.get("error")
+    if isinstance(found, Mapping):
+        return found
+    # The Responses API puts the code and the message into the event.
+    return event if event.get("type") == "error" else None
+
+
+def _stream_status(error: Mapping[str, Any]) -> int | None:
+    """The HTTP status that ``error`` has before a stream, when its code gives
+    it. OpenRouter sends the status as the code."""
+    for code in (error.get("code"), error.get("type")):
+        text = str(code)
+        if text in _STREAM_STATUSES:
+            return _STREAM_STATUSES[text]
+        if text.isascii() and text.isdigit() and 400 <= int(text) < 600:  # noqa: PLR2004 - the error statuses
+            return int(text)
+    return None
 
 
 def _new_parts(
@@ -505,11 +547,22 @@ class PreparedCall:
 
 
 class UpstreamError(ProviderHTTPError):
-    """The provider answered with an HTTP error. The meter records it as a
-    refusal for a 4xx status (``errors.provider_refused``)."""
+    """The provider answered with an HTTP error, or with an error event in an
+    open stream (``in_stream``). The meter records a 4xx status as a refusal,
+    but not in a stream: the provider read the input
+    (``errors.provider_refused``)."""
 
-    def __init__(self, status: int, text: str) -> None:
-        super().__init__(f"the provider returned HTTP {status}: {text}", status)
+    def __init__(
+        self, status: int | None, text: str, *, in_stream: bool = False
+    ) -> None:
+        start = (
+            "the provider sent an error"
+            if status is None
+            else f"the provider returned HTTP {status}"
+        )
+        where = " in the stream" if in_stream else ""
+        super().__init__(f"{start}{where}: {text}", status)
+        self.in_stream = in_stream
 
 
 class ModelRelay:
@@ -743,6 +796,11 @@ class ModelRelay:
             ):
                 await self._stream(family, response, out_headers, seen, writer, call)
                 self._complete(call, seen)
+                if seen.error is not None:
+                    text = redact(json_text.dumps(dict(seen.error)), self._keys)
+                    raise UpstreamError(
+                        _stream_status(seen.error), text[:500], in_stream=True
+                    )
             else:
                 call.stream = {"streamed": False}
                 raw = await response.aread()
@@ -777,7 +835,9 @@ class ModelRelay:
         text = redact(raw.decode("utf-8", "replace"), self._keys)
         if status in _AUTH_STATUSES:
             # The body can hold a part of the key (for example "sk-...abcd").
-            message = f"the provider refused the key of the app (HTTP {status})"
+            message = (
+                f"the provider refused the key or the access of the app (HTTP {status})"
+            )
             body: Any = family_error(family, "upstream_error", message)
             status = 502
             headers.pop("content-type", None)

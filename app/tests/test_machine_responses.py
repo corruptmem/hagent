@@ -26,7 +26,14 @@ from test_machine_chat import Env as ChatEnv
 # These names are fixtures.
 from test_machine_chat import env as chat_env  # noqa: F401
 from test_machine_default_agent import _agent, _until, python  # noqa: F401
-from test_machine_models import Env, Upstream, _json, make_env  # noqa: F401
+from test_machine_models import (  # noqa: F401
+    ANTHROPIC_MODEL,
+    KEYS,
+    Env,
+    Upstream,
+    _json,
+    make_env,
+)
 from test_machine_traces import Env as TraceEnv
 from test_machine_traces import env  # noqa: F401
 
@@ -167,10 +174,6 @@ async def test_the_output_limit_of_a_responses_call_sets_its_reservation(
     assert none - small == pytest.approx(output(3000) - output(100), rel=0.01)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="the relay reads no usage from response.incomplete (providers/relay.py)",
-)
 async def test_a_responses_stream_that_hits_its_output_limit_has_its_real_cost(
     make_env: Callable[..., Awaitable[Env]],
 ) -> None:
@@ -183,7 +186,33 @@ async def test_a_responses_stream_that_hits_its_output_limit_has_its_real_cost(
     env.upstream.reply = lambda _r: _stream(body, end="response.incomplete")
     await _reserved(env, stream=True, max_output_tokens=50)
     [row] = await env.rows()
+    assert (row["status"], row["error"]) == ("ok", None)
     assert (row["cost_source"], row["output_tokens"]) == ("price_table", 50)
+    assert (row["input_tokens"], row["cache_read_tokens"]) == (1000, 600)
+
+
+async def test_a_failed_responses_stream_has_its_real_cost_and_its_error(
+    make_env: Callable[..., Awaitable[Env]],
+) -> None:
+    env = await make_env()
+    error = {"code": "server_error", "message": "The model stopped"}
+    body = _answer(_text("Cut"), status="failed", error=error)
+    env.upstream.reply = lambda _r: _stream(body, end="response.failed")
+    await _reserved(env, stream=True)
+    [row] = await env.rows()
+    assert (row["cost_source"], row["output_tokens"]) == ("price_table", 50)
+    assert row["status"] == "error"
+    assert row["error"].startswith(
+        "UpstreamError: the provider sent an error in the stream: "
+    )
+    assert "The model stopped" in row["error"]
+
+    # With no usage, the call has an estimate: the provider read the input.
+    body["usage"] = None
+    await _reserved(env, stream=True)
+    row = (await env.rows())[-1]
+    assert (row["status"], row["cost_source"]) == ("error", "estimated")
+    assert row["cost_pusd"] > 0
 
 
 # ------------------------------------------------------------ the problems
@@ -347,6 +376,76 @@ async def test_the_default_agent_knows_the_budget_of_hagent(calls: Calls) -> Non
     assert reply["error"]["message"].startswith(start)
 
 
+TOO_LONG = {"code": "context_length_exceeded", "message": "Too long"}
+NO_QUOTA = {"code": "insufficient_quota", "message": "Buy more"}
+STREAM_ERRORS: list[tuple[str, dict[str, Any], str | None]] = [
+    (PATH, {"type": "error", **TOO_LONG}, "(HTTP 400): Too long"),
+    (
+        PATH,
+        {"type": "response.failed", "response": {"error": NO_QUOTA}},
+        "(HTTP 429). This is not a budget of hagent: Buy more",
+    ),
+    (
+        "/llm/openai/v1/chat/completions",
+        {"error": {"code": 402, "message": "Buy more"}},
+        "(HTTP 402). This is not a budget of hagent: Buy more",
+    ),
+    # These errors pass, or no status is known.
+    (PATH, {"type": "error", "code": "server_error", "message": "x"}, None),
+    (
+        "/llm/openai/v1/chat/completions",
+        {"error": {"code": 502, "message": "x"}},
+        None,
+    ),
+]
+
+
+@pytest.mark.parametrize(("path", "event", "cause"), STREAM_ERRORS)
+async def test_an_error_inside_a_stream_is_in_the_records(
+    calls: Calls, path: str, event: dict[str, Any], cause: str | None
+) -> None:
+    env, upstream, _ = calls
+    agent = await env.machine_agent()
+    text = f"data: {json.dumps(event)}\n\n"
+    headers = {"content-type": "text/event-stream"}
+    upstream.reply = lambda _r: httpx2.Response(
+        200, content=text.encode(), headers=headers
+    )
+    body = {"model": _key(agent), "input": "Hi", "messages": [], "stream": True}
+    assert (await env.call(agent.id, "POST", path, body))[0] == 200
+    rows = await env.ctx.db.run(
+        lambda c: c.execute("SELECT * FROM provider_calls").fetchall()
+    )
+    (row,) = rows
+    assert (row["status"], row["cost_source"]) == ("error", "estimated")
+    assert " in the stream: " in row["error"]
+    problems = (await _problems(env, agent.id))["problems"]
+    if cause is None:
+        assert problems == []
+    else:
+        assert problems[0]["message"].endswith(cause)
+
+
+async def test_an_error_inside_an_anthropic_stream_is_in_the_records(
+    make_env: Callable[..., Awaitable[Env]],
+) -> None:
+    env = await make_env(anthropic_api_key=KEYS[2])
+    error = {"type": "overloaded_error", "message": "Overloaded"}
+    text = f"event: error\ndata: {json.dumps({'type': 'error', 'error': error})}\n\n"
+    headers = {"content-type": "text/event-stream"}
+    env.upstream.reply = lambda _r: httpx2.Response(
+        200, content=text.encode(), headers=headers
+    )
+    body = {"model": ANTHROPIC_MODEL, "max_tokens": 9, "messages": []}
+    path = "/llm/anthropic/v1/messages"
+    status, raw, _ = await env.call("POST", path, {**body, "stream": True})
+    assert (status, raw.decode()) == (200, text)
+    [row] = await env.rows()
+    assert (row["status"], row["cost_source"]) == ("error", "estimated")
+    assert "in the stream: " in row["error"]
+    assert "Overloaded" in row["error"]
+
+
 # ------------------------------------------ which refused call is a problem
 
 
@@ -471,10 +570,10 @@ async def test_a_refused_key_never_shows_the_key(calls: Calls) -> None:
     status, reply = await env.call(agent.id, "POST", PATH, body)
     # The default agent knows the problem by this text (its ``KEY_REFUSED``).
     models = Path(__file__).parents[2] / "machine-agent/src/hagent_agent/models.py"
-    text = reply["error"]["message"].partition(" (HTTP")[0]
     assert status == 502
     source = models.read_text()
-    assert f'KEY_REFUSED = "{text}"' in source
+    (start,) = re.findall(r'^KEY_REFUSED = "(.*)"$', source, re.M)
+    assert reply["error"]["message"].startswith(start)
     assert f"REFUSED = frozenset({{{', '.join(map(str, sorted(REFUSED)))}}})" in source
     (problem,) = (await _problems(env, agent.id))["problems"]
     assert problem["message"] == (

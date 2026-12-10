@@ -21,24 +21,16 @@ from dataclasses import asdict, dataclass
 from datetime import date, datetime, timedelta
 from typing import Any
 
-from hagent_app.providers.errors import IN_FLIGHT_REASON
+from hagent_app.providers.errors import IN_FLIGHT_REASON, QUOTA_CODES
 from hagent_app.providers.meter import SpentBudget
 
 # The statuses of a call that fails again in the same way. 408 and 429 pass,
 # and so does a 5xx. The default agent has the same list
 # (``machine-agent/src/hagent_agent/models.py``). An account with no credit
-# gives 402, or 429 with one of these codes.
+# gives 402, or 429 with one of ``QUOTA_CODES``.
 REFUSED = frozenset({400, 401, 403, 404, 413, 422})
 PAYMENT_REQUIRED = 402
 TOO_MANY = 429
-QUOTA_CODES = (
-    "insufficient_quota",
-    "billing_hard_limit_reached",
-    "credit_balance_exhausted",
-    "organization_spend_limit_exceeded",
-    "project_spend_limit_exceeded",
-    "organization_usage_limit_exceeded",
-)
 # These replies can hold a part of the key, so their text stays out.
 KEY_REFUSED = frozenset({401, 403})
 # The age of the last call that the app still shows.
@@ -48,7 +40,9 @@ DAYS = 7
 WAITING_AGE = timedelta(minutes=30)
 MAX_MESSAGE = 500
 # The error of a refused call in ``provider_calls`` (``relay.UpstreamError``).
-_ERROR = re.compile(r"UpstreamError: the provider returned HTTP (\d{3}): (.*)", re.S)
+_ERROR = re.compile(
+    r"UpstreamError: the provider returned HTTP (\d{3})(?: in the stream)?: (.*)", re.S
+)
 # Two texts of a JSON error body that the meter cut.
 _TEXT = r'\s*:\s*"((?:[^"\\]|\\u[0-9a-fA-F]{4}|\\[^u])*)'
 _MESSAGE = re.compile(r'"message"' + _TEXT)

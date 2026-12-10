@@ -305,7 +305,7 @@ async def test_a_change_between_openai_models_keeps_the_history(
         (401, "no", True),
         (403, "no price is known for openai/x", True),
         (404, "no such model", True),
-        (502, f"{KEY_REFUSED} (HTTP 401)", True),
+        (502, f"{KEY_REFUSED}or the access of the app (HTTP 401)", True),
         (402, "daily budget of agent a is spent: 0.50 USD", False),
         (402, "Insufficient credits", True),
         (408, "no", False),
