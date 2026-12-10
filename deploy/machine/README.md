@@ -153,6 +153,9 @@ When Incus stops or restarts after the app start:
   hagent`): the app then starts each enabled machine at once.
 - When Incus was down at the app start, the machine harness stays
   unavailable. Restart the app when Incus answers again.
+- When Incus answered at the app start but had not mounted the pool yet,
+  the app does not see the pool. Each export of a version then answers
+  `export_unavailable`. Restart the app.
 
 If you set `incus_socket`, `pool` or `pool_dir`, or change `root_dir`,
 change the drop-in to the same paths.

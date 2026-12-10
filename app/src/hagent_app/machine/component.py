@@ -575,8 +575,8 @@ class MachineComponent:
 
     async def _qgroup_watch(self) -> None:
         """Read the result of the host qgroup check and log a problem. The
-        app container has no btrfs tools and no pool mount, so a timer on
-        the host runs the check and the rescan (deploy/machine)."""
+        app container has no btrfs tools and only a read-only pool mount, so
+        a timer on the host runs the check and the rescan (deploy/machine)."""
         if self._config is None:
             return
         path = Path(self._config.root_dir) / QGROUP_STATUS

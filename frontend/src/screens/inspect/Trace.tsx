@@ -485,6 +485,7 @@ const PATH_WORDS: Record<string, string> = {
   fallback: "fallback",
   code: "code",
   conversation: "conversation turn",
+  machine: "machine agent run",
 };
 
 /** The words of the path of a trace. */
