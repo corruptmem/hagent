@@ -64,7 +64,9 @@ This record gives the rules that follow, and the migration.
   as a match.
 - A store name is unique in its type, not in the installation.
 - The operator can change the type of a store while no live agent attaches
-  it. A private store and a built-in store keep their type.
+  it. A private store and a built-in store keep their type. If the new type
+  has another model, the app first shows the estimate and asks for the
+  confirmation of section 3.
 
 ### 2. One rule, applied at two places
 
@@ -92,6 +94,10 @@ in `agents/store.py`. Two places call it:
 
 - Each type with stores has an embedding model setting, or none. With none,
   its search uses keywords only.
+- The options `knowledge.embedding_provider`, `knowledge.embedding_model` and
+  `knowledge.embedding_dimensions` give the default of each type. The default
+  of `embedding_model` is empty, so a new install searches with keywords
+  only. A model that the operator selects for a type replaces the default.
 - Each type has its own embedding queue. A spent budget, a missing key or a
   provider error of one type does not stop the other type.
 - The queue of a type holds the passages of its stores, the history
@@ -174,7 +180,8 @@ the database as it was.
 | Reference store | One for each type. The existing ID goes to `code`, and `pipeline` gets a second fixed ID |
 
 A live agent can be turned off. An attachment of a machine agent does not
-count, and the migration removes it.
+count. The migration removes it and keeps it in the backup table, because no
+part of the machine harness reads it.
 
 **A store of two types:**
 
@@ -186,10 +193,10 @@ count, and the migration removes it.
   rewrite an ID in the code of an agent. The pipeline agents get the copy.
   The migration puts the new ID into their definition versions and rule
   versions.
-- Exception: a private store stays with its pipeline owner. The code agents
-  then get the copy, and the app writes the new ID into `[core]`. Code that
-  holds the old ID fails with `store_not_attached`. The app logs each such
-  agent.
+- The same rule applies to the private store of a pipeline agent that a code
+  agent attaches. The copy becomes the private store of the pipeline agent.
+  The original becomes a shared store of the code type. So no definition and
+  no file of a code agent changes.
 - **The two copies do not stay equal.** After the migration, a pipeline
   agent does not see what a code agent writes, and the reverse. This follows
   from the decision that no store is shared. The Knowledge screen shows a
@@ -205,9 +212,10 @@ count, and the migration removes it.
 - A call of no agent from before the migration has no type. It counts for
   no budget after the update. This affects the day of the update only.
 
-**Agent repositories:** the normal sync writes the changed `[core]` into
-`agent.toml`. An agent that restores an old commit can bring back an old
-store ID. `_check_stores` then refuses the change.
+**Agent repositories:** the migration changes no attachment of a code agent,
+so `[core]` in `agent.toml` stays the same. The store IDs in old commits stay
+valid too. An ID of a store that now has the type `pipeline` is the
+exception: `_check_stores` refuses a `[core]` that brings it back.
 
 ### 6. The revert
 

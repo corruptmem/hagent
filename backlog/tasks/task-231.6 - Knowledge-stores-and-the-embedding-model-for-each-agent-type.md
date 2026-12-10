@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-10 06:16'
-updated_date: '2026-12-10 21:08'
+updated_date: '2026-12-10 21:11'
 labels:
   - app
   - knowledge
@@ -43,9 +43,10 @@ Each commit keeps the touched tests green. Run only the touched tests, through s
    - knowledge_stores.agent_kind (nullable; the migration sets each row). The unique name index becomes (agent_kind, name).
    - provider_calls.harness and budget_reservations.harness (nullable, only for a call with no agent).
    - One backup table (tbl, row_key, old, new), as in code_job_models.
-   - Steps: type of each store; copy of a store of two types (items, sections, versions, passages; new ID from randomblob); second reference store ID; new IDs in agent_versions, agents.builtin_definition and rule_versions (check rule_trials and the backtest tables too); machine attachments out; charge_agent_id NULL where the agent is of another type than the store; rows <kind>.embedding_model and <kind>.embedded_model in knowledge_settings from the old row, which stays; no_agent_daily_budget_usd to the backup.
+   - Steps: type of each store; copy of a store of two types (items, sections, versions, passages). The new store ID is lower(hex(randomblob(16))), because StoreId takes lower case only. A temporary table maps the old item IDs to the new ones for the sections. The copy of a private store: insert it with private = 0, clear private and owner_agent_id on the original, then set both on the copy; second reference store ID; new IDs in agent_versions, agents.builtin_definition, pipeline_versions.config and rule_versions of pipeline agents only (a text replacement of the ID; check the backtest tables too); machine attachments out; charge_agent_id NULL where the agent is of another type than the store; rows <kind>.embedding_model and <kind>.embedded_model in knowledge_settings from the old row, which stays; no_agent_daily_budget_usd to the backup.
+   - Order of the revert: put the old IDs back and remove the second reference store; give duplicate names a suffix; drop the name index for each type; drop the new columns; create the global name index. A column with an index cannot go.
    - With no stored model row, write no new row: the option default applies to each type.
-   - Tests (new test_migration_knowledge_store_types.py): each row of the ADR table; a disabled agent; a private store that a code agent attaches; two copied stores in one definition; equal counts of items, versions, sections and passages; no passage without a vector after the migration; full-text search finds the copy; the revert, also after edits, with name conflicts, and with another model (the older model row becomes null).
+   - Tests (new test_migration_knowledge_store_types.py): each row of the ADR table; a disabled agent; a private store that a code agent attaches (the pipeline owner has the copy as its private store, and no code definition changes); two copied stores in one definition; equal counts of items, versions, sections and passages; no passage without a vector after the migration; full-text search finds the copy; the revert, also after edits, with name conflicts, and with another model (the older model row becomes null).
 
 2. Feature and scope check.
    - harness/descriptor.py: Feature.KNOWLEDGE_STORES. harness/kinds.py: pipeline and code.
@@ -53,7 +54,7 @@ Each commit keeps the touched tests green. Run only the touched tests, through s
    - knowledge/service.py: the type on StoreInfo, create, names, the built-in sync, and the rule in each method for an agent. tools/stores.py, knowledge/component.py (_ToolsStore), tools/store_tools.py, tools/workspace_tools.py, pipeline/rules and pipeline/turns/prompt.py: pass the type of the calling agent.
    - manage/reader.py, manage/writer.py, tools/manage.py, tools/manage_change.py: only stores of the type of the calling agent. Check again at apply, not only at plan.
    - builtin/reference.py, builtin/component.py: one reference store for each type.
-   - Change of the type of a store with no live agent: one write transaction with the attachment check. It clears charge_agent_id of agents of the other type.
+   - Change of the type of a store with no live agent: one write transaction with the attachment check. It clears charge_agent_id of agents of the other type. With another model it needs the confirmed estimate (step 6).
    - Tests: for each definition path (create, edit, copy, restore, reset, sub-agent, manage, accepted [core], harness request, draft) a refused attachment. For each tool (knowledge.*, workspace.save_to_store, rule store file, manage.list_stores, list_items, read_item, read_text, search_knowledge, create_store, update_store, write_file) a spy store proves that an out-of-type call never reaches the store. A store with no type is refused.
 
 3. Payer.
