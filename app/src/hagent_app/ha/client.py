@@ -37,6 +37,8 @@ from typing import Any
 
 import aiohttp
 
+from hagent_app import json_text
+
 _LOG = logging.getLogger(__name__)
 
 type Event = dict[str, Any]
@@ -205,11 +207,14 @@ class HAClient:
             msg = "not connected to HA"
             raise HAConnectionError(msg)
         msg_id = self._next_id
-        # ASCII: one character is one byte.
-        text = json.dumps({**message, "id": msg_id})
-        if len(text) >= MAX_MESSAGE_BYTES:
+        # Not ASCII: DEL becomes 6 bytes there, so 4 MiB of an agent stopped the
+        # event loop for 60 ms and then passed the limit (TASK-210.35).
+        data = json_text.encode(
+            json.dumps({**message, "id": msg_id}, ensure_ascii=False)
+        )
+        if len(data) >= MAX_MESSAGE_BYTES:
             msg = (
-                f"the command has {len(text)} bytes for HA;"
+                f"the command has {len(data)} bytes for HA;"
                 f" HA reads less than {MAX_MESSAGE_BYTES}"
             )
             raise HATooLargeError(msg)
@@ -217,7 +222,7 @@ class HAClient:
         future: asyncio.Future[Any] = asyncio.get_running_loop().create_future()
         self._pending[msg_id] = future
         try:
-            await ws.send_str(text)
+            await ws.send_frame(data, aiohttp.WSMsgType.TEXT)
             async with asyncio.timeout(self._timeout):
                 return await future
         except (aiohttp.ClientError, ConnectionError) as err:

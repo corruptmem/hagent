@@ -2061,7 +2061,7 @@ reports an error. The outer shell reads the state after a stop error.
 | Wait for the next part of a request body | 30 s | channel server | `bad_request` |
 | Held bodies of one agent (section 18.6) | Half of the limit for all agents, for all its requests and WebSockets together. Also half for the model calls, and a quarter for all other requests. With 512 MiB: 256, 256 and 128 MiB. One request alone always fits. | channel server, MCP client of the app | `rate_limited` |
 | Held bodies of all agents together (section 18.6) | 128 to 512 MiB, from the memory of the host (`machine.held_mib` sets another value). A request that holds at most 64 KiB always fits, and so does one that is alone in the app. | channel server, MCP client of the app | `rate_limited`; `agent_error` for an `mcp` answer; a trace request is dropped with a `200` |
-| One command to HA | less than 4 MiB of ASCII JSON, for each harness | HA client of the app | `too_large` |
+| One command to HA | less than 4 MiB of UTF-8 JSON, for each harness | HA client of the app | `too_large` |
 | Model calls running at the same time | 16 | channel server | `rate_limited` |
 | HA calls | 600 in 60 s | channel server | `rate_limited` |
 | HA WebSocket connections | 16 | channel server | `rate_limited` |
@@ -3201,9 +3201,9 @@ option for each one:
   trace of 21.8 MiB raised the memory by 32 MiB (measured). The parse needed
   589 MiB for it. One answer is made at a time.
 - **Model paths.** A body of `/llm/` has the same limits for its values and
-  its depth: `bad_request` in the error shape of the family. The parse runs
-  in a worker thread. "Memory of the JSON bodies" below gives the limits of
-  all channel paths.
+  its depth: `bad_request` in the error shape of the family. The JSON worker
+  parses a body above 16 KiB ("JSON worker" below). "Memory of the JSON bodies"
+  below gives the limits of all channel paths.
 - **Memory of the JSON bodies (TASK-210.31).** `machine/bodies.py` reads the
   JSON body of each channel path, except `/otel/`. It counts the values and
   the depth before the parse. Each agent has two counts of held bytes: one
@@ -3220,15 +3220,13 @@ option for each one:
     parsed text counts 4 times, so this is a text of at most 16 KiB. So the
     small requests of an agent pass while its model calls or other agents fill
     the count.
-  - Half of the Total is enough for the largest model call when the Total is
-    512 MiB. The worst call has 32 MiB of DEL and 1,000,000 values. It counts
-    with 208 MiB (see the dump below).
-  - With a smaller Total, the worst call is larger than the share. It still
-    passes when the agent has no other large request open. The open WebSockets
-    of the agent do not count as other requests for this rule. Another agent
-    with a large request or an open WebSocket can stop the worst call. A call
-    with text that does not grow needs at most 48 MiB. It fits the share of the
-    smallest default (64 MiB).
+  - The largest model call has 32 MiB of text and 1,000,000 values. It counts
+    with at most 48 MiB (see the dump below). It fits the share of the smallest
+    default (64 MiB). Before TASK-210.35, it counted with 208 MiB.
+  - With a smaller `machine.held_mib`, the largest call is larger than the
+    share. It still passes when the agent has no other large request open. The
+    open WebSockets of the agent do not count as other requests for this rule.
+    Another agent with a large request or an open WebSocket can stop it.
   - An upload ends with `bad_request` after 30 s with no new part. Before, its
     bytes counted until the agent closed the connection. An agent that sends
     one byte in each 30 s can still hold its share.
@@ -3244,11 +3242,14 @@ option for each one:
   - A model call takes its slot before the app reads the body. The app checks
     the call and writes the bytes for the provider. Then it drops the parsed
     body. An open call counts with the bytes for the provider.
-  - The app writes ASCII JSON for the provider. The character DEL has 1 byte
-    in the body and 6 bytes after the dump. An emoji grows 3 times. So the app
-    calculates the size after the dump from the text, and counts it before the
-    dump. The calculated size is never too small. It is at most 16 bytes too
-    large for each value, except when the text has escapes that become shorter.
+  - The app writes UTF-8 JSON for the provider. In this form, a character never
+    needs more bytes than in the body. Only a number and the space after a comma
+    or a colon can grow, by at most 16 bytes for each value. So the app counts
+    the size of the body plus 16 bytes for each value before the dump. A lone
+    surrogate is not valid in UTF-8. It becomes its JSON escape.
+  - The budget reservation still uses the size in ASCII JSON, where DEL has 6
+    bytes and an emoji has 12. So the reservation is the same as before
+    TASK-210.35.
   - `/otel/` has its own limit: the app reads one body of an agent at a time.
 
   A refusal has the error shape of its path. The HA WebSocket sends a result
@@ -3261,10 +3262,10 @@ option for each one:
   closes a WebSocket connection that gets a larger message. So the app could
   never send a larger service call to HA.
 
-  A text of 4 MiB on the channel can have 24 MiB for HA (DEL). Before, such a
-  call closed the HA connection of all agents. `HAClient.command` now makes the
-  text first. At 4 MiB or more, it sends nothing and raises
-  `HATooLargeError`. The channel and the tool executor answer `too_large`, so
+  A body just below 4 MiB can have more than 4 MiB for HA, because the app adds
+  fields. Before, such a call closed the HA connection of all agents.
+  `HAClient.command` now makes the text first, as UTF-8 JSON. At 4 MiB or more,
+  it sends nothing and raises `HATooLargeError`. The channel and the tool executor answer `too_large`, so
   a code agent and a pipeline get the same code.
 
   All agents share one HA connection, and the client subscribes again after
@@ -3349,12 +3350,8 @@ option for each one:
   open requests could hold 8 GB of unparsed bodies (calculated, not
   measured).
 
-  One string still stops the event loop for the time of its parse or its
-  dump, because Python holds the interpreter lock for one string. The longest
-  measured stop for one string is 0.68 s, for 31 MiB of DEL. This is a
-  known limit: the stop delays the events of all agents. TASK-210.35 will fix
-  it. One large text of the app is in the parse at a time, so the stops of many
-  agents do not add up in one stop.
+  The tables above show the state of TASK-210.31. TASK-210.35 changed the model
+  calls: "JSON worker" below has the new values.
 
   aiohttp gives no count of the bytes of an unfinished WebSocket message. So
   each open HA WebSocket holds 4 MiB, the size of one message, in the share of
@@ -3363,9 +3360,10 @@ option for each one:
 
   These parts are not in the count:
 
-  - The body in the parse or in the dump, with its copies. One exists at a
-    time. It needs at most about 400 MiB for a short time (measured: 406 MiB for
-    one call with DEL).
+  - The parsed body of a model call and its copies in the JSON worker. One exists
+    at a time. The peak for one call is 406 MiB, with its buffers (measured:
+    31 MiB of ASCII text and one emoji, because Python then needs 4 bytes for
+    each character).
   - The spare memory of the buffers. 128 unfinished WebSocket messages count as
     512 MiB and need 766 MiB (measured).
   - The part of an SSE event that did not arrive in full: at most 8 MiB for each
@@ -3379,6 +3377,151 @@ option for each one:
   The measurements above used a Total of 512 MiB and no share limit. The largest
   measured use is 891 MiB, for 3 agents with the mix. No measurement exists for
   a host with 2 GiB.
+- **JSON worker (TASK-210.35).** Python holds the interpreter lock for the parse
+  or the dump of one string. So a body of 31 MiB stopped the event loop for up to
+  0.5 s, and the events of all agents waited. The JSON worker
+  (`machine/json_worker.py`) now does this work for each model body above
+  16 KiB. The worker is a **sub-interpreter**: a second Python interpreter in the
+  same process, with its own interpreter lock. The rules:
+  - **Steps.** The step `read` counts and parses the body. It returns only small
+    values: the model, the output limit, `stream`, the count of the values and
+    the names of the OpenRouter fallback fields. The app then checks the key, the
+    model and the fallback fields, as before. The step `write` applies the
+    changes of the app and writes the bytes. `json_body.py` has the code of both
+    steps, and a small body uses the same code in the app.
+  - **Buffers.** The app owns the body and the output. The worker gets a
+    `memoryview` of each one. A `memoryview` gives access to the memory of
+    another object with no copy. The worker releases both views before it
+    answers, also after an error. The app never has a view of memory of the
+    worker, so the app can close the worker at any time. Nobody writes to a
+    buffer after the hand-over.
+  - **Maps.** The output is an anonymous memory map with the largest possible
+    size. The kernel gives a page only when the worker writes to it. A body above
+    4 MiB arrives in a map too. Before, the buffer copied itself when it grew
+    above about 28 MiB, and that stopped the event loop for up to 52 ms. The move
+    of 4 MiB into the map needs 3 ms. A command has at most 4 MiB, so it never
+    uses a map: the receive of 4 MiB needs 0.1 ms without it and 2.5 ms with it.
+  - **HTTP client.** It gets the output in parts of 256 KiB, so the TLS code
+    encrypts one part at a time. The event loop runs between two parts. Each part
+    is one small copy.
+  - **Line.** The worker does one body at a time, in the line of the Total.
+  - **Cancel and timeout.** The running step cannot stop. The request waits for
+    its end, and keeps its held bytes and its place in the line until then. So
+    an agent that closes its connections cannot get more memory.
+  - **Failure.** A Python error in the worker, also a lack of memory
+    (`MemoryError`), fails only its own request with `upstream_error`. The app
+    closes the interpreter and starts a new one for the next request. The
+    interpreter can also give no answer when it has no memory. This counts as an
+    error. An error of the cleanup goes only to the log, so the agent gets the
+    first error.
+  - **Failed start.** When the interpreter does not start, or cannot import
+    `json_body`, the app writes one warning to the log. The same steps then run on
+    the thread of the worker, but in the interpreter of the app. So the large
+    model calls still work, and a large string stops the event loop as before
+    TASK-210.35. The app tries the start again only after its own next start.
+  - **No time limit.** A step has no time limit. A step that never ends keeps the
+    line, and then no agent can send a body above 16 KiB until the app process
+    ends. No known body does this.
+  - **Crash risk.** The worker shares the process with the app. A crash in C code
+    stops the app, for all agents. The lead accepts this risk. The app already ran
+    the C code of `json` and `re` in its process. The new part is the
+    sub-interpreter code of CPython 3.14, which is young. The probes of the review
+    ran more than 6,000 bodies in it with no crash. The kernel also stops the full
+    app when the host has no memory. A worker process would avoid both. In the
+    first comparison it delayed the timer by 28 to 50 ms for base64, and the
+    sub-interpreter by 3 to 4 ms.
+  - **Imports.** The worker imports only the standard library, `json_text` and
+    `json_body`. Some compiled modules do not load in a sub-interpreter, for
+    example `pydantic_core` and the protobuf module.
+  - **Image.** The HA app and the standalone install use the same image. The
+    worker ran with CPython 3.14.8 in a Debian trixie container, with the default
+    seccomp profile of Docker, a read-only root and no capabilities. No test ran
+    in the full image or with the AppArmor profile.
+
+  The limit of 16 KiB comes from a measurement. The worst body of 16 KiB (empty
+  lists) stops the event loop for 3.3 ms in the app. The worker adds 0.3 to
+  0.6 ms to each request, so a small body stays in the app.
+
+  Measured on the development host over the UNIX socket. One agent sends the body
+  of the row again and again, for 5 to 40 s. The provider is a local HTTP server.
+  "Delay" is the delay of a timer of 1 ms in the event loop. "Call" is the time
+  of `GET /self` of another agent, which starts every 5 ms. Both show the median
+  and the maximum. "More" is the peak memory minus the memory before:
+
+  | Body | Delay before | Delay after | Call before | Call after | More after |
+  |---|---|---|---|---|---|
+  | No hostile agent | 0.1 / 1.4 ms | 0.1 / 1.0 ms | 0.6 / 3.6 ms | 0.6 / 1.4 ms | 1 MiB |
+  | 31 MiB of base64 | 5.2 / 75 ms | 0.1 / 7.9 ms | 6.2 / 70 ms | 0.8 / 6.9 ms | 126 MiB |
+  | 31 MiB of DEL | 0.5 / 520 ms | 0.1 / 9.1 ms | 1.0 / 408 ms | 0.8 / 9.5 ms | 126 MiB |
+  | 31 MiB of control characters | 5.0 / 70 ms | 0.1 / 8.3 ms | 11 / 72 ms | 0.7 / 8.5 ms | 129 MiB |
+  | The same with one emoji | 4.9 / 183 ms | 0.1 / 8.5 ms | 5.9 / 184 ms | 0.8 / 6.5 ms | 281 MiB |
+  | 31 MiB of ASCII text with one emoji | 4.6 / 215 ms | 0.1 / 7.8 ms | 6.1 / 224 ms | 0.7 / 8.0 ms | 406 MiB |
+  | 31 MiB of emoji | 0.6 / 255 ms | 0.1 / 7.5 ms | 1.4 / 252 ms | 0.6 / 6.7 ms | 95 MiB |
+  | 31 MiB of lone surrogates | 4.8 / 136 ms | 0.1 / 7.4 ms | 5.9 / 138 ms | 0.6 / 7.7 ms | 76 MiB |
+  | 990,000 empty lists | 5.2 / 143 ms | 0.1 / 2.1 ms | 5.9 / 150 ms | 0.5 / 2.1 ms | 78 MiB |
+  | 990,000 numbers `1e15` | 5.1 / 145 ms | 0.1 / 5.4 ms | 5.9 / 84 ms | 0.5 / 5.4 ms | 68 MiB |
+  | 990,000 strings of 28 bytes | 4.9 / 113 ms | 0.1 / 25 ms | 5.9 / 208 ms | 0.6 / 26 ms | 170 MiB |
+  | 490,000 keys | 5.2 / 258 ms | 0.1 / 2.4 ms | 5.9 / 259 ms | 0.6 / 2.5 ms | 84 MiB |
+  | 990,000 numbers `1.2345678901234567e-300` | 5.3 / 1,527 ms | 0.1 / 5.3 ms | not measured | 0.6 / 5.3 ms | 91 MiB |
+  | The same with one `1e999` | 5.3 / 1,662 ms | 0.1 / 5.7 ms | not measured | 0.7 / 5.4 ms | 93 MiB |
+  | 4 calls at a time, 4 MiB of base64 | 14 / 38 ms | 0.2 / 2.2 ms | 26 / 45 ms | 0.7 / 2.3 ms | 30 MiB |
+  | 4 calls at a time, 31 MiB of DEL, TLS | not measured | 0.1 / 7.1 ms | not measured | 0.6 / 7.9 ms | 219 MiB |
+  | 4 calls at a time, ASCII text with one emoji, TLS | not measured | 0.1 / 7.8 ms | not measured | 0.7 / 7.9 ms | 497 MiB |
+
+  The memory after 81 calls with DEL is the same as after 12 calls. The probe
+  sends one small call before it measures: the first call of the app imports
+  modules, and the garbage collector then stops the app one time for 65 ms.
+
+  One body with the last two kinds of numbers needs 2.5 to 4 s in the worker. The
+  large bodies of the other agents wait for this time, as before TASK-210.35.
+
+  **Targets.** They are for the longest delay on the development host:
+
+  - Model bodies and traces: at most 50 ms.
+  - HA commands and messages of up to 4 MiB: at most 100 ms. The app needs the
+    values of these bodies, so the worker cannot keep them.
+
+  **Traces.** The protobuf library looks for lone surrogates with one search of
+  each full text. The search of 8 MiB held the lock for 210 ms. The library does
+  not load in a sub-interpreter. So `machine/otlp.py` takes each text of more than
+  65,536 characters out of the JSON before the protobuf parse. A token stays in
+  its place. After the parse, the app sets the text in the place of the token. The
+  app checks for lone surrogates with the UTF-8 encoder, which needs 5 ms for
+  8 MiB. The result is the same as before. The probe decoded 26 forms of a
+  request, one request at a time. The longest delay fell from 239 to 21 ms for the
+  long texts. It is 45 ms for 490,000 empty events.
+
+  The other paths do not use the worker. "After" is the state after the review
+  fixes. It has the median of the first run and the maximum of all runs:
+
+  | Requests | Runs | Delay before | Delay after | Call after | Cause |
+  |---|---|---|---|---|---|
+  | `/otel/`, JSON text with 8 MiB of DEL | 5 | 5.6 / 243 ms | 5.6 / 57 ms | 13 / 80 ms | See below. The maximum of one run was 47 to 57 ms. |
+  | `/otel/`, JSON text with 8 MiB of ASCII | 2 | not measured | 3.0 / 51 ms | 6.8 / 52 ms | The same. |
+  | `/otel/`, JSON with 489,000 empty events | 2 | not measured | 5.3 / 61 ms | 11 / 59 ms | A garbage collection of the full app. |
+  | 16 HA calls at a time, 99,000 empty lists | 4 | 5.6 / 72 ms | 7.1 / 129 ms | 11 / 136 ms | The values must be in the app. They start a garbage collection of the full app (70 to 123 ms). |
+  | 4 HA calls at a time, 4 MiB of DEL | 3 | 30 / 73 ms | 19 / 60 ms | 24 / 91 ms | The parse and the dump of a text of 4 MiB, some calls in a row. |
+  | 4 HA calls at a time, 4 MiB of base64 | 3 | 16 / 47 ms | 20 / 55 ms | 23 / 69 ms | The same. |
+  | 4 calls of `/messages` at a time, 4 MiB of DEL | 3 | 6.9 / 40 ms | 9.6 / 59 ms | 8.0 / 70 ms | The parse. |
+  | 8 HA WebSockets, 4 MiB of DEL | 4 | not measured | 29 / 63 ms | 46 / 119 ms | The parse and the dump. |
+
+  The delay meets the target for the model bodies, for the messages and for the HA
+  commands with a long text. Two kinds of requests do not meet it in each run:
+
+  - **HA calls with 99,000 values.** The maximum of one run was 78, 87, 93 and
+    129 ms. The cause is one garbage collection of the full app. This change does
+    not touch the parse of these calls.
+  - **JSON traces**, when one agent sends them again and again. Text passes the
+    target by up to 7 ms, and empty events pass it by up to 11 ms. The cause for
+    the text is the switch interval of Python. A thread that computes gives the
+    lock to the event loop after 5 ms, and one turn of the event loop can ask for
+    the lock several times. With an interval of 1 ms, the same probe gave 19 to
+    32 ms (4 runs). This setting changes the full app, so TASK-210.35 does not
+    change it. The env file of each machine sets protobuf, so only an agent that
+    selects JSON can cause this delay.
+
+  The probe of the HA calls has no audit row and no scope check, so a real call
+  needs more time.
 - **WebSocket.** The HA WebSocket has the trace context of its upgrade
   request. Each command on the connection has this context. An agent that
   wants the trace of one turn opens a connection for the turn, or uses the

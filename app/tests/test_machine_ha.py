@@ -579,11 +579,13 @@ async def test_the_event_filter_rules(env: Env) -> None:
 
 
 async def test_a_service_call_too_large_for_ha_is_refused(env: Env) -> None:
-    """A text below 4 MiB on the channel can be 6 times larger for HA. Such a
-    call closed the HA connection of all agents (TASK-210.31)."""
+    """A text just below 4 MiB on the channel passes the limit of HA with the
+    fields that the app adds. Such a call closed the HA connection of all agents
+    (TASK-210.31)."""
+    limit = 4 * 1024 * 1024
     await env.rescope({"level": "control", "scope": {"entities": ["light.kitchen"]}})
     path = "/ha/api/services/light/turn_on"
-    body = {"entity_id": "light.kitchen", "effect": "\x7f" * (1024 * 1024)}
+    body = {"entity_id": "light.kitchen", "effect": "\x7f" * (limit - 100)}
     connector = aiohttp.UnixConnector(path=str(env.sock))
     async with aiohttp.ClientSession(connector=connector) as session:
         raw = json.dumps(body, ensure_ascii=False).encode()
@@ -595,11 +597,9 @@ async def test_a_service_call_too_large_for_ha_is_refused(env: Env) -> None:
             await ws.receive_json()
             await ws.send_json({"type": "auth", "access_token": "x"})
             await ws.receive_json()
-            event = {"id": 1, "type": "subscribe_events"}
-            text = json.dumps(
-                {**event, "event_type": "\x7f" * (1024 * 1024)}, ensure_ascii=False
-            )
-            await ws.send_str(text)
+            # The app writes a space after each comma and colon.
+            head = '{"id":1,"type":"subscribe_events","event_type":"'
+            await ws.send_str(head + "\x7f" * (limit - len(head) - 3) + '"}')
             answer = await ws.receive_json()
             assert answer["success"] is False
             assert answer["error"]["code"] == "invalid_format"

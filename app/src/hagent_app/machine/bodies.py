@@ -7,7 +7,8 @@ reader of this module:
 
 1. reads the body in parts and counts each part as held bytes of the agent;
 2. counts the values and the depth of the JSON before the parse;
-3. parses one body of an agent at a time, in a worker thread;
+3. parses one body of an agent at a time. The JSON worker reads a large body
+   of a model call (``json_worker``), and a thread each other large body;
 4. counts the parsed value as held bytes until the request ends.
 
 ``Bodies`` is one count of one agent. Each agent has one for its model calls
@@ -33,6 +34,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import mmap
 import weakref
 from collections.abc import AsyncIterator, Iterator
 from typing import Any, Final
@@ -42,6 +44,8 @@ from aiohttp import web
 from aiohttp.http_exceptions import HttpProcessingError
 
 from hagent_app import json_text
+from hagent_app.json_body import BodyRefusedError, InlineBody, ModelBody
+from hagent_app.machine.json_worker import JsonWorker
 
 MIB = 1024 * 1024
 # The largest body of a model call.
@@ -55,8 +59,8 @@ MAX_COMMAND_VALUES = 100_000
 MAX_TOTAL_BYTES = 512 * MIB
 # The parts of the total: the sum of all counts of one agent, its model calls,
 # and each other count of it. With 512 MiB, half is enough for the largest model
-# call: 32 MiB of text that grows 6 times, and 16 bytes for each of 1,000,000
-# values, is 208 MiB.
+# call: 32 MiB of text, and 16 bytes for each of 1,000,000 values, is 48 MiB
+# (``json_text.dump_size``).
 SHARE_PART = 2
 MODEL_PART = 2
 OTHER_PART = 4
@@ -73,7 +77,13 @@ VALUE_BYTES = 130
 TEXT_FACTOR = 4
 # The part of a body that aiohttp reads or unpacks at a time.
 READ_BYTES = 256 * 1024
-# A smaller text parses in less time than a change of the thread needs.
+# A larger body goes into a map (``read_body``). Up to 4 MiB, a ``bytearray``
+# is faster (0.1 ms and not 2.5 ms), and no command is larger. The move of 4 MiB
+# into the map needs 3 ms, and the move of 8 MiB needs 6 ms (measured).
+GROW_BYTES = 4 * MIB
+# A text of at most this size parses in the app. The worst one, with empty lists,
+# stops the event loop for 3 ms (measured). The JSON worker would add 0.3 ms to
+# each small request.
 INLINE_BYTES = 16 * 1024
 
 
@@ -95,6 +105,10 @@ class Hold:
         self._bodies = bodies
         self._reserve = reserve
         self.size = 0
+
+    @property
+    def worker(self) -> JsonWorker:
+        return self._bodies.total.worker
 
     def resize(self, size: int) -> None:
         """Hold ``size`` bytes from now. Raise ``BodyError`` when the agent
@@ -120,7 +134,7 @@ class Hold:
             share.reserved += size - self.size
         self.size = size
 
-    async def parse(self, raw: bytes | bytearray, *, constants: bool = False) -> Any:
+    async def parse(self, raw: json_text.Raw, *, constants: bool = False) -> Any:
         """The value of one command. Raise ``BodyError``. This hold then
         counts the value and not the text. ``constants`` permits ``NaN`` and
         the infinities: the stores of the app write them as ``null``."""
@@ -137,6 +151,8 @@ class Total:
         self.limit = limit
         self.held = 0
         self.lock = asyncio.Lock()
+        # The worker for the large model bodies. The lock is its line too.
+        self.worker = JsonWorker()
         # A share lives as long as a count of its agent.
         self._shares: weakref.WeakValueDictionary[str, Share] = (
             weakref.WeakValueDictionary()
@@ -199,7 +215,7 @@ class Bodies:
 
 
 async def load(
-    raw: bytes | bytearray, max_values: int, *, constants: bool = False
+    raw: json_text.Raw, max_values: int, *, constants: bool = False
 ) -> tuple[Any, int]:
     """The value of a JSON text of an agent, and its count of values. Raise
     ``BodyError``. The caller has the turn (``Bodies.turn``)."""
@@ -214,11 +230,15 @@ async def load(
         raise BodyError("bad_request", "the body is not JSON") from None
 
 
-async def dump_size(raw: bytes | bytearray, count: int) -> int:
-    """``json_text.dump_size``, in a worker thread for a large text."""
-    if len(raw) <= INLINE_BYTES:
-        return json_text.dump_size(raw, count)
-    return await asyncio.to_thread(json_text.dump_size, raw, count)
+async def open_model_body(worker: JsonWorker, raw: json_text.Raw) -> ModelBody:
+    """The parsed body of a model call. Raise ``BodyError``. The caller has the
+    turn (``Bodies.turn``)."""
+    try:
+        if len(raw) <= INLINE_BYTES:
+            return InlineBody(raw)
+        return await worker.read(raw)
+    except BodyRefusedError as err:
+        raise BodyError("bad_request", str(err)) from None
 
 
 BODIES: Final = web.AppKey("bodies", Bodies)
@@ -236,8 +256,14 @@ def packed(request: web.Request) -> bool:
     )
 
 
-async def read_body(request: web.Request, hold: Hold, max_bytes: int) -> bytearray:
+async def read_body(
+    request: web.Request, hold: Hold, max_bytes: int
+) -> bytearray | memoryview:
     """The body of a channel request. ``hold`` counts its bytes.
+
+    A large body goes into a map of ``max_bytes``. The kernel gives a page only
+    for written bytes. A ``bytearray`` above about 28 MiB copies itself when it
+    grows, and that stopped the event loop for up to 52 ms.
 
     It does not use ``request.read``: that function keeps the body until the
     request ends. A body with no new part for ``IDLE_SECONDS`` is a
@@ -247,7 +273,8 @@ async def read_body(request: web.Request, hold: Hold, max_bytes: int) -> bytearr
     )
     if (request.content_length or 0) > max_bytes:
         raise too_large
-    body = bytearray()
+    body: bytearray | memoryview = bytearray()
+    size = 0
     request.content.set_read_chunk_size(READ_BYTES)
     try:
         while True:
@@ -255,10 +282,19 @@ async def read_body(request: web.Request, hold: Hold, max_bytes: int) -> bytearr
                 chunk = await request.content.readany()
             if not chunk:
                 break
-            if len(body) + len(chunk) > max_bytes:
+            end = size + len(chunk)
+            if end > max_bytes:
                 raise too_large
-            hold.resize(len(body) + len(chunk))
-            body += chunk
+            hold.resize(end)
+            if isinstance(body, bytearray) and end > GROW_BYTES:
+                large = memoryview(mmap.mmap(-1, max_bytes))
+                large[:size] = body
+                body = large
+            if isinstance(body, bytearray):
+                body += chunk
+            else:
+                body[size:end] = chunk
+            size = end
     except (
         aiohttp.ClientPayloadError,
         web.RequestPayloadError,
@@ -269,7 +305,7 @@ async def read_body(request: web.Request, hold: Hold, max_bytes: int) -> bytearr
     except TimeoutError:
         msg = f"no new part of the body arrived for {IDLE_SECONDS:g} s"
         raise BodyError("bad_request", msg) from None
-    return body
+    return body if isinstance(body, bytearray) else body[:size].toreadonly()
 
 
 async def read_json(request: web.Request) -> Any:
