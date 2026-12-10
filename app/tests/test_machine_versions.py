@@ -975,6 +975,25 @@ async def test_a_definition_change_puts_one_wake_item(env: Env) -> None:
         await asyncio.sleep(0.05)
     (wake,) = found
     assert wake["data"]["event"] == "definition_changed"
-    assert "operator_instructions" in wake["data"]["fields"]
+    assert wake["data"]["fields"] == ["operator_instructions"]
     await asyncio.sleep(0.2)
     assert await wakes() == []
+
+    # TASK-210.34: no machine reads ``instructions``, so its change wakes
+    # nobody. With another change, the wake does not name it.
+    data["instructions"] = "A new fallback text."
+    changed = await env.h.agents.update(
+        agent.id, AgentDefinition.from_json(json.dumps(data))
+    )
+    assert changed.version == 3
+    await wait_until(lambda: len(_snaps(env, agent.id)) == 2)
+    data["instructions"] = "Another fallback text."
+    data["budget"]["daily_usd"] = 3.0
+    await env.h.agents.update(agent.id, AgentDefinition.from_json(json.dumps(data)))
+    found.clear()
+    for _ in range(100):
+        if await one():
+            break
+        await asyncio.sleep(0.05)
+    (wake,) = found
+    assert (wake["data"]["version"], wake["data"]["fields"]) == (4, ["budget"])

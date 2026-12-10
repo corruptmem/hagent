@@ -93,6 +93,13 @@ TRACE_PRUNE_SECONDS = 3600.0
 CHAT_ITEM_SECONDS = 10.0
 # The change topic of the machine chat: the chat and Inspect read again.
 CHAT_TOPIC = "machine_chat"
+# The top-level definition fields that the machine path reads: the rows of the
+# definition view and the fields of the harness (design-machine section 5.9).
+# ``instructions`` is not one of them.
+_READ_FIELDS = frozenset(
+    path.partition(".")[0]
+    for path in (*(MACHINE.shown_fields or ()), *MACHINE.definition_fields)
+)
 
 
 class MachineComponent:
@@ -475,7 +482,9 @@ class MachineComponent:
 
     async def _wake_changed(self, agent_id: str, version: int) -> None:
         """The ``wake`` item with the ``definition_changed`` event (section
-        11): the new version and the names of the changed fields."""
+        11): the new version and the names of the changed fields. It names
+        only the fields that the machine path reads (section 5.9). A change
+        of other fields only, for example ``instructions``, wakes nobody."""
         if self.inbox is None or self._reader is None or version <= 1:
             return
         if await self.inbox.has_wake(agent_id, "definition_changed", version):
@@ -491,9 +500,9 @@ class MachineComponent:
             return
         before = old.definition.model_dump(mode="json", by_alias=True)
         after = new.definition.model_dump(mode="json", by_alias=True)
-        fields = sorted(
-            k for k in set(before) | set(after) if before.get(k) != after.get(k)
-        )
+        fields = sorted(k for k in _READ_FIELDS if before.get(k) != after.get(k))
+        if not fields:
+            return
         event = {"event": "definition_changed", "version": version, "fields": fields}
         try:
             await self.inbox.put(
