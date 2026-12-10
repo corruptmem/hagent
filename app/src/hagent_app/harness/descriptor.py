@@ -215,6 +215,8 @@ HARNESS_SETTINGS = frozenset(
         "code_retention",
         # TASK-219: the retention of the turns of pipeline agents.
         "pipeline_retention",
+        # TASK-210.18: the limits of the spans of machine agents.
+        "trace_limits",
     }
 )
 

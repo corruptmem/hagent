@@ -1751,9 +1751,17 @@ Rules (OTLP specification 1.12.0, `docs/specification.md`):
 - A body that does not parse, or another content type: `400`, with a
   `google.rpc.Status` body in the encoding of the request. OTLP clients
   do not retry a 400.
-- A body above 8 MiB (compressed) or 32 MiB (after gzip): `413`. The
+- A body above 8 MiB (compressed) or 32 MiB (after gzip): `413`. A JSON
+  body has a limit of 8 MiB after gzip. The
   Python exporter does not retry a 413. The default batch of the OTel SDK
   (512 spans) stays far below the limit.
+- A body with more than 1,000,000 fields, or with values more than 100
+  levels deep: `400`. The nested fields count too. In a JSON body, each key
+  and each value counts.
+- One agent can have 64 open trace requests. These requests do not count
+  against the other open requests of the agent. Past the limit, the app does
+  not read the request: `200` with the message "hagent: dropped: too many
+  open trace requests".
 - The channel never answers `429` or `503` on this path. OTLP clients
   retry them, and a retry adds load in a loop. The limits drop spans
   with a 200.
@@ -1769,8 +1777,11 @@ Rules (OTLP specification 1.12.0, `docs/specification.md`):
 For each span: the trace ID, the span ID, the parent span ID, the name
 (cut to 256 characters), the kind, the start and end times, the status
 (code and message, cut to 1 KiB), the attributes, the events (at most 32)
-and the links (at most 16). For each request: the resource attributes
-(for example `service.name`) and the instrumentation scope name.
+and the links (at most 16). Many spans share one resource (for example the
+attribute `service.name`) and one instrumentation scope. The app calls both
+a **source**. It stores each source once in the message store, under an
+address that starts with `source:`. The span holds the two addresses. A
+source is at most 64 KiB.
 
 - Each attribute value is cut to 8 KiB, except the model content
   (below). A span keeps at most 128 attributes. A span is at most 64 KiB
@@ -1815,13 +1826,18 @@ message store of the agent (section 1, "Message store").
   references in one transaction. A model message that the store already
   holds adds no row.
 - **Other forms.** A value of these attributes that is not a JSON array
-  stays a normal attribute, with the 8 KiB cut.
+  of objects stays a normal attribute, with the 8 KiB cut. The same applies
+  to a JSON text more than 100 levels deep, and to a text that brings the
+  request above 1,000,000 JSON values. When the count of a text stops at one
+  of these limits, the app parses no
+  later content text of the request. The cut also applies to content with a
+  model message above 4 MiB.
 - **Size rules.** The 8 KiB cut, the 128 attributes and the 64 KiB span
   limit apply to the span without the stored model messages. A reference
   array holds at most 10,000 addresses; the app cuts the rest and adds
-  `hagent.truncated: true`. A model message has no size limit of its own. The
-  request body limit (32 MiB) and the store limits of section 5.11.3
-  bound it.
+  `hagent.truncated: true`. A model message has at most 4 MiB in its
+  attribute. The request body limit (32 MiB) and the store limits of
+  section 5.11.3 bound all of them.
 - **Rebuild.** The trace route (section 18.1) returns the spans with
   their reference arrays, and one map `messages` from each address of
   the trace to its model message. The trace view rebuilds the full list
@@ -1835,6 +1851,7 @@ message store of the agent (section 1, "Message store").
 |---|---|---|
 | Spans of one request | 5000 | The rest of the request is dropped and counted. |
 | Spans of one agent | 50,000 in one hour, 200,000 in one day | Dropped and counted. |
+| Written trace data of one agent | 256 MiB in one hour | Dropped and counted. The last span before the limit can pass it. |
 | Stored span data of one agent | 256 MiB: the spans and the message store of the agent together | The app deletes the oldest traces of the agent first. |
 | Stored span data of the install | 2 GiB: the spans and the message stores of all agents together | The app deletes the oldest traces of the install first. |
 | Retention | 7 days | The hourly task deletes older spans. |
@@ -1848,8 +1865,9 @@ agent, however many spans refer to it. For a size limit, the app deletes
 the oldest trace, then the model messages that lost their last
 reference, and then checks the size again.
 
-The machine harness settings hold the values (`trace_retention_days`, 1
-to 90, and the limits). TASK-210.18 adds these settings. Each limit only stops a runaway. Report shows the
+The machine harness setting `trace_limits` holds the values
+(`retention_days`, 1 to 90, and the limits; `docs/api.md`, "Settings").
+Each limit only stops a runaway. Report shows the
 dropped spans once for each hour. A span past a limit is never an error
 for the agent (TASK-210.18, AC 2).
 
@@ -2695,7 +2713,8 @@ of the entities, domains and services, and a lower level (section 5.10,
 
 **D9. Model content in spans.** Decided.
 
-The app keeps the full input and output messages, with no 8 KiB cut. It
+The app keeps the full input and output messages, with no 8 KiB cut, up to
+4 MiB for each message (section 5.11.2, "Other forms"). It
 stores each message once, by its content address, in the message store
 of the agent. A span refers to its messages by address. The message
 store counts in the 256 MiB limit of the agent. A message goes when no
@@ -2774,6 +2793,7 @@ channel never returns `entities`, `grant` and `grant_problem`.
 
 | Route | Body | Response |
 |---|---|---|
+| `GET api/agents/{id}/machine/turns?type=&q=&since=&until=&before=&limit=` | none | `200` with the turns, newest first, the dropped spans for each hour, and the app records without a trace for each hour (`docs/api.md`, "Turns and traces"). The trace panel (TASK-210.27) reads it. |
 | `GET api/agents/{id}/machine/turns/{trace_id}` | none | `200` with `<turn>` (section 18.2) |
 | `GET api/inspect/traces/{trace_id}?agent_id=<id>` | none | `200` with `{"trace_id", "agent_id", "spans": [<span>], "messages": {"sha256:<hex>": <model message>}, "records": [<app record>], "dropped": <count>}`: the spans as a tree (each span has `children`), the model content of the trace once for each address (section 5.11.2), and the app records linked by span ID. 404 `trace_not_found`. |
 
@@ -2927,8 +2947,8 @@ option for each one:
   it. A pinned post stays. The build fixed the code retention for this: it
   compared the post ID with the `post-<ID>` of the pin, so before the fix
   no pinned post stayed.
-- **Turn cost.** `turn.cost_usd` and `turn.model_calls` are null until
-  TASK-210.18 links the traces.
+- **Turn cost.** TASK-210.18 fills `turn.cost_usd` and
+  `turn.model_calls` from the meter (section 18.6).
 - **Not in this task.** `request` entries come with TASK-210.17, and the
   `/self` routes and the new default agent with TASK-210.19.
 
@@ -3019,3 +3039,85 @@ option for each one:
   route. So it shows a request that is older than the loaded entries.
 - **Retention.** A decided request goes with the chat post of its card.
   The requests of a deleted agent go with its other rows.
+
+### 18.6 Build notes of TASK-210.18
+
+The spec was silent on these points. The build chose the simplest safe
+option for each one:
+
+- **Item span.** The app does not store the span
+  `hagent.inbox_item <ID>`. The trace route makes it from the inbox row, so
+  its state is always current. The app drops a span of the agent with the
+  trace ID and the span ID of an item, and counts it as `invalid`.
+- **Dropped spans.** Each dropped span has one reason: `request_limit`,
+  `hourly_limit`, `daily_limit`, `hourly_bytes`, `time` or `invalid` (an ID
+  with a wrong length or only zeros). The app keeps the counts for each hour. The turn
+  list returns them.
+- **Order of the limits.** A resent span counts against the hourly and the
+  daily limit, because it costs the same work. It does not add a row.
+- **Size limits.** An eviction deletes the spans of the oldest trace in
+  batches. A trace that has app records keeps its place in the turn list,
+  with no spans.
+- **Memory and time.** One request of the install decodes at a time, in a
+  worker thread. The app counts the nested fields of each resource, scope and
+  span before it parses them. For JSON, it counts the keys and the values
+  before the parse. It converts each source once, and it stops the conversion
+  of a value at 8 KiB. A content attribute with a model message above 4 MiB
+  stays a normal attribute, cut at 8 KiB. For JSON text, the app finds the
+  longest message before the parse. It converts one message at a time and
+  keeps the canonical JSON as UTF-8 bytes. Measured on the development host,
+  in one process:
+
+  | Request | Time | More memory | Longest stop of the other threads |
+  |---|---|---|---|
+  | Protobuf, 1.9 MiB with 990,000 empty values | 0.8 s | 43 MiB | 0.06 s |
+  | Protobuf, 8 and 16 MiB of empty values (`400`) | 0.7 and 1.0 s | 0 MiB | 0.01 s |
+  | JSON, 8 MiB of empty lists (`400`) | 0.7 s | 8 MiB | 0.01 s |
+  | JSON, 2.8 MiB with 980,000 empty values | 3.8 s | 104 MiB | 0.10 s |
+  | Resource of 1.8 MiB with 5,000 spans | 0.8 s | 44 MiB | 0.04 s |
+  | One message of 31 MiB: control characters and one emoji | 0.2 s | 124 MiB | 0.16 s |
+  | The same in 8 messages of 3.9 MiB (stores 185 MiB) | 1.8 s | 348 MiB | 0.21 s |
+  | JSON text with one message of 31 MiB: control characters and one emoji | 1.1 s | 217 MiB | 0.42 s |
+  | JSON text of 30 MiB in 16 spans, 660,000 empty lists in each | 0.5 s | 40 MiB | not measured |
+
+  These rows are the decode only. With the store, the request with 8 messages
+  needs 3.0 s and 404 MiB, and stops the event loop for 0.22 s. A request of
+  3.3 MiB with 140,000 small model messages needs 5.9 s with the store.
+
+  The count of a content text can stop at a limit: 1,000,000 values, 100
+  levels, a number of more than 400 characters, or a bracket that closes
+  nothing. Then the app parses no later content text of the request. Each one
+  stays a normal attribute.
+
+  The memory is beside the body (at most 32 MiB). So one request can keep the
+  trace store busy for about 6 s. The other agents wait for this time with their traces
+  only. The HA host is slower than the development host.
+- **Open requests.** A call on `/otel/` does not count against the open
+  requests of the agent, and the open requests do not count against it. A
+  429 makes an exporter send again, so the trace paths have their own limit
+  with a 200. The app cannot know the spans of a request that it does not
+  read. It counts the request, with the reason `open_requests`. An app fault
+  gives 500: OTLP clients do not retry it.
+- **Sources.** The message store holds the resources and the scopes too, so
+  the same references, size rules and deletes apply to them.
+- **Trace answer.** The app stores the JSON of a span in the form of the
+  trace route. The route joins the stored texts and does not parse them. A
+  trace of 21.8 MiB raised the memory by 32 MiB (measured). The parse needed
+  589 MiB for it. One answer is made at a time.
+- **Model paths.** A body of `/llm/` has the same limits for its values and
+  its depth: `bad_request` in the error shape of the family. The parse runs
+  in a worker thread. One long string of 32 MiB can still hold the
+  interpreter lock for 0.4 s (measured).
+- **WebSocket.** The HA WebSocket has the trace context of its upgrade
+  request. Each command on the connection has this context. An agent that
+  wants the trace of one turn opens a connection for the turn, or uses the
+  REST paths.
+- **Trace IDs of two agents.** Each row and each query has the agent of
+  the host endpoint. Two agents can use the same trace ID: each has its own
+  trace.
+- **Turn list.** The route `.../machine/turns` is new. The trace panel
+  (TASK-210.27) needs a list with a search, a type filter and a time range.
+- **A trace that ended.** The turn routes still answer for a turn whose
+  spans are gone, from its app records.
+- **Not in this task.** The channel does not serve `/outputs`, so no output
+  write has a trace context yet. The trace panel comes with TASK-210.27.

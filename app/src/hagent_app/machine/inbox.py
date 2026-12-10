@@ -39,6 +39,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from hagent_app import json_text
+from hagent_app.common.traces import touch
 from hagent_app.storage.database import Database, transaction
 
 _LOG = logging.getLogger(__name__)
@@ -359,6 +360,7 @@ def insert_item(  # noqa: PLR0913, PLR0917 - one value for each column
     )
     row_id = cursor.lastrowid
     assert row_id is not None  # noqa: S101 - an INSERT gives a rowid
+    touch(conn, agent_id, trace_id, now, item_id=row_id)
     item = _get(conn, agent_id, row_id)
     assert item is not None  # noqa: S101 - written above
     return Put(item)

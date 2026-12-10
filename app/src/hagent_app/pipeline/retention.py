@@ -34,6 +34,9 @@ Terms:
   the harness requests of a machine agent (TASK-210.16, TASK-210.17).
   The pin store keeps the text of a message (``code_chat_posts``): the code
   retention deletes it.
+- the tables of ``TRACE_TABLES``: the spans of a machine agent and their
+  message store (TASK-210.18). ``machine/traces.py`` deletes the old spans
+  of a live agent.
 
 These rows of a deleted agent stay:
 
@@ -133,6 +136,15 @@ MACHINE_TABLES = (
     "machine_options",
     "machine_files",
     "machine_requests",
+)
+# The trace tables of an agent (TASK-210.18), deleted with the agent. The
+# references of a span go with it.
+TRACE_TABLES = (
+    "machine_spans",
+    "machine_model_messages",
+    "machine_traces",
+    "machine_span_counts",
+    "machine_trace_usage",
 )
 MIN_ROW_BATCH = 20
 MAX_ROW_BATCH = 2000
@@ -469,7 +481,7 @@ def prune_machine_batch(
     agent."""
     found: dict[str, int] = {}
     with transaction(conn):
-        for table in MACHINE_TABLES:
+        for table in (*MACHINE_TABLES, *TRACE_TABLES):
             found[table] = _delete_rowids(
                 conn,
                 table,

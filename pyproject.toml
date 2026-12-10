@@ -23,6 +23,7 @@ dev = [
     "pyyaml>=6.0.3",
     "ruff>=0.14",
     "types-jsonschema>=4.26",
+    "types-protobuf>=7.35.1.20261122",
     "types-pyyaml>=6.0",
 ]
 
@@ -54,8 +55,9 @@ files = ["app/src", "app/tests", "client/src"]
 mypy_path = ["app/src", "app/tests", "client/src"]
 
 # APScheduler 3 ships no type information.
+# googleapis-common-protos ships stubs but no py.typed marker.
 [[tool.mypy.overrides]]
-module = ["apscheduler.*"]
+module = ["apscheduler.*", "google.rpc.*"]
 ignore_missing_imports = true
 
 # ty runs in the pre-commit hook (TASK-212); strict mypy stays in

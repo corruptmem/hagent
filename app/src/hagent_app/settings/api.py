@@ -37,6 +37,7 @@ from hagent_app.settings.model import (
     DEFAULT_STALL_THRESHOLD_MS,
     DEFAULT_TOOL_RESULT_RETENTION_DAYS,
     DEFAULT_TOOL_RESULT_THRESHOLD_CHARS,
+    DEFAULT_TRACE_LIMITS,
     DEFAULT_WORKSPACE_MAX_ENTRIES,
     DEFAULT_WORKSPACE_QUOTA_MB,
     GENERAL_SETTINGS,
@@ -169,6 +170,7 @@ def _harness_defaults(base: ProvidersConfig) -> dict[str, Any]:
         "commit_reminder_hours": DEFAULT_COMMIT_REMINDER_HOURS,
         "code_retention": dict(DEFAULT_CODE_RETENTION),
         "pipeline_retention": dict(DEFAULT_PIPELINE_RETENTION),
+        "trace_limits": dict(DEFAULT_TRACE_LIMITS),
         "refusal_fallback_model": dict(DEFAULT_REFUSAL_FALLBACK_MODEL),
         "job_models": {
             job: dict(value) if isinstance(value, dict) else value

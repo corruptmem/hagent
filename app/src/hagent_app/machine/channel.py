@@ -16,7 +16,6 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-import json
 import logging
 import os
 import uuid
@@ -27,12 +26,17 @@ from typing import TYPE_CHECKING, Any
 
 from aiohttp import web
 
+from hagent_app import json_text
+from hagent_app.common.traces import current_trace
 from hagent_app.harness.kinds import MACHINE
 from hagent_app.http.errors import json_response
 from hagent_app.machine.ha_routes import HARoutes
 from hagent_app.machine.harness import item_result_problem
 from hagent_app.machine.message_routes import MessageRoutes
+from hagent_app.machine.messages import parse_traceparent
 from hagent_app.machine.request_routes import RequestRoutes
+from hagent_app.machine.trace_routes import PREFIX as TRACE_PREFIX
+from hagent_app.machine.trace_routes import TraceRoutes
 from hagent_app.machine.ui_routes import UiRoutes
 from hagent_app.machine.version_routes import VersionRoutes
 from hagent_app.providers.relay import (
@@ -52,6 +56,7 @@ if TYPE_CHECKING:
     from hagent_app.machine.messages import Messages
     from hagent_app.machine.options import Options
     from hagent_app.machine.requests import Requests
+    from hagent_app.machine.traces import Traces
     from hagent_app.machine.ui import MachineUi
     from hagent_app.machine.versions import MachineVersions
 
@@ -136,6 +141,8 @@ class ChannelServices:
     scope: Scope | None = None
     # The ports (TASK-210.5).
     ui: MachineUi | None = None
+    # The OpenTelemetry traces (TASK-210.18).
+    traces: Traces | None = None
     # The messages, the pins and the inbox (TASK-210.16).
     messages: Messages | None = None
     inbox: Inbox | None = None
@@ -275,6 +282,8 @@ class ChannelServer:
             HARoutes(services.ha, services.ha_client, lambda r: r.app[AGENT]).add(app)
         if services.ui is not None:
             UiRoutes(services.ui, channel_error, lambda r: r.app[AGENT]).add(app)
+        if services.traces is not None:
+            TraceRoutes(services.traces, lambda r: r.app[AGENT]).add(app)
         if services.messages is not None and services.inbox is not None:
             MessageRoutes(
                 services.messages,
@@ -332,32 +341,48 @@ class ChannelServer:
         request: web.Request,
         handler: Callable[[web.Request], Awaitable[web.StreamResponse]],
     ) -> web.StreamResponse:
-        app = request.app
         record = uuid.uuid4().hex
         request[RECORD] = record
-        count = app[OPEN]
-        if count.value >= MAX_OPEN_REQUESTS:
-            response: web.StreamResponse = channel_error(
-                "rate_limited", "too many open channel requests", retry_after=1
-            )
-        else:
-            count.value += 1
-            try:
-                response = await handler(request)
-            except web.HTTPRequestEntityTooLarge:
-                response = channel_error("too_large", "the request body is too large")
-            except web.HTTPException as err:
-                response = channel_error(
-                    "bad_request", err.reason or "bad request", status=err.status
-                )
-            except Exception:
-                _LOG.exception("channel request %s failed", record)
-                response = channel_error("upstream_error", "the channel failed")
-            finally:
-                count.value -= 1
+        # The records of this call get its trace context (section 5.11.4).
+        # A handler runs in the task of its connection, and that task serves
+        # the next request too: reset the value after the call.
+        trace = current_trace.set(parse_traceparent(request.headers.get("traceparent")))
+        try:
+            response = await self._serve(request, handler)
+        finally:
+            current_trace.reset(trace)
         if not response.prepared:
             response.headers["Hagent-Request"] = record
         return response
+
+    async def _serve(
+        self,
+        request: web.Request,
+        handler: Callable[[web.Request], Awaitable[web.StreamResponse]],
+    ) -> web.StreamResponse:
+        # The trace paths have their own count and limit (``trace_routes``):
+        # an OTLP exporter sends a request again after a 429, and waiting
+        # trace requests must not stop the other calls of the agent.
+        counted = not request.path.startswith(TRACE_PREFIX)
+        count = request.app[OPEN]
+        if counted and count.value >= MAX_OPEN_REQUESTS:
+            return channel_error(
+                "rate_limited", "too many open channel requests", retry_after=1
+            )
+        count.value += counted
+        try:
+            return await handler(request)
+        except web.HTTPRequestEntityTooLarge:
+            return channel_error("too_large", "the request body is too large")
+        except web.HTTPException as err:
+            return channel_error(
+                "bad_request", err.reason or "bad request", status=err.status
+            )
+        except Exception:
+            _LOG.exception("channel request %s failed", request[RECORD])
+            return channel_error("upstream_error", "the channel failed")
+        finally:
+            count.value -= counted
 
     async def _self(self, request: web.Request) -> web.Response:
         agent_id = request.app[AGENT]
@@ -406,18 +431,22 @@ class ChannelServer:
             raw = await request.read()
         except web.HTTPRequestEntityTooLarge:
             return family_refusal(family, "too_large", "the request body is too large")
-        try:
-            body = json.loads(raw, parse_constant=_refuse_constant)
-        except ValueError, UnicodeDecodeError:
-            return family_refusal(family, "bad_request", "the body is not JSON")
-        if not isinstance(body, dict):
-            return family_refusal(family, "bad_request", "the body is not an object")
         slots = request.app[MODEL_SLOTS]
         if slots.locked():
             msg = f"more than {MAX_MODEL_CALLS} model calls at the same time"
             return family_refusal(family, "rate_limited", msg)
         writer = _Writer(request)
         async with slots:
+            try:
+                # The size of a body does not limit the memory of its values.
+                body = await asyncio.to_thread(json_text.loads_bounded, raw)
+            except json_text.JsonLimitError as err:
+                return family_refusal(family, "bad_request", str(err))
+            except ValueError:
+                return family_refusal(family, "bad_request", "the body is not JSON")
+            if not isinstance(body, dict):
+                msg = "the body is not an object"
+                return family_refusal(family, "bad_request", msg)
             try:
                 await relay.forward(
                     family, request.app[AGENT], body, request.headers, writer
@@ -449,8 +478,3 @@ class ChannelServer:
                     status=501,
                 )
         return channel_error("not_supported", f"{path} is not a channel path")
-
-
-def _refuse_constant(token: str) -> Any:
-    msg = f"{token} is not JSON"
-    raise ValueError(msg)

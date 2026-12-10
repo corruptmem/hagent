@@ -16,18 +16,23 @@ The table stores the origin ``machine`` as the flag column ``machine``
 with the column ``origin`` NULL (migration 20261209072337). The CHECK of
 ``origin`` allows only ``code``, and a change of the CHECK rewrites the
 table. ``_stored`` and ``row_origin`` convert between the two forms.
+
+``trace_id`` and ``span_id`` hold the trace context of a call from the
+channel of a machine (``common/traces.py``). They only group the rows.
 """
 
 from __future__ import annotations
 
 import json
 import sqlite3
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any, Literal
 
 from hagent_app import json_text
-from hagent_app.storage import Database
+from hagent_app.common.traces import TraceContext, current_trace, touch
+from hagent_app.storage import Database, transaction
 
 type Status = Literal["ok", "error", "dry_run"]
 
@@ -103,13 +108,15 @@ class AuditLog:
 
     async def denied(self, call: AuditCall, code: str, reason: str) -> int:
         """Record a denied call. Return the row ID."""
+        trace = current_trace.get()
 
         def run(conn: sqlite3.Connection) -> int:
             cur = conn.execute(
                 "INSERT INTO tool_audit (created_at, finished_at, agent_id,"
                 " agent_version, invocation_id, tool, level, request, decision,"
-                " reason_code, reason, status, origin, machine)"
-                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'denied', ?, ?, 'denied', ?, ?)",
+                " reason_code, reason, status, origin, machine, trace_id, span_id)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'denied', ?, ?, 'denied', ?, ?,"
+                " ?, ?)",
                 (
                     _now(),
                     _now(),
@@ -122,11 +129,12 @@ class AuditLog:
                     code,
                     reason,
                     *_stored(call.origin),
+                    *(trace or (None, None)),
                 ),
             )
             return int(cur.lastrowid or 0)
 
-        return await self._db.run(run)
+        return await self._write(call, trace, run)
 
     async def begin(
         self,
@@ -136,13 +144,15 @@ class AuditLog:
         previous_note: str | None = None,
     ) -> int:
         """Record a permitted change before it runs. Return the row ID."""
+        trace = current_trace.get()
 
         def run(conn: sqlite3.Connection) -> int:
             cur = conn.execute(
                 "INSERT INTO tool_audit (created_at, agent_id, agent_version,"
                 " invocation_id, tool, level, request, decision, status,"
-                " previous, previous_note, origin, machine, code_read)"
-                " VALUES (?, ?, ?, ?, ?, ?, ?, 'allowed', 'pending', ?, ?, ?, ?, ?)",
+                " previous, previous_note, origin, machine, code_read, trace_id,"
+                " span_id) VALUES (?, ?, ?, ?, ?, ?, ?, 'allowed', 'pending',"
+                " ?, ?, ?, ?, ?, ?, ?)",
                 (
                     _now(),
                     call.agent_id,
@@ -155,9 +165,29 @@ class AuditLog:
                     previous_note,
                     *_stored(call.origin),
                     int(call.code_read),
+                    *(trace or (None, None)),
                 ),
             )
             return int(cur.lastrowid or 0)
+
+        return await self._write(call, trace, run)
+
+    async def _write(
+        self,
+        call: AuditCall,
+        trace: TraceContext | None,
+        insert: Callable[[sqlite3.Connection], int],
+    ) -> int:
+        """Run ``insert``, and keep the row of its trace with it."""
+        if trace is None:
+            return await self._db.run(insert)
+        trace_id, now = trace[0], datetime.now(UTC)
+
+        def run(conn: sqlite3.Connection) -> int:
+            with transaction(conn):
+                row = insert(conn)
+                touch(conn, call.agent_id, trace_id, now)
+                return row
 
         return await self._db.run(run)
 

@@ -55,6 +55,7 @@ from hagent_app.settings.model import (
     DEFAULT_RULE_BACKTEST_SECONDS,
     DEFAULT_SANDBOX_MEMORY_GUARD,
     DEFAULT_STALL_THRESHOLD_MS,
+    DEFAULT_TRACE_LIMITS,
     REFUSAL_FALLBACK_OFF,
     scoped,
 )
@@ -435,6 +436,17 @@ class HarnessSettings:
         stored object, else its built-in default (also before start)."""
         values = dict(DEFAULT_PIPELINE_RETENTION)
         stored = self.stored("pipeline_retention")
+        if isinstance(stored, dict):
+            for name, value in stored.items():
+                if name in values and isinstance(value, int):
+                    values[name] = value
+        return values
+
+    def trace_limits(self) -> dict[str, int]:
+        """The ``trace_limits`` setting (TASK-210.18): each field of the
+        stored object, else its built-in default (also before start)."""
+        values = dict(DEFAULT_TRACE_LIMITS)
+        stored = self.stored("trace_limits")
         if isinstance(stored, dict):
             for name, value in stored.items():
                 if name in values and isinstance(value, int):

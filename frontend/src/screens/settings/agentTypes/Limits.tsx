@@ -5,6 +5,7 @@ import type {
   PipelineRetention,
   SandboxLimits,
   ScopedSettings,
+  TraceLimits,
 } from "../../../api/types";
 import { SETTINGS_SECTIONS as SECTION } from "../../../help";
 import { has, hasAny } from "../model";
@@ -125,10 +126,23 @@ const PIPELINE_PARTS = [
   ["turns_per_agent", 10, 10000000],
 ] as const satisfies readonly [keyof PipelineRetention, number, number][];
 
+/** TASK-210.18: the stored traces of machine agents. */
+const TRACE_PARTS = [
+  ["retention_days", 1, 90],
+  ["agent_mib", 16, 1000000],
+  ["install_mib", 16, 1000000],
+  ["spans_per_request", 100, 100000],
+  ["spans_per_hour", 1000, 10000000],
+  ["spans_per_day", 1000, 100000000],
+  ["mib_per_hour", 16, 1000000],
+] as const satisfies readonly [keyof TraceLimits, number, number][];
+
 export function RetentionPage({ data }: { data: ScopedSettings }) {
   const section = has(data, "code_retention")
     ? SECTION.retention
-    : SECTION.pipelineRetention;
+    : has(data, "trace_limits")
+      ? SECTION.traceLimits
+      : SECTION.pipelineRetention;
   return (
     <SettingCard title={section.title} help={section.intro}>
       <NumberParts data={data} name="code_retention" parts={CODE_PARTS} />
@@ -137,6 +151,7 @@ export function RetentionPage({ data }: { data: ScopedSettings }) {
         name="pipeline_retention"
         parts={PIPELINE_PARTS}
       />
+      <NumberParts data={data} name="trace_limits" parts={TRACE_PARTS} />
     </SettingCard>
   );
 }

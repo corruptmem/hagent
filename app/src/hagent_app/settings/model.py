@@ -124,6 +124,22 @@ DEFAULT_PIPELINE_RETENTION: dict[str, int] = {
     "turn_days": 30,
     "turns_per_agent": 500,
 }
+# The limits of the stored spans of machine agents (TASK-210.18,
+# ``machine/traces.py``, design-machine 5.11.3). Each value is a default of
+# a field of the ``trace_limits`` setting. The limits only stop a runaway: a
+# span past one is dropped and counted.
+DEFAULT_TRACE_LIMITS: dict[str, int] = {
+    "retention_days": 7,
+    "spans_per_request": 5000,
+    "spans_per_hour": 50_000,
+    "spans_per_day": 200_000,
+    # The written spans and messages of one agent, also the ones that a size
+    # limit deletes again: it bounds the writes to the disk.
+    "mib_per_hour": 256,
+    # The spans and the message store together, of one agent and of all.
+    "agent_mib": 256,
+    "install_mib": 2048,
+}
 # The used size of the database (MiB) above which HA shows a repair issue
 # (TASK-219, setting ``database_warning_mb``). 0 turns the warning off.
 DEFAULT_DATABASE_WARNING_MB = 4096
@@ -245,6 +261,8 @@ OPERATOR_ONLY_SETTINGS = frozenset(
         # the database size warning.
         "pipeline_retention",
         "database_warning_mb",
+        # TASK-210.18: an agent must not change what the operator sees of it.
+        "trace_limits",
         # TASK-189: an agent must not turn off the host memory guard.
         "sandbox_memory_guard",
         # TASK-231.1: an agent must not hide the stalls that it causes.
@@ -520,6 +538,24 @@ class PipelineRetention(_Strict):
     turns_per_agent: Annotated[int, Field(ge=10, le=10_000_000)] | None = None
 
 
+class TraceLimits(_Strict):
+    """The limits of the stored spans of machine agents (TASK-210.18,
+    ``machine/traces.py``). Each field can be null: the built-in default
+    (``DEFAULT_TRACE_LIMITS``) applies.
+
+    It is a setting of the machine harness: its stored name is
+    ``machine.trace_limits``.
+    """
+
+    retention_days: Annotated[int, Field(ge=1, le=90)] | None = None
+    spans_per_request: Annotated[int, Field(ge=100, le=100_000)] | None = None
+    spans_per_hour: Annotated[int, Field(ge=1000, le=10_000_000)] | None = None
+    spans_per_day: Annotated[int, Field(ge=1000, le=100_000_000)] | None = None
+    mib_per_hour: Annotated[int, Field(ge=16, le=1_000_000)] | None = None
+    agent_mib: Annotated[int, Field(ge=16, le=1_000_000)] | None = None
+    install_mib: Annotated[int, Field(ge=16, le=1_000_000)] | None = None
+
+
 class GeneralPatch(_Strict):
     """A change to the general settings. ``null`` returns to the default."""
 
@@ -636,6 +672,8 @@ class HarnessPatch(_Strict):
     code_retention: CodeRetention | None = None
     # TASK-219: the retention of the turns of live pipeline agents.
     pipeline_retention: PipelineRetention | None = None
+    # TASK-210.18: the limits of the stored spans of machine agents.
+    trace_limits: TraceLimits | None = None
 
     @field_validator("allowed_models", mode="after")
     @classmethod

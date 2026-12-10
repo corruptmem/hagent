@@ -38,6 +38,7 @@ from functools import partial
 from typing import Any, Protocol
 
 from hagent_app import json_text
+from hagent_app.common.traces import touch
 from hagent_app.machine import inbox as inbox_rows
 from hagent_app.machine.inbox import Inbox, insert_item, iso
 from hagent_app.pins import store as pin_store
@@ -123,7 +124,10 @@ def parse_traceparent(value: Any) -> tuple[str, str] | None:
     if not isinstance(value, str):
         return None
     found = _TRACEPARENT.fullmatch(value.strip().lower())
-    return None if found is None else (found[1], found[2])
+    if found is None or not int(found[1], 16) or not int(found[2], 16):
+        # W3C trace context: an ID of zeros is invalid.
+        return None
+    return found[1], found[2]
 
 
 # ------------------------------------------------------------ rows
@@ -603,6 +607,8 @@ class Messages:
                         now,
                     ),
                 )
+                if trace is not None:
+                    touch(conn, agent_id, trace[0], now_dt)
                 notice = None
                 if not draft:
                     notice = _finish(conn, agent_id, ident, fields, now)
@@ -627,10 +633,12 @@ class Messages:
             raise MessageError(code, err.message) from None
 
     async def patch(  # noqa: PLR0915 - the checks of section 5.7.2
-        self, agent_id: str, ident: str, body: Any
+        self, agent_id: str, ident: str, body: Any, traceparent: str | None = None
     ) -> dict[str, Any]:
         """``PATCH /messages/<id>``: extend or replace the text of a draft,
-        and optionally make it final."""
+        and optionally make it final. A trace context replaces the one of
+        the message."""
+        trace = parse_traceparent(traceparent)
         row_id = parse_post(ident)
         if not isinstance(body, dict):
             msg = "the body must be a JSON object"
@@ -691,6 +699,13 @@ class Messages:
                         agent_id,
                     ),
                 )
+                if trace is not None:
+                    conn.execute(
+                        "UPDATE machine_messages SET trace_id = ?, span_id = ?"
+                        " WHERE id = ? AND agent_id = ?",
+                        (*trace, row_id, agent_id),
+                    )
+                    touch(conn, agent_id, trace[0], now_dt)
                 notice = None
                 if final:
                     notice = _finish(conn, agent_id, row_id, fields, now)
@@ -1039,6 +1054,8 @@ class Messages:
                 now,
             ),
         )
+        if trace is not None:
+            touch(conn, agent_id, trace[0], datetime.fromisoformat(now))
         pin_id, _ = pin_store.pin(
             conn, agent_id, post_id(ident), title, now, limit=False
         )

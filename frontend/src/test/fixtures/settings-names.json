@@ -32,6 +32,7 @@
   "summary_instructions",
   "tool_result_retention_days",
   "tool_result_threshold_chars",
+  "trace_limits",
   "workspace_max_entries",
   "workspace_quota_mb"
 ]

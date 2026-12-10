@@ -1073,6 +1073,9 @@ export interface SettingValues {
   /** The retention of the turns of pipeline agents (TASK-219). Each null:
    * the built-in default. An older app has no field. */
   pipeline_retention?: PipelineRetention<number | null> | null;
+  /** The limits of the stored traces of machine agents (TASK-210.18). Each
+   * null: the built-in default. An older app has no field. */
+  trace_limits?: TraceLimits<number | null> | null;
   /** General: the used database size in MiB above which HA shows a repair
    * issue (TASK-219); 0 is off. An older app has no field. */
   database_warning_mb?: number | null;
@@ -1098,6 +1101,17 @@ export interface SandboxMemoryGuard<T = number> {
 export interface PipelineRetention<T = number> {
   turn_days: T;
   turns_per_agent: T;
+}
+
+/** The fields of the `trace_limits` setting (TASK-210.18). */
+export interface TraceLimits<T = number> {
+  retention_days: T;
+  spans_per_request: T;
+  spans_per_hour: T;
+  spans_per_day: T;
+  mib_per_hour: T;
+  agent_mib: T;
+  install_mib: T;
 }
 
 /** The fields of the `code_retention` setting (TASK-66.16). */
