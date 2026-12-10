@@ -752,19 +752,6 @@ class Inbox:
     async def get(self, agent_id: str, ident: str) -> Item | None:
         return await self._db.run(lambda c: get_item(c, agent_id, ident))
 
-    async def has_wake(self, agent_id: str, event: str, version: int) -> bool:
-        """True when the agent has a ``wake`` item for ``event`` and the
-        definition ``version``."""
-        row = await self._db.run(
-            lambda c: c.execute(
-                "SELECT 1 FROM machine_inbox WHERE agent_id = ? AND kind = 'wake'"
-                " AND json_extract(data, '$.event') = ?"
-                " AND json_extract(data, '$.version') = ? LIMIT 1",
-                (agent_id, event, version),
-            ).fetchone()
-        )
-        return row is not None
-
     async def of_invocation(self, invocation_id: str) -> Item | None:
         return await self._db.run(lambda c: item_of_invocation(c, invocation_id))
 

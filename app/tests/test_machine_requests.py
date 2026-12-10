@@ -497,22 +497,56 @@ async def test_approve_makes_a_version_and_the_agent_gets_the_scope(
         assert (await env.decide(agent, found, what))[0] == 409
 
 
-async def test_an_approval_wakes_the_agent_as_a_definition_change(env: Env) -> None:
-    """The approval is a normal definition change: the agent gets the
-    ``definition_changed`` wake."""
+async def _inbox(env: Env, agent: Agent) -> list[tuple[str, Any]]:
+    """Each item of the inbox: the kind, and the fields of a wake."""
+    rows = await env.db(
+        "SELECT kind, data FROM machine_inbox WHERE agent_id = ? ORDER BY id", agent.id
+    )
+    return [(r["kind"], json.loads(r["data"]).get("fields")) for r in rows]
+
+
+async def _files_at(env: Env, agent: Agent, version: int) -> None:
+    """Wait until ``/hagent`` shows ``version``. A wake comes just after."""
+    path = env.root / "meta" / f"hagent-{agent.id}" / "permissions.json"
+    await wait_until(
+        lambda: json.loads(path.read_text())["definition_version"] >= version
+    )
+    await asyncio.sleep(0.2)
+
+
+async def test_an_approval_puts_only_the_decision_into_the_inbox(env: Env) -> None:
+    """Section 11.1: the decision comes in the place of the wake. Two items
+    start two turns, and each one can tell the operator the same."""
     agent = await env.agent()
     found = await env.ask(agent, read={"entities": ["light.hall"]})
     assert (await env.decide(agent, found, "approve"))[0] == 200
+    await _files_at(env, agent, 2)
+    assert await _inbox(env, agent) == [("request_decision", None)]
 
-    async def wakes() -> list[str]:
-        rows = await env.db("SELECT data FROM machine_inbox WHERE kind = 'wake'")
-        return [r["data"] for r in rows]
 
-    for _ in range(200):
-        if any("definition_changed" in w for w in await wakes()):
-            break
-        await asyncio.sleep(0.05)
-    assert any("definition_changed" in w for w in await wakes())
+@pytest.mark.parametrize("first", ["edit", "approval"])
+async def test_an_approval_hides_no_edit_of_the_operator(env: Env, first: str) -> None:
+    """The edit and the approval come with no pause, so each step of the app
+    reads the newest version."""
+    agent = await env.agent()
+    found = await env.ask(agent, read={"entities": ["light.hall"]})
+
+    async def edit() -> None:
+        data = json.loads((await env.current(agent)).definition.to_json())
+        data["operator_instructions"] = "Keep the logs short."
+        await env.h.agents.update(agent.id, AgentDefinition.from_json(json.dumps(data)))
+
+    async with env.machine._agent_lock(agent.id):
+        if first == "edit":
+            await edit()
+        assert (await env.decide(agent, found, "approve"))[0] == 200
+        if first == "approval":
+            await edit()
+    await _files_at(env, agent, 3)
+    assert await _inbox(env, agent) == [
+        ("request_decision", None),
+        ("wake", ["operator_instructions"]),
+    ]
 
 
 async def test_deny_changes_nothing(env: Env) -> None:

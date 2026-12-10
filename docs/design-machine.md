@@ -524,7 +524,9 @@ changed:
   for example a revert. The bound then starts at the end of that operation.
 - The `request_decision` item of a harness request (section 5.10) can reach
   the agent before the files change. The channel applies the new scope at
-  once, and the item holds the granted part.
+  once, and the item holds the granted part. No wake follows this item
+  (section 11.1). An agent that needs the files compares
+  `definition_version` with `version` of the item.
 - The agent does not restart. An agent that needs new values reads the
   files again at each run, or after the `definition_changed` wake.
 - A failed write leaves the old set in place. The app logs the error and
@@ -1538,6 +1540,14 @@ The definition needs a value, so the field stays in it with its default.
 The definition view and the creation screen do not show it. No route of
 the channel gives it. A change of it wakes nobody (section 11.1).
 
+**Fields that wake the agent (TASK-210.34).** A change of a field of the
+table puts a `definition_changed` wake into the inbox, with three
+exceptions: `concurrency`, `on_failure` and `machine`. Only the app uses
+them. No route and no file of the machine shows their values, so the agent can do
+nothing with the wake. The harness also reads `result.type`. Each
+`invocation` item carries it as `result_type`, so a change of it needs no
+wake.
+
 The operator instructions have their own control. The machine harness
 does not take `scheduling`, `tool_results` or `models.cache_lifetime`:
 the machine creates no schedules, has no tool results and makes no call
@@ -1751,6 +1761,12 @@ The chat and the decision:
   note goes into the item.
 - **Expiry.** An open request expires after 7 days. The app unpins it and
   puts a `request_decision` item with `expired` into the inbox.
+- The item of an approval is the only item about the new scope: the app
+  puts no `definition_changed` wake (section 11.1). `granted` names the
+  approved parts of the request. An approval can change more: a service
+  in an empty list takes the other services away, and a higher level
+  opens control of the whole scope. `GET /self/scope` gives the result at
+  once. The prompt of the default agent says so.
 - The operator can change the scope in the definition at any time.
 
 Later kinds (not in the first version): egress hosts, the daily budget,
@@ -1990,8 +2006,10 @@ the span of its tool call. Two clients send it as the header
 - curl does not read it. So the tool also sets `CURL_HOME` to a folder of
   the agent package. The `.curlrc` in it makes the header from the
   variable. It needs curl 8.3; the image has 8.14. curl reads only one
-  such file. So the tool does not set `CURL_HOME` when the machine has a
-  `~/.curlrc` or a `CURL_HOME` of its own.
+  such file. So the tool does not set `CURL_HOME` when the machine has
+  settings of its own: a `CURL_HOME`, a `~/.curlrc`, or a `curlrc` in
+  `$XDG_CONFIG_HOME` (without this variable, in `~/.config`). The curl
+  calls of such a machine then count outside the turn.
 
 Each other HTTP client, for example `urllib` or a Home Assistant library,
 must send the header itself. The instructions of the agent say so. A curl
@@ -2420,11 +2438,19 @@ add to them:
 - **Definition change (TASK-210.16).** A saved definition change puts a
   `wake` item with `event: "definition_changed"`, the new `version` and
   the names of the changed fields into the inbox. `fields` names only the
-  top-level fields that the machine path reads (section 5.9). When only
+  top-level fields that wake the agent (section 5.9). When only
   other fields changed, for example `instructions`, the app puts no item
   (TASK-210.34). An approved or
   partially approved harness request gives a `request_decision` item in
   its place (section 5.10).
+- **Mark of the wake (TASK-210.34).** The table `machine_wake_marks` holds
+  the last definition version that the app compared for each agent. The
+  app compares each version after the mark with the version before it. So
+  one wake can name the fields of more than one edit, and `version` is the
+  newest one. A version of an approved request adds no field, and it hides
+  no edit next to it. The app also compares at its start. So a change just
+  before a stop still wakes the agent. When the inbox is full, the mark
+  stays, and the next change, turn on or start tries again.
 - **Device removal.** Incus removes a device only with a PUT of the
   whole instance. The client reads the instance, drops only
   `/mnt/broken` (or a port device), checks the other devices against the
@@ -3223,13 +3249,26 @@ option for each one:
   `started_by` set to the item. The text goes out once, through the same
   protections as an answer ("No second answer" and "Ready answers"). It is
   never a draft, because the model can still end with no text.
+- **No repeat of a message (TASK-210.34).** When the text of a turn is
+  equal to a text that `post_message` posted in the same turn, the agent
+  does not post it again. This also holds for an operator message: the
+  operator has the answer, and `reply` of the invocation is `null`
+  (section 7.1). The agent does not find a repeat in other words.
 - **Silent end (TASK-210.34).** The output tool `end_silently` ends a turn
   with no text, and the agent posts nothing. A turn that the operator waits
-  for refuses this tool. The prompt of each item that nobody waits for
+  for refuses this tool while the run has no text. With a text, the turn
+  ends and the text is the answer: after a refusal, the model writes the
+  same answer again. In a turn that nobody waits for, an empty response of
+  the model is a silent end too. The prompt of each item that nobody waits for
   names both ends. So the rule also holds when the agent changed its file
   of instructions. The first real run showed the need: the model wrote "No
   action required" after each change of the definition, and its answer
   after an approved request went nowhere.
+- **Calls that count under a turn (TASK-210.34).** In the tool `shell`,
+  only curl and `hagent_machine` send the trace context with no work of
+  the model (section 5.11.6). Each other HTTP client must send the header
+  `traceparent` itself. Without it, its Home Assistant calls count outside
+  the turn. The project accepts this limit.
 - **Drafts.** An answer becomes a draft at 400 characters. It changes at
   most once each second. When the app cuts a draft after 10 minutes with no
   change, the agent posts the whole answer as a new message.

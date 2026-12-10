@@ -23,6 +23,13 @@ NOBODY_WAITS = (
     " Else end with the tool `end_silently`.]"
 )
 
+# The item names only the parts of the request. An approval can change more, for
+# example the list of the services, and no other item tells the agent.
+NEW_SCOPE = (
+    "[The new Home Assistant scope applies now. `GET /self/scope` on the channel"
+    " gives the whole scope.]"
+)
+
 
 def frame(source: str, data: Any) -> str:
     text = json.dumps(data, ensure_ascii=False, indent=1).replace("<", "\\u003c")
@@ -99,6 +106,8 @@ def _other(item: Item) -> list[str]:
     # The operator writes the note of a decision, so it is not only data.
     note = data.pop("note", None) if item.kind == "request_decision" else None
     parts = [NOBODY_WAITS, frame(item.kind, {"cause_text": item.cause_text, **data})]
+    if item.kind == "request_decision" and data.get("version") is not None:
+        parts.append(NEW_SCOPE)
     if note:
         parts.append(f"The operator writes about this decision:\n{note}")
     return parts

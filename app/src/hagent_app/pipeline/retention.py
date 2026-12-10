@@ -30,8 +30,9 @@ Terms:
 - ``output_writes`` (before TASK-219 the delete of the agent removed them
   in one statement).
 - ``machine_inbox``, ``machine_inbox_drops``, ``machine_messages``,
-  ``machine_options`` and ``machine_requests``: the inbox, the messages and
-  the harness requests of a machine agent (TASK-210.16, TASK-210.17).
+  ``machine_options``, ``machine_requests`` and ``machine_wake_marks``: the
+  inbox, the messages, the harness requests and the mark of the definition
+  wake of a machine agent (TASK-210.16, TASK-210.17, TASK-210.34).
   The pin store keeps the text of a message (``code_chat_posts``): the code
   retention deletes it.
 - the tables of ``TRACE_TABLES``: the spans of a machine agent and their
@@ -136,6 +137,7 @@ MACHINE_TABLES = (
     "machine_options",
     "machine_files",
     "machine_requests",
+    "machine_wake_marks",
 )
 # The trace tables of an agent (TASK-210.18), deleted with the agent. The
 # references of a span go with it.

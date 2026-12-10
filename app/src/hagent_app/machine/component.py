@@ -39,6 +39,7 @@ from hagent_app.machine.channel import ChannelServer, ChannelServices
 from hagent_app.machine.check import machine_config
 from hagent_app.machine.client_dir import write_client_dir
 from hagent_app.machine.config import MachineConfig
+from hagent_app.machine.definition_wake import put_wake
 from hagent_app.machine.endpoint import Endpoints
 from hagent_app.machine.files import Files, Limits
 from hagent_app.machine.ha_api import HAFailure, HAGateway, HAServices
@@ -66,6 +67,7 @@ if TYPE_CHECKING:
     from hagent_app.providers import ProvidersComponent
     from hagent_app.providers.relay import ModelRelay
     from hagent_app.skills.service import SkillLibrary
+    from hagent_app.storage import Database
     from hagent_app.tools.component import ToolsComponent
     from hagent_app.tools.executor import ToolExecutor
 
@@ -93,13 +95,6 @@ TRACE_PRUNE_SECONDS = 3600.0
 CHAT_ITEM_SECONDS = 10.0
 # The change topic of the machine chat: the chat and Inspect read again.
 CHAT_TOPIC = "machine_chat"
-# The top-level definition fields that the machine path reads: the rows of the
-# definition view and the fields of the harness (design-machine section 5.9).
-# ``instructions`` is not one of them.
-_READ_FIELDS = frozenset(
-    path.partition(".")[0]
-    for path in (*(MACHINE.shown_fields or ()), *MACHINE.definition_fields)
-)
 
 
 class MachineComponent:
@@ -154,6 +149,7 @@ class MachineComponent:
         # The definition version that each machine agent had at its last
         # converge: a higher one is a definition change (TASK-210.7).
         self._reader: AgentReader | None = None
+        self._db: Database | None = None
         self._config: MachineConfig | None = None
         self._tasks: list[asyncio.Task[None]] = []
         # One lock for each agent: each step of one agent runs from end to
@@ -168,6 +164,7 @@ class MachineComponent:
             return
         config = machine_config(ctx.config)
         self._config = config
+        self._db = ctx.db
         self._reader = AgentReader(ctx.db)
         self._metadata = Metadata(ctx.db, self._reader, self._skills, self._daily_usd)
         self._incus = IncusClient(config)
@@ -432,8 +429,8 @@ class MachineComponent:
                 await self._open_channel(agent_id)
                 await self._machines().stop(agent_id)
                 await self._cut_drafts(agent_id)
-        if updated:
-            await self._wake_changed(agent_id, agent.version)
+        # Also at the app start: a change just before a stop has no wake yet.
+        await self._wake_changed(agent_id, agent.version)
 
     # ---------------------------------------------------------- helpers
 
@@ -482,34 +479,20 @@ class MachineComponent:
 
     async def _wake_changed(self, agent_id: str, version: int) -> None:
         """The ``wake`` item with the ``definition_changed`` event (section
-        11): the new version and the names of the changed fields. It names
-        only the fields that the machine path reads (section 5.9). A change
-        of other fields only, for example ``instructions``, wakes nobody."""
-        if self.inbox is None or self._reader is None or version <= 1:
+        11.1) for each change up to ``version`` that the agent does not know
+        (``definition_wake.py``)."""
+        if self.inbox is None or self._db is None:
             return
-        if await self.inbox.has_wake(agent_id, "definition_changed", version):
-            # A turn on or off keeps the version: one wake for each version.
-            return
+        now = self.inbox.now()
         try:
-            new = await self._reader.get_version(agent_id, version)
-            old = await self._reader.get_version(agent_id, version - 1)
-        except Exception:
-            _LOG.exception("cannot read the versions of agent %s", agent_id)
-            return
-        if new is None or old is None:
-            return
-        before = old.definition.model_dump(mode="json", by_alias=True)
-        after = new.definition.model_dump(mode="json", by_alias=True)
-        fields = sorted(k for k in _READ_FIELDS if before.get(k) != after.get(k))
-        if not fields:
-            return
-        event = {"event": "definition_changed", "version": version, "fields": fields}
-        try:
-            await self.inbox.put(
-                agent_id, "wake", "app", "The definition changed", event
-            )
+            put = await self._db.run(lambda c: put_wake(c, agent_id, version, now))
         except InboxError as err:
             _LOG.warning("no definition wake item for agent %s: %s", agent_id, err)
+        except Exception:
+            _LOG.exception("cannot compare the versions of agent %s", agent_id)
+        else:
+            if put:
+                self.inbox.added(agent_id)
 
     async def _cut_drafts(self, agent_id: str) -> None:
         """A machine that stops leaves no open draft (section 5.7.2)."""

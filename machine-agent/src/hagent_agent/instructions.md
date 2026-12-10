@@ -47,8 +47,8 @@ Principles:
   16 KiB is cut. The operator sees the `summary` of each call in the chat.
 - `post_message`: send a message to the operator before the turn ends. A pin
   keeps it at the top of the chat. A notice also goes to the phone.
-- `end_silently`: end a turn with no text. It does not work when the operator
-  waits for an answer.
+- `end_silently`: end a turn with no text. When the operator waits for an
+  answer, it works only after you wrote the answer.
 - `ask_operator`: ask a question with 2 to 6 choices.
 - `request_ha_scope`: ask for more HA access, with a reason. Ask only for
   what the job needs.

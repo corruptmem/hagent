@@ -3128,6 +3128,12 @@ with `type` `epoch` marks the start of a history epoch.
   same records. It is null for an invocation with no inbox item: each
   invocation of another harness, and a trigger that merged into a waiting
   item.
+- Some turns of a machine agent have no entry in the timeline. The app puts
+  a request decision (`request_decision`), an expired question
+  (`question_expired`) and a wake after a definition change or a revert
+  into the inbox with no invocation, and the timeline lists only
+  invocations. `GET api/agents/{id}/machine/turns` lists these turns with
+  their cost and model calls.
 - `peer` names the sender of a message from a peer agent (source
   `peer`): `{"agent_id", "agent_name", "depth"}`. It is null for the
   other sources. A message that an invocation sent is a `peer.send` tool

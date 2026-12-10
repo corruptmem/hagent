@@ -66,10 +66,18 @@ class Answer:
         self._parts: list[str] = []
         self._draft: Draft | None = None
         self._last = 0.0
+        # The texts that ``post_message`` posted in this turn.
+        self.told: list[str] = []
 
     @property
     def text(self) -> str:
         return "\n\n".join(p.strip() for p in self._parts if p.strip())
+
+    @property
+    def repeats(self) -> bool:
+        """True when the chat has the whole text already, as a message of
+        this turn. An open draft must end, so it is no repeat."""
+        return self._draft is None and self.text in {t.strip() for t in self.told}
 
     async def stream(self, events: AsyncIterable[AgentStreamEvent]) -> None:
         """Take the text of a run as the model writes it."""
@@ -94,6 +102,9 @@ class Answer:
         text = self.text
         now = time.monotonic()
         if not DRAFT_FROM <= len(text) <= MAX_TEXT or now - self._last < DRAFT_SECONDS:
+            return
+        if any(t.strip().startswith(text) for t in self.told):
+            # It can become a repeat of a message (``repeats``).
             return
         self._last = now
         try:

@@ -40,7 +40,7 @@ from hagent_agent.models import (
 )
 from hagent_agent.prompts import prompt
 from hagent_agent.settings import Settings
-from hagent_agent.tools import CHAT_OUTPUT, TOOLS, Steps, Turn
+from hagent_agent.tools import CHAT_OUTPUT, TOOLS, EmptyEnd, Steps, Turn
 from hagent_machine import Channel, ChannelError, ChannelUnavailableError, Item
 
 log = logging.getLogger(__name__)
@@ -93,6 +93,7 @@ def build_agent(settings: Settings) -> Agent[Turn, str]:
                 target_tokens=target,
             ),
             Steps(),
+            EmptyEnd(),
         ],
     )
 
@@ -143,27 +144,20 @@ class Turns:
         facts = await asyncio.to_thread(self._channel.facts)
         return call_state(self._settings, facts)
 
-    async def _run(  # noqa: PLR0913 - the parts of one run
+    async def _run(
         self,
-        item: Item,
+        turn: Turn,
         text: str,
         history: list[ModelMessage],
         *,
         output: Any = str,
         seconds: float | None = None,
-        answer: Answer | None = None,
     ) -> tuple[Any, list[ModelMessage]]:
         """One run. Raise ``BlockedError`` when no model call works now."""
         facts = await asyncio.to_thread(self._channel.facts)
         try:
             return await self._run_with(
-                facts,
-                item,
-                text,
-                history,
-                output=output,
-                seconds=seconds,
-                answer=answer,
+                facts, turn, text, history, output=output, seconds=seconds
             )
         except (NoModelError, ModelHTTPError) as err:
             if isinstance(err, ModelHTTPError) and err.status_code != PAYMENT_REQUIRED:
@@ -176,13 +170,12 @@ class Turns:
     async def _run_with(  # noqa: PLR0913 - the parts of one run
         self,
         facts: Mapping[str, Any],
-        item: Item,
+        turn: Turn,
         text: str,
         history: list[ModelMessage],
         *,
         output: Any,
         seconds: float | None,
-        answer: Answer | None,
     ) -> tuple[Any, list[ModelMessage]]:
         """Each run takes the facts, the brief and the skills again, because
         the operator can change them at any time."""
@@ -192,6 +185,9 @@ class Turns:
         skills, note = await asyncio.to_thread(metadata.skills, folder)
         extra = [f"# Brief of the operator\n\n{brief}"] if brief else []
         extra += [f"{SKILLS_HEAD}\n\n{note}"] if note else []
+
+        # Only an answer that must come grows in the chat as a draft.
+        answer = turn.answer if turn.reply else None
 
         async def stream(
             _ctx: RunContext[Turn], events: AsyncIterable[AgentStreamEvent]
@@ -207,7 +203,7 @@ class Turns:
                 output_type=output,
                 message_history=history,
                 model=model,
-                deps=Turn(self._channel, item, reply=answer is not None),
+                deps=turn,
                 instructions=extra or None,
                 capabilities=skills,
                 usage_limits=UsageLimits(request_limit=self._settings.max_requests),
@@ -219,21 +215,18 @@ class Turns:
         """A turn of the chat. With ``reply``, the operator waits: the whole
         text of the model is the answer, and a failure is an answer too.
         Without it, only the text that ends the turn goes to the chat, the
-        model can end with no text, and a failure raises."""
+        model can end with no text, and a failure raises. A text that
+        ``post_message`` posted in the turn does not go out again."""
         answer = Answer(self._channel, item.id, again=item.attempt > 1)
         if await self._answered(answer, item):
             return
+        turn = Turn(self._channel, item, answer, reply=reply)
         history = await asyncio.to_thread(self._history.load)
         text = prompt(item, question=await self._question(item))
         with capture_run_messages() as seen:
             try:
-                # Only an answer that must come grows in the chat as a draft.
                 said, messages = await self._run(
-                    item,
-                    text,
-                    history,
-                    output=CHAT_OUTPUT,
-                    answer=answer if reply else None,
+                    turn, text, history, output=CHAT_OUTPUT
                 )
             except Exception as err:
                 failure = f"I could not finish this. Cause: {cause_of(err)}."
@@ -256,6 +249,11 @@ class Turns:
             if not (said or "").strip():
                 return
             answer.take(said)
+        if answer.repeats:
+            # The chat has this text: ``post_message`` posted it.
+            if not note:
+                return
+            answer.take("")
         await self._finish(answer, item, note)
 
     async def _answered(self, answer: Answer, item: Item) -> bool:
@@ -315,10 +313,11 @@ class Turns:
         if as_json:
             schema = json.dumps(item.data["result_schema"], ensure_ascii=False)
             text += f"\n\nAnswer only with a JSON value for this JSON schema:\n{schema}"
+        turn = Turn(self._channel, item)
         history: list[ModelMessage] = []
         for left in reversed(range(RESULT_TRIES)):
             value, history = await self._run(
-                item, text, history, output=output, seconds=_seconds_left(item.deadline)
+                turn, text, history, output=output, seconds=_seconds_left(item.deadline)
             )
             try:
                 result = _json(value) if as_json else value

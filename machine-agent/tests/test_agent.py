@@ -41,7 +41,7 @@ from pydantic_ai_harness.compaction import pin
 from hagent_agent import answer, metadata, shell, telemetry, worker
 from hagent_agent.history import EndedItems, History, after_failure
 from hagent_agent.models import NoModelError, build_model, model_client, model_key
-from hagent_agent.prompts import NOBODY_WAITS, prompt
+from hagent_agent.prompts import NEW_SCOPE, NOBODY_WAITS, prompt
 from hagent_agent.settings import Settings
 from hagent_agent.turns import Turns, starter_instructions
 from hagent_agent.worker import Worker
@@ -49,6 +49,8 @@ from hagent_agent.worker import Worker
 type Reply = str | list[str] | dict[str, Any] | Exception
 type Script = Callable[[list[ModelMessage], AgentInfo], Reply]
 
+# The key of a text in the same response as tool calls.
+TEXT = "text"
 # The reply of a model that ends its turn with nothing for the operator.
 SILENT: Reply = {"end_silently": {}}
 
@@ -71,7 +73,8 @@ class CountingModel(FunctionModel):
 
 class FakeModel:
     """A model with a script: text, text in pieces, ``{tool: arguments}`` or
-    an error. It records each request."""
+    an error. The tool ``TEXT`` is the text beside the calls. It records each
+    request."""
 
     def __init__(self, script: Script) -> None:
         self.script = script
@@ -92,7 +95,10 @@ class FakeModel:
     async def stream(self, messages: list[ModelMessage], info: AgentInfo) -> Any:
         reply = self._next(messages, info)
         if isinstance(reply, dict):
-            for index, (name, args) in enumerate(reply.items()):
+            if TEXT in reply:
+                yield reply[TEXT]
+            calls = [(k, v) for k, v in reply.items() if k != TEXT]
+            for index, (name, args) in enumerate(calls):
                 yield {
                     index: DeltaToolCall(
                         name=name,
@@ -109,7 +115,10 @@ class FakeModel:
         reply = self._next(messages, info)
         if isinstance(reply, dict):
             return ModelResponse(
-                parts=[ToolCallPart(name, args) for name, args in reply.items()]
+                parts=[
+                    TextPart(args) if name == TEXT else ToolCallPart(name, args)
+                    for name, args in reply.items()
+                ]
             )
         text = reply if isinstance(reply, str) else "".join(reply)
         return ModelResponse(parts=[TextPart(text)])
@@ -596,6 +605,7 @@ async def test_a_decision_and_a_new_definition_run_to_the_ack(
             "request_id": "req-1",
             "decision": "approved",
             "note": "Only for the greenhouse.",
+            "version": 2,
             "granted": granted,
         },
         cause="request",
@@ -619,6 +629,13 @@ async def test_a_decision_and_a_new_definition_run_to_the_ack(
     # The note is text of the operator, not data.
     assert "greenhouse" not in frame
     assert after.endswith("Only for the greenhouse.")
+    # No wake follows an approval, so the prompt says where the scope is.
+    assert NEW_SCOPE in after
+    denied = fake.put(
+        "request_decision", {"decision": "denied", "version": None}, cause="request"
+    )
+    silent = await _do(settings, fake, lambda *_: SILENT, denied)
+    assert NEW_SCOPE not in _prompts(silent.seen[0])[-1]
 
     (settings.metadata / ".gen-1" / "brief.md").write_text("Keep the house cool.")
     event = {"event": "definition_changed", "version": 2}
@@ -638,7 +655,7 @@ async def test_a_decision_and_a_new_definition_run_to_the_ack(
     later = fake.put("message", {"text": "Thanks."})
     model = await _do(settings, fake, lambda *_: "Fine.", later)
     prompts = _prompts(model.seen[0])
-    assert [NOBODY_WAITS in p for p in prompts] == [True, True, False]
+    assert [NOBODY_WAITS in p for p in prompts] == [True, True, True, False]
     assert [m["text"] for m in fake.posted()] == ["It is 4 degrees.", "Fine."]
 
 
@@ -699,6 +716,105 @@ async def test_an_operator_message_never_ends_silently(settings: Settings) -> No
     model = await _do(settings, fake, script, item)
     assert len(model.seen) == 2
     assert [m["text"] for m in fake.posted()] == ["Hello."]
+
+
+async def test_a_silent_end_keeps_the_answer_that_is_there(settings: Settings) -> None:
+    """The model writes its answer and calls ``end_silently`` in one response.
+    A refusal gives the same text a second time."""
+
+    def script(_messages: list[ModelMessage], _info: AgentInfo) -> Reply:
+        return {TEXT: "It is 4 degrees.", "end_silently": {}}
+
+    fake = FakeChannel()
+    item = fake.put("message", {"text": "How cold is it?"})
+    model = await _do(settings, fake, script, item)
+    assert len(model.seen) == 1
+    (message,) = fake.posted()
+    assert message["text"] == "It is 4 degrees."
+    assert message["in_reply_to"] == item
+
+    # A text with only spaces is no answer.
+    def blank(messages: list[ModelMessage], _info: AgentInfo) -> Reply:
+        fresh = any(isinstance(p, UserPromptPart) for p in messages[-1].parts)
+        return {TEXT: " \n", "end_silently": {}} if fresh else "Still 4 degrees."
+
+    second = fake.put("message", {"text": "Again"})
+    await _do(settings, fake, blank, second)
+    assert fake.posted()[-1]["text"] == "Still 4 degrees."
+    assert len(fake.posted()) == 2
+
+
+@pytest.mark.parametrize("kind", ["peer", "trigger", "message"])
+@pytest.mark.parametrize("long", [False, True])
+async def test_the_last_text_never_repeats_a_posted_message(
+    settings: Settings, kind: str, long: bool
+) -> None:
+    said = "It is cold. " * 60 if long else "It is cold."
+
+    def script(messages: list[ModelMessage], _info: AgentInfo) -> Reply:
+        if _returned(messages) is not None:
+            # In pieces, as a provider streams it: no draft may show it.
+            return [f"{said[:450]}", f"{said[450:]}\n"] if long else f"{said}\n"
+        return {"post_message": {"text": said}}
+
+    fake = FakeChannel()
+    item = fake.put(kind, {"text": "Is it cold?"})
+    model = await _do(settings, fake, script, item)
+    assert [m["text"] for m in fake.posted()] == [said]
+
+    # Another text goes out, also when an earlier turn posted the same one.
+    second = fake.put(kind, {"text": "And now?"})
+    model = await _do(settings, fake, lambda *_: "It is cold.", second)
+    assert len(model.seen) == 1
+    assert fake.posted()[-1]["text"] == "It is cold."
+    assert fake.posted()[-1]["in_reply_to"] == second
+
+
+async def test_a_message_that_did_not_post_stops_no_text(settings: Settings) -> None:
+    fake = FakeChannel(refuse={"POST /messages": (429, "rate_limited")})
+
+    def script(messages: list[ModelMessage], _info: AgentInfo) -> Reply:
+        if _returned(messages) is None:
+            return {"post_message": {"text": "It is cold."}}
+        fake.refuse.clear()
+        return "It is cold."
+
+    item = fake.put("trigger", {"trigger": {}}, cause="schedule")
+    await _do(settings, fake, script, item)
+    (message,) = fake.posted()
+    assert (message["text"], message["in_reply_to"]) == ("It is cold.", item)
+
+
+async def test_a_peer_turn_posts_its_last_text(settings: Settings) -> None:
+    fake = FakeChannel()
+    data = {"sender": {"agent_id": "b", "name": "Heating"}, "text": "The pump is off."}
+    item = fake.put("peer", data, cause="peer")
+    model = await _do(settings, fake, lambda *_: "Heating stopped the pump.", item)
+    (message,) = fake.posted()
+    assert message["text"] == "Heating stopped the pump."
+    assert message["in_reply_to"] == message["started_by"] == item
+    assert NOBODY_WAITS in _prompts(model.seen[0])[0]
+
+
+@pytest.mark.parametrize("text", ["", "  \n"])
+async def test_an_empty_end_is_a_silent_end_when_nobody_waits(
+    settings: Settings, text: str
+) -> None:
+    fake = FakeChannel()
+    item = fake.put("trigger", {"trigger": {}}, cause="schedule")
+    model = await _do(settings, fake, lambda *_: text, item)
+    assert len(model.seen) == 1
+    assert fake.items[item]["attempt"] == 1
+    assert fake.posted() == []
+
+    # The operator waits for a text: the model gets a second try.
+    replies = iter(["", "Hello."])
+
+    second = fake.put("message", {"text": "Hi"})
+    model = await _do(settings, fake, lambda *_: next(replies), second)
+    assert [m["text"] for m in fake.posted()] == ["Hello."]
+    # Both turns have the same tools, so the prompt cache keeps its value.
+    assert [t.name for t in model.info[0].output_tools] == ["end_silently"]
 
 
 async def test_a_trigger_posts_only_what_the_model_posts(settings: Settings) -> None:
@@ -1195,6 +1311,7 @@ async def test_curl_in_the_shell_sends_the_trace_of_the_turn(
         return {"shell": {"command": command, "summary": "Read the states"}}
 
     monkeypatch.delenv("CURL_HOME", raising=False)
+    monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
     monkeypatch.setenv("HOME", str(tmp_path))
     fake = FakeChannel()
     try:
@@ -1214,10 +1331,23 @@ def test_the_curl_settings_of_the_machine_win(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.delenv("CURL_HOME", raising=False)
+    monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
     monkeypatch.setenv("HOME", str(tmp_path))
     assert shell.trace_env(None) == {}
     assert set(shell.trace_env(TRACEPARENT)) == {"TRACEPARENT", "CURL_HOME"}
     (tmp_path / ".curlrc").write_text("silent\n")
+    assert shell.trace_env(TRACEPARENT) == {"TRACEPARENT": TRACEPARENT}
+    (tmp_path / ".curlrc").unlink()
+
+    # curl reads these too. Without XDG_CONFIG_HOME, the folder is ~/.config.
+    (tmp_path / ".config").mkdir()
+    (tmp_path / ".config" / "curlrc").write_text("silent\n")
+    assert shell.trace_env(TRACEPARENT) == {"TRACEPARENT": TRACEPARENT}
+    config = tmp_path / "xdg"
+    config.mkdir()
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(config))
+    assert "CURL_HOME" in shell.trace_env(TRACEPARENT)
+    (config / "curlrc").write_text("silent\n")
     assert shell.trace_env(TRACEPARENT) == {"TRACEPARENT": TRACEPARENT}
 
 

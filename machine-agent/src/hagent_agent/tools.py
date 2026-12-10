@@ -9,16 +9,23 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from typing import Any, Literal
 
 from pydantic_ai import ModelRetry, RunContext, Tool, ToolOutput
 from pydantic_ai.capabilities import AbstractCapability
-from pydantic_ai.messages import ToolCallPart
+from pydantic_ai.messages import (
+    ModelResponse,
+    TextPart,
+    ThinkingPart,
+    ToolCallPart,
+)
+from pydantic_ai.models import ModelRequestContext
 from pydantic_ai.tools import ToolDefinition
 
 from hagent_agent import shell
+from hagent_agent.answer import Answer
 from hagent_machine import Channel, ChannelError, Item, traceparent
 
 log = logging.getLogger(__name__)
@@ -26,11 +33,13 @@ log = logging.getLogger(__name__)
 
 @dataclass(frozen=True, slots=True)
 class Turn:
-    """The dependencies of a run: the channel and the inbox item. ``reply``
-    is true when the operator waits for the text of the run."""
+    """The dependencies of a run: the channel and the inbox item. ``answer``
+    is the text for the operator in a turn of the chat. ``reply`` is true when
+    the operator waits for it."""
 
     channel: Channel
     item: Item
+    answer: Answer | None = None
     reply: bool = False
 
 
@@ -84,6 +93,8 @@ async def post_message(
 
     def call() -> str:
         found = channel.post(text, title=title, pin=pin, notify=notify)
+        if ctx.deps.answer is not None:
+            ctx.deps.answer.told.append(text)
         notice = found.raw.get("notice")
         return f"Posted {found.id}." + (f" Notice: {notice}." if notify else "")
 
@@ -162,7 +173,10 @@ def end_silently(ctx: RunContext[Turn]) -> None:
     nothing new: nothing changed for them, or a message of this turn told
     them already. Nobody sees a text that you write beside this call.
     """
-    if ctx.deps.reply:
+    turn = ctx.deps
+    # A text that is there is the answer. A refusal makes the model write it
+    # a second time.
+    if turn.reply and not (turn.answer and turn.answer.text):
         msg = "The operator waits for an answer. End the turn with a text."
         raise ModelRetry(msg)
 
@@ -181,6 +195,39 @@ def step_text(tool: str, args: Mapping[str, Any]) -> str | None:
     if tool in {"load_capability", "load_skill"}:
         return f"Read the skill {args.get('name') or args.get('id') or ''}".strip()
     return None
+
+
+@dataclass
+class EmptyEnd(AbstractCapability[Turn]):
+    """Make an empty response a silent end in a chat turn that nobody waits
+    for. Without it, the run asks for a text again, fails and comes back.
+    Pydantic AI can take ``None`` as an output, but then the model gets a
+    second tool for the same end."""
+
+    async def after_model_request(
+        self,
+        ctx: RunContext[Turn],
+        *,
+        request_context: ModelRequestContext,
+        response: ModelResponse,
+    ) -> ModelResponse:
+        del request_context
+        turn = ctx.deps
+        if (
+            turn.answer is None
+            or turn.reply
+            # A cut or refused response is a failure, not an end.
+            or response.finish_reason in {"length", "content_filter", "error"}
+            or response.state != "complete"
+            or not all(
+                isinstance(p, ThinkingPart)
+                or (isinstance(p, TextPart) and not p.content.strip())
+                for p in response.parts
+            )
+        ):
+            return response
+        call = ToolCallPart("end_silently", {})
+        return replace(response, parts=[*response.parts, call])
 
 
 @dataclass
