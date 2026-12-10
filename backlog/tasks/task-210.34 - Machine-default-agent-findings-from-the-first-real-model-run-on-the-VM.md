@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-10 16:16'
-updated_date: '2026-12-10 17:37'
+updated_date: '2026-12-10 17:52'
 labels:
   - machine
 dependencies: []
@@ -29,8 +29,8 @@ TASK-210.19 AC 2 on the VM (2026-12-10, gpt-5-mini, agent 'Machine AC2 210.19', 
 - [ ] #1 A turn caused by a request decision, a trigger or a wake that ends with text for the operator posts it; a test covers the request_decision case
 - [ ] #2 A definition_changed wake posts nothing unless the agent has something to tell the operator (test)
 - [ ] #3 The meaning of the field instructions for a machine agent is decided and the UI and the wake follow it
-- [ ] #4 HA calls from shell commands of a turn count under that turn
-- [ ] #5 The chat timeline shows the cost and the model calls of a machine turn
+- [ ] #4 The chat timeline shows the cost and the model calls of a machine turn
+- [ ] #5 HA calls from shell commands of a turn count under that turn when they use curl or hagent_machine; section 18.7 states that another HTTP client must send the header itself
 <!-- AC:END -->
 
 ## Implementation Plan
@@ -65,4 +65,6 @@ Fix round after the review (branch machine-agent-findings, not merged, not deplo
 - Review 5, limit of AC 4: only curl and hagent_machine count under the turn with no work of the model. Design-machine 18.7 states it.
 - Review 6, limit of AC 5: GET chat/timeline has no entry for a turn of a request decision, a wake after a definition change or a revert, or an expired question, because these items have no invocation. GET machine/turns has their cost and model calls. docs/api.md states it. No timeline entry was added.
 - Nits: concurrency, on_failure and machine wake nobody, because the agent cannot see them. An empty response ends a turn silently when nobody waits. The shell tool keeps a curlrc in XDG_CONFIG_HOME or ~/.config. A test has a peer item.
+
+2026-12-10 lead: the old AC 4 named each shell command. The lead accepted the limit of the review (finding 5) and replaced the text. Merged into main.
 <!-- SECTION:NOTES:END -->
