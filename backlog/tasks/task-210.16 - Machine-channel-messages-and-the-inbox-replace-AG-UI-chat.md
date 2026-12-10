@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-10 01:38'
-updated_date: '2026-12-10 02:56'
+updated_date: '2026-12-10 04:44'
 labels:
   - machine
 dependencies:
@@ -49,4 +49,8 @@ Build the message interface of ADR docs/decisions/2026-12-10-split-the-machine-c
 
 <!-- SECTION:NOTES:BEGIN -->
 2026-12-10 operator decisions: D4 critical notices are per-agent opt-in, no cap of their own (shared runaway notice limit still applies). D5: the mcp port mode and the MCP Apps view code stay; this task removes only the agui mode and the AG-UI code. TASK-210.20 handles the view code later.
+
+2026-12-10 fix round (review of TASK-210.16). Fixed B1, B2, S1 to S8, N1 to N4, N7 and N8. The chat route and the pin reply route accept a body with no model choice. A stop of the app keeps a waiting chat invocation. Uploads reserve their room, so concurrent uploads never pass a limit. Only machine/files.py deletes file content. The question_expired item goes in the transaction of the expiry. An ack takes the valid items and lists the refused items. Operator messages and answers follow the retention rule of the agent posts (code_retention, turn_days and turns_per_agent). pytest-timeout stops a test after 300 s.
+
+Follow-ups, not in this task: N5, the channel has no rate limit on cheap reads (GET /inbox?wait=0, GET /messages) and text posts. N6, MachineComponent.chat_item polls the database every 20 ms; a future on the inbox put would replace the poll. The file prune leaves empty agent folders in machine-files. TASK-210.19: the library must post a result for each invocation item, because the app refuses a plain ack of it, and it must read the refused list of an ack.
 <!-- SECTION:NOTES:END -->
