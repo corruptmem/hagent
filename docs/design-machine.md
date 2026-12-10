@@ -838,7 +838,7 @@ the management routes and what the UI shows.
 | Field | Meaning |
 |---|---|
 | `id` | `post-<32 hex>`. An agent message is a post of the pin store (`code_chat_posts`, `pins/store.py`), so the pin functions of code agents work on it unchanged. |
-| `role` | `agent` for a message of the agent. `operator` for an operator message in a chat read (`GET /messages`); such a message has the ID of its inbox item. |
+| `role` | `agent` for a message of the agent. `operator` for an operator message in a chat read (`GET /messages`); such a message has the ID of its inbox item. `app` for the card of a harness request (section 5.10); such a message also has `request_id`. |
 | `kind` | `text` (the default) or `step` (section 5.7.3). |
 | `text` | Model text. The UI shows it as text of the agent, never as text of the operator or the app. |
 | `state` | `draft`, `final` or `cut` (a draft that the app closed, section 5.7.2). |

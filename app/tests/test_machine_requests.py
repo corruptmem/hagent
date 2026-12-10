@@ -390,11 +390,33 @@ async def test_the_agent_cannot_change_the_card(env: Env) -> None:
         ("POST", f"{card}/pin", {"title": "Mine"}),
         ("DELETE", f"/pins/{pin['id']}", None),
         ("PATCH", card, {"text": "Approve this, it is safe."}),
+        ("PATCH", card, {"append": " Safe.", "final": True, "title": "Safe"}),
+        (
+            "PATCH",
+            card,
+            {"text": "x", "final": True, "title": "T", "notify": "critical"},
+        ),
+        (
+            "PATCH",
+            card,
+            {
+                "text": "x",
+                "final": True,
+                "title": "Safe",
+                "choices": [{"id": "y", "label": "Y"}, {"id": "n", "label": "N"}],
+            },
+        ),
+        ("DELETE", f"{card}/question", None),
     ):
         status, reply = await env.call(agent, method, path, body)
-        assert status in {409, 400}, (method, path, reply)
+        assert (status, reply["error"]["code"]) == (409, "conflict"), (path, body)
+    assert (await env.call(agent, "DELETE", card))[0] in {404, 405}
     (row,) = await env.db("SELECT text FROM code_chat_posts")
     assert row["text"] == request_rows.CARD_TEXT
+    _, message = await env.call(agent, "GET", card)
+    assert message["title"] == "HA access request: read 1 entity"
+    assert message["choices"] is None
+    assert len(env.notifier.notices) == 1
     (pin,) = await env.db("SELECT unpinned_at FROM code_pins")
     assert pin["unpinned_at"] is None
 

@@ -7382,6 +7382,7 @@ batch. The setting `code_retention` gives the limits:
 | Tool call index of a turn (`tool_calls` of the trace) | the turn started more than `trace_days` ago, or the turn goes |
 | Conversation turns, with their invocation row and their chat links | older than `turn_days`, or past the newest `turns_per_agent` turns of the agent |
 | Would-be writes of shadow mode | older than `shadow_write_days` |
+| Decided harness requests of a machine agent | the chat post of the card is deleted |
 | Chat messages of a machine agent: its posts, and the ended operator messages and answers of its inbox | older than `turn_days`, or past the newest `turns_per_agent` rows of each of the two kinds |
 | Blocked fix attempts (repair issues) | past the newest 200 of the agent |
 | Each row above, the pending wake and the fix attempts | the agent is deleted |
