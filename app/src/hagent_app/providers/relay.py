@@ -331,7 +331,10 @@ class _Seen:
         if isinstance(event, Mapping):
             for kind in _new_parts(family, event, self._part_keys):
                 self.parts[kind] = self.parts.get(kind, 0) + 1
-            self.error = _event_error(event) or self.error
+            found = _event_error(event)
+            # A later event can repeat an error with no cause.
+            if found and (self.error is None or _more_exact(found, self.error)):
+                self.error = found
         self.read(family, event)
 
     def stats(self) -> dict[str, Any]:
@@ -386,18 +389,32 @@ class _Seen:
         self.usage = anthropic_usage(self.anthropic)
 
 
+def _error_of(body: Any) -> Mapping[str, Any] | None:
+    """The value of ``error`` in ``body``, or ``None`` when it is empty. It can
+    be a text."""
+    found = body.get("error") if isinstance(body, Mapping) else None
+    if isinstance(found, str) and found:
+        return {"message": found}
+    return found if isinstance(found, Mapping) and found else None
+
+
 def _event_error(event: Mapping[str, Any]) -> Mapping[str, Any] | None:
     """The error in a stream event, or ``None``."""
-    if event.get("type") == "response.failed":
-        response = event.get("response")
-        event = response if isinstance(response, Mapping) else {}
-        found = event.get("error")
-        return found if isinstance(found, Mapping) else {"message": "no cause"}
-    found = event.get("error")
-    if isinstance(found, Mapping):
+    kind = event.get("type")
+    if kind == "response.failed":
+        return _error_of(event.get("response")) or {"message": "no cause"}
+    if found := _error_of(event):
         return found
-    # The Responses API puts the code and the message into the event.
-    return event if event.get("type") == "error" else None
+    if kind == "error":
+        # The Responses API puts the code and the message into the event.
+        return event
+    choices = event.get("choices")
+    found_in = (_error_of(c) for c in (choices if isinstance(choices, list) else []))
+    return next((found for found in found_in if found), None)
+
+
+def _more_exact(new: Mapping[str, Any], old: Mapping[str, Any]) -> bool:
+    return bool(new.get("code")) and not old.get("code")
 
 
 def _stream_status(error: Mapping[str, Any]) -> int | None:
@@ -548,9 +565,9 @@ class PreparedCall:
 
 class UpstreamError(ProviderHTTPError):
     """The provider answered with an HTTP error, or with an error event in an
-    open stream (``in_stream``). The meter records a 4xx status as a refusal,
-    but not in a stream: the provider read the input
-    (``errors.provider_refused``)."""
+    open stream (``in_stream``). A 4xx status is a refusal, but not in a
+    stream: the provider read the input (``errors.provider_refused``).
+    ``ModelRelay._complete`` sets the cost of such a call."""
 
     def __init__(
         self, status: int | None, text: str, *, in_stream: bool = False

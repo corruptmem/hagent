@@ -18,7 +18,9 @@ import httpx2
 import pytest
 from hagent_app.agents import Agent, AgentDefinition
 from hagent_app.machine.problems import REFUSED
+from hagent_app.providers.errors import provider_refused
 from hagent_app.providers.prices import TokenUsage, to_pusd
+from hagent_app.providers.relay import UpstreamError
 from hagent_app.providers.service import ProvidersComponent
 from helpers.fake_providers import OPENAI_KEY, provider_options, sse_from_json
 from test_machine_chat import Env as ChatEnv
@@ -398,6 +400,85 @@ STREAM_ERRORS: list[tuple[str, dict[str, Any], str | None]] = [
         None,
     ),
 ]
+
+
+CHAT_PATH = "/llm/openai/v1/chat/completions"
+CHAT_USAGE = {"prompt_tokens": 5, "completion_tokens": 2}
+SAID = {"index": 0, "delta": {"content": "Hi"}}
+ERROR_FORMS: list[tuple[str, list[dict[str, Any]], str | None]] = [
+    # The first error has the code.
+    (
+        PATH,
+        [
+            {"type": "error", **NO_QUOTA},
+            {"type": "response.failed", "response": {"error": None}},
+        ],
+        "HTTP 429 in the stream: ",
+    ),
+    (
+        PATH,
+        [
+            {"type": "error", **NO_QUOTA},
+            {"type": "response.failed", "response": {"error": {"code": "other"}}},
+        ],
+        "HTTP 429 in the stream: ",
+    ),
+    # Only the second error has a code.
+    (
+        PATH,
+        [
+            {"type": "error", "message": "x"},
+            {"type": "response.failed", "response": {"error": NO_QUOTA}},
+        ],
+        "HTTP 429 in the stream: ",
+    ),
+    (CHAT_PATH, [{"error": "upstream broke"}], "upstream broke"),
+    (
+        CHAT_PATH,
+        [{"choices": [{**SAID, "error": {"code": 502, "message": "gone"}}]}],
+        "HTTP 502 in the stream: ",
+    ),
+    # These streams have no error.
+    (
+        CHAT_PATH,
+        [
+            {"error": None, "choices": [{**SAID, "error": None}]},
+            {"error": {}, "choices": [], "usage": CHAT_USAGE},
+        ],
+        None,
+    ),
+    (CHAT_PATH, [{"error": "", "choices": [SAID], "usage": CHAT_USAGE}], None),
+]
+
+
+@pytest.mark.parametrize(("path", "events", "found"), ERROR_FORMS)
+async def test_each_form_of_a_stream_error_is_in_the_records(
+    make_env: Callable[..., Awaitable[Env]],
+    path: str,
+    events: list[dict[str, Any]],
+    found: str | None,
+) -> None:
+    env = await make_env()
+    text = "".join(f"data: {json.dumps(e)}\n\n" for e in events)
+    headers = {"content-type": "text/event-stream"}
+    env.upstream.reply = lambda _r: httpx2.Response(
+        200, content=text.encode(), headers=headers
+    )
+    body = {"model": MODEL, "input": "Hi", "messages": [], "stream": True}
+    status, raw, _ = await env.call("POST", path, body)
+    assert (status, raw.decode()) == (200, text)
+    [row] = await env.rows()
+    if found is None:
+        assert (row["status"], row["error"]) == ("ok", None)
+    else:
+        assert row["status"] == "error"
+        assert found in row["error"]
+
+
+def test_an_error_inside_a_stream_is_no_refusal() -> None:
+    """The provider read the input, so the call can cost money."""
+    assert provider_refused(UpstreamError(400, "x"))
+    assert not provider_refused(UpstreamError(400, "x", in_stream=True))
 
 
 @pytest.mark.parametrize(("path", "event", "cause"), STREAM_ERRORS)
