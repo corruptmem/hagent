@@ -3,9 +3,11 @@ id: TASK-210.36
 title: >-
   Default machine agent: use the OpenAI Responses API, and show a model error
   that stays
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - '@claude'
 created_date: '2026-12-10 19:53'
+updated_date: '2026-12-10 20:01'
 labels:
   - machine
 dependencies: []
@@ -29,3 +31,14 @@ Second problem: with such an error each wake or trigger goes back to the inbox f
 - [ ] #4 The cost, the cache tokens and the output limit of a Responses call are correct in the app records (test)
 - [ ] #5 When model calls of an agent fail with an error that a retry cannot repair, the operator sees the cause in the UI and the chat gets at most one message for one cause (test)
 <!-- AC:END -->
+
+## Implementation Plan
+
+<!-- SECTION:PLAN:BEGIN -->
+1. Agent models: an openai/ key uses OpenAIResponsesModel with openai_store false. The model gets the ID without the prefix openai/. With the prefix, Pydantic AI finds no model profile and asks for no encrypted reasoning. The channel sends an ID without a prefix to OpenAI. Each other key keeps its API form.
+2. Agent worker: an error that a retry cannot repair (HTTP 400, 401, 403, 404, 413, 422, and the 502 of the channel for a refused key) makes the quiet items wait in the agent, as a spent budget does. The wait ends when the budget or the model changes, when a reply turn works, or after 600 s. An item that fails again after another turn worked goes back to the inbox, so the app marks it as failed after 5 attempts.
+3. App: the new route GET api/agents/{id}/machine/problems gives the causes that stop the model calls: a spent budget, a chat model that is not callable, and the last model call that the provider refused. The causes come from the records of the app, not from the agent. TASK-210.33 can add its cause to the same list. The agent posts no chat message for a waiting item.
+4. UI: one banner with the causes and the number of waiting items, in the chat and on the machine screen.
+5. Tests: request forms, store, reasoning over tool calls and turns, history of each API form, worker, meter records of a Responses call through the real relay, route, banner.
+6. Spec sections 3.5, 5.1, 13, 18.1 and 18.7, docs/api.md, changes/TASK-210.36.md. IMAGE_VERSION stays 4. providers/relay.py stays as it is (TASK-210.35): report each gap in it.
+<!-- SECTION:PLAN:END -->

@@ -36,7 +36,9 @@ from hagent_agent.models import (
     BlockedError,
     CallState,
     NoModelError,
+    call_refused,
     call_state,
+    error_text,
     model_key,
 )
 from hagent_agent.prompts import prompt
@@ -74,10 +76,8 @@ def cause_of(err: BaseException) -> str:
     if isinstance(err, TimeoutError):
         return "the turn took too long"
     if isinstance(err, ModelHTTPError):
-        body = err.body
-        inner = body.get("error", body) if isinstance(body, Mapping) else None
-        text = inner.get("message") if isinstance(inner, Mapping) else None
-        return f"the model call failed ({err.status_code}): {text or err}"[:MAX_CAUSE]
+        text = error_text(err) or err
+        return f"the model call failed ({err.status_code}): {text}"[:MAX_CAUSE]
     return f"{err or type(err).__name__}"[:MAX_CAUSE]
 
 
@@ -155,6 +155,9 @@ class Turns:
         self._history = History(settings.state)
         self._ready = ReadyAnswers(settings.state)
         self._briefs = Briefs(settings.state)
+        # The runs that ended well. A higher number proves that the model
+        # takes calls again.
+        self.worked = 0
 
     async def state(self) -> CallState:
         """What decides now if a model call can work."""
@@ -179,16 +182,23 @@ class Turns:
     ) -> tuple[Any, list[ModelMessage]]:
         """One run. Raise ``BlockedError`` when no model call works now."""
         try:
-            return await self._run_with(
+            done = await self._run_with(
                 basis, turn, text, history, output=output, seconds=seconds
             )
         except (NoModelError, ModelHTTPError) as err:
-            if isinstance(err, ModelHTTPError) and err.status_code != PAYMENT_REQUIRED:
+            refused = call_refused(err)
+            if (
+                isinstance(err, ModelHTTPError)
+                and err.status_code != PAYMENT_REQUIRED
+                and not refused
+            ):
                 raise
             # The state from before the run: a change during the run then
             # counts as a change.
             state = call_state(self._settings, basis.facts)
-            raise BlockedError(cause_of(err), state) from err
+            raise BlockedError(cause_of(err), state, refused=refused) from err
+        self.worked += 1
+        return done
 
     async def _run_with(  # noqa: PLR0913 - the parts of one run
         self,

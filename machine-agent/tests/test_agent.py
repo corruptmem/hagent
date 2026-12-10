@@ -34,13 +34,19 @@ from pydantic_ai.messages import (
 )
 from pydantic_ai.models.anthropic import AnthropicModel
 from pydantic_ai.models.function import AgentInfo, DeltaToolCall, FunctionModel
-from pydantic_ai.models.openai import OpenAIChatModel
+from pydantic_ai.models.openai import OpenAIChatModel, OpenAIResponsesModel
 from pydantic_ai.usage import RequestUsage
 from pydantic_ai_harness.compaction import pin
 
 from hagent_agent import answer, metadata, shell, telemetry, worker
 from hagent_agent.history import EndedItems, History, after_failure
-from hagent_agent.models import NoModelError, build_model, model_client, model_key
+from hagent_agent.models import (
+    BlockedError,
+    NoModelError,
+    build_model,
+    model_client,
+    model_key,
+)
 from hagent_agent.prompts import (
     APPROVED,
     MAX_BRIEFS,
@@ -571,6 +577,97 @@ async def test_the_waiting_ticks_of_one_trigger_become_one_turn(
     assert '"count": 3' in prompts[0]
     assert '"value": 2' in prompts[0]
     assert '"value": 7' in prompts[1]
+
+
+# The call of a model that refuses function tools in this API.
+REFUSED_CALL = ModelHTTPError(400, "m", {"error": {"message": "Use /v1/responses"}})
+
+
+@pytest.mark.usefixtures("_rounds")
+@pytest.mark.parametrize("repair", ["model", "reply"])
+async def test_the_items_wait_after_a_call_that_the_provider_refuses(
+    settings: Settings, repair: str
+) -> None:
+    fake = FakeChannel()
+    model = FakeModel(lambda *_: REFUSED_CALL)
+    wakes = [fake.put("peer", {"text": f"{n}"}) for n in range(10)]
+    async with _running(settings, fake, model):
+        await _until(lambda: all(_leases(fake, i).count(600) > 2 for i in wakes))
+        # One call found the cause. Nothing goes to the chat.
+        assert len(model.seen) == 1
+        assert fake.posted() == []
+        # The operator gets the cause as the answer, and the items still wait.
+        message = fake.put("message", {"text": "Hi"})
+        await _until(lambda: fake.state(message) == "acked")
+        (answer,) = fake.posted()
+        assert "failed (400): Use /v1/responses" in answer["text"]
+        assert {fake.state(i) for i in wakes} == {"leased"}
+
+        model.script = lambda *_: SILENT
+        if repair == "model":
+            fake.facts["chat_model"]["key"] = "openai/gpt-5.2"
+        else:
+            # For example a new key: the agent does not see this change.
+            model.script = lambda _m, info: (
+                "Hello" if "post_message" in _tools(info) else SILENT
+            )
+            fake.put("message", {"text": "And now?"})
+        await _until(lambda: all(fake.state(i) == "acked" for i in wakes))
+    # The wait cost no attempt.
+    assert {fake.items[i]["attempt"] for i in wakes} == {1}
+
+
+@pytest.mark.usefixtures("_rounds")
+async def test_a_refused_call_gets_a_new_try_after_some_time(
+    settings: Settings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    assert worker.REFUSED_SECONDS == 600
+    monkeypatch.setattr(worker, "REFUSED_SECONDS", 0.05)
+    fake = FakeChannel()
+    model = FakeModel(lambda *_: REFUSED_CALL)
+    items = [fake.put("peer", {"text": f"{n}"}) for n in range(3)]
+    async with _running(settings, fake, model):
+        # One item tries at a time, and the others wait.
+        await _until(lambda: len(model.seen) >= 3)
+        assert {fake.state(i) for i in items} == {"leased"}
+        model.script = lambda *_: SILENT
+        await _until(lambda: all(fake.state(i) == "acked" for i in items))
+    assert {fake.items[i]["attempt"] for i in items} == {1}
+    assert fake.posted() == []
+
+
+@pytest.mark.usefixtures("_rounds")
+async def test_one_bad_item_does_not_stop_the_others(settings: Settings) -> None:
+    """The call of one item fails each time, for example for its content."""
+
+    def script(messages: list[ModelMessage], info: AgentInfo) -> Reply:
+        if "post_message" in _tools(info):
+            return "Hello"
+        return REFUSED_CALL if "poison" in _prompts(messages)[-1] else SILENT
+
+    fake = FakeChannel()
+    model = FakeModel(script)
+    bad = fake.put("peer", {"text": "poison"})
+    good = [fake.put("peer", {"text": f"{n}"}) for n in range(3)]
+    async with _running(settings, fake, model):
+        await _until(lambda: all(600 in _leases(fake, i) for i in (bad, *good)))
+        assert len(model.seen) == 1
+        # A run that works lets the items go on. The bad one goes last.
+        fake.put("message", {"text": "Hi"})
+        await _until(lambda: all(fake.state(i) == "acked" for i in good))
+        later = fake.put("peer", {"text": "later"})
+        await _until(lambda: fake.state(later) == "acked")
+        refused = [s for s in model.seen if "poison" in _prompts(s)[-1]]
+        assert len(refused) == 2
+        # Now the item waits for its next attempt in the inbox of the app.
+        # There it fails after 5 attempts, and it stops no other item.
+        leases = len(_leases(fake, bad))
+        await asyncio.sleep(0.1)
+        assert len(_leases(fake, bad)) == leases
+        fake.items[bad]["state"] = "queued"
+        await _until(lambda: fake.items[bad]["attempt"] == 2)
+        last = fake.put("peer", {"text": "last"})
+        await _until(lambda: fake.state(last) == "acked")
 
 
 @pytest.mark.usefixtures("_rounds")
@@ -1427,7 +1524,14 @@ async def test_a_model_call_sends_its_trace_context(
         assert seen[-1].headers["traceparent"].startswith(f"00-{ids}-")
 
 
-@pytest.mark.parametrize("key", ["openai/gpt-5-mini", "anthropic/claude-opus-5-5"])
+@pytest.mark.parametrize(
+    "key",
+    [
+        "openai/gpt-5.6-luna",
+        "openrouter/openai/gpt-5.6-luna",
+        "anthropic/claude-opus-5-5",
+    ],
+)
 async def test_no_turn_forces_a_tool_call(settings: Settings, key: str) -> None:
     """Some models refuse a forced tool call. The tools come before the history
     in a request, so each of the two kinds of turn has its own prompt cache."""
@@ -1446,7 +1550,7 @@ async def test_no_turn_forces_a_tool_call(settings: Settings, key: str) -> None:
         fake.put("trigger", {"trigger": {}}, cause="schedule")
         fake.put("message", {"text": "Hi"})
         quiet, reply = channel.read()
-        with pytest.raises(ModelHTTPError):
+        with pytest.raises(BlockedError):
             await turns.chat(quiet, reply=False)
         await turns.chat(reply, reply=True)
     choices = [body.get("tool_choice") for body in seen]
@@ -1685,6 +1789,11 @@ async def test_model_keys_pick_the_api_family() -> None:
         openai = build_model("openrouter/anthropic/claude-sonnet-5.5", settings, http)
         assert isinstance(openai, OpenAIChatModel)
         assert str(openai.client.base_url).rstrip("/") == settings.openai_base_url
+        direct = build_model("openai/gpt-5.6-luna", settings, http)
+        assert isinstance(direct, OpenAIResponsesModel)
+        # The prefix would hide the profile of the model from Pydantic AI.
+        assert direct.model_name == "gpt-5.6-luna"
+        assert direct.profile.get("openai_supports_encrypted_reasoning_content")
 
 
 def test_settings_from_the_environment() -> None:
