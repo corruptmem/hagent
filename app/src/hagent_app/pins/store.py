@@ -135,9 +135,12 @@ def message(conn: sqlite3.Connection, agent_id: str, message_id: str) -> Message
 
 
 def open_count(conn: sqlite3.Connection, agent_id: str) -> int:
-    """The number of open pins of the agent."""
+    """The number of open pins of the agent. The pin of a harness request
+    (an app card of a machine agent, TASK-210.17) does not count."""
     row = conn.execute(
-        "SELECT COUNT(*) FROM code_pins WHERE agent_id = ? AND unpinned_at IS NULL",
+        "SELECT COUNT(*) FROM code_pins p WHERE p.agent_id = ?"
+        " AND p.unpinned_at IS NULL AND NOT EXISTS (SELECT 1 FROM machine_messages m"
+        " WHERE m.id = substr(p.message_id, 6) AND m.request_id IS NOT NULL)",
         (agent_id,),
     ).fetchone()
     return int(row[0])

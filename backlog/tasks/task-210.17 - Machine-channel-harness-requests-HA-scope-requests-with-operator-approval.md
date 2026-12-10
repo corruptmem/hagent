@@ -1,9 +1,11 @@
 ---
 id: TASK-210.17
 title: 'Machine channel: harness requests (HA scope requests with operator approval)'
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - '@claude'
 created_date: '2026-12-10 01:38'
+updated_date: '2026-12-10 05:39'
 labels:
   - machine
   - security
@@ -26,3 +28,23 @@ Build the harness request interface of ADR docs/decisions/2026-12-10-split-the-m
 - [ ] #2 Approve changes the scope through a new definition version and the agent gets the decision in its inbox; Deny changes nothing (test)
 - [ ] #3 A request outside the allowed kinds, or past a runaway limit of open requests, fails with a clear error; no request reaches HA (test)
 <!-- AC:END -->
+
+## Implementation Plan
+
+<!-- SECTION:PLAN:BEGIN -->
+1. Migration (timestamp version): table machine_requests; columns machine_messages.request_id, agent_versions.note and agent_versions.request_id. Add the table to the pipeline retention.
+2. machine/grants.py: pure rules of design-machine 5.10. Parse the request, remove the parts that the scope holds, check a subset, map a request onto the current definition (grant), split granted and not_granted, write the version note.
+3. machine/requests.py: the request service of the channel (create, list, read, withdraw, expire). It holds no definition writer. A new request posts an app message (role app), pins it outside the pin limit of the agent, and sends one notice with app text only.
+4. machine/request_routes.py: the channel routes /requests. Add the code request_not_allowed. The agent cannot pin or unpin the card.
+5. agents/store.py and service.py: a definition save that runs in one transaction with the caller (AgentService.amend), with note and request_id.
+6. machine/decisions.py: approve (whole, subset, dry_run) and deny. Only the management API holds it, because it reaches the definition writer. One transaction: new version, request state, unpin, inbox item request_decision.
+7. machine/chat_api.py: the management routes and the request entry of the chat.
+8. UI: request card in the machine chat (Approve, Deny, note, optional subset with a dry run), open requests in the pinned bar, note in the versions view.
+9. Tests: no HA call for each route, also past a limit and for an unknown kind; no definition writer in reach of the channel. Docs: design-machine, api.md, changes fragment.
+<!-- SECTION:PLAN:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Built the harness requests on the branch machine-requests. The channel has /requests. The management API has the list, approve and deny routes. Only the management API holds the object that decides a request. One transaction saves the version, the request state, the unpin and the inbox item. The chat shows a card with Approve, Deny and a choice of parts. design-machine.md section 18.5 lists the points where the spec was silent. The touched tests, ruff, mypy and npm run check pass. The full mise run check and a look in a browser are open.
+<!-- SECTION:NOTES:END -->

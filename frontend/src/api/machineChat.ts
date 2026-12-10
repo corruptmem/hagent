@@ -71,8 +71,82 @@ export interface MachineDividerEntry {
   item_id: string;
 }
 
+/** The entities and the domains of a part of an access. */
+export interface AccessTargets {
+  entities: string[];
+  domains: string[];
+}
+
+/** The HA access of a harness request (design-machine section 5.10). */
+export interface HaAccess {
+  level: "read" | "control";
+  read: AccessTargets;
+  control: AccessTargets;
+  services: string[];
+}
+
+/** What an approval changes in the definition now. */
+export interface RequestGrant {
+  base_version: number;
+  level_from: string;
+  level_to: string;
+  scope_add: AccessTargets;
+  inputs_add: string[];
+  services_add: string[];
+  services_to: string[];
+  /** The services list now limits a control that had no limit. */
+  services_narrowed: boolean;
+  newly_controllable: string[];
+  /** The scope targets of the rise: `all`, `areas`, `domains` and more. */
+  newly_controllable_targets: Record<string, string[] | boolean>;
+}
+
+/** A harness request: the agent asks for more HA access (TASK-210.17). */
+export interface HarnessRequest {
+  id: string;
+  kind: string;
+  state:
+    | "open"
+    | "approved"
+    | "partially_approved"
+    | "denied"
+    | "expired"
+    | "withdrawn";
+  /** Text of the agent. */
+  reason: string;
+  ha: HaAccess;
+  message_id: string;
+  created_at: string;
+  expires_at: string;
+  decision: {
+    by: string;
+    at: string;
+    note: string | null;
+    version: number | null;
+  } | null;
+  entities: { entity_id: string; name: string | null; known: boolean | null }[];
+  grant: RequestGrant | null;
+  /** Why the app cannot approve the whole request now. */
+  grant_problem: { code: string; message: string } | null;
+}
+
+export interface MachineRequestEntry extends HarnessRequest {
+  type: "request";
+  cursor: string;
+  turn: MachineTurn;
+}
+
+export interface RequestApproval {
+  note?: string;
+  subset?: HaAccess;
+  base_version?: number;
+}
+
 export type MachineEntry =
-  MachineMessageEntry | MachineStepEntry | MachineDividerEntry;
+  | MachineMessageEntry
+  | MachineStepEntry
+  | MachineDividerEntry
+  | MachineRequestEntry;
 
 export interface MachineChatPage {
   agent_id: string;
@@ -105,9 +179,41 @@ export const machineChatApi = {
       `${base(agentId)}/machine/messages/${encodeURIComponent(messageId)}/answer`,
       { choice },
     ),
+  openRequests: async (agentId: string) =>
+    (
+      await request<{ requests: HarnessRequest[] }>(
+        "GET",
+        `${base(agentId)}/machine/requests?state=open`,
+      )
+    ).requests,
+  /** The grant of an approval now. It saves nothing. */
+  previewGrant: async (agentId: string, requestId: string, subset: HaAccess) =>
+    (
+      await request<{ grant: RequestGrant }>(
+        "POST",
+        `${base(agentId)}/machine/requests/${encodeURIComponent(requestId)}/approve`,
+        { subset, dry_run: true },
+      )
+    ).grant,
+  approve: (agentId: string, requestId: string, body: RequestApproval) =>
+    request<HarnessRequest>(
+      "POST",
+      `${base(agentId)}/machine/requests/${encodeURIComponent(requestId)}/approve`,
+      body,
+    ),
+  deny: (agentId: string, requestId: string, body: { note?: string }) =>
+    request<HarnessRequest>(
+      "POST",
+      `${base(agentId)}/machine/requests/${encodeURIComponent(requestId)}/deny`,
+      body,
+    ),
 };
 
 export const machineChatKeys = {
   all: ["machine-chat"] as const,
   agent: (agentId: string) => ["machine-chat", agentId] as const,
+  /** Below the key of the agent: a `machine_chat` event reloads them. */
+  requests: (agentId: string) => ["machine-chat", agentId, "requests"] as const,
+  grant: (agentId: string, requestId: string, subset: string) =>
+    ["machine-chat", agentId, "grant", requestId, subset] as const,
 };

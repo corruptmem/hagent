@@ -2587,6 +2587,8 @@ A version object has these fields:
 | `source_agent_id` | For `copy`: the source agent. For `restore`: the same agent. Otherwise `null`. |
 | `source_version` | For `copy`: the version of the source agent. For `restore`: the restored version. Otherwise `null`. |
 | `created_at` | The time of the change. |
+| `note` | Why the version exists, at most 2000 characters, or `null`. Only the approval of a harness request sets it (see "Harness requests"). |
+| `request_id` | The ID of the approved harness request, or `null`. |
 | `definition` | The definition. Only in "Read a version". |
 
 ### Read a version
@@ -3290,6 +3292,8 @@ older entries exist, else null.
   take it).
 - A `divider` marks the start of a turn that an operator message did not
   cause, after a gap of more than 30 minutes.
+- An entry of the type `request` is a harness request (see "Harness
+  requests"). It has `cursor`, `turn` and the fields of the request.
 - `turn.cost_usd` and `turn.model_calls` are null until TASK-210.18 adds
   the traces.
 
@@ -3334,9 +3338,89 @@ item as `expired`, with `"ended_by": "cancel"` in `data`.
 ```
 
 `kind` is `message`, `answer`, `trigger`, `peer`, `invocation`,
-`question_expired` or `wake`. The Inspect trace of an invocation of a
+`question_expired`, `request_decision` or `wake`. The Inspect trace of an invocation of a
 machine agent (`GET api/inspect/invocations/{id}`) has the field
 `inbox_items`: the item of the invocation, or an empty list.
+
+##### Harness requests
+
+A **harness request** is a request of a machine agent for more HA access
+(`design-machine.md` section 5.10, TASK-210.17). The agent makes it on
+its channel. Only the routes of this section decide it.
+
+`GET api/agents/{id}/machine/requests?state=<open or all>`
+
+Returns `{"requests": [<request>]}`, newest first, at most 100. The default
+of `state` is `open`.
+
+```json
+{"id": "req-<32 hex>", "kind": "ha_scope", "state": "open",
+ "reason": "I need the hall light for the night mode.",
+ "ha": {"level": "control",
+        "read": {"entities": [], "domains": []},
+        "control": {"entities": ["light.<room>"], "domains": []},
+        "services": []},
+ "message_id": "post-<32 hex>", "created_at": "...", "expires_at": "...",
+ "decision": null,
+ "entities": [{"entity_id": "light.<room>", "name": "Hall", "known": true}],
+ "grant": {"base_version": 3, "level_from": "read", "level_to": "control",
+           "scope_add": {"entities": ["light.<room>"], "domains": []},
+           "inputs_add": [], "services_add": [], "services_to": [],
+           "services_narrowed": false,
+           "newly_controllable": ["lock.<door>"],
+           "newly_controllable_targets": {"areas": ["kitchen"]}},
+ "grant_problem": null}
+```
+
+- `state` is `open`, `approved`, `partially_approved`, `denied`,
+  `expired` or `withdrawn`. An open request expires after 7 days.
+- `reason` is text of the agent. Show it as text, not as a fact.
+- `entities` gives the friendly name of each requested entity. `known` is
+  false when HA has no such entity, and null while the states are not
+  loaded.
+- `grant` is what an approval of the whole request changes now.
+  `newly_controllable` lists the entities that the agent only reads now
+  and can control after a rise of the level.
+  `newly_controllable_targets` names the scope targets (or `all`) that can
+  get more entities later. `services_narrowed` is true when `services_to`
+  limits a control that had no limit before.
+- `grant` is null for a decided request, and when the app cannot approve
+  the whole request now. `grant_problem` then gives `code` and `message`.
+- `decision` is null, or `{"by", "at", "note", "version", "granted",
+  "not_granted"}`. `version` is the new definition version, or null.
+
+`POST api/agents/{id}/machine/requests/{request_id}/approve`
+
+```json
+{"note": "Only at night.", "base_version": 3, "dry_run": false,
+ "subset": {"level": "read", "read": {"entities": ["light.<room>"]}}}
+```
+
+Each field is optional. The app saves the grant as a new definition
+version, and puts a `request_decision` item into the inbox.
+
+- `subset` is the part that the operator approves, in the shape of `ha`.
+  Without it, the app grants the whole request. A requested control entity
+  can be in `subset.read`: the agent then gets read access only.
+- `dry_run: true` saves nothing. It returns `{"grant": <grant>}` for the
+  subset.
+- `base_version` is the `base_version` of the grant that the operator saw.
+- `note` is at most 2000 characters. The agent gets it.
+
+Returns the request (200). Errors: 400 `bad_request` (a wrong body, or a
+subset that is not a part of the request); 404 `not_found`; 409
+`conflict` (the request is not open); 409 `version_conflict` (the
+definition changed after `base_version`); 422 `definition_invalid` (the
+definition has no place for a part); 503 `ha_unavailable` (the app has no
+current list of the HA entities). After an error, the request stays open.
+
+`POST api/agents/{id}/machine/requests/{request_id}/deny`
+
+The body is empty or `{"note": "Not now."}`. The definition does not
+change. Returns the request (200). Errors: 400 `bad_request`; 404
+`not_found`; 409 `conflict`.
+
+An unpin of the pin of a request removes only the pin.
 
 ##### Message options
 

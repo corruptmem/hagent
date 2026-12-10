@@ -49,6 +49,7 @@ from hagent_app.machine.lifecycle import Machines
 from hagent_app.machine.messages import MessageError, Messages, PinHooks
 from hagent_app.machine.options import Options, OptionsError
 from hagent_app.machine.origins import SandboxOrigins
+from hagent_app.machine.requests import Requests
 from hagent_app.machine.ui import MachineUi
 from hagent_app.machine.version_api import VersionApi
 from hagent_app.machine.versions import MachineVersions
@@ -111,6 +112,9 @@ class MachineComponent:
         self.messages: Messages | None = None
         self.options: Options | None = None
         self.files: Files | None = None
+        # The harness requests of the agents (TASK-210.17). Their decisions
+        # are in ``decisions.py``, which only the management API holds.
+        self.requests: Requests | None = None
         # The pin notices and the pin change events (``PinsComponent``).
         # The app binds it; without it a message sends no notice.
         self.pins: PinHooks | None = None
@@ -173,6 +177,9 @@ class MachineComponent:
                 agent_uploads_per_hour=config.agent_uploads_per_hour,
             ),
         )
+        self.requests = Requests(
+            ctx.db, self._reader, self.messages, self.inbox, self.ha.view
+        )
         self.origins = SandboxOrigins(ctx.db, config)
         self.versions = MachineVersions(
             ctx.db,
@@ -196,6 +203,7 @@ class MachineComponent:
                 inbox=self.inbox,
                 options=self.options,
                 files=self.files,
+                requests=self.requests,
             ),
         )
         try:
@@ -217,6 +225,7 @@ class MachineComponent:
             self.messages = None
             self.options = None
             self.files = None
+            self.requests = None
             return
         await self.origins.start()
         self._harnesses.bind(MachineHarness(self))
@@ -477,8 +486,8 @@ class MachineComponent:
             await self.messages.cut_drafts(agent_id)
 
     async def _inbox_upkeep(self) -> None:
-        """The deadlines, the failed items, the idle drafts and the expired
-        questions, at once and then every ``UPKEEP_SECONDS``."""
+        """The deadlines, the failed items, the idle drafts, and the expired
+        questions and requests, at once and then every ``UPKEEP_SECONDS``."""
         pruned = 0.0
         loop = asyncio.get_running_loop()
         while True:
@@ -488,6 +497,8 @@ class MachineComponent:
                 await self.inbox.sweep()
                 await self.messages.cut_drafts()
                 await self.messages.expire_questions()
+                if self.requests is not None:
+                    await self.requests.expire()
                 if (
                     self.files is not None
                     and loop.time() - pruned >= FILE_PRUNE_SECONDS

@@ -7696,3 +7696,30 @@ button.status-button[aria-expanded="true"] {
   gap: var(--hg-space-2);
   padding: var(--hg-space-2) var(--hg-space-4);
 }
+
+/* A harness request of a machine agent (TASK-210.17). */
+.machine-request {
+  display: grid;
+  gap: var(--hg-space-2);
+}
+
+.machine-request ul {
+  margin: 0;
+  padding-left: var(--hg-space-4);
+}
+
+.machine-request li {
+  overflow-wrap: anywhere;
+}
+
+.machine-request p {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.machine-request-bar-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--hg-space-2);
+}

@@ -63,7 +63,7 @@ LEFT JOIN code_declarations d ON d.agent_id = a.id
 
 _VERSION_SELECT = """
 SELECT agent_id, version, definition, change, source_agent_id, source_version,
-       created_at
+       created_at, note, request_id
 FROM agent_versions
 """
 
@@ -147,6 +147,8 @@ def _version(row: sqlite3.Row) -> AgentVersion:
         source_agent_id=row["source_agent_id"],
         source_version=row["source_version"],
         created_at=row["created_at"],
+        note=row["note"],
+        request_id=row["request_id"],
     )
 
 
@@ -618,46 +620,73 @@ def update_agent(  # noqa: PLR0913
     A definition that equals the current one adds no version.
     """
     with transaction(conn):
-        current = get_agent(conn, agent_id)
-        if base_version is not None and base_version != current.version:
-            msg = (
-                f"the current version is {current.version}, "
-                f"not the base version {base_version}"
-            )
-            raise VersionConflictError(msg, {"current_version": current.version})
-        # Every write path passes here: the API, the manage tools, restore
-        # and reset.
-        _check_kind(current, definition)
-        _check_result_schema(definition)
-        _check_stores(
+        changed = save_version(
             conn,
+            agent_id,
+            definition,
+            base_version=base_version,
+            change=change,
+            source_version=source_version,
+        )
+    return get_agent(conn, agent_id), changed
+
+
+def save_version(  # noqa: PLR0913
+    conn: sqlite3.Connection,
+    agent_id: str,
+    definition: AgentDefinition,
+    *,
+    base_version: int | None = None,
+    change: Change = "edit",
+    source_version: int | None = None,
+    note: str | None = None,
+    request_id: str | None = None,
+) -> bool:
+    """``update_agent`` in the transaction of the caller. Return whether a
+    version was added. ``note`` and ``request_id`` say why the version
+    exists (TASK-210.17)."""
+    current = get_agent(conn, agent_id)
+    _check_base(current, base_version)
+    # Every write path passes here: the API, the manage tools, restore,
+    # reset and the approval of a harness request.
+    _check_kind(current, definition)
+    _check_result_schema(definition)
+    _check_stores(
+        conn,
+        definition,
+        current.private_store.id if current.private_store else None,
+    )
+    _check_peers(conn, agent_id, definition)
+    if current.parent_agent_id is not None:
+        # Every write path of a sub-agent core passes here: the API, the
+        # manage tools, restore, reset and the sub-agent tools.
+        _check_bounds(
+            conn,
+            current.parent_agent_id,
             definition,
             current.private_store.id if current.private_store else None,
         )
-        _check_peers(conn, agent_id, definition)
-        if current.parent_agent_id is not None:
-            # Every write path of a sub-agent core passes here: the API, the
-            # manage tools, restore, reset and the sub-agent tools.
-            _check_bounds(
-                conn,
-                current.parent_agent_id,
-                definition,
-                current.private_store.id if current.private_store else None,
-            )
-        if definition.to_json() == current.definition.to_json():
-            return current, False
-        version, now = current.version + 1, _now()
-        try:
-            conn.execute(
-                "UPDATE agents SET name = ?, current_version = ?, updated_at = ? "
-                "WHERE id = ?",
-                (definition.name, version, now, agent_id),
-            )
-        except sqlite3.IntegrityError as err:
-            raise _name_conflict(definition.name) from err
-        source = (agent_id, source_version) if source_version is not None else None
-        _insert_version(conn, agent_id, version, definition, change, now, source)
-    return get_agent(conn, agent_id), True
+    if definition.to_json() == current.definition.to_json():
+        return False
+    version, now = current.version + 1, _now()
+    try:
+        conn.execute(
+            "UPDATE agents SET name = ?, current_version = ?, updated_at = ? "
+            "WHERE id = ?",
+            (definition.name, version, now, agent_id),
+        )
+    except sqlite3.IntegrityError as err:
+        raise _name_conflict(definition.name) from err
+    source = (agent_id, source_version) if source_version is not None else None
+    _insert_version(conn, agent_id, version, definition, change, now, source)
+    if note is not None or request_id is not None:
+        # Only the approval of a harness request says why (TASK-210.17).
+        conn.execute(
+            "UPDATE agent_versions SET note = ?, request_id = ? "
+            "WHERE agent_id = ? AND version = ?",
+            (note, request_id, agent_id, version),
+        )
+    return True
 
 
 def restore_version(

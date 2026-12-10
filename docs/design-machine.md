@@ -1399,8 +1399,9 @@ Rules of `POST /requests`:
   the agent nothing new.
 - `request_not_allowed` (403): a kind other than `ha_scope`, the level
   `admin` or `none`, a service of an indirect domain (`docs/api.md`, "HA
-  scope") without its exact name, `all: true`, or a `control` part with
-  the level `read`.
+  scope") without its exact name, `all: true`, a `control` part with
+  the level `read`, or a `read` domain when the current level or
+  `ha.level` is `control`.
 - `rate_limited`: more than 10 open requests, or more than 30 new
   requests in 24 hours, for one agent. These limits only stop a runaway.
 - `bad_request`: the shape, the lengths or the forms above.
@@ -1430,14 +1431,20 @@ The chat and the decision:
   - At `L` = `control`: `ha.read` entities go into `inputs.entities`, so
     that the agent can read them and not control them. A `ha.read`
     domain has no read-only place at `control`. The request route refuses
-    it with `request_not_allowed` when the level is already `control`. An
+    it with `request_not_allowed` when the level is already `control`, or
+    when the request itself asks for `control`. An
     approval that meets it (the level rose after the request) fails, and
     the request stays open.
   - `ha.services` go into `tools.ha.services`. At `read` they are
     response-only services, at `control` control services, as the
-    definition defines them.
+    definition defines them. At `control`, an empty list permits each
+    service that is not indirect. A list with entries permits only those.
+    So the first entry takes the other services away. The grant tells the
+    operator (`services_narrowed`, section 18.1).
   - A rise from `read` to `control` gives control of each entity that
-    the current scope already holds. The grant lists them.
+    the current scope already holds. The grant lists them. It also names
+    the scope targets that can get more entities later (areas, devices,
+    domains, floors, labels or `all`).
 - The app computes the grant again at each read of the request card.
   The card shows the grant, not the request text: what the agent will
   read, what it will control, the services, the level change, and each
@@ -1467,11 +1474,11 @@ The chat and the decision:
   - A subset that holds the whole request at the requested level is a
     full approval: the state is `approved`.
 - **Approve.** The app saves the grant as a new definition version
-  through the normal definition save, with the author `operator`. A
-  partial grant goes through the same save. The table `agent_versions`
-  has no note and no author today. TASK-210.17 adds `note` (at most 2000
-  characters) and `request_id` to a version, and the versions view shows
-  both. The note names the parts:
+  through the normal definition save. A
+  partial grant goes through the same save. A version has `note` (at most
+  2000 characters) and `request_id`. The versions view shows the note,
+  which names the request. A version has no author: `decision.by` of the
+  request holds the operator. The note names the parts:
   - full approval: "Harness request req-<ID>, approved. Granted:
     <parts>."
   - partial approval: "Harness request req-<ID>, partly approved.
@@ -2524,16 +2531,27 @@ of another harness.
 | Route | Body | Response |
 |---|---|---|
 | `GET api/agents/{id}/machine/requests?state=<open or all>` | none | `200` with `{"requests": [<request with "entities" and "grant">]}` |
-| `POST api/agents/{id}/machine/requests/{request_id}/approve` | `{"note": "<optional>", "subset": <optional, shape of ha>, "dry_run": <optional, default false>}` | `200` with `<request>` and the new definition version. Without `subset`, the app grants the whole request. With `subset`, it grants that part (section 5.10, "Partial approval"); the state is `partially_approved`, or `approved` when the subset holds the whole request. With `dry_run: true`, the app saves nothing and returns `{"grant"}` for the subset, so the card can show the grant of a selection. 400 `bad_request` (the subset is empty or not a subset of the request); 409 `conflict` (not open); 422 `definition_invalid` (the merge fails the validation; the request stays open). |
+| `POST api/agents/{id}/machine/requests/{request_id}/approve` | `{"note": "<optional>", "subset": <optional, shape of ha>, "dry_run": <optional, default false>, "base_version": <optional>}` | `200` with `<request>` and the new definition version. Without `subset`, the app grants the whole request. With `subset`, it grants that part (section 5.10, "Partial approval"); the state is `partially_approved`, or `approved` when the subset holds the whole request. With `dry_run: true`, the app saves nothing and returns `{"grant"}` for the subset, so the card can show the grant of a selection. `base_version` is optional: the definition version of the grant that the operator saw. 400 `bad_request` (the subset is empty or not a subset of the request); 409 `conflict` (not open); 409 `version_conflict` (the definition changed after `base_version`); 503 `ha_unavailable` (the app cannot resolve the current scope); 422 `definition_invalid` (the merge fails the validation; the request stays open). |
 | `POST api/agents/{id}/machine/requests/{request_id}/deny` | `{"note": "<optional>"}` | `200` with `<request>`. 409 `conflict`. |
 
 The UI form of a request adds `entities`: for each requested entity, the
 entity ID, the friendly name and `known` (HA knows it). It also adds
-`grant`: `{"level_from", "level_to", "scope_add", "inputs_add",
-"services_add", "newly_controllable"}`, the changes that an approval of
-the whole request makes now (section 5.10). A decided request keeps
-`decision.granted` and `decision.not_granted`. The channel never returns
-`entities` and `grant`.
+`grant`: `{"base_version", "level_from", "level_to", "scope_add",
+"inputs_add", "services_add", "services_to", "services_narrowed",
+"newly_controllable", "newly_controllable_targets"}`, the changes that an
+approval of the whole request makes now (section 5.10).
+
+- `services_to` is the services list after the approval.
+  `services_narrowed` is true when that list limits a control that had no
+  limit before.
+- `newly_controllable_targets` names the scope targets of a level rise,
+  for example `{"areas": ["kitchen"]}` or `{"all": true}`.
+- `grant` is `null` for a decided request, and when the app cannot
+  approve the whole request now. `grant_problem` then gives `{"code",
+  "message"}` for an open request, else `null`.
+
+A decided request keeps `decision.granted` and `decision.not_granted`. The
+channel never returns `entities`, `grant` and `grant_problem`.
 
 **Traces (TASK-210.18).**
 
@@ -2554,9 +2572,9 @@ A `<span>` has `span_id`, `parent_span_id`, `name`, `kind`, `start`,
 
 | `type` | Fields |
 |---|---|
-| `message` | the message object; `role` is `agent`, `operator` or `app` (a harness request card). An operator message has `options` (the full map) and `chips`: the options with a value that is not the default, each `{"key", "label", "value_label"}`. |
+| `message` | the message object; `role` is `agent` or `operator`. An operator message has `options` (the full map) and `chips`: the options with a value that is not the default, each `{"key", "label", "value_label"}`. |
 | `step` | the step message: `text`, `at`, `trace` |
-| `request` | the request object, with the message ID of its card |
+| `request` | the request object in the UI form (section 18.1), with the message ID of its card, and `turn`. The card has no `message` entry of its own. |
 | `divider` | `cause`, `cause_text`, `at`, `item_id`: the start of a turn that an operator message did not cause |
 
 Each agent message and step of a turn has `turn`:
@@ -2696,3 +2714,52 @@ option for each one:
   TASK-210.18 links the traces.
 - **Not in this task.** `request` entries come with TASK-210.17, and the
   `/self` routes and the new default agent with TASK-210.19.
+
+### 18.5 Build notes of TASK-210.17
+
+The spec was silent on these points. The build chose the simplest safe
+option for each one:
+
+- **Who can decide.** Only the management API holds the object that
+  approves and denies (`machine/decisions.py`). The channel, the machine
+  component and the tools have no path to it. Two tests prove it.
+- **One transaction.** The new version, the state of the request, the
+  unpin and the inbox item commit together. A failure changes nothing.
+- **Held parts.** At the level `none`, the agent cannot read its inputs
+  over HA. So an input is not held then. While the registry is not
+  current, only the listed entities and domains count as held.
+- **Level of the request.** When the app removes the held parts and no
+  control part and no service stays, the level of the request becomes
+  `read`. So a request never raises the level for nothing. An entity that
+  the agent asks to control is not in `ha.read` again.
+- **Services at `control`.** With an empty list at `control`, each service
+  that is not indirect is held. When the request also names an indirect
+  service, the request keeps each named service, because the list then
+  gets entries.
+- **Same content.** The same content is the same `ha` after the removal of
+  the held parts. The order and the reason do not count. The app checks
+  this before the limits, so a retry works also at a limit.
+- **Limit of new requests.** A withdrawn, denied or expired request counts
+  in the 30 of 24 hours.
+- **Withdrawn request.** `decision` stays `null`, and the inbox gets no
+  item: the agent ended the request itself.
+- **Expired request.** `decision.by` is `app`. The operator cannot decide
+  a request after `expires_at`, also before the app marks it `expired`.
+- **Read-only parts.** An approval never gives control of a part that the
+  operator granted for read only. When a level rise or a domain of the
+  subset would give it, the approval fails with 400 `bad_request`.
+- **Nothing to change.** The operator can add the access to the definition
+  by hand before the approval. The approval then adds no version:
+  `decision.version` is `null`.
+- **HA not loaded.** When a level rise needs the entities and the app has
+  no current registry or states, `grant` is `null` and the approval fails
+  with 503 `ha_unavailable`. The operator can still deny.
+- **The card.** The card is a message with the role `app` and the field
+  `request_id`. The agent can read it on `GET /messages/<id>`. It cannot
+  pin or unpin it. Its pin does not count against the 20 pins.
+- **Operator unpin.** An unpin of the card removes only the pin. The
+  request stays open, and the chat still shows it above the messages.
+- **Older cards.** The chat view reads the open requests on their own
+  route. So it shows a request that is older than the loaded entries.
+- **Retention.** A decided request goes with the chat post of its card.
+  The requests of a deleted agent go with its other rows.

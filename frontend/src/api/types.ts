@@ -746,6 +746,9 @@ export interface VersionSummary {
   source_agent_id: string | null;
   source_version: number | null;
   created_at: string;
+  /** The approval of a harness request that made the version. */
+  note?: string | null;
+  request_id?: string | null;
 }
 
 export interface Version extends VersionSummary {

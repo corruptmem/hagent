@@ -96,6 +96,20 @@ class AgentVersion:
     source_agent_id: str | None
     source_version: int | None
     created_at: str
+    # Why the version exists (TASK-210.17): the note and the ID of the
+    # approved harness request, or ``None``.
+    note: str | None = None
+    request_id: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class Amendment:
+    """A definition to save, with the note of its version
+    (``AgentService.amend``)."""
+
+    definition: AgentDefinition
+    note: str | None = None
+    request_id: str | None = None
 
 
 class AgentError(Exception):
