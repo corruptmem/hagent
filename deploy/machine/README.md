@@ -45,14 +45,16 @@ The app limits the memory that the open requests of all machine agents hold
 together (`held_mib` in section 7). The default depends on the memory of the
 host:
 
-| Memory of the host | Default of `held_mib` |
+| `MemTotal` of the host | Default of `held_mib` |
 |---|---|
-| 2 GiB | 170 |
-| 3 GiB | 341 |
-| 4 GiB or more | 512 |
+| 1792 MiB or less | 128 |
+| 2048 MiB | 170 |
+| 3072 MiB | 341 |
+| 4096 MiB or more | 512 |
 
-Linux reports a little less memory than the host has. So the real default can
-be up to 20 MiB lower. The app can use about 400 MiB more than `held_mib` for a
+`MemTotal` in `/proc/meminfo` is the memory that Linux reports. It is less than
+the memory of the hardware or the VM, so the default of a host is a little
+lower than its nominal size gives. The app can use about 400 MiB more than `held_mib` for a
 short time. On a host with 2 GiB, run one machine and set `memory_mib` to 512.
 
 ## 1. Install Incus

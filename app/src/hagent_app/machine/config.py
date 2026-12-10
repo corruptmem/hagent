@@ -25,12 +25,13 @@ SAFE_PATH = re.compile(r"^/[A-Za-z0-9/_.-]+$")
 # The size of the isolated user ID range of one machine (Incus default).
 IDMAP_SIZE = 65536
 
-# The default of ``held_mib``. The system, the app and a machine get 1 GiB first.
-# A sixth of the rest gives 512 MiB for 4 GiB and 170 MiB for 2 GiB. The real
-# peak of the app is higher than this count (design-machine section 18.6).
+# The default of ``held_mib``: a line through two values of the second review of
+# TASK-210.31, 512 MiB for a host with 4 GiB and 128 to 192 MiB for 2 GiB. A
+# sixth of the memory above 1 GiB gives 512 and 170. The real peak of the app is
+# higher than this count (design-machine section 18.6).
 MIN_HELD_MIB = 128
 MAX_HELD_MIB = MAX_TOTAL_BYTES // MIB
-_OTHER_USE_MIB = 1024
+_HELD_FROM_MIB = 1024
 _HELD_PART = 6
 
 
@@ -39,7 +40,7 @@ def default_held_mib(memory: int | None) -> int:
     minimum still takes one model call of 32 MiB with no text that grows, next
     to the open WebSocket connections of its agent. An unknown memory gives the
     minimum."""
-    free = 0 if memory is None else memory // MIB - _OTHER_USE_MIB
+    free = 0 if memory is None else memory // MIB - _HELD_FROM_MIB
     return min(max(free // _HELD_PART, MIN_HELD_MIB), MAX_HELD_MIB)
 
 
