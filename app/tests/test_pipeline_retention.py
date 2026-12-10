@@ -353,6 +353,7 @@ async def test_the_machine_rows_of_a_deleted_agent_go(db: Database) -> None:
             " VALUES (?, ?, 'ha_scope', 'open', 'x', '{}', 'm', ?, ?, ?)",
             (agent_id, agent_id, at(1), at(0), at(1)),
         )
+        conn.execute("INSERT INTO machine_wake_marks VALUES (?, 2)", (agent_id,))
 
     for agent_id in (gone, live):
         await db.run(partial(seed, agent_id=agent_id))
@@ -377,6 +378,10 @@ async def test_the_machine_rows_of_a_deleted_agent_go(db: Database) -> None:
         lambda c: c.execute("SELECT agent_id FROM machine_requests").fetchall()
     )
     assert [r[0] for r in requests] == [live]
+    marks = await db.run(
+        lambda c: c.execute("SELECT agent_id FROM machine_wake_marks").fetchall()
+    )
+    assert [r[0] for r in marks] == [live]
 
 
 async def test_ended_inbox_items_go_after_30_days(db: Database) -> None:

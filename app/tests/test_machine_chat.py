@@ -533,6 +533,47 @@ async def test_a_draft_grows_and_ends_final(env: Env) -> None:
     assert entries[1]["text"] == "Checking the hall."
 
 
+async def test_the_timeline_has_the_cost_of_a_machine_turn(env: Env) -> None:
+    """TASK-210.34: the model calls of a machine carry the trace of the inbox
+    item and no invocation ID."""
+    agent = await env.machine_agent()
+    other = await env.machine_agent(name="Other")
+
+    async def spend(agent_id: str, trace_id: str, pusd: int) -> None:
+        now = datetime.now(UTC).isoformat()
+
+        def run(conn: sqlite3.Connection) -> None:
+            conn.execute(
+                "INSERT INTO provider_calls (agent_id, trace_id, provider, model,"
+                " call_type, status, cost_source, cost_pusd, started_at,"
+                " finished_at, budget_day) VALUES (?, ?, 'openai', 'm', 'chat',"
+                " 'ok', 'provider', ?, ?, ?, ?)",
+                (agent_id, trace_id, pusd, now, now, now[:10]),
+            )
+
+        await env.h.db.run(run)
+
+    async def turns() -> list[tuple[str, float, int | None]]:
+        response = await env.api.get(f"/api/agents/{agent.id}/chat/timeline")
+        assert response.status == 200
+        found = (await response.json())["entries"]
+        return [(e["text"], e["cost_usd"], e["model_calls"]) for e in found]
+
+    first = await env.submit(_chat(agent.id, "One"))
+    (item,) = await env.read(agent.id, wait=5)
+    trace = item["traceparent"].split("-")[1]
+    await spend(agent.id, trace, 2_000_000_000)
+    # The cost so far, while the turn runs.
+    assert await turns() == [("One", 0.002, 1)]
+    await spend(agent.id, trace, 1_000_000_000)
+    await spend(other.id, trace, 5_000_000_000)
+    await env.ack(agent.id, item["id"])
+    await _result(first)
+    await env.submit(_chat(agent.id, "Two"))
+    await env.read(agent.id, wait=5)
+    assert await turns() == [("Two", 0.0, 0), ("One", 0.003, 2)]
+
+
 async def test_the_chat_has_pages(env: Env) -> None:
     """A chat with more entries than the limit gives a cursor, and the next
     page holds the older entries."""

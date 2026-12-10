@@ -23,13 +23,14 @@ import aiohttp
 import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
-from hagent_app.agents import Agent
+from hagent_app.agents import Agent, store
 from hagent_app.agents.definition import AgentDefinition
 from hagent_app.app import AppContext
 from hagent_app.config import SUPERVISOR_WS_URL, Config
 from hagent_app.harness.descriptor import DESCRIPTORS
 from hagent_app.harness.kinds import MACHINE
 from hagent_app.http.server import HttpServer
+from hagent_app.machine import inbox
 from hagent_app.machine.allowlist import (
     BROKEN_DEVICE,
     ForbiddenConfigError,
@@ -975,6 +976,162 @@ async def test_a_definition_change_puts_one_wake_item(env: Env) -> None:
         await asyncio.sleep(0.05)
     (wake,) = found
     assert wake["data"]["event"] == "definition_changed"
-    assert "operator_instructions" in wake["data"]["fields"]
+    assert wake["data"]["fields"] == ["operator_instructions"]
     await asyncio.sleep(0.2)
     assert await wakes() == []
+
+    # TASK-210.34: no machine reads ``instructions``, so its change wakes
+    # nobody. With another change, the wake does not name it.
+    data["instructions"] = "A new fallback text."
+    changed = await env.h.agents.update(
+        agent.id, AgentDefinition.from_json(json.dumps(data))
+    )
+    assert changed.version == 3
+    await wait_until(lambda: len(_snaps(env, agent.id)) == 2)
+    data["instructions"] = "Another fallback text."
+    data["budget"]["daily_usd"] = 3.0
+    await env.h.agents.update(agent.id, AgentDefinition.from_json(json.dumps(data)))
+    found.clear()
+    for _ in range(100):
+        if await one():
+            break
+        await asyncio.sleep(0.05)
+    (wake,) = found
+    assert (wake["data"]["version"], wake["data"]["fields"]) == (4, ["budget"])
+
+
+# ------------------------------------------- the definition wake (TASK-210.34)
+
+
+async def _wakes(env: Env, agent_id: str) -> list[tuple[int, list[str]]]:
+    """The version and the fields of each ``definition_changed`` wake."""
+    rows = await env.h.db.run(
+        lambda c: c.execute(
+            "SELECT data FROM machine_inbox WHERE agent_id = ? AND kind = 'wake'"
+            " ORDER BY id",
+            (agent_id,),
+        ).fetchall()
+    )
+    found = [json.loads(r["data"]) for r in rows]
+    assert {w["event"] for w in found} <= {"definition_changed"}
+    return [(w["version"], w["fields"]) for w in found]
+
+
+async def _settled(env: Env, agent: Agent, version: int) -> None:
+    """Wait until the app compared ``version``. The mark moves in the
+    transaction that puts the wake."""
+    sql = "SELECT version FROM machine_wake_marks WHERE agent_id = ?"
+    async with asyncio.timeout(10):
+        while True:
+            row = await env.h.db.run(lambda c: c.execute(sql, (agent.id,)).fetchone())
+            if row is not None and row["version"] >= version:
+                return
+            await asyncio.sleep(0.01)
+
+
+def _with(agent: Agent, **changes: Any) -> AgentDefinition:
+    return AgentDefinition.from_json(
+        json.dumps({**json.loads(agent.definition.to_json()), **changes})
+    )
+
+
+async def test_two_edits_with_no_pause_give_one_wake_with_each_field(
+    env: Env,
+) -> None:
+    """Both steps of the app read the newest version. The wake names the
+    fields of each version since the last one, not only of the newest."""
+    agent = await env.machine_agent()
+    brief = _with(agent, operator_instructions="Keep the logs short.")
+    async with env.machine._agent_lock(agent.id):
+        await env.h.agents.update(agent.id, brief)
+        data = {**json.loads(brief.to_json()), "instructions": "A new fallback."}
+        await env.h.agents.update(agent.id, AgentDefinition.from_json(json.dumps(data)))
+    await _settled(env, agent, 3)
+    assert await _wakes(env, agent.id) == [(3, ["operator_instructions"])]
+
+    # A change back is a change too: the agent can have read the version
+    # between the two.
+    data["budget"] = {**data["budget"], "daily_usd": 3.0}
+    async with env.machine._agent_lock(agent.id):
+        for budget in (3.0, None):
+            data["budget"]["daily_usd"] = budget
+            await env.h.agents.update(
+                agent.id, AgentDefinition.from_json(json.dumps(data))
+            )
+    await _settled(env, agent, 5)
+    assert (await _wakes(env, agent.id))[1:] == [(5, ["budget"])]
+
+
+async def test_a_change_just_before_a_stop_wakes_the_agent_after_the_start(
+    env: Env,
+) -> None:
+    agent = await env.machine_agent()
+    brief = _with(agent, operator_instructions="Keep the logs short.")
+    # The app stops after the save: no step of the app sees the change.
+    await env.h.db.run(lambda c: store.update_agent(c, agent.id, brief))
+    for _ in range(2):
+        await env.machine._reconcile({})
+    assert await _wakes(env, agent.id) == [(2, ["operator_instructions"])]
+
+    # The prune of the inbox does not make the old change new again.
+    await env.h.db.run(lambda c: c.execute("DELETE FROM machine_inbox"))
+    await env.machine._reconcile({})
+    changed = _with(agent, operator_instructions="Keep the logs short.", name="Box")
+    await env.h.agents.update(agent.id, changed)
+    await _settled(env, agent, 3)
+    assert await _wakes(env, agent.id) == [(3, ["name"])]
+
+
+async def test_a_full_inbox_delays_the_wake(
+    env: Env, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    agent = await env.machine_agent()
+    monkeypatch.setattr(inbox, "MAX_WAITING_ITEMS", 0)
+    brief = _with(agent, operator_instructions="Keep the logs short.")
+    await env.h.agents.update(agent.id, brief)
+    refused = "no definition wake item"
+    await wait_until(lambda: any(refused in r.getMessage() for r in caplog.records))
+    assert await _wakes(env, agent.id) == []
+    monkeypatch.undo()
+    await env.h.agents.set_enabled(agent.id, False)
+    await env.h.agents.set_enabled(agent.id, True)
+    await _settled(env, agent, 2)
+    assert await _wakes(env, agent.id) == [(2, ["operator_instructions"])]
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"concurrency": {"mode": "queued", "queue_size": 7}},
+        {"on_failure": {"mode": "fixed", "value": "off"}},
+        {"machine": {"notify_critical": True}},
+    ],
+    ids=lambda c: next(iter(c)),
+)
+async def test_a_field_that_the_agent_cannot_see_wakes_nobody(
+    env: Env, change: dict[str, Any]
+) -> None:
+    """The app reads these fields. No route and no file of the machine has
+    them, so the agent can do nothing with the wake."""
+    agent = await env.machine_agent()
+    meta = Path(env.machine._machines().config.root_dir) / "meta"
+
+    async def seen() -> list[Any]:
+        found: list[Any] = [
+            await env.channel(agent.id, "GET", path)
+            for path in ("/self", "/self/scope")
+        ]
+        for path in sorted((meta / f"hagent-{agent.id}").glob("[!.]*.*")):
+            text = path.read_text()
+            if path.suffix == ".json":
+                found.append({**json.loads(text), "definition_version": 0})
+            else:
+                found.append(text)
+        return found
+
+    before = await seen()
+    await env.h.agents.update(agent.id, _with(agent, **change))
+    await _settled(env, agent, 2)
+    assert (await env.h.agents.get(agent.id)).version == 2
+    assert await seen() == before
+    assert await _wakes(env, agent.id) == []

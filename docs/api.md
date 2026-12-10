@@ -133,7 +133,7 @@ every default value.
 | `name` | text | (needed) | 1 to 64 characters. Unique among live agents. |
 | `kind` | `pipeline` or `code` | `pipeline` | The kind of agent (see "Code agents"). The kind is fixed when the agent is made: an edit, a restore or a reset cannot change it. A definition without this field is a `pipeline` agent. |
 | `mode` | `live` or `shadow` | `live` | `shadow` only for the kind `code`, else `definition_invalid`. In `live` mode the app carries out each write of the code. In `shadow` mode the code runs on real invocations, and the app records each write but carries out none (see "Shadow mode"). A definition from before this field loads with `live`, and a save of it adds no version. The mode is an operator record of the app database only (TASK-147). It is not in `[core]` of `agent.toml`, so no file of the agent repository holds it, and a change of the mode makes no commit in the repository. A core request or an accepted `[core]` cannot change it. |
-| `instructions` | text | (needed) | 1 to 100,000 characters. The fallback instructions. For a code agent, the first text of `AGENTS.md` in its repository. |
+| `instructions` | text | (needed) | 1 to 100,000 characters. The fallback instructions. For a code agent, the first text of `AGENTS.md` in its repository. A machine agent does not read it: use `operator_instructions`. |
 | `operator_instructions` | text or `null` | `null` | 1 to 100,000 characters, not blank. Only for the kind `code`, else `definition_invalid`. The text of the operator section of `AGENTS.md` (see "Code agents"). |
 | `library_skills` | list of skill names or `null` | `null` | TASK-115. Only for the kind `code`, else `definition_invalid`. The **library skills** of the agent: names of skills in the skill library of the app (see "Library skills"). At most 50, each name once. A save refuses a name that the library does not have, with the error type `unknown_library_skill` at `["library_skills", <index>]`. `null` at a create or a reset: the app sets the installation setting `library_skills_default`. `null` after that, or `[]`: no library skill. A restore of a version from before migration `20261202120832` gives `null`. A save of an older definition without the field adds no version. The field is in `[core]` of `agent.toml`, so the agent can change it, and the guard checks each change (see "List the guarded changes"). |
 | `models.chat` | model | (needed) | The **fallback model**: the model of each agent turn. |
@@ -3082,6 +3082,7 @@ or null on the oldest page.
          "ok": false, "error_code": null, "result": "...", "result_cut": false}
       ],
       "cost_usd": 0.0011,
+      "model_calls": null,
       "peer": null,
       "fork": null
     },
@@ -3121,7 +3122,18 @@ with `type` `epoch` marks the start of a history epoch.
   at most 2000 characters. `result_cut` is then true. The trace holds the
   full result.
 - `cost_usd` is the cost of the provider calls of the invocation. While
-  the invocation runs, it is the cost so far.
+  the invocation runs, it is the cost so far. For a machine agent, it is
+  the cost of the trace of the inbox item, as in "Turns and traces".
+- `model_calls` is the count of the model calls of a machine turn, from the
+  same records. It is null for an invocation with no inbox item: each
+  invocation of another harness, and a trigger that merged into a waiting
+  item.
+- Some turns of a machine agent have no entry in the timeline. The app puts
+  a request decision (`request_decision`), an expired question
+  (`question_expired`) and a wake after a definition change or a revert
+  into the inbox with no invocation, and the timeline lists only
+  invocations. `GET api/agents/{id}/machine/turns` lists these turns with
+  their cost and model calls.
 - `peer` names the sender of a message from a peer agent (source
   `peer`): `{"agent_id", "agent_name", "depth"}`. It is null for the
   other sources. A message that an invocation sent is a `peer.send` tool

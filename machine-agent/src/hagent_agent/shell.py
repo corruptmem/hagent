@@ -7,11 +7,32 @@ import contextlib
 import os
 import signal
 from collections.abc import Mapping
+from pathlib import Path
 
 # The output of one stream that the model gets. The rest is cut.
 MAX_OUTPUT = 16 * 1024
 DEFAULT_TIMEOUT = 120
 MAX_TIMEOUT = 600
+# The folder of the ``.curlrc`` that sends ``TRACEPARENT`` as a header.
+CURL_HOME = Path(__file__).parent / "curl"
+
+
+def trace_env(traceparent: str | None) -> dict[str, str]:
+    """The variables that put the channel calls of a command under the turn.
+
+    ``hagent_machine`` reads ``TRACEPARENT``. curl does not, so ``CURL_HOME``
+    names a ``.curlrc`` that does. curl reads only one such file. So the
+    settings of the machine win: a ``CURL_HOME``, ``~/.curlrc`` or ``curlrc``
+    in ``XDG_CONFIG_HOME`` (else in ``~/.config``)."""
+    if traceparent is None:
+        return {}
+    env = {"TRACEPARENT": traceparent}
+    home = Path(os.environ.get("HOME") or "/root")
+    config = Path(os.environ.get("XDG_CONFIG_HOME") or home / ".config")
+    own = (home / ".curlrc", config / "curlrc")
+    if "CURL_HOME" not in os.environ and not any(p.exists() for p in own):
+        env["CURL_HOME"] = str(CURL_HOME)
+    return env
 
 
 def _cut(data: bytes) -> str:

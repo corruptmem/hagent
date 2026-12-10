@@ -1,4 +1,4 @@
-"""The answer to an operator message: one message for each item.
+"""The answer to an inbox item: one message for each item.
 
 A short answer goes out at once. A long answer goes out as a draft that
 grows, at most once each second. The final message has ``in_reply_to``, so
@@ -53,8 +53,8 @@ def _cut(text: str, limit: int = MAX_TEXT) -> str:
 
 
 class Answer:
-    """The answer to the item ``item_id``. ``again`` is true when an earlier
-    attempt can have posted the answer."""
+    """The answer to the item ``item_id``: the text that ends its turn.
+    ``again`` is true when an earlier attempt can have posted the answer."""
 
     def __init__(self, channel: Channel, item_id: str, *, again: bool = False) -> None:
         self._channel = channel
@@ -66,10 +66,18 @@ class Answer:
         self._parts: list[str] = []
         self._draft: Draft | None = None
         self._last = 0.0
+        # The texts that ``post_message`` posted in this turn.
+        self.told: list[str] = []
 
     @property
     def text(self) -> str:
         return "\n\n".join(p.strip() for p in self._parts if p.strip())
+
+    @property
+    def repeats(self) -> bool:
+        """True when the chat has the whole text already, as a message of
+        this turn. An open draft must end, so it is no repeat."""
+        return self._draft is None and self.text in {t.strip() for t in self.told}
 
     async def stream(self, events: AsyncIterable[AgentStreamEvent]) -> None:
         """Take the text of a run as the model writes it."""
@@ -86,10 +94,17 @@ class Answer:
                 continue
             await self._grow()
 
+    def take(self, text: str) -> None:
+        """Make ``text`` the whole text of the answer."""
+        self._parts = [text]
+
     async def _grow(self) -> None:
         text = self.text
         now = time.monotonic()
         if not DRAFT_FROM <= len(text) <= MAX_TEXT or now - self._last < DRAFT_SECONDS:
+            return
+        if any(t.strip().startswith(text) for t in self.told):
+            # It can become a repeat of a message (``repeats``).
             return
         self._last = now
         try:

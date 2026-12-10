@@ -12,15 +12,17 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import sqlite3
 import threading
 from collections.abc import AsyncIterator, Sequence
 from dataclasses import replace
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
 import pytest
 from hagent_app.agents import Agent, AgentDefinition
-from hagent_app.machine import component, metadata
+from hagent_app.machine import component, definition_wake, metadata
 from hagent_app.machine.allowlist import (
     META_DEVICE,
     OPT_DEVICE,
@@ -262,7 +264,7 @@ async def test_every_user_of_the_machine_can_read_the_files(env: Env) -> None:
 
 
 async def test_a_definition_change_shows_before_the_wake_with_no_restart(
-    env: Env,
+    env: Env, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """AC #3: the brief, the skills and the scope. The files are new when
     the ``definition_changed`` wake goes into the inbox."""
@@ -270,19 +272,18 @@ async def test_a_definition_change_shows_before_the_wake_with_no_restart(
     agent = await _machine(env, operator_instructions="Old brief.")
     inode = _folder(env, agent).stat().st_ino
     before = len(_state_changes(env))
-    inbox = env.machine.inbox
-    assert inbox is not None
-    put = inbox.put
     seen: list[tuple[int, int]] = []
 
-    async def record(*args: Any, **kwargs: Any) -> Any:
-        event = args[4]
-        if event.get("event") == "definition_changed":
-            version = _read(env, agent, "permissions.json")["definition_version"]
-            seen.append((event["version"], version))
-        return await put(*args, **kwargs)
+    def record(
+        conn: sqlite3.Connection, agent_id: str, version: int, now: datetime
+    ) -> bool:
+        put = definition_wake.put_wake(conn, agent_id, version, now)
+        if put:
+            files = _read(env, agent, "permissions.json")["definition_version"]
+            seen.append((version, files))
+        return put
 
-    inbox.put = record  # type: ignore[method-assign]
+    monkeypatch.setattr(component, "put_wake", record)
     await _update(
         env,
         agent,
