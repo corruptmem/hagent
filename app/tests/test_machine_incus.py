@@ -231,6 +231,66 @@ def _openai_reply(body: dict[str, Any]) -> httpx2.Response:
     )
 
 
+def _responses_reply(body: dict[str, Any]) -> httpx2.Response:
+    """The same scripted model for the Responses API of the default agent. It
+    always streams, because the agent does."""
+    items = body["input"]
+    if items[-1].get("type") == "function_call_output":
+        messages = [{"role": "tool", "content": items[-1]["output"]}]
+    else:
+        messages = [i for i in items if "role" in i]
+    text, command = _openai_turn({"messages": messages})
+    item: dict[str, Any] = {"id": "msg_1", "type": "message", "role": "assistant"}
+    item |= {"status": "completed", "content": []}
+    parts = [{"type": "output_text", "text": text, "annotations": []}]
+    if command is not None:
+        arguments = json.dumps({"command": command, "summary": "Run the command"})
+        item = {"id": "fc_1", "type": "function_call", "call_id": "call_1"}
+        item |= {"name": "shell", "arguments": arguments, "status": "completed"}
+    done = item if command is not None else {**item, "content": parts}
+    reply = {
+        "id": "resp_1",
+        "object": "response",
+        "created_at": 1,
+        "status": "completed",
+        "model": "gpt-4o-mini",
+        "output": [done],
+        "parallel_tool_calls": True,
+        "tool_choice": "auto",
+        "tools": [],
+        "usage": {
+            "input_tokens": 20,
+            "input_tokens_details": {"cached_tokens": 0},
+            "output_tokens": 5,
+            "output_tokens_details": {"reasoning_tokens": 0},
+            "total_tokens": 25,
+        },
+    }
+    place = {"output_index": 0}
+    added = item if command is None else {**item, "arguments": ""}
+    if command is None:
+        name, piece = "response.output_text.delta", text
+        more: dict[str, Any] = {"content_index": 0, "logprobs": []}
+    else:
+        name, piece = "response.function_call_arguments.delta", item["arguments"]
+        more = {}
+    start = {**reply, "status": "in_progress", "output": [], "usage": None}
+    events: list[dict[str, Any]] = [
+        {"type": "response.created", "response": start},
+        {"type": "response.output_item.added", **place, "item": added},
+        {"type": name, **place, "item_id": item["id"], **more, "delta": piece},
+        {"type": "response.output_item.done", **place, "item": done},
+        {"type": "response.completed", "response": reply},
+    ]
+    data = "".join(
+        f"event: {e['type']}\ndata: {json.dumps({**e, 'sequence_number': n})}\n\n"
+        for n, e in enumerate(events)
+    )
+    return httpx2.Response(
+        200, content=data.encode(), headers={"content-type": "text/event-stream"}
+    )
+
+
 def _anthropic_reply(body: dict[str, Any]) -> httpx2.Response:
     message = {
         "id": "msg_1",
@@ -282,7 +342,7 @@ def _anthropic_reply(body: dict[str, Any]) -> httpx2.Response:
 
 
 def _upstream(seen: list[httpx2.Request]) -> httpx2.MockTransport:
-    """The fake providers: OpenAI chat completions and Anthropic messages."""
+    """The fake providers: the two APIs of OpenAI, and Anthropic messages."""
 
     def handle(request: httpx2.Request) -> httpx2.Response:
         seen.append(request)
@@ -292,6 +352,8 @@ def _upstream(seen: list[httpx2.Request]) -> httpx2.MockTransport:
             return _anthropic_reply(body)
         if url.startswith(f"{OPENAI_BASE}/chat/completions"):
             return _openai_reply(body)
+        if url.startswith(f"{OPENAI_BASE}/responses"):
+            return _responses_reply(body)
         return httpx2.Response(404, json={"error": {"message": f"no fake: {url}"}})
 
     return httpx2.MockTransport(handle)
@@ -703,10 +765,10 @@ async def test_the_default_agent_answers_and_runs_a_shell_command(live: Live) ->
     assert out == host
     # The model got the instructions of the image and the brief of /hagent.
     body = json.loads(live.upstream[-1].content)
-    system = " ".join(
+    system = f"{body.get('instructions')} " + " ".join(
         str(m["content"])
-        for m in body["messages"]
-        if m["role"] in {"system", "developer"}
+        for m in body["input"]
+        if m.get("role") in {"system", "developer"}
     )
     assert "systemctl daemon-reload" in system
     assert "Use one line." in system
@@ -714,7 +776,7 @@ async def test_the_default_agent_answers_and_runs_a_shell_command(live: Live) ->
     # The agent keeps the history of the chat.
     assert (await _chat(live, "And now?"))[0] == "Blue."
     body = json.loads(live.upstream[-1].content)
-    users = [m for m in body["messages"] if m["role"] == "user"]
+    users = [m for m in body["input"] if m.get("role") == "user"]
     assert SHELL in _last_text(users[:1], "user")
     assert _last_text(users, "user").endswith("And now?")
 
@@ -749,11 +811,15 @@ async def test_the_channel_library_works_for_code_of_the_agent(live: Live) -> No
 
 # The timer that the agent adds: it writes a line at each start of the
 # machine.
+# systemd can run a timer up to one minute late (AccuracySec), at a time
+# that depends on the machine ID. Without AccuracySec=1s, the timer ran 2 to
+# 40 seconds after the start on the VM (TASK-210.38).
 TIMER = (
     r"printf '[Service]\nType=oneshot\n"
     r"ExecStart=/bin/sh -c \"echo tick >> /root/ticks\"\n'"
     " > /etc/systemd/system/tick.service && "
-    r"printf '[Timer]\nOnStartupSec=2s\n\n[Install]\nWantedBy=timers.target\n'"
+    r"printf '[Timer]\nOnStartupSec=2s\nAccuracySec=1s\n\n"
+    r"[Install]\nWantedBy=timers.target\n'"
     " > /etc/systemd/system/tick.timer && "
     "systemctl daemon-reload && systemctl enable --now tick.timer && echo timer"
 )

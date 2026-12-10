@@ -67,6 +67,29 @@
   --hg-shadow-color: rgba(20, 20, 30, 0.08);
   --hg-shadow-color-strong: rgba(20, 20, 30, 0.16);
 
+  /* The cards of a machine agent (TASK-210.22): amber for a question and an
+   * approval request, red for a critical notice. Three stops each. */
+  --hg-card-ask-1: #ffe9bf;
+  --hg-card-ask-2: #fff2d8;
+  --hg-card-ask-3: #fffaf0;
+  --hg-card-ask-edge: rgba(138, 83, 0, 0.28);
+  --hg-card-ask-text: #33230a;
+  --hg-card-ask-label: #7d4b00;
+  --hg-card-ask-sunken: rgba(255, 255, 255, 0.65);
+  --hg-card-ask-fill: #f2ae40;
+  --hg-card-ask-on-fill: #1c1c21;
+  --hg-card-critical-1: #ffd0d0;
+  --hg-card-critical-2: #ffe1e1;
+  --hg-card-critical-3: #fff3f3;
+  --hg-card-critical-edge: rgba(180, 35, 50, 0.35);
+  --hg-card-critical-text: #3f0d12;
+  --hg-card-critical-label: #a01c2b;
+
+  /* The panel of the machine chat. */
+  --hg-panel-1: rgba(236, 236, 250, 0.92);
+  --hg-panel-2: rgba(250, 250, 253, 0.94);
+  --hg-panel-edge: rgba(91, 91, 214, 0.2);
+
   color-scheme: light;
 }
 
@@ -123,6 +146,23 @@
   --hg-scrim: rgba(0, 0, 0, 0.6);
   --hg-shadow-color: rgba(0, 0, 0, 0.25);
   --hg-shadow-color-strong: rgba(0, 0, 0, 0.5);
+
+  --hg-card-ask-1: #6a4513;
+  --hg-card-ask-2: #4a3114;
+  --hg-card-ask-3: #2e2214;
+  --hg-card-ask-edge: rgba(255, 214, 150, 0.22);
+  --hg-card-ask-text: #fff6e8;
+  --hg-card-ask-label: #ffd08a;
+  --hg-card-ask-sunken: rgba(20, 14, 6, 0.3);
+  --hg-card-critical-1: #6e1d1d;
+  --hg-card-critical-2: #4a1616;
+  --hg-card-critical-3: #2e1214;
+  --hg-card-critical-edge: rgba(255, 138, 138, 0.35);
+  --hg-card-critical-text: #fff0f0;
+  --hg-card-critical-label: #ff9a9a;
+  --hg-panel-1: rgba(70, 70, 120, 0.34);
+  --hg-panel-2: rgba(34, 34, 46, 0.72);
+  --hg-panel-edge: rgba(169, 169, 246, 0.16);
 
   /* The glass fills and edges. A popover is near solid (0.92). */
   --hg-glass-surface: rgba(255, 255, 255, 0.085);

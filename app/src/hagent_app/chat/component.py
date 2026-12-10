@@ -284,19 +284,23 @@ class ChatComponent:
         """The state of the turn of a chat message of a code agent: the
         router hands the message to the conversation in a moment. Until
         then the message is ``queued`` (an earlier message of the chat
-        runs)."""
+        runs). The ticket of a waiting message exists a moment before its
+        reason, so a ticket with no reason gets a new look too."""
         ident = str(handle.invocation_id)
         loop = asyncio.get_running_loop()
         deadline = loop.time() + self.code_wait_seconds
         while True:
             found = None if self.code_state is None else self.code_state(ident)
-            if found is not None:
+            late = loop.time() >= deadline
+            if found is not None and (
+                late or found["reason"] or found["state"] != "pending"
+            ):
                 return found
             if handle.done():
                 # A refusal of the code runtime (for example code_agents
                 # off) shows in the timeline, as for each chat message.
                 return {"state": "ended", "reason": None, "turn_id": None}
-            if loop.time() >= deadline:
+            if late:
                 return {
                     "state": "queued",
                     "reason": "an earlier message of the chat runs",

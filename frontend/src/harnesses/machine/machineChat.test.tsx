@@ -149,22 +149,53 @@ describe("the chat of a machine agent (TASK-210.16)", () => {
     });
     renderApp(`/agents/${AGENT_ID}/chat`);
     const list = await screen.findByRole("list", { name: "Chat history" });
-    expect(await within(list).findByText("Answered: No")).toBeVisible();
+    const card = await within(list).findByRole("region", { name: "Question" });
+    expect(card).toHaveTextContent("You answered No");
+    expect(within(card).queryByRole("radio")).toBeNull();
+    expect(within(card).queryByRole("button", { name: "pinned" })).toBeNull();
   });
 
   it("answers a question and sends a message", async () => {
     const { calls } = machineApp();
     renderApp(`/agents/${AGENT_ID}/chat`);
-    const open = await screen.findByLabelText("Open questions");
-    await userEvent.click(within(open).getByRole("button", { name: "Yes" }));
+    const card = await screen.findByRole("region", { name: "Question" });
+    expect(within(card).getByRole("button", { name: "Answer" })).toBeDisabled();
+    await userEvent.click(within(card).getByRole("radio", { name: "Yes" }));
+    await userEvent.click(within(card).getByRole("button", { name: "Answer" }));
     const answer = calls.find((c) => c.path.endsWith("/answer"));
     expect(answer?.path).toBe(`${BASE}/messages/${QUESTION}/answer`);
     expect(answer?.body).toEqual({ choice: "yes" });
 
-    await userEvent.type(screen.getByRole("textbox"), "Thanks{Enter}");
+    await userEvent.type(
+      screen.getByRole("textbox", { name: "Message" }),
+      "Thanks{Enter}",
+    );
     const sent = calls.find(
       (c) => c.method === "POST" && c.path.endsWith("/chat/messages"),
     );
     expect(sent?.body).toEqual({ text: "Thanks" });
+  });
+
+  it("sends another answer as a reply to the pin, and declines", async () => {
+    const { calls } = machineApp();
+    renderApp(`/agents/${AGENT_ID}/chat`);
+    const card = await screen.findByRole("region", { name: "Question" });
+    await userEvent.click(within(card).getByRole("radio", { name: "Yes" }));
+    await userEvent.type(
+      within(card).getByRole("textbox", { name: "Something else" }),
+      "Only a little",
+    );
+    expect(within(card).getByRole("radio", { name: "Yes" })).not.toBeChecked();
+    await userEvent.click(within(card).getByRole("button", { name: "Answer" }));
+    const pins = `/api/agents/${AGENT_ID}/pins/p1`;
+    expect(calls.find((c) => c.path === `${pins}/reply`)?.body).toEqual({
+      text: "Only a little",
+      unpin: true,
+    });
+    expect(calls.some((c) => c.path.endsWith("/answer"))).toBe(false);
+    await userEvent.click(
+      await within(card).findByRole("button", { name: "Decline" }),
+    );
+    expect(calls.some((c) => c.path === `${pins}/unpin`)).toBe(true);
   });
 });

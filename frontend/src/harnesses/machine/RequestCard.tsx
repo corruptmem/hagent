@@ -2,8 +2,8 @@
  * The card of a harness request (TASK-210.17, design-machine section 5.10).
  * The agent asks for more HA access; the operator approves all of it or
  * some parts, or denies it. The card shows what the approval changes, from
- * the grant of the app, next to the reason of the agent. TASK-210.22 gives
- * the card its own design.
+ * the grant of the app, next to the reason of the agent (the design is
+ * TASK-210.22).
  */
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
@@ -17,8 +17,11 @@ import {
 } from "../../api/machineChat";
 import { pinKeys } from "../../api/pins";
 import { ErrorMessage } from "../../components/ErrorMessage";
-import { Loading, StatusChip } from "../../components/ui";
+import { CommandText } from "../../components/Markdown";
+import { Loading } from "../../components/ui";
 import { chatTime } from "../../screens/inspect/format";
+import { AgentCard } from "./AgentCard";
+import { expiresIn } from "./expiry";
 
 type Choice = "control" | "read" | "grant" | "none";
 
@@ -29,16 +32,13 @@ interface Part {
   name: string;
 }
 
-const STATE: Record<
-  HarnessRequest["state"],
-  { label: string; tone: "info" | "success" | "warning" | "neutral" }
-> = {
-  open: { label: "Open", tone: "info" },
-  approved: { label: "Approved", tone: "success" },
-  partially_approved: { label: "Partly approved", tone: "success" },
-  denied: { label: "Denied", tone: "warning" },
-  expired: { label: "Expired", tone: "neutral" },
-  withdrawn: { label: "Withdrawn", tone: "neutral" },
+const STATE: Record<HarnessRequest["state"], string> = {
+  open: "Open",
+  approved: "Approved",
+  partially_approved: "Partly approved",
+  denied: "Denied",
+  expired: "Expired",
+  withdrawn: "Withdrawn",
 };
 
 const VERB = { read: "Read", control: "Control", services: "Call" } as const;
@@ -102,60 +102,6 @@ function partName(part: Part, request: HarnessRequest): string {
     : part.name;
 }
 
-function count(n: number, one: string, many: string): string {
-  return `${String(n)} ${n === 1 ? one : many}`;
-}
-
-function summary(ha: HaAccess): string {
-  const read = ha.read.entities.length + ha.read.domains.length;
-  const control = ha.control.entities.length + ha.control.domains.length;
-  return [
-    read > 0 ? `read ${count(read, "item", "items")}` : "",
-    control > 0 ? `control ${count(control, "item", "items")}` : "",
-    ha.services.length > 0
-      ? `call ${count(ha.services.length, "service", "services")}`
-      : "",
-  ]
-    .filter(Boolean)
-    .join(", ");
-}
-
-/** The open requests above the chat. A request can be older than the
- * loaded entries, so the bar has its own query. */
-export function RequestBar({
-  agentId,
-  requests,
-}: {
-  agentId: string;
-  requests: HarnessRequest[];
-}) {
-  const [shown, setShown] = useState<string | null>(null);
-  if (requests.length === 0) return null;
-  return (
-    <div className="machine-chat-open" role="group" aria-label="Open requests">
-      {requests.map((r) => (
-        <div key={r.id}>
-          <div className="machine-request-bar-row">
-            <strong>HA access request: {summary(r.ha)}</strong>
-            <button
-              type="button"
-              aria-expanded={shown === r.id}
-              onClick={() => {
-                setShown(shown === r.id ? null : r.id);
-              }}
-            >
-              {shown === r.id ? "Close" : "Review"}
-            </button>
-          </div>
-          {shown === r.id ? (
-            <RequestCard agentId={agentId} request={r} />
-          ) : null}
-        </div>
-      ))}
-    </div>
-  );
-}
-
 export function RequestCard({
   agentId,
   request,
@@ -163,39 +109,40 @@ export function RequestCard({
   agentId: string;
   request: HarnessRequest;
 }) {
-  const { label, tone } = STATE[request.state];
+  const open = request.state === "open";
   return (
-    <div className="machine-request">
-      <div className="machine-request-bar-row">
-        <strong>HA access request</strong>
-        <StatusChip tone={tone}>{label}</StatusChip>
-        <time className="muted" dateTime={request.created_at}>
-          {chatTime(request.created_at)}
-        </time>
+    <AgentCard
+      kind="request"
+      // The app pins the card of each open request.
+      pinned={open}
+      aside={open ? expiresIn(request.expires_at) : null}
+    >
+      <div className="agent-card-main">
+        <p className="agent-card-title">
+          <CommandText text={request.reason} />
+        </p>
+        {open ? null : <DecidedParts request={request} />}
       </div>
-      <p>
-        <span className="muted">Reason of the agent: </span>
-        {request.reason}
-      </p>
-      {request.state === "open" ? (
+      {open ? (
         <OpenRequest agentId={agentId} request={request} />
       ) : (
-        <>
-          <DecidedParts request={request} />
+        <p className="agent-card-result">
+          <strong>{STATE[request.state]}</strong>
+          {request.decision?.at &&
+          !Number.isNaN(Date.parse(request.decision.at))
+            ? ` · ${chatTime(request.decision.at)}`
+            : null}
+          {request.decision?.version
+            ? ` · Definition version ${String(request.decision.version)}`
+            : null}
           {request.decision?.note ? (
-            <p>
-              <span className="muted">Your note: </span>
-              {request.decision.note}
-            </p>
+            <span className="agent-card-note">
+              Your note: <span>{request.decision.note}</span>
+            </span>
           ) : null}
-          {request.decision?.version ? (
-            <p className="muted">
-              Definition version {request.decision.version}
-            </p>
-          ) : null}
-        </>
+        </p>
       )}
-    </div>
+    </AgentCard>
   );
 }
 
@@ -227,11 +174,11 @@ function DecidedParts({ request }: { request: HarnessRequest }) {
   if (!granted) return <PartList request={request} />;
   return (
     <>
-      <p className="muted">Granted:</p>
+      <p>Granted:</p>
       <PartList request={request} ha={granted} label="Granted access" />
       {rest && (rest.level !== null || partsOf(rest).length > 0) ? (
         <>
-          <p className="muted">Not granted:</p>
+          <p>Not granted:</p>
           {partsOf(rest).length > 0 ? (
             <PartList request={request} ha={rest} label="Access not granted" />
           ) : null}
@@ -300,65 +247,72 @@ function OpenRequest({
       await client.invalidateQueries({ queryKey: pinKeys.all });
     },
   });
+  const parts = partsOf(request.ha);
+  const kept = parts.filter(
+    (p) => (choices[p.key] ?? defaultChoice(p)) !== "none",
+  ).length;
   return (
     <>
-      {choosing ? (
-        <ul aria-label="Requested access">
-          {partsOf(request.ha).map((p) => (
-            <li key={p.key}>
-              <label>
-                {VERB[p.group]} {partName(p, request)}{" "}
-                <select
-                  value={choices[p.key] ?? defaultChoice(p)}
-                  onChange={(e) => {
-                    setChoices({
-                      ...choices,
-                      [p.key]: e.target.value as Choice,
-                    });
-                  }}
-                >
-                  {p.group === "control" ? (
-                    <>
-                      <option value="control">Control</option>
-                      <option value="read">Read only</option>
-                    </>
-                  ) : (
-                    <option value="grant">Allow</option>
-                  )}
-                  <option value="none">Do not allow</option>
-                </select>
-              </label>
-            </li>
-          ))}
-        </ul>
-      ) : (
-        <PartList request={request} />
-      )}
-      {choosing && preview.isFetching ? <Loading inline /> : null}
-      {choosing ? <ErrorMessage error={preview.error} /> : null}
-      {grant ? <GrantEffects grant={grant} /> : null}
-      {problem ? <p role="alert">{problem.message}</p> : null}
-      <label>
-        Note to the agent (optional){" "}
+      <div className="agent-card-main">
+        {choosing ? (
+          <ul aria-label="Requested access">
+            {parts.map((p) => (
+              <li key={p.key}>
+                <label>
+                  <span>
+                    {VERB[p.group]} {partName(p, request)}
+                  </span>
+                  <select
+                    value={choices[p.key] ?? defaultChoice(p)}
+                    onChange={(e) => {
+                      setChoices({
+                        ...choices,
+                        [p.key]: e.target.value as Choice,
+                      });
+                    }}
+                  >
+                    {p.group === "control" ? (
+                      <>
+                        <option value="control">Control</option>
+                        <option value="read">Read only</option>
+                      </>
+                    ) : (
+                      <option value="grant">Allow</option>
+                    )}
+                    <option value="none">Do not allow</option>
+                  </select>
+                </label>
+              </li>
+            ))}
+          </ul>
+        ) : (
+          <PartList request={request} />
+        )}
+        {choosing && preview.isFetching ? <Loading inline /> : null}
+        {choosing ? <ErrorMessage error={preview.error} /> : null}
+        {grant ? <GrantEffects grant={grant} /> : null}
+        {problem ? <p role="alert">{problem.message}</p> : null}
         <input
           type="text"
+          aria-label="Note to the agent"
+          placeholder="Note to the agent"
           maxLength={2000}
           value={note}
           onChange={(e) => {
             setNote(e.target.value);
           }}
         />
-      </label>
+      </div>
       <ErrorMessage error={decide.error} />
-      <div className="machine-choices" role="group" aria-label="Decision">
+      <div className="agent-card-actions" role="group" aria-label="Decision">
         <button
           type="button"
-          disabled={decide.isPending || !grant}
+          aria-pressed={choosing}
           onClick={() => {
-            if (grant) decide.mutate(grant);
+            setChoosing(!choosing);
           }}
         >
-          {choosing ? "Approve selected" : "Approve"}
+          Customise
         </button>
         <button
           type="button"
@@ -371,12 +325,15 @@ function OpenRequest({
         </button>
         <button
           type="button"
-          className="link"
+          className="agent-card-primary"
+          disabled={decide.isPending || !grant}
           onClick={() => {
-            setChoosing(!choosing);
+            if (grant) decide.mutate(grant);
           }}
         >
-          {choosing ? "Approve all parts" : "Choose parts"}
+          {choosing
+            ? `Approve ${String(kept)} of ${String(parts.length)}`
+            : "Approve all"}
         </button>
       </div>
     </>

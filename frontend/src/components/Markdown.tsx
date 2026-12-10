@@ -1,11 +1,13 @@
 import {
   Component,
   isValidElement,
+  use,
   useMemo,
   type ReactElement,
   type ReactNode,
 } from "react";
 import { FENCE, safeUrl } from "./markdownText";
+import { COMMAND_WORD, MarkdownCommands } from "./markdownCommands";
 
 /**
  * The safe Markdown renderer of the UI (task-44): agent replies in the
@@ -66,6 +68,54 @@ function Rendered({
     [text, softBreaks],
   );
   return <div className={className}>{content}</div>;
+}
+
+/**
+ * A `/word` of the text (TASK-210.22). With `MarkdownCommands` around the
+ * text and a known word, it is a button that opens a view. Else it is
+ * text.
+ */
+function CommandWord({ name }: { name: string }) {
+  const commands = use(MarkdownCommands);
+  const title = commands?.titles.get(name);
+  if (!commands || title === undefined) return <>/{name}</>;
+  return (
+    <button
+      type="button"
+      className="md-command"
+      title={`Open ${title}`}
+      onClick={() => {
+        commands.onOpen(name);
+      }}
+    >
+      /{name}
+    </button>
+  );
+}
+
+/** A text with no Markdown: only its `/word` commands are links. */
+export function CommandText({ text }: { text: string }) {
+  const out: ReactNode[] = [];
+  let from = 0;
+  for (let i = text.indexOf("/"); i >= 0; i = text.indexOf("/", i + 1)) {
+    const name = commandAt(text, i);
+    if (!name) continue;
+    out.push(text.slice(from, i), <CommandWord key={i} name={name} />);
+    from = i + 1 + name.length;
+  }
+  return (
+    <>
+      {out}
+      {text.slice(from)}
+    </>
+  );
+}
+
+/** The command word at the slash at `i`, or null: a path, a part of a word
+ * and an address are no command. */
+function commandAt(text: string, i: number): string | null {
+  if (!/^$|[\s("'“‘,;—–]/.test(text[i - 1] ?? "")) return null;
+  return at(COMMAND_WORD, text, i)?.[1] ?? null;
 }
 
 function PlainText({ text }: { text: string }) {
@@ -466,9 +516,10 @@ function at(pattern: RegExp, text: string, i: number): RegExpExecArray | null {
 /**
  * The inline content of one line or cell. It scans the line once. Each
  * token search looks at most `MAX_TOKEN` characters ahead, and a failed
- * search to the end of the line is not repeated.
+ * search to the end of the line is not repeated. `linked`: the text is
+ * the label of a link, so it holds no command button.
  */
-function inline(text: string, key: string): ReactNode[] {
+function inline(text: string, key: string, linked = false): ReactNode[] {
   const out: ReactNode[] = [];
   const noCloser = new Map<string, number>();
   let plain = "";
@@ -520,7 +571,7 @@ function inline(text: string, key: string): ReactNode[] {
     if (ch === "[") {
       const found = at(LINK, text, i);
       if (found) {
-        const label = inline(found[1] ?? "", next());
+        const label = inline(found[1] ?? "", next(), true);
         const url = found[2] ?? "";
         push(
           safeUrl(url) ? link(url, label) : <span key={next()}>{label}</span>,
@@ -549,10 +600,18 @@ function inline(text: string, key: string): ReactNode[] {
         continue;
       }
     }
+    if (ch === "/" && !linked) {
+      const name = commandAt(text, i);
+      if (name) {
+        push(<CommandWord key={next()} name={name} />);
+        i += 1 + name.length;
+        continue;
+      }
+    }
     const emphasis = delimited(text, i, noCloser);
     if (emphasis) {
       const [kind, inner, length] = emphasis;
-      const children = inline(inner, next());
+      const children = inline(inner, next(), linked);
       push(
         kind === "strong" ? (
           <strong key={next()}>{children}</strong>

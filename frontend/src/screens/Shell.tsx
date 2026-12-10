@@ -6,7 +6,15 @@ import {
   useNavigate,
   useParams,
 } from "@tanstack/react-router";
-import { useEffect, useId, useRef, useState, type KeyboardEvent } from "react";
+import {
+  Suspense,
+  createElement,
+  useEffect,
+  useId,
+  useRef,
+  useState,
+  type KeyboardEvent,
+} from "react";
 import { agentQuery, agentsQuery, costQuery } from "../api/queries";
 import type { AgentSummary } from "../api/types";
 import { Icon } from "../components/ui";
@@ -15,6 +23,7 @@ import { StatusPill } from "./health/StatusPill";
 import { formatUsd } from "./inspect/format";
 import { InspectAgentScope } from "./inspect/common";
 import { agentMode, initials, MODE_WORD } from "./agentMode";
+import { topBarPart } from "../harnesses/registry";
 import {
   findHarness,
   useAgentHarness,
@@ -61,6 +70,7 @@ function TopBar() {
       </div>
       {agentId ? <AgentTabs agentId={agentId} /> : <span />}
       <div className="topbar-end">
+        {agentId ? <HarnessPart agentId={agentId} /> : null}
         <StatusPill />
         <Link
           to="/settings"
@@ -73,6 +83,17 @@ function TopBar() {
       </div>
     </header>
   );
+}
+
+/** The part of the harness of the agent in the top bar (TASK-210.22). */
+function HarnessPart({ agentId }: { agentId: string }) {
+  const { harness } = useAgentHarness(agentId);
+  const part = topBarPart(harness?.kind);
+  return part ? (
+    <Suspense fallback={null}>
+      {createElement(part, { key: agentId, agentId })}
+    </Suspense>
+  ) : null;
 }
 
 /** The tabs of one agent. */

@@ -18,6 +18,7 @@ import { formatBytes } from "../../components/format";
 import {
   Dialog,
   EmptyState,
+  Icon,
   Loading,
   StatusChip,
   TableWrap,
@@ -74,7 +75,7 @@ export default function MachineScreen({ agentId }: HarnessScreenProps) {
   );
 }
 
-function MachineVersionsView({ agentId }: { agentId: string }) {
+export function MachineVersionsView({ agentId }: { agentId: string }) {
   const client = useQueryClient();
   const key = machineVersionsKey(agentId);
   const versions = useQuery({
@@ -213,12 +214,15 @@ function MachineVersionsView({ agentId }: { agentId: string }) {
                       </a>
                       <button
                         type="button"
+                        className="ghost icon-only"
+                        aria-label="Delete"
+                        title="Delete"
                         onClick={() => {
                           remove.reset();
                           setDeleting(v);
                         }}
                       >
-                        Delete
+                        <Icon name="trash" size={16} />
                       </button>
                     </span>
                   </td>

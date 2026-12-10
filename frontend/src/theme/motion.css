@@ -145,7 +145,8 @@ table.data tbody tr:active {
 /* The views of the slash commands (TASK-183): the side panel slides in
    from the right, the full-screen modal fades in. Both change only
    opacity and translate, so the chat next to the panel does not move. */
-.chat-side {
+.chat-side,
+.machine-panel.docked {
   animation: hg-slide-in var(--hg-duration) var(--hg-easing) backwards;
 }
 

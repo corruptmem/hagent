@@ -804,6 +804,30 @@ command never goes to the agent.
   `/shadow` and `/live` for code agents, and `/review` for pipeline
   agents.
 
+### Chat of a machine agent
+
+A harness can give its own chat view (`chatView` in
+`src/harnesses/registry.ts`). That view owns the layout of the chat page. The
+machine agent has one (`src/harnesses/machine/`, TASK-210.22).
+
+- A **panel** is a view next to the chat. `panels/registry.ts` is the one
+  list of the panels. The slash list, the command links, the head of the
+  panel and the empty state read it. To give a panel its content, set
+  `content` of its entry. A panel with no content shows its `empty` text.
+- The open panel is in the address (`?view=`). `aliases` of an entry keeps
+  the older names, for example `?view=definition` opens `/status`.
+- A panel takes the focus when it opens, at each width. Escape or the close
+  button closes it, and the focus goes back. Below 1000 px
+  (`SIDE_PANEL_QUERY`) the panel covers the chat.
+- A **command link** is a known `/word` in the text of the agent. It opens
+  its panel and does no action: `PANEL_TITLES` holds no name of an action.
+  Code, a path, the label of a link and an unknown word stay text. The
+  Markdown component makes the links only inside `MarkdownCommands`.
+- The pins button is the top bar part of the harness (`topBar` in the
+  registry). It is red when an open pin is `critical`.
+- `entries.ts` groups the entries into rows. The time and the cost of a turn
+  come from the app records (`turn`), never from the agent.
+
 ### Model picker
 
 The composer of a code agent has a **model chip** (TASK-161). The chip

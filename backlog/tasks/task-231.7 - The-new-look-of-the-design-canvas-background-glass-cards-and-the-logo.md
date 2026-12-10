@@ -1,9 +1,11 @@
 ---
 id: TASK-231.7
 title: 'The new look of the design canvas: background, glass cards and the logo'
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - '@claude'
 created_date: '2026-12-10 22:10'
+updated_date: '2026-12-10 22:43'
 labels:
   - frontend
 dependencies: []

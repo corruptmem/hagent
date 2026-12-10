@@ -7,7 +7,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-10 19:53'
-updated_date: '2026-12-10 21:58'
+updated_date: '2026-12-10 22:43'
 labels:
   - machine
 dependencies: []
@@ -78,4 +78,6 @@ No test used a real provider. One real turn with an OpenAI model on the VM is st
 - An open result schema goes into the prompt of the invocation, for each model. This also applies to a part with a list of types, because Pydantic AI fails for it on Anthropic models. Test: test_an_open_result_schema_goes_into_the_prompt.
 - The relay keeps the first stream error with a code. It also reads an error text and an error in a choice. Test: test_each_form_of_a_stream_error_is_in_the_records.
 - The trial on the VM ran with the code before this round. No test of this round used a real provider.
+
+2026-12-10 lead: merged (c133ceb3), full check green (6424 app, 743 frontend, 211 agent tests). VM release of main 3b8f507a with image 4 (fingerprint b5709d98dcdb, alias moved, image 3 kept as hagent-default-v3, data copy /var/lib/hagent.bak-20261210-pre21036, app tag rollback-pre21036). gpt-5-mini answers through the Responses API. The real Incus tests needed a fake of this API. Open on the VM: the denial case with luna.
 <!-- SECTION:NOTES:END -->

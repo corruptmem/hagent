@@ -7566,28 +7566,745 @@ button.status-button[aria-expanded="true"] {
   color: var(--hg-color-text-muted);
 }
 
-/* The chat of a machine agent (TASK-210.16): a plain list, not a virtual
-   one, so its rows stay in the flow. TASK-210.22 gives it its own design. */
-.machine-chat-list .chat-row {
-  position: static;
+/* The chat of a machine agent (TASK-210.22). A plain list, not a virtual
+ * one, so its rows stay in the flow. */
+.machine-chat-list {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+  padding: var(--hg-space-4) 0;
 }
 
-.machine-step {
-  margin: 0;
-  font-size: var(--hg-font-size-s);
+.machine-turn,
+.machine-message,
+.machine-steps {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+  min-width: 0;
 }
 
-.machine-choices {
+.machine-turn {
+  gap: 10px;
+}
+
+.machine-turn > * {
+  max-width: 100%;
+}
+
+.machine-message {
+  overflow-wrap: anywhere;
+  line-height: 1.6;
+}
+
+.machine-message-title {
   display: flex;
   flex-wrap: wrap;
-  gap: var(--hg-space-2);
-  margin-top: var(--hg-space-2);
+  align-items: center;
+  gap: 4px 10px;
+  margin: 0;
 }
 
-.machine-chat-open {
+.machine-pinned {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--hg-color-text-muted);
+  font-size: 11px;
+}
+
+.machine-steps {
+  gap: 4px;
+  color: var(--hg-color-text-muted);
+  font-size: 12px;
+}
+
+.machine-steps p,
+.machine-activity {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.machine-activity {
+  color: var(--hg-color-text-muted);
+}
+
+.machine-operator {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 4px;
+  max-width: 72%;
+  margin-left: auto;
+}
+
+.machine-bubble {
+  max-width: 100%;
+  padding: 10px 14px;
+  border: 1px solid var(--hg-panel-edge);
+  border-radius: 14px 14px 4px 14px;
+  background: var(--hg-color-primary-tint-strong);
+  overflow-wrap: anywhere;
+}
+
+.machine-chips {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 4px;
+}
+
+/* The time and the cost show on hover and focus. A touch screen has no
+ * hover, so it always shows them. */
+.machine-meta {
+  padding: 0;
+  border: 0;
+  background: none;
+  box-shadow: none;
+  color: var(--hg-color-text-muted);
+  font-size: 11px;
+  font-weight: inherit;
+}
+
+button.machine-meta {
+  min-height: 0;
+  cursor: pointer;
+}
+
+button.machine-meta:hover {
+  background: none;
+  color: var(--hg-color-text);
+  text-decoration: underline;
+}
+
+@media (hover: hover) {
+  .machine-meta {
+    opacity: 0;
+    transition: opacity var(--hg-duration-fast);
+  }
+
+  .machine-row:hover .machine-meta,
+  .machine-row:focus-within .machine-meta,
+  .machine-row:last-child .machine-meta {
+    opacity: 1;
+  }
+}
+
+.machine-wake {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  color: var(--hg-color-text-muted);
+  font-size: 11px;
+  text-align: center;
+}
+
+.machine-wake::before,
+.machine-wake::after {
+  flex: 1 1 24px;
+  height: 1px;
+  background: var(--hg-color-divider);
+  content: "";
+}
+
+.machine-wake > span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.machine-files {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  max-width: 100%;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.machine-files li {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  min-height: 28px;
+  padding: 0 8px;
+  border-radius: 8px;
+  background: var(--hg-color-neutral-tint);
+  font-size: 12px;
+}
+
+.machine-file-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.composer-box > .machine-files {
+  padding: 8px 10px 0;
+}
+
+/* A /word in agent text that opens a panel. */
+button.md-command {
+  display: inline;
+  min-height: 0;
+  height: auto;
+  padding: 1px 5px;
+  border: 0;
+  border-radius: 5px;
+  background: var(--hg-color-primary-tint);
+  box-shadow: none;
+  color: var(--hg-color-primary-text);
+  font-family: var(--hg-font-family-code);
+  font-size: 0.93em;
+  font-weight: inherit;
+  line-height: inherit;
+}
+
+button.md-command:hover {
+  background: var(--hg-color-primary-tint-strong);
+}
+
+/* A card that needs the operator. */
+.agent-card {
+  --card-1: var(--hg-card-ask-1);
+  --card-2: var(--hg-card-ask-2);
+  --card-3: var(--hg-card-ask-3);
+  --card-edge: var(--hg-card-ask-edge);
+  --card-text: var(--hg-card-ask-text);
+  --card-label: var(--hg-card-ask-label);
+
+  width: 100%;
+  border: 1px solid var(--card-edge);
+  border-radius: 14px;
+  background: linear-gradient(
+    155deg,
+    var(--card-1),
+    var(--card-2) 45%,
+    var(--card-3)
+  );
+  box-shadow: 0 8px 24px var(--hg-shadow-color);
+  color: var(--card-text);
+  overflow-wrap: anywhere;
+}
+
+.agent-card.critical {
+  --card-1: var(--hg-card-critical-1);
+  --card-2: var(--hg-card-critical-2);
+  --card-3: var(--hg-card-critical-3);
+  --card-edge: var(--hg-card-critical-edge);
+  --card-text: var(--hg-card-critical-text);
+  --card-label: var(--hg-card-critical-label);
+}
+
+.agent-card.notice {
+  --card-1: var(--hg-color-surface);
+  --card-2: var(--hg-color-surface);
+  --card-3: var(--hg-color-surface);
+  --card-edge: var(--hg-color-border);
+  --card-text: var(--hg-color-text);
+  --card-label: var(--hg-color-text-muted);
+}
+
+.agent-card-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 14px 0;
+  color: var(--card-label);
+  font-size: 11px;
+  font-weight: var(--hg-font-weight-semibold);
+  letter-spacing: 0.02em;
+}
+
+.agent-card.critical .agent-card-head > span:not(.agent-card-aside) {
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.agent-card-head > .icon {
+  flex: none;
+}
+
+.agent-card-aside {
+  margin-left: auto;
+  font-weight: var(--hg-font-weight-normal);
+}
+
+button.pinned-label {
+  position: relative;
+  min-height: 0;
+  height: auto;
+  padding: 0;
+  border: 0;
+  background: none;
+  box-shadow: none;
+  color: inherit;
+  font: inherit;
+  letter-spacing: inherit;
+  text-decoration: underline dotted;
+  text-transform: inherit;
+  text-underline-offset: 3px;
+}
+
+button.pinned-label:hover {
+  background: none;
+  text-decoration-style: solid;
+}
+
+.agent-card-main {
   display: grid;
-  gap: var(--hg-space-2);
-  padding: var(--hg-space-2) var(--hg-space-4);
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+  padding: 6px 14px 12px;
+  font-size: 13px;
+}
+
+.agent-card-main + .agent-card-main {
+  padding-top: 0;
+}
+
+.agent-card-main p,
+.agent-card-main ul {
+  margin: 0;
+}
+
+.agent-card-main ul {
+  padding-left: 18px;
+}
+
+.agent-card-main .agent-card-title {
+  font-size: 16px;
+  font-weight: var(--hg-font-weight-semibold);
+  line-height: 1.45;
+}
+
+.agent-card.critical .agent-card-main .agent-card-title {
+  font-size: 15px;
+}
+
+.agent-card-main li > label {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  min-height: 34px;
+}
+
+.agent-card-main li select {
+  width: auto;
+  margin-left: auto;
+}
+
+.agent-card :is(input[type="text"], select) {
+  border-color: var(--card-edge);
+  background-color: var(--hg-card-ask-sunken);
+  color: var(--card-text);
+}
+
+.agent-card.notice :is(input[type="text"], select) {
+  border-color: var(--hg-color-border-control);
+  background-color: var(--hg-color-surface);
+}
+
+.agent-card input::placeholder {
+  color: var(--card-label);
+  opacity: 1;
+}
+
+.agent-card-choices {
+  display: grid;
+  gap: 6px;
+  padding: 0 14px;
+}
+
+.agent-card-choice {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 38px;
+  padding: 6px 12px;
+  border: 1px solid var(--card-edge);
+  border-radius: 8px;
+  background: var(--hg-card-ask-sunken);
+  cursor: pointer;
+}
+
+.agent-card-choice:has(input:checked) {
+  border-color: var(--hg-card-ask-fill);
+}
+
+.agent-card-choice input {
+  flex: none;
+  margin: 0;
+  accent-color: var(--hg-card-ask-fill);
+}
+
+.agent-card-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+  padding: 12px 14px 14px;
+}
+
+.agent-card-main + .agent-card-actions {
+  padding-top: 0;
+}
+
+.agent-card-actions button {
+  border-color: var(--card-edge);
+  background: transparent;
+  box-shadow: none;
+  color: var(--card-text);
+}
+
+.agent-card-actions button:hover:not(:disabled),
+.agent-card-actions button[aria-pressed="true"] {
+  background: var(--hg-card-ask-sunken);
+}
+
+.agent-card-actions button.agent-card-primary {
+  border-color: transparent;
+  background: var(--hg-card-ask-fill);
+  color: var(--hg-card-ask-on-fill);
+}
+
+.agent-card-actions button.agent-card-primary:hover:not(:disabled) {
+  background: var(--hg-card-ask-fill);
+  filter: brightness(1.06);
+}
+
+.agent-card.notice .agent-card-actions button.agent-card-primary {
+  background: var(--hg-color-primary-fill);
+  color: var(--hg-color-on-primary);
+}
+
+.agent-card-result {
+  margin: 0;
+  padding: 10px 14px 12px;
+  border-top: 1px solid var(--card-edge);
+  font-size: 13px;
+}
+
+.agent-card-note {
+  display: block;
+  margin-top: 4px;
+}
+
+.agent-card > .machine-files,
+.agent-card > form > .error-box {
+  margin: 0 14px 12px;
+}
+
+/* The composer tools. */
+.machine-option {
+  width: auto;
+  max-width: 140px;
+  min-height: 28px;
+  height: 28px;
+  padding: 0 10px;
+  border-radius: 6px;
+  font-size: 12px;
+}
+
+select.machine-option {
+  border-color: var(--hg-color-border);
+}
+
+button.machine-option {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+button.machine-option[aria-checked="true"] {
+  border-color: var(--hg-color-primary);
+  background: var(--hg-color-primary-tint-strong);
+  color: var(--hg-color-primary-text);
+}
+
+button.machine-budget {
+  gap: 8px;
+  min-width: 0;
+  color: var(--hg-color-text-muted);
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+button.machine-budget .meter-bar {
+  flex: none;
+  width: 72px;
+}
+
+/* The pins button of the top bar. */
+.pins-button {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  height: 32px;
+  padding: 0 12px;
+  border: 1px solid var(--hg-color-warning);
+  border-radius: 16px;
+  background: var(--hg-color-warning-tint);
+  color: var(--hg-color-text);
+  font-size: 13px;
+  font-weight: var(--hg-font-weight-medium);
+  text-decoration: none;
+  white-space: nowrap;
+}
+
+.pins-button > .icon {
+  color: var(--hg-color-warning-text);
+}
+
+.pins-button.critical {
+  border-color: var(--hg-color-error);
+  background: var(--hg-color-error-tint);
+}
+
+.pins-button.critical > .icon {
+  color: var(--hg-color-error-text);
+}
+
+/* The panel: glass at the right of the chat, or over the chat. */
+.machine-panel {
+  color: var(--hg-color-text);
+}
+
+.machine-panel.docked {
+  position: sticky;
+  top: var(--hg-topbar-height);
+  flex: 0 0 clamp(420px, 42vw, 560px);
+  height: calc(100vh - var(--hg-topbar-height));
+  height: calc(100dvh - var(--hg-topbar-height));
+  border-left: 1px solid var(--hg-panel-edge);
+  background: linear-gradient(160deg, var(--hg-panel-1), var(--hg-panel-2));
+  backdrop-filter: blur(24px) saturate(150%);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.machine-panel.view-modal {
+  padding-inline: 0;
+}
+
+.machine-panel-head {
+  position: sticky;
+  z-index: 5;
+  top: 0;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 14px 18px;
+  border-bottom: 1px solid var(--hg-panel-edge);
+  background: var(--hg-color-bg);
+}
+
+.machine-panel.docked .machine-panel-head {
+  background: color-mix(in srgb, var(--hg-color-bg) 88%, transparent);
+  backdrop-filter: blur(24px);
+}
+
+.machine-panel-tile {
+  display: grid;
+  flex: none;
+  width: 34px;
+  height: 34px;
+  border-radius: 10px;
+  background: var(--hg-color-primary-fill);
+  color: var(--hg-color-on-primary);
+  place-items: center;
+}
+
+.machine-panel-name {
+  flex: 1;
+  min-width: 0;
+}
+
+.machine-panel-name h2 {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 650;
+  line-height: 1.25;
+}
+
+/* The script moves the focus to the title; it is no control. */
+.machine-panel-name h2:focus {
+  outline: none;
+}
+
+.machine-panel-name span {
+  color: var(--hg-color-text-muted);
+  font-family: var(--hg-font-family-code);
+  font-size: 11px;
+}
+
+button.machine-panel-close {
+  display: grid;
+  flex: none;
+  width: 32px;
+  height: 32px;
+  min-height: 0;
+  padding: 0;
+  border-radius: 50%;
+  place-items: center;
+}
+
+/* The views in the panel take their phone layout (@container rules). */
+.machine-panel-body {
+  padding: 16px 18px 28px;
+  container-type: inline-size;
+}
+
+/* The head of the panel names the view, so the view needs no title, no
+ * introduction and no bar of its own. */
+.machine-panel-body :is(.intro, .page-header h1) {
+  display: none;
+}
+
+.machine-panel-body .toolbar {
+  position: static;
+  background: none;
+}
+
+/* The agent is known here, so the bar of its choice is empty. */
+.machine-panel-body .toolbar:empty {
+  display: none;
+}
+
+.machine-panel-body td .actions {
+  align-items: center;
+}
+
+.machine-pins {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 14px;
+}
+
+.machine-rows {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.machine-rows li {
+  padding: 10px 8px;
+  border-bottom: 1px solid var(--hg-color-divider);
+  overflow-wrap: anywhere;
+}
+
+.machine-rows li[aria-current] {
+  border-radius: 8px;
+  background: var(--hg-color-primary-tint);
+}
+
+.machine-rows p {
+  margin: 2px 0 0;
+}
+
+.machine-rows-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+}
+
+.machine-rows-head time {
+  margin-left: auto;
+}
+
+.machine-budget-panel .meter-bar {
+  width: 100%;
+  margin-bottom: 16px;
+}
+
+.machine-budget-spent strong {
+  font-size: 26px;
+}
+
+@media (max-width: 720px) {
+  .machine-operator {
+    max-width: 86%;
+  }
+
+  .pins-button {
+    gap: 4px;
+    height: 44px;
+    padding: 0 10px;
+    border-radius: 22px;
+  }
+
+  /* The name of the agent needs the room. */
+  .topbar:has(.pins-button)
+    :is(
+      .status-pill-ms,
+      .status-pill.success .status-pill-word,
+      .agent-avatar,
+      .topbar-slash
+    ) {
+    display: none;
+  }
+
+  .topbar:has(.pins-button) .status-pill {
+    justify-content: center;
+    min-width: 44px;
+  }
+
+  button.machine-budget .meter-bar {
+    width: 44px;
+  }
+
+  .machine-files li {
+    min-height: 44px;
+  }
+
+  .machine-file-name {
+    line-height: 44px;
+  }
+
+  .pins-word,
+  .machine-budget-text {
+    display: none;
+  }
+
+  button.machine-panel-close {
+    width: 44px;
+    height: 44px;
+  }
+
+  .machine-option,
+  button.machine-budget,
+  .agent-card-actions button,
+  .agent-card-choice,
+  .agent-card :is(input[type="text"], select) {
+    min-height: 44px;
+  }
+
+  /* Small controls in a text: an invisible box around them. */
+  button.pinned-label,
+  button.machine-meta,
+  .machine-files button.icon-only {
+    position: relative;
+  }
+
+  button.pinned-label::after,
+  button.machine-meta::after {
+    position: absolute;
+    top: 50%;
+    left: 50%;
+    width: max(100%, 44px);
+    height: 44px;
+    content: "";
+    transform: translate(-50%, -50%);
+  }
+
+  /* The row of the tools can wrap: the agent declares the options. */
+  .machine-chat .composer-row {
+    flex-wrap: wrap;
+  }
 }
 
 /* The cause in a problem can hold a long text of the provider. */
@@ -7601,33 +8318,6 @@ button.status-button[aria-expanded="true"] {
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 3;
   line-clamp: 3;
-}
-
-/* A harness request of a machine agent (TASK-210.17). */
-.machine-request {
-  display: grid;
-  gap: var(--hg-space-2);
-}
-
-.machine-request ul {
-  margin: 0;
-  padding-left: var(--hg-space-4);
-}
-
-.machine-request li {
-  overflow-wrap: anywhere;
-}
-
-.machine-request p {
-  margin: 0;
-  overflow-wrap: anywhere;
-}
-
-.machine-request-bar-row {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--hg-space-2);
 }
 
 /* ------------------------------------------------ Settings (TASK-231.4) */

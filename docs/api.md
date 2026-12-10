@@ -6687,7 +6687,7 @@ Only code agents have these tools, in a turn (`self__pin`,
 ```json
 {"id": "<32 hex>", "agent_id": "...", "message_id": "post-<32 hex>",
  "title": "Room order", "pinned_at": "...", "open": true,
- "unpinned_at": null, "unpinned_by": null,
+ "critical": false, "unpinned_at": null, "unpinned_by": null,
  "message": {"text": "...", "at": "...", "turn_id": 13},
  "reply_count": 1,
  "replies": [{"invocation_id": "<32 hex>", "user_id": "<HA user ID>",
@@ -6696,6 +6696,8 @@ Only code agents have these tools, in a turn (`self__pin`,
 
 - `title` and `message` are text of the agent. `message` is `null` when
   the message is not there any more.
+- `critical` is true when a machine agent sent the message with
+  `notify: "critical"` and its definition has `machine.notify_critical`.
 - `unpinned_by` is `agent`, `operator`, or the HA user ID of the
   operator.
 - `replies` holds the newest 20 replies in a list, and each reply in a
