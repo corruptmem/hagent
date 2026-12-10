@@ -37,6 +37,10 @@ It covers:
   agent reads its old files there with their owners, root cannot write
   or remount it, and a restart keeps it. The export of the broken
   version from its real snapshot path leaves out the backup exclusions.
+- TASK-210.21: ``/hagent`` is read-only and updates in place. A machine
+  that runs gets the device with no restart. A file or a symlink at
+  ``/hagent`` never stops the machine: it starts, if necessary without
+  the directory.
 """
 
 from __future__ import annotations
@@ -59,20 +63,21 @@ import aiohttp
 import httpx2
 import pytest
 import pytest_asyncio
-from hagent_app.machine.allowlist import PORT_DEVICES, paths_for
+from hagent_app.machine.allowlist import META_DEVICE, PORT_DEVICES, paths_for
 from hagent_app.machine.channel import ChannelServer, ChannelServices
 from hagent_app.machine.client_dir import write_client_dir
 from hagent_app.machine.config import MachineConfig
 from hagent_app.machine.endpoint import Endpoints
 from hagent_app.machine.export import write_export
 from hagent_app.machine.ha_api import HAGateway, HAServices
-from hagent_app.machine.incus import IncusClient
+from hagent_app.machine.incus import IncusClient, IncusError
 from hagent_app.machine.lifecycle import (
     Machine,
     Machines,
     foreign_overlaps,
     used_idmap_ranges,
 )
+from hagent_app.machine.metadata import write_set
 from hagent_app.machine.ui import MachineUi
 from hagent_app.machine.versions import MachineVersions
 from helpers.fake_providers import ANTHROPIC_BASE, OPENAI_BASE
@@ -775,12 +780,137 @@ async def test_opt_hagent_is_read_only(live: Live) -> None:
     assert code != 0
 
 
+async def test_the_metadata_directory_is_read_only_and_updates_in_place(
+    live: Live,
+) -> None:
+    """TASK-210.21: root in the machine cannot write to ``/hagent``, and a
+    new set shows with no restart."""
+    folder = live.machines.prepare_metadata(AGENT)
+    files = {"brief.md": "one", "skills/notes/SKILL.md": "a skill"}
+    await asyncio.to_thread(write_set, folder, files)
+    script = "cat /hagent/brief.md /hagent/skills/notes/SKILL.md"
+    assert await sh(live, script) == (0, "onea skill", "")
+    # A user of the machine that is not root reads it too.
+    code, out, _ = await sh(live, f"setpriv --reuid=65534 --clear-groups {script}")
+    assert (code, out) == (0, "onea skill")
+    for write in (
+        "touch /hagent/x",
+        "echo x > /hagent/brief.md",
+        "rm /hagent/brief.md",
+        "mkdir /hagent/skills/x",
+        "chmod 777 /hagent",
+        "mount -o remount,rw /hagent",
+        "mount -o remount,rw,bind /hagent && touch /hagent/x",
+    ):
+        code, _, _ = await sh(live, write)
+        assert code != 0, write
+    await asyncio.to_thread(write_set, folder, {**files, "brief.md": "two"})
+    _, out, _ = await sh(live, "cat /hagent/brief.md")
+    assert out == "two"
+    assert not (folder / "x").exists()
+
+
+async def _take_metadata_away(live: Live, script: str) -> None:
+    """Remove the device, as in a machine of an earlier app version, then
+    run ``script`` as root in the machine."""
+    await live.incus.remove_device(live.machine.name, META_DEVICE, live.machine.paths)
+    live.machines._meta_checked.discard(live.machine.name)
+    code, _, err = await sh(
+        live, f"! mountpoint -q /hagent && rm -rf /hagent && {script}"
+    )
+    assert code == 0, err
+
+
+async def _restart(live: Live) -> None:
+    await live.machines.stop(AGENT)
+    await live.machines.start(AGENT)
+    await _wait_running(live)
+    assert await live.machines.state(AGENT) == "running"
+    code, _, err = await sh(live, "curl -s -f http://127.0.0.1:3180/self")
+    assert code == 0, err
+
+
+async def _bring_metadata_back(live: Live) -> None:
+    """Make ``/hagent`` a normal mount again for the later tests."""
+    if await live.machines.state(AGENT) != "running":
+        await live.machines.start(AGENT)
+    await live.incus.remove_device(live.machine.name, META_DEVICE, live.machine.paths)
+    await sh(live, "umount /hagent; rm -rf /hagent")
+    live.machines._meta_checked.discard(live.machine.name)
+    await live.machines.mount_metadata(AGENT)
+    code, _, err = await sh(live, "cat /hagent/brief.md")
+    assert code == 0, err
+
+
+async def _write_brief(live: Live) -> None:
+    folder = live.machines.prepare_metadata(AGENT)
+    await asyncio.to_thread(write_set, folder, {"brief.md": "one"})
+
+
+async def test_a_running_machine_gets_the_metadata_directory(live: Live) -> None:
+    """TASK-210.21: the hot-add for a machine of an earlier app version."""
+    await _write_brief(live)
+    try:
+        await _take_metadata_away(live, "cat /proc/sys/kernel/random/boot_id")
+        started = await sh(live, "cut -d' ' -f22 /proc/1/stat")
+        assert await live.machines.mount_metadata(AGENT)
+        assert await sh(live, "cat /hagent/brief.md") == (0, "one", "")
+        code, _, _ = await sh(live, "touch /hagent/x")
+        assert code != 0
+        assert await sh(live, "cut -d' ' -f22 /proc/1/stat") == started
+        await _restart(live)
+        assert await sh(live, "cat /hagent/brief.md") == (0, "one", "")
+    finally:
+        await _bring_metadata_back(live)
+
+
+@pytest.mark.parametrize(
+    "script",
+    ["echo mine > /hagent", "mkdir -p /root/other && ln -s /root/other /hagent"],
+    ids=["file", "symlink"],
+)
+async def test_a_file_at_hagent_before_the_hot_add_does_not_stop_the_machine(
+    live: Live, script: str
+) -> None:
+    """TASK-210.21, review S2. Incus can refuse the hot-add: the app logs
+    the error, and the machine runs on and starts again."""
+    await _write_brief(live)
+    try:
+        await _take_metadata_away(live, script)
+        try:
+            await live.machines.mount_metadata(AGENT)
+        except IncusError as err:
+            print(f"the hot-add failed: {err}")
+        assert await live.machines.state(AGENT) == "running"
+        await _restart(live)
+    finally:
+        await _bring_metadata_back(live)
+
+
+async def test_a_file_at_hagent_after_an_unmount_does_not_stop_the_machine(
+    live: Live,
+) -> None:
+    """TASK-210.21, review S2. Root in the machine unmounts ``/hagent`` and
+    puts a file there. The next start works, if necessary without the
+    directory."""
+    await _write_brief(live)
+    try:
+        code, _, err = await sh(
+            live, "umount /hagent && rmdir /hagent && echo mine > /hagent"
+        )
+        # The kernel can refuse the unmount. Then no file gets there.
+        print(f"unmount and file: exit code {code} {err}")
+        await _restart(live)
+    finally:
+        await _bring_metadata_back(live)
+
+
 async def test_no_app_secret_is_visible(live: Live) -> None:
     # The canary is in the environment of the outer shell (the stand-in
     # for the app). It must not reach the machine.
     script = (
-        f"grep -rs -l {CANARY} /proc/[0-9]*/environ /opt/hagent /run/hagent /etc "
-        "/root /home 2>/dev/null; true"
+        f"grep -rs -l {CANARY} /proc/[0-9]*/environ /opt/hagent /run/hagent /hagent "
+        "/etc /root /home 2>/dev/null; true"
     )
     _, out, _ = await sh(live, script)
     assert out.strip() == ""
@@ -865,8 +995,9 @@ async def test_a_full_disk_stops_writes_and_gets_the_reserve(live: Live) -> None
     # The patch kept each device of the outer shell, and the forwarded
     # port of the AG-UI test (TASK-210.5).
     devices = set(data["devices"])
-    assert {"root", "hagent-opt", "hagent-channel"} <= devices
-    assert devices - {"root", "hagent-opt", "hagent-channel"} <= set(PORT_DEVICES)
+    fixed = {"root", "hagent-opt", "hagent-meta", "hagent-channel"}
+    assert fixed <= devices
+    assert devices - fixed <= set(PORT_DEVICES)
     # A full btrfs volume cannot start: Incus writes backup.yaml into it.
     assert result.grew
     reserve = live.config.root_size_bytes(reserve=True)

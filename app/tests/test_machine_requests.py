@@ -483,6 +483,12 @@ async def test_approve_makes_a_version_and_the_agent_gets_the_scope(
     }
     (pin,) = await env.db("SELECT unpinned_at FROM code_pins")
     assert pin["unpinned_at"] is not None
+    # ``/hagent`` shows the new scope (TASK-210.21).
+    path = env.root / "meta" / f"hagent-{agent.id}" / "permissions.json"
+    await wait_until(lambda: json.loads(path.read_text())["definition_version"] == 2)
+    ha = json.loads(path.read_text())["ha"]
+    assert ha["level"] == "control"
+    assert "light.hall" in ha["scope"]["entities"]
     # The scope is open at once, without the wait for the cache.
     assert await env.turn_on(agent, "light.hall") == 200
     assert len(env.h.ha.commands_of("call_service")) == 1

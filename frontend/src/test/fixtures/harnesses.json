@@ -160,6 +160,7 @@
         "inputs.entities",
         "inputs.devices",
         "outputs",
+        "skills",
         "peers.accept_from",
         "peers.max_depth",
         "peers.max_per_hour",

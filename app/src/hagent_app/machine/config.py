@@ -37,8 +37,9 @@ class MachineConfig:
       of the disk limit. The Incus API does not report the unpacked size.
       The default image (version 1) unpacks to 363 MiB.
     - ``root_dir``: the host directory of the machine files: ``opt/`` (the
-      source of ``/opt/hagent``) and ``channels/<machine>/`` (the host
-      endpoint of each machine).
+      source of ``/opt/hagent``), ``channels/<machine>/`` (the host
+      endpoint of each machine) and ``meta/<machine>/`` (the source of
+      ``/hagent`` of each machine).
     - ``name_prefix``: the prefix of each machine name.
     - ``idmap_base_first``: the host user ID of the first pinned idmap
       base. Each machine gets a range of 65536 from there. The default is
@@ -175,6 +176,15 @@ class MachineConfig:
     def channels_dir(self) -> Path:
         """The parent of the host endpoint directories."""
         return Path(self.root_dir) / "channels"
+
+    @property
+    def metas_dir(self) -> Path:
+        """The parent of the metadata directories (TASK-210.21)."""
+        return Path(self.root_dir) / "meta"
+
+    def meta_dir(self, machine: str) -> Path:
+        """The host source of ``/hagent`` of ``machine``."""
+        return self.metas_dir / machine
 
     def channel_dir(self, machine: str) -> Path:
         """The host endpoint directory of ``machine``."""

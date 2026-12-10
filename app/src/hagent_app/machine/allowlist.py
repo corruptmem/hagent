@@ -21,6 +21,8 @@ CHANNEL_SOCKET = "hagent.sock"
 CHANNEL_TCP = "tcp:127.0.0.1:3180"
 ROOT_DEVICE = "root"
 OPT_DEVICE = "hagent-opt"
+META_DEVICE = "hagent-meta"
+META_PATH = "/hagent"
 CHANNEL_DEVICE = "hagent-channel"
 BROKEN_DEVICE = "hagent-broken"
 BROKEN_PATH = "/mnt/broken"
@@ -49,6 +51,8 @@ class MachinePaths:
     image: str
     # The host directory of the snapshots of the machine (TASK-210.7).
     snapshots_dir: str = ""
+    # The host source of ``/hagent`` (TASK-210.21).
+    meta_dir: str = ""
 
     @property
     def channel_socket(self) -> str:
@@ -76,6 +80,7 @@ def paths_for(config: MachineConfig, machine: str) -> MachinePaths:
         pool=config.pool,
         image=config.image,
         snapshots_dir=config.snapshots_dir(machine),
+        meta_dir=str(config.meta_dir(machine)),
     )
 
 
@@ -138,6 +143,23 @@ def _opt(device: Mapping[str, Any], paths: MachinePaths) -> bool:
         "readonly": "true",
         "shift": "true",
     }
+
+
+def meta_device(paths: MachinePaths) -> dict[str, str]:
+    """The read-only disk device of the metadata directory of this machine
+    at ``/hagent`` (design-machine section 3.6)."""
+    return {
+        "type": "disk",
+        "source": paths.meta_dir,
+        "path": META_PATH,
+        "readonly": "true",
+        "shift": "true",
+    }
+
+
+def _meta(device: Mapping[str, Any], paths: MachinePaths) -> bool:
+    """Only the directory of this machine, read-only, at ``/hagent``."""
+    return bool(paths.meta_dir) and dict(device) == meta_device(paths)
 
 
 def _channel(device: Mapping[str, Any], paths: MachinePaths) -> bool:
@@ -222,6 +244,7 @@ def _broken(device: Mapping[str, Any], paths: MachinePaths) -> bool:
 DEVICES: Mapping[str, Callable[[Mapping[str, Any], MachinePaths], bool]] = {
     ROOT_DEVICE: _root,
     OPT_DEVICE: _opt,
+    META_DEVICE: _meta,
     CHANNEL_DEVICE: _channel,
 }
 # The port devices: a patch may add them, a create never has them.

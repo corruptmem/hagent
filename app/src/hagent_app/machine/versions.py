@@ -339,6 +339,9 @@ type AgentOn = Callable[[str], Awaitable[bool]]
 type Wake = Callable[[str, dict[str, Any]], Awaitable[None]]
 # Forward the declared ports again after a restore.
 type Reforward = Callable[[str], Awaitable[None]]
+# Make the files of ``/hagent`` new before a start (section 3.6). It logs its
+# own errors. The caller holds the lock of the agent.
+type Refresh = Callable[[str], Awaitable[None]]
 
 
 class MachineVersions:
@@ -358,6 +361,7 @@ class MachineVersions:
         agent_on: AgentOn,
         wake: Wake | None = None,
         reforward: Reforward | None = None,
+        refresh: Refresh | None = None,
         clock: Callable[[], datetime] = lambda: datetime.now(UTC),
     ) -> None:
         self._db = db
@@ -367,6 +371,7 @@ class MachineVersions:
         self._agent_on = agent_on
         self._wake = wake
         self._reforward = reforward
+        self._refresh = refresh
         self._clock = clock
         self._tasks: set[asyncio.Task[None]] = set()
 
@@ -547,7 +552,7 @@ class MachineVersions:
                     )
             started = await self._agent_on(agent_id)
             if started:
-                await self._machines.start(agent_id)
+                await self._start(agent_id)
                 if self._reforward is not None:
                     await self._reforward(agent_id)
             result = RevertResult(version, broken.id, mounted, started)
@@ -574,10 +579,15 @@ class MachineVersions:
                 broken,
             )
 
+    async def _start(self, agent_id: str) -> None:
+        if self._refresh is not None:
+            await self._refresh(agent_id)
+        await self._machines.start(agent_id)
+
     async def _start_again(self, agent_id: str) -> None:
         try:
             if await self._agent_on(agent_id):
-                await self._machines.start(agent_id)
+                await self._start(agent_id)
         except Exception:
             _LOG.exception(
                 "the machine of agent %s did not start after a failed revert",

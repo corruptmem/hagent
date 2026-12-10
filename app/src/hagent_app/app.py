@@ -463,6 +463,7 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
         providers=providers,
         tools=tools,
         events=http.events,
+        skills=skills.running,
     )
     # The MCP Apps views of a machine agent (TASK-210.5).
     http.add_routes(machine.routes())
