@@ -285,3 +285,43 @@ describe("slash-command views", () => {
     expect(router.state.location.search).toEqual({});
   });
 });
+
+describe("the knowledge view", () => {
+  it("lists only the stores of the agent type", async () => {
+    const store = (id: string, name: string, agent_kind: string) => ({
+      id: id.repeat(32),
+      name,
+      agent_kind,
+      copy_of: null,
+      description: "",
+      private: false,
+      owner_agent_id: null,
+      size_limit: 1000,
+      size: 0,
+      files: 0,
+      documents: 0,
+      created_at: "2026-11-15T00:00:00+00:00",
+      updated_at: "2026-11-15T00:00:00+00:00",
+      attached: [],
+    });
+    fakeApi((call) => {
+      const ok = (body: unknown) => ({ status: 200, body });
+      if (call.method !== "GET") return undefined;
+      if (call.path === BASE) return ok(codeAgent());
+      if (call.path.startsWith(`${BASE}/conversation`)) return ok(conversation);
+      if (call.path === "/api/knowledge/stores")
+        return ok({
+          stores: [
+            store("a", "code_notes", "code"),
+            store("b", "pipeline_notes", "pipeline"),
+          ],
+        });
+      return undefined;
+    });
+    renderApp(`/agents/${AGENT_ID}/chat?view=knowledge`);
+    expect(
+      await screen.findByRole("link", { name: "code_notes" }),
+    ).toBeVisible();
+    expect(screen.queryByText("pipeline_notes")).toBeNull();
+  });
+});

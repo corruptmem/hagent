@@ -48,12 +48,16 @@ export function AttachedAgents({ store }: { store: Store }) {
 }
 
 /**
- * The store list: each store with its size and its agents, and a create
+ * The store list of `kind`, or of each agent type: each store with its size and its agents, and a create
  * form. A phone and the side panel of the chat show a card for each store,
  * not the wide table (TASK-183).
  */
-export function KnowledgeList() {
-  const stores = useQuery(storesQuery());
+export function KnowledgeList({ kind }: { kind?: AgentKind }) {
+  const stores = useQuery({
+    ...storesQuery(),
+    select: (all) =>
+      kind === undefined ? all : all.filter((s) => s.agent_kind === kind),
+  });
   const phone = usePhoneLayout();
   const [creating, setCreating] = useState(false);
 
@@ -73,6 +77,7 @@ export function KnowledgeList() {
       <Intro id="knowledge" />
       {creating ? (
         <CreateStore
+          initial={kind}
           onClose={() => {
             setCreating(false);
           }}
@@ -193,7 +198,13 @@ function StoreCard({ store }: { store: Store }) {
   );
 }
 
-function CreateStore({ onClose }: { onClose: () => void }) {
+function CreateStore({
+  initial,
+  onClose,
+}: {
+  initial: AgentKind | undefined;
+  onClose: () => void;
+}) {
   const client = useQueryClient();
   const navigate = useNavigate();
   const harnesses = useStoreHarnesses();
@@ -201,7 +212,7 @@ function CreateStore({ onClose }: { onClose: () => void }) {
   const first = [...harnesses].sort(
     (a, b) => a.new_agent_order - b.new_agent_order,
   )[0];
-  const [chosen, setChosen] = useState<AgentKind>();
+  const [chosen, setChosen] = useState(initial);
   const kind = chosen ?? first?.kind;
   const [name, setName] = useState("");
   const [description, setDescription] = useState("");
