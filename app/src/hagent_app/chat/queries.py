@@ -22,8 +22,6 @@ import sqlite3
 from typing import Any
 
 from hagent_app.common.reviews import REVIEW_KEY, review_reason
-from hagent_app.machine import inbox as inbox_rows
-from hagent_app.machine.trace_view import Records, records_of
 from hagent_app.providers.prices import from_pusd
 from hagent_app.router.store import stored_path
 
@@ -193,20 +191,30 @@ def epochs_between(
     ]
 
 
-def _machine_records(
-    conn: sqlite3.Connection, agent_id: str, rows: list[sqlite3.Row]
-) -> dict[str, Records]:
-    """The app records of each machine turn, by invocation ID.
+def _machine_calls(
+    conn: sqlite3.Connection, agent_id: str, ids: list[str]
+) -> dict[str, sqlite3.Row]:
+    """The number of model calls and their cost for each machine turn, by
+    invocation ID.
 
     The calls of a machine carry the trace of the inbox item, not the
     invocation ID, so the row of the invocation has no cost of its own
-    (design-machine section 18.2).
+    (design-machine section 18.2). The first item of an invocation counts.
+    The chat reads the rows with SQL: it must not import a harness
+    (TASK-208.5).
     """
-    traces = inbox_rows.traces_of_invocations(conn, agent_id, [r["id"] for r in rows])
-    if not traces:
-        return {}
-    records = records_of(conn, agent_id, traces.values())
-    return {ident: records[trace] for ident, trace in traces.items()}
+    marks = ", ".join("?" for _ in ids)
+    rows = conn.execute(
+        "SELECT m.invocation_id, COUNT(p.id) AS model_calls,"  # noqa: S608 - marks
+        " COALESCE(SUM(p.cost_pusd), 0) AS cost_pusd"
+        " FROM (SELECT invocation_id, trace_id, MIN(id) FROM machine_inbox"
+        f" WHERE agent_id = ? AND invocation_id IN ({marks})"
+        " GROUP BY invocation_id) AS m"
+        " LEFT JOIN provider_calls p ON p.agent_id = ? AND p.trace_id = m.trace_id"
+        " GROUP BY m.invocation_id",
+        (agent_id, *ids, agent_id),
+    )
+    return {row["invocation_id"]: row for row in rows}
 
 
 def describe(
@@ -256,15 +264,15 @@ def describe(
                 "result_cut": cut,
             }
         )
-    machine = _machine_records(conn, agent_id, rows)
+    machine = _machine_calls(conn, agent_id, ids)
     items = []
     for row in rows:
         request = _load(row["request"]) or {}
         turn = turns.get(row["id"])
         pusd = row["cost_pusd"]
-        records = machine.get(row["id"])
-        if records is not None:
-            pusd = records.cost_pusd
+        totals = machine.get(row["id"])
+        if totals is not None:
+            pusd = totals["cost_pusd"]
         elif row["status"] in {"queued", "running"}:
             # The row gets its cost when it ends. Until then, add the calls.
             pusd = conn.execute(
@@ -317,7 +325,7 @@ def describe(
                 "stop_reason": turn["stop_reason"] if turn else None,
                 "tool_calls": calls.get(row["id"], []),
                 "cost_usd": float(from_pusd(pusd or 0)),
-                "model_calls": None if records is None else records.model_calls,
+                "model_calls": None if totals is None else totals["model_calls"],
                 "peer": peer,
                 "fork": fork,
                 "review": review,
