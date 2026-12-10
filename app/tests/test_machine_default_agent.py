@@ -16,11 +16,13 @@ import shutil
 import subprocess
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
 import httpx2
 import pytest
+from test_machine_models import _chat_reply, _json
 
 # ``env`` is a fixture.
 from test_machine_traces import MODEL, A, Env, env  # noqa: F401
@@ -185,3 +187,52 @@ async def test_the_agent_answers_from_the_inbox_and_its_trace_links(
     # A script in the shell gets the span of its call.
     sent = env.upstream.body()["messages"][-1]["content"]
     assert f"00-{item.trace_id}-{tool['span_id']}-" in sent
+
+
+async def test_the_agent_replies_to_an_answer_and_ends_an_invocation(
+    env: Env,  # noqa: F811
+    python: Path,
+    tmp_path: Path,
+) -> None:
+    """The channel takes the reply to an ``answer`` item, and the result of an
+    ``invocation`` item in place of an ack."""
+
+    def reply(request: httpx2.Request) -> httpx2.Response:
+        # The agent streams only a run whose text goes to the chat.
+        if json.loads(request.content).get("stream"):
+            return _sse({"role": "assistant", "content": "Thank you."}, finish="stop")
+        return _json(200, _chat_reply())
+
+    env.upstream.reply = reply
+    put = await env.inbox.put(
+        A,
+        "answer",
+        "operator",
+        "Answer",
+        {"message_id": "post-1", "choice": {"id": "a", "label": "Yes"}},
+    )
+    assert put.item is not None
+    asked = await env.inbox.put(
+        A,
+        "invocation",
+        "invocation",
+        "Invocation",
+        {"source": "invoke", "text": "Say thank you."},
+        deadline=datetime.now(UTC) + timedelta(seconds=60),
+    )
+    assert asked.item is not None
+    sql = "SELECT COUNT(*) FROM machine_inbox WHERE state = 'acked'"
+
+    async def ended() -> bool:
+        return bool(await env.one(sql) == 2)
+
+    async with _agent(python, env.folder, tmp_path):
+        await _until(ended)
+    _, raw, _ = await env.call("GET", "/messages")
+    replies = [m for m in json.loads(raw)["messages"] if m["role"] == "agent"]
+    assert [(m["text"], m["in_reply_to"]) for m in replies] == [
+        ("Thank you.", put.item.id)
+    ]
+    # ``acked`` of an invocation means that the channel took its result.
+    # One call for each item: no item ran twice.
+    assert len(env.upstream.seen) == 2

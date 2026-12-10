@@ -7,7 +7,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-10 01:39'
-updated_date: '2026-12-10 14:38'
+updated_date: '2026-12-10 14:56'
 labels:
   - machine
 dependencies:
@@ -70,4 +70,6 @@ VM steps for AC 2 (a fresh agent with only its instructions):
 4. Send: "Read the weather entity and tell me the temperature." with no weather entity in the scope. Expected: a scope request with a reason. Approve it. Expected: a request_decision turn that reads the entity and posts the result.
 5. In Inspect or with GET /api/agents/<id>/machine/turns: each turn has a cost and spans.
 6. Record the results here.
+
+Local checks: the image builds with Docker, and its agent starts from the root file system. The tests of app/tests/test_machine_incus.py are skipped here (no Incus socket). Their chat helpers ran against the real agent process with no machine.
 <!-- SECTION:NOTES:END -->

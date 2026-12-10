@@ -353,8 +353,8 @@ async def test_a_stop_gives_the_open_items_back(settings: Settings) -> None:
 
     async with _running(settings, fake, Slow(lambda *_: "")):
         await asyncio.wait_for(started.wait(), 10)
-    assert fake.calls[-1].path == f"/inbox/{item}/lease"
-    assert fake.calls[-1].body == {"seconds": 30}
+    last = [c for c in fake.calls if c.method == "POST"][-1]
+    assert (last.path, last.body) == (f"/inbox/{item}/lease", {"seconds": 30})
 
 
 # --------------------------------------------------------------- other kinds
@@ -541,7 +541,9 @@ async def test_the_run_the_step_and_the_shell_share_the_trace_of_the_item(
     # A script of the command belongs to the span of the tool call too.
     assert context in fake.posted()[0]["text"]
     # The answer and the ack belong to the turn.
-    assert [c.traceparent for c in fake.calls[-2:]] == [TRACEPARENT] * 2
+    sent = [c for c in fake.calls if c.method == "POST"][-2:]
+    assert [c.path for c in sent] == ["/messages", "/inbox/ack"]
+    assert [c.traceparent for c in sent] == [TRACEPARENT] * 2
 
 
 async def test_a_model_call_sends_its_trace_context(

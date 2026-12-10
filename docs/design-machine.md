@@ -1955,7 +1955,8 @@ agent sets the OTel SDK up by hand, with no Logfire:
 - an `httpx2` client with a request event hook that calls
   `opentelemetry.propagate.inject` on the headers. The agent gives this
   client to the OpenAI and Anthropic providers of Pydantic AI
-  (`http_client`), and the library uses it for HA and channel calls.
+  (`http_client`). The library has its own client with the same hook for HA
+  and channel calls.
   Pydantic AI 2.80.0 does not send `traceparent` on its model requests
   (checked in the source: it only reads the current context for its run
   metadata). Without the hook, the meter records of model calls carry no
