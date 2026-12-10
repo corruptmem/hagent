@@ -143,6 +143,9 @@
       "accept_from": [],
       "max_depth": 3,
       "max_per_hour": 12
+    },
+    "machine": {
+      "notify_critical": false
     }
   },
   "prompts": {

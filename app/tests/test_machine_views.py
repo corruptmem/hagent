@@ -40,8 +40,8 @@ from hagent_app.machine.component import MachineComponent
 from hagent_app.machine.lifecycle import machine_name
 from hagent_app.machine.origins import VIEW_CSP, Tokens, proxy_page
 from hagent_app.tools.audit import AuditLog
-from helpers.fake_agui import VIEW_HTML, FakeAgent, fake_agui
 from helpers.fake_incus import FakeIncus, fake_incus, short_dir
+from helpers.fake_mcp import VIEW_HTML, FakeAgent, fake_mcp
 from helpers.router import make_router
 from helpers.tools import Harness, harness
 from helpers.wait import wait_until
@@ -130,7 +130,7 @@ async def env(tmp_path: Path) -> AsyncIterator[Env]:
     async with (
         short_dir() as folder,
         fake_incus(folder) as fake,
-        fake_agui() as endpoint,
+        fake_mcp() as endpoint,
         harness(tmp_path) as h,
     ):
         root = folder / "m"
@@ -164,8 +164,6 @@ async def env(tmp_path: Path) -> AsyncIterator[Env]:
         http.add_middleware(origin.middleware)
         await machine.start(ctx)
         await router.start(ctx)
-        assert machine.endpoints is not None
-        machine.endpoints.wait_seconds = 0.3
         api: TestClient[Any, Any] = TestClient(TestServer(http.make_app()))
         await api.start_server()
         try:

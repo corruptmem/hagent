@@ -7672,3 +7672,27 @@ button.status-button[aria-expanded="true"] {
   margin: 0;
   color: var(--hg-color-text-muted);
 }
+
+/* The chat of a machine agent (TASK-210.16): a plain list, not a virtual
+   one, so its rows stay in the flow. TASK-210.22 gives it its own design. */
+.machine-chat-list .chat-row {
+  position: static;
+}
+
+.machine-step {
+  margin: 0;
+  font-size: var(--hg-font-size-s);
+}
+
+.machine-choices {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--hg-space-2);
+  margin-top: var(--hg-space-2);
+}
+
+.machine-chat-open {
+  display: grid;
+  gap: var(--hg-space-2);
+  padding: var(--hg-space-2) var(--hg-space-4);
+}

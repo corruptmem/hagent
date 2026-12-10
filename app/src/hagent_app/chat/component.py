@@ -17,8 +17,8 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Callable, Iterable
-from typing import TYPE_CHECKING, Any
+from collections.abc import Callable, Iterable, Mapping
+from typing import TYPE_CHECKING, Any, Protocol
 
 from aiohttp import web
 
@@ -30,6 +30,7 @@ from hagent_app.code.message_model import MODEL_KEY
 from hagent_app.common.errors import TurnsUnavailableError
 from hagent_app.common.reviews import SYSTEM_SOURCE, FollowUp
 from hagent_app.harness.descriptor import Feature, has
+from hagent_app.harness.kinds import MACHINE
 from hagent_app.http.errors import ApiError
 from hagent_app.providers.errors import BudgetExceededError
 from hagent_app.providers.meter import BudgetWait, OperatorTurn, current_operator
@@ -55,7 +56,36 @@ _REFUSALS = {
     "busy": 409,
     "queue_full": 429,
     "not_running": 503,
+    # A machine agent (TASK-210.16).
+    "bad_request": 400,
+    "inbox_full": 409,
 }
+
+
+class MachineChatHooks(Protocol):
+    """The machine part of a chat message (TASK-210.16, ``MachineComponent``).
+    A message to a machine agent becomes a ``message`` item of its inbox."""
+
+    async def chat_caller(
+        self,
+        agent_id: str,
+        *,
+        reply_to: Mapping[str, Any] | None,
+        in_reply_to: str | None,
+        options: Any,
+        attachments: Any,
+    ) -> dict[str, Any]:
+        """The caller data of the message: the checked options with their
+        declaration version, the attachments and the quoted message. Raise
+        ``ApiError`` 400."""
+        ...
+
+    async def chat_item(
+        self, invocation_id: str, done: Callable[[], bool]
+    ) -> str | None:
+        """The ID of the inbox item of the invocation, once the harness put
+        it, or ``None`` when the invocation ended first."""
+        ...
 
 
 class ChatComponent:
@@ -89,6 +119,8 @@ class ChatComponent:
         self.code_wait_seconds = CODE_WAIT_SECONDS
         # The checks of the model choice of a message (TASK-161).
         self.model_check = ModelChoiceCheck()
+        # The inbox path of machine agents (TASK-210.16). The app binds it.
+        self.machine: MachineChatHooks | None = None
 
     def routes(self) -> list[web.RouteDef]:
         """The routes for ``HttpServer.add_routes``."""
@@ -143,6 +175,7 @@ class ChatComponent:
         *,
         reply_to: dict[str, Any] | None = None,
         choice: Choice | None = None,
+        machine: Mapping[str, Any] | None = None,
     ) -> dict[str, Any]:
         """Submit one chat message. Return the invocation ID at once, and
         for a code agent the state of its turn (``turn``).
@@ -154,8 +187,16 @@ class ChatComponent:
         ``choice`` is the model choice of the operator for the message
         (TASK-161, ``model_choice.py``). ``model_check`` checks it; the
         caller data keeps it as ``model``.
+
+        ``machine`` holds the fields of a message to a machine agent
+        (TASK-210.16): ``in_reply_to``, ``options``, ``attachments``,
+        ``user_id`` and ``answer``. A machine agent takes no model choice:
+        its message options replace it. The response then holds the ID of
+        the inbox item.
         """
         agent = await self.enabled_agent(agent_id)
+        if MACHINE.owns(agent.definition):
+            return await self._send_machine(agent, text, reply_to, choice, machine)
         caller: dict[str, Any] = {"chat": True}
         if reply_to is not None:
             caller[queries.REPLY_TO] = reply_to
@@ -185,6 +226,59 @@ class ChatComponent:
         if has(agent.definition, Feature.CONVERSATION):
             body["turn"] = await self._code_turn(handle)
         return body
+
+    async def _send_machine(
+        self,
+        agent: Agent,
+        text: str,
+        reply_to: dict[str, Any] | None,
+        choice: Choice | None,
+        fields: Mapping[str, Any] | None,
+    ) -> dict[str, Any]:
+        """One message to a machine agent: an inbox item (section 7.1)."""
+        if self.machine is None:
+            raise ApiError(503, "not_ready", "the machine harness does not run")
+        # The routes parse a choice from each body; an empty one chose
+        # nothing (``model_choice.parse``).
+        if choice is not None and not choice.empty:
+            raise ApiError(
+                400,
+                "bad_request",
+                "a machine agent takes no model or reasoning_effort: use options",
+            )
+        fields = fields or {}
+        caller: dict[str, Any] = {"chat": True}
+        caller.update(
+            await self.machine.chat_caller(
+                agent.id,
+                reply_to=reply_to,
+                in_reply_to=fields.get("in_reply_to"),
+                options=fields.get("options"),
+                attachments=fields.get("attachments"),
+            )
+        )
+        if reply_to is not None:
+            caller[queries.REPLY_TO] = reply_to
+        for key in ("user_id", "answer"):
+            if fields.get(key) is not None:
+                caller[key] = fields[key]
+        request = InvocationRequest(
+            agent.id,
+            queries.CHAT_SOURCE,
+            text=text,
+            conversation_id=queries.CHAT_CONVERSATION,
+            caller=caller,
+            operator=True,
+        )
+        handle = await self._submit(lambda: self._router.submit(request))
+        ident = str(handle.invocation_id)
+        item = await self.machine.chat_item(ident, handle.done)
+        await self._raise_refusal(handle)
+        return {
+            "invocation_id": ident,
+            "item_id": item,
+            "options": caller.get("options", {}),
+        }
 
     async def _code_turn(self, handle: Any) -> dict[str, Any]:
         """The state of the turn of a chat message of a code agent: the

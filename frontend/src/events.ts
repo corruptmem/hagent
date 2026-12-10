@@ -3,6 +3,7 @@ import { useEffect } from "react";
 import { codeKeys } from "./api/code";
 import { keys } from "./api/queries";
 import { guardedKey } from "./api/guarded";
+import { machineChatKeys } from "./api/machineChat";
 import { pinKeys } from "./api/pins";
 import { transcriptKeys } from "./api/transcript";
 import { budgetsKey } from "./api/usage";
@@ -164,6 +165,12 @@ export function useChangeEvents(): void {
             void client.invalidateQueries({
               queryKey: transcriptKeys.head(event.id),
             });
+        } else if (event.topic === "machine_chat") {
+          // A machine agent posted or changed a message, or its inbox
+          // changed (TASK-210.16).
+          void client.invalidateQueries({
+            queryKey: machineChatKeys.agent(event.id),
+          });
         } else if (event.topic === "tools") {
           void client.invalidateQueries({ queryKey: keys.inspect });
         }

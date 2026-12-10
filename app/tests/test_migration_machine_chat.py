@@ -89,7 +89,8 @@ async def test_the_migration_adds_only_a_flag_column(tmp_path: Path) -> None:
     # The CHECK still refuses the value.
     with pytest.raises(sqlite3.IntegrityError):
         conn.execute("UPDATE invocations SET path = 'machine'")
-    for table in ("machine_ports", "machine_origins", "machine_runs"):
+    # TASK-210.16 drops machine_runs again.
+    for table in ("machine_ports", "machine_origins"):
         assert conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0] == 0  # noqa: S608
     assert conn.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
     conn.close()

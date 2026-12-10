@@ -1,0 +1,1216 @@
+"""The messages of machine agents (design-machine sections 5.7.1 to 5.7.5).
+
+A machine agent posts **messages** to its operator chat through the
+channel. Terms:
+
+- **Message**: one agent message. It is a post of the pin store
+  (``code_chat_posts``, ``pins/store.py``), so the pin functions of code
+  agents work on it unchanged. ``machine_messages`` holds its other fields.
+- **Draft**: a message in the state ``draft``. The agent adds text to it
+  with ``PATCH``. The app closes a draft with no change for
+  ``DRAFT_IDLE`` and each draft of a machine that stops: the state is then
+  ``cut``.
+- **Step**: a message of the kind ``step``: one line about the work of the
+  agent, linked to a span of its trace.
+- **Question**: a message with ``choices``. The app pins it. It is open
+  until the operator answers it, the agent withdraws it, or it expires.
+- **Operator message**: a ``message`` or ``answer`` item of the inbox. A
+  chat read shows it with ``role: operator``.
+
+Each method takes the agent ID of the channel or of the route. Each
+statement filters by it, so a message, a pin or an item of another agent
+is ``not_found``.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import re
+import sqlite3
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
+from functools import partial
+from typing import Any, Protocol
+
+from hagent_app import json_text
+from hagent_app.machine import inbox as inbox_rows
+from hagent_app.machine.inbox import Inbox, insert_item, iso
+from hagent_app.pins import store as pin_store
+from hagent_app.storage.database import Database, transaction
+
+_LOG = logging.getLogger(__name__)
+
+MAX_TEXT = 64_000
+MAX_STEP = 200
+MAX_TITLE = pin_store.MAX_TITLE_CHARS
+MAX_DRAFTS = 20
+MAX_STEPS_PER_HOUR = 600
+DRAFT_IDLE = timedelta(minutes=10)
+MIN_EXPIRY = timedelta(minutes=1)
+MAX_EXPIRY = timedelta(days=30)
+MIN_CHOICES = 2
+MAX_CHOICES = 6
+MAX_CHOICE_LABEL = 80
+MAX_ATTACHMENTS = 10
+MAX_ANSWER_TEXT = 2000
+DEFAULT_LIMIT = 50
+MAX_LIMIT = 200
+# The pin owner of an unpin by the app (question expiry).
+APP_UNPIN = "app"
+AGENT_STARTED = "agent"
+_CHOICE_ID = re.compile(r"[a-z0-9_-]{1,32}")
+_POST_ID = re.compile(r"post-([0-9a-f]{32})")
+_TRACEPARENT = re.compile(r"00-([0-9a-f]{32})-([0-9a-f]{16})-[0-9a-f]{2}")
+_FILE_ID = re.compile(r"file-[0-9a-f]{32}")
+NOTIFY = ("normal", "critical")
+QUESTION_FIELDS = ("title", "pin", "choices", "expires_at", "notify")
+
+
+class MessageError(Exception):
+    """A refused message call, with a code of section 4.2."""
+
+    def __init__(self, code: str, message: str) -> None:
+        super().__init__(message)
+        self.code = code
+        self.message = message
+
+
+class PinHooks(Protocol):
+    """The pin parts that the messages use (``PinsComponent``)."""
+
+    async def machine_notice(
+        self,
+        agent_id: str,
+        *,
+        pin_id: str | None,
+        message_id: str,
+        title: str,
+        level: str,
+    ) -> str:
+        """Send one notice. Return the notice state of section 5.7.1."""
+        ...
+
+    def pins_changed(self, agent_id: str, action: str) -> None:
+        """Tell the link and the UI that the pins of the agent changed."""
+        ...
+
+
+type Publish = Callable[[str, str], None]
+
+
+def post_id(ident: str) -> str:
+    return pin_store.POST_PREFIX + ident
+
+
+def parse_post(value: Any) -> str | None:
+    """The row ID of a message ID, or ``None``."""
+    if not isinstance(value, str):
+        return None
+    found = _POST_ID.fullmatch(value)
+    return None if found is None else found[1]
+
+
+def parse_traceparent(value: Any) -> tuple[str, str] | None:
+    if not isinstance(value, str):
+        return None
+    found = _TRACEPARENT.fullmatch(value.strip().lower())
+    return None if found is None else (found[1], found[2])
+
+
+# ------------------------------------------------------------ rows
+
+
+def _row(conn: sqlite3.Connection, agent_id: str, ident: str) -> sqlite3.Row | None:
+    row: sqlite3.Row | None = conn.execute(
+        "SELECT m.*, p.text FROM machine_messages m JOIN code_chat_posts p"
+        " ON p.id = m.id AND p.agent_id = m.agent_id"
+        " WHERE m.id = ? AND m.agent_id = ?",
+        (ident, agent_id),
+    ).fetchone()
+    return row
+
+
+def _pin_of(
+    conn: sqlite3.Connection, agent_id: str, message_id: str
+) -> dict[str, Any] | None:
+    """The open pin of a message, else its newest pin, or ``None``."""
+    row = conn.execute(
+        "SELECT id, unpinned_at FROM code_pins WHERE agent_id = ? AND message_id = ?"
+        " ORDER BY unpinned_at IS NOT NULL, pinned_at DESC LIMIT 1",
+        (agent_id, message_id),
+    ).fetchone()
+    if row is None:
+        return None
+    return {"id": row["id"], "open": row["unpinned_at"] is None}
+
+
+def message_json(conn: sqlite3.Connection, row: sqlite3.Row) -> dict[str, Any]:
+    """The message object of section 5.7.1."""
+    ident = post_id(row["id"])
+    choices = None if row["choices"] is None else json.loads(row["choices"])
+    question = None
+    if choices is not None:
+        question = {
+            "state": row["question_state"],
+            "answer": None if row["answer"] is None else json.loads(row["answer"]),
+        }
+    trace = None
+    if row["trace_id"] is not None:
+        trace = {"trace_id": row["trace_id"], "span_id": row["span_id"]}
+    return {
+        "id": ident,
+        "role": "agent",
+        "kind": row["kind"],
+        "text": row["text"],
+        "state": row["state"],
+        "title": row["title"],
+        "in_reply_to": row["in_reply_to"],
+        "started_by": row["started_by"],
+        "choices": choices,
+        "question": question,
+        "pin": _pin_of(conn, row["agent_id"], ident),
+        "notify": row["notify"],
+        "notice": row["notice"],
+        "expires_at": row["expires_at"],
+        "trace": trace,
+        "attachments": files_of(conn, row["agent_id"], json.loads(row["attachments"])),
+        "created_at": row["created_at"],
+        "updated_at": row["updated_at"],
+    }
+
+
+def files_of(
+    conn: sqlite3.Connection, agent_id: str, ids: Sequence[str]
+) -> list[dict[str, Any]]:
+    """The file references of ``ids``, in their order."""
+    found = []
+    for ident in ids:
+        row = conn.execute(
+            "SELECT * FROM machine_files WHERE id = ? AND agent_id = ?",
+            (str(ident).removeprefix("file-"), agent_id),
+        ).fetchone()
+        if row is not None:
+            found.append(file_json(row))
+    return found
+
+
+def file_json(row: sqlite3.Row) -> dict[str, Any]:
+    return {
+        "id": "file-" + row["id"],
+        "name": row["name"],
+        "size": int(row["size"]),
+        "content_type": row["content_type"],
+        "sha256": row["sha256"],
+        "origin": row["origin"],
+        "created_at": row["created_at"],
+    }
+
+
+def operator_json(item: inbox_rows.Item) -> dict[str, Any]:
+    """An operator message or answer as a message object of a chat read."""
+    data = item.data
+    if item.kind == "answer":
+        choice = data.get("choice") or {}
+        text = str(choice.get("label") or "")
+        if data.get("text"):
+            text = f"{text}\n\n{data['text']}" if text else str(data["text"])
+        reply = data.get("message_id")
+        extra: dict[str, Any] = {
+            "answer": {"message_id": reply, "choice": choice, "text": data.get("text")}
+        }
+    else:
+        text = str(data.get("text") or "")
+        quoted = data.get("in_reply_to")
+        reply = quoted.get("id") if isinstance(quoted, Mapping) else None
+        extra = {
+            "options": data.get("options") or {},
+            "attachments": data.get("attachments") or [],
+        }
+    return {
+        "id": item.id,
+        "role": "operator",
+        "kind": item.kind,
+        "text": text,
+        "state": "final",
+        "in_reply_to": reply,
+        "item_state": item.state,
+        "user_id": data.get("user_id"),
+        "created_at": item.created_at,
+        "updated_at": item.updated_at,
+        **extra,
+    }
+
+
+def chat_rows(  # noqa: PLR0913 - the bounds of a page
+    conn: sqlite3.Connection,
+    agent_id: str,
+    *,
+    after: tuple[str, str] | None,
+    before: tuple[str, str] | None,
+    limit: int,
+    newest_first: bool,
+) -> list[dict[str, Any]]:
+    """The chat of the agent: agent messages and operator messages, by
+    (time, ID). ``after`` and ``before`` are (time, ID) bounds."""
+    order = "DESC" if newest_first else "ASC"
+    params: list[Any] = [agent_id, agent_id]
+    where = ""
+    if after is not None:
+        where += " AND (at > ? OR (at = ? AND ident > ?))"
+        params += [after[0], after[0], after[1]]
+    if before is not None:
+        where += " AND (at < ? OR (at = ? AND ident < ?))"
+        params += [before[0], before[0], before[1]]
+    params.append(limit)
+    rows = conn.execute(
+        "SELECT * FROM ("  # noqa: S608 - fixed text, the values are parameters
+        " SELECT 'post' AS source, created_at AS at, 'post-' || id AS ident, id AS"
+        " ref FROM machine_messages WHERE agent_id = ?"
+        " UNION ALL"
+        " SELECT 'item', created_at, printf('inbox-%020d', id), id FROM machine_inbox"
+        " WHERE agent_id = ? AND kind IN ('message', 'answer')"
+        f") WHERE 1 = 1{where} ORDER BY at {order}, ident {order} LIMIT ?",
+        params,
+    ).fetchall()
+    item_ids = [int(r["ref"]) for r in rows if r["source"] == "item"]
+    items = inbox_rows.operator_items(conn, agent_id, item_ids)
+    found: list[dict[str, Any]] = []
+    for r in rows:
+        if r["source"] == "post":
+            row = _row(conn, agent_id, r["ref"])
+            if row is not None:
+                entry = message_json(conn, row)
+                entry["cursor"] = f"{r['at']}~{r['ident']}"
+                found.append(entry)
+        else:
+            item = items.get(int(r["ref"]))
+            if item is not None:
+                entry = operator_json(item)
+                entry["cursor"] = f"{r['at']}~{r['ident']}"
+                found.append(entry)
+    return found
+
+
+def position(
+    conn: sqlite3.Connection, agent_id: str, ident: str
+) -> tuple[str, str] | None:
+    """The (time, sort ID) of a message or an operator item, or ``None``."""
+    post = parse_post(ident)
+    if post is not None:
+        row = conn.execute(
+            "SELECT created_at FROM machine_messages WHERE id = ? AND agent_id = ?",
+            (post, agent_id),
+        ).fetchone()
+        return None if row is None else (row[0], ident)
+    row_id = inbox_rows.parse_item_id(ident)
+    if row_id is None:
+        return None
+    row = conn.execute(
+        "SELECT created_at FROM machine_inbox WHERE id = ? AND agent_id = ?",
+        (row_id, agent_id),
+    ).fetchone()
+    return None if row is None else (row[0], f"inbox-{row_id:020d}")
+
+
+# ------------------------------------------------------------ checks
+
+
+@dataclass(slots=True)
+class Fields:
+    """The checked fields of a post or of the final PATCH of a draft."""
+
+    title: str | None = None
+    pin: bool = False
+    choices: list[dict[str, str]] | None = None
+    expires_at: str | None = None
+    notify: str | None = None
+    attachments: list[str] | None = None
+
+
+def _bad(message: str) -> MessageError:
+    return MessageError("bad_request", message)
+
+
+def _title(value: Any) -> str:
+    if not isinstance(value, str):
+        msg = "title must be text"
+        raise _bad(msg)
+    flat = " ".join(value.split())
+    if not 1 <= len(flat) <= MAX_TITLE:
+        msg = f"title must have 1 to {MAX_TITLE} characters"
+        raise _bad(msg)
+    return flat
+
+
+def _choices(value: Any) -> list[dict[str, str]]:
+    if not isinstance(value, list) or not MIN_CHOICES <= len(value) <= MAX_CHOICES:
+        msg = f"choices must be a list of {MIN_CHOICES} to {MAX_CHOICES} choices"
+        raise _bad(msg)
+    found: list[dict[str, str]] = []
+    for choice in value:
+        if not isinstance(choice, dict) or set(choice) - {"id", "label"}:
+            msg = "each choice is {id, label}"
+            raise _bad(msg)
+        ident, label = choice.get("id"), choice.get("label")
+        if not isinstance(ident, str) or not _CHOICE_ID.fullmatch(ident):
+            msg = "a choice id has 1 to 32 characters [a-z0-9_-]"
+            raise _bad(msg)
+        if not isinstance(label, str) or not 1 <= len(label) <= MAX_CHOICE_LABEL:
+            msg = f"a choice label has 1 to {MAX_CHOICE_LABEL} characters"
+            raise _bad(msg)
+        found.append({"id": ident, "label": label})
+    if len({c["id"] for c in found}) != len(found):
+        msg = "the choice ids must be unique"
+        raise _bad(msg)
+    return found
+
+
+def _expiry(value: Any, now: datetime) -> str:
+    if not isinstance(value, str):
+        msg = "expires_at must be a time"
+        raise _bad(msg)
+    try:
+        moment = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        msg = "expires_at must be an ISO 8601 time"
+        raise _bad(msg) from None
+    if moment.tzinfo is None:
+        moment = moment.replace(tzinfo=UTC)
+    if not now + MIN_EXPIRY <= moment <= now + MAX_EXPIRY:
+        msg = "expires_at must be 1 minute to 30 days after now"
+        raise _bad(msg)
+    return iso(moment)
+
+
+def check_fields(body: Mapping[str, Any], now: datetime) -> Fields:
+    """The title, pin, question, notice and attachment fields of a body."""
+    fields = Fields()
+    if body.get("title") is not None:
+        fields.title = _title(body["title"])
+    pin = body.get("pin", False)
+    if not isinstance(pin, bool):
+        msg = "pin must be true or false"
+        raise _bad(msg)
+    fields.pin = pin
+    if body.get("choices") is not None:
+        fields.choices = _choices(body["choices"])
+        fields.pin = True
+    if body.get("expires_at") is not None:
+        if fields.choices is None:
+            msg = "expires_at needs choices"
+            raise _bad(msg)
+        fields.expires_at = _expiry(body["expires_at"], now)
+    notify = body.get("notify")
+    if notify is not None and notify not in NOTIFY:
+        msg = "notify must be null, normal or critical"
+        raise _bad(msg)
+    fields.notify = notify
+    if (fields.pin or fields.notify is not None) and fields.title is None:
+        msg = "pin, choices and notify need a title"
+        raise _bad(msg)
+    attachments = body.get("attachments")
+    if attachments is not None:
+        if (
+            not isinstance(attachments, list)
+            or len(attachments) > MAX_ATTACHMENTS
+            or not all(
+                isinstance(a, str) and _FILE_ID.fullmatch(a) for a in attachments
+            )
+        ):
+            msg = f"attachments must be a list of at most {MAX_ATTACHMENTS} file IDs"
+            raise _bad(msg)
+        if len(set(attachments)) != len(attachments):
+            msg = "the attachments must be unique"
+            raise _bad(msg)
+        fields.attachments = list(attachments)
+    return fields
+
+
+def _check_attachments(
+    conn: sqlite3.Connection, agent_id: str, ids: Sequence[str], origin: str
+) -> None:
+    for ident in ids:
+        row = conn.execute(
+            "SELECT origin, message_id FROM machine_files WHERE id = ?"
+            " AND agent_id = ?",
+            (ident.removeprefix("file-"), agent_id),
+        ).fetchone()
+        if row is None or row["origin"] != origin or row["message_id"] is not None:
+            msg = f"{ident} is not an unused file of the {origin}"
+            raise _bad(msg)
+
+
+def attach(
+    conn: sqlite3.Connection,
+    agent_id: str,
+    ids: Sequence[str],
+    message_id: str,
+    origin: str,
+) -> None:
+    """Mark the files as taken by a message (in a transaction)."""
+    _check_attachments(conn, agent_id, ids, origin)
+    for ident in ids:
+        conn.execute(
+            "UPDATE machine_files SET message_id = ? WHERE id = ? AND agent_id = ?",
+            (message_id, ident.removeprefix("file-"), agent_id),
+        )
+
+
+# ------------------------------------------------------------ the service
+
+
+@dataclass(frozen=True, slots=True)
+class _Notice:
+    message_id: str
+    pin_id: str | None
+    title: str
+    level: str
+
+
+class Messages:
+    """The message service of the channel and of the management routes."""
+
+    def __init__(
+        self,
+        db: Database,
+        inbox: Inbox,
+        *,
+        pins: Callable[[], PinHooks | None] = lambda: None,
+        publish: Publish | None = None,
+    ) -> None:
+        self._db = db
+        self._inbox = inbox
+        self._pins = pins
+        self._publish = publish
+        self.now: Callable[[], datetime] = lambda: datetime.now(UTC)
+        # The last change event of each draft: at most one each second.
+        self._draft_events: dict[str, float] = {}
+
+    def _changed(self, agent_id: str, action: str) -> None:
+        if self._publish is not None:
+            self._publish(agent_id, action)
+
+    def _pins_changed(self, agent_id: str, action: str) -> None:
+        hooks = self._pins()
+        if hooks is not None:
+            hooks.pins_changed(agent_id, action)
+
+    async def _notices(self, agent_id: str, notices: Sequence[_Notice]) -> None:
+        """Send the notices of final messages and store their state. A
+        notice never fails the post."""
+        hooks = self._pins()
+        for notice in notices:
+            state = "none"
+            if hooks is not None:
+                try:
+                    state = await hooks.machine_notice(
+                        agent_id,
+                        pin_id=notice.pin_id,
+                        message_id=notice.message_id,
+                        title=notice.title,
+                        level=notice.level,
+                    )
+                except Exception:
+                    _LOG.exception("notice of message %s failed", notice.message_id)
+            ident = parse_post(notice.message_id)
+            await self._db.run(
+                partial(_set_notice, agent_id=agent_id, ident=ident, state=state)
+            )
+
+    # ------------------------------------------------------------ post
+
+    async def post(  # noqa: PLR0915 - the checks of section 5.7.2
+        self, agent_id: str, body: Any, traceparent: str | None
+    ) -> dict[str, Any]:
+        """``POST /messages``."""
+        if not isinstance(body, dict):
+            msg = "the body must be a JSON object"
+            raise _bad(msg)
+        now_dt = self.now()
+        now = iso(now_dt)
+        kind = body.get("kind", "text")
+        if kind not in ("text", "step"):
+            msg = "kind must be text or step"
+            raise _bad(msg)
+        draft = body.get("draft", False)
+        if not isinstance(draft, bool):
+            msg = "draft must be true or false"
+            raise _bad(msg)
+        text = body.get("text", "" if draft else None)
+        if not isinstance(text, str):
+            msg = "text must be text"
+            raise _bad(msg)
+        fields = check_fields(body, now_dt)
+        if kind == "step":
+            _check_step(body, text, draft)
+        elif not draft and not text:
+            msg = f"text must have 1 to {MAX_TEXT} characters"
+            raise _bad(msg)
+        if len(text) > MAX_TEXT:
+            msg = f"text has more than {MAX_TEXT} characters"
+            raise MessageError("too_large", msg)
+        if draft and any(body.get(k) not in (None, False) for k in QUESTION_FIELDS):
+            msg = "a draft takes title, pin, choices and notify in its final PATCH"
+            raise _bad(msg)
+        trace = parse_traceparent(traceparent or body.get("traceparent"))
+        in_reply_to = body.get("in_reply_to")
+        started = body.get("started_by")
+        ident = pin_store.new_id()
+
+        def run(conn: sqlite3.Connection) -> tuple[dict[str, Any], _Notice | None]:
+            with transaction(conn):
+                reply = _reply_target(conn, agent_id, in_reply_to)
+                origin = _started_by(conn, agent_id, started, trace)
+                _limits(conn, agent_id, kind=kind, draft=draft, now_dt=now_dt)
+                if fields.pin and pin_store.open_count(conn, agent_id) >= (
+                    pin_store.MAX_OPEN_PINS
+                ):
+                    raise MessageError("rate_limited", _pin_limit_text())
+                invocation = _invocation_of(conn, agent_id, origin)
+                conn.execute(
+                    "INSERT INTO code_chat_posts (id, agent_id, turn_id,"
+                    " invocation_id, origin, text, created_at)"
+                    " VALUES (?, ?, NULL, ?, 'code', ?, ?)",
+                    (ident, agent_id, invocation, text, now),
+                )
+                conn.execute(
+                    "INSERT INTO machine_messages (id, agent_id, kind, state, title,"
+                    " in_reply_to, started_by, trace_id, span_id, created_at,"
+                    " updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    (
+                        ident,
+                        agent_id,
+                        kind,
+                        "draft" if draft else "final",
+                        fields.title,
+                        reply,
+                        origin,
+                        None if trace is None else trace[0],
+                        None if trace is None else trace[1],
+                        now,
+                        now,
+                    ),
+                )
+                notice = None
+                if not draft:
+                    notice = _finish(conn, agent_id, ident, fields, now)
+                row = _row(conn, agent_id, ident)
+                assert row is not None  # noqa: S101 - written above
+                return message_json(conn, row), notice
+
+        message, notice = await self._run(run)
+        self._changed(agent_id, "posted")
+        if notice is not None:
+            if notice.pin_id is not None:
+                self._pins_changed(agent_id, "pinned")
+            await self._notices(agent_id, [notice])
+            return await self.get(agent_id, message["id"])
+        return message
+
+    async def _run[R](self, fn: Callable[[sqlite3.Connection], R]) -> R:
+        try:
+            return await self._db.run(fn)
+        except pin_store.PinError as err:
+            code = "rate_limited" if err.code == "pin_limit" else err.code
+            raise MessageError(code, err.message) from None
+
+    async def patch(  # noqa: PLR0915 - the checks of section 5.7.2
+        self, agent_id: str, ident: str, body: Any
+    ) -> dict[str, Any]:
+        """``PATCH /messages/<id>``: extend or replace the text of a draft,
+        and optionally make it final."""
+        row_id = parse_post(ident)
+        if not isinstance(body, dict):
+            msg = "the body must be a JSON object"
+            raise _bad(msg)
+        append, whole = body.get("append"), body.get("text")
+        if (append is None) == (whole is None):
+            msg = "send append or text"
+            raise _bad(msg)
+        piece = append if append is not None else whole
+        if not isinstance(piece, str):
+            msg = "append and text must be text"
+            raise _bad(msg)
+        final = body.get("final", False)
+        if not isinstance(final, bool):
+            msg = "final must be true or false"
+            raise _bad(msg)
+        now_dt = self.now()
+        now = iso(now_dt)
+        fields = check_fields(body, now_dt) if final else Fields()
+        if not final and any(body.get(k) not in (None, False) for k in QUESTION_FIELDS):
+            msg = "title, pin, choices and notify go with final"
+            raise _bad(msg)
+
+        def run(conn: sqlite3.Connection) -> tuple[dict[str, Any], _Notice | None]:
+            with transaction(conn):
+                row = None if row_id is None else _row(conn, agent_id, row_id)
+                if row is None or row_id is None:
+                    raise MessageError("not_found", f"no message {ident!r}")
+                if row["state"] != "draft":
+                    msg = f"the message {ident} is {row['state']}, not a draft"
+                    raise MessageError("conflict", msg)
+                text = row["text"] + piece if append is not None else piece
+                if len(text) > MAX_TEXT:
+                    msg = f"the text would have more than {MAX_TEXT} characters"
+                    raise MessageError("too_large", msg)
+                if final and not text:
+                    msg = "a final message needs text"
+                    raise _bad(msg)
+                if (
+                    final
+                    and fields.pin
+                    and pin_store.open_count(conn, agent_id)
+                    >= (pin_store.MAX_OPEN_PINS)
+                ):
+                    raise MessageError("rate_limited", _pin_limit_text())
+                conn.execute(
+                    "UPDATE code_chat_posts SET text = ? WHERE id = ? AND agent_id = ?",
+                    (text, row_id, agent_id),
+                )
+                conn.execute(
+                    "UPDATE machine_messages SET state = ?, title = COALESCE(?, title),"
+                    " updated_at = ? WHERE id = ? AND agent_id = ?",
+                    (
+                        "final" if final else "draft",
+                        fields.title,
+                        now,
+                        row_id,
+                        agent_id,
+                    ),
+                )
+                notice = None
+                if final:
+                    notice = _finish(conn, agent_id, row_id, fields, now)
+                after = _row(conn, agent_id, row_id)
+                assert after is not None  # noqa: S101 - updated above
+                return message_json(conn, after), notice
+
+        message, notice = await self._run(run)
+        self._draft_changed(agent_id, ident, final=final)
+        if notice is not None:
+            if notice.pin_id is not None:
+                self._pins_changed(agent_id, "pinned")
+            await self._notices(agent_id, [notice])
+            return await self.get(agent_id, ident)
+        return message
+
+    def _draft_changed(self, agent_id: str, ident: str, *, final: bool) -> None:
+        """A change event for a draft at most once each second (section
+        5.7.2). The final change always goes out."""
+        moment = self.now().timestamp()
+        last = self._draft_events.get(ident)
+        if final:
+            self._draft_events.pop(ident, None)
+        elif last is not None and moment - last < 1.0:
+            return
+        else:
+            self._draft_events[ident] = moment
+        self._changed(agent_id, "draft")
+
+    # ------------------------------------------------------------ reads
+
+    async def get(self, agent_id: str, ident: str) -> dict[str, Any]:
+        row_id = parse_post(ident)
+
+        def run(conn: sqlite3.Connection) -> dict[str, Any] | None:
+            row = None if row_id is None else _row(conn, agent_id, row_id)
+            return None if row is None else message_json(conn, row)
+
+        found = await self._db.run(run)
+        if found is None:
+            raise MessageError("not_found", f"no message {ident!r}")
+        return found
+
+    async def read(
+        self, agent_id: str, after: str | None, limit: int
+    ) -> tuple[list[dict[str, Any]], str | None]:
+        """``GET /messages``: the chat in time order, oldest first."""
+
+        def run(conn: sqlite3.Connection) -> list[dict[str, Any]]:
+            bound = None
+            if after is not None:
+                bound = position(conn, agent_id, after)
+                if bound is None:
+                    raise MessageError("not_found", f"no message {after!r}")
+            return chat_rows(
+                conn,
+                agent_id,
+                after=bound,
+                before=None,
+                limit=limit + 1,
+                newest_first=False,
+            )
+
+        rows = await self._db.run(run)
+        more = len(rows) > limit
+        rows = rows[:limit]
+        for row in rows:
+            row.pop("cursor", None)
+        return rows, rows[-1]["id"] if more and rows else None
+
+    # ------------------------------------------------------------ pins
+
+    async def pin(self, agent_id: str, ident: str, body: Any) -> dict[str, Any]:
+        """``POST /messages/<id>/pin``."""
+        if not isinstance(body, dict):
+            msg = "the body must be a JSON object"
+            raise _bad(msg)
+        title = _title(body.get("title"))
+        row_id = parse_post(ident)
+        now = iso(self.now())
+
+        def run(conn: sqlite3.Connection) -> tuple[str, bool]:
+            with transaction(conn):
+                row = None if row_id is None else _row(conn, agent_id, row_id)
+                if row is None:
+                    raise MessageError("not_found", f"no message {ident!r}")
+                if row["kind"] == "step":
+                    msg = "a step cannot be pinned"
+                    raise _bad(msg)
+                if row["state"] != "final":
+                    msg = f"the message {ident} is {row['state']}, not final"
+                    raise MessageError("conflict", msg)
+                return pin_store.pin(conn, agent_id, ident, title, now)
+
+        pin_id, new = await self._run(run)
+        if new:
+            self._pins_changed(agent_id, "pinned")
+            self._changed(agent_id, "pinned")
+            await self._notices(agent_id, [_Notice(ident, pin_id, title, "normal")])
+        return await self.get(agent_id, ident)
+
+    async def withdraw(self, agent_id: str, ident: str) -> dict[str, Any]:
+        """``DELETE /messages/<id>/question``."""
+        row_id = parse_post(ident)
+        now = iso(self.now())
+
+        def run(conn: sqlite3.Connection) -> None:
+            with transaction(conn):
+                row = None if row_id is None else _row(conn, agent_id, row_id)
+                if row is None or row_id is None:
+                    raise MessageError("not_found", f"no message {ident!r}")
+                if row["question_state"] != "open":
+                    msg = f"the message {ident} has no open question"
+                    raise MessageError("conflict", msg)
+                _close_question(conn, agent_id, row_id, "withdrawn", now)
+                _unpin_message(conn, agent_id, ident, pin_store.AGENT_UNPIN, now)
+
+        await self._db.run(run)
+        self._pins_changed(agent_id, "unpinned")
+        self._changed(agent_id, "withdrawn")
+        return await self.get(agent_id, ident)
+
+    async def open_pins(self, agent_id: str) -> list[dict[str, Any]]:
+        return await self._db.run(
+            lambda c: pin_store.list_pins(c, agent_id, open_only=True)
+        )
+
+    async def unpin(self, agent_id: str, pin_id: str, by: str) -> bool:
+        """Unpin a pin of the agent. The open question of the pin becomes
+        ``withdrawn``. Return False when the pin was not open."""
+        now = iso(self.now())
+
+        def run(conn: sqlite3.Connection) -> bool:
+            with transaction(conn):
+                row = conn.execute(
+                    "SELECT message_id FROM code_pins WHERE id = ? AND agent_id = ?",
+                    (pin_id, agent_id),
+                ).fetchone()
+                if row is None:
+                    raise MessageError("not_found", f"no pin {pin_id!r}")
+                changed = pin_store.unpin(conn, agent_id, pin_id, by, now)
+                post = parse_post(row["message_id"])
+                if changed and post is not None:
+                    found = _row(conn, agent_id, post)
+                    if found is not None and found["question_state"] == "open":
+                        _close_question(conn, agent_id, post, "withdrawn", now)
+                return changed
+
+        changed = await self._run(run)
+        if changed:
+            self._pins_changed(agent_id, "unpinned")
+            self._changed(agent_id, "unpinned")
+        return changed
+
+    # ------------------------------------------------------------ answers
+
+    async def claim_answer(
+        self,
+        agent_id: str,
+        ident: str,
+        choice_id: Any,
+        text: Any,
+        user: str | None,
+    ) -> tuple[dict[str, Any], dict[str, str]]:
+        """Record the answer of the operator to an open question. Return the
+        question message and the chosen choice. Raise ``MessageError``:
+        ``not_found``, ``bad_request``, ``conflict`` or ``expired``."""
+        row_id = parse_post(ident)
+        if text is not None and (
+            not isinstance(text, str) or len(text) > MAX_ANSWER_TEXT
+        ):
+            msg = f"text must be text of at most {MAX_ANSWER_TEXT} characters"
+            raise _bad(msg)
+        now = iso(self.now())
+
+        def run(conn: sqlite3.Connection) -> tuple[dict[str, Any], dict[str, str]]:
+            with transaction(conn):
+                row = None if row_id is None else _row(conn, agent_id, row_id)
+                if row is None or row_id is None or row["choices"] is None:
+                    raise MessageError("not_found", f"no question {ident!r}")
+                state = row["question_state"]
+                if state == "expired" or (
+                    state == "open"
+                    and row["expires_at"] is not None
+                    and row["expires_at"] <= now
+                ):
+                    raise MessageError("expired", "the question expired")
+                if state != "open":
+                    raise MessageError("conflict", f"the question is {state}")
+                chosen = next(
+                    (c for c in json.loads(row["choices"]) if c["id"] == choice_id),
+                    None,
+                )
+                if chosen is None:
+                    msg = "choice is not a choice of the question"
+                    raise _bad(msg)
+                answer = {
+                    "choice": chosen["id"],
+                    "text": text or None,
+                    "user_id": user,
+                    "at": now,
+                }
+                conn.execute(
+                    "UPDATE machine_messages SET question_state = 'answered',"
+                    " answer = ?, updated_at = ? WHERE id = ? AND agent_id = ?",
+                    (json_text.dumps(answer), now, row_id, agent_id),
+                )
+                after = _row(conn, agent_id, row_id)
+                assert after is not None  # noqa: S101 - updated above
+                return message_json(conn, after), chosen
+
+        return await self._db.run(run)
+
+    async def unclaim_answer(self, agent_id: str, ident: str) -> None:
+        """Open the question again: the chat refused the answer."""
+        row_id = parse_post(ident)
+        now = iso(self.now())
+        await self._db.run(
+            lambda c: _reopen(c, agent_id, row_id, now) if row_id else None
+        )
+
+    async def answered(
+        self, agent_id: str, ident: str, invocation_id: str, text: str, by: str | None
+    ) -> dict[str, Any]:
+        """The chat took the answer: unpin the question by the operator and
+        store the reply of the pin with the invocation ID."""
+        now = iso(self.now())
+
+        def run(conn: sqlite3.Connection) -> None:
+            with transaction(conn):
+                pin_id = pin_store.open_pin_of(conn, agent_id, ident)
+                if pin_id is None:
+                    return
+                pin_store.add_reply(
+                    conn,
+                    agent_id,
+                    pin_id,
+                    invocation_id=invocation_id,
+                    user_id=by,
+                    text=text,
+                    at=now,
+                )
+                pin_store.unpin(conn, agent_id, pin_id, by or "operator", now)
+
+        await self._db.run(run)
+        self._pins_changed(agent_id, "unpinned")
+        self._changed(agent_id, "answered")
+        return await self.get(agent_id, ident)
+
+    async def operator_files(self, agent_id: str, ids: Any) -> list[dict[str, Any]]:
+        """The references of the files of an operator message. Only unused
+        operator files of the agent are valid (``bad_request``)."""
+        if (
+            not isinstance(ids, list)
+            or len(ids) > MAX_ATTACHMENTS
+            or not all(isinstance(a, str) and _FILE_ID.fullmatch(a) for a in ids)
+            or len(set(ids)) != len(ids)
+        ):
+            msg = f"attachments must be a list of at most {MAX_ATTACHMENTS} file IDs"
+            raise _bad(msg)
+
+        def run(conn: sqlite3.Connection) -> list[dict[str, Any]]:
+            _check_attachments(conn, agent_id, ids, "operator")
+            return files_of(conn, agent_id, ids)
+
+        return await self._db.run(run)
+
+    async def attach_operator(
+        self, agent_id: str, ids: Sequence[str], item_id: str
+    ) -> None:
+        """Mark the files of an operator message as taken by its item."""
+
+        def run(conn: sqlite3.Connection) -> None:
+            with transaction(conn):
+                attach(conn, agent_id, ids, item_id, "operator")
+
+        await self._db.run(run)
+
+    async def reply_text(self, agent_id: str, ident: str) -> str | None:
+        """The text of the first final agent message with ``in_reply_to``
+        the item ``ident``, or ``None`` (the reply of a chat invocation,
+        section 7.1)."""
+        row = await self._db.run(
+            lambda c: c.execute(
+                "SELECT p.text FROM machine_messages m JOIN code_chat_posts p"
+                " ON p.id = m.id WHERE m.agent_id = ? AND m.in_reply_to = ?"
+                " AND m.state = 'final' AND m.kind = 'text'"
+                " ORDER BY m.updated_at, m.id LIMIT 1",
+                (agent_id, ident),
+            ).fetchone()
+        )
+        return None if row is None else str(row[0])
+
+    # ------------------------------------------------------------ upkeep
+
+    async def cut_drafts(self, agent_id: str | None = None) -> int:
+        """Close idle drafts (``DRAFT_IDLE``), or each draft of
+        ``agent_id`` (a machine that stops)."""
+        now_dt = self.now()
+        now = iso(now_dt)
+        idle = iso(now_dt - DRAFT_IDLE)
+
+        def run(conn: sqlite3.Connection) -> list[sqlite3.Row]:
+            with transaction(conn):
+                if agent_id is None:
+                    rows = conn.execute(
+                        "SELECT id, agent_id FROM machine_messages"
+                        " WHERE state = 'draft' AND updated_at <= ?",
+                        (idle,),
+                    ).fetchall()
+                    conn.execute(
+                        "UPDATE machine_messages SET state = 'cut', updated_at = ?"
+                        " WHERE state = 'draft' AND updated_at <= ?",
+                        (now, idle),
+                    )
+                else:
+                    rows = conn.execute(
+                        "SELECT id, agent_id FROM machine_messages"
+                        " WHERE state = 'draft' AND agent_id = ?",
+                        (agent_id,),
+                    ).fetchall()
+                    conn.execute(
+                        "UPDATE machine_messages SET state = 'cut', updated_at = ?"
+                        " WHERE state = 'draft' AND agent_id = ?",
+                        (now, agent_id),
+                    )
+                return rows
+
+        rows = await self._db.run(run)
+        for row in rows:
+            # A cut draft takes no more PATCH: its rate entry goes.
+            self._draft_events.pop(post_id(row["id"]), None)
+        for found in {r["agent_id"] for r in rows}:
+            self._changed(found, "cut")
+        return len(rows)
+
+    async def expire_questions(self) -> int:
+        """Expire the open questions past ``expires_at``: unpin by the app
+        and put a ``question_expired`` item into the inbox. The item goes
+        in the same transaction as the expiry, so a stop between them never
+        loses it. The limit of waiting items never drops it (5.7.6)."""
+        now_dt = self.now()
+        now = iso(now_dt)
+
+        def run(conn: sqlite3.Connection) -> list[tuple[str, str, str]]:
+            with transaction(conn):
+                rows = conn.execute(
+                    "SELECT id, agent_id, title FROM machine_messages"
+                    " WHERE question_state = 'open' AND expires_at IS NOT NULL"
+                    " AND expires_at <= ?",
+                    (now,),
+                ).fetchall()
+                for row in rows:
+                    agent_id, ident = row["agent_id"], post_id(row["id"])
+                    _close_question(conn, agent_id, row["id"], "expired", now)
+                    _unpin_message(conn, agent_id, ident, APP_UNPIN, now)
+                    insert_item(
+                        conn,
+                        agent_id,
+                        "question_expired",
+                        "question",
+                        f"Question expired: {row['title']}",
+                        {"message_id": ident, "title": row["title"]},
+                        now=now_dt,
+                        over_limit=True,
+                    )
+                return [(r["agent_id"], post_id(r["id"]), r["title"]) for r in rows]
+
+        expired = await self._db.run(run)
+        for agent_id in dict.fromkeys(a for a, _, _ in expired):
+            self._pins_changed(agent_id, "unpinned")
+            self._changed(agent_id, "expired")
+            self._inbox.added(agent_id)
+        return len(expired)
+
+
+# ------------------------------------------------------------ helpers
+
+
+def _check_step(body: Mapping[str, Any], text: str, draft: bool) -> None:
+    if draft:
+        msg = "a step cannot be a draft"
+        raise _bad(msg)
+    for key in (*QUESTION_FIELDS, "attachments"):
+        if body.get(key) not in (None, False, []):
+            msg = f"a step cannot have {key}"
+            raise _bad(msg)
+    if "\n" in text or not 1 <= len(text) <= MAX_STEP:
+        msg = f"a step is one line of 1 to {MAX_STEP} characters"
+        raise _bad(msg)
+
+
+def _limits(
+    conn: sqlite3.Connection, agent_id: str, *, kind: str, draft: bool, now_dt: datetime
+) -> None:
+    if draft:
+        count = conn.execute(
+            "SELECT COUNT(*) FROM machine_messages WHERE agent_id = ?"
+            " AND state = 'draft'",
+            (agent_id,),
+        ).fetchone()[0]
+        if count >= MAX_DRAFTS:
+            msg = f"the agent has {MAX_DRAFTS} open drafts, the limit"
+            raise MessageError("rate_limited", msg)
+    if kind == "step":
+        since = iso(now_dt - timedelta(hours=1))
+        count = conn.execute(
+            "SELECT COUNT(*) FROM machine_messages WHERE agent_id = ?"
+            " AND kind = 'step' AND created_at >= ?",
+            (agent_id, since),
+        ).fetchone()[0]
+        if count >= MAX_STEPS_PER_HOUR:
+            msg = f"the agent posted {MAX_STEPS_PER_HOUR} steps in one hour, the limit"
+            raise MessageError("rate_limited", msg)
+
+
+def _reply_target(conn: sqlite3.Connection, agent_id: str, value: Any) -> str | None:
+    if value is None:
+        return None
+    post = parse_post(value)
+    if post is not None:
+        if _row(conn, agent_id, post) is None:
+            raise MessageError("not_found", f"no message {value!r}")
+        return str(value)
+    if inbox_rows.get_item(conn, agent_id, str(value)) is None:
+        raise MessageError("not_found", f"no message or inbox item {value!r}")
+    return str(value)
+
+
+def _started_by(
+    conn: sqlite3.Connection,
+    agent_id: str,
+    value: Any,
+    trace: tuple[str, str] | None,
+) -> str:
+    if value is None:
+        if trace is not None:
+            found = inbox_rows.item_of_trace(conn, agent_id, trace[0])
+            if found is not None:
+                return found
+        return AGENT_STARTED
+    if value == AGENT_STARTED:
+        return AGENT_STARTED
+    if inbox_rows.get_item(conn, agent_id, str(value)) is None:
+        raise MessageError("not_found", f"no inbox item {value!r}")
+    return str(value)
+
+
+def _invocation_of(conn: sqlite3.Connection, agent_id: str, started: str) -> str | None:
+    if started == AGENT_STARTED:
+        return None
+    item = inbox_rows.get_item(conn, agent_id, started)
+    return None if item is None else item.invocation_id
+
+
+def _finish(
+    conn: sqlite3.Connection, agent_id: str, ident: str, fields: Fields, now: str
+) -> _Notice | None:
+    """Make a message final: the question, the pin and the attachments.
+    Return the notice to send, or ``None``."""
+    message_id = post_id(ident)
+    if fields.choices is not None:
+        conn.execute(
+            "UPDATE machine_messages SET choices = ?, question_state = 'open',"
+            " expires_at = ? WHERE id = ? AND agent_id = ?",
+            (json_text.dumps(fields.choices), fields.expires_at, ident, agent_id),
+        )
+    if fields.notify is not None:
+        conn.execute(
+            "UPDATE machine_messages SET notify = ? WHERE id = ? AND agent_id = ?",
+            (fields.notify, ident, agent_id),
+        )
+    if fields.attachments:
+        attach(conn, agent_id, fields.attachments, message_id, "agent")
+        conn.execute(
+            "UPDATE machine_messages SET attachments = ? WHERE id = ? AND agent_id = ?",
+            (json_text.dumps(fields.attachments), ident, agent_id),
+        )
+    pin_id = None
+    new = False
+    if fields.pin:
+        assert fields.title is not None  # noqa: S101 - check_fields needs it
+        pin_id, new = pin_store.pin(conn, agent_id, message_id, fields.title, now)
+    if (new or fields.notify is not None) and fields.title is not None:
+        return _Notice(message_id, pin_id, fields.title, fields.notify or "normal")
+    return None
+
+
+def _set_notice(
+    conn: sqlite3.Connection, agent_id: str, ident: str | None, state: str
+) -> None:
+    if ident is None:
+        return
+    with transaction(conn):
+        conn.execute(
+            "UPDATE machine_messages SET notice = ? WHERE id = ? AND agent_id = ?",
+            (state, ident, agent_id),
+        )
+
+
+def _close_question(
+    conn: sqlite3.Connection, agent_id: str, ident: str, state: str, now: str
+) -> None:
+    conn.execute(
+        "UPDATE machine_messages SET question_state = ?, updated_at = ?"
+        " WHERE id = ? AND agent_id = ? AND question_state = 'open'",
+        (state, now, ident, agent_id),
+    )
+
+
+def _reopen(conn: sqlite3.Connection, agent_id: str, ident: str, now: str) -> None:
+    with transaction(conn):
+        conn.execute(
+            "UPDATE machine_messages SET question_state = 'open', answer = NULL,"
+            " updated_at = ? WHERE id = ? AND agent_id = ?"
+            " AND question_state = 'answered'",
+            (now, ident, agent_id),
+        )
+
+
+def _unpin_message(
+    conn: sqlite3.Connection, agent_id: str, message_id: str, by: str, now: str
+) -> None:
+    pin_id = pin_store.open_pin_of(conn, agent_id, message_id)
+    if pin_id is not None:
+        pin_store.unpin(conn, agent_id, pin_id, by, now)
+
+
+def _pin_limit_text() -> str:
+    return (
+        f"the agent has {pin_store.MAX_OPEN_PINS} open pins, the limit;"
+        " unpin a resolved pin first"
+    )

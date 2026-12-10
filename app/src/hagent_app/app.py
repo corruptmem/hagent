@@ -139,6 +139,9 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
     from hagent_app.inspection import InspectComponent  # noqa: PLC0415 - import cycle
     from hagent_app.knowledge import KnowledgeComponent  # noqa: PLC0415 - import cycle
     from hagent_app.link import LinkComponent  # noqa: PLC0415 - import cycle
+    from hagent_app.machine.chat_api import (  # noqa: PLC0415 - import cycle
+        MachineChatApi,
+    )
     from hagent_app.machine.component import (  # noqa: PLC0415 - import cycle
         MachineComponent,
     )
@@ -615,6 +618,20 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
     pins.targets = settings.pin_targets
     code.pins = pins
     http.add_routes(pins.routes())
+    # The machine chat (TASK-210.16): the messages and the inbox. A message
+    # of a machine agent uses the pin notices; a chat message becomes an
+    # inbox item.
+    machine.pins = pins
+    chat.machine = machine
+    pins.machine_unpin = machine.unpin
+    http.add_routes(
+        MachineChatApi(
+            machine,
+            chat,
+            secrets=inspect_secrets,
+            trust_any_peer=pins.trust_any_peer,
+        ).routes()
+    )
     catalog = CatalogComponent()
     http.add_routes(catalog.routes())
     # The read view of the manage tools (task-31). It uses the service code

@@ -1,0 +1,170 @@
+/**
+ * TASK-210.16: the chat of a machine agent shows its messages, steps and
+ * questions from `GET .../machine/chat`. A choice answers a question, and
+ * a sent message goes to the chat route (the inbox of the agent).
+ */
+import { screen, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { describe, expect, it } from "vitest";
+import type { MachineChatPage } from "../../api/machineChat";
+import { AGENT_ID, fakeApi, makeAgent } from "../../test/fakeApi";
+import { renderApp } from "../../test/render";
+
+const BASE = `/api/agents/${AGENT_ID}/machine`;
+const TURN = {
+  trace_id: null,
+  item_id: "inbox-1",
+  cause: "operator",
+  cause_text: "Operator message",
+  started_at: null,
+  ended_at: null,
+  cost_usd: null,
+  model_calls: null,
+};
+const QUESTION = `post-${"a".repeat(32)}`;
+
+function page(): MachineChatPage {
+  // Newest first, as the route answers.
+  return {
+    agent_id: AGENT_ID,
+    next_cursor: null,
+    entries: [
+      {
+        type: "message",
+        cursor: "c4",
+        id: QUESTION,
+        role: "agent",
+        kind: "text",
+        text: "The hall is humid.",
+        title: "Open the vent?",
+        state: "final",
+        choices: [
+          { id: "yes", label: "Yes" },
+          { id: "no", label: "No" },
+        ],
+        question: { state: "open", answer: null },
+        pin: { id: "p1", open: true },
+        created_at: "2026-12-10T10:03:00+00:00",
+        turn: TURN,
+      },
+      {
+        type: "message",
+        cursor: "c3",
+        id: `post-${"b".repeat(32)}`,
+        role: "agent",
+        kind: "text",
+        text: "Checking the hall",
+        state: "draft",
+        created_at: "2026-12-10T10:02:00+00:00",
+        turn: TURN,
+      },
+      {
+        type: "step",
+        cursor: "c2",
+        id: `post-${"c".repeat(32)}`,
+        text: "Read 3 sensors",
+        at: "2026-12-10T10:01:00+00:00",
+        turn: TURN,
+      },
+      {
+        type: "message",
+        cursor: "c1",
+        id: "inbox-1",
+        role: "operator",
+        kind: "message",
+        text: "Is the hall damp?",
+        chips: [{ key: "depth", label: "Depth", value_label: "Deep" }],
+        failed: false,
+        created_at: "2026-12-10T10:00:00+00:00",
+      },
+    ],
+  };
+}
+
+function machineApp() {
+  const agent = makeAgent();
+  return fakeApi((call) => {
+    const path = call.path.split("?")[0] ?? "";
+    if (call.method === "GET" && path === `/api/agents/${AGENT_ID}`)
+      return {
+        status: 200,
+        body: {
+          ...agent,
+          definition: { ...agent.definition, kind: "machine" },
+        },
+      };
+    if (call.method === "GET" && path === `${BASE}/chat`)
+      return { status: 200, body: page() };
+    if (call.method === "POST" && path.endsWith("/answer"))
+      return { status: 200, body: page().entries[0] };
+    if (
+      call.method === "POST" &&
+      path === `/api/agents/${AGENT_ID}/chat/messages`
+    )
+      return {
+        status: 202,
+        body: { invocation_id: "i1", item_id: "inbox-2", options: {} },
+      };
+    return undefined;
+  });
+}
+
+describe("the chat of a machine agent (TASK-210.16)", () => {
+  it("shows messages, a growing draft, steps and operator messages", async () => {
+    machineApp();
+    renderApp(`/agents/${AGENT_ID}/chat`);
+    const list = await screen.findByRole("list", { name: "Chat history" });
+    expect(within(list).getByText("Is the hall damp?")).toBeVisible();
+    expect(within(list).getByText("Depth: Deep")).toBeVisible();
+    expect(within(list).getByText("Read 3 sensors")).toBeVisible();
+    expect(within(list).getByText("Checking the hall")).toBeVisible();
+    expect(within(list).getByText("Writing")).toBeVisible();
+    expect(within(list).getByText("The hall is humid.")).toBeVisible();
+  });
+
+  it("shows the label of the choice of an answered question", async () => {
+    const answered = page();
+    const question = answered.entries[0];
+    if (question?.type !== "message") throw new Error("no question");
+    question.question = {
+      state: "answered",
+      answer: { choice: "no", text: null, user_id: null, at: "x" },
+    };
+    question.pin = { id: "p1", open: false };
+    fakeApi((call) => {
+      const path = call.path.split("?")[0] ?? "";
+      if (call.method === "GET" && path === `/api/agents/${AGENT_ID}`) {
+        const agent = makeAgent();
+        return {
+          status: 200,
+          body: {
+            ...agent,
+            definition: { ...agent.definition, kind: "machine" },
+          },
+        };
+      }
+      if (call.method === "GET" && path === `${BASE}/chat`)
+        return { status: 200, body: answered };
+      return undefined;
+    });
+    renderApp(`/agents/${AGENT_ID}/chat`);
+    const list = await screen.findByRole("list", { name: "Chat history" });
+    expect(await within(list).findByText("Answered: No")).toBeVisible();
+  });
+
+  it("answers a question and sends a message", async () => {
+    const { calls } = machineApp();
+    renderApp(`/agents/${AGENT_ID}/chat`);
+    const open = await screen.findByLabelText("Open questions");
+    await userEvent.click(within(open).getByRole("button", { name: "Yes" }));
+    const answer = calls.find((c) => c.path.endsWith("/answer"));
+    expect(answer?.path).toBe(`${BASE}/messages/${QUESTION}/answer`);
+    expect(answer?.body).toEqual({ choice: "yes" });
+
+    await userEvent.type(screen.getByRole("textbox"), "Thanks{Enter}");
+    const sent = calls.find(
+      (c) => c.method === "POST" && c.path.endsWith("/chat/messages"),
+    );
+    expect(sent?.body).toEqual({ text: "Thanks" });
+  });
+});

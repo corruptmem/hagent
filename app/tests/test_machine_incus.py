@@ -25,11 +25,9 @@ It covers:
 - TASK-210.4: one model call through a fake provider and one HA read
   through the fake HA, from inside the machine. The key of the app never
   shows in the machine.
-- TASK-210.5 and TASK-210.8: the default agent of the image declares its
-  ``agui`` port through the channel. The app runs chats over the
-  forwarded port and records the runs. The agent runs a shell command,
-  keeps the history of the thread, and adds a systemd timer that stays
-  after a restart of the machine.
+- TASK-210.5 and TASK-210.8 tested the AG-UI chat of the default agent.
+  TASK-210.16 removed AG-UI; TASK-210.19 moves the default agent to the
+  inbox and brings its live tests back.
 - TASK-210.4 AC #1 with the default image: the stock OpenAI SDK, the stock
   Anthropic SDK and Pydantic AI call the fake providers from inside the
   machine with only the base URLs of ``/opt/hagent/env``. Each call is
@@ -61,9 +59,6 @@ import aiohttp
 import httpx2
 import pytest
 import pytest_asyncio
-from hagent_app.agui_runs import store as agui_runs
-from hagent_app.agui_runs.store import Runs
-from hagent_app.machine import agui
 from hagent_app.machine.allowlist import PORT_DEVICES, paths_for
 from hagent_app.machine.channel import ChannelServer, ChannelServices
 from hagent_app.machine.client_dir import write_client_dir
@@ -411,8 +406,7 @@ async def live() -> AsyncIterator[Live]:
                     audit=lambda: h.audit,
                 )
             )
-            runs = Runs(providers.db)
-            endpoints = Endpoints(providers.db, runs, machines.port_path)
+            endpoints = Endpoints(providers.db, machines.port_path)
             locks: dict[str, asyncio.Lock] = {}
             wakes: list[dict[str, Any]] = []
 
@@ -436,7 +430,7 @@ async def live() -> AsyncIterator[Live]:
                     relay=providers.component.relay,
                     ha=gateway,
                     ha_client=h.client,
-                    ui=MachineUi(providers.db, runs, machines.forward_port),
+                    ui=MachineUi(providers.db, machines.forward_port),
                     versions=versions,
                 ),
             )
@@ -649,112 +643,6 @@ async def test_stock_sdks_and_pydantic_ai_work_with_only_a_base_url(
         ("anthropic", "ok", AGENT),
     ]
     assert all(r["status"] != "ok" for r in rows[4:])
-
-
-async def _agent_port(live: Live) -> None:
-    """Wait until the default agent declared its agui port."""
-    path = Path(live.machines.port_path(AGENT, "agui"))
-    for _ in range(120):
-        if await asyncio.to_thread(path.exists):
-            return
-        await asyncio.sleep(0.5)
-    _, out, _ = await sh(live, "journalctl -u hagent-agent -n 30 --no-pager")
-    msg = f"the default agent did not declare its port: {out}"
-    raise AssertionError(msg)
-
-
-async def _chat(live: Live, text: str) -> str:
-    """One chat run. Return the text of the last assistant message."""
-    state = await live.endpoints.run(
-        AGENT,
-        thread=agui.thread_id(AGENT),
-        text=text,
-        hagent={"source": "chat"},
-        invocation_id=None,
-        source="chat",
-    )
-    assert state.status == "finished", state.error
-    return state.last_text() or ""
-
-
-async def test_the_default_agent_answers_a_chat_and_runs_a_shell_command(
-    live: Live,
-) -> None:
-    """TASK-210.8 AC #1 and TASK-210.5: the default agent answers the
-    operator chat over the forwarded agui port and runs a shell command."""
-    await _agent_port(live)
-    code, out, _ = await sh(live, "curl -s -f http://127.0.0.1:3180/ports")
-    assert code == 0
-    ports = json.loads(out)["ports"]
-    assert [(p["name"], p["mode"], p["port"]) for p in ports] == [
-        ("chat", "agui", 8700)
-    ]
-    reply = await _chat(live, f"{SHELL}hostname > /root/from-agent && echo made")
-    assert reply.startswith("Done: exit code: 0")
-    assert "made" in reply
-    _, host, _ = await sh(live, "hostname")
-    _, out, _ = await sh(live, "cat /root/from-agent")
-    assert out == host
-    # The model got the instructions of the image and of the operator.
-    body = json.loads(live.upstream[-1].content)
-    system = " ".join(
-        str(m["content"])
-        for m in body["messages"]
-        if m["role"] in {"system", "developer"}
-    )
-    assert "systemctl daemon-reload" in system
-    assert "Answer in one line." in system
-
-    # The app sends only the new message: the agent keeps the history.
-    assert await _chat(live, "And now?") == "Blue."
-    body = json.loads(live.upstream[-1].content)
-    users = [m["content"] for m in body["messages"] if m["role"] == "user"]
-    assert users[0].startswith(SHELL)
-    assert users[-1] == "And now?"
-
-    def runs(conn: Any) -> list[dict[str, Any]]:
-        return agui_runs.agent_runs(conn, AGENT, None, None)
-
-    recorded = await live.providers.db.run(runs)
-    assert len(recorded) >= 2
-
-
-# The timer that the agent adds: it writes a line at each start of the
-# machine.
-TIMER = (
-    r"printf '[Service]\nType=oneshot\n"
-    r"ExecStart=/bin/sh -c \"echo tick >> /root/ticks\"\n'"
-    " > /etc/systemd/system/tick.service && "
-    r"printf '[Timer]\nOnStartupSec=2s\n\n[Install]\nWantedBy=timers.target\n'"
-    " > /etc/systemd/system/tick.timer && "
-    "systemctl daemon-reload && systemctl enable --now tick.timer && echo timer"
-)
-
-
-async def test_the_agent_adds_a_timer_that_survives_a_restart(live: Live) -> None:
-    """TASK-210.8 AC #2: the agent adds its own systemd timer through its
-    shell tool, and the timer runs again after a restart of the machine."""
-    await _agent_port(live)
-    reply = await _chat(live, f"{SHELL}{TIMER}")
-    assert "exit code: 0" in reply, reply
-    _, out, _ = await sh(live, "systemctl is-enabled tick.timer")
-    assert out.strip() == "enabled"
-    await sh(live, "rm -f /root/ticks")
-    await live.machines.stop(AGENT)
-    await live.machines.start(AGENT)
-    await _wait_running(live)
-    _, out, _ = await sh(live, "systemctl is-enabled tick.timer")
-    assert out.strip() == "enabled"
-    for _ in range(30):
-        code, _, _ = await sh(live, "test -s /root/ticks")
-        if code == 0:
-            break
-        await asyncio.sleep(1)
-    assert code == 0, "the timer did not run after the restart"
-    # The default agent starts again and declares its port again.
-    _, out, _ = await sh(live, "systemctl is-active hagent-agent")
-    assert out.strip() == "active"
-    await _chat(live, "Still there?")
 
 
 async def test_a_revert_shows_the_broken_version_at_mnt_broken(

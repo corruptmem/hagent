@@ -727,7 +727,8 @@ def add_code_invocation(conn: sqlite3.Connection, agent_id: str, at_: str) -> st
 def add_post(
     conn: sqlite3.Connection, agent_id: str, at_: str, turn_id: int | None = None
 ) -> str:
-    post_id = f"post-{agent_id[:8]}-{at_}"
+    # A post ID has no prefix; a pin names the post as ``post-<ID>``.
+    post_id = f"{agent_id[:8]}-{at_}"
     conn.execute(
         "INSERT INTO code_chat_posts (id, agent_id, turn_id, invocation_id,"
         " origin, text, created_at) VALUES (?, ?, ?, NULL, ?, 'text', ?)",
@@ -783,7 +784,7 @@ async def test_the_other_rows_of_a_code_agent_follow_the_turn_rule(
         conn.execute(
             "INSERT INTO code_pins (id, agent_id, message_id, title, pinned_at)"
             " VALUES ('p1', ?, ?, 't', ?)",
-            (agent, rows["pinned"], at(700)),
+            (agent, "post-" + rows["pinned"], at(700)),
         )
         return rows
 
@@ -839,6 +840,63 @@ async def test_the_other_rows_of_a_code_agent_follow_the_turn_rule(
     assert found["code"] == {r["code"]["new"], *kept}
 
 
+def add_inbox_item(
+    conn: sqlite3.Connection, agent_id: str, at_: str, kind: str, state: str
+) -> int:
+    ended = None if state in ("queued", "leased") else at_
+    cursor = conn.execute(
+        "INSERT INTO machine_inbox (agent_id, kind, cause, cause_text, state,"
+        " attempt, trace_id, span_id, data, created_at, updated_at, ended_at)"
+        " VALUES (?, ?, 'operator', 'x', ?, 0, 't', 's', '{}', ?, ?, ?)",
+        (agent_id, kind, state, at_, at_, ended),
+    )
+    assert cursor.lastrowid is not None
+    return cursor.lastrowid
+
+
+async def test_the_chat_of_a_machine_agent_follows_the_turn_rule(
+    db: Database,
+) -> None:
+    """TASK-210.16: a machine agent has no turns. Its posts (the agent side
+    of the chat) go by the rule of the free posts, and its operator
+    messages and answers (the operator side) go by the same rule. A waiting
+    operator item and the other item kinds stay (the pipeline retention
+    deletes them)."""
+    agent = await make_agent(db, "Machine")
+
+    def fill(conn: sqlite3.Connection) -> dict[str, Any]:
+        ages = {"old": 500.0, "mid": 300.0}
+        return {
+            "post": {k: add_post(conn, agent, at(d)) for k, d in ages.items()},
+            "message": {
+                k: add_inbox_item(conn, agent, at(d), "message", "acked")
+                for k, d in ages.items()
+            },
+            "answer": add_inbox_item(conn, agent, at(500), "answer", "acked"),
+            "waiting": add_inbox_item(conn, agent, at(500), "message", "queued"),
+            "wake": add_inbox_item(conn, agent, at(500), "wake", "acked"),
+            "top": add_inbox_item(conn, agent, at(1), "wake", "queued"),
+        }
+
+    rows = await db.run(fill)
+    assert await db.run(lambda c: count(c, "SELECT COUNT(*) FROM turns")) == 0
+    report = await prune(db, POLICY, NOW, pause=0)
+    assert report.deleted == {"code_chat_posts": 1, "machine_inbox": 2}
+    found = await db.run(
+        lambda c: {
+            "post": _keys(c, "code_chat_posts", "id"),
+            "inbox": {int(k) for k in _keys(c, "machine_inbox", "id")},
+        }
+    )
+    assert found["post"] == {rows["post"]["mid"]}
+    assert found["inbox"] == {
+        rows["message"]["mid"],
+        rows["waiting"],
+        rows["wake"],
+        rows["top"],
+    }
+
+
 async def test_a_turn_takes_its_posts_and_its_chat_messages(db: Database) -> None:
     """TASK-214: the posts of a deleted turn and the chat message that it
     answered go with it; a pinned post stays. The cap does not take a chat
@@ -866,7 +924,7 @@ async def test_a_turn_takes_its_posts_and_its_chat_messages(db: Database) -> Non
         conn.execute(
             "INSERT INTO code_pins (id, agent_id, message_id, title, pinned_at)"
             " VALUES ('p1', ?, ?, 't', ?)",
-            (agent, posts["pinned"], at(499)),
+            (agent, "post-" + posts["pinned"], at(499)),
         )
         return {"old": old, "new": new, "last": last, "chats": chats, "posts": posts}
 

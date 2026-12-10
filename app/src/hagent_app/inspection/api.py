@@ -16,7 +16,6 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from aiohttp import web
 
 from hagent_app import json_text
-from hagent_app.agui_runs import store as agui_runs
 from hagent_app.code import retention, turn_rows
 from hagent_app.code.precompaction import RUN_SUFFIX
 from hagent_app.http.errors import ApiError, json_response
@@ -227,9 +226,6 @@ class InspectApi:
             web.get(f"{_BASE}/invocations", self.invocations),
             web.get(f"{_BASE}/invocations/summary", self.summary),
             web.get(f"{_BASE}/invocations/{_INVOCATION}", self.trace),
-            web.get(
-                f"{_BASE}/agui-runs/{{run_id:[A-Za-z0-9_.:-]{{1,128}}}}", self.agui_run
-            ),
             web.get(f"{_BASE}/audit", self.audit),
             web.get(f"{_BASE}/triggers", self.triggers),
             web.get(f"{_BASE}/cost", self.cost),
@@ -329,15 +325,6 @@ class InspectApi:
             )
         if found is None:
             raise ApiError(404, "invocation_not_found", "no invocation with this ID")
-        return self._json(found)
-
-    async def agui_run(self, request: web.Request) -> web.Response:
-        """One AG-UI run with its input, its result and its raw events
-        (TASK-210.5). A run that the agent started has no invocation."""
-        run_id = request.match_info["run_id"]
-        found = await self._run(lambda c: agui_runs.run_trace(c, run_id))
-        if found is None:
-            raise ApiError(404, "run_not_found", "no AG-UI run with this ID")
         return self._json(found)
 
     async def audit(self, request: web.Request) -> web.Response:

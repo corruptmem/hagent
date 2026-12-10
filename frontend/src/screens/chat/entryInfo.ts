@@ -26,6 +26,5 @@ export const OPEN = new Set<ChatStatus>(["queued", "pending", "running"]);
 /** The stable key of a timeline entry. */
 export function entryKey(entry: ChatEntry): string {
   if (entry.type === "epoch") return `epoch:${String(entry.epoch)}`;
-  if (entry.type === "run") return `run:${entry.run_id}`;
   return entry.invocation_id;
 }

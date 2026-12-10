@@ -22,6 +22,7 @@ from hagent_app.agents import Agent, AgentDefinition
 from hagent_app.harness.kinds import CODE, MACHINE, PIPELINE
 from hagent_app.machine.harness import MACHINE_ASSIST_UNSUPPORTED
 from hagent_app.peers.service import PeerError
+from hagent_app.pins.component import PinsComponent
 from hagent_app.providers import ConfigKeySource, Meter, PriceTable, ProvidersConfig
 from hagent_app.providers.service import _definition_budgets
 from hagent_app.router import InvocationRequest
@@ -281,6 +282,38 @@ def _target(**target: Any) -> dict[str, Any]:
     return {"tools__ha__scope": {**_KETTLE, **target}}
 
 
+class _Notices:
+    async def pin_added(self, notice: Any) -> None:
+        del notice
+
+
+class _NoSecrets:
+    def secrets(self) -> list[str]:
+        return []
+
+
+async def _notify_critical(env: Env) -> Pair:
+    """The notice of a critical message: ``sent`` with the opt-in, else
+    ``downgraded`` (TASK-210.16)."""
+    pins = PinsComponent(cast("Any", _NoSecrets()))
+    pins.notifier = _Notices()
+    pins.bind(env.h.db)
+    found = []
+    for changes in ({}, {"machine": {"notify_critical": True}}):
+        agent = await env.h.agent(kind="machine", **changes)
+        found.append(
+            await pins.machine_notice(
+                agent.id,
+                pin_id=None,
+                message_id="post-" + uuid.uuid4().hex,
+                title="Leak",
+                level="critical",
+            )
+        )
+    await pins.stop()
+    return found[0], found[1]
+
+
 # One probe for each row path of the definition view of a machine agent.
 PROBES: dict[str, Probe] = {
     "name": _pair({"name": "First"}, {"name": "Second"}, _facts("name")),
@@ -328,6 +361,7 @@ PROBES: dict[str, Probe] = {
     "concurrency.coalesce": _merge(coalesce=False),
     "concurrency.coalesce_sources": _merge(coalesce_sources=["schedule"]),
     "concurrency.coalesce_max_changes": _merge(coalesce_max_changes=20),
+    "machine.notify_critical": _notify_critical,
     "on_failure.mode": _on_failure({"mode": "no_change"}, {"mode": "error"}),
     "on_failure.value": _on_failure(
         {"mode": "fixed", "value": 1}, {"mode": "fixed", "value": 2}

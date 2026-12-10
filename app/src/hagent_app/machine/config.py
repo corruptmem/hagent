@@ -73,6 +73,11 @@ class MachineConfig:
       broken version stay.
     - ``version_agent_saves``: the agent saves in one day (runaway limit).
     - ``version_schedule_hours``: the time between two scheduled versions.
+    - ``invocation_seconds``: the deadline of an ``invocation`` inbox item,
+      5 to 600 (design-machine section 7.1, TASK-210.16).
+    - ``file_mib``, ``agent_files_gib``, ``install_files_gib``,
+      ``agent_uploads_per_hour``: the limits of the attachments
+      (design-machine section 5.7.8, TASK-210.16).
     """
 
     incus_socket: str = "/var/lib/incus/unix.socket"
@@ -101,6 +106,11 @@ class MachineConfig:
     version_days: int = 30
     version_agent_saves: int = 60
     version_schedule_hours: int = 24
+    invocation_seconds: int = 60
+    file_mib: int = 25
+    agent_files_gib: int = 1
+    install_files_gib: int = 10
+    agent_uploads_per_hour: int = 120
 
     def __post_init__(self) -> None:
         if self.idmap_end > 2**32 - 1:
@@ -138,10 +148,18 @@ class MachineConfig:
             "version_days",
             "version_agent_saves",
             "version_schedule_hours",
+            "file_mib",
+            "agent_files_gib",
+            "install_files_gib",
+            "agent_uploads_per_hour",
         ):
             if getattr(self, name) <= 0:
                 msg = f"machine.{name} must be positive"
                 raise ValueError(msg)
+
+        if not 5 <= self.invocation_seconds <= 600:  # noqa: PLR2004
+            msg = "machine.invocation_seconds must be 5 to 600"
+            raise ValueError(msg)
 
     @property
     def idmap_end(self) -> int:

@@ -30,6 +30,8 @@ from aiohttp import web
 from hagent_app.harness.kinds import MACHINE
 from hagent_app.http.errors import json_response
 from hagent_app.machine.ha_routes import HARoutes
+from hagent_app.machine.harness import item_result_problem
+from hagent_app.machine.message_routes import MessageRoutes
 from hagent_app.machine.ui_routes import UiRoutes
 from hagent_app.machine.version_routes import VersionRoutes
 from hagent_app.providers.relay import (
@@ -43,13 +45,18 @@ from hagent_app.providers.relay import (
 
 if TYPE_CHECKING:
     from hagent_app.ha.client import HAClient
+    from hagent_app.machine.files import Files
     from hagent_app.machine.ha_api import HAGateway
+    from hagent_app.machine.inbox import Inbox
+    from hagent_app.machine.messages import Messages
+    from hagent_app.machine.options import Options
     from hagent_app.machine.ui import MachineUi
     from hagent_app.machine.versions import MachineVersions
 
 _LOG = logging.getLogger(__name__)
 
-CHANNEL_VERSION = 1
+# 2 since TASK-210.16: messages and the inbox replace AG-UI.
+CHANNEL_VERSION = 2
 # Runaway limits of section 6.
 MAX_BODY_BYTES = 32 * 1024 * 1024
 MAX_OPEN_REQUESTS = 256
@@ -58,7 +65,6 @@ MAX_MODEL_CALLS = 16
 # The paths of later tasks, by prefix.
 LATER_PATHS: tuple[tuple[str, str], ...] = (
     ("/outputs", "TASK-210.4"),
-    ("/ui/pins", "TASK-210.10"),
     ("/agents", "TASK-210.6"),
     ("/a2a/", "TASK-210.6"),
 )
@@ -74,6 +80,8 @@ STATUS: Mapping[str, int] = {
     "budget_spent": 402,
     "rate_limited": 429,
     "too_large": 413,
+    "conflict": 409,
+    "expired": 409,
     "upstream_error": 502,
     "ha_unavailable": 503,
 }
@@ -116,8 +124,13 @@ class ChannelServices:
     ha: HAGateway | None = None
     ha_client: HAClient | None = None
     scope: Scope | None = None
-    # The ports and the operator chat (TASK-210.5).
+    # The ports (TASK-210.5).
     ui: MachineUi | None = None
+    # The messages, the pins and the inbox (TASK-210.16).
+    messages: Messages | None = None
+    inbox: Inbox | None = None
+    options: Options | None = None
+    files: Files | None = None
     # The versions and the backup exclusions (TASK-210.7).
     versions: MachineVersions | None = None
 
@@ -250,6 +263,16 @@ class ChannelServer:
             HARoutes(services.ha, services.ha_client, lambda r: r.app[AGENT]).add(app)
         if services.ui is not None:
             UiRoutes(services.ui, channel_error, lambda r: r.app[AGENT]).add(app)
+        if services.messages is not None and services.inbox is not None:
+            MessageRoutes(
+                services.messages,
+                services.inbox,
+                channel_error,
+                lambda r: r.app[AGENT],
+                item_result_problem,
+                options=services.options,
+                files=services.files,
+            ).add(app)
         if services.versions is not None:
             VersionRoutes(services.versions, channel_error, lambda r: r.app[AGENT]).add(
                 app

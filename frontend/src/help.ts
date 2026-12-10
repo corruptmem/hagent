@@ -255,6 +255,10 @@ export const DEFINITION_FIELDS: Record<string, FieldText> = {
     label: "Messages per hour from one peer",
     help: "The most messages from one sender to one receiver in one hour. The app uses the lower limit of the sender and the receiver. It refuses a message past the limit, and the refused message costs nothing. 1 to 120.",
   },
+  "machine.notify_critical": {
+    label: "Allow critical notices",
+    help: "On: a message of the machine agent with the notice level 'critical' goes to the phones as a critical notice, which sounds also in Do Not Disturb. Off: such a message goes out as a normal notice. Critical notices count against the same limit as the other notices.",
+  },
   "tools.skill": {
     label: "Let the agent use the skill library",
     help: "On: the agent can list and load the skills that it sees (the shared skills, the skills of its parent agents and its own skills), and write its own skills. Its sub-agents see the skills that it writes. It cannot change a shared skill or a skill of a parent. A skill never gives the agent a tool or a scope. Off: the agent has none of these tools. The skills of the definition still go into each turn. A change starts a new history epoch.",
@@ -463,6 +467,7 @@ export const DEFINITION_SECTIONS = {
   limits: "Assist, budget and limits",
   guardrails: "Guardrails",
   peers: "Peer agents",
+  notices: "Notices",
   scheduling: "Triggers",
   prompts: "Prompts",
 } as const;

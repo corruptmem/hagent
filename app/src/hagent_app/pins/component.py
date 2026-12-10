@@ -15,7 +15,12 @@ The component serves three parts of the app:
 - the routes of the management API (``pins/api.py``);
 - the link: ``link_pins`` gives the open pins of an agent for its HA
   sensor. Each change publishes the change event ``pins`` with the agent
-  ID, so the link sends the snapshot again.
+  ID, so the link sends the snapshot again;
+- the messages of machine agents (TASK-210.16): ``machine_notice`` sends
+  the notice of a pinned or ``notify`` message, also as a critical notice,
+  and ``pins_changed`` publishes their pin changes. ``machine_unpin``
+  (bound by the app) unpins a pin of a machine agent, so that its open
+  question becomes ``withdrawn``.
 
 See ``pins/store.py`` for the terms.
 """
@@ -26,7 +31,7 @@ import asyncio
 import logging
 import time
 from collections import deque
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
@@ -35,6 +40,7 @@ from aiohttp import web
 from hagent_app.agents import Agent, AgentReader
 from hagent_app.code import turn_rows
 from hagent_app.harness.descriptor import Feature, has
+from hagent_app.harness.kinds import MACHINE
 from hagent_app.http.errors import ApiError
 from hagent_app.pins import store
 from hagent_app.pins.notify import HaPinNotifier, PinNotice, PinNotifier, PinTargets
@@ -109,6 +115,9 @@ class PinsComponent:
         # The guard of the notices: the send times of each agent.
         self.clock: Callable[[], float] = time.monotonic
         self._sent: dict[str, deque[float]] = {}
+        # The unpin of a machine agent (``Messages.unpin``): (agent ID, pin
+        # ID, by) -> changed. The app binds it.
+        self.machine_unpin: Callable[[str, str, str], Awaitable[bool]] | None = None
 
     def routes(self) -> list[web.RouteDef]:
         """The routes for ``HttpServer.add_routes``."""
@@ -188,6 +197,57 @@ class PinsComponent:
         task = asyncio.create_task(notifier.pin_added(notice))
         self._tasks.add(task)
         task.add_done_callback(self._tasks.discard)
+
+    # ------------------------------------------------------------ machine
+
+    def pins_changed(self, agent_id: str, action: str) -> None:
+        """A pin of a machine message changed (``Messages``)."""
+        self._publish(agent_id, action)
+
+    async def machine_notice(
+        self,
+        agent_id: str,
+        *,
+        pin_id: str | None,
+        message_id: str,
+        title: str,
+        level: str,
+    ) -> str:
+        """The notice of a machine message (design-machine section 5.7.5).
+        Return the notice state: ``none`` (no notifier), ``limited`` (the
+        runaway guard held it back), ``downgraded`` (``critical`` went out
+        as ``normal``: the agent has no ``machine.notify_critical``) or
+        ``sent``. Critical notices count against the same guard."""
+        if self.notifier is None or self._reader is None:
+            return "none"
+        agent = await self._reader.get(agent_id)
+        if agent is None:
+            return "none"
+        if not self._may_notify(agent_id):
+            _LOG.warning(
+                "message %s of agent %s: no notice, the agent sent %d notices "
+                "in the last hour (the limit)",
+                message_id,
+                agent_id,
+                MAX_NOTICES,
+            )
+            return "limited"
+        allowed = agent.definition.machine.notify_critical
+        critical = level == "critical" and allowed
+        notice = PinNotice(
+            agent.id,
+            agent.name,
+            pin_id or "",
+            self.redact(title),
+            message_id=message_id.removeprefix(store.POST_PREFIX),
+            critical=critical,
+        )
+        task = asyncio.create_task(self.notifier.pin_added(notice))
+        self._tasks.add(task)
+        task.add_done_callback(self._tasks.discard)
+        if level == "critical" and not allowed:
+            return "downgraded"
+        return "sent"
 
     async def code_agent(self, agent_id: str) -> Agent:
         """The live code agent. Raise ``ApiError`` 404 when there is none."""
@@ -393,7 +453,7 @@ class PinsComponent:
     ) -> dict[str, Any]:
         """Send a reply of the operator to a pin as a chat message. Store
         the reply only after the chat accepted the message."""
-        await self.code_agent(agent_id)
+        agent = await self.code_agent(agent_id)
         found = await self._pin_of(agent_id, pin_id)
         message = found["message"] or {}
         quote = str(message.get("text") or "")
@@ -411,6 +471,9 @@ class PinsComponent:
         sent = await self._chat.send(agent_id, text, reply_to=reply_to, choice=choice)
         now = _now()
         by = user or OPERATOR
+        # A machine agent unpins through its messages, so that an open
+        # question of the pin becomes ``withdrawn`` (TASK-210.16).
+        machine = self.machine_unpin is not None and MACHINE.owns(agent.definition)
 
         def run(conn: Any) -> bool:
             with transaction(conn):
@@ -423,9 +486,15 @@ class PinsComponent:
                     text=text,
                     at=now,
                 )
-                return unpin and store.unpin(conn, agent_id, pin_id, by, now)
+                return (
+                    unpin
+                    and not machine
+                    and store.unpin(conn, agent_id, pin_id, by, now)
+                )
 
         unpinned = await self.db().run(run)
+        if unpin and machine and self.machine_unpin is not None:
+            unpinned = await self.machine_unpin(agent_id, pin_id, by)
         self._publish(agent_id, "unpinned" if unpinned else "replied")
         return {**sent, "pin": await self._pin_of(agent_id, pin_id)}
 
@@ -433,9 +502,13 @@ class PinsComponent:
         self, agent_id: str, pin_id: str, user: str | None
     ) -> dict[str, Any]:
         """Unpin a pin of an agent. An unpinned pin stays unpinned."""
-        await self.code_agent(agent_id)
+        agent = await self.code_agent(agent_id)
         await self._pin_of(agent_id, pin_id)
         now = _now()
+        if self.machine_unpin is not None and MACHINE.owns(agent.definition):
+            # A machine agent: an open question of the pin is withdrawn.
+            await self.machine_unpin(agent_id, pin_id, user or OPERATOR)
+            return await self._pin_of(agent_id, pin_id)
         changed = await self.db().run(
             lambda c: store.unpin(c, agent_id, pin_id, user or OPERATOR, now)
         )

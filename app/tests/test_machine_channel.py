@@ -76,7 +76,7 @@ async def test_self_knows_the_agent_from_the_socket(env: Env) -> None:
     assert status == 200
     assert body["agent_id"] == "a1"
     assert body["name"] == "Agent a1"
-    assert body["channel_version"] == 1
+    assert body["channel_version"] == 2
     assert headers["Hagent-Request"]
     # A header, a query or a token that names another agent changes nothing.
     status, body, _ = await _call(

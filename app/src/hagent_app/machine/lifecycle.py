@@ -37,6 +37,7 @@ from hagent_app.machine.allowlist import (
     CHANNEL_TCP,
     MANAGED_KEY,
     OPT_DEVICE,
+    RETIRED_DEVICES,
     ROOT_DEVICE,
     MachinePaths,
     broken_device,
@@ -408,6 +409,17 @@ class Machines:
                 paths.machine, {"devices": {f"hagent-port-{mode}": device}}, paths
             )
         return sock
+
+    async def drop_retired_ports(self, agent_id: str) -> list[str]:
+        """Remove the proxy devices of removed port modes (``agui``,
+        TASK-210.16). Return the devices that were there."""
+        paths = self.paths(agent_id)
+        async with self._lock(paths.machine):
+            return [
+                device
+                for device in RETIRED_DEVICES
+                if await self._incus.remove_device(paths.machine, device, paths)
+            ]
 
     # ------------------------------------------------ versions (210.7)
 

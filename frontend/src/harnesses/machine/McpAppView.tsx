@@ -18,7 +18,7 @@ import { useQuery } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
 import { request } from "../../api/client";
 import { StatusChip } from "../../components/ui";
-import { viewHtml } from "./runItems";
+import { viewHtml } from "./mcpView";
 
 /** The MCP Apps protocol version that the host speaks. */
 const PROTOCOL = "2026-01-26";

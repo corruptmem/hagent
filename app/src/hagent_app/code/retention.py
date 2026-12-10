@@ -49,6 +49,12 @@ The rules, with the fields of the ``code_retention`` setting:
   call names, so the cost report keeps its paths. A pinned post stays. The
   posts of a turn and the chat messages that it answered
   (``code_turn_chats``) go with the turn (TASK-214).
+- ``machine_inbox``, the operator ``message`` and ``answer`` items of a
+  machine agent (TASK-210.16): the rule of the free posts, so that the
+  operator side and the agent side of the chat go together. A waiting
+  item stays. The pipeline retention deletes the other ended items after
+  ``INBOX_DAYS``, and the files of a deleted item go with the next file
+  prune (``machine/files.py``).
 - ``code_fingerprints``: the blocked rows of an agent past the newest
   ``MAX_BLOCKED_FINGERPRINTS``.
 - each table above, and ``code_wakes``: every row of an agent that is not
@@ -178,8 +184,19 @@ _KINDS = (
         "code_chat_posts",
         "id",
         "created_at",
-        "turn_id IS NULL AND id NOT IN"
+        # A pin names its post as ``post-<ID>`` (``pins.store``).
+        "turn_id IS NULL AND 'post-' || id NOT IN"
         " (SELECT message_id FROM code_pins WHERE agent_id = :agent)",
+    ),
+    # The operator side of the chat of a machine agent (TASK-210.16): its
+    # messages and answers are inbox items. They follow the rule of the
+    # free posts (the agent side), so the two sides of the chat go
+    # together. A waiting item stays.
+    _Kind(
+        "machine_inbox",
+        "id",
+        "created_at",
+        "kind IN ('message', 'answer') AND state NOT IN ('queued', 'leased')",
     ),
 )
 
@@ -595,7 +612,7 @@ def prune_turn_batch(conn: sqlite3.Connection, agent_id: str, target: int) -> in
             # (TASK-214).
             conn.execute(
                 "DELETE FROM code_chat_posts WHERE agent_id = ? AND turn_id IN"
-                " (SELECT value FROM json_each(?)) AND id NOT IN"
+                " (SELECT value FROM json_each(?)) AND 'post-' || id NOT IN"
                 " (SELECT message_id FROM code_pins WHERE agent_id = ?)",
                 (agent_id, turn_ids, agent_id),
             )
@@ -676,10 +693,11 @@ def prune_shadow_batch(
 
 
 def other_agents(conn: sqlite3.Connection) -> list[str]:
-    """The code agents with rows of the other kinds: each agent with turns,
-    code invocations or posts, and each agent that is not live, has a row in
-    ``code_retention`` and still has invocation rows. A pipeline agent has
-    none of them, so its invocation rows never go by this rule.
+    """The code agents and the machine agents with rows of the other kinds:
+    each agent with turns, code invocations, posts or inbox items, and each
+    agent that is not live, has a row in ``code_retention`` and still has
+    invocation rows. A pipeline agent has none of them, so its invocation
+    rows never go by this rule.
 
     The first prune after a delete takes the turns, the code invocations and
     the posts of the agent, but the invocations that a provider call names
@@ -689,6 +707,7 @@ def other_agents(conn: sqlite3.Connection) -> list[str]:
     found = set(turn_agents(conn))
     found.update(_agents_of(conn, "code_invocations"))
     found.update(_agents_of(conn, "code_chat_posts"))
+    found.update(_agents_of(conn, "machine_inbox"))
     found.update(
         r[0]
         for r in conn.execute(

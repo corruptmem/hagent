@@ -5,8 +5,8 @@ import { registerHarnessUi } from "../registry";
 registerHarnessUi("machine", {
   newAgentIntro: NEW_AGENT_TEXT.machineIntro,
   newAgent: () => import("./NewMachineAgent"),
-  // The AG-UI runs in the chat (TASK-210.5).
-  runView: () => import("./RunView"),
+  // The chat: messages, steps, questions and the inbox (TASK-210.16).
+  chatView: () => import("./MachineChat"),
   // The versions, the revert and /mnt/broken (TASK-210.7).
   screens: { machine: () => import("./MachineScreen") },
 });

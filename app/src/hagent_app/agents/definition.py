@@ -1037,6 +1037,19 @@ type AgentKind = Annotated[
     BeforeValidator(_known_kind),
     WithJsonSchema({"enum": list(DESCRIPTORS.kinds()), "type": "string"}),
 ]
+
+
+class MachineFields(_Model):
+    """The fields of a machine agent (design-machine section 5.9).
+
+    ``notify_critical`` lets a message of the agent with
+    ``notify: "critical"`` go out as a critical notice: it passes Do Not
+    Disturb on the phone (section 5.7.5, decision D4). The default is
+    off: such a notice then goes out as a normal notice."""
+
+    notify_critical: bool = False
+
+
 # The modes of a code agent (design-code-first section 16). ``live`` carries
 # out each write. ``shadow`` runs the code on real invocations and records
 # each write, but carries out none.
@@ -1104,6 +1117,8 @@ class AgentDefinition(_Model):
         Annotated[tuple[SkillName, ...], Field(max_length=MAX_LIBRARY_SKILLS)] | None
     ) = None
     peers: Peers = Peers()
+    # The fields of a machine agent (TASK-210.16).
+    machine: MachineFields = MachineFields()
 
     @model_validator(mode="after")
     def _drop_approval(self) -> Self:
@@ -1234,6 +1249,11 @@ class AgentDefinition(_Model):
             self, "operator_instructions"
         ):
             msg = _not_a_field("operator_instructions", self.kind)
+            raise ValueError(msg)
+        if self.machine.notify_critical and not DESCRIPTORS.takes(
+            self, "machine.notify_critical"
+        ):
+            msg = _not_a_field("machine.notify_critical", self.kind)
             raise ValueError(msg)
         if self.mode == "shadow" and not DESCRIPTORS.has(self, Feature.SHADOW_MODE):
             msg = (

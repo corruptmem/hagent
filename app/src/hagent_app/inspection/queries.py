@@ -18,10 +18,10 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, time, timedelta, tzinfo
 from typing import Any
 
-from hagent_app.agui_runs import store as agui_runs
 from hagent_app.code import retention, turn_rows
 from hagent_app.code.precompaction import EVENT as CACHE_EVENT
 from hagent_app.code.precompaction import RUN_SUFFIX
+from hagent_app.machine import inbox as inbox_rows
 from hagent_app.providers.prices import MILLION, from_pusd, uncached_input
 from hagent_app.repos.brain import HISTORY_DIR
 from hagent_app.router.store import path_filter, path_sql, stored_path
@@ -627,11 +627,11 @@ def invocation_trace(
             )
         ],
     }
-    # The AG-UI runs of the invocation with their raw events (TASK-210.5).
-    agui = agui_runs.runs_of_invocations(conn, [invocation_id], raw=True)
+    # The inbox item of an invocation of a machine agent (TASK-210.16).
+    item = inbox_rows.item_of_invocation(conn, invocation_id)
     return {
         "invocation": invocation,
-        "agui_runs": agui.get(invocation_id, []),
+        "inbox_items": [] if item is None else [item.to_json()],
         "coalesced": coalesced,
         "turns": turns,
         "audit": audit_rows,
