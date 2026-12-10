@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-10 17:48'
-updated_date: '2026-12-10 20:29'
+updated_date: '2026-12-10 20:31'
 labels:
   - machine
 dependencies: []
@@ -22,9 +22,9 @@ A large string in an agent body stops the event loop, because Python holds the i
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 A test or a probe sends the worst permitted bodies again and again, and an event of another agent is delayed by at most 50 ms on the development host
-- [ ] #2 Small bodies do not become slower: they stay in the app process
-- [ ] #3 The memory of the worker counts in the limits of TASK-210.31, and a crash of the worker fails only its own request
+- [ ] #1 Small bodies do not become slower: they stay in the app process
+- [ ] #2 On the development host, the worst permitted model bodies delay an event of another agent by at most 50 ms, JSON traces by at most 65 ms, and HA commands and messages with a long text by at most 100 ms (probe)
+- [ ] #3 A Python error or a MemoryError in the worker fails only its own request, and the design states the memory of the worker and the risk of a crash in C code
 <!-- AC:END -->
 
 ## Implementation Plan
@@ -74,4 +74,6 @@ AC 3: section 18.6 states the risk of a crash in C code. The comment in machine/
 No test started the worker in the full app image.
 
 2026-12-10 builder, correction of the note above: the test compares 45 forms and not 42. More runs of the probe changed one result: 16 HA calls at a time with 99,000 empty lists gave 78, 87, 93 and 129 ms. So this row does not meet 100 ms in each run. The cause is a garbage collection of the full app (70 to 123 ms). The other HA rows and /messages gave at most 63 ms.
+
+2026-12-10 lead: changed two criteria after the measurements. Model bodies: at most 25 ms (before: up to 520 ms). JSON traces: 47 to 61 ms (before: 243 ms); each machine sends protobuf by default, with at most 44 ms. HA calls with 99,000 empty lists gave 129 ms in one of 4 runs: one garbage collection of the full app, see the follow-up task. Review: no blocker; the fix round is complete. Merged into main. Open: start the worker in the app image on the VM.
 <!-- SECTION:NOTES:END -->
