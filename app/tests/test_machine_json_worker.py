@@ -43,6 +43,7 @@ BODIES = {
     "no limits": b'{"model": "x", "max_tokens": true, "max_output_tokens": -3}',
     "fallbacks": b'{"model": "x", "route": null, "models": []}',
     "no model": b'{"model": 5}',
+    "odd model": b'{"model": "\\ud800\\u0000\\ud83d\\ude00"}',
     "space": b'{"model": " "}',
     "pins": b'{"session_id": "mine", "model": "x", "provider": "mine"}',
     "text": '{"model": "x", "é": "\x7f€😀\\ud800\\u0001\\/\\"\\n"}'.encode(),
