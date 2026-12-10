@@ -51,7 +51,7 @@ export const keys = {
   history: (id: string, path: string) =>
     ["knowledge", "stores", id, "history", path] as const,
   knowledgeStatus: (kind: string) => ["knowledge", "status", kind] as const,
-  knowledgeSettings: ["knowledge", "settings"] as const,
+  knowledgeSettings: (kind: string) => ["knowledge", "settings", kind] as const,
   settings: ["settings"] as const,
   // Below "settings", so that a settings change event refreshes it.
   cacheLifetimes: ["settings", "cache-lifetimes"] as const,
@@ -315,10 +315,10 @@ export const knowledgeStatusQuery = (kind: string) =>
       query.state.data?.pending_embeddings ? 5000 : false,
   });
 
-export const knowledgeSettingsQuery = () =>
+export const knowledgeSettingsQuery = (kind: string) =>
   queryOptions({
-    queryKey: keys.knowledgeSettings,
-    queryFn: api.knowledgeSettings,
+    queryKey: keys.knowledgeSettings(kind),
+    queryFn: () => api.knowledgeSettings(kind),
   });
 
 export const settingsQuery = () =>

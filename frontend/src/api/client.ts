@@ -1,5 +1,6 @@
 import { appUrl } from "../base";
 import type {
+  AgentKind,
   ManagedOutput,
   CacheLifetimeTable,
   ModelCatalogue,
@@ -351,10 +352,14 @@ export const api = {
       "DELETE",
       `api/skills/${encodeURIComponent(id)}`,
     ),
-  createStore: (body: StoreChange & { name: string }) =>
+  createStore: (body: StoreChange & { name: string; agent_kind: AgentKind }) =>
     request<Store>("POST", "api/knowledge/stores", body),
   updateStore: (id: string, body: StoreChange) =>
     request<Store>("PATCH", storePath(id), body),
+  /** Give a store to another agent type. Without `confirm`, a change that
+   * costs money fails with `reindex_confirm_required` and the estimate. */
+  changeStoreKind: (id: string, kind: AgentKind, confirm: boolean) =>
+    request<Store>("PATCH", storePath(id), { agent_kind: kind, confirm }),
   deleteStore: (id: string) =>
     request<{ deleted: string }>("DELETE", storePath(id)),
   listItems: (id: string) =>
@@ -449,16 +454,22 @@ export const api = {
       "GET",
       `api/knowledge/status?kind=${encodeURIComponent(kind)}`,
     ),
-  knowledgeSettings: () =>
+  knowledgeSettings: (kind: string) =>
     request<{ embedding: EmbeddingModel | null }>(
       "GET",
-      "api/knowledge/settings",
+      `api/knowledge/settings/${encodeURIComponent(kind)}`,
     ),
-  setEmbedding: (embedding: EmbeddingModel | null) =>
+  /** Choose the embedding model of an agent type. Without `confirm`, a
+   * change that costs money fails with `reindex_confirm_required` and the estimate. */
+  setEmbedding: (
+    kind: string,
+    embedding: EmbeddingModel | null,
+    confirm = false,
+  ) =>
     request<{ embedding: EmbeddingModel | null }>(
       "PUT",
-      "api/knowledge/settings",
-      { embedding },
+      `api/knowledge/settings/${encodeURIComponent(kind)}`,
+      { embedding, confirm },
     ),
 
   // Settings

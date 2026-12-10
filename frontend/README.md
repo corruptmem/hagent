@@ -363,8 +363,8 @@ the field shows "Revert to default". A revert stores `null`: the setting
 then follows its default, also after an app update changes it.
 
 "Reset all settings" loads a preview from the API and lists each change
-before the person confirms. "Reset all settings" keeps the API keys and the embedding
-model unless the person selects them.
+before the person confirms. "Reset all settings" keeps the API keys and the
+embedding model of each agent type unless the person selects them.
 
 ## Settings pages
 
@@ -385,8 +385,8 @@ scope. At phone width, one page selector takes the place of the sidebar.
 
 To add a page, add it to `pages.ts`. The list names no agent type: an
 agent type shows a page when it has a setting of the page. The Knowledge
-page depends on the harness descriptor. When the descriptors do not load,
-its URL stays and the screen shows the error.
+page shows for an agent type with the feature `knowledge_stores`. When the
+descriptors do not load, its URL stays and the screen shows the error.
 
 A card has one save level:
 
@@ -413,17 +413,19 @@ The pages of an agent type (TASK-231.5):
 - `Skills.tsx` shows the skills of the library with a switch for new
   agents. The finder of TASK-230 goes above the list, in the same card.
 - `Knowledge.tsx` shows the search mode, the embedding model in use and the
-  number of texts that wait for a vector. The number is for one agent type
-  (`GET api/knowledge/status?kind=<kind>`). The app has one embedding
-  model, so a change of it applies to all agent types.
+  number of texts that wait for a vector, for one agent type
+  (`GET api/knowledge/status?kind=<kind>`). Each agent type has its own
+  model. When new vectors cost money, the app refuses the change with an
+  estimate, and `EstimateDialog` (`src/components/EmbeddingEstimate.tsx`)
+  asks for a confirmation. The settings of a store use the same dialog for
+  a change of its agent type.
 
 An API key shows in masked form with its source. Replace opens an empty
 input. Remove shows only for a key that the settings hold, and it asks for
 a confirmation.
 
 Some general settings have no field: the prompt cache overrides, the
-OpenRouter routing of Claude models, the output limits and the budget of
-calls of no agent. They stay settings of the API and of the `providers`
+OpenRouter routing of Claude models and the output limits. They stay settings of the API and of the `providers`
 section of `options.json`.
 `SETTINGS_WITHOUT_UI` in `src/test/settings.ts` lists them for the tests.
 

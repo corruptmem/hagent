@@ -62,8 +62,6 @@ export interface BudgetsToday {
   resets_at: string;
   /** The budget of each harness, by kind (TASK-208.4). */
   harnesses: Record<string, BudgetUse>;
-  /** The budget of the calls of no agent. */
-  no_agent: BudgetUse;
   agents: (BudgetUse & { agent_id: string; kind: string })[];
   credit: CreditStatus | null;
 }

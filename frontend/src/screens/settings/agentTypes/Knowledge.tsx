@@ -13,6 +13,8 @@ import {
   type Provider,
   type ScopedSettings,
 } from "../../../api/types";
+import { EstimateDialog } from "../../../components/EmbeddingEstimate";
+import { estimateOf } from "../../../components/estimate";
 import { ErrorMessage } from "../../../components/ErrorMessage";
 import { Toggletip } from "../../../components/Explain";
 import { helpContent, helpId } from "../../../components/helpProps";
@@ -21,17 +23,18 @@ import { NOTES, SETTINGS_SECTIONS as SECTION } from "../../../help";
 import { PROVIDER_NAMES, text } from "../model";
 import { SettingCard } from "../parts";
 
-/** The knowledge page: the state of the search and the embedding model.
- * The waiting texts are those of the agent type. The app has one embedding
- * model, so a change applies to each agent type. */
+/** The knowledge page of an agent type: the state of its search and its
+ * embedding model (TASK-231.6). */
 export function KnowledgePage({ data }: { data: ScopedSettings }) {
-  const current = useQuery(knowledgeSettingsQuery());
-  const status = useQuery(knowledgeStatusQuery(data.scope.scope));
+  const kind = data.scope.scope;
+  const current = useQuery(knowledgeSettingsQuery(kind));
+  const status = useQuery(knowledgeStatusQuery(kind));
   if (current.error) return <ErrorMessage error={current.error} />;
   if (!current.data) return <Loading />;
   return (
     <EmbeddingCard
-      key={JSON.stringify(current.data.embedding)}
+      key={`${kind} ${JSON.stringify(current.data.embedding)}`}
+      kind={kind}
       current={current.data.embedding}
       status={status.data}
       statusError={status.error}
@@ -46,6 +49,11 @@ function StatusTiles({
   status: KnowledgeStatus | undefined;
   current: EmbeddingModel | null;
 }) {
+  // After a change, the search uses the old model until each text has a
+  // vector of the new one.
+  const inUse = status ? status.search_embedding : current;
+  const changing =
+    current !== null && inUse !== null && !sameModel(inUse, current);
   const tiles: [string, string][] = [
     [
       status
@@ -55,7 +63,7 @@ function StatusTiles({
         : "…",
       "Search mode",
     ],
-    [current?.model ?? "None", "Embedding model in use"],
+    [inUse?.model ?? "None", "Embedding model in use"],
     [
       status ? status.pending_embeddings.toLocaleString() : "…",
       "Texts waiting for a vector",
@@ -71,6 +79,11 @@ function StatusTiles({
           </div>
         ))}
       </dl>
+      {changing ? (
+        <p className="health-line" role="status">
+          The search changes to {current.model} when each text has a vector.
+        </p>
+      ) : null}
       {/* With a model, keyword search only is a fault. */}
       {current &&
       status?.search_mode === "keyword" &&
@@ -83,11 +96,21 @@ function StatusTiles({
   );
 }
 
+function sameModel(a: EmbeddingModel, b: EmbeddingModel): boolean {
+  return (
+    a.provider === b.provider &&
+    a.model === b.model &&
+    (a.dimensions ?? null) === (b.dimensions ?? null)
+  );
+}
+
 function EmbeddingCard({
+  kind,
   current,
   status,
   statusError,
 }: {
+  kind: string;
   current: EmbeddingModel | null;
   status: KnowledgeStatus | undefined;
   statusError: Error | null;
@@ -111,28 +134,31 @@ function EmbeddingCard({
       }
     : null;
   const changed =
-    draft !== null &&
-    (draft.provider !== current?.provider ||
-      draft.model !== current.model ||
-      (draft.dimensions ?? null) !== (current.dimensions ?? null));
+    draft !== null && (current === null || !sameModel(draft, current));
   const save = useMutation({
-    mutationFn: (value: EmbeddingModel | null) => api.setEmbedding(value),
+    mutationFn: ({
+      value,
+      confirm,
+    }: {
+      value: EmbeddingModel | null;
+      confirm: boolean;
+    }) => api.setEmbedding(kind, value, confirm),
     onSuccess: async () => {
       await client.invalidateQueries({ queryKey: keys.knowledge });
     },
   });
+  const estimate = estimateOf(save.error);
   return (
     <SettingCard
       title={SECTION.embedding.title}
       help={SECTION.embedding.intro}
       save={{
-        label: "Save and re-index",
         dirty: changed,
         blocked: badLength ? NOTES.dimensionsInvalid : undefined,
         busy: save.isPending,
-        error: save.error,
+        error: estimate ? null : save.error,
         onSave: () => {
-          save.mutate(draft);
+          save.mutate({ value: draft, confirm: false });
         },
         extra: current ? (
           <button
@@ -196,8 +222,18 @@ function EmbeddingCard({
       {changed ? (
         <div className="warning-box" role="note">
           <p>{NOTES.embeddingSends(PROVIDER_NAMES[provider])}</p>
-          <p>{NOTES.embeddingReindex}</p>
         </div>
+      ) : null}
+      {estimate ? (
+        <EstimateDialog
+          estimate={estimate}
+          onClose={() => {
+            save.reset();
+          }}
+          onConfirm={() => {
+            save.mutate({ value: estimate.embedding, confirm: true });
+          }}
+        />
       ) : null}
       {turnOff ? (
         <Dialog
@@ -220,7 +256,7 @@ function EmbeddingCard({
                 className="primary"
                 onClick={() => {
                   setTurnOff(false);
-                  save.mutate(null);
+                  save.mutate({ value: null, confirm: false });
                 }}
               >
                 Turn off

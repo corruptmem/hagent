@@ -870,6 +870,10 @@ export interface Store {
   /** true: the app writes the store on each start. Nobody can change it. */
   builtin?: boolean;
   owner_agent_id: string | null;
+  /** The agent type that can use the store (TASK-231.6). */
+  agent_kind: AgentKind | null;
+  /** The ID of the original, when the update copied the store. */
+  copy_of: string | null;
   size_limit: number;
   size: number;
   files: number;
@@ -975,11 +979,35 @@ export interface EmbeddingModel {
   dimensions?: number | null;
 }
 
+/** What a change of an embedding model costs (TASK-231.6). */
+export interface EmbeddingEstimate {
+  embedding: EmbeddingModel;
+  /** The texts that need a vector. */
+  texts: number;
+  tokens: number;
+  /** null: the price is unknown. */
+  cost_usd: number | null;
+  /** The parts of the sum. `agent_id` null is the budget of the type. */
+  payers: {
+    agent_id: string | null;
+    texts: number;
+    tokens: number;
+    cost_usd: number | null;
+  }[];
+  budget_usd: number;
+  budget_left_usd: number;
+}
+
+/** The knowledge search of one agent type. */
 export interface KnowledgeStatus {
   search_mode: "hybrid" | "keyword";
   fallback_reason: string | null;
   sqlite_vec: boolean;
+  /** The chosen model. */
   embedding: EmbeddingModel | null;
+  /** The model that the search uses: the old one until each text has a
+   * vector of the chosen one. */
+  search_embedding: EmbeddingModel | null;
   pending_embeddings: number;
   last_error: string | null;
   entity_catalog: number;
@@ -1024,7 +1052,6 @@ export interface SettingValues {
   /** Harness: the daily budget of an agent with no budget of its own. */
   agent_daily_budget_usd: number | null;
   /** General: the daily budget of the calls of no agent. */
-  no_agent_daily_budget_usd: number | null;
   low_credit_threshold_usd: number | null;
   price_overrides: Record<string, PriceOverride> | null;
   genai_prices_auto_update: boolean | null;

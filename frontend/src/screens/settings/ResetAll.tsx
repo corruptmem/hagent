@@ -1,4 +1,9 @@
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import {
+  useMutation,
+  useQueries,
+  useQuery,
+  useQueryClient,
+} from "@tanstack/react-query";
 import { useState } from "react";
 import { api } from "../../api/client";
 import { keys, knowledgeSettingsQuery } from "../../api/queries";
@@ -6,6 +11,7 @@ import { ErrorMessage } from "../../components/ErrorMessage";
 import { ChangeList } from "../../components/defaults";
 import { formatValue } from "../../components/defaultsContext";
 import { Dialog, Loading } from "../../components/ui";
+import { useStoreHarnesses } from "../../harnesses/descriptors";
 import { PROVIDERS, type SettingsResponse } from "../../api/types";
 import { PROVIDER_NAMES, formatSetting } from "./model";
 import { settingsSaved } from "./usePatch";
@@ -13,8 +19,8 @@ import { baseName } from "./scopes";
 
 /**
  * "Reset all settings". The API keys stay unless the person selects the
- * key option. The embedding model has its own option, because a change of
- * it changes the search of all agents.
+ * key option. The embedding model of each agent type has its own option,
+ * because it is not a setting of `api/settings`.
  */
 export function ResetAllDialog({
   data,
@@ -25,8 +31,14 @@ export function ResetAllDialog({
 }) {
   const client = useQueryClient();
   const [apiKeys, setApiKeys] = useState(false);
-  const [embeddingOff, setEmbeddingOff] = useState(false);
-  const embedding = useQuery(knowledgeSettingsQuery());
+  const harnesses = useStoreHarnesses();
+  const models = useQueries({
+    queries: harnesses.map((h) => knowledgeSettingsQuery(h.kind)),
+  });
+  // The agent types with an embedding model, and those to turn off.
+  const embedding = harnesses.filter((_, i) => models[i]?.data?.embedding);
+  const [chosen, setChosen] = useState<readonly string[]>([]);
+  const off = embedding.filter((h) => chosen.includes(h.kind));
   const preview = useQuery({
     queryKey: ["settings-reset-preview", apiKeys],
     queryFn: () => api.previewSettingsReset({ api_keys: apiKeys }),
@@ -35,11 +47,10 @@ export function ResetAllDialog({
   const storedKeys = PROVIDERS.filter(
     (p) => data.keys[p].source === "settings",
   );
-  const hasEmbedding = Boolean(embedding.data?.embedding);
   const reset = useMutation({
     mutationFn: async () => {
       const result = await api.resetSettings({ api_keys: apiKeys });
-      if (embeddingOff && hasEmbedding) await api.setEmbedding(null);
+      for (const h of off) await api.setEmbedding(h.kind, null);
       return result;
     },
     onSuccess: async (result) => {
@@ -58,7 +69,7 @@ export function ResetAllDialog({
     preview.data !== undefined &&
     changes.length === 0 &&
     deletedKeys.length === 0 &&
-    !(embeddingOff && hasEmbedding);
+    off.length === 0;
   return (
     <Dialog
       label="Reset all settings"
@@ -98,18 +109,22 @@ export function ResetAllDialog({
           Also delete the API keys set here
         </label>
       ) : null}
-      {hasEmbedding ? (
-        <label className="checkbox">
+      {embedding.map((h) => (
+        <label className="checkbox" key={h.kind}>
           <input
             type="checkbox"
-            checked={embeddingOff}
+            checked={chosen.includes(h.kind)}
             onChange={(e) => {
-              setEmbeddingOff(e.target.checked);
+              setChosen(
+                e.target.checked
+                  ? [...chosen, h.kind]
+                  : chosen.filter((k) => k !== h.kind),
+              );
             }}
           />
-          Also turn off the embedding model (search then uses keywords only)
+          Also turn off the vector search of {h.title} agents
         </label>
-      ) : null}
+      ))}
       <ErrorMessage error={preview.error ?? reset.error} />
       {preview.isPending ? (
         <Loading />
@@ -125,12 +140,6 @@ export function ResetAllDialog({
         <p role="note">
           These API keys are deleted:{" "}
           {deletedKeys.map((p) => PROVIDER_NAMES[p]).join(", ")}.
-        </p>
-      ) : null}
-      {embeddingOff && hasEmbedding ? (
-        <p role="note">
-          The embedding model is turned off. To turn it on again, choose the
-          model again.
         </p>
       ) : null}
     </Dialog>

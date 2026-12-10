@@ -784,7 +784,7 @@ export const SETTINGS_SECTIONS = {
   embedding: {
     title: "Knowledge search",
     intro:
-      "The embedding model turns text into vectors, lists of numbers that represent the meaning of the text. The search of all agents uses one model. Without a model, search uses keywords only. The waiting texts are the texts of the agents of this type and of their knowledge stores.",
+      "The embedding model turns text into vectors, lists of numbers that represent the meaning of the text. Each agent type has its own model. Without a model, search uses keywords only.",
   },
   budgets: {
     title: "Budgets",
@@ -928,6 +928,10 @@ export const STORE_FIELDS = {
     help: "What belongs in the store, and what does not. Each attached agent reads it, so that the agent writes each fact to the correct store. A change starts a new history epoch for each attached agent.",
     example:
       "Facts about the heating system: equipment, warm-up times, settings that worked. Not occupant preferences.",
+  },
+  agent_kind: {
+    label: "Agent type",
+    help: "The agents that can use the store. Agents of two types never share a store. You can change the type while no agent attaches the store.",
   },
   size_limit: {
     label: "Size limit (bytes)",
@@ -1612,11 +1616,9 @@ export const NOTES = {
   chatActions:
     "A review runs the wake-up note now. A compaction starts a new history epoch: the summary model replaces the history with a summary, and keeps the latest conversation messages in full. Both count against the budget of the agent.",
   embeddingReset:
-    "The search of all agent types then uses keywords only. Choose the model again to undo it.",
+    "The search of this agent type then uses keywords only. The app keeps the vectors, so you can turn it on again.",
   embeddingSends: (provider: string) =>
     `This model sends store texts, the agent history and HA entity names to ${provider}, at a cost.`,
-  embeddingReindex:
-    "The model applies to all agent types. A change starts a full re-index in the background.",
   dimensionsInvalid: "Dimensions must be a whole number of 1 or more.",
   modelAdd: "Add a model or pattern",
   decisionAdd: "Add a model",

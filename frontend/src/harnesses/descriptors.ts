@@ -20,6 +20,10 @@ export function findHarness(
   return list.harnesses.find((h) => h.kind === kind);
 }
 
+/** The feature of a harness whose agents have knowledge stores
+ * (TASK-231.6). */
+export const KNOWLEDGE_STORES = "knowledge_stores";
+
 /** True when the harness has the feature, for example "conversation". */
 export function hasFeature(
   harness: HarnessDescriptor | undefined,
@@ -120,6 +124,14 @@ export function newAgentName(harness: HarnessDescriptor): string {
 /** The harness descriptors of the app. */
 export function useHarnesses() {
   return useQuery(harnessesQuery());
+}
+
+/** The harnesses whose agents have knowledge stores. */
+export function useStoreHarnesses(): HarnessDescriptor[] {
+  const list = useHarnesses();
+  return (list.data?.harnesses ?? []).filter((h) =>
+    hasFeature(h, KNOWLEDGE_STORES),
+  );
 }
 
 /** The descriptor of `kind`, once the descriptors loaded. */

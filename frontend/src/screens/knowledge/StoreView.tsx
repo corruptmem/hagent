@@ -12,8 +12,12 @@ import {
   keys,
   storeFolderQuery,
   storeQuery,
+  storesQuery,
 } from "../../api/queries";
 import type { Store, StoreFolderEntry, StoreFolderSort } from "../../api/types";
+import { EstimateDialog } from "../../components/EmbeddingEstimate";
+import { estimateOf } from "../../components/estimate";
+import { useStoreHarnesses } from "../../harnesses/descriptors";
 import { ErrorMessage } from "../../components/ErrorMessage";
 import { Explain } from "../../components/Explain";
 import {
@@ -47,7 +51,7 @@ import {
 } from "../../components/ui";
 import { BUILTIN, NOTES, STORE_FIELDS } from "../../help";
 import { ItemPreview, type DeleteTarget } from "./ItemPreview";
-import { AttachedAgents } from "./KnowledgeList";
+import { AttachedAgents, StoreType } from "./KnowledgeList";
 
 const NAME_SORT: SortState<StoreFolderSort> = { sort: "name", order: "asc" };
 
@@ -86,6 +90,7 @@ export function StoreView({
             {data.private ? <StatusChip tone="info">private</StatusChip> : null}
           </>
         }
+        count={<StoreType store={data} />}
       />
       <Intro id="store" />
       {data.builtin ? (
@@ -93,6 +98,7 @@ export function StoreView({
           {BUILTIN.store}
         </p>
       ) : null}
+      {data.copy_of ? <CopyNote original={data.copy_of} /> : null}
       <h2>Items</h2>
       <StoreItems store={data} path={path} file={file} onOpen={onOpen} />
       {/* The settings come after the items: a person opens a store to
@@ -107,32 +113,65 @@ export function StoreView({
   );
 }
 
+/** The update to one store for each agent type copied this store. */
+function CopyNote({ original }: { original: string }) {
+  const stores = useQuery(storesQuery());
+  const source = stores.data?.find((s) => s.id === original);
+  return (
+    <p className="warning-box" role="note">
+      An update copied this store from{" "}
+      {source ? (
+        <>
+          <Link to="/knowledge/$storeId" params={{ storeId: source.id }}>
+            {source.name}
+          </Link>{" "}
+          (<StoreType store={source} />)
+        </>
+      ) : (
+        "a store that is deleted"
+      )}
+      . A change of one store does not change the other.
+    </p>
+  );
+}
+
 function StoreSettings({ store }: { store: Store }) {
   const client = useQueryClient();
   const navigate = useNavigate();
   const [name, setName] = useState(store.name);
   const [description, setDescription] = useState(store.description);
   const [limit, setLimit] = useState(String(store.size_limit));
+  const harnesses = useStoreHarnesses();
+  const [kind, setKind] = useState(store.agent_kind);
+  const fixedKind =
+    store.private || store.builtin === true || store.attached.length > 0;
   const [confirm, setConfirm] = useState(false);
-  const dirty =
-    name !== store.name ||
-    description !== store.description ||
-    limit !== String(store.size_limit);
+  const changes = {
+    ...(name !== store.name ? { name: name.trim() } : {}),
+    ...(description !== store.description ? { description } : {}),
+    ...(limit !== String(store.size_limit)
+      ? { size_limit: Number(limit) }
+      : {}),
+  };
+  const fieldsDirty = Object.keys(changes).length > 0;
+  const dirty = fieldsDirty || kind !== store.agent_kind;
 
   const save = useMutation({
-    mutationFn: () =>
-      api.updateStore(store.id, {
-        ...(name !== store.name ? { name: name.trim() } : {}),
-        ...(description !== store.description ? { description } : {}),
-        ...(limit !== String(store.size_limit)
-          ? { size_limit: Number(limit) }
-          : {}),
-      }),
+    // The type is a change of its own in the API. It comes first: when the
+    // app asks for a confirmation of its cost, nothing is saved yet.
+    mutationFn: async (confirmed: boolean) => {
+      const moved =
+        kind !== null && kind !== store.agent_kind
+          ? await api.changeStoreKind(store.id, kind, confirmed)
+          : store;
+      return fieldsDirty ? await api.updateStore(store.id, changes) : moved;
+    },
     onSuccess: async (updated) => {
       client.setQueryData(keys.store(store.id), updated);
       await client.invalidateQueries({ queryKey: keys.stores });
     },
   });
+  const estimate = estimateOf(save.error);
   const remove = useMutation({
     mutationFn: () => api.deleteStore(store.id),
     onSuccess: async () => {
@@ -149,7 +188,7 @@ function StoreSettings({ store }: { store: Store }) {
       aria-label="Store settings"
       onSubmit={(e) => {
         e.preventDefault();
-        save.mutate();
+        save.mutate(false);
       }}
     >
       <div className="row">
@@ -192,6 +231,26 @@ function StoreSettings({ store }: { store: Store }) {
         </div>
       </div>
       <div className="field">
+        <label htmlFor="edit-store-kind">{STORE_FIELDS.agent_kind.label}</label>
+        <select
+          id="edit-store-kind"
+          data-path="store.agent_kind"
+          aria-describedby={helpId("edit-store.agent_kind")}
+          disabled={fixedKind}
+          value={kind ?? ""}
+          onChange={(e) => {
+            setKind(e.target.value);
+          }}
+        >
+          {harnesses.map((h) => (
+            <option key={h.kind} value={h.kind}>
+              {h.title}
+            </option>
+          ))}
+        </select>
+        <HelpText path="edit-store.agent_kind" text={STORE_FIELDS.agent_kind} />
+      </div>
+      <div className="field">
         <label htmlFor="edit-store-description">
           {STORE_FIELDS.description.label}
         </label>
@@ -210,7 +269,18 @@ function StoreSettings({ store }: { store: Store }) {
           text={STORE_FIELDS.description}
         />
       </div>
-      <ErrorMessage error={save.error} />
+      <ErrorMessage error={estimate ? null : save.error} />
+      {estimate ? (
+        <EstimateDialog
+          estimate={estimate}
+          onClose={() => {
+            save.reset();
+          }}
+          onConfirm={() => {
+            save.mutate(true);
+          }}
+        />
+      ) : null}
       <button
         type="submit"
         className="primary"

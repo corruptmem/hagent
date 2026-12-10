@@ -110,7 +110,6 @@ function settings(): SettingsResponse {
     },
     defaults: {
       daily_budget_usd: 5,
-      no_agent_daily_budget_usd: 5,
       agent_daily_budget_usd: 0.5,
       low_credit_threshold_usd: 5,
       price_overrides: {},
@@ -214,7 +213,8 @@ function settingsApi() {
         return ok(settings());
       case "/api/ha/notify-services":
         return ok({ stale: false, services: [] });
-      case "/api/knowledge/settings":
+      case "/api/knowledge/settings/code":
+      case "/api/knowledge/settings/pipeline":
         return ok({ embedding: null });
       case "/api/ha/users":
         return ok({
@@ -347,6 +347,8 @@ describe("help text of the knowledge store forms", () => {
     description: "Shared notes.",
     private: false,
     owner_agent_id: null,
+    agent_kind: "pipeline",
+    copy_of: null,
     size_limit: 1_000_000,
     size: 0,
     files: 0,

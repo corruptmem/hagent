@@ -10,7 +10,7 @@ import type {
   ScopedSettings,
   SettingName,
 } from "../../api/types";
-import { showsField } from "../../harnesses/descriptors";
+import { KNOWLEDGE_STORES, hasFeature } from "../../harnesses/descriptors";
 import { KnowledgePage } from "./agentTypes/Knowledge";
 import {
   BudgetPage,
@@ -50,8 +50,8 @@ export const GENERAL_PAGES: readonly SettingsPage[] = [
 interface AgentTypePage extends SettingsPage {
   /** The page shows when the agent type has one of these settings. */
   settings?: readonly SettingName[];
-  /** The page shows when the agent type takes this definition field. */
-  field?: string;
+  /** The page shows when the agent type has this feature. */
+  feature?: string;
 }
 
 const AGENT_TYPE_PAGES: readonly AgentTypePage[] = [
@@ -78,13 +78,13 @@ const AGENT_TYPE_PAGES: readonly AgentTypePage[] = [
     Content: SkillsPage,
     settings: ["library_skills_default"],
   },
-  // The embedding model is one value for all agent types. It is not a
-  // setting of `api/settings`.
+  // The embedding model of the agent type is not a setting of
+  // `api/settings`.
   {
     id: "knowledge",
     title: "Knowledge",
     Content: KnowledgePage,
-    field: "knowledge",
+    feature: KNOWLEDGE_STORES,
   },
   {
     id: "prompts",
@@ -131,7 +131,7 @@ const AGENT_TYPE_PAGES: readonly AgentTypePage[] = [
 /** True when only the descriptor of an agent type tells if it has the page
  * `id`. */
 export function needsDescriptor(id: string | undefined): boolean {
-  return AGENT_TYPE_PAGES.some((p) => p.id === id && p.field !== undefined);
+  return AGENT_TYPE_PAGES.some((p) => p.id === id && p.feature !== undefined);
 }
 
 /** The pages of one scope, in the order of the sidebar. */
@@ -143,8 +143,6 @@ export function pagesOf(
   return AGENT_TYPE_PAGES.filter(
     (page) =>
       (page.settings !== undefined && hasAny(view, page.settings)) ||
-      (page.field !== undefined &&
-        harness !== undefined &&
-        showsField(harness, page.field)),
+      (page.feature !== undefined && hasFeature(harness, page.feature)),
   );
 }
