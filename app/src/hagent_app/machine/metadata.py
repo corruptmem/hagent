@@ -54,6 +54,7 @@ MAX_SKILLS_BYTES = 8 * 1024 * 1024
 MAX_JSON_BYTES = 1024 * 1024
 # How long the old set stays after a swap, for a reader that walks it.
 GRACE_SECONDS = 30.0
+MAX_OLD_SETS = 2
 CURRENT = ".data"
 SELF_URL = "http://127.0.0.1:3180/self"
 
@@ -390,6 +391,7 @@ def write_set(folder: Path, files: Mapping[str, str]) -> None:
         path = folder / name
         if not path.is_symlink() or os.readlink(path) != target:  # noqa: PTH115
             _link(folder, name, target)
+    _clean(folder)
 
 
 def _mkdir(path: Path) -> None:
@@ -406,17 +408,24 @@ def _link(folder: Path, name: str, target: str) -> None:
 
 def _clean(folder: Path) -> None:
     """Remove the old sets and the parts of a write that failed, once the
-    current set is older than ``GRACE_SECONDS``."""
+    current set is older than ``GRACE_SECONDS``. Before that, keep the
+    ``MAX_OLD_SETS`` newest of them, so that many changes in a short time
+    cannot fill the disk."""
     current = folder / CURRENT
+    name, age = "", GRACE_SECONDS
     if current.is_symlink():
-        if time.time() - current.lstat().st_mtime < GRACE_SECONDS:
-            return
-        keep = os.readlink(current)  # noqa: PTH115 - the text of the link
-    else:
-        keep = ""
-    for path in folder.iterdir():
-        if not path.name.startswith((".gen-", ".tmp-")) or path.name == keep:
-            continue
+        name = os.readlink(current)  # noqa: PTH115 - the text of the link
+        age = time.time() - current.lstat().st_mtime
+    old = sorted(
+        (
+            p
+            for p in folder.iterdir()
+            if p.name.startswith((".gen-", ".tmp-")) and p.name != name
+        ),
+        key=lambda p: p.lstat().st_mtime_ns,
+        reverse=True,
+    )
+    for path in old[MAX_OLD_SETS if age < GRACE_SECONDS else 0 :]:
         if path.is_symlink() or not path.is_dir():
             path.unlink(missing_ok=True)
         else:

@@ -575,8 +575,9 @@ class MachineComponent:
             await self.check_metadata()
 
     async def check_metadata(self) -> None:
-        """One check of ``_metadata_upkeep``. The agents run side by side: an
-        Incus operation of one machine does not hold the others."""
+        """One check of ``_metadata_upkeep``. It skips an agent with a held
+        lock: a long Incus operation of one machine must not delay the
+        others. The next check sees that agent again."""
         if self._reader is None:
             return
         try:
@@ -585,13 +586,14 @@ class MachineComponent:
             _LOG.exception("the metadata check cannot list the agents")
             return
 
-        async def one(agent_id: str) -> None:
-            async with self._agent_lock(agent_id):
-                await self._refresh_metadata(agent_id)
-
-        await asyncio.gather(
-            *(one(a.id) for a in agents if a.enabled and MACHINE.owns(a.definition))
-        )
+        for agent in agents:
+            if not agent.enabled or not MACHINE.owns(agent.definition):
+                continue
+            lock = self._agent_lock(agent.id)
+            if lock.locked():
+                continue
+            async with lock:
+                await self._refresh_metadata(agent.id)
 
     async def _run_machine(self, agent_id: str) -> None:
         machines = self._machines()

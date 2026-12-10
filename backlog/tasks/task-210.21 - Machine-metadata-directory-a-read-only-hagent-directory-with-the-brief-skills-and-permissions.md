@@ -7,7 +7,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-10 02:50'
-updated_date: '2026-12-10 11:42'
+updated_date: '2026-12-10 11:51'
 labels:
   - machine
 dependencies: []
@@ -24,10 +24,10 @@ The operator decided on 2026-12-10 that the app gives a machine agent all of its
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 docs/design-machine.md describes the directory, each file and its format, and when the app refreshes it
+- [x] #1 docs/design-machine.md describes the directory, each file and its format, and when the app refreshes it
 - [ ] #2 The machine sees /hagent read-only; a write from the machine fails (test)
-- [ ] #3 A change of the brief, skills or scope in the definition shows in /hagent without a restart of the agent, within the refresh bound that the spec gives (test)
-- [ ] #4 The default AGENTS.md of a new machine agent points at /hagent and says nothing else that the files already say
+- [x] #3 A change of the brief, skills or scope in the definition shows in /hagent without a restart of the agent, within the refresh bound that the spec gives (test)
+- [x] #4 The default AGENTS.md of a new machine agent points at /hagent and says nothing else that the files already say
 - [ ] #5 The default agent of the image reads its brief and skills from /hagent (manual check on the VM, recorded in the notes)
 <!-- AC:END -->
 
@@ -54,4 +54,6 @@ Built the metadata directory /hagent.
 - Limits: 8 MiB for all skills of one agent, 1 MiB for each JSON file.
 - Open: no Incus socket exists on the build host. The write test for AC 2 (test_machine_incus.py, test_the_metadata_directory_is_read_only_and_updates_in_place) skipped. Run it on the VM.
 - Open: AC 5. The default agent does not read /hagent yet. TASK-210.19 changes the agent and the image.
+
+Second step: the app keeps at most two old sets of files. The check of each minute skips an agent whose lock is held, so one long Incus operation does not delay the other agents. AC 2 stays open until the real Incus test passes on the VM. The tests of AC 3 and AC 4 pass (test_machine_metadata.py, test_machine_requests.py).
 <!-- SECTION:NOTES:END -->

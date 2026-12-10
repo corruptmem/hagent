@@ -69,6 +69,17 @@ async def _machine(env: Env, **changes: Any) -> Agent:
     return agent
 
 
+async def _idle(env: Env) -> None:
+    """Wait for the end of each converge: the check skips a held lock."""
+    locks = env.machine._agent_locks
+    await wait_until(lambda: not any(lock.locked() for lock in locks.values()))
+
+
+async def _check(env: Env) -> None:
+    await _idle(env)
+    await env.machine.check_metadata()
+
+
 def _folder(env: Env, agent: Agent) -> Path:
     return env.root / "meta" / f"hagent-{agent.id}"
 
@@ -341,7 +352,7 @@ async def test_the_check_shows_a_change_outside_the_definition(env: Env) -> None
     data = peer.definition.to_data()
     data["name"] = "New name"
     await env.h.agents.update(peer.id, AgentDefinition.from_json(json.dumps(data)))
-    await env.machine.check_metadata()
+    await _check(env)
 
     assert "Version two." in (folder / "skills/notes/SKILL.md").read_text()
     # A pinned version stays.
@@ -373,11 +384,30 @@ async def test_the_check_runs_by_itself(
         task.cancel()
 
 
+async def test_a_long_operation_of_one_machine_does_not_hold_the_others(
+    env: Env,
+) -> None:
+    busy = await _machine(env, skills=[{"name": "notes"}])
+    other = await _machine(env, skills=[{"name": "notes"}])
+    await _skill(env, "notes")
+
+    def state(agent: Agent) -> str:
+        return str(_read(env, agent, "skills.json")["skills"][0]["state"])
+
+    await _idle(env)
+    async with env.machine._agent_lock(busy.id):
+        async with asyncio.timeout(5):
+            await env.machine.check_metadata()
+        assert (state(busy), state(other)) == ("missing", "ok")
+    await _check(env)
+    assert state(busy) == "ok"
+
+
 async def test_an_unchanged_agent_gets_no_new_set(env: Env) -> None:
     agent = await _machine(env)
     link = _folder(env, agent) / ".data"
     before = os.readlink(link)  # noqa: PTH115
-    await env.machine.check_metadata()
+    await _check(env)
     assert os.readlink(link) == before  # noqa: PTH115
 
 
@@ -398,7 +428,7 @@ async def test_a_failed_write_keeps_the_old_files_and_the_next_check_retries(
         await wait_until(failed.is_set)
         assert brief.read_text() == "Old."
         assert _status(env, agent.id) == "Running"
-    await env.machine.check_metadata()
+    await _check(env)
     assert brief.read_text() == "New."
 
 
@@ -411,7 +441,7 @@ async def test_no_set_is_written_while_the_skill_library_does_not_run(
     assert env.machine._metadata is not None
     env.machine._metadata._skills = lambda: None
     env.machine._metadata._written.clear()
-    await env.machine.check_metadata()
+    await _check(env)
     (entry,) = _read(env, agent, "skills.json")["skills"]
     assert entry["state"] == "ok"
 
@@ -513,6 +543,15 @@ def test_the_old_set_stays_for_the_grace_time(
     assert (tmp_path / "brief.md").read_text() == "two"
 
 
+def test_many_changes_in_a_short_time_keep_at_most_two_old_sets(
+    tmp_path: Path,
+) -> None:
+    for turn in range(10):
+        write_set(tmp_path, {"brief.md": str(turn)})
+        assert len(_sets(tmp_path)) <= 1 + metadata.MAX_OLD_SETS
+    assert (tmp_path / "brief.md").read_text() == "9"
+
+
 # --------------------------------------------------------------- the device
 
 
@@ -609,7 +648,7 @@ async def test_the_check_skips_an_agent_that_is_off(env: Env) -> None:
     await wait_until(lambda: _status(env, agent.id) == "Stopped")
     agent = await env.h.agents.get(agent.id)
     await _update(env, agent, operator_instructions="New.")
-    await env.machine.check_metadata()
+    await _check(env)
     # The files are new before the next start.
     await env.h.agents.set_enabled(agent.id, True)
     await wait_until(lambda: _status(env, agent.id) == "Running")

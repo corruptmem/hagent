@@ -316,7 +316,9 @@ from AG-UI to the interfaces of sections 5.7, 5.10 and 5.11:
   channel reserves `chat_max_output_tokens` for it.
 - The instructions are `/etc/hagent-agent/instructions.md` (the agent can
   change them), then the brief `/hagent/brief.md` and the skills of
-  `/hagent/skills/` (section 3.6). The agent reads them at each run. The
+  `/hagent/skills/` (section 3.6). The agent reads them at each run
+  (TASK-210.19; before it, the agent takes the operator instructions of
+  `GET /self`). The
   instructions describe only routes and port modes that exist. The `ui`
   and `api` port modes stay out of them until TASK-210.6 builds them.
 - The tool `shell` runs one command with `bash -lc` as root. The time
@@ -459,8 +461,8 @@ skills and the trigger data are text that the agent gets in any case.
   directory and cannot mount it again as writable. The allowlist of the
   outer shell refuses each other source, path or mode.
 - A machine of an earlier app version gets the device when the app starts.
-  Incus adds a disk device to a machine that runs, so no restart is
-  needed. A revert brings back the devices of the version, so the app
+  Incus adds a disk device to a machine that runs, so the design needs no
+  restart. TASK-210.21 tested this step only on a fake Incus API. A revert brings back the devices of the version, so the app
   sets the device again after each revert.
 - The app removes the host directory with the agent.
 
@@ -468,9 +470,10 @@ skills and the trigger data are text that the agent gets in any case.
 directory `.gen-<random>` next to the old set. Then it replaces the symlink
 `.data` with an atomic rename. Each name of the table is a symlink through
 `.data`. So a reader sees a whole file, and all names change to the new
-set at the same time. The app keeps the old set for at least 30 s, so a
-reader that walks through a directory can finish. The app then removes the
-old set at its next check.
+set at the same time. The old set stays for at least 30 s, so a reader
+that walks through a directory can finish. The app then removes it at its
+next check. The app keeps at most two old sets. So many changes in a short
+time can remove an old set earlier, and they cannot fill the disk.
 
 **Refresh.** The app checks the sources and writes a new set only when one
 changed:
@@ -482,8 +485,8 @@ changed:
 | The machine starts | Before the start |
 
 - The 60 s come from a check that the app makes for each agent that is on.
-  The check waits for an Incus operation of the same machine, for example
-  a revert. The bound then starts at the end of that operation.
+  The check skips an agent while an Incus operation of its machine runs,
+  for example a revert. The bound then starts at the end of that operation.
 - The `request_decision` item of a harness request (section 5.10) can reach
   the agent before the files change. The channel applies the new scope at
   once, and the item holds the granted part.
