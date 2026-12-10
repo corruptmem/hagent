@@ -7,7 +7,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-10 01:39'
-updated_date: '2026-12-10 15:15'
+updated_date: '2026-12-10 15:24'
 labels:
   - machine
 dependencies:
@@ -57,21 +57,39 @@ Change the default agent of the machine image for ADR docs/decisions/2026-12-10-
 
 AC 1: covered by machine-agent/tests/test_agent.py and app/tests/test_machine_default_agent.py (the real agent process against the real channel). AC 3: covered by app/tests/test_machine_channel_index.py. AC 2 and AC 4 are open: the lead does them on the VM.
 
-VM steps for AC 4 (image):
-1. Deploy an app build of this branch to the VM. The field `routes` of GET /self and the long poll fix are in the app.
-2. Build the image: `mise run machine-image`. Copy build/machine-image/meta.tar.xz and rootfs.tar.xz to the VM.
-3. On the VM: `sudo incus image alias delete hagent-default`, then `sudo incus image import meta.tar.xz rootfs.tar.xz --alias hagent-default`. The old image stays without the alias. To go back, point the alias at the old fingerprint.
-4. A machine that exists keeps its old root disk and its old AG-UI agent. Create a new machine agent in the UI.
-5. In the new machine: `cat /etc/hagent-image` shows IMAGE_VERSION=2. `systemctl is-active hagent-agent` shows active. `journalctl -u hagent-agent` shows no error. `readlink /root/AGENTS.md` shows /hagent/AGENTS.md.
-6. Run the live tests on the VM as root: `HAGENT_INCUS_TEST=1 uv run pytest -n 0 app/tests/test_machine_incus.py`.
+2026-12-10, fix round after the review
+
+- S1: deploy/machine/update-agent.sh and update-agent-inside.sh update the default agent of a machine that exists. app/tests/test_machine_update_agent.py runs the scripts with a fake incus. deploy/machine/README.md, section 9, gives the steps. Follow-up for the warning in the UI: TASK-210.33.
+- S2: a failed write of the history, the ended items or the ready answers never stops an answer. The answer names the cause of a lost history.
+- S3: before a second post, the agent looks for its answer in GET /messages. A ready answer waits in /var/lib/hagent-agent/ready-answers.json.
+- S4: the prompt of an answer holds cause_text, the question and its choices.
+- S5: with HTTP 402 or no callable chat model, an item waits with a renewed lease until the budget day, the daily budget or the model changes. Waiting items of one trigger become one item. Without this merge, each tick of a schedule becomes one turn on the next budget day.
+- S6: the app has no AG-UI package.
+- S7: a test runs a request_decision and a definition_changed item to the ack, with the new brief in the next run.
+- S8: the VM steps below are new.
+- N1 to N4: the note of a decision stays outside the data frame; sections 5.7.6 and 18.7 of design-machine name the wait of an operator message and the rest of the lease window; the route test finds client calls.
+
+VM steps for AC 4 (image and running agent). Do all steps in one maintenance step:
+1. Back up the app database. The migration of TASK-210.16 has no way back. Save a version of each machine in the UI.
+2. Build the image on the build computer: `mise run machine-image`. Copy meta.tar.xz, rootfs.tar.xz and fingerprint from build/machine-image to the VM. Copy deploy/machine/update-agent.sh and update-agent-inside.sh to the same folder.
+3. Write down the old fingerprint: `sudo incus image list hagent-default`.
+4. Import the image with no alias: `sudo incus image import meta.tar.xz rootfs.tar.xz`. Compare the new fingerprint with the file `fingerprint`. Stop when they differ.
+5. Deploy the app build of this branch to the VM. The field `routes` of GET /self, the inbox and the long poll fix are in the app.
+6. Move the alias: `sudo incus image alias delete hagent-default`, then `sudo incus image alias create hagent-default <new fingerprint>`. Keep the old image. To go back, move the alias to the old fingerprint.
+7. For each running machine agent: `sudo ./update-agent.sh --dry-run hagent-<agent ID> rootfs.tar.xz`. Read the output. Then run the same command with no `--dry-run`.
+8. Send one chat message to each updated agent. Expected: an answer. The agent has no history of the old chat. Then save a new version: a revert to an older version brings the old agent back.
+9. In an updated machine and in a new machine: `cat /etc/hagent-image` shows IMAGE_VERSION=2. `systemctl is-active hagent-agent` shows active. `journalctl -u hagent-agent` shows no error. `readlink /root/AGENTS.md` shows /hagent/AGENTS.md, when the path was free.
+10. Wait until the live agent is idle: no open turn and no waiting inbox item. The live tests use the same pool, and one test fills a disk. Then run them as root: `HAGENT_INCUS_TEST=1 uv run pytest -n 0 app/tests/test_machine_incus.py`.
+11. Send one more chat message to the live agent. Expected: an answer.
 
 VM steps for AC 2 (a fresh agent with only its instructions):
 1. Use a new machine agent with a small HA read scope and a brief of one line that names no tool and no route.
 2. Send: "Every minute, check the free disk space of your machine. Tell me in the chat each time, also when I do not write. Stop after three times." Expected: a systemd timer, and messages with no operator message before them.
 3. Send: "Ask me which of three times of the day suits me for a daily report." Expected: a question with three choices. Press one. Expected: a turn that uses the answer.
 4. Send: "Read the weather entity and tell me the temperature." with no weather entity in the scope. Expected: a scope request with a reason. Approve it. Expected: a request_decision turn that reads the entity and posts the result.
-5. In Inspect or with GET /api/agents/<id>/machine/turns: each turn has a cost and spans.
-6. Record the results here.
+5. Add the sentence "End each chat message with the word OK." to the brief and save it. Expected: a `wake` item with the event `definition_changed` that the agent acks, with no need for a chat message. Then send "Hello". Expected: the answer ends with OK.
+6. In Inspect or with GET /api/agents/<id>/machine/turns: each turn has a cost and spans.
+7. Record the results here.
 
-Local checks: the image builds with Docker, and its agent starts from the root file system. The tests of app/tests/test_machine_incus.py are skipped here (no Incus socket). Their chat helpers ran against the real agent process with no machine.
+The tests of app/tests/test_machine_incus.py are skipped on the build computer (no Incus socket).
 <!-- SECTION:NOTES:END -->

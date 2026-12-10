@@ -344,6 +344,10 @@ functions:
 | `request_ha_scope(reason, *, read=(), control=(), services=()) -> Request` | `POST /requests` |
 | `trace_context(item)` | a context manager that makes the trace context of the item current, so OTel spans and channel calls carry it |
 
+`Channel` has two more calls. `messages(after, limit)` reads a page of the
+chat. `reply_to(item_id)` finds the final message that answers an inbox
+item.
+
 Each function sends the current trace context as `traceparent`. The
 library raises `ChannelError` with the hagent code of section 4.
 
@@ -1266,8 +1270,9 @@ Routes:
   request with `wait` above 0. One agent has at most 4 waiting reads
   (`rate_limited`). The wait ends within 1 s when the reader closes its
   connection, or when the app stops the channel. A read with no reader
-  leases nothing. So an item never waits for the lease of a reader that is
-  gone.
+  leases nothing. So an item almost never waits for the lease of a reader
+  that is gone. The exception is a reader that leaves during the database
+  call of its lease: the item then comes back at the end of the lease.
 - `lease` is 30 to 3600 seconds, default 600. A long turn renews its
   lease with `POST /inbox/<id>/lease`.
 - `queued` counts the items that wait after this read. `dropped` counts
@@ -3146,16 +3151,40 @@ option for each one:
 
 - **Two lanes.** The items of the chat run one after the other and share one
   history. An invocation has a deadline, so it runs beside them, and it does
-  not see the chat history. The agent holds at most 8 items.
+  not see the chat history. The agent holds at most 8 items. So an operator
+  message waits for the end of a running trigger or wake turn. The limit of
+  one turn is 2 hours, so the wait can be that long.
 - **Leases.** A lease is 120 s. The agent renews each lease every 30 s. At a
   stop, it sets the leases to 30 s, so the items come back soon.
 - **No second answer.** The agent posts the answer, writes the item ID to
   `/var/lib/hagent-agent/ended-items.json`, then acks the item. When the ack
-  gets lost, the item comes back and the agent only acks it. A crash between
-  the post and the write can still give a second answer.
+  gets lost, the item comes back and the agent only acks it. When a post
+  gets no response, or when an item comes a second time, the agent first
+  looks in `GET /messages` for a final message with this `in_reply_to`.
+- **Ready answers.** The agent writes a finished answer to
+  `/var/lib/hagent-agent/ready-answers.json` before it posts it. After a long
+  outage of the app, the next attempt only posts this answer. The turn does
+  not run again.
+- **Full disk.** A failed write of the history or of the two files above
+  never stops an answer. When the history does not save, the answer has a
+  line with the cause, and the next turn does not know this one. The process
+  still has the ended items and the ready answers in its memory.
+- **No budget or no model.** HTTP 402 and a chat model that is not callable
+  stop each model call. An operator message gets an answer with the cause.
+  Each other item of the chat waits in the agent. The agent renews its lease,
+  so the wait costs no attempt. It reads `GET /self` every 30 s. The items
+  go on when the budget day, the daily budget or the chat model changes. A
+  restart of the agent gives the items back and costs one attempt. Two
+  waiting items of the same trigger become one, as in the queue of the app
+  (section 5.7.6). An HTTP 402 of the provider also waits for such a change,
+  at most until the next budget day.
+- **Question of an answer.** The prompt of an `answer` item holds the
+  `cause_text`, the question and its choices. The agent reads the question
+  with `GET /messages/<id>`, because the history does not always hold it.
 - **Failure.** An operator message always gets an answer. After a failure,
-  the answer names the cause, and the item is acked. Each other item goes
-  back with a lease of 600 s. After 5 attempts the app marks it as `failed`.
+  the answer names the cause, and the item is acked. After another failure
+  than a missing budget or model, each other item goes back with a lease of
+  600 s. After 5 attempts the app marks it as `failed`.
   So a failure that repeats does not fill the chat. A failed invocation
   gets no result, and its deadline ends it.
 - **Text of a run.** For an operator message, the answer is the whole text
@@ -3175,7 +3204,8 @@ option for each one:
   `skills.json`, no skill is trusted.
 - **Data of other sources.** The prompt puts the data of triggers, peers,
   wakes and invocations into a `<data>` frame as JSON, with no `<` in it. So
-  no text in the data can close the frame.
+  no text in the data can close the frame. The note of the operator on a
+  scope decision stays outside the frame, because it is text of the operator.
 - **Packages.** The image has `pydantic-ai-harness` 0.80.0 for the skills
   and the history bound. Version 0.79.0 needs Pydantic AI 2.79.0.
 - **Stop of the app.** An agent always has a long poll open. Before this
@@ -3183,3 +3213,7 @@ option for each one:
   the new rule.
 - **Image version.** The image version is 2. A machine keeps the root disk
   of its create, so a new image does not change a machine that exists.
+  `deploy/machine/update-agent.sh` puts the new agent into such a machine.
+  Without the update, the old agent reads no inbox, so the operator gets no
+  answer and no error. `deploy/machine/README.md`, section 9, gives the
+  steps.

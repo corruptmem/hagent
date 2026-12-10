@@ -87,8 +87,21 @@ The btrfs quota counts the shared data of the image. Set
 `machine.image_size_mib` to at least the unpacked size of the image (363
 MiB for version 1; the default is 512).
 
-A new image version gets the same alias. Delete the old image first, or
-move the alias. Machines that exist keep their root file system.
+A new image version gets the same alias. Import it with no alias, compare
+the fingerprint, and then move the alias. So a failed import never leaves the
+app without an image:
+
+```sh
+sudo incus image list hagent-default          # write down the old fingerprint
+sudo incus image import meta.tar.xz rootfs.tar.xz
+cat fingerprint                               # must be the new fingerprint
+sudo incus image alias delete hagent-default
+sudo incus image alias create hagent-default <new fingerprint>
+```
+
+Keep the old image until the new one works. To go back, move the alias to the
+old fingerprint. Machines that exist keep their root file system. Section 9
+updates the default agent in them.
 
 ## 4. Make the machine directory
 
@@ -265,3 +278,60 @@ sudo HAGENT_INCUS_TEST=1 .venv/bin/python -m pytest app/tests/test_machine_incus
 ```
 
 They use the name prefix `h210t-` and remove their machine at the end.
+
+## 9. Update the default agent of a machine that exists
+
+A machine keeps the root file system of its create. An app update can need a
+newer default agent. The agent of image version 1 does not read the inbox.
+With an app that has no AG-UI, it gives no answer and shows no error. So
+update each machine of image version 1 in the same maintenance step as the
+app.
+
+`update-agent.sh` puts the default agent of a new image into one machine. It
+runs on the sandbox host and uses only `incus`, `xz` and `tar`. Copy
+`update-agent.sh`, `update-agent-inside.sh` and the `rootfs.tar.xz` of the
+image build to one folder on the host.
+
+1. Back up the app database. A migration of the app update has no way back.
+2. Save a version of each machine in the UI. The script refuses a machine
+   with no saved version.
+3. Update the app.
+4. Check each machine with no change:
+
+   ```sh
+   sudo ./update-agent.sh --dry-run hagent-<agent ID> rootfs.tar.xz
+   ```
+
+5. Update each machine:
+
+   ```sh
+   sudo ./update-agent.sh hagent-<agent ID> rootfs.tar.xz
+   ```
+
+6. Send a chat message to the agent as a check.
+7. Save a new version of the machine. A revert to an older version brings the
+   old agent back. Run the script again after such a revert.
+
+What the script changes in the machine:
+
+| Path | Change |
+|---|---|
+| `/usr/local/lib/hagent-agent` | The tree of the new image replaces it. |
+| `/etc/hagent-agent/instructions.md` | The new file replaces it. |
+| `/etc/default/hagent-agent` | The new file, with the values of the machine (for example `HAGENT_AGENT_MODEL`). `HAGENT_AGENT_PORT` goes. |
+| `/etc/systemd/system/hagent-agent.service` | The new file replaces it. |
+| `/root/AGENTS.md` | A link to `/hagent/AGENTS.md`, when the path is free. |
+| `/etc/hagent-image` | `IMAGE_VERSION` gets the new version, as the last step. |
+
+- The old instructions, settings and unit stay in
+  `/etc/hagent-agent/before-image-<version>/`. The agent can have changed
+  them. Move a change that you want to keep into the brief of the agent.
+- The new agent starts with an empty chat history. The old history files stay
+  in `/var/lib/hagent-agent/threads/`, but the new agent does not read them.
+  The chat in the UI does not change.
+- The script stops the agent for some seconds. A turn that runs then stops.
+- Before the stop, the script runs the new agent code once in the machine. It
+  stops when the code does not start or the app has no inbox.
+- A second run on an updated machine changes nothing. After a failure, run
+  the script again.
+- `--project <name>` names another Incus project than `default`.
