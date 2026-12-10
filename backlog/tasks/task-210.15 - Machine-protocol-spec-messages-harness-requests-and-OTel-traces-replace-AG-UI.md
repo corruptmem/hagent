@@ -6,6 +6,7 @@ title: >-
 status: To Do
 assignee: []
 created_date: '2026-12-10 01:38'
+updated_date: '2026-12-10 01:41'
 labels:
   - machine
   - docs
@@ -27,3 +28,9 @@ Rewrite docs/design-machine.md for ADR docs/decisions/2026-12-10-split-the-machi
 - [ ] #2 No section of docs/design-machine.md describes AG-UI as the chat protocol; the agui and mcp port modes are removed or marked as removed
 - [ ] #3 The operator accepts the spec
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+2026-12-10 operator design decision (design canvas, Machine agent – Chat): the chat shows no reasoning and no tool-call groups. Between outputs it shows one line per step: a short summary that the agent supplies (for example 'Read sensor data from Home Assistant'). On hover the line shows an icon that opens the trace with the full telemetry of that step. So the message interface needs a step/activity item with an agent-written summary, linked to its OTel trace or span ID.
+<!-- SECTION:NOTES:END -->
