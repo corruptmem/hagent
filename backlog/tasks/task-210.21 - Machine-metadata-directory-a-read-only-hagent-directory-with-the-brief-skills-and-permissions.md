@@ -7,7 +7,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-10 02:50'
-updated_date: '2026-12-10 11:13'
+updated_date: '2026-12-10 12:09'
 labels:
   - machine
 dependencies: []
@@ -24,9 +24,58 @@ The operator decided on 2026-12-10 that the app gives a machine agent all of its
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 docs/design-machine.md describes the directory, each file and its format, and when the app refreshes it
+- [x] #1 docs/design-machine.md describes the directory, each file and its format, and when the app refreshes it
 - [ ] #2 The machine sees /hagent read-only; a write from the machine fails (test)
-- [ ] #3 A change of the brief, skills or scope in the definition shows in /hagent without a restart of the agent, within the refresh bound that the spec gives (test)
-- [ ] #4 The default AGENTS.md of a new machine agent points at /hagent and says nothing else that the files already say
+- [x] #3 A change of the brief, skills or scope in the definition shows in /hagent without a restart of the agent, within the refresh bound that the spec gives (test)
+- [x] #4 The default AGENTS.md of a new machine agent points at /hagent and says nothing else that the files already say
 - [ ] #5 The default agent of the image reads its brief and skills from /hagent (manual check on the VM, recorded in the notes)
 <!-- AC:END -->
+
+## Implementation Plan
+
+<!-- SECTION:PLAN:BEGIN -->
+1. Update docs/design-machine.md first: section 3.2 (device and path), a new section 3.6 (each file, its format, the refresh bounds), sections 5.9 and 6.
+2. Add the disk device hagent-meta: source <root_dir>/meta/<machine>, path /hagent, read-only. Add an exact check to the allowlist. A create needs the device. A machine that exists gets it at its next converge. A revert sets it again. A delete removes the host folder.
+3. Add machine/metadata.py: collect the files from the definition, the skill store, the trigger table and the output tables with an explicit list of fields. Write one complete set into a new folder and swap one symlink. Cap the size of the skills.
+4. Write the set before the machine starts and before the definition_changed wake. A sweep each 60 s covers sources outside the definition.
+5. Show the definition field skills for machine agents, with a probe.
+6. Tests on the fake Incus and one test on a real Incus socket that skips without one.
+7. CHANGELOG fragment, deploy README, report.
+<!-- SECTION:PLAN:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Built the metadata directory /hagent.
+- The outer shell adds the read-only disk device hagent-meta to each machine. The source is <root_dir>/meta/<machine>. The allowlist refuses each other source, path or mode. A machine of an earlier app version gets the device at the app start, with no restart. A revert sets it again.
+- machine/metadata.py writes AGENTS.md, brief.md, skills/, skills.json, permissions.json, subscriptions.json, outputs.json and budget.json. It writes a full set into a new folder and swaps one symlink.
+- The app writes the files before the definition_changed wake and before each start. A check each 60 s covers skills, triggers, outputs, peer names and the default budget.
+- The attached skills are the definition field skills (the skill store of the app). The definition view of a machine agent now shows this field.
+- Limits: 8 MiB for all skills of one agent, 1 MiB for each JSON file.
+- Open: no Incus socket exists on the build host. The write test for AC 2 (test_machine_incus.py, test_the_metadata_directory_is_read_only_and_updates_in_place) skipped. Run it on the VM.
+- Open: AC 5. The default agent does not read /hagent yet. TASK-210.19 changes the agent and the image.
+
+Second step: the app keeps at most two old sets of files. The check of each minute skips an agent whose lock is held, so one long Incus operation does not delay the other agents. AC 2 stays open until the real Incus test passes on the VM. The tests of AC 3 and AC 4 pass (test_machine_metadata.py, test_machine_requests.py).
+
+Fix round after the review (2026-12-10):
+- S1: a cancel of an invocation waits for the write of the files (run_to_end). The lock of the agent stays held until the write ends. Each check compares the target of .data with the set that the app wrote last, and repairs a difference.
+- S2: a file or a symlink at /hagent does not stop the machine. A refused hot-add gives a log error, and the machine runs on. When a start with the device fails, the app removes the device hagent-meta and starts the machine once more. It logs an error that names /hagent. Spec 3.6 states this rule.
+- N1: spec 3.6 says that the wake can come before the new files after a failed write.
+- N2: a revert and a failed revert write the files again before the start.
+- N3: the app checks the mount once for each app start and once after each restore.
+- N4: the app replaces a lone surrogate (half of a Unicode pair) with U+FFFD in the JSON files, the brief and the skills.
+- N5, N6: the test asserts the skip. The long line of the spec is wrapped.
+- deploy/machine/README.md warns: never put a secret in a brief.
+
+Lead checks on the VM. This host has no Incus socket, so the Incus tests skipped here:
+1. Run app/tests/test_machine_incus.py with HAGENT_INCUS_TEST=1 as root. Add -s to see the result of each hot-add and of the unmount.
+   - test_the_metadata_directory_is_read_only_and_updates_in_place proves AC 2.
+   - test_a_running_machine_gets_the_metadata_directory proves the hot-add with no restart.
+   - test_a_file_at_hagent_before_the_hot_add_does_not_stop_the_machine covers a file and a symlink at /hagent before the hot-add.
+   - test_a_file_at_hagent_after_an_unmount_does_not_stop_the_machine covers umount /hagent by root in the machine, then a file there.
+2. Upgrade the app with a machine that runs. Look for the log line 'added /hagent to the machine of agent'. Check that the machine did not restart.
+3. Put a file at /hagent in a machine with no device, then start the app. Check the log error 'cannot add /hagent to the machine of agent'. Stop and start the agent. The machine must run.
+4. Run umount /hagent as root in a machine and put a file there. Stop and start the agent. The machine must run. If the start with the device failed, the log shows 'started without /hagent'.
+5. Change the brief. /hagent/brief.md shows the new text in at most 60 s with no restart.
+6. AC 5 after TASK-210.19: the default agent reads its brief and its skills from /hagent.
+<!-- SECTION:NOTES:END -->

@@ -154,6 +154,8 @@ MACHINE_SHOWN_FIELDS = (
     "inputs.entities",
     "inputs.devices",
     "outputs",
+    # The attached skills go into ``/hagent/skills`` (TASK-210.21).
+    "skills",
     # The peer checks read the limits of the receiver. ``peers.send_to``
     # stays hidden: the machine cannot send to a peer yet (no ``/a2a``).
     "peers.accept_from",

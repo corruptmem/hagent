@@ -47,6 +47,7 @@ from hagent_app.machine.inbox import Inbox, InboxError
 from hagent_app.machine.incus import IncusClient, IncusError
 from hagent_app.machine.lifecycle import Machines
 from hagent_app.machine.messages import MessageError, Messages, PinHooks
+from hagent_app.machine.metadata import Metadata
 from hagent_app.machine.options import Options, OptionsError
 from hagent_app.machine.origins import SandboxOrigins
 from hagent_app.machine.requests import Requests
@@ -63,6 +64,7 @@ if TYPE_CHECKING:
     from hagent_app.http.events import ChangeEvents
     from hagent_app.providers import ProvidersComponent
     from hagent_app.providers.relay import ModelRelay
+    from hagent_app.skills.service import SkillLibrary
     from hagent_app.tools.component import ToolsComponent
     from hagent_app.tools.executor import ToolExecutor
 
@@ -78,6 +80,9 @@ VERSION_TICK_SECONDS = 3600.0
 # The upkeep of the inbox and the messages: deadlines, failed items, idle
 # drafts and expired questions (TASK-210.16).
 UPKEEP_SECONDS = 5.0
+# The check of the sources of ``/hagent`` that change with no new definition
+# version, for example a skill (design-machine section 3.6).
+METADATA_SECONDS = 60.0
 # The prune of unused and orphaned attachments.
 FILE_PRUNE_SECONDS = 3600.0
 FILES_DIR = "machine-files"
@@ -92,11 +97,12 @@ class MachineComponent:
     ``default_budget`` reads the setting for ``GET /self``. ``providers``
     serves the model paths, the model list of ``GET /self`` and the budget
     spend; ``tools`` serves the HA paths (TASK-210.4). Without them, those
-    paths answer that the service does not run."""
+    paths answer that the service does not run. ``skills`` gives the skill
+    library for ``/hagent`` (TASK-210.21)."""
 
     name = "machine"
 
-    def __init__(
+    def __init__(  # noqa: PLR0913 - the components that the shell uses
         self,
         harnesses: HarnessRuntimes,
         *,
@@ -104,9 +110,12 @@ class MachineComponent:
         providers: ProvidersComponent | None = None,
         tools: ToolsComponent | None = None,
         events: ChangeEvents | None = None,
+        skills: Callable[[], SkillLibrary | None] = lambda: None,
     ) -> None:
         self._harnesses = harnesses
         self._events = events
+        self._skills = skills
+        self._metadata: Metadata | None = None
         self.endpoints: Endpoints | None = None
         self.inbox: Inbox | None = None
         self.messages: Messages | None = None
@@ -147,6 +156,7 @@ class MachineComponent:
         config = machine_config(ctx.config)
         self._config = config
         self._reader = AgentReader(ctx.db)
+        self._metadata = Metadata(ctx.db, self._reader, self._skills, self._daily_usd)
         self._incus = IncusClient(config)
         self.machines = Machines(config, self._incus)
         self.ha = HAGateway(
@@ -189,6 +199,7 @@ class MachineComponent:
             agent_on=self._agent_on,
             wake=self._wake_reverted,
             reforward=self._reforward,
+            refresh=self._refresh_metadata,
         )
         self.channel = ChannelServer(
             self._facts,
@@ -234,6 +245,7 @@ class MachineComponent:
             asyncio.create_task(self._qgroup_watch(), name="machine-qgroup"),
             asyncio.create_task(self._version_upkeep(), name="machine-versions"),
             asyncio.create_task(self._inbox_upkeep(), name="machine-inbox"),
+            asyncio.create_task(self._metadata_upkeep(), name="machine-metadata"),
         ]
         _LOG.info("the machine harness is bound (pool %s)", config.pool)
 
@@ -527,9 +539,68 @@ class MachineComponent:
     def _agent_lock(self, agent_id: str) -> asyncio.Lock:
         return self._agent_locks.setdefault(agent_id, asyncio.Lock())
 
+    def _daily_usd(self, definition: AgentDefinition) -> float | None:
+        """The daily budget: of the definition, else of the settings."""
+        daily = definition.budget.daily_usd
+        if daily is None and self._default_budget is not None:
+            return self._default_budget()
+        return daily
+
+    async def _refresh_metadata(self, agent_id: str) -> None:
+        """Make the files of ``/hagent`` match the agent (section 3.6). The
+        caller holds the lock of the agent. An error keeps the old files,
+        and the next check tries again: the machine runs in any case."""
+        if self._metadata is None or self._reader is None:
+            return
+        try:
+            agent = await self._reader.get(agent_id)
+            if agent is None or not MACHINE.owns(agent.definition):
+                return
+            folder = self._machines().prepare_metadata(agent_id)
+            await self._metadata.refresh(agent, folder)
+        except Exception:
+            _LOG.exception("cannot write the metadata files of agent %s", agent_id)
+
+    async def _mount_metadata(self, agent_id: str) -> None:
+        try:
+            if await self._machines().mount_metadata(agent_id):
+                _LOG.info("added /hagent to the machine of agent %s", agent_id)
+        except Exception:
+            _LOG.exception("cannot add /hagent to the machine of agent %s", agent_id)
+
+    async def _metadata_upkeep(self) -> None:
+        """Check the files of each agent that is on, every
+        ``METADATA_SECONDS``."""
+        while True:
+            await asyncio.sleep(METADATA_SECONDS)
+            await self.check_metadata()
+
+    async def check_metadata(self) -> None:
+        """One check of ``_metadata_upkeep``. It skips an agent with a held
+        lock: a long Incus operation of one machine must not delay the
+        others. The next check sees that agent again."""
+        if self._reader is None:
+            return
+        try:
+            agents = await self._reader.list_agents()
+        except Exception:
+            _LOG.exception("the metadata check cannot list the agents")
+            return
+
+        for agent in agents:
+            if not agent.enabled or not MACHINE.owns(agent.definition):
+                continue
+            lock = self._agent_lock(agent.id)
+            if lock.locked():
+                continue
+            async with lock:
+                await self._refresh_metadata(agent.id)
+
     async def _run_machine(self, agent_id: str) -> None:
         machines = self._machines()
+        await self._refresh_metadata(agent_id)
         await machines.provision(agent_id)
+        await self._mount_metadata(agent_id)
         await self._open_channel(agent_id)
         retired = await machines.drop_retired_ports(agent_id)
         if retired:
@@ -552,7 +623,10 @@ class MachineComponent:
         # for the next agent (TASK-210.5).
         if self.origins is not None:
             await self.origins.close(agent_id)
-        await self._machines().remove(agent_id)
+        machines = self._machines()
+        await machines.remove(agent_id)
+        if self._metadata is not None:
+            self._metadata.forget(Path(machines.paths(agent_id).meta_dir))
 
     async def _reconcile(self, managed: dict[str, str]) -> None:
         """At start, converge each machine agent and each machine of the
@@ -679,9 +753,7 @@ class MachineComponent:
         if agent is None or not MACHINE.owns(agent.definition):
             return None
         definition = agent.definition
-        daily = definition.budget.daily_usd
-        if daily is None and self._default_budget is not None:
-            daily = self._default_budget()
+        daily = self._daily_usd(definition)
         config = self._config
         machines = self._machines()
         chat = self._chat_model(agent_id, definition)
