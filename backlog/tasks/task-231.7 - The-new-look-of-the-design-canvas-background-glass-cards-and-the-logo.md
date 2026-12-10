@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-10 22:10'
-updated_date: '2026-12-10 23:37'
+updated_date: '2026-12-10 23:45'
 labels:
   - frontend
 dependencies: []
@@ -51,4 +51,6 @@ Scroll of a chat of 300 turns, 4 times CPU slowdown, 6 alternating runs: median 
 The dim greys of the boards are below 4.5:1, so the muted text is lighter than on the boards. Fields keep the 3:1 border.
 No sign-in page exists. The start page is the agents list.
 npm run check passes. The six structure tests pass.
+
+Correction of the two measurements above. Paint: the background layer has at most 1 paint with 0, 60 and 240 scroll steps, on four screens. The start of the recorder causes that paint, not the scroll. In the chat, the layer of the transcript paints during a scroll, not the background. Contrast: the script measured 36 views. It skips disabled controls and takes the 4th percentile of the pixels. It could not hide two texts, and a separate measurement gives these values: Reply 7.2 dark and 7.5 light, the moving text of a running step 6.2 dark and 5.5 light at its dimmest colour.
 <!-- SECTION:NOTES:END -->
