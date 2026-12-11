@@ -133,10 +133,10 @@ in `agents/store.py`. Two places call it:
    another type uses that model.
 
 Before step 6, a change back to the old model costs nothing for the texts
-that still have their old vector. When the operator turns vector search
-off, the app keeps the vectors of each model that the operator chose since
-the last complete index. It deletes them when each text has a vector of
-another model.
+that still have their old vector. When the operator turns vector search off,
+the app keeps the vectors of each model that the operator chose since the
+last complete index. It deletes them when each text has a vector of another
+model.
 
 If a key goes away later, the type falls back to keyword search. Its status
 gives the reason. The app loses no vector.

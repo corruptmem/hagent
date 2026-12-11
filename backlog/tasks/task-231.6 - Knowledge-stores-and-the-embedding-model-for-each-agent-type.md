@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-10 06:16'
-updated_date: '2026-12-11 00:25'
+updated_date: '2026-12-11 01:56'
 labels:
   - app
   - knowledge
@@ -108,4 +108,10 @@ Fix round after the review (2026-12-11). Fixed S1 to S7, N2, N3 (document), N5 a
 - A stored limit of 0 turns vector search off. The app logs the removed limit one time.
 - One PATCH changes the type and the other fields of a store in one transaction.
 - Measurement: 100,000 passages, 50,000 records, 100,000 tool calls, 867 MiB. Migration 13.6 s, WAL 876 MiB, revert 7.7 s.
+
+Second fix round (2026-12-11). Fixed F1, F2, F3, F7, F9 and F10. F4 and F8 stay open for the lead. F5 and F6 are known limits in the ADR.
+- Only a failed try that cost money makes the wait longer.
+- The last query of the model in use decides the search mode in the status.
+- The old vectors stay until each text has a vector of the new model. The estimate and the status name the agents with no budget.
+- The first start applies the rule for 0 to the option installation_daily_budget_usd, but not in a new install.
 <!-- SECTION:NOTES:END -->
