@@ -43,7 +43,7 @@ from pydantic_ai.providers.openai import OpenAIProvider
 StartEnv = Callable[..., Awaitable[ProvidersEnv]]
 AGENT = "m" * 32
 URL = "http://127.0.0.1:3180"
-KEYS = (OPENAI_KEY, OPENROUTER_KEY, "sk-ant-test-SENTINEL-0003")
+KEYS = (OPENAI_KEY, OPENROUTER_KEY, "sk-ant-test-SENTINEL-KEY3")
 
 
 @pytest.fixture(autouse=True, params=["app", "worker"])

@@ -351,8 +351,10 @@ def openrouter_alpha(path: str) -> str:
     return f"openrouter.test/api/alpha{path}"
 
 
-OPENAI_KEY = "sk-test-openai-SENTINEL-0001"
-OPENROUTER_KEY = "sk-or-test-SENTINEL-0002"
+# The last four characters are not hex digits: a test looks for them in text
+# that can hold a random hex ID.
+OPENAI_KEY = "sk-test-openai-SENTINEL-KEY1"
+OPENROUTER_KEY = "sk-or-test-SENTINEL-KEY2"
 
 
 def provider_options(**extra: Any) -> dict[str, Any]:

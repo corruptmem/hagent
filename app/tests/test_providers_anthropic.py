@@ -46,7 +46,7 @@ from pydantic_ai.messages import (
 )
 from pydantic_ai.models import ModelRequestContext, ModelRequestParameters
 
-KEY = "sk-ant-test-SENTINEL-0003"
+KEY = "sk-ant-test-SENTINEL-KEY3"
 MODEL = "claude-opus-5-5"
 MESSAGES = "/v1/messages"
 COMPACTION_BETA = "compact-2026-09-04"
