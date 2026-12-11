@@ -11,7 +11,6 @@ const ok = (body: unknown) => ({ status: 200, body });
 const DEFAULTS: SettingValues = {
   daily_budget_usd: 5,
   agent_daily_budget_usd: 0.5,
-  no_agent_daily_budget_usd: 4,
   // Not 5: the help text of the harness budget shows "Default: 5.".
   low_credit_threshold_usd: 7,
   price_overrides: {},
@@ -92,10 +91,17 @@ function settingsApi(
     const special = extra(call);
     if (special) return special as { status: number; body: unknown };
     if (call.method === "GET" && call.path === "/api/settings") return ok(data);
-    if (call.method === "GET" && call.path === "/api/knowledge/settings")
+    if (
+      call.method === "GET" &&
+      call.path.startsWith("/api/knowledge/settings/")
+    )
       return ok({ embedding: null });
     if (call.method === "GET" && call.path.startsWith("/api/knowledge/status"))
-      return ok({ search_mode: "keyword", pending_embeddings: 0 });
+      return ok({
+        search_mode: "keyword",
+        search_embedding: null,
+        pending_embeddings: 0,
+      });
     if (call.method === "GET" && call.path === "/api/ha/users")
       return ok({ source: null, reason: "test", users: [] });
     return undefined;
@@ -192,6 +198,40 @@ describe("settings defaults", () => {
         path: "/api/settings/reset",
         body: { api_keys: true },
       });
+    });
+  });
+
+  it("turns off the vector search of the selected agent type only", async () => {
+    const api = settingsApi(makeSettings(), (call) => {
+      if (call.path === "/api/settings/reset")
+        return (call.body as { preview?: boolean }).preview
+          ? ok({ preview: true, changes: [], api_keys: [] })
+          : ok(makeSettings());
+      if (call.path.startsWith("/api/knowledge/settings/"))
+        return ok({
+          embedding:
+            call.method === "PUT"
+              ? null
+              : { provider: "openai", model: "text-embedding-3-small" },
+        });
+      return undefined;
+    });
+    await openSettings("general", "appearance");
+    await userEvent.click(
+      screen.getByRole("button", { name: "Reset all settings" }),
+    );
+    const box = screen.getByRole("dialog", { name: "Reset all settings" });
+    await within(box).findByLabelText(/vector search of Pipeline agents/);
+    await userEvent.click(
+      within(box).getByLabelText(/vector search of Code agents/),
+    );
+    await userEvent.click(
+      within(box).getByRole("button", { name: "Reset all" }),
+    );
+    await waitFor(() => {
+      expect(
+        api.calls.filter((c) => c.method === "PUT").map((c) => c.path),
+      ).toEqual(["/api/knowledge/settings/code"]);
     });
   });
 

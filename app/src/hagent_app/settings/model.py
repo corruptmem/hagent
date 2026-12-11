@@ -231,7 +231,6 @@ GENERAL_SETTINGS = (
     "anthropic_max_output_tokens",
     "compaction_max_output_tokens",
     "cache_lifetime_overrides",
-    "no_agent_daily_budget_usd",
     "pin_notify",
     "database_warning_mb",
     # TASK-189: the memory of the host is one for all harnesses.
@@ -247,7 +246,6 @@ GENERAL_SETTINGS = (
 OPERATOR_ONLY_SETTINGS = frozenset(
     {
         "daily_budget_usd",
-        "no_agent_daily_budget_usd",
         "sandbox_limits",
         "allowed_models",
         "library_skills_default",
@@ -275,13 +273,14 @@ OPERATOR_ONLY_SETTINGS = frozenset(
 # The settings before TASK-208.4, and the scoped names that took their
 # values. The migration ``20261209032602_harness_settings`` copies each
 # stored value into each of these names, and an old history entry reads
-# the same way. An empty tuple: the setting is gone (TASK-82.1).
+# the same way. An empty tuple: the setting is gone (TASK-82.1, TASK-231.6).
 LEGACY_SETTINGS: dict[str, tuple[str, ...]] = {
     "installation_daily_budget_usd": (
         "pipeline.daily_budget_usd",
         "code.daily_budget_usd",
-        "no_agent_daily_budget_usd",
     ),
+    # TASK-231.6: each call of no agent pays from the budget of an agent type.
+    "no_agent_daily_budget_usd": (),
     "agent_daily_budget_usd": (
         "pipeline.agent_daily_budget_usd",
         "code.agent_daily_budget_usd",
@@ -571,9 +570,6 @@ class GeneralPatch(_Strict):
     anthropic_max_output_tokens: OutputTokens | None = None
     compaction_max_output_tokens: OutputTokens | None = None
     cache_lifetime_overrides: dict[str, CacheLifetimeEntry] | None = None
-    # TASK-208.4: the daily budget of the model calls that no agent makes
-    # (for example the index of a knowledge store that a person changes).
-    no_agent_daily_budget_usd: Usd | None = None
     # TASK-158: the targets of the pin notices. ``None``: no notice.
     pin_notify: PinNotifySettings | None = None
     # TASK-219: the used size of the database (MiB) above which HA shows a

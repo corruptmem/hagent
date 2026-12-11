@@ -8,15 +8,15 @@ from typing import TYPE_CHECKING, Any
 
 from aiohttp import web
 
-from hagent_app.harness.descriptor import DESCRIPTORS
+from hagent_app.harness.descriptor import DESCRIPTORS, Feature
 from hagent_app.http.errors import ApiError, json_response, read_json
 from hagent_app.knowledge.embedder import EmbeddingModel, parse_provider
+from hagent_app.knowledge.errors import KnowledgeError
 from hagent_app.knowledge.index import hit_json
 from hagent_app.knowledge.service import (
     FOLDER_PAGE,
     FOLDER_SORTS,
     MAX_FOLDER_PAGE,
-    KnowledgeError,
     KnowledgeService,
 )
 from hagent_app.knowledge.text import ExtractError, media_type_of, safe_name
@@ -28,6 +28,7 @@ type Handler = Callable[[web.Request], Awaitable[web.StreamResponse]]
 
 _BASE = "/api/knowledge"
 _STORE = _BASE + "/stores/{store_id:[a-f0-9]{32}}"
+_SETTINGS = _BASE + "/settings/{kind}"
 _PATH = "{path:.+}"
 _PATH_CHARS = re.compile(r"^[A-Za-z0-9_\-./ ]{1,255}$")
 _READ_CHUNK = 64 * 1024
@@ -80,6 +81,17 @@ def _query_int(request: web.Request, key: str) -> int | None:
         raise ApiError(400, "invalid_query", f"{key} must be an integer") from err
 
 
+def check_kind(kind: str) -> str:
+    """An agent type with knowledge stores."""
+    if kind not in DESCRIPTORS:
+        raise ApiError(400, "invalid_query", f"unknown agent kind {kind!r}")
+    if not DESCRIPTORS.get(kind).has(Feature.KNOWLEDGE_STORES):
+        raise ApiError(
+            422, "stores_not_supported", f"{kind} agents have no knowledge stores"
+        )
+    return kind
+
+
 class KnowledgeApi:
     """The routes of the knowledge area."""
 
@@ -110,8 +122,9 @@ class KnowledgeApi:
             web.put(_STORE + "/documents/" + _PATH, h(self.replace_document)),
             web.get(_BASE + "/search", h(self.search)),
             web.get(_BASE + "/status", h(self.status)),
-            web.get(_BASE + "/settings", h(self.get_settings)),
-            web.put(_BASE + "/settings", h(self.put_settings)),
+            web.get(_SETTINGS, h(self.get_settings)),
+            web.put(_SETTINGS, h(self.put_settings)),
+            web.get(_SETTINGS + "/estimate", h(self.estimate)),
         ]
 
     @staticmethod
@@ -127,15 +140,24 @@ class KnowledgeApi:
     # ------------------------------------------------------------ stores
 
     async def list_stores(self, request: web.Request) -> web.Response:
-        return json_response({"stores": await self._service().stores()})
+        kind = request.query.get("kind")
+        if kind is not None:
+            check_kind(kind)
+        return json_response({"stores": await self._service().stores(kind)})
 
     async def create_store(self, request: web.Request) -> web.Response:
         body = _object(await read_json(request))
         name = _opt_str(body, "name")
         if not name:
             raise ApiError(400, "invalid_body", "the body needs a name")
+        kind = _opt_str(body, "agent_kind")
+        if kind is None:
+            raise ApiError(400, "invalid_body", "the body needs an agent_kind")
         store = await self._service().create_store(
-            name, _opt_str(body, "description") or "", _opt_int(body, "size_limit")
+            name,
+            _opt_str(body, "description") or "",
+            _opt_int(body, "size_limit"),
+            kind=check_kind(kind),
         )
         return json_response(store, status=201)
 
@@ -145,8 +167,12 @@ class KnowledgeApi:
 
     async def update_store(self, request: web.Request) -> web.Response:
         body = _object(await read_json(request))
-        store = await self._service().update_store(
-            request.match_info["store_id"],
+        store_id = request.match_info["store_id"]
+        kind = _opt_str(body, "agent_kind")
+        store = await self._component.change_store(
+            store_id,
+            kind=None if kind is None else check_kind(kind),
+            confirm=_confirm(body),
             name=_opt_str(body, "name"),
             description=_opt_str(body, "description"),
             size_limit=_opt_int(body, "size_limit"),
@@ -304,9 +330,28 @@ class KnowledgeApi:
         limit = min(max(_query_int(request, "limit") or 10, 1), 50)
         service = self._service()
         store_ids = request.query.getall("store_id", [])
-        if not store_ids:
-            store_ids = [s["id"] for s in await service.stores()]
-        result = await service.search_stores(store_ids, query, limit)
+        kind = request.query.get("kind")
+        if kind is not None:
+            check_kind(kind)
+        stores = await service.stores(kind)
+        if store_ids:
+            stores = [s for s in stores if s["id"] in store_ids]
+            if not stores:
+                raise ApiError(404, "not_found", "the store does not exist")
+        # One search makes one query vector, so it takes one model.
+        kinds = {s["agent_kind"] for s in stores if s["agent_kind"] is not None}
+        if kind is None and len(kinds) != 1:
+            raise ApiError(
+                400,
+                "kind_required",
+                "a search covers the stores of one agent kind; give kind",
+            )
+        result = await service.search_stores(
+            [s["id"] for s in stores if s["agent_kind"] is not None],
+            query,
+            limit,
+            kind=kind or next(iter(kinds)),
+        )
         return json_response(
             {
                 "mode": result.mode,
@@ -317,15 +362,17 @@ class KnowledgeApi:
 
     async def status(self, request: web.Request) -> web.Response:
         kind = request.query.get("kind")
-        if kind is not None and kind not in DESCRIPTORS.kinds():
-            raise ApiError(400, "invalid_query", f"unknown agent kind {kind!r}")
-        return json_response(await self._component.status(kind))
+        if not kind:
+            raise ApiError(400, "kind_required", "the query needs a kind")
+        return json_response(await self._component.status(check_kind(kind)))
 
     async def get_settings(self, request: web.Request) -> web.Response:
-        status = await self._component.status()
-        return json_response({"embedding": status["embedding"]})
+        kind = check_kind(request.match_info["kind"])
+        model = self._component.type_models().embedders[kind].model
+        return json_response({"embedding": model.to_data() if model else None})
 
     async def put_settings(self, request: web.Request) -> web.Response:
+        kind = check_kind(request.match_info["kind"])
         body = _object(await read_json(request))
         if "embedding" not in body:
             raise ApiError(400, "invalid_body", "the body needs embedding")
@@ -333,16 +380,38 @@ class KnowledgeApi:
         model = None
         if raw is not None:
             raw = _object(raw)
-            name = _opt_str(raw, "model")
-            if not name:
-                raise ApiError(400, "invalid_body", "embedding needs a model")
-            try:
-                provider = parse_provider(_opt_str(raw, "provider") or "")
-            except ValueError as err:
-                raise ApiError(400, "invalid_body", str(err)) from err
-            dims = _opt_int(raw, "dimensions")
-            if dims is not None and not 1 <= dims <= 8192:  # noqa: PLR2004
-                raise ApiError(400, "invalid_body", "dimensions must be 1 to 8192")
-            model = EmbeddingModel(provider, name, dims)
-        await self._component.set_embedding_model(model)
+            model = _model(
+                _opt_str(raw, "provider"),
+                _opt_str(raw, "model"),
+                _opt_int(raw, "dimensions"),
+            )
+        await self._component.set_embedding_model(kind, model, confirm=_confirm(body))
         return json_response({"embedding": model.to_data() if model else None})
+
+    async def estimate(self, request: web.Request) -> web.Response:
+        kind = check_kind(request.match_info["kind"])
+        model = _model(
+            request.query.get("provider"),
+            request.query.get("model"),
+            _query_int(request, "dimensions"),
+        )
+        return json_response(await self._component.type_models().estimate(kind, model))
+
+
+def _confirm(body: dict[str, Any]) -> bool:
+    value = body.get("confirm", False)
+    if not isinstance(value, bool):
+        raise ApiError(400, "invalid_body", "confirm must be true or false")
+    return value
+
+
+def _model(provider: str | None, name: str | None, dims: int | None) -> EmbeddingModel:
+    if not name:
+        raise ApiError(400, "invalid_body", "embedding needs a model")
+    try:
+        known = parse_provider(provider or "")
+    except ValueError as err:
+        raise ApiError(400, "invalid_body", str(err)) from err
+    if dims is not None and not 1 <= dims <= 8192:  # noqa: PLR2004
+        raise ApiError(400, "invalid_body", "dimensions must be 1 to 8192")
+    return EmbeddingModel(known, name, dims)

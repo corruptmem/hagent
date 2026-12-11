@@ -29,6 +29,7 @@ const ENERGY = hexId(0xa001, 3);
 const ASSIST = hexId(0xa001, 4);
 const MACHINE = hexId(0xa001, 7);
 const HOUSE = hexId(0xb001, 1);
+const COPY = hexId(0xb001, 3);
 const SKILL = hexId(0x5c01, 1);
 const RULE = hexId(0xe001, 2);
 const NOW = Date.parse("2026-11-30T12:00:00Z");
@@ -48,6 +49,16 @@ const SCREENS = [
   ["agent-new-pipeline", "agents/new/pipeline"],
   ["agent-new-machine", "agents/new/machine"],
   ["knowledge", "knowledge"],
+  [
+    "knowledge-new",
+    "knowledge",
+    (page) => page.getByRole("button", { name: "New store" }).click(),
+  ],
+  [
+    "knowledge-store-settings",
+    `knowledge/${COPY}`,
+    (page) => page.getByText("Store settings and attached agents").click(),
+  ],
   ["knowledge-store", `knowledge/${HOUSE}?path=notes&file=notes/tariff.md`],
   ["skills", "skills"],
   ["skill", `skills/${SKILL}`],
@@ -84,6 +95,18 @@ const SCREENS = [
       `settings/${kind}/${page}`,
     ]),
   ),
+  [
+    "settings-code-knowledge-estimate",
+    "settings/code/knowledge",
+    async (page) => {
+      await page
+        .getByLabel("Embedding model")
+        .last()
+        .fill("text-embedding-3-large");
+      await page.getByRole("button", { name: /^Save\W+Knowledge/ }).click();
+      await page.getByRole("dialog").waitFor();
+    },
+  ],
   [
     "settings-code-job-edit",
     "settings/code/models",

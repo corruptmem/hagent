@@ -21,7 +21,6 @@ const TYPED_KEY = "sk-typed-test-key-0000-wxyz";
 const BASE_DEFAULTS: Record<string, unknown> = {
   daily_budget_usd: 5,
   agent_daily_budget_usd: 0.5,
-  no_agent_daily_budget_usd: 5,
   low_credit_threshold_usd: 5,
   price_overrides: {},
   genai_prices_auto_update: false,
@@ -60,11 +59,15 @@ function settingsApi(extra: (call: Call) => unknown = () => undefined) {
     if (special) return special as { status: number; body: unknown };
     if (call.method === "GET" && call.path === "/api/settings")
       return ok(makeSettings());
-    if (call.method === "GET" && call.path === "/api/knowledge/settings")
+    if (
+      call.method === "GET" &&
+      call.path.startsWith("/api/knowledge/settings/")
+    )
       return ok({ embedding: null });
     if (call.method === "GET" && call.path.startsWith("/api/knowledge/status"))
       return ok({
         search_mode: "keyword",
+        search_embedding: null,
         fallback_reason: "no embedding model",
         sqlite_vec: true,
         embedding: null,
@@ -132,7 +135,7 @@ function patches(api: { calls: Call[] }) {
 describe("settings", () => {
   it("states that text goes to the provider before it changes the embedding model", async () => {
     const api = settingsApi((call) =>
-      call.method === "PUT" && call.path === "/api/knowledge/settings"
+      call.method === "PUT" && call.path.startsWith("/api/knowledge/settings/")
         ? ok({ embedding: call.body })
         : undefined,
     );
@@ -160,15 +163,15 @@ describe("settings", () => {
     );
     const note = panel.getByRole("note");
     expect(note).toHaveTextContent("HA entity names to OpenRouter");
-    expect(note).toHaveTextContent("starts a full re-index");
     await userEvent.click(
-      panel.getByRole("button", { name: /^Save and re-index/ }),
+      panel.getByRole("button", { name: /^Save: Knowledge search/ }),
     );
     await waitFor(() => {
       expect(api.calls).toContainEqual({
         method: "PUT",
-        path: "/api/knowledge/settings",
+        path: "/api/knowledge/settings/code",
         body: {
+          confirm: false,
           embedding: {
             provider: "openrouter",
             model: "openai/text-embedding-3-small",
@@ -176,6 +179,130 @@ describe("settings", () => {
         },
       });
     });
+  });
+
+  it("shows the cost of new vectors and changes the model only after a confirmation", async () => {
+    const value = { provider: "openai", model: "text-embedding-3-large" };
+    const api = settingsApi((call) => {
+      if (call.method !== "PUT") return undefined;
+      const body = call.body as { confirm: boolean };
+      return body.confirm
+        ? ok({ embedding: value })
+        : {
+            status: 409,
+            body: {
+              error: {
+                code: "reindex_confirm_required",
+                message: "confirm the cost",
+                details: {
+                  embedding: value,
+                  texts: 1200,
+                  tokens: 400_000,
+                  cost_usd: 6,
+                  payers: [
+                    { agent_id: null, texts: 1000, tokens: 1, cost_usd: 5 },
+                    {
+                      agent_id: "a",
+                      texts: 200,
+                      tokens: 1,
+                      cost_usd: 1,
+                      over_budget: true,
+                    },
+                  ],
+                  budget_usd: 5,
+                  budget_left_usd: 4,
+                },
+              },
+            },
+          };
+    });
+    const puts = () =>
+      api.calls
+        .filter((c) => c.method === "PUT")
+        .map((c) => [c.path, (c.body as { confirm: boolean }).confirm]);
+    await openSettings("pipeline", "knowledge");
+    await userEvent.type(
+      screen.getByLabelText("Embedding model"),
+      "text-embedding-3-large",
+    );
+    const save = screen.getByRole("button", {
+      name: /^Save: Knowledge search/,
+    });
+    await userEvent.click(save);
+    const dialog = await screen.findByRole("dialog", { name: "New vectors" });
+    expect(dialog).toHaveTextContent("1,200");
+    // The operator sees before the change whose texts must wait (F3).
+    expect(dialog).toHaveTextContent(
+      "Not enough agent budget today: a (200 texts).",
+    );
+    expect(dialog).toHaveTextContent("$6");
+    expect(dialog).toHaveTextContent("$4 of $5");
+    expect(dialog).toHaveTextContent("The budget of 1 agent pays $1 of it.");
+    expect(dialog).toHaveTextContent("more than the rest of the budget");
+    // The refusal is a question, not an error.
+    expect(screen.queryByRole("alert")).toBeNull();
+    await userEvent.click(
+      within(dialog).getByRole("button", { name: "Cancel" }),
+    );
+    expect(screen.queryByRole("dialog")).toBeNull();
+    const path = "/api/knowledge/settings/pipeline";
+    expect(puts()).toEqual([[path, false]]);
+    await userEvent.click(save);
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Make the vectors" }),
+    );
+    await waitFor(() => {
+      expect(puts()).toEqual([
+        [path, false],
+        [path, false],
+        [path, true],
+      ]);
+    });
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog")).toBeNull();
+    });
+  });
+
+  it("shows the old model in use until the new one has each vector", async () => {
+    const model = (name: string) => ({ provider: "openai", model: name });
+    settingsApi((call) => {
+      if (call.path.startsWith("/api/knowledge/settings/"))
+        return ok({ embedding: model("new-model") });
+      if (call.path.startsWith("/api/knowledge/status"))
+        return ok({
+          search_mode: "hybrid",
+          fallback_reason: null,
+          embedding: model("new-model"),
+          search_embedding: model("old-model"),
+          pending_embeddings: 40,
+          budget_skipped_texts: [{ agent_id: "a", texts: 1 }],
+          last_error: "the new model is down",
+        });
+      return undefined;
+    });
+    await openSettings("code", "knowledge");
+    expect(
+      await screen.findByText(/search changes to new-model/),
+    ).toBeVisible();
+    // The search works, and the operator sees why the change waits.
+    expect(screen.getByText("Keyword and vector")).toBeVisible();
+    expect(screen.getByText(/the new model is down/)).toBeVisible();
+    expect(
+      screen.getByText(/Not enough agent budget today: a \(1 text\)/),
+    ).toBeVisible();
+    expect(
+      must(document.querySelector<HTMLElement>(".stat-tiles")),
+    ).toHaveTextContent("old-model");
+  });
+
+  it("shows no knowledge page for a type without stores", async () => {
+    settingsApi();
+    await openSettings("machine", "budget");
+    const links = screen
+      .getAllByRole("link")
+      .map((a) => a.getAttribute("href"));
+    expect(links).toContain("/settings/machine/budget");
+    expect(links).not.toContain("/settings/machine/knowledge");
   });
 
   it("shows the prompt texts in use, saves one and reverts the other", async () => {
@@ -224,7 +351,7 @@ describe("settings", () => {
 
   it("refuses dimensions that are no positive whole number", async () => {
     const api = settingsApi((call) =>
-      call.path === "/api/knowledge/settings"
+      call.path.startsWith("/api/knowledge/settings/")
         ? ok(
             call.method === "PUT"
               ? { embedding: call.body }
@@ -240,7 +367,9 @@ describe("settings", () => {
     );
     await openSettings("code", "knowledge");
     const box = await screen.findByLabelText("Dimensions");
-    const save = screen.getByRole("button", { name: /^Save and re-index/ });
+    const save = screen.getByRole("button", {
+      name: /^Save: Knowledge search/,
+    });
     expect(box).toHaveValue("512");
     for (const bad of ["12e", "0", "-5", "1.5", "many"]) {
       await userEvent.clear(box);
@@ -258,6 +387,7 @@ describe("settings", () => {
       expect(api.calls.filter((c) => c.method === "PUT")).toEqual([
         expect.objectContaining({
           body: {
+            confirm: false,
             embedding: {
               provider: "openai",
               model: "text-embedding-3-small",
@@ -322,7 +452,7 @@ describe("settings", () => {
       if (call.method === "GET" && call.path === "/api/settings")
         return ok(settings);
       if (call.method === "PATCH") return ok(settings);
-      if (call.path === "/api/knowledge/settings")
+      if (call.path.startsWith("/api/knowledge/settings/"))
         return ok({ embedding: null });
       return undefined;
     });
@@ -568,6 +698,7 @@ describe("settings", () => {
       call.path.startsWith("/api/knowledge/status")
         ? ok({
             search_mode: "keyword",
+            search_embedding: null,
             fallback_reason: "no embedding model is set",
             pending_embeddings: call.path.endsWith("kind=pipeline") ? 7 : 0,
           })
@@ -603,7 +734,7 @@ describe("settings", () => {
     const api = fakeApi((call) => {
       if (call.method === "GET" && call.path === "/api/settings")
         return ok(settings);
-      if (call.path === "/api/knowledge/settings")
+      if (call.path.startsWith("/api/knowledge/settings/"))
         return ok({ embedding: null });
       return undefined;
     });

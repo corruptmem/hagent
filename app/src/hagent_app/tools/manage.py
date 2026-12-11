@@ -102,8 +102,10 @@ class ManageReader(Protocol):
         """One text field of the current definition in full, and the version."""
         ...
 
-    async def file_text(self, store_id: str, path: str) -> dict[str, Any]:
-        """The full text of one store item, and its version."""
+    async def file_text(self, kind: str, store_id: str, path: str) -> dict[str, Any]:
+        """The full text of one store item, and its version. ``kind`` is
+        the type of the calling agent, here and in each method for stores:
+        a store of another type is refused (TASK-231.6)."""
         ...
 
     async def list_rules(self, agent_id: str) -> list[dict[str, Any]]:
@@ -159,24 +161,29 @@ class ManageReader(Protocol):
         """One turn of an agent in full."""
         ...
 
-    async def list_stores(self) -> list[dict[str, Any]]:
-        """Every knowledge store, with the agents that attach it."""
+    async def list_stores(self, kind: str) -> list[dict[str, Any]]:
+        """Every knowledge store of the type, with the agents that attach it."""
         ...
 
-    async def list_items(self, store_id: str) -> list[dict[str, Any]]:
+    async def list_items(self, kind: str, store_id: str) -> list[dict[str, Any]]:
         """The files and documents of one store."""
         ...
 
     async def read_item(
-        self, store_id: str, path: str, section: str | None
+        self, kind: str, store_id: str, path: str, section: str | None
     ) -> dict[str, Any]:
         """One item of a store, or one section of it."""
         ...
 
     async def search_knowledge(
-        self, store_ids: list[str] | None, query: str, limit: int, agent_id: str
+        self,
+        kind: str,
+        store_ids: list[str] | None,
+        query: str,
+        limit: int,
+        agent_id: str,
     ) -> list[dict[str, Any]]:
-        """Search the named stores, or every store."""
+        """Search the named stores, or every store of the type."""
         ...
 
     async def audit(self, filters: Mapping[str, Any]) -> list[dict[str, Any]]:
@@ -479,7 +486,9 @@ class ReadText(ManageTool):
         elif args.store_id is not None and args.path is not None:
             if args.agent_id is not None or args.field is not None:
                 raise StoreError("invalid_arguments", _READ_TEXT_SOURCES)
-            found = await reader.file_text(args.store_id, args.path)
+            found = await reader.file_text(
+                ctx.agent.definition.kind, args.store_id, args.path
+            )
         else:
             raise StoreError("invalid_arguments", _READ_TEXT_SOURCES)
         return {"text": found["text"], "version": found["version"]}
@@ -775,7 +784,7 @@ class ListStores(ManageTool):
 
     name = "manage.list_stores"
     description = (
-        "List every knowledge store of the installation, with the agents "
+        "List every knowledge store for agents of your type, with the agents "
         "that attach it. List its items with manage.list_items."
     )
     args_model = ListArgs
@@ -783,7 +792,7 @@ class ListStores(ManageTool):
     async def read(
         self, reader: ManageReader, ctx: ToolContext, args: ListArgs
     ) -> dict[str, Any]:
-        return page(await reader.list_stores(), args.limit)
+        return page(await reader.list_stores(ctx.agent.definition.kind), args.limit)
 
 
 class StoreListArgs(Args):
@@ -797,13 +806,16 @@ class ListItems(ManageTool):
     """List the items of a store."""
 
     name = "manage.list_items"
-    description = "List the files and documents of any knowledge store."
+    description = "List the files and documents of a knowledge store of your type."
     args_model = StoreListArgs
 
     async def read(
         self, reader: ManageReader, ctx: ToolContext, args: StoreListArgs
     ) -> dict[str, Any]:
-        return page(await reader.list_items(args.store_id), args.limit)
+        return page(
+            await reader.list_items(ctx.agent.definition.kind, args.store_id),
+            args.limit,
+        )
 
 
 class ItemArgs(Args):
@@ -819,15 +831,17 @@ class ReadItem(ManageTool):
 
     name = "manage.read_item"
     description = (
-        "Read a file or document of any knowledge store, or one section of "
-        "it. Long text is cut; read a section to see more."
+        "Read a file or document of a knowledge store of your type, or one "
+        "section of it. Long text is cut; read a section to see more."
     )
     args_model = ItemArgs
 
     async def read(
         self, reader: ManageReader, ctx: ToolContext, args: ItemArgs
     ) -> dict[str, Any]:
-        return await reader.read_item(args.store_id, args.path, args.section)
+        return await reader.read_item(
+            ctx.agent.definition.kind, args.store_id, args.path, args.section
+        )
 
 
 class SearchKnowledgeArgs(Args):
@@ -842,14 +856,20 @@ class SearchKnowledge(ManageTool):
     """Search the knowledge stores."""
 
     name = "manage.search_knowledge"
-    description = "Search every knowledge store, or the stores that you name."
+    description = (
+        "Search every knowledge store of your type, or the stores that you name."
+    )
     args_model = SearchKnowledgeArgs
 
     async def read(
         self, reader: ManageReader, ctx: ToolContext, args: SearchKnowledgeArgs
     ) -> dict[str, Any]:
         hits = await reader.search_knowledge(
-            args.store_ids, args.query, args.limit, ctx.agent.id
+            ctx.agent.definition.kind,
+            args.store_ids,
+            args.query,
+            args.limit,
+            ctx.agent.id,
         )
         return page(hits, args.limit)
 

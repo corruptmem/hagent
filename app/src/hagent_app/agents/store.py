@@ -298,13 +298,14 @@ def _slug(name: str) -> str:
     return slug[:40] or "agent"
 
 
-def _store_name(
-    conn: sqlite3.Connection, agent_name: str, suffix: str = "private"
-) -> str:
-    base = f"{_slug(agent_name)}_{suffix}"
+def _store_name(conn: sqlite3.Connection, agent_name: str, kind: str) -> str:
+    """A free store name in the agent type ``kind``."""
+    base = f"{_slug(agent_name)}_private"
     name, n = base, 1
     while conn.execute(
-        "SELECT 1 FROM knowledge_stores WHERE name = ? COLLATE NOCASE", (name,)
+        "SELECT 1 FROM knowledge_stores WHERE agent_kind = ? "
+        "AND name = ? COLLATE NOCASE",
+        (kind, name),
     ).fetchone():
         n += 1
         name = f"{base}_{n}"
@@ -316,6 +317,17 @@ def _marked(row: sqlite3.Row) -> bool:
     earlier migrations create agents on a table with no ``deleted_at``."""
     # sqlite3.Row: "in" tests the values, keys() the column names.
     return "deleted_at" in row.keys() and row["deleted_at"] is not None  # noqa: SIM118
+
+
+def store_fits(store_kind: str | None, agent_kind: str) -> bool:
+    """Whether an agent of the type ``agent_kind`` can use a store of the
+    type ``store_kind`` (TASK-231.6).
+
+    This is the only rule for it. ``_check_stores`` applies it at each
+    definition write, and ``knowledge/type_stores.py`` at each call of an
+    agent. A store with no type fits no agent.
+    """
+    return store_kind is not None and store_kind == agent_kind
 
 
 def _check_stores(
@@ -330,6 +342,16 @@ def _check_stores(
     then do not apply.
     """
     errors: list[dict[str, Any]] = []
+    if definition.knowledge and not has(definition, Feature.KNOWLEDGE_STORES):
+        errors.append(
+            {
+                "loc": ["knowledge"],
+                "msg": f"a {definition.kind} agent has no knowledge stores",
+                "type": "stores_not_supported",
+            }
+        )
+        msg = "the agent definition is not valid"
+        raise DefinitionInvalidError(msg, errors)
     for i, attachment in enumerate(definition.knowledge):
         row = conn.execute(
             "SELECT * FROM knowledge_stores WHERE id = ?", (attachment.store_id,)
@@ -340,6 +362,17 @@ def _check_stores(
                     "loc": ["knowledge", i, "store_id"],
                     "msg": f"no knowledge store with ID {attachment.store_id!r}",
                     "type": "store_not_found",
+                }
+            )
+        elif not store_fits(row["agent_kind"], definition.kind):
+            errors.append(
+                {
+                    "loc": ["knowledge", i, "store_id"],
+                    "msg": (
+                        f"the store {row['name']!r} is not a store of "
+                        f"{definition.kind} agents"
+                    ),
+                    "type": "store_type",
                 }
             )
         elif row["builtin"] and attachment.access != "read":
@@ -586,13 +619,15 @@ def create_agent(  # noqa: PLR0913 - keyword-only options
         if store_id is not None:
             conn.execute(
                 "INSERT INTO knowledge_stores (id, name, description, "
-                "owner_agent_id, private, created_at) VALUES (?, ?, ?, ?, 1, ?)",
+                "owner_agent_id, private, created_at, agent_kind) "
+                "VALUES (?, ?, ?, ?, 1, ?, ?)",
                 (
                     store_id,
-                    _store_name(conn, definition.name),
+                    _store_name(conn, definition.name, definition.kind),
                     f"Private notes of the agent {definition.name}.",
                     agent_id,
                     now,
+                    definition.kind,
                 ),
             )
             definition = _with_private_store(definition, store_id, replace_store)

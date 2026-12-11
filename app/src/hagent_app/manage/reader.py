@@ -294,46 +294,49 @@ class ManageComponent:
 
     # -------------------------------------------------------- knowledge
 
-    def _knowledge_service(self) -> Any:
+    def _stores(self, kind: str) -> Any:
+        """The stores of the type of the calling agent. A manage tool
+        reaches no other store (TASK-231.6)."""
         service = self._knowledge.running_service()
         if service is None:
             what = "knowledge stores"
             raise _not_running(what)
-        return service
+        return service.for_kind(kind)
 
-    async def list_stores(self) -> list[dict[str, Any]]:
-        items: list[dict[str, Any]] = await self._knowledge_service().stores()
+    async def list_stores(self, kind: str) -> list[dict[str, Any]]:
+        items: list[dict[str, Any]] = await self._stores(kind).stores()
         return items
 
-    async def list_items(self, store_id: str) -> list[dict[str, Any]]:
-        items: list[dict[str, Any]] = await self._knowledge_service().list_items(
-            store_id
-        )
+    async def list_items(self, kind: str, store_id: str) -> list[dict[str, Any]]:
+        items: list[dict[str, Any]] = await self._stores(kind).list_items(store_id)
         return items
 
     async def read_item(
-        self, store_id: str, path: str, section: str | None
+        self, kind: str, store_id: str, path: str, section: str | None
     ) -> dict[str, Any]:
-        item: dict[str, Any] = await self._knowledge_service().read(
-            store_id, path, section
-        )
+        item: dict[str, Any] = await self._stores(kind).read(store_id, path, section)
         return item
 
-    async def file_text(self, store_id: str, path: str) -> dict[str, Any]:
-        state = await self._knowledge_service().file_state(store_id, path)
+    async def file_text(self, kind: str, store_id: str, path: str) -> dict[str, Any]:
+        state = await self._stores(kind).file_state(store_id, path)
         if state is None:
             raise StoreError("not_found", "the item does not exist")
         return {"text": state["content"], "version": state["version"]}
 
     async def search_knowledge(
-        self, store_ids: list[str] | None, query: str, limit: int, agent_id: str
+        self,
+        kind: str,
+        store_ids: list[str] | None,
+        query: str,
+        limit: int,
+        agent_id: str,
     ) -> list[dict[str, Any]]:
-        service = self._knowledge_service()
+        stores = self._stores(kind)
         ids = store_ids
         if ids is None:
-            ids = [s["id"] for s in await service.stores()]
+            ids = [s["id"] for s in await stores.stores()]
         # The query embedding counts towards the agent that searches.
-        hits: list[dict[str, Any]] = await service.search(
+        hits: list[dict[str, Any]] = await stores.search(
             ids, query, limit, agent_id=agent_id
         )
         return hits

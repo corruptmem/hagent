@@ -26,10 +26,9 @@ from hagent_app.tools.base import (
     Tool,
     ToolContext,
     ToolEnv,
-    ToolUnavailableError,
 )
 from hagent_app.tools.scope import ScopeDeniedError
-from hagent_app.tools.store_tools import PathArg, StoreIdArg, _attachment
+from hagent_app.tools.store_tools import PathArg, StoreIdArg, _attachment, knowledge_of
 from hagent_app.workspace.files import (
     DEFAULT_READ_BYTES,
     MAX_QUOTA_BYTES,
@@ -283,11 +282,8 @@ class WorkspaceSaveToStore(_WorkspaceTool):
 
     async def run(self, ctx: ToolContext, env: ToolEnv, prepared: Prepared) -> Any:
         args, text = prepared.payload
-        if env.knowledge is None:
-            msg = "knowledge stores are not available yet"
-            raise ToolUnavailableError(msg)
         # The text from authorize: the content that the scope check passed.
-        result = await env.knowledge.write(
+        result = await knowledge_of(ctx, env).write(
             args.store_id,
             args.store_path,
             args.mode,

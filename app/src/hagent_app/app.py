@@ -109,7 +109,7 @@ class _LazyHolds:
     async def due_holds(self) -> list[DueHold]:
         return await self._providers.meter.due_holds()
 
-    async def payers(self, agent_id: str) -> list[str | None]:
+    async def payers(self, agent_id: str) -> list[str]:
         return await self._providers.meter.payers(agent_id)
 
     async def spent_budgets(self, agent_id: str) -> Sequence[SpentBudget]:
@@ -564,8 +564,8 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
     providers.on_credit_change = link.credit_changed
 
     async def installation_budgets() -> list[dict[str, Any]]:
-        # TASK-208.6: the spent budgets of the harnesses and of the calls of
-        # no agent go to HA as repair issues.
+        # TASK-208.6: the spent budgets of the harnesses go to HA as repair
+        # issues.
         return [b.to_data() for b in await providers.meter.installation_spent()]
 
     link.installation_budgets = installation_budgets

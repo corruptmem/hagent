@@ -102,8 +102,8 @@ async def h(tmp_path: Path) -> AsyncIterator[Harness]:
         # The shared store of the path cases of a code agent (TASK-98).
         await value.db.run(
             lambda c: c.execute(
-                "INSERT INTO knowledge_stores (id, name, created_at)"
-                " VALUES (?, 'shared', '2026-01-01T00:00:00+00:00')",
+                "INSERT INTO knowledge_stores (id, name, agent_kind, created_at)"
+                " VALUES (?, 'shared', 'code', '2026-01-01T00:00:00+00:00')",
                 (SHARED_STORE,),
             )
         )

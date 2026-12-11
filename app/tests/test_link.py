@@ -908,14 +908,14 @@ async def test_assist_is_refused_for_an_agent_without_assist(env: Env) -> None:
 ROOM_SPEC = {"key": "room", "name": "Room", "platform": "sensor"}
 
 
-async def test_hello_keeps_protocol_1_and_adds_revision_14(env: Env) -> None:
+async def test_hello_keeps_protocol_1_and_adds_revision_15(env: Env) -> None:
     """An integration of revision 1 checks ``protocol == 1`` only, and
     ignores the new fields: it still connects."""
     agent = await env.agent(name="Heating")
     await env.outputs.create(agent.id, "output", ROOM_SPEC)
     ws = await env.connect()
     hello = await receive_type(ws, "hello")
-    assert (hello["protocol"], hello["revision"]) == (1, 14)
+    assert (hello["protocol"], hello["revision"]) == (1, 15)
     [snapshot] = hello["agents"]
     [output] = snapshot["outputs"]
     assert (output["key"], output["platform"], output["value"]) == (
@@ -1193,7 +1193,7 @@ async def test_the_hello_and_a_message_send_the_installation_budgets(
     env: Env,
 ) -> None:
     """TASK-208.6 (revision 14): each ``hello`` lists the spent budgets of
-    the harnesses and of the calls of no agent. A change of the list sends
+    the harnesses. A change of the list sends
     the message ``installation_budgets`` after a run, a settings change or
     a tick. The same list sends no message again. A read failure leaves
     the field out of the ``hello`` and sends no message."""
@@ -1217,8 +1217,9 @@ async def test_the_hello_and_a_message_send_the_installation_budgets(
         "spent_usd": 5.02,
         "resets_at": "2026-12-10T00:00:00+00:00",
     }
-    no_agent = {
-        "scope": "no_agent",
+    pipeline = {
+        "scope": "installation",
+        "harness": "pipeline",
         "budget_usd": 1.0,
         "spent_usd": 1.0,
         "resets_at": "2026-12-10T00:00:00+00:00",
@@ -1228,10 +1229,10 @@ async def test_the_hello_and_a_message_send_the_installation_budgets(
     message = await receive_type(ws, "installation_budgets")
     assert message["installation_budgets"] == [code]
     # A run end checks the list again.
-    spent.append(no_agent)
+    spent.append(pipeline)
     await command(ws, 1, "invoke", agent_id=agent.id, text="ok")
     message = await receive_type(ws, "installation_budgets")
-    assert message["installation_budgets"] == [code, no_agent]
+    assert message["installation_budgets"] == [code, pipeline]
     # The same list sends no message: the next message is the empty list.
     env.events.publish("settings", "updated", "settings")
     await receive_type(ws, "agent")

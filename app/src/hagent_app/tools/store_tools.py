@@ -120,11 +120,12 @@ async def _rows_output(  # noqa: PLR0913
     return await write_output(ctx, env, output_file, encoded)
 
 
-def _knowledge(env: ToolEnv) -> KnowledgeStore:
+def knowledge_of(ctx: ToolContext, env: ToolEnv) -> KnowledgeStore:
+    """The stores of the type of the calling agent."""
     if env.knowledge is None:
         msg = "knowledge stores are not available yet"
         raise ToolUnavailableError(msg)
-    return env.knowledge
+    return env.knowledge.for_kind(ctx.agent.definition.kind)
 
 
 def _history(env: ToolEnv) -> HistoryStore:
@@ -166,7 +167,7 @@ async def _shadow_store_action(
     shared store with write access is read-only, so that a shadow agent
     cannot change what other agents read.
     """
-    owner = await _knowledge(env).private_owner(store_id)
+    owner = await knowledge_of(ctx, env).private_owner(store_id)
     if owner != ctx.agent.id:
         return "refuse"
     # The default call of a command of the conversation (a dry run) records
@@ -208,7 +209,7 @@ class KnowledgeList(Tool):
 
     async def run(self, ctx: ToolContext, env: ToolEnv, prepared: Prepared) -> Any:
         kind, value, output_file = prepared.payload
-        store = _knowledge(env)
+        store = knowledge_of(ctx, env)
         if kind == "items":
             result = await store.list_items(value)
         else:
@@ -265,8 +266,12 @@ class KnowledgeRead(Tool):
     async def run(self, ctx: ToolContext, env: ToolEnv, prepared: Prepared) -> Any:
         args: KnowledgeReadArgs = prepared.payload
         if args.output_file is None:
-            return await _knowledge(env).read(args.store_id, args.path, args.section)
-        item = await _knowledge(env).read(args.store_id, args.path, None, full=True)
+            return await knowledge_of(ctx, env).read(
+                args.store_id, args.path, args.section
+            )
+        item = await knowledge_of(ctx, env).read(
+            args.store_id, args.path, None, full=True
+        )
         text = str(item.get("content") or "")
         summary = describe_text(args.output_file, text)
         result = await write_output(
@@ -312,7 +317,9 @@ class KnowledgeSearch(Tool):
 
     async def run(self, ctx: ToolContext, env: ToolEnv, prepared: Prepared) -> Any:
         ids, query, limit = prepared.payload
-        return await _knowledge(env).search(ids, query, limit, agent_id=ctx.agent.id)
+        return await knowledge_of(ctx, env).search(
+            ids, query, limit, agent_id=ctx.agent.id
+        )
 
 
 class KnowledgeWriteArgs(Args):
@@ -356,7 +363,7 @@ class KnowledgeWrite(Tool):
 
     async def run(self, ctx: ToolContext, env: ToolEnv, prepared: Prepared) -> Any:
         args: KnowledgeWriteArgs = prepared.payload
-        return await _knowledge(env).write(
+        return await knowledge_of(ctx, env).write(
             args.store_id,
             args.path,
             args.mode,
@@ -398,7 +405,7 @@ class KnowledgeDelete(Tool):
 
     async def run(self, ctx: ToolContext, env: ToolEnv, prepared: Prepared) -> Any:
         args: KnowledgeDeleteArgs = prepared.payload
-        await _knowledge(env).delete_file(
+        await knowledge_of(ctx, env).delete_file(
             args.store_id,
             args.path,
             base_version=args.base_version,

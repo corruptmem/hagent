@@ -1,4 +1,9 @@
-import { hasCommand, useAgentHarness } from "../../harnesses/descriptors";
+import {
+  KNOWLEDGE_STORES,
+  hasCommand,
+  hasFeature,
+  useAgentHarness,
+} from "../../harnesses/descriptors";
 import { useQuery } from "@tanstack/react-query";
 import {
   Suspense,
@@ -86,7 +91,13 @@ export function ChatViewPanel({
       case "permissions":
         return <Permissions />;
       case "knowledge":
-        return <KnowledgeList />;
+        // The stores of the agent type (TASK-231.6).
+        if (!harness) return null;
+        return hasFeature(harness, KNOWLEDGE_STORES) ? (
+          <KnowledgeList kind={harness.kind} />
+        ) : (
+          <p className="meta">This agent has no knowledge stores.</p>
+        );
       case "skills":
         return <SkillsList />;
     }

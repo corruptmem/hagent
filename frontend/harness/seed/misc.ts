@@ -1,4 +1,5 @@
 import type {
+  AgentKind,
   Catalog,
   HandlerStats,
   HaUsers,
@@ -96,6 +97,7 @@ function storeOf(
   description: string,
   priv: boolean,
   owner: string | null,
+  kind: AgentKind,
 ): Store {
   const files = STORE_FILES[id] ?? {};
   const docs = Object.keys(files).filter((p) => p.endsWith(".pdf")).length;
@@ -105,6 +107,8 @@ function storeOf(
     description,
     private: priv,
     owner_agent_id: owner,
+    agent_kind: kind,
+    copy_of: null,
     size_limit: 50 * 1024 * 1024,
     size:
       Object.values(files).reduce((s, t) => s + size(t), 0) + docs * 812_000,
@@ -133,6 +137,7 @@ export const STORES: Store[] = [
     "Rooms, devices, tariffs and routines of the house.",
     false,
     null,
+    "pipeline",
   ),
   storeOf(
     STORE_ENERGY,
@@ -140,6 +145,7 @@ export const STORES: Store[] = [
     "Private store of the Energy report agent.",
     true,
     ENERGY,
+    "pipeline",
   ),
   storeOf(
     STORE_ASSIST,
@@ -147,8 +153,12 @@ export const STORES: Store[] = [
     "Private store of the Assistant agent.",
     true,
     ASSIST,
+    "pipeline",
   ),
-  storeOf(STORE_EMPTY, "garden_plans", "", false, null),
+  {
+    ...storeOf(STORE_EMPTY, "garden_plans", "", false, null, "code"),
+    copy_of: STORE_HOUSE,
+  },
 ];
 
 function itemOf(path: string, text: string, n: number): Item {
@@ -257,7 +267,13 @@ export const KNOWLEDGE_STATUS: KnowledgeStatus = {
     model: "text-embedding-3-small",
     dimensions: 1536,
   },
+  search_embedding: {
+    provider: "openai",
+    model: "text-embedding-3-small",
+    dimensions: 1536,
+  },
   pending_embeddings: 3,
+  budget_skipped_texts: [],
   last_error: null,
   entity_catalog: 412,
 };
@@ -764,7 +780,6 @@ const LIGHT_JOB = {
 const SETTING_DEFAULTS: SettingValues = {
   daily_budget_usd: 5,
   agent_daily_budget_usd: 1,
-  no_agent_daily_budget_usd: 5,
   low_credit_threshold_usd: 5,
   price_overrides: {},
   genai_prices_auto_update: true,
@@ -853,7 +868,6 @@ const GENERAL_SETTINGS = [
   "anthropic_max_output_tokens",
   "compaction_max_output_tokens",
   "cache_lifetime_overrides",
-  "no_agent_daily_budget_usd",
   "pin_notify",
   "database_warning_mb",
   "sandbox_memory_guard",

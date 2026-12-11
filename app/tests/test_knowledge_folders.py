@@ -19,7 +19,9 @@ async def k(tmp_path: Path) -> AsyncIterator[KnowledgeEnv]:
 
 async def _store(k: KnowledgeEnv, name: str = "notes") -> str:
     status, data = await k.request(
-        "POST", "/api/knowledge/stores", {"name": name, "size_limit": 10_000_000}
+        "POST",
+        "/api/knowledge/stores",
+        {"agent_kind": "pipeline", "name": name, "size_limit": 10_000_000},
     )
     assert status == 201, data
     return str(data["id"])

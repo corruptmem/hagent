@@ -18,8 +18,8 @@ from typing import Any, cast
 import pytest
 from hagent_app.agents.models import DefinitionInvalidError
 from hagent_app.knowledge import prune as prune_module
+from hagent_app.knowledge.errors import KnowledgeError
 from hagent_app.knowledge.prune import StorePrune, prune_store_batch, prune_stores
-from hagent_app.knowledge.service import KnowledgeError
 from hagent_app.manage.reader import ManageComponent
 from hagent_app.pipeline.retention import Pace
 from hagent_app.storage import Database
@@ -47,7 +47,9 @@ async def db(tmp_path: Path) -> AsyncIterator[Database]:
 
 
 async def _create_store(k: KnowledgeEnv, name: str) -> dict[str, Any]:
-    status, data = await k.request("POST", "/api/knowledge/stores", {"name": name})
+    status, data = await k.request(
+        "POST", "/api/knowledge/stores", {"agent_kind": "pipeline", "name": name}
+    )
     assert status == 201, data
     return data  # type: ignore[no-any-return]
 
@@ -75,8 +77,7 @@ async def test_the_mark_hides_the_store_at_once(k: KnowledgeEnv) -> None:
     status, data = await k.request(
         "GET", "/api/knowledge/search", params={"q": "loft", "store_id": store_id}
     )
-    assert status == 200
-    assert data["results"] == []
+    assert (status, data["error"]["code"]) == (404, "not_found")
     # No item read and no version read sees the store: the service, the
     # item and history routes (the UI) and the manage read tool.
     service = k.service
@@ -107,7 +108,7 @@ async def test_the_mark_hides_the_store_at_once(k: KnowledgeEnv) -> None:
         rules=cast(Any, None),
     )
     with pytest.raises(KnowledgeError, match="the store does not exist"):
-        await manage.read_item(store_id, "boiler.md", None)
+        await manage.read_item("pipeline", store_id, "boiler.md", None)
     # The turn index of an agent (items, versions, MAIN.md) skips the store.
     assert await k.service.items_for_index([store_id]) == {store_id: []}
     assert await k.service.item_versions([store_id]) == {store_id: {}}

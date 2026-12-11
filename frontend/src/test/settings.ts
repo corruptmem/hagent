@@ -15,7 +15,6 @@ export const GENERAL_SETTINGS = [
   "anthropic_max_output_tokens",
   "compaction_max_output_tokens",
   "cache_lifetime_overrides",
-  "no_agent_daily_budget_usd",
   "pin_notify",
   "database_warning_mb",
   "sandbox_memory_guard",
@@ -30,7 +29,6 @@ export const SETTINGS_WITHOUT_UI = [
   "anthropic_max_output_tokens",
   "compaction_max_output_tokens",
   "cache_lifetime_overrides",
-  "no_agent_daily_budget_usd",
 ];
 
 /** The scopes in the order of the API: general first, then each harness. */

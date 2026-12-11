@@ -202,12 +202,12 @@ async def test_providers_use_the_settings_key_at_once(
     caplog.set_level(logging.DEBUG)
     request = DecisionRequest(DecisionModel("openai", "gpt-6-luna"), VALUES, QUESTIONS)
     env.fake.reply(route("openai", "/decisions"), Reply("decision-openai"))
-    await env.providers.decisions.decide(request, agent_id=None)
+    await env.providers.decisions.decide(request, agent_id="a1")
     assert env.fake.seen[-1].headers["authorization"] == f"Bearer {OPENAI_KEY}"
 
     await env.request("PUT", "/api/settings/keys/openai", {"key": NEW_KEY})
     env.fake.reply(route("openai", "/decisions"), Reply("decision-openai"))
-    await env.providers.decisions.decide(request, agent_id=None)
+    await env.providers.decisions.decide(request, agent_id="a1")
     assert env.fake.seen[-1].headers["authorization"] == f"Bearer {NEW_KEY}"
 
     # An error that echoes the key is redacted, and no log holds the key.
@@ -216,7 +216,7 @@ async def test_providers_use_the_settings_key_at_once(
         Reply(status=401, text=f'{{"error": "bad key {NEW_KEY}"}}'),
     )
     with pytest.raises(ProviderHTTPError) as info:
-        await env.providers.decisions.decide(request, agent_id=None)
+        await env.providers.decisions.decide(request, agent_id="a1")
     _no_key(str(info.value))
     _no_key(caplog.text)
 
@@ -225,7 +225,7 @@ async def test_providers_use_the_settings_key_at_once(
     assert status == 200
     assert body["keys"]["openai"]["source"] == "options"
     env.fake.reply(route("openai", "/decisions"), Reply("decision-openai"))
-    await env.providers.decisions.decide(request, agent_id=None)
+    await env.providers.decisions.decide(request, agent_id="a1")
     assert env.fake.seen[-1].headers["authorization"] == f"Bearer {OPENAI_KEY}"
 
 

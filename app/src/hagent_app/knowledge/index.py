@@ -44,7 +44,7 @@ MAX_QUERY_WORDS = 32
 _WORD = re.compile(r"\w+", re.UNICODE)
 
 type Collection = Literal["knowledge", "history", "conversation", "entity"]
-# Takes the query and the agent to charge (None: the installation). Returns
+# Takes the query and the agent to charge (None: the agent type). Returns
 # (model key, query vector), or raises when the provider fails.
 type QueryEmbedder = Callable[
     [str, str | None], Awaitable[tuple[str, list[float]] | None]
@@ -215,13 +215,13 @@ def delete_source(conn: sqlite3.Connection, entry: IndexEntry) -> None:
 
 @dataclass
 class SearchIndex:
-    """Runs hybrid searches. The embedder sets ``embed_query``."""
+    """Runs hybrid searches. The embedder of each agent type with a model
+    sets its entry in ``embed_queries`` (TASK-231.6)."""
 
     db: Database
     vector_reason: str | None = "sqlite-vec is not loaded"
-    embed_query: QueryEmbedder | None = None
+    embed_queries: dict[str, QueryEmbedder] = field(default_factory=dict)
     max_distance: float = DEFAULT_MAX_DISTANCE
-    last_reason: str | None = field(default=None, init=False)
 
     @property
     def vectors_loaded(self) -> bool:
@@ -234,28 +234,31 @@ class SearchIndex:
         query: str,
         limit: int,
         *,
+        kind: str,
         charge_agent_id: str | None = None,
     ) -> SearchResult:
         """Search the passages in ``scope``. Rank them with RRF.
 
-        The query embedding counts towards ``charge_agent_id``, or towards
-        the installation if it is ``None``.
+        ``kind`` is the agent type of the passages: the search uses its
+        embedding model. A type with no model gives a keyword search. The
+        query embedding counts towards ``charge_agent_id``, or towards the
+        type if it is ``None``.
         """
+        embed_query = self.embed_queries.get(kind)
         depth = max(limit * 4, 20)
         vector: tuple[str, list[float]] | None = None
         reason = self.vector_reason
         if reason is None:
-            if self.embed_query is None:
+            if embed_query is None:
                 reason = "no embedding model is set"
             else:
                 try:
-                    vector = await self.embed_query(query, charge_agent_id)
+                    vector = await embed_query(query, charge_agent_id)
                 except Exception as err:
                     _LOG.warning("query embedding failed: %s", err)
                     reason = f"the embedding provider failed: {err}"
                 if vector is None and reason is None:
                     reason = "no embedding model is set"
-        self.last_reason = reason
 
         def run(conn: sqlite3.Connection) -> list[Hit]:
             return _search(

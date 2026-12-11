@@ -25,6 +25,7 @@ PIPELINE = HarnessDescriptor(
     title="Pipeline",
     features=frozenset(
         {
+            Feature.KNOWLEDGE_STORES,
             Feature.PRIVATE_STORE,
             Feature.SUB_AGENT,
             Feature.ANALYSIS_WORKSPACE,
@@ -73,6 +74,7 @@ CODE = HarnessDescriptor(
     title="Code",
     features=frozenset(
         {
+            Feature.KNOWLEDGE_STORES,
             Feature.OPT_IN,
             Feature.REPOSITORY,
             Feature.WORKER,

@@ -19,7 +19,9 @@ async def k(tmp_path: Path) -> AsyncIterator[KnowledgeEnv]:
 
 async def _create_store(k: KnowledgeEnv, name: str, **body: Any) -> dict[str, Any]:
     status, data = await k.request(
-        "POST", "/api/knowledge/stores", {"name": name, **body}
+        "POST",
+        "/api/knowledge/stores",
+        {"agent_kind": "pipeline", "name": name, **body},
     )
     assert status == 201, data
     return data  # type: ignore[no-any-return]
@@ -36,10 +38,12 @@ async def test_store_create_describe_limit_attach_and_share(k: KnowledgeEnv) -> 
     assert store["private"] is False
     assert store["attached"] == []
 
-    status, data = await k.request("POST", "/api/knowledge/stores", {"name": "HEATING"})
+    status, data = await k.request(
+        "POST", "/api/knowledge/stores", {"agent_kind": "pipeline", "name": "HEATING"}
+    )
     assert (status, data["error"]["code"]) == (409, "name_conflict")
     status, data = await k.request(
-        "POST", "/api/knowledge/stores", {"name": "bad name!"}
+        "POST", "/api/knowledge/stores", {"agent_kind": "pipeline", "name": "bad name!"}
     )
     assert (status, data["error"]["code"]) == (422, "invalid_name")
 
@@ -554,16 +558,13 @@ async def test_a_shadow_code_agent_writes_no_store(k: KnowledgeEnv) -> None:
     from hagent_app.code.calls import CodeCalls  # noqa: PLC0415 - one test
     from hagent_app.tools.base import ToolContext  # noqa: PLC0415 - one test
 
-    shared = await _create_store(k, "shared")
+    shared = await _create_store(k, "shared", agent_kind="code")
+    await k.service.put_file(shared["id"], "model.md", "x", None)
     other = await k.agent("Other")
     assert other.private_store is not None
-    await k.service.put_file(other.private_store.id, "model.md", "x", None)
     agent = await k.agent(
         "Shadow",
-        [
-            {"store_id": shared["id"], "access": "read_write"},
-            {"store_id": other.private_store.id, "access": "read_write"},
-        ],
+        [{"store_id": shared["id"], "access": "read_write"}],
         kind="code",
         mode="shadow",
     )
@@ -573,13 +574,12 @@ async def test_a_shadow_code_agent_writes_no_store(k: KnowledgeEnv) -> None:
     assert await service.private_owner(shared["id"]) is None
     calls = CodeCalls(k.executor.for_code(), agent, "inv-k", "event", shadow=True)
     write = {"path": "new.md", "mode": "create", "content": "y"}
-    for store_id in (shared["id"], other.private_store.id):
-        refused = await calls.run("knowledge.write", {**write, "store_id": store_id})
-        assert refused.error_code == "read_only", store_id
-        items = await service.list_items(store_id)
-        assert [i["path"] for i in items if i["path"] == "new.md"] == []
+    refused = await calls.run("knowledge.write", {**write, "store_id": shared["id"]})
+    assert refused.error_code == "read_only"
+    items = await service.list_items(shared["id"])
+    assert [i["path"] for i in items] == ["model.md"]
     ctx = ToolContext(agent, invocation_id="inv-k")
     read = await k.executor.execute(
-        ctx, "knowledge.read", {"store_id": other.private_store.id, "path": "model.md"}
+        ctx, "knowledge.read", {"store_id": shared["id"], "path": "model.md"}
     )
     assert read.ok and read.data["content"] == "x"

@@ -12,7 +12,7 @@ class KnowledgeConfig:
     """Options of the knowledge area.
 
     The embedding keys are the defaults. The user can select another model
-    with ``PUT /api/knowledge/settings``. An empty ``embedding_model`` turns
+    with ``PUT /api/knowledge/settings/<kind>``. An empty ``embedding_model`` turns
     vector search off, so search uses keywords only.
     ``max_vector_distance`` drops vector matches that are too far from the
     query.

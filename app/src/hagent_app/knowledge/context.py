@@ -91,12 +91,16 @@ async def build_turn_context(
     attachments = {a.store_id: a for a in definition.knowledge}
     if not attachments:
         return TurnContext()
-    described = await service.describe(list(attachments))
+    # Only the stores of the type of the agent (TASK-231.6).
+    stores_of_type = service.for_kind(definition.kind)
+    described = await stores_of_type.describe(list(attachments))
     described.sort(key=lambda s: (str(s["name"]).lower(), s["id"]))
-    items = await service.items_for_index([s["id"] for s in described])
-    versions = await service.item_versions([s["id"] for s in described])
+    items = await stores_of_type.items_for_index([s["id"] for s in described])
+    versions = await stores_of_type.item_versions([s["id"] for s in described])
     inject = [s for s, a in attachments.items() if a.inject_main]
-    mains = await service.main_files(inject, main_file_max_chars) if inject else {}
+    mains = (
+        await stores_of_type.main_files(inject, main_file_max_chars) if inject else {}
+    )
     stores = []
     for s in described:
         attachment = attachments[s["id"]]

@@ -43,14 +43,15 @@ from hagent_app.router.models import InvocationRequest, InvocationResult
 # message of the same name, and the git size warning ``repo_size`` of a code
 # agent.
 PROTOCOL_VERSION = 1
-PROTOCOL_REVISION = 14
+PROTOCOL_REVISION = 15
 # The ``hello`` field and the message type of the database size (revision
 # 13, TASK-219). The object is ``diagnostics.database.database_state``:
 # ``large`` true raises one repair issue, false clears it, ``None`` (no read
 # yet) changes no issue.
 DATABASE = "database"
 # The ``hello`` field and the message type of the spent budgets of the
-# harnesses and of the calls of no agent (revision 14, TASK-208.6).
+# harnesses (revision 14, TASK-208.6). Since revision 15 no item has the
+# scope ``no_agent`` (TASK-231.6).
 INSTALLATION_BUDGETS = "installation_budgets"
 # The snapshot field of the git size warning of a code agent (revision 14,
 # TASK-66.21).

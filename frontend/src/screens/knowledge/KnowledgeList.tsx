@@ -7,7 +7,8 @@ import { Link, useNavigate } from "@tanstack/react-router";
 import { useState } from "react";
 import { api } from "../../api/client";
 import { keys, storesQuery } from "../../api/queries";
-import type { Store } from "../../api/types";
+import type { AgentKind, Store } from "../../api/types";
+import { useHarness, useStoreHarnesses } from "../../harnesses/descriptors";
 import { ErrorMessage } from "../../components/ErrorMessage";
 import { formatBytes } from "../../components/format";
 import {
@@ -18,6 +19,12 @@ import {
   TableWrap,
   usePhoneLayout,
 } from "../../components/ui";
+
+/** The type of the agents that can use a store, for example "Code". */
+export function StoreType({ store }: { store: Store }) {
+  const harness = useHarness(store.agent_kind ?? undefined);
+  return <>{harness?.title ?? store.agent_kind ?? "–"}</>;
+}
 
 /** The agents that attach a store, as links. */
 export function AttachedAgents({ store }: { store: Store }) {
@@ -41,12 +48,16 @@ export function AttachedAgents({ store }: { store: Store }) {
 }
 
 /**
- * The store list: each store with its size and its agents, and a create
+ * The store list of `kind`, or of each agent type: each store with its size and its agents, and a create
  * form. A phone and the side panel of the chat show a card for each store,
  * not the wide table (TASK-183).
  */
-export function KnowledgeList() {
-  const stores = useQuery(storesQuery());
+export function KnowledgeList({ kind }: { kind?: AgentKind }) {
+  const stores = useQuery({
+    ...storesQuery(),
+    select: (all) =>
+      kind === undefined ? all : all.filter((s) => s.agent_kind === kind),
+  });
   const phone = usePhoneLayout();
   const [creating, setCreating] = useState(false);
 
@@ -66,6 +77,7 @@ export function KnowledgeList() {
       <Intro id="knowledge" />
       {creating ? (
         <CreateStore
+          initial={kind}
           onClose={() => {
             setCreating(false);
           }}
@@ -90,6 +102,7 @@ export function KnowledgeList() {
             <thead>
               <tr>
                 <th>Name</th>
+                <th>Agent type</th>
                 <th>Description</th>
                 <th>Size</th>
                 <th>Files</th>
@@ -102,6 +115,9 @@ export function KnowledgeList() {
                 <tr key={store.id}>
                   <td>
                     <StoreName store={store} />
+                  </td>
+                  <td>
+                    <StoreType store={store} />
                   </td>
                   <td>{store.description}</td>
                   <td>
@@ -135,6 +151,7 @@ function StoreName({ store }: { store: Store }) {
         </StatusChip>
       ) : null}
       {store.private ? <StatusChip tone="info">private</StatusChip> : null}
+      {store.copy_of ? <StatusChip tone="info">copy</StatusChip> : null}
     </>
   );
 }
@@ -150,6 +167,12 @@ function StoreCard({ store }: { store: Store }) {
         <p className="data-card-main">{store.description}</p>
       ) : null}
       <dl className="data-card-facts">
+        <div>
+          <dt>Agent type</dt>
+          <dd>
+            <StoreType store={store} />
+          </dd>
+        </div>
         <div>
           <dt>Size</dt>
           <dd>
@@ -175,16 +198,30 @@ function StoreCard({ store }: { store: Store }) {
   );
 }
 
-function CreateStore({ onClose }: { onClose: () => void }) {
+function CreateStore({
+  initial,
+  onClose,
+}: {
+  initial: AgentKind | undefined;
+  onClose: () => void;
+}) {
   const client = useQueryClient();
   const navigate = useNavigate();
+  const harnesses = useStoreHarnesses();
+  // The first type of the New agent button that has stores.
+  const first = [...harnesses].sort(
+    (a, b) => a.new_agent_order - b.new_agent_order,
+  )[0];
+  const [chosen, setChosen] = useState(initial);
+  const kind = chosen ?? first?.kind;
   const [name, setName] = useState("");
   const [description, setDescription] = useState("");
   const [limit, setLimit] = useState("");
   const create = useMutation({
-    mutationFn: () =>
+    mutationFn: (agentKind: AgentKind) =>
       api.createStore({
         name: name.trim(),
+        agent_kind: agentKind,
         description,
         ...(limit ? { size_limit: Number(limit) } : {}),
       }),
@@ -203,7 +240,7 @@ function CreateStore({ onClose }: { onClose: () => void }) {
       aria-label="New store"
       onSubmit={(e) => {
         e.preventDefault();
-        create.mutate();
+        if (kind) create.mutate(kind);
       }}
     >
       <div className="field">
@@ -217,6 +254,24 @@ function CreateStore({ onClose }: { onClose: () => void }) {
           }}
         />
         <HelpText path="store.name" text={STORE_FIELDS.name} />
+      </div>
+      <div className="field">
+        <label htmlFor="store-kind">{STORE_FIELDS.agent_kind.label}</label>
+        <select
+          id="store-kind"
+          aria-describedby={helpId("store.agent_kind")}
+          value={kind ?? ""}
+          onChange={(e) => {
+            setChosen(e.target.value);
+          }}
+        >
+          {harnesses.map((h) => (
+            <option key={h.kind} value={h.kind}>
+              {h.title}
+            </option>
+          ))}
+        </select>
+        <HelpText path="store.agent_kind" text={STORE_FIELDS.agent_kind} />
       </div>
       <div className="field">
         <label htmlFor="store-description">
@@ -252,7 +307,7 @@ function CreateStore({ onClose }: { onClose: () => void }) {
       <button
         type="submit"
         className="primary"
-        disabled={!name.trim() || create.isPending}
+        disabled={!name.trim() || !kind || create.isPending}
         aria-busy={create.isPending}
       >
         Create store

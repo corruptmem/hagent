@@ -85,14 +85,23 @@ class BudgetExceededError(ProviderError):
 
     ``scope`` is ``"agent"`` or ``"installation"``. ``payer`` is the payer
     whose budget refused (``meter.py``): the agent or an ancestor, the
-    harness of the agent (``harness:<kind>``, scope ``installation``), or
-    ``None`` for the calls of no agent.
+    harness of the call (``harness:<kind>``, scope ``installation``).
+    ``reserved`` is True when the call fits in the budget without the open
+    reservations of other calls: the refusal can end in a short time.
     """
 
-    def __init__(self, message: str, scope: str, payer: str | None = None) -> None:
+    def __init__(
+        self,
+        message: str,
+        scope: str,
+        payer: str | None = None,
+        *,
+        reserved: bool = False,
+    ) -> None:
         super().__init__(message)
         self.scope = scope
         self.payer = payer
+        self.reserved = reserved
 
 
 def request_id_of(headers: Any) -> str | None:

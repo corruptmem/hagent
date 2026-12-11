@@ -60,7 +60,7 @@ if TYPE_CHECKING:
     from hagent_app.agents.service import AgentService
     from hagent_app.app import AppContext
     from hagent_app.knowledge import KnowledgeComponent
-    from hagent_app.knowledge.service import KnowledgeService
+    from hagent_app.knowledge.type_stores import AgentTypeStores
     from hagent_app.settings import SettingsComponent
     from hagent_app.storage import Database
 
@@ -180,6 +180,7 @@ def _plan(  # noqa: PLR0913 - one argument per plan field
     target: dict[str, Any],
     path: str | None = None,
     owner_id: str | None = None,
+    store_kind: str | None = None,
 ) -> ChangePlan:
     if not changes:
         raise StoreError("no_change", "the change does not change anything")
@@ -197,6 +198,7 @@ def _plan(  # noqa: PLR0913 - one argument per plan field
         diff_json=_text(diff),
         target_path=path,
         owner_id=owner_id,
+        store_kind=store_kind,
     )
 
 
@@ -259,12 +261,14 @@ class ManageWriterComponent:
             raise ToolUnavailableError(msg)
         return store
 
-    def _knowledge_service(self) -> KnowledgeService:
+    def _stores(self, kind: str) -> AgentTypeStores:
+        """The stores of the type of the calling agent. A manage tool
+        reaches no other store (TASK-231.6)."""
         service = self._knowledge.running_service()
         if service is None:
             msg = "the knowledge stores are not available"
             raise ToolUnavailableError(msg)
-        return service
+        return service.for_kind(kind)
 
     async def _find(self, agent_id: str) -> Agent | None:
         try:
@@ -653,10 +657,10 @@ class ManageWriterComponent:
     # -------------------------------------------------------- knowledge
 
     async def plan_create_store(
-        self, name: str, description: str, size_limit: int | None
+        self, kind: str, name: str, description: str, size_limit: int | None
     ) -> ChangePlan:
         """A new shared store. The name and limit checks of the API run."""
-        service = self._knowledge_service()
+        service = self._stores(kind)
         service.check_store_fields(name, size_limit)
         payload = {"name": name, "description": description, "size_limit": size_limit}
         return _plan(
@@ -667,17 +671,19 @@ class ManageWriterComponent:
             base=None,
             changes=field_changes(None, payload),
             target={"name": name},
+            store_kind=kind,
         )
 
     async def plan_update_store(
         self,
+        kind: str,
         store_id: str,
         name: str | None,
         description: str | None,
         size_limit: int | None,
     ) -> ChangePlan:
         """New store fields. The name and limit checks of the API run."""
-        service = self._knowledge_service()
+        service = self._stores(kind)
         service.check_store_fields(name, size_limit)
         current = await service.store(store_id)
         _refuse_builtin_store(current)
@@ -701,13 +707,19 @@ class ManageWriterComponent:
             base=base,
             changes=field_changes(base, new),
             target={"id": store_id, "name": current["name"]},
+            store_kind=kind,
         )
 
     async def plan_write_file(
-        self, store_id: str, path: str, content: str, base_version: int | None
+        self,
+        kind: str,
+        store_id: str,
+        path: str,
+        content: str,
+        base_version: int | None,
     ) -> ChangePlan:
         """The whole new text of a file, against the version that was read."""
-        service = self._knowledge_service()
+        service = self._stores(kind)
         store = await service.store(store_id)
         _refuse_builtin_store(store)
         current = await service.file_state(store_id, path)
@@ -738,12 +750,15 @@ class ManageWriterComponent:
             changes=[_change("content", old, content)] if old != content else [],
             target={"id": store_id, "store_name": store["name"], "path": path},
             path=path,
+            store_kind=kind,
         )
 
     async def _apply_knowledge(
         self, plan: ChangePlan, record: ChangeRecord
     ) -> tuple[dict[str, Any], str | None, int | None]:
-        service = self._knowledge_service()
+        # The view checks the type of the store again: the operator can
+        # change it after the plan step.
+        service = self._stores(plan.store_kind or "")
         payload = plan.payload
         if plan.action == "store.create":
             store = await service.create_store(

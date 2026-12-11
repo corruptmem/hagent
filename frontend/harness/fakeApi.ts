@@ -6,7 +6,14 @@
 import { CACHE_LIFETIMES, LIBRARY_SKILLS } from "./seed/cache";
 import defaults from "../src/test/fixtures/defaults.json";
 import harnessFixture from "../src/test/fixtures/harnesses.json";
-import { AGENTS, AGENT_SUMMARIES, MACHINE, versionsOf } from "./seed/agents";
+import type { EmbeddingEstimate } from "../src/api/types";
+import {
+  AGENTS,
+  AGENT_SUMMARIES,
+  ENERGY,
+  MACHINE,
+  versionsOf,
+} from "./seed/agents";
 import { machineAnswer, machinePins } from "./seed/machine";
 import {
   chatTimeline,
@@ -282,7 +289,6 @@ const GET: Route[] = [
           pipeline: { spent_usd: 12.1, reserved_usd: 0, budget_usd: 40 },
           code: { spent_usd: 36.43, reserved_usd: 7.1, budget_usd: 120 },
         },
-        no_agent: { spent_usd: 0.04, reserved_usd: 0, budget_usd: 5 },
         agents: AGENT_SUMMARIES.slice(0, rows.length).map((a, i) => ({
           agent_id: a.id,
           kind: a.kind,
@@ -455,7 +461,7 @@ const GET: Route[] = [
       }),
   ],
   [
-    /^api\/knowledge\/settings$/,
+    /^api\/knowledge\/settings\/(\w+)$/,
     () => ok({ embedding: KNOWLEDGE_STATUS.embedding }),
   ],
   [
@@ -497,9 +503,47 @@ const GET: Route[] = [
   ],
 ];
 
+/** The refusal of a new embedding model, with its cost. */
+const REINDEX_CONFIRM: Reply = {
+  status: 409,
+  body: {
+    error: {
+      code: "reindex_confirm_required",
+      message: "Confirm the cost of the new vectors.",
+      details: {
+        embedding: { provider: "openai", model: "text-embedding-3-large" },
+        texts: 18_420,
+        tokens: 6_140_000,
+        cost_usd: 0.8,
+        payers: [
+          {
+            agent_id: null,
+            texts: 12_020,
+            tokens: 4_000_000,
+            cost_usd: 0.52,
+            over_budget: false,
+          },
+          {
+            agent_id: ENERGY,
+            texts: 6400,
+            tokens: 2_140_000,
+            cost_usd: 0.28,
+            over_budget: true,
+          },
+        ],
+        budget_usd: 5,
+        budget_left_usd: 3.2,
+      } satisfies EmbeddingEstimate,
+    },
+  },
+};
+
 /** The reply of the fake API to one request. */
 export function answer(method: string, url: URL, base: string): Reply {
   const path = url.pathname.slice(base.length).replace(/^\/+/, "");
+  // A new embedding model asks for a confirmation of its cost.
+  if (method === "PUT" && path.startsWith("api/knowledge/settings/"))
+    return REINDEX_CONFIRM;
   if (method !== "GET") {
     // Writes do nothing. The harness only takes screenshots.
     return ok({});

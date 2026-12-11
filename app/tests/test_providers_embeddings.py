@@ -6,6 +6,7 @@ from collections.abc import Awaitable, Callable
 
 import pytest
 from hagent_app.providers import ProviderResponseError
+from hagent_app.providers.errors import billed_unknown
 from helpers.fake_providers import Reply, fixture, route
 from helpers.providers_env import ProvidersEnv
 
@@ -70,11 +71,26 @@ async def test_vector_count_mismatch_is_an_error(providers_env: StartEnv) -> Non
     env.fake.reply(route("openai", "/embeddings"), Reply(json_body=body))
     with pytest.raises(ProviderResponseError, match="2 vectors"):
         await env.component.embeddings.embed(
-            "openai", "text-embedding-3-small", TEXTS, agent_id=None
+            "openai", "text-embedding-3-small", TEXTS, agent_id=None, harness="code"
         )
     [row] = await env.calls()
     assert row["status"] == "error"
     assert row["cost_source"] == "price_table"
+
+
+async def test_a_paid_response_of_a_wrong_shape_is_a_response_error(
+    providers_env: StartEnv,
+) -> None:
+    """The caller must see that the call cost money (``billed_unknown``)."""
+    env = await providers_env()
+    body = fixture("embeddings-openai")["response"]
+    body["data"][0]["embedding"][0] = None
+    env.fake.reply(route("openai", "/embeddings"), Reply(json_body=body))
+    with pytest.raises(ProviderResponseError) as err:
+        await env.component.embeddings.embed(
+            "openai", "text-embedding-3-small", TEXTS, agent_id=None, harness="code"
+        )
+    assert billed_unknown(err.value)
 
 
 async def test_a_search_query_embedding_has_the_purpose_recall(

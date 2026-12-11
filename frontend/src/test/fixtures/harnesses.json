@@ -6,6 +6,7 @@
       "title": "Pipeline",
       "features": [
         "analysis_workspace",
+        "knowledge_stores",
         "parallel",
         "private_store",
         "sub_agent"
@@ -59,6 +60,7 @@
         "client_library",
         "conversation",
         "declarations",
+        "knowledge_stores",
         "opt_in",
         "pins",
         "repository",

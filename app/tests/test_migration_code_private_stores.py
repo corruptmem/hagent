@@ -19,7 +19,7 @@ from pathlib import Path
 from hagent_app.agents import store
 from hagent_app.storage import connect, migrate
 from hagent_app.storage.migrate import default_source
-from helpers.agents import definition
+from helpers.agents import OldAgent, definition, old_agent
 
 VERSION = 20261209104247
 MIGRATION = "20261209104247_code_private_stores.sql"
@@ -54,6 +54,35 @@ def _add_store(
         "INSERT INTO knowledge_items (store_id, path, kind, version, content, "
         "size, created_at, updated_at) VALUES (?, 'm.md', 'file', 1, 'x', 1, ?, ?)",
         (store_id, NOW, NOW),
+    )
+
+
+def _agent(conn: sqlite3.Connection, name: str, kind: str = "pipeline") -> OldAgent:
+    data = definition(name=name, kind=kind)
+    return old_agent(conn, store.parse_definition(json.dumps(data)))
+
+
+def _own_store(
+    conn: sqlite3.Connection, agent_id: str, store_id: str, name: str
+) -> None:
+    """The private store of a pipeline agent, attached in version 1."""
+    _add_store(conn, store_id, name, owner=agent_id, private=1)
+    conn.execute(
+        "UPDATE agent_versions SET definition = "
+        "json_set(definition, '$.knowledge', json(?)) WHERE agent_id = ?",
+        (
+            json.dumps(
+                [{"store_id": store_id, "access": "read_write", "inject_main": True}]
+            ),
+            agent_id,
+        ),
+    )
+
+
+def _mark_applied(conn: sqlite3.Connection) -> None:
+    conn.execute(
+        "INSERT INTO schema_migrations (version, name, applied_at) VALUES (?, ?, ?)",
+        (VERSION, "code_private_stores", NOW),
     )
 
 
@@ -97,22 +126,15 @@ def test_the_migration_removes_only_private_stores_of_code_agents(
     tmp_path: Path,
 ) -> None:
     conn = _db_before(tmp_path)
-    code = store.create_agent(
-        conn, store.parse_definition(json.dumps(definition(name="Code", kind="code")))
-    )
-    pipeline = store.create_agent(
-        conn, store.parse_definition(json.dumps(definition(name="Pipe")))
-    )
-    other = store.create_agent(
-        conn, store.parse_definition(json.dumps(definition(name="Other")))
-    )
-    assert code.private_store is None
-    assert pipeline.private_store is not None
-    assert other.private_store is not None
+    code = _agent(conn, "Code", kind="code")
+    pipeline, pipeline_store = _agent(conn, "Pipe"), "c" * 32
+    other, other_store = _agent(conn, "Other"), "d" * 32
     with conn:
+        _own_store(conn, pipeline.id, pipeline_store, "pipe_private")
+        _own_store(conn, other.id, other_store, "other_private")
         _add_store(conn, "a" * 32, "code_private", owner=code.id, private=1)
         _add_store(conn, "b" * 32, "code_notes", owner=None, private=0)
-        _attach(conn, code.id, "a" * 32, "b" * 32, pipeline.private_store.id)
+        _attach(conn, code.id, "a" * 32, "b" * 32, pipeline_store)
         # Nit 98-1: another agent attached the private store of the code
         # agent.
         _attach(conn, other.id, "a" * 32, "b" * 32)
@@ -127,34 +149,32 @@ def test_the_migration_removes_only_private_stores_of_code_agents(
     # The attachment goes from each version; the other attachments stay.
     assert _knowledge(conn, code.id) == [
         [],
-        ["b" * 32, pipeline.private_store.id],
+        ["b" * 32, pipeline_store],
     ]
     # The pipeline agent keeps its store and its definition.
-    assert _knowledge(conn, pipeline.id) == [[pipeline.private_store.id]]
-    # The agent loads, and a save with its current definition passes the
-    # store checks.
-    agent = store.get_agent(conn, code.id)
-    assert agent.private_store is None
-    store.update_agent(conn, code.id, agent.definition)
-    # The other agent loses the attachment too, and a save of it passes.
-    other_store = other.private_store.id
+    assert _knowledge(conn, pipeline.id) == [[pipeline_store]]
+    # The other agent loses the attachment too.
     assert _knowledge(conn, other.id) == [[other_store], [other_store, "b" * 32]]
-    store.update_agent(conn, other.id, store.get_agent(conn, other.id).definition)
     # A second run changes nothing.
     snapshot = (_store_ids(conn), _knowledge(conn, code.id))
     conn.executescript((default_source() / MIGRATION).read_text())
     assert (_store_ids(conn), _knowledge(conn, code.id)) == snapshot
+    # With the later migrations, each agent loads, and a save with its
+    # current definition passes the store checks.
+    _mark_applied(conn)
+    migrate(conn)
+    assert store.get_agent(conn, code.id).private_store is None
+    for agent in (code, pipeline, other):
+        store.update_agent(conn, agent.id, store.get_agent(conn, agent.id).definition)
 
 
 def test_the_migration_changes_nothing_with_no_such_store(tmp_path: Path) -> None:
     """The expected case on a live database: the old start-up step removed
     every private store of a code agent."""
     conn = _db_before(tmp_path)
-    code = store.create_agent(
-        conn, store.parse_definition(json.dumps(definition(name="Code", kind="code")))
-    )
-    store.create_agent(conn, store.parse_definition(json.dumps(definition(name="P"))))
+    code = _agent(conn, "Code", kind="code")
+    _own_store(conn, _agent(conn, "P").id, "c" * 32, "p_private")
     dump = list(conn.iterdump())
     conn.executescript((default_source() / MIGRATION).read_text())
     assert list(conn.iterdump()) == dump
-    assert store.get_agent(conn, code.id).definition.knowledge == ()
+    assert _knowledge(conn, code.id) == [[]]

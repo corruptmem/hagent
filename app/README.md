@@ -213,7 +213,9 @@ Modules:
 | `service.py` | `KnowledgeService`: stores, files with versions and history, documents, size limits. It implements the `KnowledgeStore` protocol of the tools. |
 | `index.py` | `SearchIndex`: the passage table, the FTS5 query, the RRF merge and the keyword-only fallback. |
 | `vectors.py` | Every sqlite-vec statement. Vectors are float32 BLOBs in `search_embeddings`. A query uses `vec_distance_cosine` over the passages in scope. It does not use `vec0` KNN tables, because KNN applies its limit before the scope filter. |
-| `embedder.py` | The background embedding queue. |
+| `embedder.py` | `Embedder`: the background embedding queue of one agent type. |
+| `type_models.py` | `TypeModels`: the embedder and the embedding model of each agent type, and the cost estimate of a change (TASK-231.6). |
+| `type_stores.py` | `AgentTypeStores`: the stores of one agent type, for the tools. Each call checks the type of the store. |
 | `text.py` | Extraction of PDF (text layer, with pypdf), Markdown, plain text and HTML, and the split into passages. |
 | `entities.py` | `EntityCatalog`: the HA entity catalogue in the index. |
 | `history.py` | `HistoryIndex`: the history and conversation index for task-10. |
@@ -224,6 +226,9 @@ Rules:
 
 - The executor checks attachments before it calls the service. The service
   receives only attached store IDs.
+- The tools reach the stores only through `AgentTypeStores`
+  (`KnowledgeStores.for_kind`). It refuses a store of another agent type with
+  `store_type`, also when an old definition attaches it (TASK-231.6).
 - Each search applies the scope filter in SQL, before the ranking and the
   limit.
 - The vector search drops matches with a cosine distance above
@@ -234,22 +239,28 @@ Rules:
   migration uses it. If it does not load, if no embedding model is set, or
   if the provider fails, search uses keywords only. `GET
   api/knowledge/status` gives the reason.
-- The embedder embeds each content hash once per model. It charges text
-  that an agent writes to that agent, and documents and the entity
-  catalogue to the installation. A query embedding of `knowledge.search`
+- Each agent type with stores has its own embedder. It embeds each content
+  hash once per model, also when two types use one model: one lock for each
+  model stops two payments for one text. The embedder charges text
+  that a live agent of its type writes to that agent. It charges each other
+  text (documents, the reference store, the entity catalogue) to the type:
+  `EmbeddingClient.embed(..., agent_id=None, harness=<kind>)`. A query embedding of `knowledge.search`
   or `memory.search` counts towards the invocation agent:
   `KnowledgeStore.search` receives the agent ID from the executor. A query
   embedding of `ha.find_entities` also counts towards the agent:
   `EntitySearch.rank_entities` receives `agent_id`. A search
-  from the management API counts towards the installation. A query that is
-  in the query cache costs nothing. A model change re-indexes every passage. The embedder deletes vectors of
-  other models and vectors whose text no longer exists.
+  from the management API counts towards the type of the stores. A query that
+  is in the query cache costs nothing.
+- A model change needs a vector of each text of the type. The search uses the
+  old model (`<kind>.embedded_model` in `knowledge_settings`) until each text
+  has a vector of the new one. Then the embedder deletes the vectors of the
+  models that no type uses, and the vectors whose text no longer exists.
 - If the budget of an agent refuses a batch (`BudgetExceededError` with
   scope `agent`), the embedder skips the text of that agent for the rest of
   the drain. It continues with other text, and tries again after
   `knowledge.embed_retry_seconds`. `GET api/knowledge/status` lists these
-  agents in `budget_skipped_agents`. An installation budget error stops
-  the drain, as other provider errors do.
+  agents in `budget_skipped_agents`. A spent budget of the type stops
+  the drain of that type, as other provider errors do.
 - The version history is bounded (`_prune_history`). Each change keeps the
   newest version of each path and at most `MAX_FILE_VERSIONS` (50)
   versions of one path. The text of earlier versions stays at or below the
@@ -1581,6 +1592,39 @@ migration. Run it with the same steps. Limits:
   the old release.
 - A stall question that became a pin is pending again, and the pin stays.
 - A definition version that the new release wrote gets no approval rules.
+
+Migration `20261210211643_knowledge_store_types` (TASK-231.6) has one too.
+The migration gives each knowledge store an agent type, and it copies each
+store that agents of two types use. The release before it has one set of
+stores. The revert file
+`src/hagent_app/storage/revert/20261210211643_knowledge_store_types.sql` is
+one transaction. Run it with `sqlite3 -bail`, so that an error stops it and
+changes nothing:
+
+```sh
+sqlite3 -bail hagent.db < src/hagent_app/storage/revert/20261210211643_knowledge_store_types.sql
+```
+
+The file puts the original store IDs, the attachments of machine agents
+and the setting `no_agent_daily_budget_usd` back. It puts the store IDs back
+in the records and the tool calls too. When only the upgrade turned vector
+search off, it goes on again. An agent that attaches a copy and its original
+keeps both IDs. The file cannot restore these things:
+
+- Text that a pipeline agent wrote to a copied store after the upgrade.
+  The copy stays as a shared store that no agent attaches. Move the text
+  by hand.
+- The embedding model of each type. When a type uses another model than
+  before the upgrade, the file turns vector search off. Otherwise the older
+  release embeds each text again, for a price.
+- Vectors that a change of the model deleted.
+
+The migration itself runs in one transaction at the start of the app. With
+100,000 passages that each go into a copy, 50,000 invocation records and
+100,000 tool calls (a database of 867 MiB), it took 14 seconds on a
+development host. The revert took 8 seconds. The write-ahead log grew to the
+size of the database, so the disk needs two times the size of the database as
+free space.
 
 ## How to add configuration keys
 

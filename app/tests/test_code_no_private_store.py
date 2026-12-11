@@ -77,12 +77,11 @@ async def test_a_new_pipeline_agent_keeps_its_private_store(h: Harness) -> None:
 async def test_a_code_agent_attaches_shared_stores_under_the_store_checks(
     h: Harness,
 ) -> None:
-    other = await h.agent(name="Other")
-    assert other.private_store is not None
+    store_id = await h.store("code")
     agent = await h.agent(kind="code")
-    shared = [{"store_id": other.private_store.id, "access": "read"}]
+    shared = [{"store_id": store_id, "access": "read"}]
     agent = await _set(h, agent, knowledge=shared)
-    assert [a.store_id for a in agent.definition.knowledge] == [other.private_store.id]
+    assert [a.store_id for a in agent.definition.knowledge] == [store_id]
     with pytest.raises(DefinitionInvalidError) as err:
         await _set(h, agent, knowledge=[{"store_id": "f" * 32, "access": "read"}])
     assert err.value.details[0]["type"] == "store_not_found"
@@ -97,9 +96,7 @@ def _history(output_file: str) -> dict[str, Any]:
 
 async def _reader(h: Harness, **changes: Any) -> tuple[Agent, str]:
     """A code agent with the workspace group on and a store to read."""
-    other = await h.agent(name="Other")
-    assert other.private_store is not None
-    store_id = other.private_store.id
+    store_id = await h.store("code")
     h.knowledge.contents[store_id, "data.csv"] = {"text": "a,b\n1,2\n"}
     agent = await h.agent(
         kind="code",

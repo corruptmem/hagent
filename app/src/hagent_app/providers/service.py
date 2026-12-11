@@ -27,6 +27,7 @@ from __future__ import annotations
 import dataclasses
 import logging
 from collections.abc import Callable
+from decimal import Decimal
 from typing import TYPE_CHECKING, Any, Protocol, cast
 
 import httpx2
@@ -63,9 +64,16 @@ from hagent_app.providers.decisions import (
 from hagent_app.providers.embeddings import EmbeddingAdapter
 from hagent_app.providers.errors import PriceUnknownError
 from hagent_app.providers.http import DEFAULT_TIMEOUT, ProviderHTTP
-from hagent_app.providers.meter import BudgetLookup, Clock, Meter, local_now
+from hagent_app.providers.meter import (
+    BudgetLookup,
+    CallSpec,
+    Clock,
+    Meter,
+    harness_payer,
+    local_now,
+)
 from hagent_app.providers.openrouter_prices import load_facts, load_stored
-from hagent_app.providers.prices import PriceTable, TokenUsage
+from hagent_app.providers.prices import PriceTable, TokenUsage, from_pusd
 from hagent_app.providers.reasoning import (
     SummaryFallbackModel,
     SummaryRefusals,
@@ -191,15 +199,13 @@ class ProvidersComponent:
         self._meter.budget_lookup = _definition_budgets(ctx)
         self._usage = ModelUsage(ctx.db, self._clock)
         if settings is not None:
-            # TASK-208.4: the budgets of each harness and of the calls of no
-            # agent are settings.
+            # TASK-208.4: the budgets of each harness are settings.
             self._meter.harness_budget = lambda kind: settings.harness(
                 kind
             ).daily_budget_usd()
             self._meter.agent_default = lambda kind: settings.harness(
                 kind
             ).agent_daily_budget_usd()
-            self._meter.no_agent_budget = settings.no_agent_daily_budget_usd
         cleared = await self._meter.clear_reservations()
         if cleared:
             _LOG.info("cleared %d budget reservations from the last run", cleared)
@@ -400,6 +406,24 @@ class ProvidersComponent:
         if keys is None or provider not in PROVIDERS:
             return False
         return keys.key(provider) is not None
+
+    def embedding_cost(self, provider: str, model: str, tokens: int) -> Decimal | None:
+        """The cost in USD of ``tokens`` embedded tokens (TASK-231.6).
+        ``None`` when the price is unknown and the option
+        ``unknown_price_reserve_usd`` permits the calls. Raise
+        ``PriceUnknownError`` when the meter would refuse them."""
+        spec = CallSpec(None, provider, "embedding", model, provider)
+        pusd, priced = self.meter.estimate(spec, TokenUsage(input_tokens=tokens))
+        return from_pusd(pusd) if priced else None
+
+    async def type_budget(self, kind: str) -> tuple[Decimal, Decimal]:
+        """The daily budget of an agent type and its rest, in USD."""
+        state = await self.meter.budget_state(harness_payer(kind))
+        return state.budget_usd, state.remaining_usd
+
+    async def agent_budget_left(self, agent_id: str) -> Decimal:
+        """What an agent can still spend today (``Meter.agent_budget_left``)."""
+        return await self.meter.agent_budget_left(agent_id)
 
     def routes(self) -> list[web.RouteDef]:
         """The model catalogue routes (``docs/api.md``, "Models") and the

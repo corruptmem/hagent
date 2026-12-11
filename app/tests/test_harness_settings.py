@@ -15,6 +15,7 @@ import json
 import sqlite3
 from collections.abc import AsyncIterator, Iterator
 from contextlib import asynccontextmanager, contextmanager
+from dataclasses import replace
 from datetime import UTC, datetime
 from decimal import Decimal
 from pathlib import Path
@@ -44,6 +45,8 @@ from hagent_app.settings.model import (
     Actor,
     HarnessPatch,
     SettingsPatchError,
+    legacy_names,
+    legacy_values,
     parse_patch,
     setting_names,
 )
@@ -144,7 +147,6 @@ def test_only_provider_and_ux_settings_are_general() -> None:
         "anthropic_max_output_tokens",
         "compaction_max_output_tokens",
         "cache_lifetime_overrides",
-        "no_agent_daily_budget_usd",
         "pin_notify",
         # TASK-219: the database size warning applies to the installation.
         "database_warning_mb",
@@ -256,7 +258,6 @@ async def test_an_agent_cannot_change_a_backstop_of_any_harness(
             ("code.sandbox_limits", {"cpu_seconds": 600}),
             ("pipeline.allowed_models", ["openai/*"]),
             ("code.library_skills_default", []),
-            ("no_agent_daily_budget_usd", 100.0),
         ):
             with pytest.raises(SettingsPersonOnlyError, match=name):
                 await service.update({name: value}, agent)
@@ -306,13 +307,16 @@ def test_the_migration_copies_each_value_into_each_harness(tmp_path: Path) -> No
     for name, value in OLD_VALUES.items():
         for target in LEGACY_SETTINGS.get(name, (name,)):
             expected[target] = value
+    # TASK-231.6 removes this copy again, in its own migration.
+    copied = "no_agent_daily_budget_usd"
+    expected[copied] = OLD_VALUES["installation_daily_budget_usd"]
     assert rows == expected
     # No old name stays, and the removed settings are gone.
-    assert not set(rows) & set(LEGACY_SETTINGS)
+    assert set(rows) & set(LEGACY_SETTINGS) == {copied}
     assert "code_agents" not in rows
     assert "max_workers" not in rows
     # Each scoped name is a setting of this release.
-    assert set(rows) <= set(setting_names())
+    assert set(rows) - {copied} <= set(setting_names())
     kinds = dict(conn.execute("SELECT id, kind FROM agents").fetchall())
     assert kinds == {code_id: "code", pipeline_id: "pipeline", reminder_id: "code"}
     backup = dict(conn.execute("SELECT key, value FROM harness_settings_backup"))
@@ -422,7 +426,8 @@ async def test_the_effective_settings_of_each_harness_stay(tmp_path: Path) -> No
             assert harness.decision_models() == [
                 {"provider": "openai", "model": "gpt-6-decide"}
             ]
-        assert settings.no_agent_daily_budget_usd() == 7.5
+        # TASK-231.6 removed the budget of the calls of no agent.
+        assert settings.stored("no_agent_daily_budget_usd") is None
         assert settings.low_credit_threshold_usd() == 3.0
         assert pipeline.prompt_text("review_prompt") == "Review the day."
         assert pipeline.tool_result_threshold_chars() == 9000
@@ -561,22 +566,36 @@ async def test_a_harness_budget_stops_only_the_agents_of_its_harness(
         assert state.budget_usd == Decimal("0.2")
 
 
-async def test_calls_of_no_agent_pay_from_the_general_budget(tmp_path: Path) -> None:
+async def test_calls_of_no_agent_pay_from_the_budget_of_their_harness(
+    tmp_path: Path,
+) -> None:
     async with _started(tmp_path) as settings:
-        code_id, _pipeline = await _agents(settings)
+        code_id, pipeline_id = await _agents(settings)
         providers: ProvidersComponent = settings.providers  # type: ignore[attr-defined]
         meter = providers.meter
-        await settings.service().update({"no_agent_daily_budget_usd": 0.20})
-        async with meter.call(_spec(None), MILLION_INPUT) as call:
+        await settings.service().update({"code.daily_budget_usd": 0.20})
+        spec = replace(_spec(None), harness="code")
+        async with meter.call(spec, MILLION_INPUT) as call:
             call.complete(MILLION_INPUT)
         with pytest.raises(BudgetExceededError) as info:
-            async with meter.call(_spec(None), MILLION_INPUT):
+            async with meter.call(_spec(code_id), MILLION_INPUT):
                 pass
-        assert (info.value.scope, info.value.payer) == ("installation", None)
-        # The spend of no agent counts toward no harness.
-        assert (await meter.harness_state(code_id)).spent_usd == 0
-        async with meter.call(_spec(code_id), MILLION_INPUT) as call:
-            call.complete(MILLION_INPUT)
+        assert info.value.payer == harness_payer("code")
+        assert (await meter.harness_state(pipeline_id)).spent_usd == 0
+
+
+async def test_an_old_history_entry_of_the_removed_budget_names_no_setting(
+    tmp_path: Path,
+) -> None:
+    """A restore of an entry from before TASK-231.6 raises no budget."""
+    async with _started(tmp_path) as settings:
+        service = settings.service()
+        with pytest.raises(ValueError, match="unknown settings"):
+            await service.update({"no_agent_daily_budget_usd": 5.0})
+    assert legacy_names(["no_agent_daily_budget_usd", "pin_notify"]) == ("pin_notify",)
+    assert legacy_values({"no_agent_daily_budget_usd": 5.0, "pin_notify": None}) == {
+        "pin_notify": None
+    }
 
 
 async def test_the_default_agent_budget_is_the_one_of_its_harness(

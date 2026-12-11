@@ -14,8 +14,8 @@ Other areas use these things:
 - ``harness(kind)``: the harness settings of one harness
   (``HarnessSettings``, TASK-208.4). A harness reads only its own. The
   surface reads them for an agent with ``for_agent(agent_id)``.
-- the general settings: ``low_credit_threshold_usd``, ``pin_targets``,
-  ``no_agent_daily_budget_usd`` and ``model_labels``.
+- the general settings: ``low_credit_threshold_usd``, ``pin_targets``
+  and ``model_labels``.
 
 ``subscribe(fn)`` calls ``fn`` after each change.
 """
@@ -236,14 +236,6 @@ class SettingsComponent:
                     if k in {"tier", "note"} and isinstance(v, str)
                 }
         return out
-
-    def no_agent_daily_budget_usd(self) -> float:
-        """The daily budget of the model calls of no agent (TASK-208.4):
-        the stored value, else the option ``installation_daily_budget_usd``."""
-        value = self.stored("no_agent_daily_budget_usd")
-        if isinstance(value, int | float) and not isinstance(value, bool):
-            return float(value)
-        return self.base_or_default().installation_daily_budget_usd
 
     def pin_targets(self) -> PinTargets:
         """The ``pin_notify`` setting (TASK-158): the targets of the notice

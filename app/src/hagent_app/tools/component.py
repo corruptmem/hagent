@@ -26,7 +26,7 @@ from hagent_app.tools.stores import (
     EntitySearch,
     ForkAccess,
     HistoryStore,
-    KnowledgeStore,
+    KnowledgeStores,
     ModelCaller,
     OutputAccess,
     PeerAccess,
@@ -65,7 +65,7 @@ class ToolsComponent:
 
     def __init__(self, events: ChangeEvents | None = None) -> None:
         self._events = events
-        self.knowledge: KnowledgeStore | None = None
+        self.knowledge: KnowledgeStores | None = None
         self.history: HistoryStore | None = None
         self.agent_state: AgentStateStore | None = None
         self.pipeline: PipelineStore | None = None
