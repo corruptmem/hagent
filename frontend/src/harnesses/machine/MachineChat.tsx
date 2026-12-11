@@ -15,6 +15,7 @@ import {
   useMemo,
   useRef,
   useState,
+  type RefObject,
   type SyntheticEvent,
 } from "react";
 import {
@@ -59,6 +60,7 @@ export default function MachineChat({
   const docked = useMediaQuery(SIDE_PANEL_QUERY);
   const panel = panelOf(view);
   const [trace, setTrace] = useState<string | null>(null);
+  const [target, setTarget] = useState<string | null>(null);
   const show = useRef(onView);
   useEffect(() => {
     show.current = onView;
@@ -78,8 +80,12 @@ export default function MachineChat({
         setTrace(id);
         show.current("trace");
       },
+      showMessage: (id) => {
+        setTarget(id);
+        if (!docked) show.current(null);
+      },
     }),
-    [trace, criticalAllowed],
+    [trace, criticalAllowed, docked],
   );
   const links = useMemo(
     () => ({ titles: PANEL_TITLES, onOpen: nav.open }),
@@ -116,6 +122,9 @@ export default function MachineChat({
               disabled={disabled}
               agentLoading={agentLoading}
               onCommand={onCommand}
+              // The closed panel gives the focus back first.
+              target={docked || !panel ? target : null}
+              onTarget={setTarget}
             />
           </div>
           {panel ? (
@@ -133,12 +142,65 @@ export default function MachineChat({
   );
 }
 
+/** The most pages that the chat loads to find a message. */
+const FIND_PAGES = 20;
+
+/**
+ * Scroll to the message `target` and give it the focus. The chat loads older
+ * pages until it has the message. True when it did not find the message.
+ */
+function useShowMessage(
+  scrollRef: RefObject<HTMLDivElement | null>,
+  pages: ReturnType<typeof useMachinePages>["pages"],
+  target: string | null,
+  onTarget: (messageId: string | null) => void,
+): boolean {
+  const [missing, setMissing] = useState(false);
+  const { data, isFetching, isFetchNextPageError, hasNextPage, fetchNextPage } =
+    pages;
+  const loaded = data?.pages.length ?? 0;
+  useEffect(() => {
+    if (target === null || loaded === 0 || isFetching) return;
+    const found = [
+      ...(scrollRef.current?.querySelectorAll<HTMLElement>("[data-message]") ??
+        []),
+    ].find((el) => el.dataset.message === target);
+    if (!found && hasNextPage && !isFetchNextPageError && loaded < FIND_PAGES) {
+      void fetchNextPage();
+      return;
+    }
+    found?.scrollIntoView({ block: "center" });
+    found?.focus({ preventScroll: true });
+    setMissing(!found);
+    onTarget(null);
+  }, [
+    target,
+    loaded,
+    isFetching,
+    isFetchNextPageError,
+    hasNextPage,
+    fetchNextPage,
+    onTarget,
+    scrollRef,
+  ]);
+  return missing;
+}
+
 function Conversation({
   agentId,
   disabled,
   agentLoading,
   onCommand,
-}: Pick<ChatViewProps, "agentId" | "disabled" | "agentLoading" | "onCommand">) {
+  target,
+  onTarget,
+}: Pick<
+  ChatViewProps,
+  "agentId" | "disabled" | "agentLoading" | "onCommand"
+> & {
+  /** The message that the chat must show, or null. */
+  target: string | null;
+  onTarget: (messageId: string | null) => void;
+}) {
   const client = useQueryClient();
   const { harness } = useAgentHarness(agentId);
   const sectionRef = useRef<HTMLElement>(null);
@@ -165,6 +227,8 @@ function Conversation({
     const el = scrollRef.current;
     if (el) el.scrollTop = el.scrollHeight;
   }, [newestKey, activity]);
+
+  const missing = useShowMessage(scrollRef, pages, target, onTarget);
 
   const send = useMutation({
     mutationFn: (message: string) => {
@@ -218,6 +282,11 @@ function Conversation({
       <MachineProblems agentId={agentId} />
       {pages.isPending ? <Loading /> : null}
       <ErrorMessage error={pages.error} />
+      {missing ? (
+        <p className="meta" role="status">
+          The message is older than the loaded chat.
+        </p>
+      ) : null}
       {pages.data && entries.length === 0 ? (
         <EmptyState>Write a message to start.</EmptyState>
       ) : null}

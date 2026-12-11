@@ -266,7 +266,9 @@ class MessageRoutes:
         )
 
     async def _item(self, request: web.Request) -> web.Response:
-        item = await self._inbox.get(self._agent_of(request), request.match_info["id"])
+        item = await self._inbox.get_for_agent(
+            self._agent_of(request), request.match_info["id"]
+        )
         if item is None:
             return self._error("not_found", "no inbox item with this ID")
         return json_response(item.to_json())
@@ -340,7 +342,7 @@ class MessageRoutes:
         assert self._files is not None  # noqa: S101 - routes need it
         try:
             found = await self._files.get(
-                self._agent_of(request), request.match_info["id"]
+                self._agent_of(request), request.match_info["id"], for_agent=True
             )
         except FileError as err:
             return self._refused(err)

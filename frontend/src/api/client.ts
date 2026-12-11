@@ -122,9 +122,11 @@ export async function request<T>(
   method: string,
   path: string,
   body?: unknown,
+  signal?: AbortSignal,
 ): Promise<T> {
   const headers: Record<string, string> = { ...UI_HEADERS };
   const init: RequestInit = { method, headers };
+  if (signal) init.signal = signal;
   if (body !== undefined) {
     init.body = JSON.stringify(body);
     headers["Content-Type"] = "application/json";
@@ -158,6 +160,8 @@ async function send<T>(path: string, init: RequestInit): Promise<T> {
   try {
     response = await fetch(appUrl(path), init);
   } catch (err) {
+    // The caller stopped the request: this is no error of the app.
+    if (init.signal?.aborted) throw err;
     throw new ApiError(
       0,
       "network_error",

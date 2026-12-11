@@ -257,6 +257,14 @@ def operator_json(item: inbox_rows.Item) -> dict[str, Any]:
     }
 
 
+# The replies of a pin that ``GET /pins`` shows (``pins/store.py``): an SQL
+# test of a row of ``code_pin_replies``.
+_SEEN_REPLY = (
+    "EXISTS (SELECT 1 FROM machine_inbox WHERE"  # noqa: S608 - fixed text
+    f" invocation_id = code_pin_replies.invocation_id AND {inbox_rows.SEEN})"
+)
+
+
 def chat_rows(  # noqa: PLR0913 - the bounds of a page
     conn: sqlite3.Connection,
     agent_id: str,
@@ -265,9 +273,12 @@ def chat_rows(  # noqa: PLR0913 - the bounds of a page
     before: tuple[str, str] | None,
     limit: int,
     newest_first: bool,
+    for_agent: bool,
 ) -> list[dict[str, Any]]:
     """The chat of the agent: agent messages and operator messages, by
-    (time, ID). ``after`` and ``before`` are (time, ID) bounds."""
+    (time, ID). ``after`` and ``before`` are (time, ID) bounds. ``for_agent``
+    leaves out the operator messages that the agent did not get from its
+    inbox: the operator can still remove them."""
     order = "DESC" if newest_first else "ASC"
     params: list[Any] = [agent_id, agent_id]
     where = ""
@@ -285,6 +296,7 @@ def chat_rows(  # noqa: PLR0913 - the bounds of a page
         " UNION ALL"
         " SELECT 'item', created_at, printf('inbox-%020d', id), id FROM machine_inbox"
         " WHERE agent_id = ? AND kind IN ('message', 'answer')"
+        f"{f' AND {inbox_rows.SEEN}' if for_agent else ''}"
         f") WHERE 1 = 1{where} ORDER BY at {order}, ident {order} LIMIT ?",
         params,
     ).fetchall()
@@ -310,7 +322,8 @@ def chat_rows(  # noqa: PLR0913 - the bounds of a page
 def position(
     conn: sqlite3.Connection, agent_id: str, ident: str
 ) -> tuple[str, str] | None:
-    """The (time, sort ID) of a message or an operator item, or ``None``."""
+    """The (time, sort ID) of a message or of an item that the agent got, or
+    ``None``."""
     post = parse_post(ident)
     if post is not None:
         row = conn.execute(
@@ -318,14 +331,8 @@ def position(
             (post, agent_id),
         ).fetchone()
         return None if row is None else (row[0], ident)
-    row_id = inbox_rows.parse_item_id(ident)
-    if row_id is None:
-        return None
-    row = conn.execute(
-        "SELECT created_at FROM machine_inbox WHERE id = ? AND agent_id = ?",
-        (row_id, agent_id),
-    ).fetchone()
-    return None if row is None else (row[0], f"inbox-{row_id:020d}")
+    item = inbox_rows.item_for_agent(conn, agent_id, ident)
+    return None if item is None else (item.created_at, f"inbox-{item.row_id:020d}")
 
 
 # ------------------------------------------------------------ checks
@@ -767,6 +774,7 @@ class Messages:
                 before=None,
                 limit=limit + 1,
                 newest_first=False,
+                for_agent=True,
             )
 
         rows = await self._db.run(run)
@@ -831,8 +839,11 @@ class Messages:
         return await self.get(agent_id, ident)
 
     async def open_pins(self, agent_id: str) -> list[dict[str, Any]]:
+        """``GET /pins``. A reply shows only when the agent got its item."""
         return await self._db.run(
-            lambda c: pin_store.list_pins(c, agent_id, open_only=True)
+            lambda c: pin_store.list_pins(
+                c, agent_id, open_only=True, replies=_SEEN_REPLY
+            )
         )
 
     async def unpin(self, agent_id: str, pin_id: str, by: str) -> bool:
@@ -1204,7 +1215,7 @@ def _reply_target(conn: sqlite3.Connection, agent_id: str, value: Any) -> str | 
         if _row(conn, agent_id, post) is None:
             raise MessageError("not_found", f"no message {value!r}")
         return str(value)
-    if inbox_rows.get_item(conn, agent_id, str(value)) is None:
+    if inbox_rows.item_for_agent(conn, agent_id, str(value)) is None:
         raise MessageError("not_found", f"no message or inbox item {value!r}")
     return str(value)
 
@@ -1218,12 +1229,12 @@ def _started_by(
     if value is None:
         if trace is not None:
             found = inbox_rows.item_of_trace(conn, agent_id, trace[0])
-            if found is not None:
+            if found and inbox_rows.item_for_agent(conn, agent_id, found):
                 return found
         return AGENT_STARTED
     if value == AGENT_STARTED:
         return AGENT_STARTED
-    if inbox_rows.get_item(conn, agent_id, str(value)) is None:
+    if inbox_rows.item_for_agent(conn, agent_id, str(value)) is None:
         raise MessageError("not_found", f"no inbox item {value!r}")
     return str(value)
 

@@ -24,6 +24,7 @@ import sqlite3
 from collections.abc import AsyncIterator, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
+from functools import partial
 from pathlib import Path
 from typing import Any, cast
 
@@ -395,6 +396,531 @@ async def test_an_operator_cancel_ends_a_queued_item(env: Env) -> None:
     assert body["state"] == "leased"
 
 
+async def _remove(env: Env, agent_id: str, item_id: str) -> tuple[int, Any]:
+    """The operator removes an item through the management API."""
+    response = await env.api.post(
+        f"/api/agents/{agent_id}/machine/inbox/{item_id}/remove"
+    )
+    return response.status, await response.json()
+
+
+async def _items(env: Env, agent_id: str, query: str = "") -> list[dict[str, Any]]:
+    response = await env.api.get(f"/api/agents/{agent_id}/machine/inbox{query}")
+    assert response.status == 200
+    return cast("list[dict[str, Any]]", (await response.json())["items"])
+
+
+async def _waiting(env: Env, agent_id: str, count: int = 1) -> list[dict[str, Any]]:
+    """The waiting items, once ``count`` of them are in the inbox."""
+    found: list[dict[str, Any]] = []
+    for _ in range(200):
+        found = await _items(env, agent_id, "?state=waiting")
+        if len(found) >= count:
+            break
+        await asyncio.sleep(0.02)
+    assert len(found) == count
+    return found
+
+
+async def _message_with_file(
+    env: Env, agent_id: str, text: str
+) -> tuple[Any, dict[str, Any], dict[str, Any]]:
+    """An operator message with a file: the invocation, the item and the
+    file. The app marks the file as used before the function returns."""
+    files = env.machine.files
+    assert files is not None
+
+    async def content() -> AsyncIterator[bytes]:
+        yield b"notes"
+
+    ref = await files.store(
+        agent_id, "operator", "notes.md", "text/markdown", content()
+    )
+    handle = await env.submit(_chat(agent_id, text, attachments=[ref]))
+    (item,) = await _waiting(env, agent_id)
+    ident = ref["id"].removeprefix("file-")
+    for _ in range(200):
+        (row,) = await env.db(
+            "SELECT message_id FROM machine_files WHERE id = ?", ident
+        )
+        if row["message_id"] == item["id"]:
+            break
+        await asyncio.sleep(0.02)
+    return handle, item, ref
+
+
+async def _leaks(env: Env, agent_id: str, ident: str, file_id: str) -> list[str]:
+    """The channel calls that show the item ``ident`` or its file."""
+    found = []
+    for method, path, sent in (
+        ("GET", f"/inbox/{ident}", None),
+        ("POST", f"/inbox/{ident}/lease", {"seconds": 60}),
+        ("POST", f"/inbox/{ident}/result", {"result": 1}),
+        ("GET", f"/inbox/{ident}/files/{file_id}", None),
+        ("GET", f"/files/{file_id}", None),
+        ("GET", f"/messages?after={ident}", None),
+        ("POST", "/messages", {"kind": "step", "text": "x", "in_reply_to": ident}),
+        ("POST", "/messages", {"kind": "step", "text": "x", "started_by": ident}),
+    ):
+        status, _ = await env.call(agent_id, method, path, sent)
+        if status != 404:
+            found.append(f"{method} {path}: {status}")
+    _, body = await env.call(agent_id, "GET", "/messages")
+    found += [f"GET /messages: {m['id']}" for m in body["messages"] if m["id"] == ident]
+    acked = await env.ack(agent_id, ident)
+    if acked["not_found"] != [ident]:
+        found.append(f"POST /inbox/ack: {acked}")
+    return found
+
+
+async def test_a_queued_item_does_not_exist_for_the_agent(env: Env) -> None:
+    """TASK-210.26, B1: the operator can remove a queued item, so no path of
+    the channel shows it before its first lease."""
+    agent = await env.machine_agent()
+    _, item, ref = await _message_with_file(env, agent.id, "a secret plan")
+    assert item["removable"] is True
+    assert await _leaks(env, agent.id, item["id"], ref["id"]) == []
+    assert [i["id"] for i in await env.read(agent.id)] == [item["id"]]
+
+
+async def test_the_agent_never_gets_a_removed_item(env: Env) -> None:
+    """TASK-210.26, AC 1: no path of the channel gives the item, its text or
+    its file to the agent after the remove."""
+    agent = await env.machine_agent()
+    handle, item, ref = await _message_with_file(env, agent.id, "a secret plan")
+    assert (item["removable"], item["removed"], item["ended_at"]) == (True, False, None)
+
+    status, body = await _remove(env, agent.id, item["id"])
+    assert status == 200
+    assert (body["state"], body["removed"], body["removable"]) == (
+        "expired",
+        True,
+        False,
+    )
+    # The record: who, and when.
+    assert body["data"]["ended_by"] == "operator"
+    assert body["data"]["ended_by_user"] is None
+    assert body["ended_at"] is not None
+    assert await _items(env, agent.id, "?state=waiting") == []
+    assert [i["id"] for i in await _items(env, agent.id, "?state=ended")] == [
+        item["id"]
+    ]
+
+    # The chat message waits for nothing any more.
+    result = await _result(handle)
+    assert (result.status, result.error_code) == ("cancelled", "inbox_removed")
+    assert await env.read(agent.id) == []
+    assert await _leaks(env, agent.id, item["id"], ref["id"]) == []
+
+    # The operator still sees the message, with its mark.
+    response = await env.api.get(f"/api/agents/{agent.id}/machine/chat")
+    (entry,) = (
+        e for e in (await response.json())["entries"] if e.get("role") == "operator"
+    )
+    assert (entry["text"], entry["removed"], entry["failed"]) == (
+        "a secret plan",
+        True,
+        False,
+    )
+    assert (await _remove(env, agent.id, item["id"]))[0] == 409
+
+
+async def test_an_item_stays_visible_after_its_first_lease(env: Env) -> None:
+    """The other side of B1: the agent got the item, so it can read it again
+    after the lease, and the operator cannot remove it."""
+    agent = await env.machine_agent()
+    _, item, ref = await _message_with_file(env, agent.id, "a plan")
+    ident = item["id"]
+    assert [i["id"] for i in await env.read(agent.id, lease=30)] == [ident]
+    env.clock.shift = timedelta(seconds=31)
+    for path in (
+        f"/inbox/{ident}",
+        f"/inbox/{ident}/files/{ref['id']}",
+        f"/files/{ref['id']}",
+        f"/messages?after={ident}",
+    ):
+        assert (await env.call(agent.id, "GET", path))[0] == 200, path
+    _, body = await env.call(agent.id, "GET", "/messages")
+    assert [m["id"] for m in body["messages"]] == [ident]
+    status, refused = await _remove(env, agent.id, ident)
+    assert (status, refused["error"]["code"]) == (409, "conflict")
+
+
+async def test_a_message_that_ended_before_a_lease_stays_hidden(env: Env) -> None:
+    """A cancelled message and an expired one: the agent never got them."""
+    agent = await env.machine_agent()
+    handle = await env.submit(_chat(agent.id, "cancelled"))
+    (item,) = await _waiting(env, agent.id)
+    assert await env.router.cancel(handle.invocation_id)
+    for _ in range(200):
+        if not await _items(env, agent.id, "?state=waiting"):
+            break
+        await asyncio.sleep(0.02)
+    (shown,) = await _items(env, agent.id, "?state=ended")
+    assert (shown["id"], shown["state"]) == (item["id"], "expired")
+    _, body = await env.call(agent.id, "GET", "/messages")
+    assert body["messages"] == []
+
+
+async def test_a_cursor_read_of_the_chat_can_miss_a_message_of_the_inbox(
+    env: Env,
+) -> None:
+    """The rule of ``docs/api.md``: a message comes into ``GET /messages``
+    at its first lease, at the place of its creation. A reader that is past
+    that place does not see it there. The inbox gives it in any case."""
+    agent = await env.machine_agent()
+    await env.submit(_chat(agent.id, "while you work"))
+    (item,) = await _waiting(env, agent.id)
+    later = await env.post(agent.id, {"text": "Done."})
+    after = f"/messages?after={later['id']}"
+    assert [i["id"] for i in await env.read(agent.id)] == [item["id"]]
+    _, body = await env.call(agent.id, "GET", after)
+    assert body["messages"] == []
+    _, body = await env.call(agent.id, "GET", "/messages")
+    assert [m["id"] for m in body["messages"]] == [item["id"], later["id"]]
+
+
+async def _question(env: Env, agent_id: str) -> dict[str, Any]:
+    return await env.post(
+        agent_id,
+        {
+            "title": "Open the vent?",
+            "text": "It is warm.",
+            "choices": [{"id": "y", "label": "Yes"}, {"id": "n", "label": "No"}],
+        },
+    )
+
+
+async def _reply(
+    env: Env, agent_id: str, pin_id: str, text: str, *, unpin: bool
+) -> None:
+    response = await env.api.post(
+        f"/api/agents/{agent_id}/pins/{pin_id}/reply",
+        json={"text": text, "unpin": unpin},
+    )
+    assert response.status == 202, await response.text()
+
+
+async def test_a_text_answer_of_a_question_cannot_be_removed(env: Env) -> None:
+    """S1: the reply closed the question, so the agent waits for it."""
+    agent = await env.machine_agent()
+    asked = await _question(env, agent.id)
+    await _reply(env, agent.id, asked["pin"]["id"], "only half open", unpin=True)
+    (item,) = await _waiting(env, agent.id)
+    assert (item["kind"], item["removable"]) == ("message", False)
+    assert item["data"]["answers_question"] == asked["id"]
+    status, body = await _remove(env, agent.id, item["id"])
+    assert (status, body["error"]["code"]) == (409, "not_removable")
+    (read,) = await env.read(agent.id)
+    assert read["data"]["text"] == "only half open"
+
+
+async def test_a_reply_that_closes_no_question_can_be_removed(env: Env) -> None:
+    agent = await env.machine_agent()
+    asked = await _question(env, agent.id)
+    notice = await env.post(agent.id, {"title": "Note", "text": "x", "pin": True})
+    await _reply(env, agent.id, asked["pin"]["id"], "why?", unpin=False)
+    await _reply(env, agent.id, notice["pin"]["id"], "fine", unpin=True)
+    for item in await _waiting(env, agent.id, 2):
+        assert item["data"].get("answers_question") is None
+        assert (await _remove(env, agent.id, item["id"]))[0] == 200
+
+
+async def test_the_pins_of_the_agent_hide_a_reply_that_it_did_not_get(
+    env: Env,
+) -> None:
+    """S2: the pin keeps its replies. The agent sees one after the lease."""
+    agent = await env.machine_agent()
+    notice = await env.post(agent.id, {"title": "Note", "text": "x", "pin": True})
+    pin_id = notice["pin"]["id"]
+
+    async def replies() -> tuple[list[str], int]:
+        status, body = await env.call(agent.id, "GET", "/pins")
+        assert status == 200
+        (pin,) = body["pins"]
+        return [r["text"] for r in pin["replies"]], pin["reply_count"]
+
+    await _reply(env, agent.id, pin_id, "REMOVED SECRET", unpin=False)
+    (item,) = await _waiting(env, agent.id)
+    assert await replies() == ([], 0)
+    assert (await _remove(env, agent.id, item["id"]))[0] == 200
+    assert await replies() == ([], 0)
+    await _reply(env, agent.id, pin_id, "kept", unpin=False)
+    assert len(await env.read(agent.id)) == 1
+    assert await replies() == (["kept"], 1)
+    # The operator sees both.
+    response = await env.api.get(f"/api/agents/{agent.id}/pins")
+    (pin,) = (await response.json())["pins"]
+    assert [r["text"] for r in pin["replies"]] == ["REMOVED SECRET", "kept"]
+
+
+async def test_a_remove_holds_against_an_open_long_poll(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The new item wakes the open poll. The remove is in the queue of the
+    database thread before the read of the poll, so the poll finds nothing
+    and waits for the next item."""
+    agent = await env.machine_agent()
+    inbox = env.machine.inbox
+    assert inbox is not None
+    reads = 0
+    lease = inbox._lease
+
+    def counted(*args: Any) -> Any:
+        nonlocal reads
+        found = lease(*args)
+        reads += 1
+        return found
+
+    monkeypatch.setattr(inbox, "_lease", counted)
+    poll = asyncio.create_task(env.read(agent.id, wait=60))
+    # The first read finds an empty inbox, and the poll waits.
+    await wait_until(lambda: reads == 1)
+    # The poll task runs only when this task waits. ``put`` sets the signal
+    # and returns, and ``remove`` queues its statement with no wait between.
+    # Each of the two wakes the poll.
+    gone = await inbox.put(agent.id, "peer", "peer", "x", {"text": "gone"})
+    assert gone.item is not None
+    await inbox.remove(agent.id, gone.item.id, "user-1")
+    await wait_until(lambda: reads >= 2)
+    await asyncio.sleep(0.1)
+    assert not poll.done()
+    kept = await inbox.put(agent.id, "peer", "peer", "x", {"text": "kept"})
+    assert kept.item is not None
+    assert [i["id"] for i in await asyncio.wait_for(poll, 10)] == [kept.item.id]
+
+
+async def test_a_remove_and_a_read_in_either_order_have_one_winner(env: Env) -> None:
+    """Both calls wait at the same time. The database has one thread, so
+    the first call in its queue wins: the test sends both orders."""
+    agent = await env.machine_agent()
+    inbox = env.machine.inbox
+    assert inbox is not None
+    won = {"read": 0, "remove": 0}
+    for n in range(60):
+        put = await inbox.put(agent.id, "peer", "peer", "x", {"text": str(n)})
+        assert put.item is not None
+        calls = [
+            inbox.read(agent.id, wait=0, limit=10, lease=60),
+            inbox.remove(agent.id, put.item.id, None),
+        ]
+        first, second = await asyncio.gather(
+            *(calls if n % 2 else reversed(calls)), return_exceptions=True
+        )
+        read, removed = (first, second) if n % 2 else (second, first)
+        assert isinstance(read, inbox_rows.Read)
+        if read.items:
+            assert isinstance(removed, inbox_rows.InboxError)
+            assert removed.code == "conflict"
+            won["read"] += 1
+            await inbox.ack(agent.id, [i.id for i in read.items])
+        else:
+            assert isinstance(removed, inbox_rows.Item)
+            assert removed.removed
+            won["remove"] += 1
+    assert won["read"] > 0, won
+    assert won["remove"] > 0, won
+
+
+async def test_an_item_that_the_agent_has_cannot_be_removed(env: Env) -> None:
+    """Also after the end of the lease: the agent got the item once."""
+    agent = await env.machine_agent()
+    await env.submit(_chat(agent.id, "hello"))
+    (item,) = await env.read(agent.id, wait=5, lease=30)
+    for shift in (0, 31):
+        env.clock.shift = timedelta(seconds=shift)
+        (shown,) = await _items(env, agent.id, "?state=waiting")
+        assert (shown["state"], shown["removable"]) == ("leased", False)
+        status, body = await _remove(env, agent.id, item["id"])
+        assert (status, body["error"]["code"]) == (409, "conflict")
+    assert [i["attempt"] for i in await env.read(agent.id)] == [2]
+
+
+@pytest.mark.parametrize(
+    "kind", ["answer", "request_decision", "question_expired", "wake"]
+)
+async def test_an_item_that_the_agent_needs_cannot_be_removed(
+    env: Env, kind: str
+) -> None:
+    agent = await env.machine_agent()
+    inbox = env.machine.inbox
+    assert inbox is not None
+    put = await inbox.put(agent.id, kind, "app", "x", {})
+    assert put.item is not None
+    (shown,) = await _items(env, agent.id, "?state=waiting")
+    assert shown["removable"] is False
+    status, body = await _remove(env, agent.id, put.item.id)
+    assert (status, body["error"]["code"]) == (409, "not_removable")
+    assert [i["id"] for i in await env.read(agent.id)] == [put.item.id]
+
+
+async def test_a_removed_invocation_ends_while_its_machine_starts(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """S3: the caller gets its fallback at once. The start goes on to its
+    end: a cancelled start would leave a half-started machine."""
+    agent = await env.machine_agent()
+    release, ends = asyncio.Event(), list[str]()
+
+    async def slow(agent_id: str) -> None:
+        try:
+            await release.wait()
+        except asyncio.CancelledError:
+            ends.append("cancelled")
+            raise
+        ends.append(agent_id)
+
+    monkeypatch.setattr(env.machine, "ensure", slow)
+    handle = await env.submit(InvocationRequest(agent.id, "invoke", text="Is it on?"))
+    (item,) = await _waiting(env, agent.id)
+    assert item["kind"] == "invocation"
+    assert (await _remove(env, agent.id, item["id"]))[0] == 200
+    result = await _result(handle)
+    assert result.fallback_reason == "runtime_unavailable"
+    assert "inbox_removed: the operator removed the item" in (result.error or "")
+    assert ends == []
+    release.set()
+    await wait_until(lambda: ends == [agent.id])
+
+
+async def test_a_start_that_the_app_stops_does_not_cancel_the_run(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``MachineHarness.close`` cancels the starts. The run goes on to wait
+    for its item, and the router ends it."""
+    agent = await env.machine_agent()
+    started = asyncio.Event()
+
+    async def slow(_agent_id: str) -> None:
+        started.set()
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(env.machine, "ensure", slow)
+    handle = await env.submit(_chat(agent.id, "hello"))
+    await asyncio.wait_for(started.wait(), 10)
+    assert env.machine._harness is not None
+    await env.machine._harness.close()
+    (item,) = await env.read(agent.id, wait=5)
+    await env.ack(agent.id, item["id"])
+    assert (await _result(handle)).status == "ok"
+
+
+async def test_a_cancel_does_not_stop_the_start_of_the_machine(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    agent = await env.machine_agent()
+    release, ends = asyncio.Event(), list[str]()
+
+    async def slow(agent_id: str) -> None:
+        try:
+            await release.wait()
+        except asyncio.CancelledError:
+            ends.append("cancelled")
+            raise
+        ends.append(agent_id)
+
+    monkeypatch.setattr(env.machine, "ensure", slow)
+    handle = await env.submit(_chat(agent.id, "hello"))
+    await _waiting(env, agent.id)
+    assert await env.router.cancel(handle.invocation_id)
+    assert (await _result(handle)).status == "cancelled"
+    release.set()
+    await wait_until(lambda: ends != [])
+    assert ends == [agent.id]
+
+
+async def test_a_trigger_after_a_remove_makes_a_new_item(env: Env) -> None:
+    agent = await env.machine_agent()
+    inbox = env.machine.inbox
+    assert inbox is not None
+    put = partial(
+        inbox.put, agent.id, "trigger", "event", "Event", {}, merge_key="event:door"
+    )
+    first, merged = await put(), await put()
+    assert first.item is not None
+    assert merged.merged
+    await inbox.remove(agent.id, first.item.id, None)
+    second = await put()
+    assert second.item is not None
+    assert not second.merged
+    assert second.item.data["count"] == 1
+    assert [i["id"] for i in await env.read(agent.id)] == [second.item.id]
+
+
+async def test_a_remove_while_the_app_is_stopped_ends_the_chat_invocation(
+    env: Env,
+) -> None:
+    """The waiter is gone with the stop. The next start finds the end."""
+    agent = await env.machine_agent()
+    handle = await env.submit(_chat(agent.id, "later"))
+    (item,) = await _waiting(env, agent.id)
+    await env.router.stop()
+    assert (await _remove(env, agent.id, item["id"]))[0] == 200
+    await env.router.start(env.ctx)
+    record: dict[str, Any] | None = None
+    for _ in range(200):
+        record = await env.router.get(handle.invocation_id)
+        if record is not None and record["status"] == "cancelled":
+            break
+        await asyncio.sleep(0.05)
+    assert record is not None
+    assert record["status"] == "cancelled"
+
+
+async def test_the_channel_has_no_remove_and_an_agent_only_its_own_items(
+    env: Env,
+) -> None:
+    """The channel has no such route, and an item of another agent or of
+    another kind of agent is not there. ``test_origin_guard.py`` tests the
+    guard of the management routes."""
+    agent, other = await env.machine_agent(), await env.machine_agent()
+    inbox = env.machine.inbox
+    assert inbox is not None
+    put = await inbox.put(agent.id, "peer", "peer", "x", {"text": "hi"})
+    assert put.item is not None
+    ident = put.item.id
+    for path in (
+        f"/inbox/{ident}/remove",
+        f"/api/agents/{agent.id}/machine/inbox/{ident}/remove",
+    ):
+        assert (await env.call(agent.id, "POST", path))[0] == 404
+    assert (await env.call(agent.id, "DELETE", f"/inbox/{ident}"))[0] in {404, 405}
+    status, body = await _remove(env, other.id, ident)
+    assert (status, body["error"]["code"]) == (404, "not_found")
+    code = await env.h.agent()
+    assert (await _remove(env, code.id, ident))[0] == 404
+    assert [i["id"] for i in await env.read(agent.id)] == [ident]
+
+
+async def test_the_inbox_list_has_pages(env: Env) -> None:
+    agent = await env.machine_agent()
+    inbox = env.machine.inbox
+    assert inbox is not None
+    for n in range(5):
+        await inbox.put(agent.id, "peer", "peer", "x", {"text": str(n)})
+    await inbox.ack(
+        agent.id, [(await inbox.read(agent.id, wait=0, limit=1, lease=60)).items[0].id]
+    )
+    seen: list[str] = []
+    cursor = ""
+    for _ in range(4):
+        response = await env.api.get(
+            f"/api/agents/{agent.id}/machine/inbox?state=waiting&limit=2{cursor}"
+        )
+        page = await response.json()
+        seen += [i["data"]["text"] for i in page["items"]]
+        if page["next_cursor"] is None:
+            break
+        cursor = f"&before={page['next_cursor']}"
+    assert seen == ["4", "3", "2", "1"]
+    assert [i["data"]["text"] for i in await _items(env, agent.id, "?state=ended")] == [
+        "0"
+    ]
+    for query in ("state=x", "before=x", "limit=0"):
+        response = await env.api.get(f"/api/agents/{agent.id}/machine/inbox?{query}")
+        assert response.status == 400
+
+
 async def test_a_watch_of_an_item_that_ended_gives_its_end_at_once(
     env: Env,
 ) -> None:
@@ -405,6 +931,7 @@ async def test_a_watch_of_an_item_that_ended_gives_its_end_at_once(
     assert inbox is not None
     put = await inbox.put(agent.id, "wake", "app", "x", {})
     assert put.item is not None
+    await inbox.read(agent.id, wait=0, limit=1, lease=60)
     await inbox.ack(agent.id, [put.item.id])
     ended = await asyncio.wait_for(await inbox.watch(put.item), 5)
     assert ended.state == "acked"
@@ -764,6 +1291,33 @@ async def test_a_pin_says_if_its_message_is_critical(env: Env) -> None:
     await env.post(plain.id, {**body, "notify": "critical"})
     response = await env.api.get(f"/api/agents/{plain.id}/pins")
     assert [p["critical"] for p in (await response.json())["pins"]] == [False]
+
+
+async def test_a_pin_says_what_it_asks(env: Env) -> None:
+    """TASK-210.26: the pins panel can show the question of a pin whose
+    message is older than the loaded chat, and how a pin ended."""
+    agent = await env.machine_agent()
+    choices = [{"id": "yes", "label": "Yes"}, {"id": "no", "label": "No"}]
+    asked = await env.post(
+        agent.id, {"title": "Open the vent?", "text": "x", "choices": choices}
+    )
+    await env.post(agent.id, {"title": "Filter", "text": "x", "pin": True})
+
+    async def pins() -> dict[str, dict[str, Any]]:
+        response = await env.api.get(f"/api/agents/{agent.id}/pins?state=all")
+        assert response.status == 200
+        return {p["title"]: p for p in (await response.json())["pins"]}
+
+    found = await pins()
+    vent = found["Open the vent?"]
+    assert (vent["kind"], vent["state"], vent["open"]) == ("question", "open", True)
+    assert vent["question"]["choices"] == choices
+    assert found["Filter"]["kind"] == "notice"
+    assert (found["Filter"]["state"], found["Filter"]["question"]) == (None, None)
+    url = f"/api/agents/{agent.id}/machine/messages/{asked['id']}/answer"
+    assert (await env.api.post(url, json={"choice": "yes"})).status == 200
+    vent = (await pins())["Open the vent?"]
+    assert (vent["state"], vent["open"]) == ("answered", False)
 
 
 async def test_a_notice_with_no_target_is_not_sent(env: Env) -> None:

@@ -4,7 +4,9 @@ TASK-210.16).
 - ``GET api/agents/{id}/machine/chat``: the chat entries, newest first.
 - ``POST api/agents/{id}/machine/messages/{message_id}/answer``: the
   answer of the operator to a question.
-- ``GET api/agents/{id}/machine/inbox``: the inbox items, for Inspect.
+- ``GET api/agents/{id}/machine/inbox``: the inbox items.
+- ``POST api/agents/{id}/machine/inbox/{item_id}/remove``: the operator
+  removes a waiting item, and the agent never gets it (TASK-210.26).
 - ``GET api/agents/{id}/machine/problems``: what stops the model calls of
   the agent, and the number of the waiting items (section 18.8).
 - ``GET api/agents/{id}/machine/options``: the message options.
@@ -43,6 +45,7 @@ from hagent_app.machine import options as option_rows
 from hagent_app.machine import requests as request_rows
 from hagent_app.machine.files import FileError
 from hagent_app.machine.grants import RequestError
+from hagent_app.machine.inbox import InboxError
 from hagent_app.machine.messages import MessageError
 from hagent_app.machine.trace_view import Records, records_of, turn_json
 
@@ -62,11 +65,17 @@ _LIMIT = re.compile(r"[0-9]{1,3}")
 _CURSOR = re.compile(r"[0-9T:.+-]{10,40}~(post-[0-9a-f]{32}|inbox-[0-9]{20})")
 # The gap before a cause divider (decision D11).
 DIVIDER_GAP = timedelta(minutes=30)
-ITEM_STATES = frozenset({*inbox_rows.WAITING, *inbox_rows.ENDED})
+# The values of ``state`` of the inbox list: one state, or a group.
+ITEM_STATES: dict[str, tuple[str, ...]] = {
+    **{state: (state,) for state in (*inbox_rows.WAITING, *inbox_rows.ENDED)},
+    "waiting": inbox_rows.WAITING,
+    "ended": inbox_rows.ENDED,
+}
 _STATUS = {
     "not_found": 404,
     "bad_request": 400,
     "conflict": 409,
+    "not_removable": 409,
     "expired": 409,
     "too_large": 413,
     "rate_limited": 429,
@@ -78,7 +87,9 @@ _STATUS = {
 }
 
 
-def _error(err: MessageError | FileError | RequestError | AgentError) -> ApiError:
+def _error(
+    err: MessageError | FileError | RequestError | AgentError | InboxError,
+) -> ApiError:
     details = err.details if isinstance(err, AgentError) else None
     return ApiError(_STATUS.get(err.code, 400), err.code, err.message, details)
 
@@ -108,7 +119,13 @@ def chat_entries(
 ) -> dict[str, Any]:
     """One page of the chat entries, newest first (section 18.2)."""
     rows = message_rows.chat_rows(
-        conn, agent_id, after=None, before=before, limit=limit + 1, newest_first=True
+        conn,
+        agent_id,
+        after=None,
+        before=before,
+        limit=limit + 1,
+        newest_first=True,
+        for_agent=False,
     )
     more = len(rows) > limit
     # One older row tells whether the oldest entry of the page needs a
@@ -147,6 +164,8 @@ def chat_entries(
             if row["kind"] == "message":
                 row["chips"] = declaration.chips(row.get("options") or {})
             row["failed"] = row.get("item_state") == "failed"
+            item = item_of(row["id"])
+            row["removed"] = item is not None and item.removed
             entries.append({"type": "message", "cursor": cursor, **row})
             last_at = row["created_at"]
             continue
@@ -243,6 +262,10 @@ class MachineChatApi:
             web.post(f"{_REQUEST}/approve", self.approve),
             web.post(f"{_REQUEST}/deny", self.deny),
             web.get(f"{_BASE}/inbox", self.inbox),
+            web.post(
+                f"{_BASE}/inbox/{{item_id:inbox-[0-9]{{1,18}}}}/remove",
+                self.remove_item,
+            ),
             web.get(f"{_BASE}/problems", self.problems),
             web.get(f"{_BASE}/options", self.options),
             web.post(f"{_BASE}/files", self.upload),
@@ -441,17 +464,47 @@ class MachineChatApi:
         return self._json(found)
 
     async def inbox(self, request: web.Request) -> web.Response:
-        """GET: the inbox items of the agent, newest first (Inspect)."""
+        """GET: one page of the inbox items of the agent, newest first."""
         agent_id = await self._agent(request)
         self._parts()
         state = request.query.get("state")
         if state is not None and state not in ITEM_STATES:
             raise ApiError(400, "invalid_query", "state is not an item state")
+        states = (
+            (*inbox_rows.WAITING, *inbox_rows.ENDED)
+            if state is None
+            else ITEM_STATES[state]
+        )
+        cursor = request.query.get("before")
+        before = None if cursor is None else inbox_rows.parse_item_id(cursor)
+        if cursor is not None and before is None:
+            raise ApiError(400, "invalid_query", "before must be an item ID")
         limit = self._limit(request)
         items = await self._chat.db().run(
-            lambda c: inbox_rows.list_items(c, agent_id, state=state, limit=limit)
+            lambda c: inbox_rows.list_items(
+                c, agent_id, states=states, limit=limit + 1, before=before
+            )
         )
-        return self._json({"items": [i.to_json() for i in items]})
+        page = items[:limit]
+        return self._json(
+            {
+                "items": [i.for_operator() for i in page],
+                "next_cursor": page[-1].id if len(items) > limit else None,
+            }
+        )
+
+    async def remove_item(self, request: web.Request) -> web.Response:
+        """POST: remove an item that waits for the agent."""
+        agent_id = await self._agent(request)
+        inbox = self._parts().inbox
+        assert inbox is not None  # noqa: S101 - _parts checks it
+        try:
+            item = await inbox.remove(
+                agent_id, request.match_info["item_id"], self._user(request)
+            )
+        except InboxError as err:
+            raise _error(err) from None
+        return self._json(item.for_operator())
 
     async def problems(self, request: web.Request) -> web.Response:
         """GET: what stops the model calls now (section 18.8)."""

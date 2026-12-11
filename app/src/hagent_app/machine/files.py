@@ -41,7 +41,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-from hagent_app.machine.inbox import get_item, iso
+from hagent_app.machine.inbox import iso, item_for_agent
 from hagent_app.machine.messages import file_json
 from hagent_app.storage.database import Database, transaction
 
@@ -252,11 +252,17 @@ class Files:
         return await self._db.run(run)
 
     async def get(
-        self, agent_id: str, file_ref: str, *, item: str | None = None
+        self,
+        agent_id: str,
+        file_ref: str,
+        *,
+        item: str | None = None,
+        for_agent: bool = False,
     ) -> Stored:
         """A file of the agent. With ``item``, only a file that this inbox
-        item lists. Without it, only a file on a message (or an unused file
-        of the agent). Raise ``FileError`` ``not_found``."""
+        item lists. ``for_agent`` is for a call of the agent: a file of the
+        operator exists only when the agent got the item of its message.
+        Raise ``FileError`` ``not_found``."""
         ident = parse_file_id(file_ref)
         if ident is None:
             raise FileError("not_found", f"no file {file_ref!r}")
@@ -269,11 +275,17 @@ class Files:
             if row is None:
                 return None
             if item is not None:
-                found = get_item(conn, agent_id, item)
+                found = item_for_agent(conn, agent_id, item)
                 listed = [] if found is None else found.data.get("attachments") or []
                 ids = {a.get("id") if isinstance(a, dict) else a for a in listed}
                 if file_ref not in ids:
                     return None
+            if (
+                for_agent
+                and row["origin"] == "operator"
+                and item_for_agent(conn, agent_id, row["message_id"]) is None
+            ):
+                return None
             return file_json(row)
 
         ref = await self._db.run(run)

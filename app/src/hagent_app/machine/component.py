@@ -165,6 +165,7 @@ class MachineComponent:
         self._db: Database | None = None
         self._config: MachineConfig | None = None
         self._tasks: list[asyncio.Task[None]] = []
+        self._harness: MachineHarness | None = None
         # One lock for each agent: each step of one agent runs from end to
         # end before the next. The locks stay: a lock that goes away while
         # a task waits on it lets a second task run beside the first.
@@ -268,7 +269,8 @@ class MachineComponent:
             self.requests = None
             return
         await self.origins.start()
-        self._harnesses.bind(MachineHarness(self))
+        self._harness = MachineHarness(self)
+        self._harnesses.bind(self._harness)
         self._tasks = [
             asyncio.create_task(self._reconcile(managed), name="machine-reconcile"),
             asyncio.create_task(self._pool_watch(), name="machine-pool"),
@@ -287,6 +289,9 @@ class MachineComponent:
             with contextlib.suppress(asyncio.CancelledError):
                 await task
         self._tasks = []
+        if self._harness is not None:
+            await self._harness.close()
+            self._harness = None
         if self.versions is not None:
             await self.versions.close()
         if self.channel is not None:

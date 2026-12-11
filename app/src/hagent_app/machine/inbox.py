@@ -13,6 +13,10 @@ Terms:
   restart. An item whose lease ended comes back at the next read, with
   ``attempt`` plus 1.
 - **Waiting item**: an item in the state ``queued`` or ``leased``.
+- **Seen item**: an item that a read gave to the agent at least one time
+  (``Item.seen``). Only a seen item exists for the agent, and only an item
+  that is not seen can go away (TASK-210.26). Each path of the channel uses
+  this one fact.
 - **End**: the change of an item into ``acked``, ``expired`` or
   ``failed``. ``wait_end`` gives the end to the invocation of the item.
 
@@ -67,6 +71,17 @@ WAITING = ("queued", "leased")
 ENDED = ("acked", "expired", "failed")
 # The kinds that the limit of waiting items may drop.
 DROPPABLE = frozenset({"trigger", "peer"})
+# The kinds that the operator can remove from the inbox (TASK-210.26). Each
+# other kind tells the agent something that it waits for and that the app
+# cannot tell it again: an answer, a decision, the expiry of a question or a
+# change by the app.
+REMOVABLE = frozenset({"message", "trigger", "peer", "invocation"})
+# The value of ``data.ended_by`` of a removed item.
+REMOVED = "operator"
+# The SQL test of ``Item.seen`` for a row of ``machine_inbox``.
+SEEN = "attempt > 0"
+# The field of ``data`` of a message that closed a question: the question.
+ANSWERS = "answers_question"
 
 type Publish = Callable[[str, str], None]
 
@@ -134,6 +149,37 @@ class Item:
     def traceparent(self) -> str:
         return f"00-{self.trace_id}-{self.span_id}-01"
 
+    @property
+    def removed(self) -> bool:
+        """True when the operator removed the item before the agent got
+        it."""
+        return self.state == "expired" and self.data.get("ended_by") == REMOVED
+
+    @property
+    def seen(self) -> bool:
+        """True when the agent got the item at least one time. Only the lease
+        of a read counts ``attempt``, so this stays true for ever. An item
+        that is not seen does not exist for the agent."""
+        return self.attempt > 0
+
+    @property
+    def keep_reason(self) -> tuple[str, str] | None:
+        """Why the operator cannot remove the item: an error code and a
+        text, or ``None``."""
+        if self.kind not in REMOVABLE or self.data.get(ANSWERS) is not None:
+            msg = "the agent needs this item: the app cannot send it again"
+            return "not_removable", msg
+        if self.seen:
+            return "conflict", "the agent has this item already"
+        if self.state != "queued":
+            return "conflict", f"the item is {self.state}"
+        return None
+
+    @property
+    def removable(self) -> bool:
+        """True when the operator can remove the item now."""
+        return self.keep_reason is None
+
     def to_json(self) -> dict[str, Any]:
         """The item object of section 5.7.6."""
         return {
@@ -149,6 +195,15 @@ class Item:
             "invocation_id": self.invocation_id,
             "traceparent": self.traceparent,
             "data": self.data,
+        }
+
+    def for_operator(self) -> dict[str, Any]:
+        """The item object of the management API."""
+        return {
+            **self.to_json(),
+            "ended_at": self.ended_at,
+            "removable": self.removable,
+            "removed": self.removed,
         }
 
     @classmethod
@@ -183,6 +238,13 @@ class Ended:
     state: str
     result: Any = None
     at: str | None = None
+    removed: bool = False
+
+    @classmethod
+    def of(cls, item: Item) -> Ended:
+        return cls(
+            item.state, item.result, item.ended_at or item.updated_at, item.removed
+        )
 
 
 @dataclass(frozen=True, slots=True)
@@ -275,14 +337,29 @@ def get_item(conn: sqlite3.Connection, agent_id: str, ident: str) -> Item | None
     return None if row_id is None else _get(conn, agent_id, row_id)
 
 
+def item_for_agent(conn: sqlite3.Connection, agent_id: str, ident: str) -> Item | None:
+    """``get_item`` for a call of the agent: only a seen item exists."""
+    item = get_item(conn, agent_id, ident)
+    return item if item is not None and item.seen else None
+
+
 def list_items(
-    conn: sqlite3.Connection, agent_id: str, *, state: str | None, limit: int
+    conn: sqlite3.Connection,
+    agent_id: str,
+    *,
+    states: Sequence[str],
+    limit: int,
+    before: int | None = None,
 ) -> list[Item]:
-    """The items of the agent, newest first (for Inspect)."""
+    """The items of the agent in ``states``, newest first. ``before`` is the
+    row ID of the last item of the page before. The inner query reads only
+    the index, so a long history costs little."""
+    marks = ",".join("?" * len(states))
     rows = conn.execute(
-        "SELECT * FROM machine_inbox WHERE agent_id = ?"
-        " AND (? IS NULL OR state = ?) ORDER BY id DESC LIMIT ?",
-        (agent_id, state, state, limit),
+        "SELECT * FROM machine_inbox WHERE id IN ("  # noqa: S608 - marks
+        f"SELECT id FROM machine_inbox WHERE agent_id = ? AND state IN ({marks})"
+        " AND (? IS NULL OR id < ?) ORDER BY id DESC LIMIT ?) ORDER BY id DESC",
+        (agent_id, *states, before, before, limit),
     ).fetchall()
     return [Item.from_row(r) for r in rows]
 
@@ -404,16 +481,14 @@ class Inbox:
         for item in items:
             for future in self._waiters.pop(item.row_id, []):
                 if not future.done():
-                    future.set_result(
-                        Ended(item.state, item.result, item.ended_at or item.updated_at)
-                    )
+                    future.set_result(Ended.of(item))
 
     def wait_end(self, item: Item) -> asyncio.Future[Ended]:
         """A future that gets the end of ``item``. An item that ended
         already gives its end at once."""
         future: asyncio.Future[Ended] = asyncio.get_running_loop().create_future()
         if item.state in ENDED:
-            future.set_result(Ended(item.state, item.result, item.ended_at))
+            future.set_result(Ended.of(item))
         else:
             self._waiters.setdefault(item.row_id, []).append(future)
         return future
@@ -594,7 +669,8 @@ class Inbox:
         """Ack the valid items of ``ids`` and refuse the others (5.7.6).
 
         - An item that is acked already is in ``acked`` again.
-        - A ``failed`` or ``expired`` item is refused with ``conflict``.
+        - A ``failed`` or ``expired`` item is refused with ``conflict``. An
+          item that the agent never got is in ``not_found``.
         - An open ``invocation`` item is refused with ``bad_request``: the
           agent posts its result (``POST /inbox/<id>/result``).
 
@@ -608,8 +684,7 @@ class Inbox:
                 refused: list[Refused] = []
                 changed: list[Item] = []
                 for raw in ids:
-                    row_id = parse_item_id(raw)
-                    item = None if row_id is None else _get(conn, agent_id, row_id)
+                    item = item_for_agent(conn, agent_id, raw)
                     if item is None:
                         missing.append(str(raw))
                         continue
@@ -646,7 +721,7 @@ class Inbox:
 
         def run(conn: sqlite3.Connection) -> Item:
             with transaction(conn):
-                item = get_item(conn, agent_id, ident)
+                item = item_for_agent(conn, agent_id, ident)
                 if item is None:
                     raise InboxError("not_found", f"no inbox item {ident!r}")
                 if item.state != "leased":
@@ -680,7 +755,7 @@ class Inbox:
 
         def run(conn: sqlite3.Connection) -> Item:
             with transaction(conn):
-                item = get_item(conn, agent_id, ident)
+                item = item_for_agent(conn, agent_id, ident)
                 if item is None:
                     raise InboxError("not_found", f"no inbox item {ident!r}")
                 if item.kind != "invocation":
@@ -734,8 +809,47 @@ class Inbox:
             self._changed(agent_id, "ended")
         return item
 
+    async def remove(self, agent_id: str, ident: str, user: str | None) -> Item:
+        """Remove an item that waits for the agent (TASK-210.26): end it as
+        ``expired`` with ``data.ended_by`` ``operator``. The row stays as the
+        record: ``data.ended_by_user`` holds the HA user and ``ended_at`` the
+        time. Raise ``InboxError``: ``not_found``, ``not_removable`` for an
+        item that the agent needs, or ``conflict`` for an item that the agent
+        has already or that ended.
+
+        The update and the lease of a read run on the one database thread.
+        So one of them comes first, and the agent never gets a removed
+        item."""
+        now = iso(self.now())
+
+        def run(conn: sqlite3.Connection) -> Item:
+            with transaction(conn):
+                item = get_item(conn, agent_id, ident)
+                if item is None:
+                    raise InboxError("not_found", f"no inbox item {ident!r}")
+                if item.keep_reason is not None:
+                    raise InboxError(*item.keep_reason)
+                conn.execute(
+                    "UPDATE machine_inbox SET state = 'expired', updated_at = ?,"
+                    " ended_at = ?, data = json_set(data, '$.ended_by', ?,"
+                    " '$.ended_by_user', ?) WHERE id = ?",
+                    (now, now, REMOVED, user, item.row_id),
+                )
+                after = _get(conn, agent_id, item.row_id)
+                assert after is not None  # noqa: S101 - updated above
+                return after
+
+        item = await self._db.run(run)
+        _LOG.info("the operator removed inbox item %s of agent %s", item.id, agent_id)
+        self._ended([item])
+        self._changed(agent_id, "removed")
+        return item
+
     async def get(self, agent_id: str, ident: str) -> Item | None:
         return await self._db.run(lambda c: get_item(c, agent_id, ident))
+
+    async def get_for_agent(self, agent_id: str, ident: str) -> Item | None:
+        return await self._db.run(lambda c: item_for_agent(c, agent_id, ident))
 
     async def of_invocation(self, invocation_id: str) -> Item | None:
         return await self._db.run(lambda c: item_of_invocation(c, invocation_id))

@@ -712,7 +712,7 @@ def _insert(
     if row.item is not None and row.parent is None and trace["item_id"] is None:
         # The fallback link of section 5.11.4. A trace of an item has its
         # item already, so the trace context wins.
-        item = inbox_rows.get_item(conn, agent_id, row.item)
+        item = inbox_rows.item_for_agent(conn, agent_id, row.item)
         if item is not None:
             conn.execute(
                 "UPDATE machine_traces SET item_id = ? WHERE id = ?",

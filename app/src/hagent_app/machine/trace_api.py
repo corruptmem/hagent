@@ -15,8 +15,13 @@ from __future__ import annotations
 import asyncio
 import json
 import re
+import sqlite3
+import time
+import unicodedata
 from collections.abc import Callable, Iterable
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
+from functools import partial
 from typing import TYPE_CHECKING, Any
 
 from aiohttp import web
@@ -36,6 +41,13 @@ MAX_LIMIT = 200
 MAX_QUERY = 200
 # The time window of the records outside a turn.
 OUTSIDE = timedelta(days=1)
+# The longest search of one request. The answer then has the turns so far and
+# the cursor to go on.
+SEARCH_SECONDS = 2.0
+# The turns of the first step of a search, and the time in seconds after which
+# a step was too long.
+FIRST_SCAN = 100
+SLOW_STEP = 0.04
 _AGENT_ID = re.compile(r"[a-f0-9]{32}")
 _LIMIT = re.compile(r"[0-9]{1,3}")
 _CURSOR = re.compile(r"([0-9T:.-]{10,32})Z~([0-9]{1,18})")
@@ -45,6 +57,15 @@ _TRACE = "{trace_id:[0-9a-f]{32}}"
 def _bad(message: str) -> ApiError:
     """A refused query value."""
     return ApiError(400, "invalid_query", message)
+
+
+def _before(cursor: str) -> tuple[str, int]:
+    """The time and the row ID of a cursor."""
+    found = _CURSOR.fullmatch(cursor)
+    if found is None:
+        msg = "before must be a cursor"
+        raise _bad(msg)
+    return f"{found[1]}+00:00", int(found[2])
 
 
 def _time(request: web.Request, name: str) -> str | None:
@@ -109,6 +130,59 @@ class MachineTraceApi:
             raise ApiError(404, "not_found", "the agent is not a machine agent")
         return agent_id
 
+    async def _page(
+        self,
+        agent_id: str,
+        filters: trace_view.TurnFilter,
+        alive: Callable[[], bool],
+    ) -> dict[str, Any]:
+        """One page of turns. Each step is one short call on the database
+        thread, so the other work of the app runs between two steps. The
+        search stops when ``alive`` is false: nobody waits for the answer."""
+        db = self._chat.db()
+        loop = asyncio.get_running_loop()
+        end = loop.time() + SEARCH_SECONDS
+        turns: list[dict[str, Any]] = []
+        scan = min(FIRST_SCAN, trace_view.SCAN_TURNS)
+
+        def timed(
+            step: trace_view.TurnFilter, conn: sqlite3.Connection
+        ) -> tuple[dict[str, Any], float]:
+            begin = time.perf_counter()
+            return (
+                trace_view.list_turns(conn, agent_id, step),
+                time.perf_counter() - begin,
+            )
+
+        while True:
+            step = replace(filters, limit=filters.limit - len(turns), scan=scan)
+            found, took = await db.run(partial(timed, step))
+            # Turns with large records take longer: the next step is smaller.
+            if took > SLOW_STEP:
+                scan = max(1, scan // 4)
+            elif took < SLOW_STEP / 4:
+                scan = min(scan * 2, trace_view.SCAN_TURNS)
+            turns += found["turns"]
+            cursor = found["next_cursor"]
+            full = len(turns) >= filters.limit
+            if cursor is None or full or loop.time() >= end or not alive():
+                break
+            filters = replace(filters, before=_before(cursor))
+        older = None
+        if cursor is None:
+            older = 0
+        elif filters.type is None and filters.query is None:
+            at, row = _before(cursor)
+            older = await db.run(
+                lambda c: trace_view.count_turns(c, agent_id, filters, at, row)
+            )
+        return {
+            "turns": turns,
+            "next_cursor": cursor,
+            "older": older,
+            "searched_to": None if cursor is None or full else cursor.partition("~")[0],
+        }
+
     async def turns(self, request: web.Request) -> web.Response:
         """GET: one page of the turns, newest first."""
         agent_id = await self._agent(request.match_info["agent_id"])
@@ -116,9 +190,13 @@ class MachineTraceApi:
         if kind is not None and kind not in trace_view.TURN_TYPES:
             msg = f"type must be one of {', '.join(trace_view.TURN_TYPES)}"
             raise _bad(msg)
-        query = request.query.get("q", "").strip() or None
+        query = request.query.get("q", "").strip(" ") or None
         if query is not None and len(query) > MAX_QUERY:
             msg = f"q has more than {MAX_QUERY} characters"
+            raise _bad(msg)
+        if query is not None and any(unicodedata.category(c) == "Cc" for c in query):
+            # SQLite ends a pattern at a NUL, so it would match each turn.
+            msg = "q must have no control character"
             raise _bad(msg)
         raw = request.query.get("limit", str(DEFAULT_LIMIT))
         if not _LIMIT.fullmatch(raw) or not 1 <= int(raw) <= MAX_LIMIT:
@@ -127,11 +205,7 @@ class MachineTraceApi:
         before = None
         cursor = request.query.get("before")
         if cursor is not None:
-            found = _CURSOR.fullmatch(cursor)
-            if found is None:
-                msg = "before must be a cursor"
-                raise _bad(msg)
-            before = (f"{found[1]}+00:00", int(found[2]))
+            before = _before(cursor)
         filters = trace_view.TurnFilter(
             type=kind,
             query=query,
@@ -141,9 +215,14 @@ class MachineTraceApi:
             limit=int(raw),
         )
         outside_since = utc_text(datetime.now(UTC) - OUTSIDE)
-        page, dropped, outside = await self._chat.db().run(
+
+        def alive() -> bool:
+            transport = request.transport
+            return transport is not None and not transport.is_closing()
+
+        page = await self._page(agent_id, filters, alive)
+        dropped, outside = await self._chat.db().run(
             lambda c: (
-                trace_view.list_turns(c, agent_id, filters),
                 trace_view.dropped_hours(c, agent_id),
                 trace_view.outside_hours(c, agent_id, outside_since),
             )

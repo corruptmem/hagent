@@ -8245,7 +8245,7 @@ button.machine-panel-close {
 .machine-pins {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
-  gap: 14px;
+  gap: 8px;
 }
 
 .machine-rows {
@@ -8255,14 +8255,14 @@ button.machine-panel-close {
 }
 
 .machine-rows li {
-  padding: 10px 8px;
+  padding: 10px 0;
   border-bottom: 1px solid var(--hg-color-divider);
+  font-size: 13px;
   overflow-wrap: anywhere;
 }
 
-.machine-rows li[aria-current] {
-  border-radius: 8px;
-  background: var(--hg-color-primary-tint);
+.machine-rows li:last-child {
+  border-bottom: 0;
 }
 
 .machine-rows p {
@@ -8278,6 +8278,443 @@ button.machine-panel-close {
 
 .machine-rows-head time {
   margin-left: auto;
+}
+
+/* A part of a turn: "Show in chat" gives it the focus. */
+.machine-part {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 10px;
+  width: 100%;
+}
+
+.machine-part:focus {
+  border-radius: 8px;
+  outline: 2px solid var(--hg-color-focus);
+  outline-offset: 6px;
+}
+
+/* The panels of the inbox, the pins and the trace (TASK-210.26, .27). */
+.machine-previous {
+  margin: 18px 0 4px;
+  color: var(--hg-color-text-muted);
+  font-size: 11px;
+  font-weight: var(--hg-font-weight-semibold);
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.machine-rows-muted {
+  color: var(--hg-color-text-muted);
+}
+
+button.machine-older {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  width: 100%;
+  margin-top: 6px;
+  font-size: 12px;
+}
+
+.machine-kind {
+  padding: 2px 8px;
+  border-radius: 6px;
+  background: var(--hg-color-neutral-tint);
+  color: var(--hg-color-text);
+  font-size: 11px;
+  font-weight: var(--hg-font-weight-semibold);
+}
+
+.machine-kind[data-kind="message"] {
+  background: color-mix(in srgb, var(--hg-color-primary) 35%, transparent);
+}
+
+.machine-kind[data-kind="trigger"] {
+  background: color-mix(in srgb, var(--hg-color-success) 35%, transparent);
+}
+
+.machine-kind[data-kind="peer"] {
+  background: color-mix(in srgb, var(--hg-color-warning) 35%, transparent);
+}
+
+.machine-rows li.machine-inbox-item {
+  position: relative;
+  min-height: 48px;
+  padding-right: 44px;
+}
+
+button.machine-bin {
+  position: absolute;
+  top: 8px;
+  right: 4px;
+  width: 28px;
+  height: 28px;
+  min-height: 0;
+}
+
+/* The question of the bin: at the left, away from the bin. */
+.machine-ask {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.machine-ask button {
+  min-height: 28px;
+  font-size: 12px;
+}
+
+.machine-pins .agent-card-head {
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.machine-pins .agent-card-head time {
+  text-transform: none;
+}
+
+.machine-pins > .agent-card > .agent-card-main {
+  padding-bottom: 8px;
+}
+
+.machine-pins > .agent-card .agent-card-title {
+  font-size: 14px;
+}
+
+/* A pin is a short card: its buttons are small and start at the left. */
+.machine-pins > .agent-card > .agent-card-actions {
+  justify-content: flex-start;
+}
+
+.machine-pins > .agent-card > .agent-card-actions button {
+  min-height: 28px;
+  height: 28px;
+  font-size: 12px;
+}
+
+.machine-rows li.machine-pin-ended {
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+}
+
+.machine-pin-ended > :first-child {
+  flex: 1;
+  overflow: hidden;
+  min-width: 0;
+  color: var(--hg-color-text-muted);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.machine-pin-ended > .meta {
+  flex: none;
+}
+
+.machine-trace-find {
+  display: flex;
+  overflow: hidden;
+  align-items: center;
+  height: 34px;
+  padding-left: 10px;
+  border: 1px solid var(--hg-color-border-control);
+  border-radius: 8px;
+  color: var(--hg-color-text-muted);
+}
+
+.machine-trace-find:focus-within {
+  outline: 2px solid var(--hg-color-focus);
+  outline-offset: 1px;
+}
+
+.machine-trace-find :is(input, select) {
+  width: auto;
+  min-width: 0;
+  height: 100%;
+  min-height: 0;
+  border: 0;
+  border-radius: 0;
+  background-color: transparent;
+  box-shadow: none;
+  font-size: 13px;
+  line-height: normal;
+  outline: none;
+}
+
+.machine-trace-find input {
+  flex: 1;
+  padding: 0 8px;
+}
+
+.machine-trace-find select {
+  flex: none;
+  padding-block: 0;
+  border-left: 1px solid var(--hg-color-divider);
+}
+
+.machine-trace-find select:focus-visible {
+  text-decoration: underline;
+}
+
+.machine-turns,
+.machine-spans {
+  margin: 10px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+/* More pages scroll here, so the timeline stays in reach. */
+.machine-turns {
+  overflow-y: auto;
+  max-height: 360px;
+}
+
+:is(.machine-turns, .machine-spans) button {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  min-height: 34px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 8px;
+  background: none;
+  box-shadow: none;
+  color: var(--hg-color-text);
+  font-size: 13px;
+  font-weight: var(--hg-font-weight-normal);
+  text-align: left;
+}
+
+:is(.machine-turns, .machine-spans) button:hover {
+  background: var(--hg-color-hover);
+}
+
+:is(.machine-turns, .machine-spans) button[aria-current] {
+  background: var(--hg-color-primary-tint-strong);
+}
+
+:is(.machine-turns, .machine-spans) button:focus-visible {
+  outline-offset: -2px;
+}
+
+.machine-turns time {
+  flex: none;
+  min-width: 42px;
+  color: var(--hg-color-text-muted);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.machine-turn-cause,
+.machine-span-name {
+  overflow: hidden;
+  min-width: 0;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.machine-turn-cause {
+  flex: 1;
+}
+
+.machine-turn-errors {
+  flex: none;
+  color: var(--hg-color-error-text);
+  font-size: 11px;
+}
+
+.machine-turn-facts,
+.machine-span-time {
+  flex: none;
+  color: var(--hg-color-text-muted);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.machine-searched {
+  margin: 8px 0 0;
+  text-align: center;
+}
+
+.machine-trace-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 14px;
+  margin-top: 18px;
+  padding: 0 8px;
+  color: var(--hg-color-text-muted);
+  font-size: 11px;
+}
+
+.machine-trace-legend [data-category]::before {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  margin-right: 6px;
+  border-radius: 2px;
+  background: var(--category);
+  content: "";
+}
+
+.machine-trace-total {
+  margin-left: auto;
+}
+
+.machine-trace [data-category] {
+  --category: var(--hg-color-text-muted);
+}
+
+.machine-trace [data-category="model"] {
+  --category: var(--hg-color-info);
+}
+
+.machine-trace [data-category="tool"] {
+  --category: var(--hg-color-warning);
+}
+
+.machine-trace [data-category="channel"] {
+  --category: var(--hg-color-success);
+}
+
+.machine-spans {
+  --indent: 14px;
+
+  margin-top: 6px;
+}
+
+.machine-spans li {
+  border-bottom: 1px solid var(--hg-color-divider);
+}
+
+.machine-spans button {
+  min-height: 30px;
+  border-radius: 0;
+}
+
+.machine-span-name {
+  flex: 0 0 190px;
+}
+
+.machine-span-name .machine-turn-errors {
+  margin-left: 6px;
+}
+
+.machine-span-track {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  height: 10px;
+}
+
+.machine-span-track > span {
+  position: absolute;
+  top: 0;
+  min-width: 3px;
+  max-width: 100%;
+  height: 10px;
+  border-radius: 3px;
+  background: var(--category);
+}
+
+.machine-span-time {
+  width: 58px;
+  text-align: right;
+}
+
+.machine-span-detail {
+  margin-top: 14px;
+  padding: 12px 14px;
+  border: 1px solid var(--hg-color-border);
+  border-radius: 12px;
+  background: var(--hg-color-surface);
+  overflow-wrap: anywhere;
+}
+
+.machine-span-detail > header {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+}
+
+.machine-span-detail > header .meta {
+  flex: none;
+}
+
+.machine-span-detail dl {
+  margin: 8px 0 0;
+}
+
+.machine-span-detail dl > div {
+  padding: 5px 0;
+  border-top: 1px solid var(--hg-color-divider);
+}
+
+.machine-span-detail dt {
+  color: var(--hg-color-text-muted);
+  font-family: var(--hg-font-family-code);
+  font-size: 11px;
+}
+
+.machine-span-detail dd {
+  margin: 1px 0 0;
+  font-size: 13px;
+}
+
+.machine-span-detail > .meta {
+  margin: 10px 0 0;
+}
+
+.machine-span-detail details {
+  margin-top: 8px;
+}
+
+.machine-span-value {
+  display: block;
+  white-space: pre-wrap;
+  unicode-bidi: isolate;
+}
+
+.machine-span-message {
+  padding: 8px 0;
+  border-bottom: 1px solid var(--hg-color-divider);
+}
+
+/* A narrow panel, at phone width or next to the chat. */
+@container (max-width: 460px) {
+  .machine-span-name {
+    flex-basis: 42%;
+  }
+
+  .machine-spans {
+    --indent: 8px;
+  }
+
+  .machine-trace-find {
+    flex-wrap: wrap;
+    height: auto;
+  }
+
+  .machine-trace-find :is(input, select) {
+    height: 40px;
+  }
+
+  .machine-trace-find input {
+    flex: 1 0 calc(100% - 14px);
+  }
+
+  .machine-trace-find select {
+    flex: 1 0 40%;
+    border-top: 1px solid var(--hg-color-divider);
+  }
+
+  .machine-trace-find select:first-of-type {
+    margin-left: -10px;
+    border-left: 0;
+  }
 }
 
 .machine-budget-panel .meter-bar {
@@ -8336,6 +8773,32 @@ button.machine-panel-close {
   button.machine-panel-close {
     width: 44px;
     height: 44px;
+  }
+
+  .machine-trace-find :is(input, select),
+  :is(.machine-turns, .machine-spans) button,
+  button.machine-older,
+  .machine-ask button,
+  .machine-span-detail summary,
+  .machine-span-detail button.link,
+  .machine-pins > .agent-card > .agent-card-actions button {
+    height: auto;
+    min-height: 44px;
+  }
+
+  .machine-span-detail summary {
+    line-height: 44px;
+  }
+
+  button.machine-bin {
+    top: 2px;
+    right: 0;
+    width: 44px;
+    height: 44px;
+  }
+
+  .machine-rows li.machine-inbox-item {
+    padding-right: 52px;
   }
 
   .machine-option,

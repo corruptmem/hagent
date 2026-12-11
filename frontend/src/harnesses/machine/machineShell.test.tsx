@@ -326,14 +326,6 @@ describe("the pins (TASK-210.22)", () => {
     expect(panel.querySelector(".agent-card")).toBe(first);
     await userEvent.click(within(first).getByRole("button", { name: "Unpin" }));
     expect(calls.some((c) => c.path === `${BASE}/pins/pin-2/unpin`)).toBe(true);
-    await userEvent.type(
-      within(first).getByRole("textbox", { name: "Reply to: Pin 2" }),
-      "Done",
-    );
-    await userEvent.click(within(first).getByRole("button", { name: "Reply" }));
-    expect(
-      calls.find((c) => c.path === `${BASE}/pins/pin-2/reply`)?.body,
-    ).toEqual({ text: "Done", unpin: true });
   });
 
   it("shows no critical card without the permission of the operator", async () => {
@@ -439,7 +431,8 @@ describe("a turn (TASK-210.22)", () => {
     expect(screen.getByText("Step 1")).toBeVisible();
     await userEvent.click(screen.getByTitle("Open the trace of this turn"));
     const panel = await screen.findByRole("dialog", { name: "Trace" });
-    const turns = await within(panel).findAllByRole("listitem");
+    const list = await within(panel).findByRole("list", { name: "Turns" });
+    const turns = within(list).getAllByRole("button");
     expect(turns.map((t) => t.getAttribute("aria-current"))).toEqual([
       null,
       "true",

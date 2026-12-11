@@ -50,10 +50,24 @@ export function ChatBlock({
       {partsOf(block.entries).map((part) =>
         part.type === "steps" ? (
           <Steps key={part.key} steps={part.steps} />
-        ) : part.entry.type === "request" ? (
-          <RequestCard key={part.key} agentId={agentId} request={part.entry} />
         ) : (
-          <AgentMessage key={part.key} agentId={agentId} entry={part.entry} />
+          // "Show in chat" of the pins panel scrolls here.
+          <div
+            key={part.key}
+            className="machine-part"
+            tabIndex={-1}
+            data-message={
+              part.entry.type === "request"
+                ? part.entry.message_id
+                : part.entry.id
+            }
+          >
+            {part.entry.type === "request" ? (
+              <RequestCard agentId={agentId} request={part.entry} />
+            ) : (
+              <AgentMessage agentId={agentId} entry={part.entry} />
+            )}
+          </div>
         ),
       )}
       {first && block.last ? (
@@ -207,6 +221,9 @@ function OperatorMessage({
         <StatusChip tone="error">
           The agent did not take this message
         </StatusChip>
+      ) : null}
+      {entry.removed ? (
+        <StatusChip tone="neutral">Removed before the agent read it</StatusChip>
       ) : null}
       <time className="machine-meta" dateTime={entry.created_at}>
         {chatTime(entry.created_at)}
