@@ -474,10 +474,12 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
     http.add_routes(machine.routes())
     # The New machine agent page (TASK-210.30): the create route, the limits of
     # the machine settings in each save, and the default skills.
-    machine.agents = agents
+    http.add_routes(machine.new_agent_routes(agents))
     machine.type_budget = machine_settings.daily_budget_usd
     machine.default_skills = machine_settings.library_skills_default
-    agents.definition_check.kind_checks[MACHINE.kind] = machine.limit_errors
+    # The check holds the settings only, not the machine component: the
+    # checker is in the tool env (test_tools_no_writer.py).
+    agents.definition_check.kind_checks[MACHINE.kind] = machine.limit_check
     rules.forks = pipeline_harness.forks
     sub_agents.peers.use_router(router)
     sub_agents.service.history = turns.history

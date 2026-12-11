@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import functools
 import logging
 import sqlite3
 import time
@@ -54,8 +55,8 @@ from hagent_app.machine.inbox import Inbox, InboxError, leased, unread_since
 from hagent_app.machine.incus import IncusClient, IncusError
 from hagent_app.machine.journal import MachineLogs
 from hagent_app.machine.lifecycle import Machine, MachineError, Machines
+from hagent_app.machine.limits import LimitCheck, effective
 from hagent_app.machine.limits import Limits as MachineLimits
-from hagent_app.machine.limits import budget_errors, effective, limit_errors
 from hagent_app.machine.messages import MessageError, Messages, PinHooks
 from hagent_app.machine.metadata import Metadata
 from hagent_app.machine.monitor import MachineMonitor
@@ -227,12 +228,12 @@ class MachineComponent:
         self._tasks: list[asyncio.Task[None]] = []
         self._harness: MachineHarness | None = None
         # The template repositories of new machine agents (TASK-210.30), and
-        # the parts that the create route needs. The app binds ``agents``.
+        # the parts that the create route needs. The component holds no
+        # agents component: the app passes it to ``new_agent_routes``.
         self.templates: Templates | None = None
-        self.agents: AgentsComponent | None = None
-        # The daily budget of all machine agents together. ``None`` until the
-        # app binds the machine settings: then no budget check runs.
-        self.type_budget: Callable[[], float] | None = None
+        # The check of the limits in each save of a definition. It holds the
+        # daily budget of all machine agents together (``type_budget``).
+        self.limit_check = LimitCheck()
         self.default_skills: Callable[[], tuple[str, ...]] = tuple
         # The limits of the machine of each agent at its last converge.
         self._limits: dict[str, MachineLimits] = {}
@@ -248,6 +249,7 @@ class MachineComponent:
             return
         config = machine_config(ctx.config)
         self._config = config
+        self.limit_check.config = config
         self._db = ctx.db
         self._reader = AgentReader(ctx.db)
         self._metadata = Metadata(ctx.db, self._reader, self._skills, self._daily_usd)
@@ -422,18 +424,18 @@ class MachineComponent:
             *BrowseApi(self._browse_parts).routes(),
             *StatusApi(self._status_parts).routes(),
             web.get("/api/machine/pool", self._pool_route),
-            *NewAgentApi(self._new_agent_parts).routes(),
         ]
 
-    def _new_agent_parts(self) -> NewAgentParts | None:
-        if (
-            self._reader is None
-            or self._config is None
-            or self.templates is None
-            or self.agents is None
-        ):
+    def new_agent_routes(self, agents: AgentsComponent) -> list[web.RouteDef]:
+        """The routes of the New machine agent page (TASK-210.30). Only the
+        routes hold ``agents``: the machine component is in the tool env of
+        each agent, and the tools must not reach the agent service
+        (``test_tools_no_writer.py``)."""
+        return NewAgentApi(functools.partial(self._new_agent_parts, agents)).routes()
+
+    def _new_agent_parts(self, agents: AgentsComponent) -> NewAgentParts | None:
+        if self._reader is None or self._config is None or self.templates is None:
             return None
-        agents = self.agents
 
         async def shared() -> list[dict[str, Any]]:
             library = self._skills()
@@ -451,17 +453,20 @@ class MachineComponent:
             shared_skills=shared,
         )
 
+    @property
+    def type_budget(self) -> Callable[[], float] | None:
+        """The daily budget of all machine agents together."""
+        return self.limit_check.type_budget
+
+    @type_budget.setter
+    def type_budget(self, value: Callable[[], float] | None) -> None:
+        self.limit_check.type_budget = value
+
     def limit_errors(self, definition: AgentDefinition) -> list[dict[str, Any]]:
         """The errors of ``machine.limits`` against the machine settings, and
         of the daily budget against the budget of all machine agents
-        (TASK-210.30). Each save runs them: the create, an update and the
-        manage tools (review N2). While the harness does not run, the app
-        cannot run the machine either, and the limits are not checked."""
-        config = self._config
-        errors = [] if config is None else limit_errors(definition, config)
-        if self.type_budget is not None:
-            errors += budget_errors(definition, self.type_budget())
-        return errors
+        (TASK-210.30, ``LimitCheck``)."""
+        return self.limit_check(definition)
 
     def _limits_of(self, agent_id: str) -> MachineLimits:
         found = self._limits.get(agent_id)

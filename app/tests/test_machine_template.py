@@ -482,6 +482,7 @@ class Api:
     env: Env
     session: ClientSession
     repo_root: Path
+    agents: Any = None
 
     async def post(self, path: str, body: Any) -> tuple[int, dict[str, Any]]:
         async with self.session.post(path, json=body) as response:
@@ -497,17 +498,18 @@ async def api(env: Env, tmp_path: Path) -> AsyncIterator[Api]:
     checker = DefinitionChecker(None)
     checker.kind_checks["machine"] = env.machine.limit_errors
     service = AgentService(env.h.db, env.h.agents._events, checker)
-    env.machine.agents = cast("Any", _Agents(service))
+    agents = _Agents(service)
     env.machine.type_budget = lambda: 2.0
     templates = env.machine.templates
     assert templates is not None
     templates.git = _git(tmp_path)
     http = HttpServer(host="127.0.0.1", port=0)
     http.add_routes(env.machine.routes())
+    http.add_routes(env.machine.new_agent_routes(cast("Any", agents)))
     await http.start(cast("AppContext", None))
     try:
         async with ClientSession(f"http://127.0.0.1:{http.port}") as session:
-            yield Api(env, session, tmp_path)
+            yield Api(env, session, tmp_path, agents)
     finally:
         await http.stop()
 
@@ -807,8 +809,7 @@ async def test_the_budget_is_checked_at_each_save(api: Api) -> None:
         {"definition": _machine_definition(), "template": None},
     )
     assert status == 201, body
-    assert api.env.machine.agents is not None
-    service = api.env.machine.agents.service()
+    service = api.agents.service()
     agent = await service.get(body["id"])
     data = agent.definition.to_data()
     data["budget"] = {**data["budget"], "daily_usd": 5}

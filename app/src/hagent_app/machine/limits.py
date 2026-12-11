@@ -17,6 +17,8 @@ from typing import TYPE_CHECKING, Any
 from hagent_app.harness.kinds import MACHINE
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from hagent_app.agents.definition import AgentDefinition, MachineLimits
     from hagent_app.machine.config import MachineConfig
 
@@ -129,3 +131,30 @@ def defaults_data(
             "disk_gib": config.disk_gib,
         },
     }
+
+
+class LimitCheck:
+    """The check of ``machine.limits`` and of the daily budget that each save
+    of a definition runs (``DefinitionChecker.kind_checks``).
+
+    It holds only the machine settings and the budget of the type, not the
+    machine component: the definition checker is in the tool env of each
+    agent, and the tools must not reach the agent service
+    (``test_tools_no_writer.py``). The machine component sets ``config`` at
+    start, and the app binds ``type_budget``."""
+
+    __slots__ = ("config", "type_budget")
+
+    def __init__(self) -> None:
+        self.config: MachineConfig | None = None
+        # ``None`` until the app binds the machine settings: then no budget
+        # check runs.
+        self.type_budget: Callable[[], float] | None = None
+
+    def __call__(self, definition: AgentDefinition) -> list[dict[str, Any]]:
+        """While the harness does not run, the app cannot run the machine
+        either, and the limits are not checked."""
+        errors = [] if self.config is None else limit_errors(definition, self.config)
+        if self.type_budget is not None:
+            errors += budget_errors(definition, self.type_budget())
+        return errors
