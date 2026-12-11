@@ -23,6 +23,7 @@ import {
 import {
   machineAnswer,
   machinePins,
+  machinePool,
   machineTrace,
   machineWeek,
 } from "./seed/machine";
@@ -520,6 +521,7 @@ const GET: Route[] = [
   [/^api\/settings$/, () => ok(SETTINGS)],
   [/^api\/harnesses$/, () => ok(harnesses)],
   [/^api\/sandbox$/, () => ok(SANDBOX)],
+  [/^api\/machine\/pool$/, () => ok(machinePool(FAULT === "pool"))],
   [/^api\/diagnostics$/, () => ok(DIAGNOSTICS)],
   [/^api\/diagnostics\/memory$/, () => ok(MEMORY_REPORT)],
   [/^api\/inspect\/invocations$/, (_m, q) => ok(invocationPage(q))],

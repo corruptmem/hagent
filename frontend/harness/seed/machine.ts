@@ -5,6 +5,7 @@ import type {
   MachineEntry,
   MachineInboxItem,
   MachineOption,
+  MachinePool,
   MachineProblems,
   MachineTurn,
   MachineTurnPage,
@@ -973,4 +974,21 @@ export function machineAnswer(
         ? TURNS.find((t) => route === `turns/${t.trace_id}`)
         : undefined;
   }
+}
+
+/** `GET api/machine/pool` (TASK-210.32, TASK-231.9). `?fault=pool` gives
+ * one problem. */
+export function machinePool(fault: boolean): MachinePool {
+  return {
+    available: true,
+    problems: fault
+      ? [
+          {
+            code: "override_off",
+            message:
+              "The switch quota_override of the machine pool is off, so a machine with a full disk cannot always start. Next step: start the host service on the host.",
+          },
+        ]
+      : [],
+  };
 }

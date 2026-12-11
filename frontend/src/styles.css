@@ -7481,6 +7481,11 @@ button.status-button[aria-expanded="true"] {
   display: flex;
   flex-direction: column;
   gap: var(--hg-space-4);
+  /* The column of the board (TASK-231.9): 1000 px, in the middle of the
+   * page column. */
+  width: 100%;
+  max-width: 1000px;
+  margin-inline: auto;
 }
 
 .health .page-header {
@@ -8657,15 +8662,15 @@ button.machine-bin {
 }
 
 .machine-trace [data-category="model"] {
-  --category: var(--hg-color-info);
+  --category: var(--hg-trace-model);
 }
 
 .machine-trace [data-category="tool"] {
-  --category: var(--hg-color-warning);
+  --category: var(--hg-trace-tool);
 }
 
 .machine-trace [data-category="channel"] {
-  --category: var(--hg-color-success);
+  --category: var(--hg-trace-channel);
 }
 
 .machine-spans {
@@ -8882,8 +8887,15 @@ button.machine-bin {
   font-weight: var(--hg-font-weight-semibold);
 }
 
-.machine-budget-panel .machine-previous {
+.machine-budget-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
   margin: 22px 0 6px;
+}
+
+.machine-budget-panel .machine-previous {
+  margin: 0;
 }
 
 /* A chart of text and boxes: its words keep their size on a phone. */
@@ -8970,9 +8982,14 @@ button.machine-bin {
   margin-top: 22px;
 }
 
-.machine-limit > label {
-  display: block;
+.machine-limit-label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
   margin-bottom: 8px;
+}
+
+.machine-limit-label > label {
   font-size: 13px;
   font-weight: var(--hg-font-weight-semibold);
 }

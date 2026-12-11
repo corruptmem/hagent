@@ -1733,6 +1733,13 @@ export const BUDGET_TEXT = {
   noDataLabel: (name: string) => `Budget today of ${name}: no data`,
 } as const;
 
+/** The toggletips of the /budget panel of a machine agent (TASK-231.9). */
+export const MACHINE_BUDGET_TEXT = {
+  week: "The agent with its sub-agents. The Report tab shows the agent alone.",
+  daily:
+    "The budget of this agent for each local day, in USD. An empty field gives the default budget of the settings.",
+} as const;
+
 /** The status of a chat message that a daily budget blocks (TASK-199). */
 export const BUDGET_WAIT_TEXT = {
   agent: "Waiting for more agent budget",

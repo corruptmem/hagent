@@ -260,7 +260,8 @@ const SCREENS = [
   [
     "machine-panel-budget-low",
     `agents/${MACHINE}/chat?view=budget`,
-    (page) => page.getByLabel("Daily budget").fill("0.004"),
+    (page) =>
+      page.getByRole("spinbutton", { name: "Daily budget" }).fill("0.004"),
   ],
   [
     "machine-panel-brief-edit",

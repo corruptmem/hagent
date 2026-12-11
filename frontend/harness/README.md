@@ -56,6 +56,9 @@ content of a screen, for example `?heavy=30&latency=300`.
 The skills of the machine agent change on the page until a reload
 (TASK-210.29). Add `?fault=no-skills` for a machine agent with no skills.
 
+The System health page shows the Machine disks card with no problem. Add
+`?fault=pool` for one problem of the machine pool (TASK-231.9).
+
 Add `?empty=1` to the address for an empty agents list (TASK-231.2).
 
 Add `?turns=N` to the address of the page for a long transcript: the

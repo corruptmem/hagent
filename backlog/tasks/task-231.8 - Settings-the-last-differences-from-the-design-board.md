@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@builder'
 created_date: '2026-12-11 21:01'
-updated_date: '2026-12-11 21:05'
+updated_date: '2026-12-11 21:14'
 labels:
   - frontend
   - settings
@@ -37,3 +37,15 @@ The design audit of 2026-12-11 (part A) found small gaps between Settings.dc.htm
 4. App: SettingsService keeps the updated_at of each api_key row (the existing column; no migration touches key rows, so the time is the real save time). settings_view returns keys.<provider>.saved_at, null unless the source is settings. docs/api.md defines it. UI shows 'Saved <relative time>'.
 5. Tests: help buttons, read-first price rows, saved_at in the app and the UI. Run touched tests, ruff, mypy, npm run check at the end.
 <!-- SECTION:PLAN:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Built in commit 40c1d890.
+- Help: SETTINGS_SECTIONS has new intros for Credit warning, Models, Repository and Troubleshooting. The Database card now shows its existing intro. Memory has no help, as decided.
+- Prices: a stored row shows text (mono numbers, '5m 18.75 · 1h 30'). The edit icon opens the row in place as inputs; the check icon closes it. A new row opens in edit mode. The board keeps one card Save, so the card Save stays. Remove stays on each row.
+- Chips: removable chips have the class set-chip-added (primary tint). Built-in chips stay grey with the lock. The allowed-models placeholder is 'Add a model or pattern, then Enter'.
+- Key save time: app_settings.updated_at of an api_key row is already the save time. No migration writes key rows, so the column is correct for old keys too. SettingsService keeps it in memory (load, set, delete, reset). GET api/settings returns keys.<provider>.saved_at, null unless the source is settings. So keys saved before this change also show their real time; the lead expected no time for them. docs/api.md defines the field.
+- Tests: app/tests/test_settings.py (saved_at on PUT, restart, new save, delete, environment key). Settings.test.tsx (save time, read-first price rows, help buttons on the five cards).
+- Shots: briefs/build-231.8-9-shots/settings-*.
+<!-- SECTION:NOTES:END -->
