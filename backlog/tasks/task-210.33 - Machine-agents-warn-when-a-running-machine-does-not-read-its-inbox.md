@@ -1,9 +1,11 @@
 ---
 id: TASK-210.33
 title: 'Machine agents: warn when a running machine does not read its inbox'
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - '@claude'
 created_date: '2026-12-10 15:24'
+updated_date: '2026-12-11 12:02'
 labels:
   - machine
 dependencies: []
@@ -31,3 +33,20 @@ An agent in a machine can stop to read its inbox: an old default agent after an 
 - [ ] #5 A machine that is off or starts gives no warning
 - [ ] #6 Tests cover each case with no Incus
 <!-- AC:END -->
+
+## Implementation Plan
+
+<!-- SECTION:PLAN:BEGIN -->
+1. Inbox: keep the time of the last read of each agent in memory. A read counts at its start and at its end, so an open long poll counts as a read.
+2. problems.py: add the code inbox_not_read as a pure function. It needs a machine that runs with no hold and no step, an open channel, an item that waits with no lease, no item with a lease that runs, no open long poll, and no spent budget. The limit is 5 minutes from the latest of: the last read, the start of the machine, the open of the channel, and the time since the item waits.
+3. component.problems: collect the facts from the database mark, the inbox and the channel. Do not read Incus. Do not add a timer.
+4. GET machine/problems: add last_read (the time of the last read, or null) beside waiting.
+5. UI: the box of the problems gets a title, a label for the time and the full text. The chat and the /status panel show this box already.
+6. Tests for each case with a moved clock and the fake Incus. Docs: design-machine 18.8, api.md. Fragment and screenshots.
+<!-- SECTION:PLAN:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Built on the branch stuck-agents. The new problem code is inbox_not_read, with a limit of 5 minutes. GET machine/problems has the new field last_read. The app keeps the last read in memory. The check reads only the database and runs when the UI asks. Tests: app/tests/test_machine_unread.py and machineProblems.test.tsx. No test needs Incus. The status sensor does not change.
+<!-- SECTION:NOTES:END -->

@@ -15,10 +15,10 @@
 - When no model call works, such an item waits here. The agent renews its
   lease, so the wait costs no attempt. The causes are a spent budget, no
   callable model, and a run whose first call the provider refuses. The items go
-  on when the budget day ends, or when the operator changes the budget or the
-  model. After a refused call, they also go on when another run works, and
-  after ``REFUSED_SECONDS``. The app shows the cause to the operator, so the
-  agent posts nothing.
+  on when the budget day ends, or when the operator changes the budget of the
+  agent, the budget of all machine agents or the model. After a refused call,
+  they also go on when another run works, and after ``REFUSED_SECONDS``. The app
+  shows the cause to the operator, so the agent posts nothing.
 - A refused call can also be the fault of one item. This is so when an earlier
   call of the same run worked, or when the first call fails again after another
   turn of the chat worked. Then the item goes back to the inbox as after each
@@ -91,16 +91,18 @@ def _count(item: Item) -> int:
 
 @dataclass(frozen=True, slots=True)
 class Block:
-    """Why the items wait. After a refused call, ``worked`` is the number of
-    the good runs at that time, and ``retry_at`` is the time of the next try
-    (``time.monotonic``)."""
+    """Why the items wait. ``budget``: the app refused a call for a spent
+    budget, so the items go on when no budget is spent. After a refused call,
+    ``worked`` is the number of the good runs at that time, and ``retry_at`` is
+    the time of the next try (``time.monotonic``)."""
 
     state: CallState
+    budget: bool = False
     worked: int = 0
     retry_at: float | None = None
 
     def ended(self, now: CallState, worked: int) -> bool:
-        if now != self.state:
+        if now != self.state or (self.budget and now.spent is False):
             return True
         if self.retry_at is None:
             return False
@@ -286,9 +288,9 @@ class Worker:
 
     def _block(self, err: BlockedError) -> Block:
         if not err.refused:
-            return Block(err.state)
+            return Block(err.state, budget=err.budget)
         retry_at = time.monotonic() + REFUSED_SECONDS
-        return Block(err.state, self._turns.worked, retry_at)
+        return Block(err.state, worked=self._turns.worked, retry_at=retry_at)
 
     def _own_fault(self, item: Item) -> bool:
         """True when another turn of the chat worked after the first refused

@@ -49,7 +49,7 @@ from hagent_app.machine.endpoint import Endpoints
 from hagent_app.machine.files import Files, Limits
 from hagent_app.machine.ha_api import HAFailure, HAGateway, HAServices
 from hagent_app.machine.harness import Delivery, MachineHarness
-from hagent_app.machine.inbox import Inbox, InboxError, leased
+from hagent_app.machine.inbox import Inbox, InboxError, leased, unread_since
 from hagent_app.machine.incus import IncusClient, IncusError
 from hagent_app.machine.journal import MachineLogs
 from hagent_app.machine.lifecycle import Machine, MachineError, Machines
@@ -68,6 +68,7 @@ from hagent_app.machine.problems import (
     Problem,
     budget_problems,
     disk_problem,
+    inbox_problem,
     refused_call,
 )
 from hagent_app.machine.requests import Requests
@@ -175,6 +176,9 @@ class MachineComponent:
         # The last step that failed, by agent ID: a step of the operator, or a
         # start of the app. It ends when the machine reaches the state.
         self._failed: dict[str, Action] = {}
+        # The last time that the app saw a spent budget of an agent. Such an
+        # agent can stop its reads on purpose (TASK-210.33).
+        self._spent_at: dict[str, datetime] = {}
         # The work after a start that the app did not make.
         self._after: set[asyncio.Task[None]] = set()
         # The harness requests of the agents (TASK-210.17). Their decisions
@@ -1029,9 +1033,12 @@ class MachineComponent:
         if machine is None or self.channel is None:
             return
         await asyncio.to_thread(self._machines().prepare_channel, machine)
+        fresh = not self.channel.is_open(agent_id)
         await self.channel.open(
             agent_id, Path(machine.paths.channel_socket), machine.idmap_base
         )
+        if fresh and self.inbox is not None:
+            self.inbox.opened(agent_id)
 
     def _executor(self) -> ToolExecutor | None:
         if self._tools is None:
@@ -1071,9 +1078,14 @@ class MachineComponent:
 
     async def problems(self, agent: Agent, *, waiting: bool) -> list[Problem]:
         """What stops the work of the agent now (section 18.8): a full disk
-        first, then the causes of no model call. ``waiting`` is true when its
-        inbox has items that did not end."""
+        first, then an inbox that the agent does not read, then the causes of
+        no model call. ``waiting`` is true when its inbox has items that did not
+        end."""
         found = await self._model_problems(agent, waiting=waiting)
+        if any(p.code == "budget_spent" for p in found):
+            self._saw_spent(agent.id)
+        elif waiting and (unread := await self._unread(agent)) is not None:
+            found = [unread, *found]
         if self.machines is None or self._config is None:
             return found
         use = await self.machines.disk_use(agent.id)
@@ -1083,6 +1095,40 @@ class MachineComponent:
             disk_gib=self._config.disk_gib,
         )
         return [*([disk] if disk else []), *found]
+
+    def _saw_spent(self, agent_id: str) -> None:
+        if self.inbox is not None:
+            self._spent_at[agent_id] = self.inbox.now()
+
+    async def _unread(self, agent: Agent) -> Problem | None:
+        """The problem of a running machine that does not read its inbox. The
+        state of the machine comes from the last look at Incus (``states.py``),
+        so this reads only the database."""
+        inbox = self.inbox
+        if self._db is None or inbox is None or not agent.enabled:
+            return None
+        quiet, now = inbox.quiet_since(agent.id), inbox.now()
+        if quiet is None or agent.id in self._moves:
+            return None
+
+        def read(
+            conn: sqlite3.Connection,
+        ) -> tuple[states.Mark | None, bool, datetime | None]:
+            return (
+                states.read_mark(conn, agent.id),
+                states.held(conn, agent.id),
+                unread_since(conn, agent.id, now),
+            )
+
+        mark, held, waits = await self._db.run(read)
+        if mark is None or not mark.running or held:
+            return None
+        ready = [quiet]
+        if mark.started_at is not None:
+            ready.append(datetime.fromisoformat(mark.started_at))
+        if (spent := self._spent_at.get(agent.id)) is not None:
+            ready.append(spent)
+        return inbox_problem(waits, ready, inbox.last_read(agent.id), now)
 
     async def _model_problems(self, agent: Agent, *, waiting: bool) -> list[Problem]:
         chat = agent.definition.models.chat
@@ -1140,6 +1186,11 @@ class MachineComponent:
         data["daily_usd"] = float(state.budget_usd)
         data["spent_today_usd"] = float(state.spent_usd)
         data["day_ends"] = meter.resets_at().isoformat()
+        # One fact for all budgets that the agent pays from. The amounts of the
+        # others stay out: they tell the costs of other agents (TASK-238).
+        data["spent"] = bool(await meter.spent_budgets(agent_id))
+        if data["spent"]:
+            self._saw_spent(agent_id)
         return data
 
     async def _ha_facts(self, agent_id: str, level: str) -> dict[str, Any]:

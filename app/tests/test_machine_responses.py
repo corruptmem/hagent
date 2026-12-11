@@ -296,7 +296,8 @@ async def test_a_refused_model_call_shows_its_cause_until_a_call_works(
     agent = await env.machine_agent()
     chat = agent.definition.models.chat
     key = f"{chat.provider}/{chat.model}"
-    assert await _problems(env, agent.id) == {"problems": [], "waiting": 0}
+    nothing = {"problems": [], "waiting": 0, "last_read": None}
+    assert await _problems(env, agent.id) == nothing
 
     cause = 'Function tools are not "supported"; use /v1/responses'
     upstream.reply = _error(400, cause)

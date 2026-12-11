@@ -231,6 +231,11 @@ const SCREENS = [
     `machine-panel-status-${name}`,
     `agents/${MACHINE}/chat?view=status&fault=${name}`,
   ]),
+  ["machine-inbox-not-read", `agents/${MACHINE}/chat?fault=inbox`],
+  [
+    "machine-panel-status-inbox",
+    `agents/${MACHINE}/chat?view=status&fault=inbox`,
+  ],
   [
     "machine-panel-logs-names",
     `agents/${MACHINE}/chat?view=logs&fault=log-names`,

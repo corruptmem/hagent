@@ -103,6 +103,10 @@ class _Meter:
     def resets_at(self) -> datetime:
         return datetime(2026, 12, 10, tzinfo=UTC)
 
+    async def spent_budgets(self, agent_id: str) -> list[Any]:
+        del agent_id
+        return []
+
 
 class _Relay:
     """The model relay as ``GET /self`` reads it: the catalogue keys that
@@ -327,6 +331,7 @@ async def test_self_shows_the_spend_and_the_ha_scope(env: Env) -> None:
         "daily_usd": 0.5,
         "spent_today_usd": 0.125,
         "day_ends": "2026-12-10T00:00:00+00:00",
+        "spent": False,
     }
     assert facts["ha"] == {"level": "control", "entities": 2}
     status, scope = await _get(sock, "/self/scope")

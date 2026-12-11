@@ -567,6 +567,58 @@ async def test_an_item_waits_for_the_budget_or_a_model(
 
 
 @pytest.mark.usefixtures("_rounds")
+@pytest.mark.parametrize("seen", [True, False])
+async def test_a_higher_budget_of_all_machine_agents_lets_the_items_go_on(
+    settings: Settings, seen: bool
+) -> None:
+    """Only ``spent`` changes (TASK-238). Without ``seen``, the operator raises
+    the budget before the agent reads ``spent`` the first time."""
+    fake = FakeChannel()
+    day = "2026-12-11T00:00:00+00:00"
+    budget = {"daily_usd": 0.5, "day_ends": day, "spent": False}
+    fake.facts["budget"] = budget
+    raised = False
+
+    def script(_messages: list[ModelMessage], _info: AgentInfo) -> Reply:
+        if raised:
+            return SILENT
+        budget["spent"] = seen
+        return SPENT
+
+    model = FakeModel(script)
+    items = [fake.put("peer", {"text": f"{n}"}) for n in range(3)]
+    async with _running(settings, fake, model):
+        if seen:
+            await _until(lambda: all(_leases(fake, i).count(600) > 2 for i in items))
+            # The agent makes no new call while the budget is spent.
+            assert len(model.seen) == 1
+        else:
+            await _until(lambda: 600 in _leases(fake, items[0]))
+        raised = True
+        budget["spent"] = False
+        await _until(lambda: all(fake.state(i) == "acked" for i in items))
+    assert {fake.items[i]["attempt"] for i in items} == {1}
+    assert fake.posted() == []
+
+
+def test_the_agent_checks_the_budget_two_times_in_a_minute() -> None:
+    assert worker.RENEW_SECONDS <= 30
+
+
+@pytest.mark.usefixtures("_rounds")
+async def test_a_free_budget_does_not_end_the_wait_for_a_refused_call(
+    settings: Settings,
+) -> None:
+    fake = FakeChannel()
+    fake.facts["budget"] = {"daily_usd": 0.5, "spent": False}
+    model = FakeModel(lambda *_: REFUSED_CALL)
+    item = fake.put("peer", {"text": "work"})
+    async with _running(settings, fake, model):
+        await _until(lambda: _leases(fake, item).count(600) > 2)
+        assert len(model.seen) == 1
+
+
+@pytest.mark.usefixtures("_rounds")
 async def test_the_waiting_ticks_of_one_trigger_become_one_turn(
     settings: Settings,
 ) -> None:

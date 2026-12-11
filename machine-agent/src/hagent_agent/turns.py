@@ -269,7 +269,11 @@ class Turns:
             state = call_state(self._settings, basis.facts)
             status = err.status_code if isinstance(err, ModelHTTPError) else None
             raise BlockedError(
-                cause_of(err), state, refused=refused, status=status
+                cause_of(err),
+                state,
+                refused=refused,
+                budget=budget_spent(err),
+                status=status,
             ) from err
         self.worked += 1
         return done

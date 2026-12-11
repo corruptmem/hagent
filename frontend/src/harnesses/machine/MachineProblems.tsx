@@ -1,17 +1,26 @@
 /**
- * What stops the work of a machine agent: a full disk (TASK-210.38), or the
- * cause of no model call (TASK-210.36): a spent budget, a chat model that is
- * not callable, or a call that the provider refuses each time. The inbox items wait, and the agent posts nothing about
- * it. So the chat and the machine screen show the cause.
+ * What stops the work of a machine agent: a full disk (TASK-210.38), an inbox
+ * that the agent does not read (TASK-210.33), or the cause of no model call
+ * (TASK-210.36): a spent budget, a chat model that is not callable, or a call
+ * that the provider refuses each time. The inbox items wait, and the agent posts
+ * nothing about it. So the chat, the status panel and the machine screen show
+ * the cause.
  */
 import { useQuery } from "@tanstack/react-query";
 import { machineChatApi, machineChatKeys } from "../../api/machineChat";
 import { formatDate } from "../../components/dateTime";
 
-/** A refused call or a new budget day sends no change event. */
+/** A refused call, a new budget day or a missing read sends no change event. */
 const REFRESH_MS = 30_000;
 
-const DISK = new Set(["disk_full", "disk_start_failed"]);
+/** The title for the problems of one group. Each other code is about the model
+ * calls. */
+const TITLES: Record<string, string> = {
+  disk_full: "The disk of the machine is full",
+  disk_start_failed: "The disk of the machine is full",
+  inbox_not_read: "The agent does not read its messages",
+};
+const NO_MODEL = "The agent cannot call its model";
 
 export function MachineProblems({ agentId }: { agentId: string }) {
   const { data } = useQuery({
@@ -25,23 +34,33 @@ export function MachineProblems({ agentId }: { agentId: string }) {
   const past =
     data.waiting === 0 &&
     data.problems.every((p) => p.code === "model_call_refused");
-  const disk = data.problems.filter((p) => DISK.has(p.code)).length;
+  const titles = new Set(data.problems.map((p) => TITLES[p.code] ?? NO_MODEL));
+  const [first] = titles;
   const title = past
     ? "The last model call failed"
-    : disk === 0
-      ? "The agent cannot call its model"
-      : disk === data.problems.length
-        ? "The disk of the machine is full"
-        : "The agent cannot work";
+    : titles.size === 1
+      ? first
+      : "The agent cannot work";
   return (
     <div className="warning-box machine-problems" role="status">
       <strong>{title}</strong>
       {data.problems.map((p) => (
         <div key={p.code + p.message}>
-          <p className="machine-problem-cause" title={p.message}>
-            {p.message}
-          </p>
-          {p.since ? (
+          {p.code === "model_call_refused" ? (
+            // A text of the provider can be long.
+            <p className="machine-problem-cause" title={p.message}>
+              {p.message}
+            </p>
+          ) : (
+            <p>{p.message}</p>
+          )}
+          {p.code === "inbox_not_read" ? (
+            <p className="meta">
+              {p.since
+                ? `Last read: ${formatDate(p.since)}`
+                : "No read since the app started"}
+            </p>
+          ) : p.since ? (
             <p className="meta">
               {past ? "Time" : "Last try"}: {formatDate(p.since)}
             </p>
