@@ -11,7 +11,7 @@ and the machine name.
 from __future__ import annotations
 
 import re
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -33,6 +33,29 @@ SNAPSHOT_NAME = re.compile(
     r"^(agent|schedule|definition|broken)-[0-9]{8}t[0-9]{6}z-[a-z0-9]{6}$"
 )
 AGENT_KEY = "user.hagent.agent_id"
+# A place in the journal of a machine (TASK-210.24).
+CURSOR = re.compile(r"s=[0-9a-f]{1,32}(;[a-z]=[0-9a-f]{1,32}){1,8}", re.ASCII)
+# The only command that the app runs in a machine: the read of its journal
+# (``journal.py``). Each argument has one form.
+_EXEC = tuple(
+    re.compile(form, re.ASCII)
+    for form in (
+        r"/usr/bin/journalctl",
+        r"--no-pager",
+        r"--quiet",
+        r"--output=json",
+        r"--output-fields=MESSAGE,PRIORITY,_SYSTEMD_UNIT",
+        r"--priority=(info|warning|err)",
+    )
+)
+# The name of a service of the machine, without ".service".
+LOG_UNIT = re.compile(r"[A-Za-z0-9][A-Za-z0-9:_.@\\-]{0,99}", re.ASCII)
+_EXEC_PLACE = re.compile(
+    r"(--lines=[1-9][0-9]{0,3}\n--since=-[1-9][0-9]{0,3}d\n--reverse"
+    rf"|--lines=\+[1-9][0-9]{{0,3}}\n--after-cursor={CURSOR.pattern})"
+    rf"(\n_SYSTEMD_UNIT={LOG_UNIT.pattern}\.service)?",
+    re.ASCII,
+)
 
 
 class ForbiddenConfigError(ValueError):
@@ -82,6 +105,20 @@ def paths_for(config: MachineConfig, machine: str) -> MachinePaths:
         snapshots_dir=config.snapshots_dir(machine),
         meta_dir=str(config.meta_dir(machine)),
     )
+
+
+def check_exec(command: Sequence[str]) -> None:
+    """Refuse each command but the read of the journal."""
+    fixed = command[: len(_EXEC)]
+    if (
+        len(fixed) != len(_EXEC)
+        or not all(
+            form.fullmatch(part) for form, part in zip(_EXEC, fixed, strict=True)
+        )
+        or not _EXEC_PLACE.fullmatch("\n".join(command[len(_EXEC) :]))
+    ):
+        msg = "the app does not run this command in a machine"
+        raise ForbiddenConfigError(msg)
 
 
 type Check = Callable[[str, MachinePaths, MachineConfig], bool]

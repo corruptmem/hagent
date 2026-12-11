@@ -75,6 +75,8 @@ from hagent_app.link.protocol import (
     STATUS_IDLE,
     STATUS_OFF,
     STATUS_RUNNING,
+    STATUS_STOPPED,
+    STATUS_UNAVAILABLE,
     TIMEOUT,
     UNKNOWN_COMMAND,
     LinkError,
@@ -123,6 +125,15 @@ type InstallationBudgetSource = Callable[[], Awaitable[list[dict[str, Any]]]]
 # "warning_mb"}`` above the limit, ``None`` at or below it, or the text
 # ``unknown`` before the first measure.
 type RepoSizeSource = Callable[[str], dict[str, Any] | Literal["unknown"] | None]
+
+
+# The status of an agent that is on, from its harness (TASK-210.9), or
+# ``None`` for a harness with no status of its own.
+type StatusSource = Callable[[Agent], Awaitable[str | None]]
+
+
+# A machine in these states makes no call.
+_NOT_RUNNING = frozenset({STATUS_UNAVAILABLE, STATUS_ERROR, STATUS_STOPPED})
 
 
 class OutputSource(Protocol):
@@ -219,6 +230,8 @@ class LinkComponent:
         self._installation_due = False
         # The git size warning of each code agent (TASK-66.21).
         self.repo_size: RepoSizeSource | None = None
+        # The status of a machine agent (TASK-210.9).
+        self.status: StatusSource | None = None
         # The declared inputs of code agents (TASK-83): ``InputsComponent``.
         self._inputs = inputs
         self._blocked = blocked
@@ -668,8 +681,16 @@ class LinkComponent:
                 _LOG.debug("no cost data for agent %s", agent.id, exc_info=True)
         blocked = await self._blocked_of(agent)
         budgets = await self._budgets_of(agent)
+        own = await self._own_status(agent)
         if not agent.enabled:
             status = STATUS_OFF
+        elif own is not None and own in _NOT_RUNNING:
+            status = own
+        elif own is not None:
+            # An inbox item can run after its invocation ended, and the spent
+            # budget explains why nothing goes on.
+            spent = budgets or (remaining is not None and remaining <= 0)
+            status = STATUS_BUDGET if spent else own
         elif running:
             status = STATUS_RUNNING
         elif budgets or (remaining is not None and remaining <= 0):
@@ -699,6 +720,16 @@ class LinkComponent:
         if outputs is not None:
             self._fit_outputs(snapshot, outputs)
         return snapshot
+
+    async def _own_status(self, agent: Agent) -> str | None:
+        """The status that the harness of the agent gives (TASK-210.9)."""
+        if self.status is None or not agent.enabled:
+            return None
+        try:
+            return await self.status(agent)
+        except Exception:
+            _LOG.warning("no status for agent %s", agent.id, exc_info=True)
+            return None
 
     async def _durations_of(self, agent: Agent) -> dict[str, dict[str, Any] | None]:
         """The run durations of the snapshot (revision 10, TASK-153). A
@@ -901,7 +932,16 @@ class LinkComponent:
         # blocked or cleared.
         # ``inputs`` (TASK-83): a declared input or its value changed.
         # ``pins`` (TASK-158): a pin of a code agent opened or closed.
-        if event.topic in {"agents", "outputs", "code_wakes", "inputs", "pins"}:
+        # ``machine_chat`` (TASK-210.9): the state or the inbox of a machine
+        # agent changed.
+        if event.topic in {
+            "agents",
+            "outputs",
+            "code_wakes",
+            "inputs",
+            "pins",
+            "machine_chat",
+        }:
             if event.topic == "agents":
                 # A new kind can add or drop ``last_turn``.
                 self._durations.pop(event.id, None)

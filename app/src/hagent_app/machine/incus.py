@@ -10,11 +10,14 @@ uses ``probe``: a short synchronous GET on the socket.
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import http.client
 import json
 import socket
-from collections.abc import AsyncIterator, Mapping
+from collections.abc import AsyncIterator, Mapping, Sequence
 from contextlib import asynccontextmanager
+from dataclasses import dataclass
 from http import HTTPStatus
 from typing import Any
 from urllib.parse import quote, urlencode
@@ -30,6 +33,7 @@ from hagent_app.machine.allowlist import (
     MachinePaths,
     check_create,
     check_devices,
+    check_exec,
     check_patch,
 )
 from hagent_app.machine.config import MachineConfig
@@ -76,6 +80,23 @@ class IncusError(RuntimeError):
             self.status == HTTPStatus.PRECONDITION_FAILED
             or "instance is busy" in self.message.lower()
         )
+
+
+@dataclass(frozen=True, slots=True)
+class ExecResult:
+    """The output of a command in a machine. ``cut``: the app stopped the
+    command at the limit of the bytes. ``code`` is then ``None``."""
+
+    output: bytes
+    code: int | None
+    cut: bool
+
+
+# The largest message of an exec stream. Incus sends at most 32 KiB.
+_EXEC_MESSAGE = 1024 * 1024
+# The time for the end of a command that the app stops.
+_EXEC_STOP_SECONDS = 2.0
+_EXEC_CLOSE_SECONDS = 0.5
 
 
 class IncusClient:
@@ -187,6 +208,28 @@ class IncusClient:
         result = await self._request("GET", f"/1.0/instances/{quote(name)}/state")
         return dict(result)
 
+    async def metrics(self) -> str:
+        """The metrics of the instances of the project, as text."""
+        async with self._http().get(self._url("/1.0/metrics")) as response:
+            if response.status != HTTPStatus.OK:
+                raise IncusError(response.status, "Incus gave no metrics")
+            return await response.text()
+
+    @asynccontextmanager
+    async def events(self) -> AsyncIterator[AsyncIterator[Any]]:
+        """The lifecycle events of the project: each message as an object."""
+        async with self._http().ws_connect(
+            self._url("/1.0/events", {"type": "lifecycle"}), heartbeat=60
+        ) as socket:
+
+            async def messages() -> AsyncIterator[Any]:
+                async for message in socket:
+                    if message.type is aiohttp.WSMsgType.TEXT:
+                        with contextlib.suppress(ValueError):
+                            yield json.loads(message.data)
+
+            yield messages()
+
     @asynccontextmanager
     async def files(self, name: str, paths: MachinePaths) -> AsyncIterator[SftpClient]:
         """The files of the machine of ``paths``, to read only (``sftp.py``).
@@ -201,6 +244,77 @@ class IncusClient:
                 yield client
         except SftpRefusedError as err:
             raise IncusError(err.status, err.message) from err
+
+    async def run_fixed(
+        self, name: str, paths: MachinePaths, command: Sequence[str], limit: int
+    ) -> ExecResult:
+        """Run ``command`` in the machine and return the first ``limit`` bytes
+        of its output. The allowlist takes one command only (``check_exec``).
+        The caller checks first that the machine runs, and sets the time limit.
+
+        The program can be a file that the machine changed. So the app reads a
+        stream with a limit: ``record-output`` would write without a limit to
+        the disk of the host."""
+        self._target(name, paths, "command")
+        check_exec(command)
+        body = {
+            "command": list(command),
+            "environment": {"LC_ALL": "C.UTF-8", "PATH": "/usr/bin:/bin"},
+            "wait-for-websocket": True,
+            "interactive": False,
+        }
+        async with self._http().post(
+            self._url(f"/1.0/instances/{quote(name)}/exec"), json=body
+        ) as response:
+            data = await response.json(content_type=None)
+        if data.get("type") != "async":
+            raise IncusError(
+                int(data.get("error_code") or response.status),
+                str(data.get("error") or "unknown Incus error"),
+            )
+        operation = str(data["operation"]).split("?", 1)[0]
+        secrets = data["metadata"]["metadata"]["fds"]
+
+        @asynccontextmanager
+        async def stream(fd: str) -> AsyncIterator[aiohttp.ClientWebSocketResponse]:
+            socket = await self._http().ws_connect(
+                self._url(f"{operation}/websocket", {"secret": secrets[fd]}),
+                max_msg_size=_EXEC_MESSAGE,
+            )
+            try:
+                yield socket
+            finally:
+                # The close reads up to the answer of the other side. A program
+                # that still writes must not hold it.
+                with contextlib.suppress(TimeoutError):
+                    async with asyncio.timeout(_EXEC_CLOSE_SECONDS):
+                        await socket.close()
+
+        async with (
+            stream("control") as control,
+            stream("0") as stdin,
+            stream("1") as stdout,
+            stream("2") as stderr,
+        ):
+            drain = asyncio.create_task(_drop(stderr))
+            done = False
+            try:
+                await stdin.close()
+                output, cut = await _collect(stdout, limit)
+                if cut:
+                    return ExecResult(output, None, cut=True)
+                result = await self._wait(operation)
+                done = True
+            finally:
+                drain.cancel()
+                if not done:
+                    with contextlib.suppress(Exception):
+                        async with asyncio.timeout(_EXEC_STOP_SECONDS):
+                            await control.send_str(
+                                json.dumps({"command": "signal", "signal": 9})
+                            )
+        code = result.get("return") if isinstance(result, dict) else None
+        return ExecResult(output, code if isinstance(code, int) else None, cut=False)
 
     # ----------------------------------------------------------- writes
 
@@ -327,6 +441,31 @@ class IncusClient:
         await self._request(
             "PUT", f"/1.0/instances/{quote(name)}", {"restore": snapshot}
         )
+
+
+async def _collect(
+    stream: aiohttp.ClientWebSocketResponse, limit: int
+) -> tuple[bytes, bool]:
+    """The bytes up to the end of the stream, or the first ``limit`` bytes and
+    true. Incus ends a stream with a text message or a close."""
+    parts: list[bytes] = []
+    size = 0
+    while True:
+        message = await stream.receive()
+        if message.type is not aiohttp.WSMsgType.BINARY:
+            return b"".join(parts), message.type is aiohttp.WSMsgType.ERROR
+        parts.append(message.data)
+        size += len(message.data)
+        if size > limit:
+            return b"".join(parts)[:limit], True
+
+
+async def _drop(stream: aiohttp.ClientWebSocketResponse) -> None:
+    """Read the error output, so that the command does not wait, and keep
+    nothing: it can hold text of the machine."""
+    with contextlib.suppress(aiohttp.ClientError, OSError):
+        while (await stream.receive()).type is aiohttp.WSMsgType.BINARY:
+            pass
 
 
 def probe(socket_path: str, path: str, timeout: float = 3.0) -> tuple[int, Any]:

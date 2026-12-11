@@ -47,6 +47,7 @@ from hagent_app.machine.definition_wake import (
     changed_fields,
     compared_version,
 )
+from hagent_app.machine.states import caused
 from hagent_app.storage.database import transaction
 
 if TYPE_CHECKING:
@@ -525,7 +526,8 @@ class MachineVersions:
                 agent_id, "before_revert", f"before the revert to {version}"
             )
             try:
-                await self._machines.stop(agent_id)
+                with caused("app", "The app restores a version"):
+                    await self._machines.stop(agent_id)
                 await self._machines.restore(agent_id, version)
             except Exception:
                 # Incus did not restore: the agent that is on gets its
@@ -587,7 +589,8 @@ class MachineVersions:
     async def _start(self, agent_id: str) -> None:
         if self._refresh is not None:
             await self._refresh(agent_id)
-        await self._machines.start(agent_id)
+        with caused("app", "The app restored a version"):
+            await self._machines.start(agent_id)
 
     async def _start_again(self, agent_id: str) -> None:
         try:

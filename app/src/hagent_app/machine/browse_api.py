@@ -39,6 +39,7 @@ STATUS = {
     "not_found": 404,
     "machine_not_running": 409,
     "not_a_file": 409,
+    "place_lost": 409,
     "no_size": 409,
     "too_large": 413,
     "busy": 429,
@@ -84,7 +85,7 @@ class BrowseApi:
     async def _view(self, request: web.Request) -> web.Response:
         agent_id, files = await self._agent(request)
         try:
-            async with _watched(request):
+            async with watched(request):
                 with _errors():
                     found = await files.view(agent_id, request.query.get("path"))
         except TimeoutError as err:
@@ -104,7 +105,7 @@ class BrowseApi:
             return response.body_length
 
         try:
-            async with _watched(request, files.stall_seconds, sent):
+            async with watched(request, files.stall_seconds, sent):
                 with _errors():
                     async with files.download(agent_id, token) as found:
                         response = web.StreamResponse(
@@ -133,7 +134,7 @@ class BrowseApi:
 
 
 @asynccontextmanager
-async def _watched(
+async def watched(
     request: web.Request,
     stall: float | None = None,
     sent: Callable[[], int] = lambda: 0,

@@ -224,6 +224,29 @@ const SCREENS = [
         .fill("Watch the boiler pressure."),
   ],
   [
+    "machine-panel-status-off",
+    `agents/${MACHINE}/chat?view=status&fault=machine-off`,
+  ],
+  [
+    "machine-panel-status-ask",
+    `agents/${MACHINE}/chat?view=status`,
+    (page) => page.getByRole("button", { name: "Stop" }).click(),
+  ],
+  [
+    "machine-panel-status-end",
+    `agents/${MACHINE}/chat?view=status`,
+    (page) =>
+      page
+        .getByRole("list", { name: "Machine changes" })
+        .scrollIntoViewIfNeeded(),
+  ],
+  [
+    "machine-panel-logs-error",
+    `agents/${MACHINE}/chat?view=logs`,
+    (page) => page.getByRole("button", { name: "Error" }).click(),
+  ],
+  ["report-machine", `agents/${MACHINE}/report`],
+  [
     "machine-panel-inbox-ask",
     `agents/${MACHINE}/chat?view=inbox`,
     (page) =>

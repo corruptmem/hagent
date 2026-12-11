@@ -41,7 +41,8 @@
           "running": "Running",
           "budget_spent": "Budget spent",
           "off": "Turned off",
-          "error": "Error"
+          "error": "Error",
+          "stopped": "Stopped"
         }
       },
       "last_result": {

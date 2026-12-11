@@ -44,6 +44,8 @@ const OFF: Record<MachineOffState, string> = {
   missing: "The agent has no machine yet. It gets one when you turn it on.",
   stopped: "The machine is off. Turn the agent on to see its files.",
   starting: "The machine starts. Its files show here when it runs.",
+  stopping: "The machine stops.",
+  restarting: "The machine restarts. Its files show here when it runs.",
   error: "The machine has a fault, so its files are not readable.",
 };
 

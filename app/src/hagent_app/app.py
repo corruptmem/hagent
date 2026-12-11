@@ -572,6 +572,8 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
     # TASK-66.21: the git size warning of a code agent goes to HA as a
     # repair issue.
     link.repo_size = repos.size_warning
+    # TASK-210.9: the state of the machine goes to the status sensor.
+    link.status = machine.sensor_status
     repos.on_size_change = link.repo_size_changed
 
     def output_entity(unique_id: str) -> str | None:

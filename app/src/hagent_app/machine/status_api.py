@@ -1,0 +1,168 @@
+"""The management API of the state and the log of a machine (TASK-210.9,
+TASK-210.24, TASK-210.25).
+
+- ``GET /api/agents/<id>/machine/state``: the state, the gauges, the ports,
+  the sub-agents and the processes.
+- ``POST /api/agents/<id>/machine/state``: stop, start or restart.
+- ``GET /api/agents/<id>/machine/states``: the state records.
+- ``GET /api/agents/<id>/machine/logs``: the log.
+
+Only the management API has these routes: the channel of the agent has none.
+A process argument and a log line can hold a key. So no cache keeps an answer,
+and no error holds text of the machine.
+"""
+
+from __future__ import annotations
+
+import contextlib
+from collections.abc import Callable, Iterator
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, Any, Literal, cast
+
+from aiohttp import ClientError, web
+
+from hagent_app.harness.kinds import MACHINE
+from hagent_app.http.errors import ApiError, json_response
+from hagent_app.machine.browse import BrowseError
+from hagent_app.machine.browse_api import HEADERS, STATUS, watched
+from hagent_app.machine.incus import IncusError
+from hagent_app.machine.lifecycle import MachineError
+from hagent_app.machine.states import MAX_RECORDS
+
+if TYPE_CHECKING:
+    from hagent_app.agents import Agent, AgentReader
+    from hagent_app.machine.component import MachineComponent
+    from hagent_app.machine.journal import MachineLogs
+    from hagent_app.machine.monitor import MachineMonitor
+
+type Action = Literal["stop", "start", "restart"]
+
+ACTIONS = ("stop", "start", "restart")
+BASE = "/api/agents/{agent_id:[A-Za-z0-9_-]{1,64}}/machine"
+DEFAULT_RECORDS = 50
+_MAX_ID = 2**53
+
+
+@dataclass(frozen=True, slots=True)
+class StatusParts:
+    reader: AgentReader
+    machine: MachineComponent
+    monitor: MachineMonitor
+    logs: MachineLogs
+
+
+class StatusApi:
+    """The routes. ``parts`` gives the running parts of the machine harness,
+    or ``None`` while it does not run."""
+
+    def __init__(self, parts: Callable[[], StatusParts | None]) -> None:
+        self._parts = parts
+
+    def routes(self) -> list[web.RouteDef]:
+        return [
+            web.get(f"{BASE}/state", self._state),
+            web.post(f"{BASE}/state", self._step),
+            web.get(f"{BASE}/states", self._records),
+            web.get(f"{BASE}/logs", self._logs),
+        ]
+
+    async def _agent(self, request: web.Request) -> tuple[Agent, StatusParts]:
+        parts = self._parts()
+        if parts is None:
+            raise ApiError(
+                503, "harness_unavailable", "the machine harness does not run"
+            )
+        agent = await parts.reader.get(request.match_info["agent_id"])
+        if agent is None or not MACHINE.owns(agent.definition):
+            raise ApiError(404, "agent_not_found", "no machine agent with this ID")
+        return agent, parts
+
+    async def _state(self, request: web.Request) -> web.Response:
+        agent, parts = await self._agent(request)
+        with _errors():
+            found = dict(await parts.monitor.read(agent.id))
+        listening = found.pop("listening")
+        ports = [
+            {
+                "name": p["name"],
+                "mode": p["mode"],
+                "port": p["port"],
+                # True: a program of the machine listens there. None: the app
+                # could not read it.
+                "listening": None if listening is None else p["port"] in listening,
+            }
+            for p in await parts.machine.open_ports(agent.id)
+        ]
+        data = {
+            **found,
+            "enabled": agent.enabled,
+            "held": await parts.machine.held(agent.id),
+            "failed": parts.machine.failed_step(agent.id),
+            "ports": ports,
+            "sub_agents": await parts.machine.sub_agents(agent.id),
+        }
+        return json_response(data, headers=HEADERS)
+
+    async def _step(self, request: web.Request) -> web.Response:
+        agent, parts = await self._agent(request)
+        try:
+            body: Any = await request.json()
+        except ValueError as err:
+            raise ApiError(400, "invalid_body", "the body is not JSON") from err
+        action = body.get("action") if isinstance(body, dict) else None
+        if action not in ACTIONS:
+            raise ApiError(400, "invalid_body", "action must be stop, start or restart")
+        await parts.machine.step(agent.id, cast("Action", action))
+        return json_response({"action": action}, status=202, headers=HEADERS)
+
+    async def _records(self, request: web.Request) -> web.Response:
+        agent, parts = await self._agent(request)
+        limit = _number(request, "limit", DEFAULT_RECORDS, MAX_RECORDS)
+        before = _number(request, "before", None, _MAX_ID)
+        found = await parts.machine.state_records(
+            agent.id, limit or DEFAULT_RECORDS, before
+        )
+        return json_response({"items": [r.to_json() for r in found]}, headers=HEADERS)
+
+    async def _logs(self, request: web.Request) -> web.Response:
+        agent, parts = await self._agent(request)
+        query = request.query
+        try:
+            async with watched(request):
+                with _errors():
+                    found = await parts.logs.read(
+                        agent.id,
+                        query.get("level", "info"),
+                        query.get("after"),
+                        query.get("source"),
+                    )
+        except TimeoutError as err:
+            raise ApiError(504, "timeout", "the browser went away") from err
+        return json_response(found, headers=HEADERS)
+
+
+def _number(
+    request: web.Request, name: str, default: int | None, largest: int
+) -> int | None:
+    text = request.query.get(name)
+    if text is None:
+        return default
+    if not (text.isascii() and text.isdigit()) or not 1 <= int(text) <= largest:
+        raise ApiError(400, "invalid_query", f"{name} must be from 1 to {largest}")
+    return int(text)
+
+
+@contextlib.contextmanager
+def _errors() -> Iterator[None]:
+    try:
+        yield
+    except BrowseError as err:
+        raise ApiError(
+            STATUS.get(err.code, 502), err.code, err.message, err.details
+        ) from err
+    except TimeoutError as err:
+        raise ApiError(504, "timeout", "Incus did not answer in time") from err
+    except (IncusError, MachineError, ClientError, OSError) as err:
+        raise ApiError(
+            502, "incus_error", "Incus could not tell the state of the machine"
+        ) from err

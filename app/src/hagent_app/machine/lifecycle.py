@@ -29,7 +29,7 @@ import logging
 import os
 import re
 import shutil
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from dataclasses import dataclass
 from http import HTTPStatus
 from pathlib import Path
@@ -56,6 +56,7 @@ from hagent_app.machine.incus import IncusClient, IncusError
 from hagent_app.machine.pool import DiskUse, Pool
 from hagent_app.machine.ports import INBOUND_MODES
 from hagent_app.machine.ports import socket_name as port_socket
+from hagent_app.machine.states import Change, StateRecords
 
 _LOG = logging.getLogger(__name__)
 # The tries of a restore that Incus refuses with "In use". On the VM, three
@@ -89,9 +90,11 @@ class Machine:
 class StartResult:
     """The result of a start. ``grew`` is true when Incus could not write to
     the full root disk and the outer shell added the reserve. This happens
-    only while the host switch ``quota_override`` is off (``pool.py``)."""
+    only while the host switch ``quota_override`` is off (``pool.py``).
+    ``started`` is false when the machine ran already."""
 
     grew: bool = False
+    started: bool = True
 
 
 def machine_name(config: MachineConfig, agent_id: str) -> str:
@@ -217,6 +220,8 @@ class Machines:
         self.reserve_used: set[str] = set()
         # The machines whose last start failed for a full disk, by agent ID.
         self.start_disk_full: set[str] = set()
+        # Writes a record of each start and stop (TASK-210.9).
+        self.records: StateRecords | None = None
         # The machines whose device of ``/hagent`` this app run checked.
         self._meta_checked: set[str] = set()
 
@@ -296,7 +301,11 @@ class Machines:
 
     async def managed(self) -> dict[str, str]:
         """The machines of this install: agent ID by machine name."""
-        found: dict[str, str] = {}
+        return {str(i["name"]): a for a, i in (await self.listing()).items()}
+
+    async def listing(self) -> dict[str, dict[str, Any]]:
+        """The machines of this install, as Incus shows them, by agent ID."""
+        found: dict[str, dict[str, Any]] = {}
         for item in await self._incus.instances():
             config = item.get("config") or {}
             if (
@@ -304,7 +313,7 @@ class Machines:
                 and config.get(MANAGED_KEY) == "true"
                 and isinstance(config.get(AGENT_KEY), str)
             ):
-                found[str(item["name"])] = config[AGENT_KEY]
+                found[config[AGENT_KEY]] = item
         return found
 
     # ----------------------------------------------------------- writes
@@ -333,7 +342,33 @@ class Machines:
             _LOG.info("machine %s provisioned for agent %s", paths.machine, agent_id)
             return Machine(paths.machine, agent_id, base, paths)
 
+    @contextlib.asynccontextmanager
+    async def _step(self, agent_id: str, change: Change) -> AsyncIterator[None]:
+        """A start or a stop of the app. Its record gets the cause of the app
+        (``states.caused``)."""
+        if self.records is None:
+            yield
+            return
+        with self.records.step(agent_id, change):
+            try:
+                yield
+            except IncusError:
+                await self.records.look()
+                raise
+
+    async def _look(self, agent_id: str, change: Change) -> None:
+        if self.records is not None and not await self.records.look():
+            self.records.late(agent_id, change)
+
     async def start(self, agent_id: str) -> StartResult:
+        """Start the machine and write its record. See ``_start_machine``."""
+        async with self._step(agent_id, "start"):
+            result = await self._start_machine(agent_id)
+            if result.started:
+                await self._look(agent_id, "start")
+        return result
+
+    async def _start_machine(self, agent_id: str) -> StartResult:
         """Start the machine. With the host switch ``quota_override``, Incus
         starts a machine with a full disk as each other machine. Without it,
         Incus can refuse the start: the root disk then gets the reserve, and
@@ -367,7 +402,7 @@ class Machines:
             await self._incus.set_state(paths.machine, "start", paths)
         except IncusError as err:
             if _already(err, "running"):
-                return StartResult()
+                return StartResult(started=False)
             if not err.disk_full:
                 raise
             _LOG.warning(
@@ -427,6 +462,12 @@ class Machines:
         return result
 
     async def stop(self, agent_id: str, *, force: bool = False) -> None:
+        """Stop the machine and write its record. See ``_stop_machine``."""
+        async with self._step(agent_id, "stop"):
+            await self._stop_machine(agent_id, force=force)
+            await self._look(agent_id, "stop")
+
+    async def _stop_machine(self, agent_id: str, *, force: bool) -> None:
         """Stop the machine. A missing or stopped machine is no error.
 
         Incus can report an error for a stop that worked: the stop of a

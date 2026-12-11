@@ -4138,7 +4138,7 @@ and `Cross-Origin-Resource-Policy: same-origin`. Their errors:
 | 403 | `kernel_files` | The path leads to `/proc` or `/sys`. The app does not know a kernel file system at another place. |
 | 404 | `not_found` | Nothing is at this path, or the path has more than 40 links. |
 | 404 | `agent_not_found` | No machine agent has this ID. |
-| 409 | `machine_not_running` | `details.state` is `missing`, `stopped`, `starting` or `error`. The app never starts the machine for a read. |
+| 409 | `machine_not_running` | `details.state` is `missing`, `stopped`, `starting`, `stopping`, `restarting` or `error`. The app never starts the machine for a read. |
 | 409 | `not_a_file` | A download of a directory or a special file. |
 | 409 | `no_size` | A download of a file that has content and gives the size 0. |
 | 413 | `too_large` | A download above 256 MiB. |
@@ -4146,6 +4146,110 @@ and `Cross-Origin-Resource-Policy: same-origin`. Their errors:
 | 502 | `read_failed`, `incus_error` | The machine or Incus gave no usable answer. |
 | 503 | `harness_unavailable` | The machine harness does not run. |
 | 504 | `timeout` | A view took more than 10 seconds, or one read of a download did. |
+
+### State of a machine
+
+The state, the state records and the log of the machine of a machine agent
+(TASK-210.9, TASK-210.24, TASK-210.25, design-machine section 18.11). Only the
+operator has these routes: the channel of the agent has none, and a page on the
+origin of a machine gets 403. A command of a process and a log line are text of
+the machine. They can hold a key. So the app writes none of them to a log or to
+the database, and each answer has `Cache-Control: no-store`.
+
+`GET api/agents/{id}/machine/state` returns the values now. The panel asks each
+2 seconds. All panels of one agent share one read of Incus, and an answer is
+good for 1.5 seconds.
+
+```json
+{"state": "running", "started_at": "2026-12-11T08:48:00.000000+00:00",
+ "image": {"name": "Debian trixie", "fingerprint": "8f4d45a0c1d2"},
+ "cpu": {"used": 0.12, "limit": 1.0},
+ "memory": {"used": 327155712, "limit": 1073741824},
+ "disk": {"used": 2254857830, "limit": 8589934592},
+ "processes": {"items": [{"pid": 212, "command": "python -m hagent_agent",
+                          "cpu": 0.08, "memory": 148897792}],
+               "count": 1, "more": false},
+ "enabled": true, "held": false, "failed": null,
+ "ports": [{"name": "views", "mode": "mcp", "port": 8811, "listening": true}],
+ "sub_agents": [{"id": "…", "name": "Log reader", "enabled": true,
+                 "cost_today_usd": 0.0012}]}
+```
+
+- `state` is `running`, `stopped`, `starting`, `stopping`, `restarting`,
+  `missing` (the agent has no machine yet) or `error`. While Incus has no values
+  of a machine that stops, the state is `stopping`.
+- `cpu` is in CPUs: 0.5 is half of one CPU. It is a rate from two reads, so the
+  first read gives `used: null`. `memory` and `disk` are in bytes. `limit` is
+  `null` when the machine has no limit. `cpu`, `memory`, `disk` and `image` are
+  `null` when the agent has no machine.
+- `processes` has the 50 processes with the most use, from at most 400. `count`
+  is the number that the app read, and `more` is true when the machine has
+  more. It is `null` when the app could not read them. The name of a kernel
+  process is in brackets.
+- `listening` of a port tells that a program listens there on 127.0.0.1. It is
+  `null` when the app does not know.
+- `held` is true when the operator stopped the machine. `failed` is the last
+  step of the operator that failed: `stop`, `start`, `restart` or `null`.
+
+`POST api/agents/{id}/machine/state` with `{"action": "stop"}`, `"start"` or
+`"restart"` starts the step and returns 202 with the action. The step goes on
+after the answer. `state` shows it, and a `machine_chat` event with the action
+`state` tells each change.
+
+- A stop holds the machine: the app does not start it again, also after a
+  restart of the app. The inbox items wait. A start or a restart ends the hold.
+- 409 `busy`: a version, a revert, an update or another step of this machine
+  runs, and it did not end in 5 seconds. 409 `agent_off`: the agent is off.
+
+`GET api/agents/{id}/machine/states?limit=<1 to 200>&before=<id>` returns the
+state records, the newest first:
+
+```json
+{"items": [{"id": 9, "kind": "crash", "cause": "machine",
+            "reason": "The machine stopped by itself: …",
+            "at": "2026-12-11T08:00:00.000000+00:00", "after": null,
+            "count": null}]}
+```
+
+- `kind` is `start`, `stop`, `crash` or `oom` (the kernel stopped a process
+  because the machine used all of its memory; `count` is the number).
+- `cause` is `operator`, `app`, `host` (a program on the host), `machine` or
+  `unknown`. `reason` is a sentence of the app.
+- `after`: the app did not see the time of the change. It was after `after` and
+  not later than `at`.
+
+`GET api/agents/{id}/machine/logs?level=<info, warn or error>&source=<name>&after=<place>`
+returns lines of the journal, the oldest first:
+
+```json
+{"lines": [{"cursor": "s=…;i=1f", "time": "2026-12-11T08:00:00+00:00",
+            "source": "agent", "level": "warn", "text": "try 2 of 5",
+            "cut": false}],
+ "next": "s=…;i=1f", "more": false}
+```
+
+- `level` is the lowest level. `source` is `agent`, the name of a service of the
+  machine, or `system`.
+- With no `after`, the answer has the newest lines. With `after`, it has the
+  lines after that place. Send `next` for the next read.
+- `more` is true when there are more lines: before these, or after them when the
+  request had `after`.
+- One answer has at most 500 lines and 1 MiB. A line has at most 4,000
+  characters, and `cut` tells that it was longer.
+
+The errors of the four routes:
+
+| Status | `code` | Meaning |
+|---|---|---|
+| 400 | `bad_request`, `invalid_query`, `invalid_body` | A field has a value that is not permitted. |
+| 404 | `agent_not_found` | No machine agent has this ID. |
+| 409 | `machine_not_running` | Only for the log. `details.state` has the state. |
+| 409 | `place_lost` | The journal no longer has the place `after`. Read with no `after`. |
+| 409 | `busy`, `agent_off` | Only for a step. |
+| 429 | `busy` | 3 log reads of this agent or 8 of all agents run now. |
+| 502 | `read_failed`, `incus_error` | The machine or Incus gave no usable answer. |
+| 503 | `harness_unavailable` | The machine harness does not run. |
+| 504 | `timeout` | The machine or Incus did not answer in time. |
 
 ## Pipeline
 

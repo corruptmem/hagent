@@ -1,0 +1,150 @@
+import { queryOptions } from "@tanstack/react-query";
+import { request } from "./client";
+
+// The state, the state records and the log of a machine (TASK-210.9,
+// TASK-210.24, TASK-210.25; docs/api.md "State of a machine"). The process
+// commands and the log are text of the machine: nobody checked them, and they
+// can hold a key. So no cache keeps them after the panel closes.
+
+export type MachineRunState =
+  | "running"
+  | "stopped"
+  | "starting"
+  | "stopping"
+  | "restarting"
+  | "missing"
+  | "error";
+
+/** `used` is null when the app has no value; `limit` is null for no limit. */
+export interface MachineGauge {
+  used: number | null;
+  limit: number | null;
+}
+
+export interface MachineProcess {
+  pid: number;
+  command: string;
+  /** The use in CPUs, or null before the second read. */
+  cpu: number | null;
+  memory: number;
+}
+
+export interface MachineState {
+  state: MachineRunState;
+  started_at: string | null;
+  image: { name: string | null; fingerprint: string | null } | null;
+  /** In CPUs: 0.5 is half of one CPU. */
+  cpu: MachineGauge | null;
+  memory: MachineGauge | null;
+  disk: MachineGauge | null;
+  processes: { items: MachineProcess[]; count: number; more: boolean } | null;
+  /** The agent is on. */
+  enabled: boolean;
+  /** The operator stopped the machine: it stays off. */
+  held: boolean;
+  /** The last step of the operator that failed. */
+  failed: MachineAction | null;
+  ports: {
+    name: string;
+    mode: string;
+    port: number;
+    listening: boolean | null;
+  }[];
+  sub_agents: {
+    id: string;
+    name: string;
+    enabled: boolean;
+    cost_today_usd: number | null;
+  }[];
+}
+
+export type MachineAction = "stop" | "start" | "restart";
+
+/** A start, a stop, a crash or an OOM kill of the machine. */
+export interface MachineStateRecord {
+  id: number;
+  kind: "start" | "stop" | "crash" | "oom";
+  cause: "operator" | "app" | "host" | "machine" | "unknown";
+  reason: string;
+  at: string;
+  /** The change was after this time and not later than `at`. */
+  after: string | null;
+  count: number | null;
+}
+
+export type LogLevel = "info" | "warn" | "error";
+
+export interface LogLine {
+  cursor: string;
+  time: string;
+  source: string;
+  level: LogLevel;
+  text: string;
+  cut: boolean;
+}
+
+export interface LogPage {
+  lines: LogLine[];
+  /** The next read starts after this place. */
+  next: string | null;
+  more: boolean;
+}
+
+const base = (agentId: string) =>
+  `api/agents/${encodeURIComponent(agentId)}/machine`;
+
+/** The time between two reads of the open panel. */
+export const STATE_POLL_MS = 2000;
+
+export const machineStateKey = (agentId: string) =>
+  ["machine-state", agentId] as const;
+
+export const machineStateQuery = (agentId: string) =>
+  queryOptions({
+    queryKey: machineStateKey(agentId),
+    queryFn: ({ signal }) =>
+      request<MachineState>("GET", `${base(agentId)}/state`, undefined, signal),
+    gcTime: 0,
+    retry: false,
+    refetchInterval: STATE_POLL_MS,
+  });
+
+export const stepMachine = (agentId: string, action: MachineAction) =>
+  request<{ action: MachineAction }>("POST", `${base(agentId)}/state`, {
+    action,
+  });
+
+/** Below the key of the chat: a `machine_chat` event reloads the records. */
+export const machineRecordsQuery = (agentId: string, limit: number) =>
+  queryOptions({
+    queryKey: ["machine-chat", agentId, "states", limit] as const,
+    queryFn: ({ signal }) =>
+      request<{ items: MachineStateRecord[] }>(
+        "GET",
+        `${base(agentId)}/states?limit=${String(limit)}`,
+        undefined,
+        signal,
+      ),
+  });
+
+export interface LogFilter {
+  level: LogLevel;
+  source: string | null;
+}
+
+export function readMachineLog(
+  agentId: string,
+  filter: LogFilter,
+  after: string | null,
+  signal: AbortSignal,
+): Promise<LogPage> {
+  const query = new URLSearchParams({ level: filter.level });
+  if (filter.source !== null) query.set("source", filter.source);
+  if (after !== null) query.set("after", after);
+  return request<LogPage>(
+    "GET",
+    `${base(agentId)}/logs?${query.toString()}`,
+    undefined,
+    signal,
+  );
+}

@@ -2636,7 +2636,7 @@ shows them, but no cost, budget, audit or security value comes from them.
 | Port call | time, port, mode, method, path, status, bytes | Report |
 | Version, revert | time, version, reason, operator | Report; versions view |
 | Limit hit | time, limit, value, including dropped inbox items and spans | Report: problems |
-| Machine state | start, stop, crash, OOM kill, with times | Report: problems; status sensor |
+| Machine state | start, stop, crash, OOM kill, with times and the cause (section 18.11) | Report: machine; status panel; status sensor |
 
 **Grouping (TASK-210.18, TASK-210.9).** Report and the chat group the
 records by turn. A turn is one trace ID (section 5.11.4):
@@ -2655,7 +2655,10 @@ of the host endpoint.
 **Status sensor.** The status sensor of the agent device shows `idle`,
 `running` (an inbox item is leased), `stopped`, `budget spent`, `turned
 off`, `error` (the machine crashed or does not start) and `unavailable`
-(section 14). TASK-210.9 builds it.
+(section 14). TASK-210.9 built it: the sensor has the new option `stopped`, and
+it is unavailable when the machine harness does not run (`docs/link.md`,
+revision 16). The order is: turned off, unavailable, error, stopped, budget
+spent, running, idle.
 
 **Open pins sensor (TASK-210.16).** The link snapshot field `pins`
 (`docs/link.md`, revision 11) is for code agents only now. TASK-210.16
@@ -4195,3 +4198,105 @@ version of the definition.
   applies.
 - **Two tabs.** The check is the one of the brief. The panel tells the new
   value, and the next Save replaces it.
+
+### 18.11 State records, status panel and logs panel (TASK-210.9, TASK-210.25, TASK-210.24)
+
+#### State records
+
+A **state record** is one row for a start, a stop, a crash or an OOM kill of a
+machine. (An **OOM kill** is a stop of a process by the kernel, because the
+machine used all of its memory.)
+
+- **One record for each change.** The app keeps a **mark** for each machine: the
+  last state that it saw, with the start time of Incus. A look compares Incus
+  with the mark and writes the difference. So an event that comes two times
+  gives one record, and a change while the app was off gives its record at the
+  next start. Two changes between two looks show as one stop and one start.
+- **When the app looks:** after each lifecycle event of Incus, after each step
+  of the app, and each 30 seconds.
+- **The time.** The record has the time of the event. With no event, it has the
+  range between the last look and this look.
+- **The cause** is the operator, the app, a program on the host, the machine or
+  unknown. The app knows its own steps. For another change, the event of Incus
+  tells if somebody asked for it. A change while the app was off has the cause
+  unknown.
+- **Crash.** A stop that nobody asked for is a crash. Incus gives the same event
+  for a power-off inside the machine and for a fault of its first process. The
+  app cannot tell them apart, so the text of the record names both.
+- **OOM kills** come from the metrics of Incus, each 30 seconds. The count
+  starts again with the machine. So an OOM kill in the last 30 seconds before a
+  stop can have no record.
+- **Retention.** The records go after 30 days, as the inbox items, and with a
+  deleted agent.
+
+#### Stop, start and restart
+
+- **The hold.** A stop by the operator writes a hold to the database before the
+  step. The app does not start a machine with a hold: not for an inbox item, not
+  at the start of the app, not after an update. A start or a restart by the
+  operator ends the hold. When the operator turns the agent off, the hold ends
+  too, so the switch of the agent starts the machine again.
+- **The inbox** keeps its items, and they wait. An item that the agent works on
+  comes back after its lease ends. An invocation that waits for an answer ends
+  at its own time limit.
+- **A turn that runs** ends with the machine. The app closes its open messages.
+- **The lock.** A step takes the lock of the agent, as a version, a revert and
+  an update do. It waits 5 seconds for the lock, then the operator gets `busy`.
+  So a stop never cuts a snapshot in two.
+- **A machine that does not stop.** The request of the operator ends when the
+  step starts. Incus gets 30 seconds for a clean stop, then it kills the
+  machine. Other agents do not wait.
+
+#### Status panel
+
+- **One reader.** The app reads Incus only when a panel asks. All panels of one
+  agent share one read. With no open panel, nothing reads.
+- **The state, the CPU, the memory and the disk** come from Incus and the kernel
+  of the host. The machine cannot change them. CPU is a rate from two reads. A
+  gauge shows its limit, or "no limit".
+- **Invalid PID.** Incus gives this error for a moment while a machine stops.
+  The panel then shows the state "Stopping".
+- **Processes and ports** come from `/proc` of the machine, through the SFTP
+  call of section 18.10. So the app runs no program of the machine for them.
+  Root in the machine can change what is there. The app limits the bytes, the
+  number and the time, and shows text only.
+- **Health of a port** is only: a program listens there. The app sends no
+  request to it.
+
+The board also shows "Background work" and the task of each sub-agent. The app
+has no source for them that it can trust, so the panel leaves them out.
+
+#### Logs panel
+
+The **journal** is the log of systemd: the output of each service of the
+machine, also of the agent.
+
+- **Decision: the app reads the journal when a panel asks, and stores
+  nothing.** A store in the app needs a reader for each machine all the time, a
+  limit for each machine, and its own retention. A machine that writes without
+  end would fill it. The journal has all of this: it is on the disk of the
+  machine, below the disk limit, and systemd removes the old lines.
+- **The cost:** a machine that is off has no log in the panel. The state records
+  and the versions stay readable. A revert also brings back the old journal.
+- **Retention.** The app shows no line older than the retention of the traces.
+  The disk limit of the machine limits the rest. The journal goes with the
+  machine.
+- **The command** is `journalctl`, with fixed arguments. Only the level, the
+  number of days, the place and the name of a service change, and the allowlist
+  checks each. No shell runs. The app never uses `record-output` of Incus: it
+  would write the output to the disk of the host with no limit.
+- **Root in the machine can replace `journalctl`.** So the answer is text that
+  nobody checked. The limits are 500 lines, 1 MiB, 4,000 characters for a line,
+  10 seconds, and 3 reads for each agent (8 for all). At a limit, the app closes
+  the connection, and Incus ends the program. The app takes only the fields that
+  it knows.
+- **Levels.** The agent writes the level before each line (`<4>` is a warning),
+  and the journal keeps it. An image from before TASK-210.24 does not. Its
+  agent lines all have the level info.
+- **Follow.** The panel asks each 2.5 seconds for the lines after the last one.
+  When the operator scrolls up, it stops asking, so no line moves. When the
+  machine writes faster than the panel reads, the panel shows the newest lines
+  and says so.
+
+No process command and no log line goes to a log, to the database or to an
+error of the app. Only the operator reads them.

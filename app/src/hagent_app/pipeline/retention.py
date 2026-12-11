@@ -138,6 +138,9 @@ MACHINE_TABLES = (
     "machine_files",
     "machine_requests",
     "machine_wake_marks",
+    "machine_states",
+    "machine_state_marks",
+    "machine_holds",
 )
 # The trace tables of an agent (TASK-210.18), deleted with the agent. The
 # references of a span go with it.
@@ -497,8 +500,8 @@ def prune_machine_ended_batch(
     conn: sqlite3.Connection, *, before: str, drops_before: str, limit: int
 ) -> dict[str, int]:
     """Delete the next ``limit`` ended inbox items before ``before``, the
-    drop counts before ``drops_before``, and the machine fields of
-    messages whose post is gone."""
+    drop counts before ``drops_before``, the machine fields of messages
+    whose post is gone, and the state records before ``before``."""
     with transaction(conn):
         items = _delete_rowids(
             conn,
@@ -531,8 +534,15 @@ def prune_machine_ended_batch(
             " WHERE p.id = r.message_id) LIMIT ?",
             (limit,),
         )
+        states = _delete_rowids(
+            conn,
+            "machine_states",
+            "SELECT rowid FROM machine_states WHERE at < ? LIMIT ?",
+            (before, limit),
+        )
     return {
         "machine_inbox": items,
+        "machine_states": states,
         "machine_inbox_drops": drops,
         "machine_messages": fields,
         "machine_requests": requests,

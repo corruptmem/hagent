@@ -62,7 +62,8 @@ const MAX_URL = 8000;
 export const machineDownloadUrl = (agentId: string, path: string) =>
   appUrl(`${fsPath(agentId)}/download?path=${encodeURIComponent(path)}`);
 
-export type MachineOffState = "missing" | "stopped" | "starting" | "error";
+export type MachineOffState =
+  "missing" | "stopped" | "starting" | "stopping" | "restarting" | "error";
 
 /** The state of a machine that does not run, from the error of a read. */
 export function machineOff(error: unknown): MachineOffState | null {

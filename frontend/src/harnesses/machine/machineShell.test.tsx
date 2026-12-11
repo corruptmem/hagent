@@ -238,14 +238,6 @@ describe("a panel (TASK-210.22)", () => {
     expect(box).toHaveFocus();
   });
 
-  it("shows an empty state with no data source, not an error", async () => {
-    app();
-    renderApp(`/agents/${AGENT_ID}/chat?view=logs`);
-    const panel = await screen.findByRole("dialog", { name: "Logs" });
-    expect(within(panel).getByText("No logs yet.")).toBeVisible();
-    expect(within(panel).queryByRole("alert")).toBeNull();
-  });
-
   it("ignores a view that it does not know", async () => {
     app();
     renderApp(`/agents/${AGENT_ID}/chat?view=knowledge`);

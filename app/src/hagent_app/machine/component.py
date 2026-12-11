@@ -20,8 +20,9 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
+import sqlite3
 import time
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -31,12 +32,14 @@ from aiohttp import web
 
 from hagent_app import __version__
 from hagent_app.agents import AgentReader
+from hagent_app.agents import store as agent_store
 from hagent_app.harness.descriptor import DESCRIPTORS
 from hagent_app.harness.kinds import MACHINE
 from hagent_app.http.errors import ApiError, json_response
+from hagent_app.machine import states
 from hagent_app.machine.allowlist import PORT_MODES
 from hagent_app.machine.bodies import Total
-from hagent_app.machine.browse import MachineFiles
+from hagent_app.machine.browse import BrowseError, MachineFiles
 from hagent_app.machine.browse_api import BrowseApi
 from hagent_app.machine.channel import ChannelServer, ChannelServices
 from hagent_app.machine.check import machine_config
@@ -47,11 +50,13 @@ from hagent_app.machine.endpoint import Endpoints
 from hagent_app.machine.files import Files, Limits
 from hagent_app.machine.ha_api import HAFailure, HAGateway, HAServices
 from hagent_app.machine.harness import Delivery, MachineHarness
-from hagent_app.machine.inbox import Inbox, InboxError
+from hagent_app.machine.inbox import Inbox, InboxError, leased
 from hagent_app.machine.incus import IncusClient, IncusError
-from hagent_app.machine.lifecycle import Machines
+from hagent_app.machine.journal import MachineLogs
+from hagent_app.machine.lifecycle import Machine, MachineError, Machines
 from hagent_app.machine.messages import MessageError, Messages, PinHooks
 from hagent_app.machine.metadata import Metadata
+from hagent_app.machine.monitor import MachineMonitor
 from hagent_app.machine.options import Options, OptionsError
 from hagent_app.machine.origins import SandboxOrigins
 from hagent_app.machine.pool import (
@@ -67,6 +72,8 @@ from hagent_app.machine.problems import (
     refused_call,
 )
 from hagent_app.machine.requests import Requests
+from hagent_app.machine.states import Record, StateRecords, caused
+from hagent_app.machine.status_api import Action, StatusApi, StatusParts
 from hagent_app.machine.traces import Traces
 from hagent_app.machine.ui import MachineUi
 from hagent_app.machine.version_api import VersionApi
@@ -110,6 +117,15 @@ TRACE_PRUNE_SECONDS = 3600.0
 CHAT_ITEM_SECONDS = 10.0
 # The change topic of the machine chat: the chat and Inspect read again.
 CHAT_TOPIC = "machine_chat"
+# The wait of Stop, Start and Restart for another step of the same machine (a
+# version, a revert or a start). After it, the operator gets ``busy``.
+STEP_WAIT_SECONDS = 5.0
+# The reasons of the state records.
+OPERATOR = {
+    "stop": "The operator stopped it",
+    "start": "The operator started it",
+    "restart": "The operator restarted it",
+}
 
 
 class MachineComponent:
@@ -145,6 +161,19 @@ class MachineComponent:
         # The files on the disk of a machine, for the operator only: no
         # channel service holds it (TASK-210.14).
         self.browse: MachineFiles | None = None
+        # The state records, the live values and the log of the machines
+        # (TASK-210.9, TASK-210.24, TASK-210.25), for the operator only.
+        self.records: StateRecords | None = None
+        self.monitor: MachineMonitor | None = None
+        self.logs: MachineLogs | None = None
+        # The step that runs for a machine now: starting, stopping or
+        # restarting, and the tasks of the steps of the operator.
+        self._moves: dict[str, str] = {}
+        self._steps: dict[str, asyncio.Task[None]] = {}
+        # The last step of the operator that failed, by agent ID, and the
+        # agents whose last start failed.
+        self._failed: dict[str, Action] = {}
+        self._start_failed: set[str] = set()
         # The harness requests of the agents (TASK-210.17). Their decisions
         # are in ``decisions.py``, which only the management API holds.
         self.requests: Requests | None = None
@@ -200,6 +229,16 @@ class MachineComponent:
         )
         machines = self.machines
         self.browse = MachineFiles(self._incus, machines, self._starting)
+        self.records = machines.records = StateRecords(
+            ctx.db,
+            machines.listing,
+            metrics=self._incus.metrics,
+            events=self._incus.events,
+            project=config.project,
+            changed=self._state_changed,
+        )
+        self.monitor = MachineMonitor(self._incus, machines, self._moves.get)
+        self.logs = MachineLogs(self._incus, self._running_machine, self._log_days)
         # The memory of the open requests of all agents together.
         total = Total(config.held_mib * 1024 * 1024)
         self.endpoints = Endpoints(ctx.db, machines.port_path, total)
@@ -229,7 +268,7 @@ class MachineComponent:
             config,
             machines,
             self._agent_lock,
-            agent_on=self._agent_on,
+            agent_on=self._may_run,
             wake=self._wake_reverted,
             reforward=self._reforward,
             refresh=self._refresh_metadata,
@@ -265,6 +304,7 @@ class MachineComponent:
             )
             await self._incus.close()
             self._incus = self.machines = self.channel = self.browse = None
+            self.records = self.monitor = self.logs = None
             self.endpoints = self.ui = self.origins = None
             self.traces = None
             self.versions = None
@@ -284,17 +324,22 @@ class MachineComponent:
             asyncio.create_task(self._version_upkeep(), name="machine-versions"),
             asyncio.create_task(self._inbox_upkeep(), name="machine-inbox"),
             asyncio.create_task(self._metadata_upkeep(), name="machine-metadata"),
+            asyncio.create_task(self.records.run(), name="machine-states"),
+            asyncio.create_task(self.records.follow(), name="machine-events"),
         ]
         _LOG.info("the machine harness is bound (pool %s)", config.pool)
 
     async def stop(self) -> None:
         self._harnesses.unbind(MACHINE.kind)
-        for task in self._tasks:
+        tasks = [*self._tasks, *self._steps.values()]
+        for task in tasks:
             task.cancel()
-        for task in self._tasks:
+        for task in tasks:
             with contextlib.suppress(asyncio.CancelledError):
                 await task
         self._tasks = []
+        if self.monitor is not None:
+            await self.monitor.close()
         if self._harness is not None:
             await self._harness.close()
             self._harness = None
@@ -310,8 +355,9 @@ class MachineComponent:
 
     def routes(self) -> list[web.RouteDef]:
         """The management routes of the MCP Apps views (TASK-210.5), of the
-        versions (TASK-210.7), of the files (TASK-210.14) and of the machine
-        pool (TASK-210.32)."""
+        versions (TASK-210.7), of the files (TASK-210.14), of the state and
+        the log (TASK-210.24, TASK-210.25) and of the machine pool
+        (TASK-210.32)."""
         return [
             *ViewRoutes(
                 self._view_parts,
@@ -319,6 +365,7 @@ class MachineComponent:
             ).routes(),
             *VersionApi(self._version_parts).routes(),
             *BrowseApi(self._browse_parts).routes(),
+            *StatusApi(self._status_parts).routes(),
             web.get("/api/machine/pool", self._pool_route),
         ]
 
@@ -332,6 +379,11 @@ class MachineComponent:
             return None
         return self._reader, self.browse
 
+    def _status_parts(self) -> StatusParts | None:
+        if self._reader is None or self.monitor is None or self.logs is None:
+            return None
+        return StatusParts(self._reader, self, self.monitor, self.logs)
+
     def _view_parts(self) -> tuple[AgentReader, SandboxOrigins, Endpoints] | None:
         if self._reader is None or self.origins is None or self.endpoints is None:
             return None
@@ -341,9 +393,13 @@ class MachineComponent:
 
     async def ensure(self, agent_id: str) -> None:
         """Make the machine run: an invocation needs it. The agent is on,
-        else the router does not invoke it."""
+        else the router does not invoke it. A machine that the operator
+        stopped stays off: its inbox items wait (TASK-210.25)."""
         async with self._agent_lock(agent_id):
-            await self._run_machine(agent_id)
+            if await self.held(agent_id):
+                return
+            with caused("app", "The agent has work"):
+                await self._run_machine(agent_id)
 
     def delivery(self) -> Delivery | None:
         """The inbox and the messages of the harness (section 7.1)."""
@@ -434,8 +490,192 @@ class MachineComponent:
 
     async def halt(self, agent_id: str) -> None:
         async with self._agent_lock(agent_id):
-            await self._machines().stop(agent_id)
+            with caused("app", "The app stopped the agent"):
+                await self._stop_machine(agent_id)
         await self._cut_drafts(agent_id)
+
+    # --------------------------------- state and steps (TASK-210.9, .25)
+
+    async def held(self, agent_id: str) -> bool:
+        """The operator stopped the machine. It stays off until the operator
+        starts it or turns the agent off."""
+        if self._db is None:
+            return False
+        return await self._db.run(lambda c: states.held(c, agent_id))
+
+    async def _hold(self, agent_id: str, *, on: bool) -> None:
+        if self._db is not None:
+            now = datetime.now(UTC) if on else None
+            await self._db.run(lambda c: states.set_hold(c, agent_id, now))
+
+    async def step(self, agent_id: str, action: Action) -> None:
+        """Start a step of the operator: stop, start or restart. It returns
+        when the step runs, not when it is done: a machine that does not stop
+        takes up to 30 s, then Incus kills it.
+
+        The step holds the lock of the agent. So it never runs at the same
+        time as a version, a revert or an update of this machine. After
+        ``STEP_WAIT_SECONDS`` the operator gets ``busy``."""
+        if agent_id in self._steps:
+            raise ApiError(409, "busy", "another step of this machine runs now")
+        lock = self._agent_lock(agent_id)
+        try:
+            async with asyncio.timeout(STEP_WAIT_SECONDS):
+                await lock.acquire()
+        except TimeoutError:
+            raise ApiError(
+                409, "busy", "another step of this machine runs now"
+            ) from None
+        try:
+            on = await self._agent_on(agent_id)
+            # The database keeps the word of the operator before the step: a
+            # stop of the app in the step does not lose it.
+            if on:
+                await self._hold(agent_id, on=action == "stop")
+        except BaseException:
+            lock.release()
+            raise
+        if not on:
+            lock.release()
+            raise ApiError(409, "agent_off", "the agent is turned off")
+        self._failed.pop(agent_id, None)
+        task = asyncio.create_task(
+            self._step(agent_id, action), name=f"machine-step-{agent_id}"
+        )
+        self._steps[agent_id] = task
+
+        def done(_: asyncio.Task[None]) -> None:
+            lock.release()
+            del self._steps[agent_id]
+            self._moves.pop(agent_id, None)
+            self._moved(agent_id)
+
+        task.add_done_callback(done)
+        self._moves[agent_id] = {"stop": "stopping", "start": "starting"}.get(
+            action, "restarting"
+        )
+        self._moved(agent_id)
+
+    async def _step(self, agent_id: str, action: Action) -> None:
+        try:
+            with caused("operator", OPERATOR[action]):
+                if action != "start":
+                    await self._machines().stop(agent_id)
+                    await self._cut_drafts(agent_id)
+                if action != "stop":
+                    await self._run_machine(agent_id)
+        except Exception:
+            _LOG.exception("%s of the machine of agent %s failed", action, agent_id)
+            self._failed[agent_id] = action
+
+    @contextlib.contextmanager
+    def _moving(self, agent_id: str, move: str) -> Iterator[None]:
+        """The state that the panel shows while this step runs. A step of the
+        operator keeps its own."""
+        if agent_id in self._moves:
+            yield
+            return
+        self._moves[agent_id] = move
+        try:
+            yield
+        finally:
+            del self._moves[agent_id]
+            if self.monitor is not None:
+                self.monitor.forget(agent_id)
+
+    def _moved(self, agent_id: str) -> None:
+        if self.monitor is not None:
+            self.monitor.forget(agent_id)
+        self._publish(agent_id, "state")
+
+    def _state_changed(self, agent_id: str, _found: list[Record]) -> None:
+        self._moved(agent_id)
+
+    async def _stop_machine(self, agent_id: str) -> None:
+        with self._moving(agent_id, "stopping"):
+            await self._machines().stop(agent_id)
+
+    def failed_step(self, agent_id: str) -> Action | None:
+        return self._failed.get(agent_id)
+
+    async def state_records(
+        self, agent_id: str, limit: int, before: int | None
+    ) -> list[Record]:
+        """The state records of the agent, newest first."""
+        if self._db is None:
+            return []
+        return await self._db.run(lambda c: states.records(c, agent_id, limit, before))
+
+    async def open_ports(self, agent_id: str) -> list[dict[str, Any]]:
+        return [] if self.ui is None else await self.ui.ports(agent_id)
+
+    async def sub_agents(self, agent_id: str) -> list[dict[str, Any]]:
+        """The sub-agents of the agent with their spend of today."""
+        if self._db is None:
+            return []
+        found = await self._db.run(lambda c: agent_store.sub_agents(c, agent_id))
+        meter = None if self._providers is None else self._providers.meter
+        return [
+            {
+                "id": a.id,
+                "name": a.name,
+                "enabled": a.enabled,
+                "cost_today_usd": None
+                if meter is None
+                else float((await meter.budget_state(a.id)).spent_usd),
+            }
+            for a in found
+        ]
+
+    async def sensor_status(self, agent: Agent) -> str | None:
+        """The status of a machine agent that is on, for the status sensor
+        (section 13): ``unavailable``, ``stopped``, ``error``, ``running`` (the
+        agent works on an inbox item) or ``idle``. ``None`` for an agent of
+        another harness."""
+        if not MACHINE.owns(agent.definition):
+            return None
+        if self._db is None or self.machines is None:
+            return "unavailable"
+
+        def read(conn: sqlite3.Connection) -> tuple[bool, Record | None, bool]:
+            return (
+                states.held(conn, agent.id),
+                states.last_change(conn, agent.id),
+                leased(conn, agent.id, datetime.now(UTC)),
+            )
+
+        held, last, busy = await self._db.run(read)
+        if held:
+            return "stopped"
+        if agent.id in self._start_failed or (last and last.kind == "crash"):
+            return "error"
+        if last is not None and last.kind == "stop":
+            return "stopped"
+        return "running" if busy else "idle"
+
+    async def _running_machine(self, agent_id: str) -> Machine:
+        """The machine of the agent if it runs, else the ``BrowseError`` with
+        its state."""
+        machines = self._machines()
+        machine = await machines.find(agent_id)
+        state: str = "missing"
+        if machine is not None:
+            try:
+                state = await machines.state(agent_id)
+            except IncusError:
+                # Incus has no state for a moment while a machine stops.
+                state = "stopping"
+        if machine is None or state != "running":
+            raise BrowseError(
+                "machine_not_running",
+                "the machine does not run",
+                {"state": self._moves.get(agent_id, state)},
+            )
+        return machine
+
+    def _log_days(self) -> int:
+        """The age of the oldest log line: the retention of the traces."""
+        return 30 if self.traces is None else self.traces.limits().retention_days
 
     async def converge(self, agent_id: str, *, updated: bool = False) -> None:
         """Make the machine of ``agent_id`` match the agent as it is now:
@@ -458,11 +698,21 @@ class MachineComponent:
             if not MACHINE.owns(agent.definition):
                 return
             await self._version_before_change(agent_id, agent.version, updated)
-            if agent.enabled:
-                await self._run_machine(agent_id)
+            held = await self.held(agent_id)
+            if held and not agent.enabled:
+                await self._hold(agent_id, on=False)
+            if agent.enabled and not held:
+                with caused("app", "The agent is on"):
+                    await self._run_machine(agent_id)
             elif await self._machines().get(agent_id) is not None:
                 await self._open_channel(agent_id)
-                await self._machines().stop(agent_id)
+                cause = (
+                    caused("operator", OPERATOR["stop"])
+                    if agent.enabled
+                    else caused("app", "The agent is off")
+                )
+                with cause:
+                    await self._stop_machine(agent_id)
                 await self._cut_drafts(agent_id)
         # Also at the app start: a change just before a stop has no wake yet.
         await self._wake_changed(agent_id, agent.version)
@@ -488,11 +738,15 @@ class MachineComponent:
         agent = None if self._reader is None else await self._reader.get(agent_id)
         return agent is not None and agent.enabled
 
+    async def _may_run(self, agent_id: str) -> bool:
+        """The agent is on, and the operator did not stop its machine."""
+        return await self._agent_on(agent_id) and not await self.held(agent_id)
+
     async def _starting(self, agent_id: str) -> bool:
         """A step of the outer shell runs for an agent that is on: its
         machine starts. It looks at the lock and does not take it."""
         lock = self._agent_locks.get(agent_id)
-        return lock is not None and lock.locked() and await self._agent_on(agent_id)
+        return lock is not None and lock.locked() and await self._may_run(agent_id)
 
     async def _reforward(self, agent_id: str) -> None:
         """Forward the declared ports again: a restore brings back the
@@ -651,6 +905,15 @@ class MachineComponent:
                 await self._refresh_metadata(agent.id)
 
     async def _run_machine(self, agent_id: str) -> None:
+        """Make the machine run. The caller holds the lock of the agent."""
+        try:
+            with self._moving(agent_id, "starting"):
+                await self._make_run(agent_id)
+        except OSError, aiohttp.ClientError, IncusError, MachineError, TimeoutError:
+            self._start_failed.add(agent_id)
+            raise
+
+    async def _make_run(self, agent_id: str) -> None:
         machines = self._machines()
         await self._refresh_metadata(agent_id)
         await machines.provision(agent_id)
@@ -664,6 +927,7 @@ class MachineComponent:
                 ", ".join(retired),
             )
         result = await machines.start(agent_id)
+        self._start_failed.discard(agent_id)
         if result.grew:
             _LOG.warning(
                 "the disk of the machine of agent %s is full; the reserve is in use",
@@ -679,6 +943,8 @@ class MachineComponent:
             await self.origins.close(agent_id)
         machines = self._machines()
         await machines.remove(agent_id)
+        self._start_failed.discard(agent_id)
+        self._failed.pop(agent_id, None)
         if self._metadata is not None:
             self._metadata.forget(Path(machines.paths(agent_id).meta_dir))
 

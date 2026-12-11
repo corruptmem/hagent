@@ -1,7 +1,7 @@
 # hagent integration link
 
 This document is the contract between the hagent app and the hagent
-integration. It describes the link protocol, version 1, revision 14.
+integration. It describes the link protocol, version 1, revision 16.
 Design sections 6, 9.2, 9.3, 11 and 15 set the behaviour that the link
 carries.
 
@@ -70,7 +70,7 @@ secret in one of two ways:
 After the upgrade, the app sends one `hello` message:
 
 ```json
-{"type": "hello", "protocol": 1, "revision": 14, "installation_id": "<ID>",
+{"type": "hello", "protocol": 1, "revision": 16, "installation_id": "<ID>",
  "agents": [<agent snapshot>, ...], "approval_delivery": ["<problem>", ...],
  "credit": {"low": false, "balance_usd": 42.5, "threshold_usd": 5.0},
  "database": {"large": false, "used_mb": 1800.0, "file_mb": 2400.0,
@@ -116,7 +116,7 @@ user deleted while the link was down.
 | `assist` | True if the definition allows Assist. Only then does the integration add a conversation entity. |
 | `has_outputs` | True if the definition has outputs. |
 | `result_type` | `none`, `text` or `structured`. |
-| `status` | `idle`, `running`, `budget_spent`, `off` or `error`. |
+| `status` | `idle`, `running`, `budget_spent`, `off` or `error`. A machine agent also has `stopped` and `unavailable` (revision 16, see "Status of a machine agent"). |
 | `running` | The number of invocations of the agent that run now. |
 | `cost_today_usd` | The spend of the agent today, or `null` if the app does not know it. |
 | `last_result` | The last finished invocation, or `null`. |
@@ -140,6 +140,23 @@ The app sets `status` in this order:
 4. `error`: the last invocation ended with status `error`, or the code
    agent has a blocked fingerprint.
 5. `idle`: none of the above.
+
+**Status of a machine agent (revision 16, TASK-210.9).** The state of the
+machine comes first. The app sets `status` in this order:
+
+1. `off`: the agent is turned off.
+2. `unavailable`: the machine harness does not run. The integration then shows
+   the status sensor as unavailable.
+3. `stopped`: the operator stopped the machine.
+4. `error`: the machine crashed, or it did not start.
+5. `stopped`: the machine stopped for another reason. The next work of the
+   agent starts it.
+6. `budget_spent`: as above.
+7. `running`: the agent works on an inbox item.
+8. `idle`: none of the above.
+
+An app before revision 16 sends the five first values for a machine agent. An
+integration before revision 16 shows the two new values as unknown.
 
 `last_result` has these fields: `invocation_id`, `status`, `path`,
 `result`, `finished_at`, and `error` (`code`, `message`) for a failed

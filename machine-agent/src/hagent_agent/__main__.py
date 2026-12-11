@@ -17,6 +17,24 @@ from hagent_agent.worker import Worker
 from hagent_machine import Channel
 
 
+class JournalFormatter(logging.Formatter):
+    """Puts the level of the journal before each line (``<3>`` is an error).
+    Without it, systemd gives each line of the output the level "info", and
+    the log panel of hagent cannot find the errors (TASK-210.24). systemd
+    takes the prefix out of the text."""
+
+    def format(self, record: logging.LogRecord) -> str:
+        if record.levelno >= logging.ERROR:
+            level = 3
+        elif record.levelno >= logging.WARNING:
+            level = 4
+        else:
+            level = 6 if record.levelno >= logging.INFO else 7
+        # A traceback has more than one line. Each line is an entry.
+        lines = super().format(record).split("\n")
+        return "\n".join(f"<{level}>{line}" for line in lines)
+
+
 async def _serve() -> None:
     settings = Settings.from_env(os.environ)
     channel = Channel()
@@ -31,9 +49,9 @@ async def _serve() -> None:
 
 
 def main() -> None:
-    logging.basicConfig(
-        level=logging.INFO, format="%(levelname)s %(name)s: %(message)s"
-    )
+    handler = logging.StreamHandler()
+    handler.setFormatter(JournalFormatter("%(levelname)s %(name)s: %(message)s"))
+    logging.basicConfig(level=logging.INFO, handlers=[handler])
     # httpx2 logs one line for each call, also for each long poll.
     logging.getLogger("httpx2").setLevel(logging.WARNING)
     provider = telemetry.start()
