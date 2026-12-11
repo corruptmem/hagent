@@ -4,7 +4,7 @@ title: 'Machine egress: an allowlist of hosts for each machine agent'
 status: To Do
 assignee: []
 created_date: '2026-12-11 13:45'
-updated_date: '2026-12-11 15:05'
+updated_date: '2026-12-11 16:30'
 labels:
   - machine
   - security
@@ -33,4 +33,6 @@ Split from TASK-210.6. The machine has no network interface. An Incus proxy devi
 
 <!-- SECTION:NOTES:BEGIN -->
 2026-12-11 lead: the tests with the real Incus ran on the VM at 5ceb69b2: 45 passed. An independent security review runs.
+
+2026-12-11 lead: the security review found no way past the list or the address check. It found 1 blocker (one header line stops the app for 5 s), 3 important and 8 minor findings about the resources of the app. A fix round runs. A setting for more refused networks is a separate task.
 <!-- SECTION:NOTES:END -->
