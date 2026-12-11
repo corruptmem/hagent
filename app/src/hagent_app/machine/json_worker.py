@@ -167,19 +167,21 @@ class WorkerBody:
         self._in_worker = True
         self.fields = fields
 
-    async def write(self, changes: Changes) -> Content:
+    async def write(self, changes: Changes, *, keep: bool = False) -> Content:
         # The kernel gives a page only when the worker writes to it. So the
         # unused end of the buffer needs no memory, and no page fault happens
         # under the lock of the app.
         size = json_body.max_size(self._size, self.fields.values, changes)
         out = memoryview(mmap.mmap(-1, size))
-        self._in_worker = False
+        self._in_worker = keep
         size, ascii_size = await self._worker.run(
             json_body.write,
             out[:],  # the step releases its view, also in the app
             changes.model,
             dict(changes.force),
             dict(changes.default),
+            changes.marks,
+            keep,
         )
         return Content(out[:size].toreadonly(), ascii_size)
 

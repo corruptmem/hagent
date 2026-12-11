@@ -16,10 +16,13 @@ The entry functions never raise. Each returns a tuple: ``OK`` and its values,
 
 from __future__ import annotations
 
-from collections.abc import Mapping
-from typing import Any, NamedTuple, Protocol
+from collections.abc import Iterator, Mapping
+from typing import Any, Literal, NamedTuple, Protocol
 
 from hagent_app import json_text
+
+# The lifetimes of a cache mark (``cache_control``).
+type CacheMark = Literal["5m", "1h"]
 
 OK, REFUSED, FAULT = "ok", "refused", "fault"
 # No provider has a longer model name. The name goes to the app and into the
@@ -31,6 +34,8 @@ FALLBACKS = ("models", "route")
 _LIMITS = ("max_tokens", "max_completion_tokens", "max_output_tokens")
 # The lifetimes that the cache fields of an OpenAI request can name.
 _OPENAI_LIFETIMES = frozenset({"in_memory", "30m", "12h", "24h"})
+# The fields that hold a JSON schema.
+_SCHEMAS = frozenset({"input_schema", "parameters", "schema"})
 # The characters that the writer encodes at a time.
 _PART = 256 * 1024
 
@@ -48,7 +53,7 @@ class Fields(NamedTuple):
     # The names of ``FALLBACKS`` that the body has.
     fallbacks: tuple[str, ...]
     # The longest lifetime of the cache marks (``cache_mark``), or ``None``.
-    cache_mark: str | None
+    cache_mark: CacheMark | None
     # The cache lifetime that an OpenAI field names, or ``None``.
     cache_lifetime: str | None
 
@@ -69,6 +74,9 @@ class Changes(NamedTuple):
     force: Mapping[str, Any]
     # A field of the agent wins over these fields.
     default: Mapping[str, Any]
+    # The new lifetime of the cache marks (``lower_marks``): ``as_sent``, or a
+    # shorter one for a small rest of the budget, or ``None`` for no marks.
+    marks: CacheMark | Literal["as_sent"] | None = "as_sent"
 
 
 class ModelBody(Protocol):
@@ -77,8 +85,9 @@ class ModelBody(Protocol):
     @property
     def fields(self) -> Fields: ...
 
-    async def write(self, changes: Changes) -> Content:
-        """The bytes for the provider. Call it once: the parsed body goes."""
+    async def write(self, changes: Changes, *, keep: bool = False) -> Content:
+        """The bytes for the provider. The parsed body goes, but with ``keep``
+        it stays for one more ``write``."""
 
     async def drop(self) -> None:
         """Drop the parsed body, also after a refusal of the app."""
@@ -93,29 +102,48 @@ def whole(value: Any) -> int:
     return value if isinstance(value, int) and not isinstance(value, bool) else 0
 
 
-def cache_mark(body: Any) -> str | None:
-    """The longest lifetime of the cache marks in ``body`` (``cache_control``,
-    the form of Anthropic), ``5m`` or ``1h``, or ``None`` with no mark.
-
-    A mark can stand on the body, a tool, a system block, a message block and a
-    block in a tool result. So this looks at each object. A key of this name in
-    the data of a tool call also counts: the reservation is then too high, and
-    never too low. An unknown lifetime counts as the longest one."""
-    found: str | None = None
+def _marked(body: Any) -> Iterator[dict[str, Any]]:
+    """Each object in ``body`` with a cache mark (``cache_control``, the form of
+    Anthropic): the body, a tool, a system block, a message block or a block in a
+    tool result. The input of a tool call and a JSON schema are data of the agent,
+    so a key of this name there is no mark."""
     open_values = [body]
     while open_values:
         value = open_values.pop()
         if isinstance(value, dict):
-            mark = value.get("cache_control")
-            if isinstance(mark, dict):
-                ttl = mark.get("ttl")
-                if ttl is not None and ttl != "5m":
-                    return "1h"
-                found = "5m"
-            open_values.extend(v for v in value.values() if isinstance(v, dict | list))
+            if isinstance(value.get("cache_control"), dict):
+                yield value
+            call = str(value.get("type")).endswith("tool_use")
+            open_values.extend(
+                v
+                for k, v in value.items()
+                if isinstance(v, dict | list)
+                and k not in _SCHEMAS
+                and not (call and k == "input")
+            )
         else:
             open_values.extend(v for v in value if isinstance(v, dict | list))
+
+
+def cache_mark(body: Any) -> CacheMark | None:
+    """The longest lifetime of the cache marks in ``body``, or ``None`` with no
+    mark. An unknown lifetime counts as the longest one."""
+    found: CacheMark | None = None
+    for value in _marked(body):
+        if value["cache_control"].get("ttl") not in (None, "5m"):
+            return "1h"
+        found = "5m"
     return found
+
+
+def lower_marks(body: Any, lifetime: CacheMark | None) -> None:
+    """Give each cache mark in ``body`` the lifetime of 5 minutes, or remove the
+    marks (``None``). The body never grows: 5 minutes is the default."""
+    for value in list(_marked(body)):
+        if lifetime is None:
+            del value["cache_control"]
+        else:
+            value["cache_control"].pop("ttl", None)
 
 
 def _openai_lifetime(body: Mapping[str, Any]) -> str | None:
@@ -162,6 +190,8 @@ def change(body: dict[str, Any], changes: Changes) -> None:
     body.update(changes.force)
     for name, value in changes.default.items():
         body.setdefault(name, value)
+    if changes.marks != "as_sent":
+        lower_marks(body, changes.marks)
 
 
 def max_size(size: int, count: int, changes: Changes) -> int:
@@ -177,10 +207,11 @@ class InlineBody:
     def __init__(self, raw: json_text.Raw) -> None:
         self._body, self.fields = parse(raw)
 
-    async def write(self, changes: Changes) -> Content:
+    async def write(self, changes: Changes, *, keep: bool = False) -> Content:
         change(self._body, changes)
         text = json_text.dumps(self._body, ensure_ascii=False)
-        self._body = {}
+        if not keep:
+            self._body = {}
         data = json_text.encode(text)
         return Content(data, json_text.ascii_size(data))
 
@@ -215,9 +246,9 @@ def read(raw: memoryview) -> tuple[Any, ...]:
     return found
 
 
-def _write(out: memoryview, changes: Changes) -> tuple[Any, ...]:
+def _write(out: memoryview, changes: Changes, *, keep: bool) -> tuple[Any, ...]:
     try:
-        body = _bodies.pop()
+        body = _bodies[-1] if keep else _bodies.pop()
         change(body, changes)
         text = json_text.dumps(body, ensure_ascii=False)
         del body
@@ -233,12 +264,17 @@ def _write(out: memoryview, changes: Changes) -> tuple[Any, ...]:
     return OK, size, ascii_size
 
 
-def write(
-    out: memoryview, model: str, force: dict[str, Any], default: dict[str, Any]
+def write(  # noqa: PLR0913, PLR0917 - plain values for a sub-interpreter
+    out: memoryview,
+    model: str,
+    force: dict[str, Any],
+    default: dict[str, Any],
+    marks: CacheMark | Literal["as_sent"] | None,
+    keep: bool,
 ) -> tuple[Any, ...]:
     """Change the body of the last ``read`` and write it to ``out``. The
     values are the size and the ASCII size."""
-    found = _write(out, Changes(model, force, default))
+    found = _write(out, Changes(model, force, default, marks), keep=keep)
     out.release()
     return found
 

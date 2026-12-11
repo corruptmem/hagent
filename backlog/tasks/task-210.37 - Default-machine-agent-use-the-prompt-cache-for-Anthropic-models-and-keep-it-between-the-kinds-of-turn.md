@@ -7,7 +7,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-10 21:15'
-updated_date: '2026-12-11 16:02'
+updated_date: '2026-12-11 16:34'
 labels:
   - machine
 dependencies: []
@@ -50,4 +50,6 @@ Built (2026-12-11, branch machine-cache):
 - The image version is 6.
 - Not decided here: with Claude Opus 5.5 and a full history, the reservation (about 0.54 USD) is above the default daily budget of 0.50 USD. docs/design-machine.md section 18.7 gives the numbers.
 - Open: a check on the VM with a real Anthropic model.
+
+Second round (2026-12-11): a call with cache marks that does not fit the rest of a budget runs with marks for 5 minutes, and then with no marks. The channel changes the marks before it sends, so the agent sends one request. No hold and no problem come from the check. The new agent also works with the app of main (tested one time with the real code; a test keeps the case).
 <!-- SECTION:NOTES:END -->

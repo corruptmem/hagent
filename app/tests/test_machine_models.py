@@ -860,6 +860,124 @@ async def test_the_reservation_covers_a_cold_cache(
     assert row["cost_pusd"] == row["reserved_pusd"] == cost
 
 
+def _worst(request: httpx2.Request) -> httpx2.Response:
+    """Each token of the estimate is a cache write, or uncached with no mark."""
+    size = len(request.content) // 3 + 1
+    marked = "cache_control" in json.loads(request.content)
+    key = "cache_creation_input_tokens" if marked else "input_tokens"
+    message = _anthropic_events()[0][1]["message"]
+    usage: dict[str, Any] = {"input_tokens": 0, key: size, "output_tokens": 100}
+    if marked and json.loads(request.content)["cache_control"].get("ttl") != "1h":
+        usage["cache_creation"] = {"ephemeral_5m_input_tokens": size}
+    return _json(200, {**message, "usage": usage})
+
+
+def _rate_budget(body: dict[str, Any], rate: str) -> float:
+    """A daily budget that has room for ``body`` at ``rate`` times the input
+    price."""
+    size = len(json.dumps(body, separators=(",", ":"))) // 3
+    pusd = _cost(new=int(size * Decimal(rate)), output=100)
+    return float(Decimal(pusd) / 10**12)
+
+
+LONG = {"messages": [{"role": "user", "content": "How warm is it? " * 2000}]}
+
+
+@pytest.mark.parametrize(
+    ("rate", "lifetime", "mark"),
+    [("2.1", "1h", HOUR), ("1.5", "5m", {"type": "ephemeral"}), ("1.1", None, None)],
+)
+async def test_a_small_budget_shortens_the_cache_lifetime(
+    make_env: Callable[..., Awaitable[Env]],
+    rate: str,
+    lifetime: str | None,
+    mark: dict[str, str] | None,
+) -> None:
+    """TASK-210.37: the price of the cache writes must not stop an agent for
+    ever. On each new day, the same call would be too large for the budget."""
+    body = _marked(HOUR, **LONG)
+    budget = _rate_budget(body, rate)
+    env = await make_env(anthropic_api_key=KEYS[2], agent_daily_budget_usd=budget)
+    env.upstream.reply = _worst
+    refused: list[str] = []
+    relay = env.providers.component.relay()
+    assert relay is not None
+    relay.on_budget_refused = lambda *_: refused.append("refused")
+    meter = env.providers.component.meter
+    status, _, _ = await env.call("POST", "/llm/anthropic/v1/messages", body)
+    assert status == 200
+    # One call of the agent is one request to the provider.
+    assert len(env.upstream.seen) == 1
+    sent = env.upstream.body()
+    assert (sent.get("cache_control"), sent["system"][0].get("cache_control")) == (
+        mark,
+        mark,
+    )
+    assert sent["messages"] == body["messages"]
+    [row] = await env.rows()
+    assert row["cache_lifetime"] == lifetime
+    assert row["cost_pusd"] == row["reserved_pusd"] <= to_pusd(Decimal(str(budget)))
+    assert not refused
+    holds = "SELECT COUNT(*) FROM budget_holds"
+    count = await env.providers.db.run(lambda c: c.execute(holds).fetchone()[0])
+    assert count == 0
+
+    # The next call has the configured lifetime when the budget has room again.
+    meter.set_agent_budgets({AGENT: 100.0})
+    await env.call("POST", "/llm/anthropic/v1/messages", body)
+    assert env.upstream.body() == body
+    assert len(env.upstream.seen) == 2
+
+
+@pytest.mark.parametrize("payer", ["agent", "harness"])
+async def test_a_call_that_fits_with_no_cache_lifetime_is_refused(
+    make_env: Callable[..., Awaitable[Env]], payer: str
+) -> None:
+    """The budget stays a hard limit. The hold has the price with no cache."""
+    env = await make_env(anthropic_api_key=KEYS[2], agent_daily_budget_usd=5.0)
+    body = _marked(HOUR, **LONG)
+    meter = env.providers.component.meter
+    budget = _rate_budget(body, "0.9")
+    if payer == "agent":
+        meter.set_agent_budgets({AGENT: budget})
+    else:
+        meter.harness_budget = lambda _kind: budget
+    status, raw, _ = await env.call("POST", "/llm/anthropic/v1/messages", body)
+    assert status == 402
+    assert not env.upstream.seen
+    text = json.loads(raw)["error"]["message"]
+    assert text.startswith("daily budget of")
+    # The agent sees amounts only of its own budget.
+    assert ("USD" in text) is (payer == "agent")
+    [spent] = await meter.spent_budgets(AGENT)
+    assert spent.needed_usd is not None
+    plain = _rate_budget(body, "1")
+    assert budget < float(spent.needed_usd) <= plain * 1.01
+
+
+async def test_a_call_that_takes_the_rest_first_leaves_no_stop(
+    make_env: Callable[..., Awaitable[Env]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Another call reserves between the choice of the lifetime and the
+    reservation. The refusal must not count the price of the longer lifetime."""
+    body = _marked(HOUR, **LONG)
+    budget = _rate_budget(body, "1.1")
+    env = await make_env(anthropic_api_key=KEYS[2], agent_daily_budget_usd=budget)
+    env.upstream.reply = _worst
+    meter = env.providers.component.meter
+
+    async def room(*_: Any) -> bool:
+        return True
+
+    with monkeypatch.context() as patch:
+        patch.setattr(meter, "fits", room)
+        status, _, _ = await env.call("POST", "/llm/anthropic/v1/messages", body)
+        assert status == 402
+    assert await meter.spent_budgets(AGENT) == []
+    status, _, _ = await env.call("POST", "/llm/anthropic/v1/messages", body)
+    assert status == 200
+
+
 @pytest.mark.parametrize(
     ("fields", "lifetime", "rate"),
     [({}, "30m", "1.25"), ({"prompt_cache_options": {"ttl": "12h"}}, "12h", "2.5")],

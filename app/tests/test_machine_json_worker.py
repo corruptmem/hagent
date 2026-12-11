@@ -112,6 +112,40 @@ async def test_the_fields_have_the_longest_cache_lifetime(
         assert (fields.cache_mark, fields.cache_lifetime) == (mark, lifetime or None)
 
 
+async def test_the_writer_lowers_only_the_cache_marks(worker: JsonWorker) -> None:
+    """TASK-210.37: a small rest of the budget. The data of the agent stays."""
+
+    def body(mark: dict[str, Any], short: dict[str, Any]) -> dict[str, Any]:
+        data = {"cache_control": HOUR}
+        result = {"type": "tool_result", "content": [{"type": "text", **mark}]}
+        return {
+            "model": "m",
+            "tools": [{"name": "t", "input_schema": {"properties": data}, **mark}],
+            "system": [{"type": "text", "text": "cache_control", **short}],
+            "messages": [
+                {"content": [{"type": "tool_use", "input": data}]},
+                {"content": [result]},
+            ],
+            **mark,
+        }
+
+    sent = body({"cache_control": HOUR}, {"cache_control": MARK})
+    raw = json.dumps(sent).encode()
+    for found in (InlineBody(raw), await worker.read(raw)):
+        assert found.fields.cache_mark == "1h"
+        written = [
+            json.loads(bytes((await found.write(changes, keep=keep)).data))
+            for changes, keep in (
+                (SAME, True),
+                (SAME._replace(marks="5m"), True),
+                (SAME._replace(marks=None), False),
+            )
+        ]
+        low = {"cache_control": MARK}
+        assert written == [sent, body(low, low), body({}, {})]
+        await found.drop()
+
+
 @pytest.mark.parametrize(
     ("raw", "text"),
     [

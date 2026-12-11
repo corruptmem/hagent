@@ -701,7 +701,7 @@ and other tools read it to check a key.
   output limit of the model from the price table. The channel does not
   add a field to the request.
 - **Prompt cache (TASK-210.37).** The channel sends the cache marks of a
-  request to the provider with no change. A write into the prompt cache can
+  request to the provider. A write into the prompt cache can
   cost more than uncached input: for Anthropic 1.25 times for 5 minutes, and 2
   times for 1 hour. So the reservation counts the whole input as a write with
   the longest lifetime of the marks. A lifetime that the app does not know
@@ -709,6 +709,23 @@ and other tools read it to check a key.
   write too, because these models cache with no mark. The cost counts uncached
   input, cache reads and cache writes at their own prices. When one Anthropic
   call writes with both lifetimes, each part has its own price.
+- **A small rest of the budget (TASK-210.37).** The reservation of a call with
+  marks for 1 hour can be larger than the budget of a whole day, also when the
+  call fits with no cache. Such a call must not stop the agent for ever. So the
+  channel checks the rest of each budget before it sends. When the call does not
+  fit, it gives all marks the lifetime of 5 minutes. When this does not fit, it
+  removes the marks. The channel changes nothing else in the request.
+  - The agent sends one request and knows nothing of the change. The record of
+    the call shows the lifetime that the provider got. The next call starts with
+    the marks of the agent again.
+  - The check stores no refusal, so no hold and no problem `budget_spent` come
+    from it. When the call does not fit with no marks, the refusal is as for each
+    other call.
+  - Another call can take the rest between the check and the reservation. The
+    channel then refuses. The hold has the price with no marks, so it does not
+    stop the agent when a cheaper call fits.
+  - The input of a tool call and a JSON schema can hold a key `cache_control`.
+    This is data and no mark. The channel does not count or change it.
 - The reservation counts against the daily budget of the agent and the
   installation budget. A refusal returns `budget_spent` before any byte
   goes to the provider. The text of the refusal starts with "daily budget of".
@@ -3972,9 +3989,13 @@ option for each one:
   - *The budget.* The reservation counts a cold cache (section 5.1). For the
     history of the table it is about 0.54 USD with 1 hour, 0.37 USD with 5
     minutes and 0.31 USD with no cache. The default daily budget of an agent is
-    0.50 USD. So an agent with Claude Opus 5.5 and a long history needs a higher
-    budget, `HAGENT_AGENT_CACHE=5m` or a smaller `HAGENT_AGENT_HISTORY_TOKENS`.
-    For Claude Sonnet 5.5 the reservation is about 0.27 USD.
+    0.50 USD. When the rest of the budget is too small, the channel makes the
+    lifetime shorter or removes the marks (section 5.1). So the cache never stops
+    an agent. But a call with no marks pays the full input price. With 0.50 USD,
+    an agent with Claude Opus 5.5 and this history can make about 1 call each
+    day, with or without the cache. With 1 USD it can make about 14 calls, and
+    with no cache 4. Such an agent needs a higher budget or a smaller
+    `HAGENT_AGENT_HISTORY_TOKENS`.
   - *OpenRouter.* An `openrouter/anthropic/` key uses chat completions, and the
     agent sets no marks there. Such a model caches nothing.
 - **Calls that count under a turn (TASK-210.34).** In the tool `shell`,

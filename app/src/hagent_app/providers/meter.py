@@ -627,15 +627,8 @@ class Meter:
             return to_pusd(fallback), False
         return to_pusd(priced.usd), True
 
-    async def reserve(
-        self, spec: CallSpec, amount_pusd: int, priced: bool
-    ) -> Reservation:
-        """Reserve ``amount_pusd``. Raise ``BudgetExceededError``.
-
-        In an operator turn of ``spec.agent_id`` (``current_operator``),
-        only the installation budget applies (TASK-142).
-        """
-        day = self.today()
+    async def _budgets(self, spec: CallSpec) -> list[tuple[str, int]]:
+        """The payers of a call and their budgets, the harness last."""
         operator = current_operator.get()
         # The agent and its ancestors (task-51.5): the spend of a sub-agent
         # counts toward the budget of each ancestor too. Then the harness of
@@ -655,7 +648,39 @@ class Meter:
                     *await self._db.run(lambda c: _ancestors(c, agent_id)),
                 ]
             payers.append(await self.harness_payer_of(agent_id))
-        budgets: list[tuple[str, int]] = [(p, await self._budget_of(p)) for p in payers]
+        return [(p, await self._budget_of(p)) for p in payers]
+
+    async def fits(self, spec: CallSpec, estimate: TokenUsage) -> bool:
+        """True when the budgets have room for the reservation of a call now. It
+        reserves nothing, and a refusal leaves no hold (TASK-210.37). A call with
+        no price fits: ``call`` raises the error."""
+        try:
+            amount, _priced = self.estimate(spec, estimate)
+        except PriceUnknownError:
+            return True
+        day, budgets = self.today(), await self._budgets(spec)
+        refused = await self._db.run(
+            lambda c: _refused(c, day, budgets, amount, spec.agent_id)
+        )
+        return refused is None
+
+    async def reserve(
+        self,
+        spec: CallSpec,
+        amount_pusd: int,
+        priced: bool,
+        needed_pusd: int | None = None,
+    ) -> Reservation:
+        """Reserve ``amount_pusd``. Raise ``BudgetExceededError``. The hold of a
+        refusal has ``needed_pusd``, when the caller can make a cheaper call,
+        else the amount.
+
+        In an operator turn of ``spec.agent_id`` (``current_operator``),
+        only the installation budget applies (TASK-142).
+        """
+        day = self.today()
+        budgets = await self._budgets(spec)
+        needed = amount_pusd if needed_pusd is None else needed_pusd
         now = self._clock().isoformat()
 
         def run(conn: sqlite3.Connection) -> Reservation | BudgetExceededError:
@@ -685,7 +710,7 @@ class Meter:
             # the refusal (TASK-131).
             key = _payer_key(found.payer)
             try:
-                await self._db.run(lambda c: _put_hold(c, key, day, amount_pusd, now))
+                await self._db.run(lambda c: _put_hold(c, key, day, needed, now))
             except Exception:
                 # The refusal still reaches the caller.
                 _LOG.warning(
@@ -876,9 +901,14 @@ class Meter:
 
     @asynccontextmanager
     async def call(
-        self, spec: CallSpec, estimate: TokenUsage
+        self,
+        spec: CallSpec,
+        estimate: TokenUsage,
+        *,
+        needed_pusd: int | None = None,
     ) -> AsyncIterator[MeteredCall]:
-        """Reserve, run the block, then record the call. See the module docstring.
+        """Reserve, run the block, then record the call. See the module docstring
+        and ``reserve`` (``needed_pusd``).
 
         Inside the handler stage, the guardrails of the core check the call
         first (``guardrails/runtime.py``). A refused call raises
@@ -893,7 +923,7 @@ class Meter:
             prices=self.prices,
         )
         amount, priced = self.estimate(spec, estimate)
-        reservation = await self.reserve(spec, amount, priced)
+        reservation = await self.reserve(spec, amount, priced, needed_pusd)
         call = MeteredCall(
             spec,
             reservation,

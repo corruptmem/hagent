@@ -11,8 +11,10 @@
 - The budget reservation of a machine model call now counts the price of cache
   writes, so it is not below the real cost. The recorded cost counts cache writes
   of 5 minutes and of 1 hour at their own prices. The reservation of an Anthropic
-  call with cache marks is higher than before. An agent with Claude Opus 5.5, a
-  long history and the default daily budget of 0.50 USD needs a higher budget or
-  `HAGENT_AGENT_CACHE=5m`.
+  call with cache marks is higher than before. When it does not fit the rest of
+  the budget, the app uses a cache lifetime of 5 minutes, and then no cache. So
+  the cache never stops an agent. An agent with Claude Opus 5.5, a long history
+  and the default daily budget of 0.50 USD can still make only about one call
+  each day, as before. Give it a higher budget.
 - Update the app before the machines. A machine that exists needs the new agent:
   build the image (version 6) and run `deploy/machine/update-agent.sh`.
