@@ -7,7 +7,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-11 21:09'
-updated_date: '2026-12-11 21:25'
+updated_date: '2026-12-11 22:02'
 labels:
   - frontend
   - machine
@@ -39,3 +39,18 @@ Operator decisions of 2026-12-11 after the design audit (part B). The machine ag
 4. Router: /code and /report of such an agent open the chat with the panel; /report?trace= opens the trace route.
 5. Fix stale links and texts; move the tests; README; change fragment; screenshots.
 <!-- SECTION:PLAN:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Build (commits 98cc78b9, ed063c29 on branch machine-panels):
+- The harness registry has a new field tabPanels. The machine harness maps Code to /versions and Report to /report. The top bar shows no tab strip for such a harness. Code and pipeline agents keep their tabs.
+- /versions shows the chat model and the versions with Revert, Export and Delete. The versions are rows now, not a table. On a narrow panel a row puts its actions below its text.
+- /report shows the Report screen. A run opens the full trace page (FullTrace context in src/screens/inspect/fullTrace.ts).
+- /agents/<id>/code, /report and /versions of a machine agent open the chat with the panel. /report?trace=<id> opens the trace page.
+- Pages that are not agent pages show only the logo at the left of the top bar.
+- MachineProblems no longer shows in /versions. The chat column already shows it. The next step text names /versions.
+- At phone width, a short filter chip and a short segmented choice are 44 px wide. These two rules apply to the whole app. A run of all screens at 360 and 390 px shows no overflow.
+- Tests: new machineTabPanels.test.tsx, the Code tab tests moved to machineVersions.test.tsx, a top bar test in Refined.test.tsx. npm run check: 85 files, 1018 tests pass.
+- Screenshots: briefs/build-231.10-shots/.
+<!-- SECTION:NOTES:END -->
