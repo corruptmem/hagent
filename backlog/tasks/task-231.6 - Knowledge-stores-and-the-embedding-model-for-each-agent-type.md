@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-10 06:16'
-updated_date: '2026-12-11 01:56'
+updated_date: '2026-12-11 02:38'
 labels:
   - app
   - knowledge
@@ -114,4 +114,6 @@ Second fix round (2026-12-11). Fixed F1, F2, F3, F7, F9 and F10. F4 and F8 stay 
 - The last query of the model in use decides the search mode in the status.
 - The old vectors stay until each text has a vector of the new model. The estimate and the status name the agents with no budget.
 - The first start applies the rule for 0 to the option installation_daily_budget_usd, but not in a new install.
+
+2026-12-11 lead: two independent reviews and two fix rounds. Merged (9c52926f). Open: the full check, the VM, and step 8 (the migration and the revert on a copy of the live database) before the release for Home Assistant.
 <!-- SECTION:NOTES:END -->

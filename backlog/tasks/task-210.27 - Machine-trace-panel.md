@@ -1,9 +1,11 @@
 ---
 id: TASK-210.27
 title: Machine /trace panel
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - '@claude'
 created_date: '2026-12-10 02:50'
+updated_date: '2026-12-11 02:38'
 labels:
   - machine
   - frontend
