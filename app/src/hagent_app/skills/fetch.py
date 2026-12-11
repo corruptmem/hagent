@@ -34,7 +34,6 @@ import contextlib
 import ipaddress
 import os
 import re
-import resource
 import shutil
 import signal
 import socket
@@ -750,9 +749,8 @@ class GitFetcher:
         stdout: Any = asyncio.subprocess.PIPE,
     ) -> asyncio.subprocess.Process:
         """Start one git command with the memory limit of the fetcher."""
-        limit = self._memory_bytes
         return await asyncio.create_subprocess_exec(
-            *command,
+            *limited(command, self._memory_bytes),
             env=env,
             stdin=asyncio.subprocess.DEVNULL,
             stdout=stdout,
@@ -760,9 +758,10 @@ class GitFetcher:
             # A group of its own: a kill stops the children of git too
             # (index-pack, the remote helper, ssh). A child that lives on
             # would keep the pipes open, and the wait would never end.
+            # No ``preexec_fn``: Python code in the child of a process with
+            # threads can crash (TASK-210.30, a segfault on the VM). The
+            # shell of ``limited`` sets the limit.
             start_new_session=True,
-            # Only setrlimit runs between fork and exec.
-            preexec_fn=lambda: _limit_memory(limit),
         )
 
     async def _run_bytes(  # noqa: PLR0913
@@ -877,9 +876,16 @@ async def _end(process: asyncio.subprocess.Process) -> None:
     await process.wait()
 
 
-def _limit_memory(limit: int) -> None:
-    """The address space limit of a git child. It runs in the child."""
-    resource.setrlimit(resource.RLIMIT_AS, (limit, limit))
+# The shell line of ``limited``. It is fixed: the limit and the command go
+# in as arguments, never into the line.
+_LIMIT_SCRIPT = 'ulimit -v "$1" || exit 125; shift; exec "$@"'
+
+
+def limited(command: list[str], limit: int) -> list[str]:
+    """``command`` with an address space limit of ``limit`` bytes. A POSIX
+    shell (dash, busybox) sets the limit and then becomes the command, so
+    no Python code runs between fork and exec."""
+    return ["/bin/sh", "-c", _LIMIT_SCRIPT, "sh", str(limit // 1024), *command]
 
 
 async def _read_errors(stream: asyncio.StreamReader) -> bytes:

@@ -4802,7 +4802,8 @@ runs code of the repository:
 - The whole check, and the whole build, has one time limit (120 s). The
   fetch has a size limit (256 MiB). The tree has a limit of 20,000 files
   and 128 MiB.
-- Each git command has a memory limit (`RLIMIT_AS`, 1 GiB) and small pack
+- Each git command has a memory limit (`RLIMIT_AS`, 1 GiB; a `/bin/sh`
+  `ulimit -v` sets it, so no Python code runs in the child) and small pack
   windows. A delta bomb (a small pack that expands to a large blob) fails
   with `too_large`. The app reads the output of git as a stream with a
   byte limit for each command. It stops `ls-tree` at 20,001 records, so a
