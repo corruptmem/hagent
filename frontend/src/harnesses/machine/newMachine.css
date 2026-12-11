@@ -1,0 +1,321 @@
+/* The New machine agent page (TASK-210.30). The frame of the page is in
+ * screens/definition/definition.css. */
+
+.new-agent textarea.new-machine-brief {
+  min-height: 110px;
+}
+
+/* The machine base: two radio cards side by side; one column on a phone. */
+.machine-base {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+  gap: 10px;
+}
+
+.machine-base-card {
+  display: flex;
+  align-items: flex-start;
+  justify-content: flex-start;
+  min-width: 0;
+  white-space: normal;
+  line-height: inherit;
+  gap: var(--hg-space-3);
+  padding: 14px 16px;
+  border: 1px solid var(--hg-color-border);
+  border-radius: 12px;
+  background: var(--hg-field-fill);
+  color: var(--hg-color-text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.machine-base-card[aria-checked="true"] {
+  border-color: var(--hg-color-primary);
+  background: var(--hg-color-primary-tint);
+}
+
+.machine-base-card:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 3px var(--hg-color-primary-tint-strong);
+}
+
+.machine-base-dot {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  margin-top: 2px;
+  box-sizing: border-box;
+  border: 1.5px solid var(--hg-color-border-control);
+  border-radius: 50%;
+}
+
+.machine-base-card[aria-checked="true"] .machine-base-dot {
+  border-color: var(--hg-color-primary);
+}
+
+.machine-base-card[aria-checked="true"] .machine-base-dot::after {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--hg-color-primary);
+  content: "";
+}
+
+.machine-base-title {
+  display: block;
+  font-size: var(--hg-font-size-m);
+  font-weight: var(--hg-font-weight-semibold);
+}
+
+.machine-base-text {
+  display: block;
+  margin-top: 3px;
+  color: var(--hg-color-text-muted);
+  font-size: var(--hg-font-size-s);
+  line-height: 1.4;
+}
+
+/* The template repository: the field with its branch picker, the check
+ * line and the deploy key. */
+.machine-template {
+  display: flex;
+  flex-direction: column;
+  gap: var(--hg-space-4);
+  margin-top: var(--hg-space-3);
+}
+
+.machine-repo {
+  position: relative;
+}
+
+.machine-repo-field {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 44px;
+  padding: 0 5px 0 0;
+  border: 1px solid var(--hg-color-border);
+  border-radius: 10px;
+  background: var(--hg-field-fill);
+  box-shadow: var(--hg-field-shadow);
+}
+
+.machine-repo-field:focus-within {
+  box-shadow: 0 0 0 3px var(--hg-color-primary-tint-strong);
+}
+
+.new-agent .machine-repo-field input[type="text"] {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  background: transparent;
+  box-shadow: none;
+}
+
+.new-agent .machine-repo-field input[type="text"]:focus-visible {
+  outline: none;
+  box-shadow: none;
+}
+
+.machine-ref {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 6px;
+  min-height: 32px;
+  padding: 0 9px;
+  border-radius: 7px;
+  font-size: var(--hg-font-size-s);
+}
+
+.machine-ref svg {
+  fill: none;
+  stroke: currentcolor;
+  stroke-width: 2;
+}
+
+.machine-ref code {
+  font-size: var(--hg-font-size-xs);
+}
+
+.machine-ref-menu {
+  position: absolute;
+  z-index: 5;
+  top: 48px;
+  right: 0;
+  min-width: 220px;
+  max-height: 320px;
+  margin: 0;
+  padding: 4px;
+  overflow-y: auto;
+  border: 1px solid var(--hg-color-border);
+  border-radius: 10px;
+  background: var(--hg-menu-fill);
+  box-shadow: var(--hg-elevation-menu);
+  list-style: none;
+}
+
+.machine-ref-menu button {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 7px 10px;
+  border: 0;
+  border-radius: 7px;
+  background: none;
+  color: var(--hg-color-text);
+  font: inherit;
+  font-size: var(--hg-font-size-s);
+  text-align: left;
+}
+
+.machine-ref-menu button[aria-selected="true"],
+.machine-ref-menu button:hover {
+  background: var(--hg-color-primary-tint);
+}
+
+.machine-ref-menu code {
+  flex: 1;
+}
+
+.machine-ref-menu span {
+  color: var(--hg-color-text-muted);
+  font-size: var(--hg-font-size-xs);
+}
+
+.machine-check {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0 0 0 2px;
+  color: var(--hg-color-text-muted);
+  font-size: var(--hg-font-size-xs);
+  overflow-wrap: anywhere;
+}
+
+.machine-check svg {
+  flex: none;
+  stroke: var(--hg-color-success);
+}
+
+.machine-check code {
+  font-size: var(--hg-font-size-xs);
+}
+
+.machine-key summary {
+  color: var(--hg-color-text-muted);
+  font-size: var(--hg-font-size-s);
+  cursor: pointer;
+}
+
+.machine-key[open] summary {
+  margin-bottom: var(--hg-space-3);
+}
+
+.new-agent textarea.machine-key-text {
+  min-height: 96px;
+  font-family: var(--hg-font-family-mono, monospace);
+  font-size: var(--hg-font-size-xs);
+}
+
+/* The check boxes of the skills and the limits, and what each shows. */
+.new-machine-group {
+  display: flex;
+  flex-direction: column;
+  gap: var(--hg-space-3);
+}
+
+.new-agent label.new-machine-check {
+  flex-direction: row;
+  align-items: center;
+  gap: 9px;
+  min-height: 28px;
+  font-weight: var(--hg-font-weight-semibold);
+  cursor: pointer;
+}
+
+.new-machine-note {
+  margin: 0 0 0 25px;
+  color: var(--hg-color-text-muted);
+  font-size: var(--hg-font-size-s);
+}
+
+.new-machine-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 0 0 0 25px;
+  padding: 0;
+  list-style: none;
+}
+
+.new-machine-chips code {
+  display: inline-block;
+  padding: 2px 8px;
+  border: 1px solid var(--hg-color-divider);
+  border-radius: 6px;
+  background: var(--hg-color-neutral-tint);
+  font-size: var(--hg-font-size-xs);
+}
+
+.new-machine-skills {
+  display: flex;
+  flex-direction: column;
+  gap: var(--hg-space-3);
+}
+
+.new-machine-skills .setting-table {
+  border: 1px solid var(--hg-color-divider);
+  border-radius: 10px;
+  background: var(--hg-color-surface-sunken);
+  overflow: hidden;
+}
+
+/* The form rule ".new-agent label" stacks its children: the finder and the
+ * switches keep their own row. */
+.new-agent .new-machine-skills label {
+  flex-direction: row;
+  align-items: center;
+}
+
+.new-machine-skills .skill-help {
+  display: block;
+  margin-top: 2px;
+  color: var(--hg-color-text-muted);
+  font-size: var(--hg-font-size-xs);
+}
+
+.new-machine-limits {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: var(--hg-space-4);
+}
+
+.new-agent .new-machine-limits input[type="number"] {
+  min-height: 44px;
+  padding: 0 14px;
+  border-radius: 10px;
+  background: var(--hg-field-fill);
+  box-shadow: var(--hg-field-shadow);
+  font-size: 15px;
+}
+
+/* A phone: larger tap targets. */
+@media (max-width: 640px) {
+  .new-agent label.new-machine-check {
+    min-height: 44px;
+  }
+
+  .machine-ref {
+    min-height: 44px;
+  }
+
+  .machine-repo-field {
+    min-height: 54px;
+  }
+}

@@ -1136,9 +1136,11 @@ describe("settings sidebar", () => {
       ]);
     });
     // An agent type shows only the pages that it has settings for.
+    // The machine type has its default skills (TASK-210.30).
     expect(links("Machine agents").map(([title]) => title)).toEqual([
       "Budget",
       "Models",
+      "Skills",
       "Retention",
     ]);
     await userEvent.click(

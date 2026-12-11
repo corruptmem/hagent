@@ -390,7 +390,17 @@ export interface AgentDefinition {
     /** The hosts that the machine can reach: `host:port` or `*.domain:port`.
      * Only a machine agent has the list (TASK-210.39). */
     egress?: string[];
+    /** The limits of the machine (TASK-210.30). Each null or absent field
+     * takes the machine setting. Only a machine agent has them. */
+    limits?: MachineLimits;
   };
+}
+
+/** The limits of one machine (docs/api.md, "machine.limits"). */
+export interface MachineLimits {
+  memory_mib?: number | null;
+  cpus?: number | null;
+  disk_gib?: number | null;
 }
 
 /** A skill that a definition loads. version null: the current version. */

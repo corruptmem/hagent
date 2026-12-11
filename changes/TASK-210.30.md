@@ -1,0 +1,3 @@
+- New machine agent page: create a machine agent from a template repository. The page shows the commit, the base, the setup script, the agent program and the ports before Create. The app reads the repository on the host with no hooks and no checkout, and builds from the commit that the page showed. The setup script runs only inside the machine. A deploy key for a private repository stays in the app and never shows again.
+- A machine agent can have lower memory, CPU and disk limits than the machine settings. The app refuses a value above a setting. Only a person changes these limits.
+- A new machine agent gets the default skills of the machine settings. The page can turn each installed skill on or off.

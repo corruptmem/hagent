@@ -54,6 +54,27 @@ const SCREENS = [
   ["agent-new-code", "agents/new/code"],
   ["agent-new-pipeline", "agents/new/pipeline"],
   ["agent-new-machine", "agents/new/machine"],
+  [
+    "agent-new-machine-template",
+    "agents/new/machine",
+    async (page) => {
+      await page.getByLabel("Name").fill("Energy planner");
+      await page.getByRole("radio", { name: /Template repository/ }).click();
+      const field = page.getByLabel("Repository");
+      await field.fill("https://github.com/example/energy-planner-machine");
+      await field.press("Enter");
+      await page.getByText(/Template found at/).waitFor();
+    },
+  ],
+  [
+    "agent-new-machine-custom",
+    "agents/new/machine",
+    async (page) => {
+      await page.getByLabel("Customise skills").check();
+      await page.getByLabel("Customise limits").check();
+      await page.getByRole("list", { name: "Installed skills" }).waitFor();
+    },
+  ],
   ["knowledge", "knowledge"],
   [
     "knowledge-new",

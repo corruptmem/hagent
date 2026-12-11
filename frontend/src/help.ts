@@ -1885,6 +1885,55 @@ export const AGENTS_TEXT = {
  * The creation screen of an agent (TASK-231.3). Each harness folder gives
  * the description line of its own screen.
  */
+/** The New machine agent page (TASK-210.30). */
+export const NEW_MACHINE_TEXT = {
+  create: "Create machine agent",
+  namePlaceholder: "Energy planner",
+  briefPlaceholder:
+    "Plan the dishwasher and washing machine runs for the cheapest hours of the day. Read the tariff sensor; never start an appliance yourself.",
+  base: "Machine base",
+  defaultTitle: "Default machine",
+  defaultText:
+    "Debian with Python and the hagent default agent. It chats, runs shell commands and keeps timers.",
+  templateTitle: "Template repository",
+  templateText:
+    "A git repository with a setup script and your own agent code. hagent builds the machine from it.",
+  repository: "Repository",
+  repositoryPlaceholder: "https://github.com/example/energy-planner-machine",
+  ref: "Branch or tag",
+  check: "Check",
+  checking: "Reading the template…",
+  found: "Template found at",
+  setup: "setup script",
+  noSetup: "no setup script",
+  port: (n: number, mode: string) =>
+    `${String(n)} ${mode} port${n === 1 ? "" : "s"}`,
+  needCheck: "Check the repository before Create.",
+  privateRepo: "Private repository",
+  deployKey: "Deploy key",
+  deployKeyHint:
+    "An SSH private key with read access to this repository only. Use an ssh URL (git@host:owner/repo.git). hagent stores the key and never shows it again.",
+  skills: "Customise skills",
+  defaultSkills: "Default skills",
+  noDefaultSkills:
+    "No default skills. Turn on skills for new machine agents in Settings, Machine, Skills.",
+  installed: "Installed skills",
+  onForAgent: "On for this agent",
+  limits: "Customise limits",
+  defaultLimits: (l: {
+    daily_usd: number;
+    memory_mib: number;
+    cpus: number;
+    disk_gib: number;
+  }) =>
+    `Default limits: ${l.daily_usd.toFixed(2)} USD per day, ${String(l.memory_mib)} MiB memory, ${String(l.cpus)} CPU${l.cpus === 1 ? "" : "s"}, ${String(l.disk_gib)} GiB disk.`,
+  budget: "Budget (USD per day)",
+  memory: "Memory (MiB)",
+  cpus: "CPUs",
+  disk: "Disk (GiB)",
+  max: (value: string) => `At most ${value}, the limit of the settings.`,
+} as const;
+
 export const NEW_AGENT_TEXT = {
   back: "Agents",
   kind: "Agent kind",
@@ -1895,7 +1944,8 @@ export const NEW_AGENT_TEXT = {
     "An agent with its own git repository. It writes Python, keeps notes and works towards the brief you give it.",
   pipelineIntro:
     "An agent that tries a pipeline of handlers in order before each agent turn.",
-  machineIntro: "An agent that runs its own harness in its own Linux machine.",
+  machineIntro:
+    "An agent that builds and runs its own harness. It has full control of its own Linux machine: it installs what it needs, changes how it works, and keeps itself running. It reaches models and Home Assistant only through hagent.",
   brief: "Brief",
   briefHint:
     "Tell the agent what to do, what it may touch and what it must never do. Or skip this and chat instead.",

@@ -69,6 +69,10 @@ It covers:
   program on port 3128 does not stop the machine. Incus tells the networks of
   the host. The test needs no internet: the resolver is a fake, and each
   connection goes to a local server.
+- TASK-210.30: a machine from a template repository gets the tree of the
+  pinned commit, not the newer head. Its setup script runs as root inside
+  the machine and leaves no file on the host. The tar file goes after the
+  setup.
 """
 
 from __future__ import annotations
@@ -2251,3 +2255,61 @@ async def test_a_list_change_closes_a_tunnel(live: Live) -> None:
         code, text, err = await waits
         assert code == 0, err
         assert text.split("\n")[:2] == ["b'HTTP/1.1 200'", "closed"]
+
+
+async def test_a_template_sets_up_the_machine_from_its_pinned_commit(
+    live: Live, tmp_path: Path
+) -> None:
+    """TASK-210.30 AC 1 on a real machine, with a local repository."""
+    from hagent_app.machine.template import TemplateGit  # noqa: PLC0415
+    from hagent_app.machine.template_files import writes  # noqa: PLC0415
+    from test_machine_template import _repo  # noqa: PLC0415
+
+    host_mark = tmp_path / "setup-ran-here"
+    setup = (
+        "#!/bin/sh\nset -eu\n"
+        "id -u > /root/setup-uid\n"
+        "cat /srv/agent/README.md > /root/setup-readme\n"
+        f"touch {host_mark}\n"
+    )
+    repo, first = _repo(tmp_path, {"setup.sh": setup, "README.md": "first\n"})
+    repo.commit({"README.md": "second\n"})
+    tar = tmp_path / "template.tar"
+    git = TemplateGit(work_dir=tmp_path / "git", allow_file=True)
+    built = await git.build(repo.url, "main", first, None, tar)
+    assert built.commit == first
+
+    agent_id = "inttest3"
+    try:
+        machine = await live.machines.provision(agent_id)
+        await live.channel.open(
+            agent_id, Path(machine.paths.channel_socket), machine.idmap_base
+        )
+        other = replace(live, machine=machine)
+        await _write_brief(other)
+        for item in writes(tar, setup="setup.sh", entry=None, commit=first):
+            await live.incus.write_file(machine.name, machine.paths, item)
+        await live.machines.start(agent_id)
+        await _wait_running(other)
+        for _ in range(120):
+            code, _, _ = await sh(other, "test -e /var/lib/hagent-template/done")
+            if code == 0:
+                break
+            await asyncio.sleep(1)
+        code, out, err = await sh(
+            other,
+            "cat /root/setup-uid /root/setup-readme /srv/agent/README.md;"
+            " test ! -e /var/lib/hagent-template/template.tar && echo gone",
+        )
+        assert code == 0, err
+        assert out.split() == ["0", "first", "first", "gone"]
+        # The setup script ran in the machine: the host has no mark.
+        assert not host_mark.exists()
+        # A restart does not run the setup again.
+        await sh(other, "rm /root/setup-uid")
+        await _restart(other)
+        code, _, _ = await sh(other, "test ! -e /root/setup-uid")
+        assert code == 0
+    finally:
+        await live.channel.close(agent_id)
+        await live.machines.remove(agent_id)
