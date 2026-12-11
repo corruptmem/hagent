@@ -7,9 +7,9 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-10 21:15'
-updated_date: '2026-12-11 16:34'
+updated_date: '2026-12-11 16:49'
 labels:
-  - machine
+  - observing
 dependencies: []
 parent_task_id: TASK-210
 priority: medium
@@ -24,9 +24,9 @@ Measured on the VM on 2026-12-10 with gpt-5.6-luna and a history of about 48,000
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 The default agent sets the cache marks of Anthropic models with the built-in settings of Pydantic AI, and the second call of a turn reads the history from the cache (test of the request)
-- [ ] #2 A chat turn after a background turn has the same start of the prompt, or the design states with numbers why it does not (test or measurement)
-- [ ] #3 The app records show the cache tokens of both providers for the turns of the default agent
+- [x] #1 The default agent sets the cache marks of Anthropic models with the built-in settings of Pydantic AI, and the second call of a turn reads the history from the cache (test of the request)
+- [x] #2 A chat turn after a background turn has the same start of the prompt, or the design states with numbers why it does not (test or measurement)
+- [x] #3 The app records show the cache tokens of both providers for the turns of the default agent
 <!-- AC:END -->
 
 ## Implementation Plan
@@ -52,4 +52,6 @@ Built (2026-12-11, branch machine-cache):
 - Open: a check on the VM with a real Anthropic model.
 
 Second round (2026-12-11): a call with cache marks that does not fit the rest of a budget runs with marks for 5 minutes, and then with no marks. The channel changes the marks before it sends, so the agent sends one request. No hold and no problem come from the check. The new agent also works with the app of main (tested one time with the real code; a test keeps the case).
+
+2026-12-11 lead: merged (1c649712), full check PASS, released on the VM with agent image 6. Measured on the VM with gpt-5.6-luna and about 48,000 tokens: the first call after a change between a background turn and a chat turn reads 47,600 to 48,300 tokens from the cache and costs 0.001 USD (0.012 USD before). Open: the same measurement with a Claude model. The VM has no Anthropic key; the operator must add one.
 <!-- SECTION:NOTES:END -->
