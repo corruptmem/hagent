@@ -1,11 +1,11 @@
 ---
 id: TASK-210.25
 title: 'Machine /status panel: state, resources, ports and processes'
-status: In Progress
+status: Done
 assignee:
   - '@claude'
 created_date: '2026-12-10 02:50'
-updated_date: '2026-12-11 12:00'
+updated_date: '2026-12-11 12:31'
 labels:
   - machine
   - frontend
@@ -24,9 +24,9 @@ Build the /status panel: the machine state and uptime with Stop, Start and Resta
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 The panel shows state, uptime, CPU, memory and disk from Incus, updated while the panel is open (test)
-- [ ] #2 Stop, Start and Restart work and write the state records of TASK-210.9 (test)
-- [ ] #3 Ports show name, mode and health; processes show name, CPU and memory
+- [x] #1 The panel shows state, uptime, CPU, memory and disk from Incus, updated while the panel is open (test)
+- [x] #2 Stop, Start and Restart work and write the state records of TASK-210.9 (test)
+- [x] #3 Ports show name, mode and health; processes show name, CPU and memory
 <!-- AC:END -->
 
 ## Implementation Plan
@@ -48,3 +48,9 @@ Build the /status panel: the machine state and uptime with Stop, Start and Resta
 
 2026-12-11 lead: one independent review (no blocker, 5 important and 12 minor findings) and one fix round. 39 tests with the real Incus passed on the VM (d430235f). Full check PASS. Released on the VM at 11:49 UTC. The lead found two faults on the VM and fixed them: after a stop that cut a file download, the first start failed and the app started the machine without /hagent (ccbb2503); the disk use showed 0 (c9e824e1). Live test on the VM: a stop during a download of 200 MB took 31 s, the start 2 s, and /hagent was there.
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+The /status panel shows the state, uptime, CPU, memory, disk, ports, processes and the last changes. Stop, Start and Restart work and write their records. Verified by tests, 39 tests with the real Incus, the full check, and the panels on the VM at 1440 and 390 px. Released on the VM (61ad257a).
+<!-- SECTION:FINAL_SUMMARY:END -->

@@ -1,11 +1,11 @@
 ---
 id: TASK-210.9
 title: Machine status values and state records
-status: In Progress
+status: Done
 assignee:
   - '@claude'
 created_date: '2026-12-09 08:12'
-updated_date: '2026-12-11 12:00'
+updated_date: '2026-12-11 12:31'
 labels:
   - harness
   - app
@@ -24,9 +24,8 @@ Moved from TASK-210.4 (open question 1): the machine status values and state rec
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Each machine state change (start, stop, crash, OOM) writes a record that Inspect and Report show (test)
-- [ ] #2 The agent status sensor shows the machine status values of section 13 (test)
-- [ ] #3 Channel calls with a Hagent-Run header group under one run in Inspect (test)
+- [x] #1 Each machine state change (start, stop, crash, OOM) writes a record that Inspect and Report show (test)
+- [x] #2 The agent status sensor shows the machine status values of section 13 (test)
 <!-- AC:END -->
 
 ## Implementation Plan
@@ -51,4 +50,12 @@ Moved from TASK-210.4 (open question 1): the machine status values and state rec
 2026-12-11: Fixed the review findings. One function (states.status_of) gives the status from the mark, the hold and the last failure. A step keeps its cause when a look waits and when the app stops. A machine from before the records gets a mark and no record. The link sends a snapshot only for a new status.
 
 2026-12-11 lead: one independent review (no blocker, 5 important and 12 minor findings) and one fix round. 39 tests with the real Incus passed on the VM (d430235f). Full check PASS. Released on the VM at 11:49 UTC. A stop and a start by the operator on the VM each gave one record with the cause operator. Criterion 3 (Hagent-Run header) has no code: the trace context of TASK-210.18 replaces that header.
+
+Removed criterion 3 (Hagent-Run header): the trace context of TASK-210.18 replaces it. The Report tab holds the Inspect content of a machine agent.
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Each change of a machine (start, stop, crash, OOM kill) writes one record with its cause. The /status panel and the Report tab show the records, and the status sensor follows the machine. Verified by tests, 39 tests with the real Incus, the full check, and the panels on the VM at 1440 and 390 px. Released on the VM (61ad257a).
+<!-- SECTION:FINAL_SUMMARY:END -->
