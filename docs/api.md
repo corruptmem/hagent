@@ -3574,8 +3574,8 @@ Returns one page of the turns, newest first.
 - `q`: at most 200 characters. It finds the trace ID, or a part of one of
   these texts: the cause, the item text and the trigger data, the agent
   messages, the HA calls (tool, request, reason and error), the model calls
-  (model and error), and the spans (name and status message). It does not read
-  the attributes of the spans.
+  (model and error), and the spans (the name, and the status message of a span
+  with an error). It does not read the attributes of the spans.
 - `since` and `until`: ISO times with a time zone. `since` is inclusive.
 - `before`: the `next_cursor` of the page before. `limit`: 1 to 200
   (default 50).

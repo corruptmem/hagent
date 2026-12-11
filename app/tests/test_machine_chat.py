@@ -465,6 +465,7 @@ async def test_the_agent_never_gets_a_removed_item(env: Env) -> None:
         ("POST", f"/inbox/{ident}/lease", {"seconds": 60}),
         ("POST", f"/inbox/{ident}/result", {"result": 1}),
         ("GET", f"/inbox/{ident}/files/{ref['id']}", None),
+        ("GET", f"/files/{ref['id']}", None),
         ("POST", "/messages", {"text": "x", "in_reply_to": ident}),
         ("POST", "/messages", {"text": "x", "started_by": ident}),
     ):

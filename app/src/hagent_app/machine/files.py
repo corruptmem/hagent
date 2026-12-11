@@ -252,11 +252,17 @@ class Files:
         return await self._db.run(run)
 
     async def get(
-        self, agent_id: str, file_ref: str, *, item: str | None = None
+        self,
+        agent_id: str,
+        file_ref: str,
+        *,
+        item: str | None = None,
+        for_agent: bool = False,
     ) -> Stored:
         """A file of the agent. With ``item``, only a file that this inbox
-        item lists. Without it, only a file on a message (or an unused file
-        of the agent). Raise ``FileError`` ``not_found``."""
+        item lists. ``for_agent`` is for a call of the agent: the file of a
+        message that the operator removed from the inbox does not exist.
+        Raise ``FileError`` ``not_found``."""
         ident = parse_file_id(file_ref)
         if ident is None:
             raise FileError("not_found", f"no file {file_ref!r}")
@@ -274,6 +280,13 @@ class Files:
                 ids = {a.get("id") if isinstance(a, dict) else a for a in listed}
                 if file_ref not in ids:
                     return None
+            used = row["message_id"] or ""
+            if (
+                for_agent
+                and used.startswith("inbox-")
+                and item_for_agent(conn, agent_id, used) is None
+            ):
+                return None
             return file_json(row)
 
         ref = await self._db.run(run)

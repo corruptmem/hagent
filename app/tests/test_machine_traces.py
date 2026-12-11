@@ -1654,6 +1654,18 @@ async def test_the_search_reads_the_records_and_the_trigger(env: Env) -> None:
     assert await env.turns("q=light.attic") == []
 
 
+async def test_the_search_reads_the_names_and_the_errors_of_the_spans(
+    env: Env,
+) -> None:
+    item = await env.item()
+    await env.send(span(1, name="read the meter", trace=item.trace_id))
+    await env.rows(
+        "UPDATE machine_spans SET status = 'error', status_message = 'valve stuck'"
+    )
+    for query, count in (("the meter", 1), ("valve stuck", 1), ("the motor", 0)):
+        assert len(await env.turns(f"q={query}")) == count, query
+
+
 async def test_a_search_finds_a_turn_behind_many_others(
     env: Env, monkeypatch: pytest.MonkeyPatch
 ) -> None:

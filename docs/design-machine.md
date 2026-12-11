@@ -3971,7 +3971,7 @@ agent never gets a removed item.
   agent has it" and no button.
 - **All ways of the agent.** For the agent, a removed item does not exist. The
   list, the item route, the lease, the result, the acknowledge call, the files of
-  the item, `in_reply_to`, `started_by` and `GET /messages` do not give it.
+  the item (also by their file ID), `in_reply_to`, `started_by` and `GET /messages` do not give it.
 - **Chat.** The message stays in the chat of the operator, with the note
   "Removed before the agent read it".
 - **Restart.** The app can stop while the item waits. The next start reads the
@@ -4005,13 +4005,16 @@ Measured with one agent with 10,000 turns, 120,000 spans, 30,000 model calls,
 | No filter, 50 turns | 4 ms | 2 ms |
 | Type `message` or `trigger` | 4 ms | 4 ms |
 | Type `schedule`, no match | 13 ms | 1 ms |
-| Type `error`, no match | 43 ms | 3 ms |
-| Text with one match, old | 211 ms | 13 ms |
-| Text with no match | 200 ms | 12 ms |
-| Text with no match, one day | 28 ms | 10 ms |
+| Type `error`, no match | 52 ms | 3 ms |
+| Text with one match, old | 117 ms | 8 ms |
+| Text with no match | 112 ms | 7 ms |
+| Text with no match, one day | 14 ms | 5 ms |
 
-With no batches, the text search with no match held the database thread for
-186 ms.
+The names of the spans come from the index `machine_spans_search`. A span row is
+large, so the search reads only the rows of the spans with an error, for their
+status text. With 1,000 turns of 300 spans each, a text search with no match
+takes 49 ms, and the longest database call is 24 ms. The first version read each
+span row, and its longest call was 243 ms.
 
 #### Timeline
 

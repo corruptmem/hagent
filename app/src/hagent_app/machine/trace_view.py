@@ -223,8 +223,9 @@ _TYPES = {
     "error": _ERROR,
 }
 # The parts of a turn that the search reads. The text of the operator and the
-# agent, the data of a trigger, the app records, and the name and the status
-# text of the spans. Not the attributes of the spans: they can hold 256 MiB.
+# agent, the data of a trigger, the app records, the name of the spans, and the
+# status text of the spans with an error. Not the attributes of the spans: they
+# can hold 256 MiB.
 _SEARCHED = (
     "i.cause_text LIKE ? ESCAPE '\\'",
     "json_extract(i.data, '$.text') LIKE ? ESCAPE '\\'",
@@ -234,8 +235,12 @@ _SEARCHED = (
     "EXISTS (SELECT 1 FROM machine_messages m JOIN code_chat_posts c"
     " ON c.id = m.id WHERE m.agent_id = t.agent_id AND m.trace_id = t.trace_id"
     " AND (c.text LIKE ? ESCAPE '\\' OR m.title LIKE ? ESCAPE '\\'))",
+    # The index of the spans holds the name. A status text is for an error, so
+    # the search reads only the rows of those spans: a span row is large.
+    "EXISTS (SELECT 1 FROM machine_spans s INDEXED BY machine_spans_search"
+    " WHERE s.trace = t.id AND s.name LIKE ? ESCAPE '\\')",
     "EXISTS (SELECT 1 FROM machine_spans s WHERE s.trace = t.id"
-    " AND (s.name LIKE ? ESCAPE '\\' OR s.status_message LIKE ? ESCAPE '\\'))",
+    " AND s.status = 'error' AND s.status_message LIKE ? ESCAPE '\\')",
     "EXISTS (SELECT 1 FROM tool_audit a WHERE a.agent_id = t.agent_id"
     " AND a.trace_id = t.trace_id AND (a.tool LIKE ? ESCAPE '\\'"
     " OR a.request LIKE ? ESCAPE '\\' OR a.reason LIKE ? ESCAPE '\\'"

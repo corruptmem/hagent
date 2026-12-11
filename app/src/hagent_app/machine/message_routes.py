@@ -342,7 +342,7 @@ class MessageRoutes:
         assert self._files is not None  # noqa: S101 - routes need it
         try:
             found = await self._files.get(
-                self._agent_of(request), request.match_info["id"]
+                self._agent_of(request), request.match_info["id"], for_agent=True
             )
         except FileError as err:
             return self._refused(err)
