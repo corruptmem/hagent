@@ -8927,12 +8927,14 @@ button.machine-output-open {
 .machine-output-text {
   display: grid;
   flex: 1;
+  grid-template-columns: minmax(0, 1fr);
   gap: 2px;
   min-width: 0;
 }
 
 .machine-output-name {
   overflow-wrap: anywhere;
+  white-space: normal;
   font-weight: var(--hg-font-weight-semibold);
 }
 
