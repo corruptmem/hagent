@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-10 02:50'
-updated_date: '2026-12-11 23:00'
+updated_date: '2026-12-11 23:32'
 labels:
   - machine
   - frontend
@@ -56,4 +56,13 @@ Build of 2026-12-11 (commit 5ee18cd0, branch machine-perms):
 - /outputs: one card for each managed device, then the outputs with no device and the entities of the field outputs.
 - Tests: test_machine_permissions.py (AC 1), test_machine_permissions_egress.py (AC 2), test_machine_subscriptions.py (AC 3), haAccess.test.ts (no-widening rule), machinePermissionPanels.test.tsx (panels, AC 4). The TASK-233 machine case moved from Triggers.test.tsx to machinePermissionPanels.test.tsx.
 - Checks: touched and structure tests 67 passed, ruff, ruff format, strict mypy, npm run check (1040 tests). Screenshots: briefs/build-210.28-shots.
+
+Fix round of 2026-12-11 (commits 20027ed0, a53f095f), after the review of 0018e890:
+- B1: the panel never changes tools.ha.services. It refuses a change of the level while the list is not empty. A Control row shows the limit (Control: lock.lock only).
+- B2: at the level none, the first new row clears inputs.entities and inputs.devices. The inputs give no Read at none, and the panel says so.
+- I1: a peer save applies the added and removed IDs to the newest list. N2: an ID with no live agent shows as (deleted) and can go.
+- I2: haAccess.ts computes each entity row from the agent_scope rules (outputs, inputs, covering targets from the HA catalogue). Rows show Control (output) or Control (via X) with no switch. A Read or a bin with no effect is refused. N4: Add of a name that the agent already has is refused with the source.
+- N1: long output, device and peer names wrap.
+- N3: haAccess.test.ts checks each change against an oracle table that follows agent_scope, not haRows. Mutations M7, M8, B1 and I2 fail tests.
+- Main was already in the branch. Checks: 48 Python tests, npm run check (1046 tests). Report: briefs/fix-210.28-report.md.
 <!-- SECTION:NOTES:END -->
