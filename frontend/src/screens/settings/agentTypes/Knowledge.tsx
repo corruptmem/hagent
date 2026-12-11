@@ -91,6 +91,10 @@ function StatusTiles({
         <p className="health-line error" role="status">
           {status.fallback_reason}
         </p>
+      ) : current && status?.last_error ? (
+        <p className="health-line error" role="status">
+          New vectors fail: {status.last_error}
+        </p>
       ) : null}
     </div>
   );

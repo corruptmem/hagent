@@ -267,6 +267,7 @@ describe("settings", () => {
           embedding: model("new-model"),
           search_embedding: model("old-model"),
           pending_embeddings: 40,
+          last_error: "the new model is down",
         });
       return undefined;
     });
@@ -274,6 +275,9 @@ describe("settings", () => {
     expect(
       await screen.findByText(/search changes to new-model/),
     ).toBeVisible();
+    // The search works, and the operator sees why the change waits.
+    expect(screen.getByText("Keyword and vector")).toBeVisible();
+    expect(screen.getByText(/the new model is down/)).toBeVisible();
     expect(
       must(document.querySelector<HTMLElement>(".stat-tiles")),
     ).toHaveTextContent("old-model");

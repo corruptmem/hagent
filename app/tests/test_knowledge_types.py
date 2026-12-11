@@ -276,7 +276,7 @@ async def test_a_manage_change_checks_the_type_again_when_it_applies(
     write = await running.writer.plan_write_file(
         "pipeline", ours["id"], "a.md", "text", None
     )
-    await service.change_kind(ours["id"], "code")
+    await service.update_store(ours["id"], kind="code")
     admin = await running.admin()
     for plan in (update, write):
         with pytest.raises(StoreError) as err:
@@ -318,11 +318,11 @@ async def test_a_manage_agent_cannot_attach_a_store_of_another_type(
 async def test_the_operator_changes_the_type_of_a_free_store(k: KnowledgeEnv) -> None:
     made = await k.service.create_store("notes", "", None, kind="pipeline")
     await k.service.put_file(made["id"], "a.md", "text", None)
-    changed = await k.service.change_kind(made["id"], "code")
+    changed = await k.service.update_store(made["id"], kind="code")
     assert (changed["agent_kind"], changed["files"]) == ("code", 1)
     agent = await k.agent("Coder", [{"store_id": made["id"]}], kind="code")
     with pytest.raises(KnowledgeError) as err:
-        await k.service.change_kind(made["id"], "pipeline")
+        await k.service.update_store(made["id"], kind="pipeline")
     assert err.value.code == "store_in_use"
     assert err.value.details == {"agent_ids": [agent.id]}
 
@@ -339,7 +339,7 @@ async def test_the_type_change_keeps_its_rules(k: KnowledgeEnv) -> None:
         (owner.private_store.id, "code", "store_in_use"),
     ):
         with pytest.raises(KnowledgeError) as err:
-            await k.service.change_kind(store_id, kind)
+            await k.service.update_store(store_id, kind=kind)
         assert err.value.code == code
 
 

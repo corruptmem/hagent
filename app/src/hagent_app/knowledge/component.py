@@ -152,8 +152,13 @@ class KnowledgeComponent:
     def _on_event(self, event: ChangeEvent) -> None:
         """The first agent of a type starts the vectors of the entity
         catalogue and of the reference store for that type."""
-        if event.topic == "agents" and event.action == "created" and self.models:
+        if self.models is None:
+            return
+        if event.topic == "agents" and event.action == "created":
             self.models.wake()
+        elif event.topic == "settings":
+            # A new key or a higher budget can end the reason of a failure.
+            self.models.retry_now()
 
     async def _on_reload(self, snapshot: RegistrySnapshot) -> None:
         if self.catalog is None:
@@ -193,15 +198,31 @@ class KnowledgeComponent:
         if self._events is not None:
             self._events.publish("knowledge", "settings_changed", kind, {})
 
-    async def change_store_kind(
-        self, store_id: str, kind: str, *, confirm: bool
+    async def change_store(  # noqa: PLR0913 - keyword-only options
+        self,
+        store_id: str,
+        *,
+        kind: str | None,
+        confirm: bool,
+        name: str | None,
+        description: str | None,
+        size_limit: int | None,
     ) -> dict[str, Any]:
-        """Give a store to another agent type. The texts that need a vector
-        of the model of that type need a confirmation."""
-        store = await self.service().store(store_id)
-        if store["agent_kind"] != kind:
+        """Change a store for the operator. The move to another agent type
+        needs a confirmation when texts need a vector of the model of that
+        type. A refusal changes nothing."""
+        service = self.service()
+        changes: dict[str, Any] = {
+            "kind": kind,
+            "name": name,
+            "description": description,
+            "size_limit": size_limit,
+        }
+        if kind is not None and (await service.store(store_id))["agent_kind"] != kind:
+            # Before the estimate: no question about a change that fails.
+            await service.check_update(store_id, **changes)
             await self.type_models().confirm_store(store_id, kind, confirm=confirm)
-        return await self.service().change_kind(store_id, kind)
+        return await service.update_store(store_id, **changes)
 
     async def status(self, kind: str) -> dict[str, Any]:
         """The state of the index of an agent type, for the UI."""
@@ -212,8 +233,8 @@ class KnowledgeComponent:
         reason = index.vector_reason
         if reason is None and model is None:
             reason = "no embedding model is set"
-        if reason is None and embedder.last_error:
-            reason = f"the embedding provider failed: {embedder.last_error}"
+        if reason is None and embedder.search_error:
+            reason = f"the embedding provider failed: {embedder.search_error}"
         in_use = embedder.search_model
         return {
             "kind": kind,

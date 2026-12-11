@@ -66,7 +66,8 @@ This record gives the rules that follow, and the migration.
 - The operator can change the type of a store while no live agent attaches
   it. A private store and a built-in store keep their type. If the new type
   has another model, the app first shows the estimate and asks for the
-  confirmation of section 3.
+  confirmation of section 3. The type, the name and the other fields change
+  in one transaction.
 
 ### 2. One rule, applied at two places
 
@@ -122,13 +123,17 @@ in `agents/store.py`. Two places call it:
    `unknown_price_reserve_usd` is set.
 4. The search uses the old model until each text has a vector of the new
    model. A text that is new in this time has only a new vector, so keyword
-   search finds it.
+   search finds it. A text whose agent has no budget does not stop the
+   change. It gets its vector when the agent has budget, and the type does
+   not pay for it.
 5. Then the search changes to the new model. The app deletes the old
    vectors when no other type uses that model.
 
 Before step 5, a change back to the old model costs nothing for the texts
 that still have their old vector. When the operator turns vector search
-off, the app keeps the vectors.
+off, the app keeps the vectors of each model that the operator chose since
+the last complete index. It deletes them when the index of another model is
+complete.
 
 If a key goes away later, the type falls back to keyword search. Its status
 gives the reason. The app loses no vector.
@@ -192,7 +197,9 @@ part of the machine harness reads it.
 - The code agents keep the original store ID, because the app cannot
   rewrite an ID in the code of an agent. The pipeline agents get the copy.
   The migration puts the new ID into their definition versions and rule
-  versions.
+  versions. It also puts the ID into their invocation records and tool calls,
+  because a backtest finds the past content of a store file by the store ID.
+  It changes an ID only at its place in the JSON, not in text.
 - The same rule applies to the private store of a pipeline agent that a code
   agent attaches. The copy becomes the private store of the pipeline agent.
   The original becomes a shared store of the code type. So no definition and
@@ -209,6 +216,9 @@ part of the machine harness reads it.
 - The migration moves the stored `no_agent_daily_budget_usd` to the backup
   table. An old settings history entry with this name reads as "no
   setting".
+- With the value 0, the operator allowed none of these calls. Then the
+  migration turns vector search off for both types. The vectors stay.
+- The app writes the removed value to the log one time.
 - A call of no agent from before the migration has no type. It counts for
   no budget after the update. This affects the day of the update only.
 
@@ -222,7 +232,9 @@ exception: `_check_stores` refuses a `[core]` that brings it back.
 The migration stores each row that it changes in a backup table. A revert
 file puts the old rows back, as `app/README.md` requires. A row that changed
 after the migration keeps its change, with the old store ID. Each store
-stays. A store whose name is not unique gets a suffix.
+stays. A store whose name is not unique gets a suffix. An agent that
+attaches a copy and its original keeps both IDs, because a definition cannot
+have one store two times.
 
 The revert cannot restore these things:
 

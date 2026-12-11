@@ -790,92 +790,61 @@ class KnowledgeService:
         self._changed("created", store_id, {"name": name})
         return await self.store(store_id)
 
-    async def update_store(
+    async def update_store(  # noqa: PLR0913 - keyword-only options
         self,
         store_id: str,
         *,
+        kind: str | None = None,
         name: str | None = None,
         description: str | None = None,
         size_limit: int | None = None,
         expected: Mapping[str, Any] | None = None,
     ) -> dict[str, Any]:
-        """Change the name, description or size limit of a store.
+        """Change the agent type, name, description or size limit of a
+        store, in one transaction: a refusal changes nothing.
+
+        Only a store that no live agent attaches can get another type. The
+        check runs in the write transaction, as each definition write does
+        (``agents/store.py``). So no agent can attach the store between the
+        check and the change.
 
         With ``expected``, the named store fields (``name``,
         ``description``, ``size_limit``) must still hold those values. The
         check runs in the write transaction; a mismatch raises
         ``KnowledgeError`` with the code ``stale`` (task-31.2).
         """
-        if name is not None:
-            _check_name(name)
-        if size_limit is not None:
-            _check_limit(size_limit)
+        _check_update_fields(kind, name, size_limit)
 
         def update(conn: sqlite3.Connection) -> None:
             with transaction(conn):
-                store = get_store(conn, store_id)
-                check_not_builtin(store)
-                current = store.to_data()
-                for key, value in (expected or {}).items():
-                    if current.get(key) != value:
-                        raise _error(409, "stale", "the store changed")
-                if name is not None:
-                    _check_free_name(conn, name, store_id, store.agent_kind)
-                if size_limit is not None and size_limit < store.size:
-                    raise _error(
-                        409,
-                        "size_limit",
-                        f"the store holds {store.size} bytes, more than the limit",
-                        {"size": store.size},
-                    )
+                _check_update(conn, store_id, kind, name, size_limit, expected)
                 conn.execute(
-                    "UPDATE knowledge_stores SET name = COALESCE(?, name), "
+                    "UPDATE knowledge_stores SET "
+                    "agent_kind = COALESCE(?, agent_kind), "
+                    "name = COALESCE(?, name), "
                     "description = COALESCE(?, description), "
                     "size_limit = COALESCE(?, size_limit), updated_at = ? WHERE id = ?",
-                    (name, description, size_limit, _now(), store_id),
+                    (kind, name, description, size_limit, _now(), store_id),
                 )
 
         await self._db.run(update)
         self._changed("updated", store_id, {})
         return await self.store(store_id)
 
-    async def change_kind(self, store_id: str, kind: str) -> dict[str, Any]:
-        """Give a store that no live agent attaches to another agent type.
-
-        The check of the attachments runs in the write transaction, as each
-        definition write does (``agents/store.py``). So no agent can attach
-        the store between the check and the change.
-        """
-        _check_kind(kind)
-
-        def change(conn: sqlite3.Connection) -> None:
-            with transaction(conn):
-                store = get_store(conn, store_id)
-                check_not_builtin(store)
-                if store.agent_kind == kind:
-                    return
-                users = [
-                    a.id
-                    for a in list_agents(conn)
-                    if any(k.store_id == store_id for k in a.definition.knowledge)
-                ]
-                if store.private or users:
-                    raise _error(
-                        409,
-                        "store_in_use",
-                        "live agents attach the store; detach it first",
-                        {"agent_ids": users},
-                    )
-                _check_free_name(conn, store.name, store_id, kind)
-                conn.execute(
-                    "UPDATE knowledge_stores SET agent_kind = ?, updated_at = ? "
-                    "WHERE id = ?",
-                    (kind, _now(), store_id),
-                )
-
-        await self._db.run(change)
-        self._changed("updated", store_id, {})
-        return await self.store(store_id)
+    async def check_update(
+        self,
+        store_id: str,
+        *,
+        kind: str | None,
+        name: str | None,
+        description: str | None,
+        size_limit: int | None,
+    ) -> None:
+        """Raise the error that ``update_store`` gives. Change nothing."""
+        _check_update_fields(kind, name, size_limit)
+        await self._db.run(
+            lambda c: _check_update(c, store_id, kind, name, size_limit, None)
+        )
 
     @staticmethod
     def check_store_fields(name: str | None, size_limit: int | None) -> None:
@@ -1509,6 +1478,57 @@ def _check_kind(kind: str) -> None:
     ):
         raise _error(
             422, "stores_not_supported", f"the agent type {kind!r} has no stores"
+        )
+
+
+def _check_update_fields(
+    kind: str | None, name: str | None, size_limit: int | None
+) -> None:
+    if kind is not None:
+        _check_kind(kind)
+    if name is not None:
+        _check_name(name)
+    if size_limit is not None:
+        _check_limit(size_limit)
+
+
+def _check_update(  # noqa: PLR0913, PLR0917 - the fields of one change
+    conn: sqlite3.Connection,
+    store_id: str,
+    kind: str | None,
+    name: str | None,
+    size_limit: int | None,
+    expected: Mapping[str, Any] | None,
+) -> None:
+    """Check a change of a store against the rows of the database."""
+    store = get_store(conn, store_id)
+    check_not_builtin(store)
+    current = store.to_data()
+    for key, value in (expected or {}).items():
+        if current.get(key) != value:
+            raise _error(409, "stale", "the store changed")
+    moves = kind is not None and kind != store.agent_kind
+    if moves:
+        users = [
+            a.id
+            for a in list_agents(conn)
+            if any(k.store_id == store_id for k in a.definition.knowledge)
+        ]
+        if store.private or users:
+            raise _error(
+                409,
+                "store_in_use",
+                "live agents attach the store; detach it first",
+                {"agent_ids": users},
+            )
+    if moves or name is not None:
+        _check_free_name(conn, name or store.name, store_id, kind or store.agent_kind)
+    if size_limit is not None and size_limit < store.size:
+        raise _error(
+            409,
+            "size_limit",
+            f"the store holds {store.size} bytes, more than the limit",
+            {"size": store.size},
         )
 
 

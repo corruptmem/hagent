@@ -27,12 +27,21 @@ Charges:
 **A change of the model.** The type has a chosen model, and a model in use.
 The embedder makes the vectors of the chosen model. The search uses the
 model in use until each text has a vector of the chosen model. Then the
-chosen model becomes the model in use. The embedder deletes the vectors of
-a model that no type uses, and vectors whose text no longer exists. When the
-operator turns vector search off, the vectors of the model in use stay.
+chosen model becomes the model in use. A text whose agent has no budget does
+not stop the change: it gets its vector later.
+
+The type keeps the vectors of each model that the operator chose since the
+last complete index (``kept_models``): they cost money. So they stay when the
+operator turns vector search off, also in the middle of a change. When the
+index of a chosen model is complete, the embedder deletes the vectors of the
+other models that no type keeps. It also deletes vectors whose text no longer
+exists.
 
 If the provider fails, the embedder records the reason, waits, and tries
-again. Search uses keywords only for passages that have no vector.
+again. Each failed try makes the wait two times longer, up to
+``MAX_RETRY_SECONDS``, because a try can cost money. A batch with vectors, a
+change of the model and ``retry_now`` end the long wait. Search uses keywords
+only for passages that have no vector.
 
 If the budget of one agent refuses a batch (``BudgetExceededError`` with
 scope ``agent``), the embedder skips the passages of that agent for the
@@ -63,6 +72,8 @@ from hagent_app.storage import Database, transaction
 
 _LOG = logging.getLogger(__name__)
 QUERY_CACHE_SIZE = 256
+# The longest wait after a failed try.
+MAX_RETRY_SECONDS = 3600.0
 
 
 @dataclass(frozen=True, slots=True)
@@ -171,6 +182,10 @@ class Embedder:
         self._retry = retry_seconds
         self._model: EmbeddingModel | None = None
         self._in_use: EmbeddingModel | None = None
+        # The keys of the models chosen since the last complete index.
+        self._kept: set[str] = set()
+        self._failures = 0
+        self._retry_now = asyncio.Event()
         self._wake = asyncio.Event()
         self._idle = asyncio.Event()
         # Counts wake calls, so that a drain that started before a wake does
@@ -197,18 +212,31 @@ class Embedder:
             return None
         return self._in_use or self._model
 
+    @property
+    def search_error(self) -> str | None:
+        """The error of the provider, when it concerns the model that the
+        search uses. An error of a new model does not change the search."""
+        return self.last_error if self.search_model == self._model else None
+
     def model_keys(self) -> set[str]:
-        """The keys of the models whose vectors this type needs."""
-        return {m.key for m in (self._model, self._in_use) if m is not None}
+        """The keys of the models whose vectors this type keeps."""
+        models = {m.key for m in (self._model, self._in_use) if m is not None}
+        return models | self._kept
 
     def set_model(
-        self, model: EmbeddingModel | None, in_use: EmbeddingModel | None = None
+        self,
+        model: EmbeddingModel | None,
+        in_use: EmbeddingModel | None = None,
+        kept: Iterable[str] = (),
     ) -> None:
         """Select the model. A change puts each text with no vector of the
-        model in the queue. ``in_use`` is the stored model in use, at the
-        start of the app."""
+        model in the queue. ``in_use`` is the stored model in use and
+        ``kept`` the stored models to keep, at the start of the app."""
         if in_use is not None:
             self._in_use = in_use
+        self._kept |= {*self.model_keys(), *kept}
+        if model is not None:
+            self._kept.add(model.key)
         if model != self._model:
             self._model = model
             self._query_cache.clear()
@@ -217,6 +245,13 @@ class Embedder:
             self._index.embed_queries[self.kind] = self.embed_query
         else:
             self._index.embed_queries.pop(self.kind, None)
+        self.retry_now()
+
+    def retry_now(self) -> None:
+        """Try again at once, also in the wait after a failed try: the
+        operator changed something."""
+        self._failures = 0
+        self._retry_now.set()
         self.wake()
 
     def start(self) -> None:
@@ -329,6 +364,7 @@ class Embedder:
         while True:
             await self._wake.wait()
             self._wake.clear()
+            self._retry_now.clear()
             wakes = self._wakes
             try:
                 skipped = await self._drain()
@@ -336,16 +372,22 @@ class Embedder:
                 raise
             except Exception as err:
                 self.last_error = str(err)
+                wait = self._wait_seconds()
+                self._failures += 1
                 _LOG.warning(
                     "the embedding for %s agents failed, retry in %ss: %s",
                     self.kind,
-                    self._retry,
+                    wait,
                     err,
                 )
                 self._idle.set()
-                await asyncio.sleep(self._retry)
+                with contextlib.suppress(TimeoutError):
+                    await asyncio.wait_for(self._retry_now.wait(), wait)
                 self._wake.set()
                 continue
+            # No text waits for the provider, so the last error is over.
+            self.last_error = None
+            self._failures = 0
             self.budget_skipped = tuple(sorted(skipped))
             if skipped and self._retry_handle is None:
                 self._retry_handle = asyncio.get_running_loop().call_later(
@@ -353,6 +395,12 @@ class Embedder:
                 )
             if wakes == self._wakes:
                 self._idle.set()
+
+    def _wait_seconds(self) -> float:
+        """The wait before the next try, from the failed tries in a row."""
+        # The limit of the exponent keeps the number small.
+        wait = self._retry * 2 ** min(self._failures, 30)
+        return max(min(wait, MAX_RETRY_SECONDS), self._retry)
 
     def _retry_skipped(self) -> None:
         self._retry_handle = None
@@ -418,12 +466,20 @@ class Embedder:
                 await self._db.run(_writer(rows))
             self.embedded_texts += len(rows)
             self.last_error = None
-        if not skip and self._in_use != model:
-            # Each text has a vector: the search changes to the model. The
-            # stored row comes first, so that a restart keeps the state.
-            await self._db.run(lambda c: _store_in_use(c, self.kind, key))
+            self._failures = 0
+        if self._model != model:
+            return skip
+        if self._in_use != model or self._kept != {key}:
+            # Each text has a vector, apart from the texts of agents with no
+            # budget: the search changes to the model. The stored rows come
+            # first, so that a restart keeps the state.
+            before = set(self._kept)
+            await self._db.run(lambda c: _store_complete(c, self.kind, key))
+            if self._in_use != model:
+                self._query_cache.clear()
             self._in_use = model
-            self._query_cache.clear()
+            # The operator can choose one more model during the write.
+            self._kept = (self._kept - before) | {key}
         keep = sorted({*self._used_models(), key})
         await self._db.run(lambda c: _prune(c, keep))
         return skip
@@ -434,11 +490,26 @@ def in_use_setting(kind: str) -> str:
     return f"{kind}.embedded_model"
 
 
-def _store_in_use(conn: sqlite3.Connection, kind: str, key: str) -> None:
-    conn.execute(
-        "INSERT INTO knowledge_settings (key, value) VALUES (?, ?) "
-        "ON CONFLICT (key) DO UPDATE SET value = excluded.value",
-        (in_use_setting(kind), key),
+def kept_setting(kind: str) -> str:
+    """The key of the models that a type keeps in ``knowledge_settings``: a
+    JSON array of model keys."""
+    return f"{kind}.kept_models"
+
+
+def store_settings(conn: sqlite3.Connection, rows: dict[str, str]) -> None:
+    """Write rows of ``knowledge_settings``."""
+    with transaction(conn):
+        conn.executemany(
+            "INSERT INTO knowledge_settings (key, value) VALUES (?, ?) "
+            "ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+            list(rows.items()),
+        )
+
+
+def _store_complete(conn: sqlite3.Connection, kind: str, key: str) -> None:
+    """The index of a model is complete."""
+    store_settings(
+        conn, {in_use_setting(kind): key, kept_setting(kind): json.dumps([key])}
     )
 
 

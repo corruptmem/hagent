@@ -157,15 +157,14 @@ function StoreSettings({ store }: { store: Store }) {
   const dirty = fieldsDirty || kind !== store.agent_kind;
 
   const save = useMutation({
-    // The type is a change of its own in the API. It comes first: when the
-    // app asks for a confirmation of its cost, nothing is saved yet.
-    mutationFn: async (confirmed: boolean) => {
-      const moved =
-        kind !== null && kind !== store.agent_kind
-          ? await api.changeStoreKind(store.id, kind, confirmed)
-          : store;
-      return fieldsDirty ? await api.updateStore(store.id, changes) : moved;
-    },
+    // One request, so that a refusal saves nothing.
+    mutationFn: (confirmed: boolean) =>
+      api.updateStore(store.id, {
+        ...changes,
+        ...(kind !== null && kind !== store.agent_kind
+          ? { agent_kind: kind, confirm: confirmed }
+          : {}),
+      }),
     onSuccess: async (updated) => {
       client.setQueryData(keys.store(store.id), updated);
       await client.invalidateQueries({ queryKey: keys.stores });

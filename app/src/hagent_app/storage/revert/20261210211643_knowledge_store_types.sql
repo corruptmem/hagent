@@ -9,8 +9,10 @@
 -- setting no_agent_daily_budget_usd. This file:
 --
 -- - puts the original store IDs back into the definitions, rules and
---   pipelines of the pipeline agents, also in rows written after the
---   upgrade. It keeps the copy when the operator deleted the original.
+--   pipelines of the pipeline agents and into their records, also in rows
+--   written after the upgrade. It keeps the copy when the operator deleted
+--   the original, or when the agent also attaches the original: a definition
+--   cannot have one store two times.
 -- - keeps each copy as a shared store that no agent attaches. Text that a
 --   pipeline agent wrote after the upgrade is only there.
 -- - gives a private store back to the original.
@@ -20,7 +22,8 @@
 -- - puts back the attachments of machine agents and the removed setting.
 -- - turns vector search off when a type uses another model than before the
 --   upgrade. Else the older release would embed each text again, for a
---   price. Vectors that the newer release deleted do not come back.
+--   price. A vector search that only the upgrade turned off goes on again.
+--   Vectors that the newer release deleted do not come back.
 -- - drops the new columns, the backup table and the row of the migration,
 --   so a later upgrade runs it again.
 
@@ -41,6 +44,21 @@ WHERE b.tbl = 'split';
 INSERT OR IGNORE INTO kst_back (new_id, old_id) VALUES
     ('00000000000000000000000000000a02', '00000000000000000000000000000a01');
 
+-- The agents whose current definition names a copy and its original. Their
+-- rules and records keep the copy too.
+CREATE TEMP TABLE kst_both AS
+SELECT DISTINCT a.id AS agent_id, x.new_id AS new_id
+FROM agents AS a
+JOIN agent_versions AS v
+    ON v.agent_id = a.id AND v.version = a.current_version
+JOIN json_each(v.definition, '$.knowledge') AS k
+JOIN kst_back AS x ON x.new_id = json_extract(k.value, '$.store_id')
+WHERE k.type = 'object' AND EXISTS (
+    SELECT 1 FROM json_each(v.definition, '$.knowledge') AS o
+    WHERE o.type = 'object'
+        AND json_extract(o.value, '$.store_id') = x.old_id
+);
+
 CREATE TEMP TABLE kst_edit (
     tbl TEXT NOT NULL,
     rid INTEGER NOT NULL,
@@ -59,25 +77,41 @@ FROM (
     FROM agent_versions AS v
     JOIN json_each(v.definition, '$.knowledge') AS k
     JOIN kst_back AS x ON x.new_id = json_extract(k.value, '$.store_id')
-    WHERE k.type = 'object'
+    WHERE k.type = 'object' AND NOT EXISTS (
+        SELECT 1 FROM json_each(v.definition, '$.knowledge') AS o
+        WHERE o.type = 'object'
+            AND json_extract(o.value, '$.store_id') = x.old_id
+    )
     UNION ALL
     SELECT DISTINCT 'agents', a.rowid, x.new_id, x.old_id
     FROM agents AS a
     JOIN json_each(a.builtin_definition, '$.knowledge') AS k
     JOIN kst_back AS x ON x.new_id = json_extract(k.value, '$.store_id')
     WHERE a.builtin_definition IS NOT NULL AND k.type = 'object'
+        AND NOT EXISTS (
+            SELECT 1 FROM json_each(a.builtin_definition, '$.knowledge') AS o
+            WHERE o.type = 'object'
+                AND json_extract(o.value, '$.store_id') = x.old_id
+        )
     UNION ALL
     SELECT DISTINCT 'rule_versions', v.rowid, x.new_id, x.old_id
     FROM rule_versions AS v
+    JOIN rules AS r ON r.id = v.rule_id
     JOIN json_tree(v.spec) AS k
     JOIN kst_back AS x ON x.new_id = k.atom
-    WHERE k.type = 'text'
+    WHERE k.type = 'text' AND NOT EXISTS (
+        SELECT 1 FROM kst_both AS b
+        WHERE b.agent_id = r.agent_id AND b.new_id = x.new_id
+    )
     UNION ALL
     SELECT DISTINCT 'pipeline_versions', v.rowid, x.new_id, x.old_id
     FROM pipeline_versions AS v
     JOIN json_tree(v.config) AS k
     JOIN kst_back AS x ON x.new_id = k.atom
-    WHERE k.type = 'text'
+    WHERE k.type = 'text' AND NOT EXISTS (
+        SELECT 1 FROM kst_both AS b
+        WHERE b.agent_id = v.agent_id AND b.new_id = x.new_id
+    )
 ) AS f;
 
 CREATE TEMP TABLE kst_text (
@@ -128,6 +162,90 @@ WHERE t.tbl = 'rule_versions' AND t.rid = rule_versions.rowid;
 UPDATE pipeline_versions SET config = t.text
 FROM kst_text AS t
 WHERE t.tbl = 'pipeline_versions' AND t.rid = pipeline_versions.rowid;
+
+-- The context of an invocation record: the key of a value is the JSON text of
+-- a context item, so the JSON text of the key holds the store ID. Only the
+-- keys of store files change. In a JSON string each quote has a backslash,
+-- so the search text matches no part of a value.
+CREATE TEMP TABLE kst_record (
+    rid INTEGER NOT NULL,
+    n INTEGER NOT NULL,
+    before TEXT NOT NULL,
+    after TEXT NOT NULL,
+    PRIMARY KEY (rid, n)
+);
+
+INSERT INTO kst_record (rid, n, before, after)
+SELECT r.rowid, ROW_NUMBER() OVER (PARTITION BY r.rowid ORDER BY k.id),
+    json_quote(k.key) || ': ',
+    json_quote(replace(k.key, '"store_id": "' || x.new_id || '"',
+        '"store_id": "' || x.old_id || '"')) || ': '
+FROM invocation_records AS r
+JOIN agents AS a ON a.id = r.agent_id AND a.kind = 'pipeline'
+CROSS JOIN json_each(
+    CASE WHEN json_valid(r.context) THEN r.context END
+) AS k
+JOIN kst_back AS x ON x.new_id = CASE
+    WHEN json_valid(k.key) AND json_extract(k.key, '$.type') = 'store_file'
+        THEN json_extract(k.key, '$.store_id')
+END
+WHERE instr(r.context, 'store_file') > 0 AND NOT EXISTS (
+    SELECT 1 FROM kst_both AS b
+    WHERE b.agent_id = a.id AND b.new_id = x.new_id
+);
+
+UPDATE invocation_records SET context = (
+    WITH RECURSIVE step (n, text) AS (
+        SELECT 0, invocation_records.context
+        UNION ALL
+        SELECT e.n, replace(s.text, e.before, e.after)
+        FROM step AS s JOIN kst_record AS e
+            ON e.rid = invocation_records.rowid AND e.n = s.n + 1
+    )
+    SELECT text FROM step ORDER BY n DESC LIMIT 1
+)
+WHERE rowid IN (SELECT rid FROM kst_record);
+
+-- The arguments of a tool call: the field store_id at each depth, and the
+-- elements of store_ids (SQLite puts quotes around this key in a path). A
+-- call of an HA tool names no store.
+CREATE TEMP TABLE kst_call (
+    rid INTEGER NOT NULL,
+    n INTEGER NOT NULL,
+    path TEXT NOT NULL,
+    id TEXT NOT NULL,
+    PRIMARY KEY (rid, n)
+);
+
+INSERT INTO kst_call (rid, n, path, id)
+SELECT c.rowid, ROW_NUMBER() OVER (PARTITION BY c.rowid ORDER BY k.id),
+    k.fullkey, x.old_id
+FROM turn_tool_calls AS c
+JOIN turns AS t ON t.id = c.turn_id
+JOIN agents AS a ON a.id = t.agent_id AND a.kind = 'pipeline'
+CROSS JOIN json_tree(
+    CASE WHEN json_valid(c.arguments) THEN c.arguments END
+) AS k
+JOIN kst_back AS x ON x.new_id = k.atom
+WHERE instr(c.arguments, 'store_id') > 0 AND c.tool NOT LIKE 'ha.%'
+    AND k.type = 'text'
+    AND (k.key = 'store_id' OR k.path GLOB '*."store_ids"'
+        OR k.path GLOB '*.store_ids') AND NOT EXISTS (
+    SELECT 1 FROM kst_both AS b
+    WHERE b.agent_id = a.id AND b.new_id = x.new_id
+);
+
+UPDATE turn_tool_calls SET arguments = (
+    WITH RECURSIVE step (n, text) AS (
+        SELECT 0, turn_tool_calls.arguments
+        UNION ALL
+        SELECT e.n, json_replace(s.text, e.path, e.id)
+        FROM step AS s JOIN kst_call AS e
+            ON e.rid = turn_tool_calls.rowid AND e.n = s.n + 1
+    )
+    SELECT text FROM step ORDER BY n DESC LIMIT 1
+)
+WHERE rowid IN (SELECT rid FROM kst_call);
 
 -- The private store of a pipeline agent: the original takes the flag back.
 CREATE TEMP TABLE kst_private AS
@@ -197,13 +315,22 @@ WHERE EXISTS (
         AND t.value IS NOT (
             SELECT value FROM knowledge_settings WHERE key = 'embedding_model'
         )
+        AND NOT EXISTS (
+            SELECT 1 FROM knowledge_store_types_backup AS b
+            WHERE b.tbl = 'knowledge_settings' AND b.row_key = t.key
+                AND b.new = t.value
+        )
 );
 
 DELETE FROM knowledge_settings
 WHERE key IN ('pipeline.embedding_model', 'code.embedding_model',
-    'pipeline.embedded_model', 'code.embedded_model');
+    'pipeline.embedded_model', 'code.embedded_model',
+    'pipeline.kept_models', 'code.kept_models');
 
 DROP TABLE kst_back;
+DROP TABLE kst_both;
+DROP TABLE kst_record;
+DROP TABLE kst_call;
 DROP TABLE kst_edit;
 DROP TABLE kst_text;
 DROP TABLE kst_private;

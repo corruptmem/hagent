@@ -12,14 +12,18 @@
 -- 3. splits each store that live agents of both types use, and the
 --    reference store. The store keeps its ID and becomes the store of the
 --    code agents, because their code can hold the ID. The pipeline agents
---    get a copy with a new ID (copy_of names the original). The copied
---    passages have the same content hashes, so they need no new vector.
+--    get a copy with a new ID (copy_of names the original; the reference
+--    stores have none, because the app writes both). The copied passages
+--    have the same content hashes, so they need no new vector.
 -- 4. puts the new IDs into the definitions, rules and pipelines of the
---    pipeline agents.
+--    pipeline agents, and into their records: a backtest finds the past
+--    content of a store file by the store ID.
 -- 5. removes the attachments of machine agents: nothing reads them.
 -- 6. gives each type the current embedding model (knowledge_settings).
 -- 7. removes the setting no_agent_daily_budget_usd. A call of no agent now
---    names its type in provider_calls.harness.
+--    names its type in provider_calls.harness. With the value 0 the operator
+--    allowed none of these calls, and most of them are embeddings: then the
+--    vector search of both types goes off. The vectors stay.
 --
 -- knowledge_store_types_backup holds what the revert file
 -- storage/revert/20261210211643_knowledge_store_types.sql cannot compute:
@@ -28,6 +32,7 @@
 -- - tbl 'agent_versions' and 'agents': the attachments of a machine agent.
 --   row_key is the JSON array of the primary key.
 -- - tbl 'app_settings': a removed setting. new is its updated_at.
+-- - tbl 'knowledge_settings': a vector search that this file turned off.
 --
 -- The cost: each statement reads a table at most once. Only the copies
 -- write passages. The runner applies the file in one transaction.
@@ -131,7 +136,7 @@ SELECT 'split', new_id, old_id FROM kst_split;
 INSERT INTO knowledge_stores (id, name, description, owner_agent_id, private,
     created_at, size_limit, updated_at, builtin, agent_kind, copy_of)
 SELECT x.new_id, s.name, s.description, NULL, 0, s.created_at, s.size_limit,
-    s.updated_at, s.builtin, 'pipeline', s.id
+    s.updated_at, s.builtin, 'pipeline', CASE WHEN s.builtin = 0 THEN s.id END
 FROM kst_split AS x JOIN knowledge_stores AS s ON s.id = x.old_id;
 
 -- The private store of a pipeline agent: the copy takes over the flag.
@@ -275,6 +280,84 @@ UPDATE pipeline_versions SET config = t.text
 FROM kst_text AS t
 WHERE t.tbl = 'pipeline_versions' AND t.rid = pipeline_versions.rowid;
 
+-- The context of an invocation record: the key of a value is the JSON text of
+-- a context item, so the JSON text of the key holds the store ID. Only the
+-- keys of store files change. In a JSON string each quote has a backslash,
+-- so the search text matches no part of a value.
+CREATE TEMP TABLE kst_record (
+    rid INTEGER NOT NULL,
+    n INTEGER NOT NULL,
+    before TEXT NOT NULL,
+    after TEXT NOT NULL,
+    PRIMARY KEY (rid, n)
+);
+
+INSERT INTO kst_record (rid, n, before, after)
+SELECT r.rowid, ROW_NUMBER() OVER (PARTITION BY r.rowid ORDER BY k.id),
+    json_quote(k.key) || ': ',
+    json_quote(replace(k.key, '"store_id": "' || x.old_id || '"',
+        '"store_id": "' || x.new_id || '"')) || ': '
+FROM invocation_records AS r
+JOIN agents AS a ON a.id = r.agent_id AND a.kind = 'pipeline'
+CROSS JOIN json_each(
+    CASE WHEN json_valid(r.context) THEN r.context END
+) AS k
+JOIN kst_split AS x ON x.old_id = CASE
+    WHEN json_valid(k.key) AND json_extract(k.key, '$.type') = 'store_file'
+        THEN json_extract(k.key, '$.store_id')
+END
+WHERE instr(r.context, 'store_file') > 0;
+
+UPDATE invocation_records SET context = (
+    WITH RECURSIVE step (n, text) AS (
+        SELECT 0, invocation_records.context
+        UNION ALL
+        SELECT e.n, replace(s.text, e.before, e.after)
+        FROM step AS s JOIN kst_record AS e
+            ON e.rid = invocation_records.rowid AND e.n = s.n + 1
+    )
+    SELECT text FROM step ORDER BY n DESC LIMIT 1
+)
+WHERE rowid IN (SELECT rid FROM kst_record);
+
+-- The arguments of a tool call: the field store_id at each depth, and the
+-- elements of store_ids (SQLite puts quotes around this key in a path). A
+-- call of an HA tool names no store.
+CREATE TEMP TABLE kst_call (
+    rid INTEGER NOT NULL,
+    n INTEGER NOT NULL,
+    path TEXT NOT NULL,
+    id TEXT NOT NULL,
+    PRIMARY KEY (rid, n)
+);
+
+INSERT INTO kst_call (rid, n, path, id)
+SELECT c.rowid, ROW_NUMBER() OVER (PARTITION BY c.rowid ORDER BY k.id),
+    k.fullkey, x.new_id
+FROM turn_tool_calls AS c
+JOIN turns AS t ON t.id = c.turn_id
+JOIN agents AS a ON a.id = t.agent_id AND a.kind = 'pipeline'
+CROSS JOIN json_tree(
+    CASE WHEN json_valid(c.arguments) THEN c.arguments END
+) AS k
+JOIN kst_split AS x ON x.old_id = k.atom
+WHERE instr(c.arguments, 'store_id') > 0 AND c.tool NOT LIKE 'ha.%'
+    AND k.type = 'text'
+    AND (k.key = 'store_id' OR k.path GLOB '*."store_ids"'
+        OR k.path GLOB '*.store_ids');
+
+UPDATE turn_tool_calls SET arguments = (
+    WITH RECURSIVE step (n, text) AS (
+        SELECT 0, turn_tool_calls.arguments
+        UNION ALL
+        SELECT e.n, json_replace(s.text, e.path, e.id)
+        FROM step AS s JOIN kst_call AS e
+            ON e.rid = turn_tool_calls.rowid AND e.n = s.n + 1
+    )
+    SELECT text FROM step ORDER BY n DESC LIMIT 1
+)
+WHERE rowid IN (SELECT rid FROM kst_call);
+
 -- ------------------------------------- the attachments of machine agents
 
 INSERT INTO knowledge_store_types_backup (tbl, row_key, old)
@@ -333,8 +416,25 @@ WHERE key = 'no_agent_daily_budget_usd';
 
 DELETE FROM app_settings WHERE key = 'no_agent_daily_budget_usd';
 
+INSERT INTO knowledge_store_types_backup (tbl, row_key, old, new)
+SELECT 'knowledge_settings', k.kind || '.embedding_model',
+    COALESCE(s.value, ''), 'null'
+FROM (SELECT 'pipeline' AS kind UNION ALL SELECT 'code') AS k
+JOIN knowledge_store_types_backup AS b
+    ON b.tbl = 'app_settings' AND b.row_key = 'no_agent_daily_budget_usd'
+    AND json_type(b.old) IN ('integer', 'real')
+    AND CAST(b.old AS REAL) <= 0
+LEFT JOIN knowledge_settings AS s ON s.key = 'embedding_model'
+WHERE s.value IS NOT 'null';
+
+INSERT OR REPLACE INTO knowledge_settings (key, value)
+SELECT row_key, new FROM knowledge_store_types_backup
+WHERE tbl = 'knowledge_settings';
+
 DROP TABLE kst_named;
 DROP TABLE kst_type;
 DROP TABLE kst_split;
 DROP TABLE kst_edit;
 DROP TABLE kst_text;
+DROP TABLE kst_record;
+DROP TABLE kst_call;

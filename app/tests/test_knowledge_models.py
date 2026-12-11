@@ -254,6 +254,129 @@ async def test_a_history_search_uses_the_model_of_the_read_agent(
     assert k.embeddings.calls == [(OTHER.model, ("boiler",), reader.id)]
 
 
+# ------------------------------------------- a change that does not go well
+
+
+async def test_an_agent_with_no_budget_does_not_stop_the_change(
+    k: KnowledgeEnv,
+) -> None:
+    """The search finds new text after the change. The text of the agent
+    waits for its budget, and the type does not pay for it (S3)."""
+    agent = await k.agent("Spent")
+    sid = await _file(k, "pipeline", "The roof is red.")
+    await k.rows("UPDATE search_passages SET charge_agent_id = ?", agent.id)
+    await k.idle()
+    k.embeddings.over_budget = {agent.id}
+    await _put(k, "pipeline", embedding=OTHER.to_data(), confirm=True)
+    await k.idle()
+    assert k.embedder().search_model == OTHER
+    await k.service.put_file(sid, "b.md", "The furnace is green.", None)
+    await k.idle()
+    result = await k.service.search_stores([sid], "boiler", 5, kind="pipeline")
+    assert [(h.text, h.matched) for h in result.hits] == [
+        ("The furnace is green.", ("vector",))
+    ]
+    _, body = await k.request("GET", "/api/knowledge/status?kind=pipeline")
+    assert body["budget_skipped_agents"] == [agent.id]
+    assert body["pending_embeddings"] > 0
+    red = [c for c in k.embeddings.calls if "The roof is red." in c[1]]
+    assert OTHER.model not in {model for model, _, _ in red}
+    # The agent has budget again.
+    k.embeddings.over_budget = set()
+    await wait_until(lambda: k.embedder().budget_skipped == ())
+    [last] = [
+        c
+        for c in k.embeddings.calls
+        if c[0] == OTHER.model and "The roof is red." in c[1]
+    ]
+    assert last[2] == agent.id
+
+
+async def test_an_error_of_the_new_model_does_not_change_the_search_mode(
+    k: KnowledgeEnv, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The status names the mode of the search and the error of the queue
+    (S4)."""
+    sid = await _file(k, "pipeline", "The furnace is green.")
+    await k.idle()
+    embed = k.embeddings.embed
+
+    async def only_the_old_model(provider: Any, model: str, *a: Any, **kw: Any) -> Any:
+        if model == OTHER.model:
+            msg = "the new model is down"
+            raise RuntimeError(msg)
+        return await embed(provider, model, *a, **kw)
+
+    monkeypatch.setattr(k.embeddings, "embed", only_the_old_model)
+    await _put(k, "pipeline", embedding=OTHER.to_data(), confirm=True)
+    await k.idle()
+    _, body = await k.request("GET", "/api/knowledge/status?kind=pipeline")
+    result = await k.service.search_stores([sid], "boiler", 5, kind="pipeline")
+    assert (body["search_mode"], body["fallback_reason"]) == ("hybrid", None)
+    assert body["search_mode"] == result.mode
+    assert body["last_error"] == "the new model is down"
+
+
+async def test_off_in_a_change_keeps_the_paid_vectors(tmp_path: Path) -> None:
+    """The vectors of the new model stay, also after a restart. They go when
+    the index of another model is complete (S5)."""
+    third = EmbeddingModel("openai", "text-embedding-3-large", 32)
+    async with knowledge_env(tmp_path, model=MODEL) as k:
+        await _file(k, "pipeline", "The pump is green.")
+        sid = await _file(k, "pipeline", "The roof is red.", name="more")
+        await k.idle()
+        # One text has a paid vector of the new model, and one waits.
+        await k.rows(
+            "INSERT INTO search_embeddings SELECT content_hash, ?, dims, vector, "
+            "created_at FROM search_embeddings WHERE content_hash IN "
+            "(SELECT content_hash FROM search_passages WHERE store_id <> ?)",
+            OTHER.key,
+            sid,
+        )
+        k.embeddings.fail = True
+        await _put(k, "pipeline", embedding=OTHER.to_data(), confirm=True)
+        await k.idle()
+        assert (await _put(k, "pipeline", embedding=None))[0] == 200
+        k.embeddings.fail = False
+        # The queue of the other type deletes what no type keeps.
+        await _file(k, "code", "The door is blue.")
+        await k.idle()
+        assert await _models(k) == {MODEL.key, OTHER.key}
+    async with knowledge_env(tmp_path) as k:
+        await _file(k, "code", "The wall is grey.", name="wall")
+        await k.idle()
+        assert await _models(k) == {MODEL.key, OTHER.key}
+        await _put(k, "code", embedding=third.to_data(), confirm=True)
+        await k.idle()
+        assert await _models(k) == {MODEL.key, OTHER.key, third.key}
+        await _put(k, "pipeline", embedding=third.to_data(), confirm=True)
+        await k.idle()
+        assert await _models(k) == {third.key}
+
+
+async def test_a_failed_try_makes_the_next_wait_longer(tmp_path: Path) -> None:
+    """A bad response costs money at each try (N2)."""
+    async with knowledge_env(
+        tmp_path, model=MODEL, options={"embed_retry_seconds": 60.0}
+    ) as k:
+        embedder = k.embedder()
+        waits = []
+        for embedder._failures in (0, 1, 2, 3, 10, 5000):
+            waits.append(embedder._wait_seconds())
+        assert waits == [60, 120, 240, 480, 3600, 3600]
+        embedder._failures = 0
+        k.embeddings.fail = True
+        await _file(k, "pipeline", "The pump is green.")
+        await k.idle()
+        assert embedder._failures == 1
+        # A change of the settings ends the wait.
+        k.embeddings.fail = False
+        k.hub.publish("settings", "updated", "settings")
+        await k.idle()
+        assert (embedder._failures, embedder.last_error) == (0, None)
+        assert "The pump is green." in k.embeddings.embedded_texts()
+
+
 # ------------------------------------------------------------ the estimate
 
 
@@ -348,10 +471,6 @@ async def test_a_store_move_needs_a_confirmed_estimate(k: KnowledgeEnv) -> None:
     status, body = await k.request("PATCH", path, {"agent_kind": "code"})
     assert (status, body["error"]["code"]) == (409, "reindex_confirm_required")
     assert body["error"]["details"]["texts"] == 1
-    status, body = await k.request(
-        "PATCH", path, {"agent_kind": "code", "name": "x", "confirm": True}
-    )
-    assert status == 400
     k.embeddings.calls.clear()
     status, body = await k.request(
         "PATCH", path, {"agent_kind": "code", "confirm": True}
@@ -366,3 +485,41 @@ async def test_a_store_move_needs_a_confirmed_estimate(k: KnowledgeEnv) -> None:
     await k.idle()
     status, body = await k.request("PATCH", path, {"agent_kind": "pipeline"})
     assert (status, body["agent_kind"]) == (200, "pipeline")
+
+
+async def test_one_request_moves_and_changes_a_store(k: KnowledgeEnv) -> None:
+    """A refusal changes nothing, and it comes before the question about the
+    cost (S6)."""
+    sid = await _file(k, "pipeline", "The pump is green.")
+    await k.service.create_store("notes", "", None, kind="code")
+    await k.service.create_store("taken", "", None, kind="code")
+    await k.set_model(OTHER, "code")
+    await k.idle()
+    k.embeddings.calls.clear()
+    path = f"/api/knowledge/stores/{sid}"
+    before = await k.service.store(sid)
+    for body, code in (
+        ({"name": "taken", "confirm": True}, "name_conflict"),
+        ({"name": "taken"}, "name_conflict"),
+        # The old name is in use in the other type.
+        ({"description": "x", "confirm": True}, "name_conflict"),
+        ({"name": "free", "size_limit": 1000}, "reindex_confirm_required"),
+    ):
+        status, error = await k.request("PATCH", path, {"agent_kind": "code", **body})
+        assert (status, error["error"]["code"]) == (409, code), body
+        assert await k.service.store(sid) == before
+    assert k.embeddings.calls == []
+    status, after = await k.request(
+        "PATCH",
+        path,
+        {
+            "agent_kind": "code",
+            "name": "free",
+            "description": "x",
+            "size_limit": 2000,
+            "confirm": True,
+        },
+    )
+    assert status == 200
+    changed = {key for key in after if after[key] != before[key]}
+    assert changed == {"agent_kind", "name", "description", "size_limit", "updated_at"}

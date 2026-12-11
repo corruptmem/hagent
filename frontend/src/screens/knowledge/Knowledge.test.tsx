@@ -414,16 +414,51 @@ describe("store view", () => {
     expect(dialog).toHaveTextContent("$0.50");
     expect(within(dialog).queryByRole("note")).toBeNull();
     // Nothing is saved before the confirmation, not even the name.
-    expect(patches()).toEqual([{ agent_kind: "code", confirm: false }]);
+    expect(patches()).toEqual([
+      { name: "heating2", agent_kind: "code", confirm: false },
+    ]);
     await userEvent.click(
       within(dialog).getByRole("button", { name: "Make the vectors" }),
     );
     await waitFor(() => {
       expect(patches().slice(1)).toEqual([
-        { agent_kind: "code", confirm: true },
-        { name: "heating2" },
+        { name: "heating2", agent_kind: "code", confirm: true },
       ]);
     });
+  });
+
+  it("shows a name conflict of a move and saves nothing else", async () => {
+    const api = knowledgeApi((call) => {
+      if (call.path !== BASE) return undefined;
+      if (call.method === "GET") return ok(makeStore({ attached: [] }));
+      return {
+        status: 409,
+        body: {
+          error: {
+            code: "name_conflict",
+            message: "a store with this name exists",
+          },
+        },
+      };
+    });
+    await openStore();
+    const form = screen.getByRole("form", { name: "Store settings" });
+    await userEvent.selectOptions(
+      within(form).getByLabelText("Agent type"),
+      "code",
+    );
+    await userEvent.type(within(form).getByLabelText("Name"), "2");
+    await userEvent.click(
+      within(form).getByRole("button", { name: "Save store" }),
+    );
+    expect(
+      await within(form).findByText(/a store with this name exists/),
+    ).toHaveAttribute("role", "alert");
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(api.calls.filter((c) => c.method === "PATCH")).toHaveLength(1);
+    // The choices of the operator stay in the form.
+    expect(within(form).getByLabelText("Agent type")).toHaveValue("code");
+    expect(within(form).getByLabelText("Name")).toHaveValue("heating2");
   });
 
   it("keeps the type of a store that agents attach", async () => {

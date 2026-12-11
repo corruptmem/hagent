@@ -5514,17 +5514,18 @@ not depend on case), 422 `invalid_name`, 422 `invalid_size_limit`.
 
 - `GET api/knowledge/stores/{store_id}` returns the store.
 - `PATCH api/knowledge/stores/{store_id}` with any of `name`,
-  `description` and `size_limit`. It returns the store. A size limit below
-  the current size fails with 409 `size_limit`.
-- `PATCH api/knowledge/stores/{store_id}` with
-  `{"agent_kind": "pipeline", "confirm": true}` gives the store to another
-  type. The body holds no other field. It fails with 409 `store_in_use`
-  while a live agent attaches the store, or while the store is the private
-  store of a live agent. It fails with 409 `name_conflict` when the other
-  type has a store with this name. When texts of the store have no vector of
-  the embedding model of that type, it fails with 409
-  `reindex_confirm_required` until `confirm` is true. `details` is then the
-  estimate (see "Embedding model of an agent type").
+  `description`, `size_limit` and `agent_kind`. It returns the store. One
+  request is one change: when the app refuses a field, it saves no field. A
+  size limit below the current size fails with 409 `size_limit`. A name that
+  the type of the store has already fails with 409 `name_conflict`.
+
+  `agent_kind` gives the store to another type. `name_conflict` then looks at
+  the stores of the new type. The request fails with 409 `store_in_use` while
+  a live agent attaches the store, or while the store is the private store of
+  a live agent. When texts of the store have no vector of the embedding model
+  of the new type, it fails with 409 `reindex_confirm_required` until
+  `"confirm": true` is in the body. `details` is then the estimate (see
+  "Embedding model of an agent type"). The app checks the other fields first.
 - `DELETE api/knowledge/stores/{store_id}` deletes the store, its items,
   their history and their index entries. It returns
   `{"deleted": "<store ID>"}`. It fails with 409 `store_in_use` while a
@@ -5773,6 +5774,10 @@ of one agent type. With no `kind`, it fails with 400 `kind_required`.
 `embedding` is the chosen model, or `null` when vector search is off.
 `search_embedding` is the model that the search uses. After a change of the
 model, it stays the old model until each text has a vector of the new one.
+A text of an agent in `budget_skipped_agents` does not count for this.
+`search_mode` and `fallback_reason` are about the model that the search uses.
+`last_error` is the last error of the queue, also when the search still works
+with the old model. It is `null` after a batch that worked.
 `pending_embeddings` is the number of texts of the type that wait for a
 vector: the texts of its stores, the history of its agents and, while the
 type has a live agent, the entity catalogue and its reference store.
@@ -5780,7 +5785,13 @@ type has a live agent, the entity catalogue and its reference store.
 embeddings of their text. The app embeds the other texts of the type first,
 and tries these agents again later. This does not change `search_mode`. A
 spent budget, a missing key or a provider error of one type does not stop
-the other type.
+the other type. A slow provider call of one type can delay the other type
+when both use the same model: the second queue waits for the call, so that
+the app does not pay two times for an equal text. The delay of one call ends
+at the HTTP timeout of 60 seconds.
+After a failed try, the queue waits `embed_retry_seconds`. Each more failed
+try makes the wait two times longer, up to one hour. A change of the settings
+or of the model ends the wait.
 `entity_catalog` is the number of HA entities in the search index.
 
 ### Skills
@@ -6181,7 +6192,8 @@ and a `manage` tool cannot start a paid index.
   "dimensions": 512}, "confirm": true}` selects the model. `provider` is
   `openai` or `openrouter`. `dimensions` is optional. Send
   `{"embedding": null}` to turn vector search off: the app keeps the
-  vectors. When texts need a vector of the new model, the route fails with
+  vectors of each model that you chose since the last complete index. It
+  deletes them when the index of another model is complete. When texts need a vector of the new model, the route fails with
   409 `reindex_confirm_required` until `confirm` is true. `details` is then
   the estimate. Embedding sends text to the provider: the UI must state this
   when the user selects a model (design section 13.3).

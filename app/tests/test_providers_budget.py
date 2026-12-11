@@ -814,7 +814,9 @@ async def test_a_refused_call_of_no_agent_does_not_hold_the_budget_of_its_type(
     assert await meter.spent_budgets("a1") == []
     assert await meter.installation_spent() == []
     async with meter.call(_type_spec("code"), MILLION_INPUT) as call:
-        call.complete(MILLION_INPUT)
+        call.complete(TokenUsage(input_tokens=3_000_000))
+    # The list names the spent type, also with no code agent (TASK-231.6).
+    assert [b.harness for b in await meter.installation_spent()] == ["code"]
 
 
 async def test_a_call_of_an_agent_records_no_type(providers_env: StartEnv) -> None:

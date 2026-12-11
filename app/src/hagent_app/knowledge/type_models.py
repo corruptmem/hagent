@@ -1,12 +1,14 @@
 """The embedding model of each agent type (TASK-231.6).
 
 Each agent type with knowledge stores has one ``Embedder`` (``embedder.py``)
-and two rows in ``knowledge_settings``:
+and these rows in ``knowledge_settings``:
 
 - ``<kind>.embedding_model``: the model that the operator chose, as JSON.
   ``null`` turns vector search off. With no row, the default of the options
   applies.
 - ``<kind>.embedded_model``: the key of the model in use.
+- ``<kind>.kept_models``: the keys of the models whose vectors stay, also
+  while vector search is off.
 
 Only the operator changes a model. A change can cost money, because each text
 of the type needs a vector of the new model. So the app first gives an
@@ -31,12 +33,14 @@ from hagent_app.knowledge.embedder import (
     EmbeddingModel,
     PendingText,
     in_use_setting,
+    kept_setting,
     parse_provider,
+    store_settings,
 )
 from hagent_app.knowledge.index import SearchIndex
 from hagent_app.providers.embeddings import EmbeddingClient
 from hagent_app.providers.errors import PriceUnknownError
-from hagent_app.storage import Database, transaction
+from hagent_app.storage import Database
 
 _LOG = logging.getLogger(__name__)
 
@@ -99,7 +103,8 @@ class TypeModels:
     async def start(self) -> None:
         """Set the stored model of each type, then start the embedders. Each
         model is set before the first embedder runs: it deletes the vectors
-        of the models that no type uses."""
+        of the models that no type keeps."""
+        await self._report_update()
         for kind, embedder in self.embedders.items():
             embedder.set_model(*await self._stored(kind))
         for embedder in self.embedders.values():
@@ -110,6 +115,34 @@ class TypeModels:
         for embedder in self.embedders.values():
             await embedder.stop()
 
+    def retry_now(self) -> None:
+        """End the wait of each embedder after a failed try: the operator
+        changed a key or a budget."""
+        for embedder in self.embedders.values():
+            embedder.retry_now()
+
+    async def _report_update(self) -> None:
+        """Log one time what the update to one model for each type did with
+        the removed setting ``no_agent_daily_budget_usd``."""
+        found = await self._db.run(_take_removed_budget)
+        if found is None:
+            return
+        budget, stopped = found
+        _LOG.warning(
+            "the update removed the setting no_agent_daily_budget_usd (value %s). "
+            "It no longer limits the embeddings of documents: they count in the "
+            "daily budget of each agent type",
+            budget,
+        )
+        if stopped:
+            _LOG.warning(
+                "the removed value allowed no embeddings of documents, so the "
+                "update turned vector search off for: %s. The vectors stay. To "
+                "turn it on, choose the model in Settings, on the Knowledge page "
+                "of the agent type",
+                ", ".join(stopped),
+            )
+
     def wake(self) -> None:
         """Tell each embedder that new passages wait."""
         for embedder in self.embedders.values():
@@ -117,13 +150,13 @@ class TypeModels:
 
     async def _stored(
         self, kind: str
-    ) -> tuple[EmbeddingModel | None, EmbeddingModel | None]:
-        """The chosen model and the model in use of a type."""
+    ) -> tuple[EmbeddingModel | None, EmbeddingModel | None, list[str]]:
+        """The chosen model, the model in use and the kept models of a type."""
 
         def read(conn: sqlite3.Connection) -> dict[str, str]:
             rows = conn.execute(
-                "SELECT key, value FROM knowledge_settings WHERE key IN (?, ?)",
-                (model_setting(kind), in_use_setting(kind)),
+                "SELECT key, value FROM knowledge_settings WHERE key IN (?, ?, ?)",
+                (model_setting(kind), in_use_setting(kind), kept_setting(kind)),
             )
             return {str(r[0]): str(r[1]) for r in rows}
 
@@ -135,7 +168,8 @@ class TypeModels:
                 in_use = EmbeddingModel.from_key(key)
             except ValueError:
                 _LOG.warning("cannot read the model in use of %s agents: %s", kind, key)
-        return self._default_model() if raw is None else _parse(raw), in_use
+        model = self._default_model() if raw is None else _parse(raw)
+        return model, in_use, json.loads(rows.get(kept_setting(kind), "[]"))
 
     def _default_model(self) -> EmbeddingModel | None:
         if not self._config.embedding_model:
@@ -149,17 +183,14 @@ class TypeModels:
     async def select(self, kind: str, model: EmbeddingModel | None) -> None:
         """Store and use the model of a type, with no check. ``change`` is
         the path of the operator."""
-        value = json.dumps(model.to_data() if model else None)
-
-        def write(conn: sqlite3.Connection) -> None:
-            with transaction(conn):
-                conn.execute(
-                    "INSERT INTO knowledge_settings (key, value) VALUES (?, ?) "
-                    "ON CONFLICT (key) DO UPDATE SET value = excluded.value",
-                    (model_setting(kind), value),
-                )
-
-        await self._db.run(write)
+        kept = self.embedders[kind].model_keys()
+        if model is not None:
+            kept.add(model.key)
+        rows = {
+            model_setting(kind): json.dumps(model.to_data() if model else None),
+            kept_setting(kind): json.dumps(sorted(kept)),
+        }
+        await self._db.run(lambda c: store_settings(c, rows))
         self.embedders[kind].set_model(model)
 
     async def change(
@@ -241,6 +272,25 @@ def _require_confirm(estimate: dict[str, Any], confirm: bool) -> None:
             f"{estimate['texts']} texts need a new vector; confirm the cost",
             estimate,
         )
+
+
+def _take_removed_budget(
+    conn: sqlite3.Connection,
+) -> tuple[str, list[str]] | None:
+    """The removed value and the types whose vector search the migration
+    turned off, the first time only. ``None`` when there was no value."""
+    row = conn.execute(
+        "UPDATE knowledge_store_types_backup SET tbl = 'app_settings_logged' "
+        "WHERE tbl = 'app_settings' AND row_key = 'no_agent_daily_budget_usd' "
+        "RETURNING old"
+    ).fetchone()
+    if row is None:
+        return None
+    stopped = conn.execute(
+        "SELECT row_key FROM knowledge_store_types_backup "
+        "WHERE tbl = 'knowledge_settings' ORDER BY row_key"
+    ).fetchall()
+    return str(row[0]), [str(r[0]).partition(".")[0] for r in stopped]
 
 
 def _parse(raw: str) -> EmbeddingModel | None:

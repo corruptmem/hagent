@@ -640,12 +640,19 @@ class Meter:
 
     async def installation_spent(self) -> list[SpentBudget]:
         """The spent budgets that are not the budget of one agent
-        (TASK-208.6): the budget of each harness that has an agent and of
+        (TASK-208.6): the budget of each harness that has an agent, of each
+        harness that paid for a call of no agent today (TASK-231.6), and of
         the default harness (a call of an agent ID with no agents row counts
         there). Empty when each of these budgets is free."""
+        day = self.today()
         kinds = await self._db.run(
             lambda c: {
-                str(row[0]) for row in c.execute("SELECT DISTINCT kind FROM agents")
+                str(row[0])
+                for row in c.execute(
+                    "SELECT kind FROM agents UNION SELECT harness FROM provider_calls "
+                    "WHERE budget_day = ? AND harness IS NOT NULL",
+                    (day,),
+                )
             }
         )
         payers = [harness_payer(k) for k in sorted(kinds | {DEFAULT_KIND})]

@@ -169,17 +169,10 @@ class KnowledgeApi:
         body = _object(await read_json(request))
         store_id = request.match_info["store_id"]
         kind = _opt_str(body, "agent_kind")
-        if kind is not None:
-            # Alone, so that a refused change leaves the store as it was.
-            if body.keys() - {"agent_kind", "confirm"}:
-                raise ApiError(400, "invalid_body", "change the agent_kind alone")
-            return json_response(
-                await self._component.change_store_kind(
-                    store_id, check_kind(kind), confirm=_confirm(body)
-                )
-            )
-        store = await self._service().update_store(
+        store = await self._component.change_store(
             store_id,
+            kind=None if kind is None else check_kind(kind),
+            confirm=_confirm(body),
             name=_opt_str(body, "name"),
             description=_opt_str(body, "description"),
             size_limit=_opt_int(body, "size_limit"),

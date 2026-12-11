@@ -148,3 +148,21 @@ async def test_reset_errors(api: Api) -> None:
     assert (status, data["error"]["code"]) == (409, "version_conflict")
     status, data = await api.call("POST", f"/api/agents/{'f' * 32}/reset", {})
     assert (status, data["error"]["code"]) == (404, "agent_not_found")
+
+
+async def test_reset_refuses_a_store_of_another_type(api: Api) -> None:
+    """The stored definition can name a store that changed its type
+    (TASK-231.6)."""
+    agent = await _changed_agent(api)
+    await api.ctx.db.run(
+        lambda c: c.execute(
+            "UPDATE knowledge_stores SET agent_kind = 'code' WHERE id = ?",
+            (SHARED_STORE,),
+        )
+    )
+    url = f"/api/agents/{agent['id']}"
+    status, data = await api.call("POST", f"{url}/reset", {})
+    assert status == 422, data
+    assert "store_type" in {d["type"] for d in data["error"]["details"]}
+    _, now = await api.call("GET", url)
+    assert now["version"] == agent["version"]

@@ -8,13 +8,18 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import os
+import sqlite3
 import time
 from pathlib import Path
 from typing import Any
 
 import pytest
 from hagent_app.agents import store
+from hagent_app.pipeline.backtest.evaluate import _read_matcher
+from hagent_app.pipeline.backtest.records import item_key
+from hagent_app.pipeline.rules.spec import StoreFileItem
 from hagent_app.storage import connect, migrate
 from hagent_app.storage.migrate import MigrationError, default_source
 from helpers.agents import definition, old_agent
@@ -32,6 +37,10 @@ KEY = "openai:text-embedding-3-small:32"
 
 def sid(char: str) -> str:
     return char * 32
+
+
+def file_item(store_id: str, path: str = 'notes/é "a".md') -> StoreFileItem:
+    return StoreFileItem(type="store_file", name="f", store_id=store_id, path=path)
 
 
 class Old:
@@ -120,6 +129,72 @@ class Old:
             "vector, created_at) VALUES (?, ?, 32, x'00', ?)",
             [(h, KEY, NOW) for h in hashes],
         )
+
+    def rule(self, agent_id: str, *stores: str) -> None:
+        """A rule with one store file of each store."""
+        rule_id = f"r-{agent_id}"
+        self.conn.execute(
+            "INSERT INTO rules (id, agent_id, position, state, current_version, "
+            "latest_version, created_at, updated_at) VALUES (?, ?, 1, 'active', 1, "
+            "1, ?, ?)",
+            (rule_id, agent_id, NOW, NOW),
+        )
+        spec = {"context": [file_item(s).model_dump(mode="json") for s in stores]}
+        self.conn.execute(
+            "INSERT INTO rule_versions (rule_id, version, spec, created_at) "
+            "VALUES (?, 1, ?, ?)",
+            (rule_id, json.dumps(spec), NOW),
+        )
+
+    def record(self, agent_id: str, name: str, context: dict[str, Any]) -> None:
+        """The record of one invocation, as ``Recorder.finish`` writes it."""
+        self.conn.execute(
+            "INSERT INTO invocation_records (invocation_id, agent_id, source_key, "
+            "created_at, inputs, states, context) VALUES (?, ?, 's', ?, '{}', '{}', ?)",
+            (name, agent_id, NOW, json.dumps(context, ensure_ascii=False)),
+        )
+
+    def turn(self, agent_id: str, name: str, *calls: tuple[str, Any]) -> None:
+        """A turn with tool calls, as ``history.add_tool_call`` writes them."""
+        self.conn.execute(
+            "INSERT INTO turns (id, agent_id, agent_version, source, source_key, "
+            "dry_run, started_at, status, input, instructions_sha256, prompt) "
+            "VALUES (?, ?, 1, 's', 's', 0, ?, 'ok', '{}', '', '')",
+            (name, agent_id, NOW),
+        )
+        self.conn.executemany(
+            "INSERT INTO turn_tool_calls (turn_id, seq, created_at, tool, "
+            "arguments, ok, result, result_chars, cut) "
+            "VALUES (?, ?, ?, ?, ?, 1, '{}', 2, 0)",
+            [
+                (name, n, NOW, tool, json.dumps(args, sort_keys=True))
+                for n, (tool, args) in enumerate(calls)
+            ],
+        )
+
+    def context(self, name: str) -> dict[str, Any]:
+        raw = self.one(
+            "SELECT context FROM invocation_records WHERE invocation_id = ?", name
+        )
+        return dict(json.loads(raw))
+
+    def arguments(self, name: str) -> list[Any]:
+        rows = self.conn.execute(
+            "SELECT arguments FROM turn_tool_calls WHERE turn_id = ? ORDER BY seq",
+            (name,),
+        )
+        return [json.loads(r[0]) for r in rows]
+
+    def budget(self, value: str) -> None:
+        self.conn.execute(
+            "INSERT INTO app_settings (key, value, updated_at) VALUES "
+            "('no_agent_daily_budget_usd', ?, ?)",
+            (value, NOW),
+        )
+
+    def settings(self) -> dict[str, str]:
+        rows = self.conn.execute("SELECT key, value FROM knowledge_settings")
+        return {r[0]: r[1] for r in rows}
 
     def model(self, value: Any) -> None:
         self.conn.execute(
@@ -302,6 +377,8 @@ def test_the_reference_store_has_one_for_each_type(old: Old) -> None:
     assert old.kinds() == {REFERENCE: "code", REFERENCE_PIPELINE: "pipeline"}
     assert old.attached(pipe)[-1] == [REFERENCE_PIPELINE]
     assert old.attached(code)[-1] == [REFERENCE]
+    # The app writes both, so the second one is no copied store (N5).
+    assert not old.one("SELECT COUNT(*) FROM knowledge_stores WHERE copy_of NOT NULL")
 
 
 def test_a_machine_agent_loses_its_attachments(old: Old) -> None:
@@ -337,7 +414,8 @@ def test_each_type_gets_the_current_model(old: Old, chosen: Any) -> None:
 
 async def test_the_first_start_makes_no_embedding_call(tmp_path: Path) -> None:
     """Both types use the vectors that the older release made, also for the
-    copy of a store. Only the entity catalogue of the test home is new."""
+    copy of a store. The entity catalogue of the test home is new, and the
+    reference stores are of this release. Each other text is a fault."""
     old = Old(tmp_path, "hagent.db")
     old.store(sid("1"), "heating")
     texts = ["boiler pressure", "boiler valve"]
@@ -352,20 +430,177 @@ async def test_the_first_start_makes_no_embedding_call(tmp_path: Path) -> None:
         for kind in ("pipeline", "code"):
             model = k.embedder(kind).search_model
             assert model is not None and model.key == KEY
-        assert not set(texts) & set(k.embeddings.embedded_texts())
+        rows = await k.rows("SELECT text FROM search_passages WHERE store_id IS NULL")
+        catalogue = {r[0] for r in rows}
+        assert catalogue
+        assert set(k.embeddings.embedded_texts()) <= catalogue
 
 
-def test_the_budget_of_no_agent_goes_to_the_backup(old: Old) -> None:
-    old.conn.execute(
-        "INSERT INTO app_settings (key, value, updated_at) VALUES "
-        "('no_agent_daily_budget_usd', '7.5', ?)",
-        (NOW,),
-    )
+@pytest.mark.parametrize("stored", [MODEL, None, "no row"])
+@pytest.mark.parametrize("value", ["7.5", "0", "0.0", "null"])
+def test_the_budget_of_no_agent_goes_to_the_backup(
+    old: Old, value: str, stored: Any
+) -> None:
+    """The revert gives each old state back. With the value 0 the operator
+    allowed no embeddings of documents, so the vector search goes off."""
+    old.budget(value)
+    if stored != "no row":
+        old.model(stored)
     before = old.dump()
     old.upgrade()
     assert not old.one("SELECT COUNT(*) FROM app_settings")
+    for kind in ("pipeline", "code"):
+        row = old.settings().get(f"{kind}.embedding_model")
+        if value in {"0", "0.0"} or stored is None:
+            assert row == "null"
+        else:
+            assert row == (json.dumps(MODEL) if stored == MODEL else None)
     old.revert()
     assert old.dump() == before
+
+
+def test_the_revert_sees_a_model_that_the_operator_chose_after_a_budget_of_0(
+    old: Old,
+) -> None:
+    old.budget("0")
+    old.model(MODEL)
+    old.upgrade()
+    old.conn.execute(
+        "UPDATE knowledge_settings SET value = ? WHERE key = 'code.embedding_model'",
+        (json.dumps({**MODEL, "model": "text-embedding-3-large"}),),
+    )
+    old.revert()
+    assert old.settings() == {"embedding_model": "null"}
+
+
+@pytest.mark.parametrize(("value", "off"), [("0", True), ("2.5", False)])
+async def test_the_app_logs_the_removed_budget_one_time(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture, value: str, off: bool
+) -> None:
+    old = Old(tmp_path, "hagent.db")
+    old.store(sid("1"), "heating")
+    old.document(sid("1"), "boiler.txt", ["boiler pressure"])
+    # A text that the old limit refused.
+    old.conn.execute("DELETE FROM search_embeddings")
+    old.document(sid("1"), "valve.txt", ["boiler valve"])
+    old.model(MODEL)
+    old.budget(value)
+    old.agent("C", sid("1"), kind="code")
+    old.conn.close()
+    caplog.set_level(logging.WARNING, "hagent_app.knowledge.type_models")
+    async with knowledge_env(tmp_path) as k:
+        await k.idle()
+        assert f"no_agent_daily_budget_usd (value {value})" in caplog.text
+        assert ("turned vector search off for: code, pipeline" in caplog.text) is off
+        assert (k.embeddings.calls == []) is off
+        assert (k.embedder("code").model is None) is off
+        rows = await k.rows(
+            "SELECT COUNT(*) FROM search_embeddings WHERE model = ?", KEY
+        )
+        assert rows[0][0] >= 1
+    caplog.clear()
+    async with knowledge_env(tmp_path) as k:
+        await k.idle()
+        assert "no_agent_daily_budget_usd" not in caplog.text
+
+
+def test_a_backtest_finds_the_past_content_of_a_copied_store(old: Old) -> None:
+    """The record and the tool calls of a pipeline agent get the new ID, and
+    the revert puts the old ID back (S1)."""
+    for char in "123":
+        old.store(sid(char), f"s{char}")
+    pipe = old.agent("P", sid("1"), sid("2"), sid("3"))
+    code = old.agent("C", sid("1"), sid("2"), kind="code")
+    old.rule(pipe, sid("1"))
+    look = f'"store_id": "{sid("1")}"'
+    other = json.dumps({"type": "action_response", "data": {"store_id": sid("1")}})
+    context = {
+        item_key(file_item(sid("1"))): f"The text {look} é.",
+        item_key(file_item(sid("2"), look)): {"store_id": sid("1"), "n": 1.50},
+        item_key(file_item(sid("3"))): sid("1"),
+        other: 1,
+        "no json": [look],
+    }
+    calls: list[tuple[str, Any]] = [
+        ("knowledge.read", {"store_id": sid("1"), "path": "a.md"}),
+        ("knowledge.write", {"store_id": sid("2"), "path": sid("1"), "content": look}),
+        ("knowledge.search", {"query": sid("1"), "store_ids": [sid("3"), sid("2")]}),
+        ("self.create", {"spec": {"context": [{"store_id": sid("1")}]}}),
+        ("ha.call_service", {"data": {"store_id": sid("1")}}),
+    ]
+    for agent, name in ((pipe, "p"), (code, "c")):
+        old.record(agent, name, context)
+        old.turn(agent, name, *calls)
+    # A row that is no JSON does not stop the update.
+    broken = f'{{"type": "store_file", {look}'
+    old.record(pipe, "broken", {})
+    old.turn(pipe, "broken", ("knowledge.read", {}))
+    old.conn.execute(
+        "UPDATE invocation_records SET context = ? WHERE invocation_id = 'broken'",
+        (broken,),
+    )
+    old.conn.execute(
+        "UPDATE turn_tool_calls SET arguments = ? WHERE turn_id = 'broken'", (broken,)
+    )
+    old.upgrade()
+    one, two = old.copy_of(sid("1")), old.copy_of(sid("2"))
+
+    # The two lookups of a backtest, with the item of the migrated rule.
+    spec = json.loads(old.one("SELECT spec FROM rule_versions"))
+    item = StoreFileItem.model_validate(spec["context"][0])
+    assert item.store_id == one
+    assert old.context("p") == {
+        item_key(item): f"The text {look} é.",
+        item_key(file_item(two, look)): {"store_id": sid("1"), "n": 1.5},
+        item_key(file_item(sid("3"))): sid("1"),
+        other: 1,
+        "no json": [look],
+    }
+    after = old.arguments("p")
+    read = file_item(one, "a.md")
+    assert _read_matcher(read)("knowledge.read", after[0])
+    assert after[1:] == [
+        {"store_id": two, "path": sid("1"), "content": look},
+        {"query": sid("1"), "store_ids": [sid("3"), two]},
+        {"spec": {"context": [{"store_id": one}]}},
+        {"data": {"store_id": sid("1")}},
+    ]
+    # A code agent keeps the original IDs.
+    assert old.context("c") == context
+    assert old.arguments("c") == [args for _, args in calls]
+
+    old.revert()
+    for name in "pc":
+        assert old.context(name) == context
+        assert old.arguments(name) == [args for _, args in calls]
+
+
+def test_the_revert_names_a_store_one_time(old: Old) -> None:
+    """After the upgrade, the operator can give the original to the pipeline
+    type, and an agent can attach both stores (S7)."""
+    old.store(sid("1"), "heating")
+    old.agent("C", sid("1"), kind="code")
+    both, one = old.agent("Both", sid("1")), old.agent("One", sid("1"))
+    old.upgrade()
+    copy = old.copy_of(sid("1"))
+    old.conn.execute("UPDATE knowledge_stores SET name = 'x' WHERE id = ?", (copy,))
+    old.conn.execute("UPDATE knowledge_stores SET agent_kind = 'pipeline'")
+    old.attach(both, copy, sid("1"))
+    for agent in (both, one):
+        old.rule(agent, copy)
+        old.record(agent, agent, {item_key(file_item(copy)): "text"})
+        old.turn(agent, agent, ("knowledge.read", {"store_id": copy}))
+    old.revert()
+    assert old.attached(both)[-1] == [copy, sid("1")]
+    assert old.attached(one)[-1] == [sid("1")]
+    # The older release reads each definition.
+    assert len(store.list_agents(old.conn)) == 3
+    # The rules and the records of an agent name the store that it attaches.
+    for agent, store_id in ((both, copy), (one, sid("1"))):
+        spec = old.one("SELECT spec FROM rule_versions WHERE rule_id = ?", f"r-{agent}")
+        assert json.loads(spec)["context"][0]["store_id"] == store_id
+        assert list(old.context(agent)) == [item_key(file_item(store_id))]
+        assert old.arguments(agent) == [{"store_id": store_id}]
 
 
 def test_the_revert_gives_the_old_rows_back(old: Old) -> None:
@@ -440,26 +675,59 @@ def test_a_failed_migration_leaves_the_old_database(old: Old, tmp_path: Path) ->
     assert old.dump() == before
 
 
+def _statements(sql: str) -> list[str]:
+    found, rest = [], ""
+    for line in sql.splitlines(keepends=True):
+        rest += line
+        if sqlite3.complete_statement(rest):
+            found.append(rest)
+            rest = ""
+    return found
+
+
 def test_the_joins_of_the_copies_use_an_index(old: Old) -> None:
-    """No copy reads a whole table for each store."""
-    old.conn.execute("CREATE TEMP TABLE kst_split (old_id TEXT PRIMARY KEY, new_id)")
-    for table, where in (
-        ("search_passages", "p.collection = 'knowledge' AND p.store_id = x.old_id"),
-        ("knowledge_items", "p.store_id = x.old_id"),
-        ("knowledge_item_versions", "p.store_id = x.old_id"),
-    ):
-        plan = old.conn.execute(
-            f"EXPLAIN QUERY PLAN SELECT * FROM kst_split AS x CROSS JOIN {table} "  # noqa: S608
-            f"AS p ON {where}"
-        ).fetchall()
-        assert any("SEARCH p USING" in r["detail"] for r in plan), table
+    """No statement of the file reads a whole table for each store or each
+    record. The test asks SQLite for the plan of each statement."""
+    old.store(sid("1"), "s")
+    old.agent("C", sid("1"), kind="code")
+    old.agent("P", sid("1"))
+    # The first words of a statement, and the aliases that it can scan: the
+    # split stores, and the rows of a recursive step.
+    checks = {
+        "INSERT INTO knowledge_items ": {"x"},
+        "INSERT INTO knowledge_document_sections ": {"x"},
+        "INSERT INTO knowledge_item_versions ": {"x"},
+        "INSERT INTO search_passages ": {"x"},
+        "UPDATE invocation_records ": {"s", "step", "kst_record", "CONSTANT"},
+        "UPDATE turn_tool_calls ": {"s", "step", "kst_call", "CONSTANT"},
+    }
+    seen = []
+    for statement in _statements((default_source() / NAME).read_text()):
+        code = "".join(
+            x for x in statement.splitlines(keepends=True) if not x.startswith("--")
+        ).lstrip()
+        for start, scans in checks.items():
+            if code.startswith(start):
+                plan = old.conn.execute("EXPLAIN QUERY PLAN " + code).fetchall()
+                found = {
+                    r["detail"].split()[1]
+                    for r in plan
+                    if r["detail"].startswith("SCAN")
+                }
+                assert found <= scans, (start, [r["detail"] for r in plan])
+                seen.append(start)
+        old.conn.execute(code)
+    assert seen == list(checks)
 
 
 @pytest.mark.skipif(
     not os.environ.get("HAGENT_MIGRATION_SCALE"), reason="a measurement, not a check"
 )
 def test_the_time_with_many_passages(old: Old) -> None:
-    """Set HAGENT_MIGRATION_SCALE to the number of passages."""
+    """Set HAGENT_MIGRATION_SCALE to the number of passages, and
+    HAGENT_MIGRATION_RECORDS to the number of invocation records. Each record
+    has one turn with two tool calls."""
+    records = int(os.environ.get("HAGENT_MIGRATION_RECORDS", "0"))
     count = int(os.environ["HAGENT_MIGRATION_SCALE"])
     stores = 50
     words = [hashlib.sha256(str(n).encode()).hexdigest()[:7] for n in range(5000)]
@@ -481,6 +749,17 @@ def test_the_time_with_many_passages(old: Old) -> None:
         agent = old.agent(f"P{n}", *ids)
         for _ in range(50):
             old.attach(agent, *ids)
+    agents = [
+        r[0] for r in old.conn.execute("SELECT id FROM agents WHERE kind = 'pipeline'")
+    ]
+    text = " ".join(words[:250])
+    for n in range(records):
+        agent, store_id = agents[n % len(agents)], ids[n % stores]
+        old.record(agent, f"i{n}", {item_key(file_item(store_id)): text})
+        read = {"store_id": store_id, "path": "a.md"}
+        old.turn(
+            agent, f"i{n}", ("knowledge.read", read), ("ha.get_state", {"e": text})
+        )
     old.model(MODEL)
     old.conn.execute("COMMIT")
     old.conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
@@ -493,6 +772,7 @@ def test_the_time_with_many_passages(old: Old) -> None:
     old.revert()
     back = time.perf_counter() - start
     print(
-        f"{count} passages in {stores} split stores, database {size / 2**20:.0f} MiB: "
+        f"{count} passages, {records} records in {stores} split stores, "
+        f"database {size / 2**20:.0f} MiB: "
         f"migration {took:.1f} s, WAL {wal / 2**20:.0f} MiB, revert {back:.1f} s"
     )
