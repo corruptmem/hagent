@@ -783,8 +783,13 @@ class RepoService:
         restored: list[Restored] = []
         changed: list[str] = []
         written = await asyncio.to_thread(read_written, paths.git_dir)
+        # The caller holds the repository lock: main stays the same until
+        # the commit below.
+        in_main = await git.blobs(
+            dict.fromkeys((*approved_files, AGENT_TOML, AGENTS_MD, *OLD_PATHS))
+        )
         for path, approved in approved_files.items():
-            committed = await git.blob(path)
+            committed = in_main[path]
             current = await asyncio.to_thread(read_file, paths.tree, path, READ_LIMIT)
             if current != approved:
                 ours = written.get(path)
@@ -818,7 +823,7 @@ class RepoService:
             for path, data in approved_files.items()
         }
         parts, removed, part_events = await self._sync_parts(
-            agent, paths, git, owner, written, approved_files, edits
+            agent, paths, in_main, owner, written, approved_files, edits
         )
         await accepted.update(git, paths.git_dir, edits)
         if part_events:
@@ -843,7 +848,7 @@ class RepoService:
         self,
         agent: Agent,
         paths: RepoPaths,
-        git: Git,
+        in_main: dict[str, bytes | None],
         owner: int | None,
         written: dict[str, str],
         approved: dict[str, bytes],
@@ -861,7 +866,8 @@ class RepoService:
         event ``rendered_part_restored``.
 
         It also removes the files of the old layout (``core.toml`` and
-        ``OPERATOR.md``) from ``main``. Return the files to commit, the
+        ``OPERATOR.md``) from ``main``. ``in_main`` holds the committed bytes
+        of each of these files. Return the files to commit, the
         paths to remove from ``main`` and the events (path, reason). It
         adds to ``edits`` the change of the accepted bytes of each file: the
         same part in the accepted bytes.
@@ -898,7 +904,7 @@ class RepoService:
         events: list[tuple[str, str]] = []
         for path, (key, render, part_of, want) in renders.items():
             want_sha = _part_sha(want)
-            committed = await git.blob(path)
+            committed = in_main[path]
             # The agent owns the file and its mode.
             current = await asyncio.to_thread(
                 functools.partial(read_file, any_mode=True),
@@ -941,7 +947,7 @@ class RepoService:
             if committed != committed_new:
                 commit[path] = committed_new
             edits[path] = functools.partial(_rendered, render, committed_new)
-        removed = [p for p in OLD_PATHS if await git.blob(p) is not None]
+        removed = [p for p in OLD_PATHS if in_main[p] is not None]
         return commit, removed, events
 
     @staticmethod

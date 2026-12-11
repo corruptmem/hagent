@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-11 01:33'
-updated_date: '2026-12-11 01:48'
+updated_date: '2026-12-11 02:21'
 labels:
   - tests
 dependencies: []
@@ -26,6 +26,17 @@ The operator asked on 2026-12-11 for a full test suite of about 2 minutes. The a
 - [ ] #3 No test lost its subject: the notes list each test that was removed or merged, with the reason
 - [ ] #4 The peak memory and the disk use of a run are in the notes
 <!-- AC:END -->
+
+## Implementation Plan
+
+<!-- SECTION:PLAN:BEGIN -->
+1. Count the git processes, the JSON schemas and the waits of the common path. Split the time of each test into setup, call and teardown.
+2. App: make the JSON schema of each tool one time. Use fewer git processes in each turn: code_identity, brain_held, the parts of the sync, the blobs of a commit. Run the repository and brain tests after each step.
+3. Tests: fix the fixed waits and the setup that each test repeats. Share only data that no test changes.
+4. Fix the single slow tests that the brief names. Use an event or a fake clock, not a shorter real limit.
+5. Measure after each step. Keep the step or drop it.
+6. Run the suite three times with 4 workers and one time with 6 workers. Record the memory and the disk use. Run mise run check one time. Update docs/tooling.md and write the report.
+<!-- SECTION:PLAN:END -->
 
 ## Implementation Notes
 
