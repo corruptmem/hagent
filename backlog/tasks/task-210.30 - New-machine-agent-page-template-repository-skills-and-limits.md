@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-10 02:51'
-updated_date: '2026-12-11 21:54'
+updated_date: '2026-12-11 22:54'
 labels:
   - machine
   - frontend
@@ -68,4 +68,15 @@ Tests:
 Known gaps:
 - The settings Skills page of the machine type also lists the skills that ship with the app. A machine cannot load them.
 - The setup output shows only in the journal.
+
+Review fixes (fix round, 2026-12-11), commits 7c4d1dd0 and 73484cda, main merged in 78b1cbcd:
+- B1: the git runner (skills/fetch.py, shared by templates and skill imports) streams stdout with a byte limit per command and a record limit for ls-tree (20,001), drains stderr with a 64 KiB cap, sets RLIMIT_AS 1 GiB and small pack windows on each git child, runs git in its own process group, and kills the group at a limit. The ls-tree split runs in a thread. Tree bomb and delta bomb tests (test_git_limits.py) end in 0.1 s; the old code hangs or is killed by the memory scope.
+- I1: info/attributes in the clone overrides each .gitattributes; the tar holds the blobs exactly.
+- I2: start removes stale skill-git-* folders in machine-templates-git and skill-imports; backup_exclude leaves out machine-templates-git.
+- I3: foreign keys with ON DELETE CASCADE, plus a trigger on the soft delete (agents.deleted_at): the app never hard-deletes agents, so the cascade alone does not fire. mark(applied) deletes the key row.
+- I4: one known hosts file (machine-templates-known_hosts), host_key_changed (502), host_key with fingerprint and first_use in the check answer; the page shows it at first use.
+- I5: kill and wait on each exit path. I6: one time limit for the whole check or build; the rebuild has its own slots.
+- I7: a test for each surviving mutation; each new test fails under its mutation (17 mutations checked).
+- N1: ref button max-width 40 % with ellipsis; menu max-width and wrapping rows. N2: the type budget is in kind_checks (each save). N3: refuse addresses in the networks of the host interfaces (/proc/net/route, /proc/net/if_inet6); a gap stays for an app in a container network (section 19.8).
+Checks: 565 touched and structure tests, ruff, strict mypy on changed files, npm run check (1027 tests).
 <!-- SECTION:NOTES:END -->
