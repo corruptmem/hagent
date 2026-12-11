@@ -349,6 +349,104 @@ describe("/permissions (TASK-210.28)", () => {
     expect(within(heater).queryByRole("button")).toBeNull();
   });
 
+  it("keeps the HA edits off until the catalogue answers (I1)", async () => {
+    app(
+      machine({
+        tools: {
+          ...makeAgent().definition.tools,
+          ha: {
+            level: "control",
+            scope: { ...EMPTY, devices: ["dev1"], entities: ["light.porch"] },
+            services: [],
+          },
+        },
+      }),
+    );
+    // The catalogue does not answer.
+    const inner = globalThis.fetch;
+    vi.stubGlobal("fetch", (input: RequestInfo | URL, init?: RequestInit) =>
+      String(input instanceof Request ? input.url : input).includes(
+        "/api/ha/catalog",
+      )
+        ? new Promise<Response>(() => undefined)
+        : inner(input, init),
+    );
+    const panel = await open("permissions", "Permissions");
+    expect(
+      await panel.findByText(/Loading the Home Assistant registry/),
+    ).toBeVisible();
+    const access = panel.getByRole("group", { name: "Access to light.porch" });
+    for (const button of within(access).getAllByRole("button"))
+      expect(button).toBeDisabled();
+    expect(
+      panel.queryByRole("button", { name: "Remove light.porch" }),
+    ).toBeNull();
+    expect(
+      panel.queryByRole("button", { name: /Add an entity or domain/ }),
+    ).toBeNull();
+  });
+
+  it("keeps the HA edits off with a stale or a failed catalogue (I1, N2)", async () => {
+    const grouped = machine({
+      tools: {
+        ...makeAgent().definition.tools,
+        ha: {
+          level: "control",
+          scope: { ...EMPTY, labels: ["night"], entities: ["light.porch"] },
+          services: [],
+        },
+      },
+    });
+    const stale = {
+      stale: true,
+      entities: [],
+      devices: [],
+      areas: [],
+      floors: [],
+      labels: [],
+      domains: [],
+      services: [],
+    };
+    app(grouped, { "/api/ha/catalog": stale });
+    const panel = await open("permissions", "Permissions");
+    expect(
+      await panel.findByText(/registry of the app is not current/),
+    ).toBeVisible();
+    expect(
+      panel.queryByRole("button", { name: "Remove light.porch" }),
+    ).toBeNull();
+  });
+
+  it("shows the catalogue error and keeps the HA edits off (I1)", async () => {
+    app(
+      machine({
+        inputs: { entities: ["sun.sun"], devices: ["dev1"] },
+      }),
+    );
+    const inner = globalThis.fetch;
+    vi.stubGlobal("fetch", (input: RequestInfo | URL, init?: RequestInit) =>
+      String(input instanceof Request ? input.url : input).includes(
+        "/api/ha/catalog",
+      )
+        ? Promise.resolve(
+            new Response(
+              JSON.stringify({
+                error: { code: "ha_unavailable", message: "HA is offline" },
+              }),
+              { status: 503, headers: { "Content-Type": "application/json" } },
+            ),
+          )
+        : inner(input, init),
+    );
+    const panel = await open("permissions", "Permissions");
+    expect(
+      await panel.findByText(/cannot read the Home Assistant registry/),
+    ).toBeVisible();
+    expect(
+      panel.queryByRole("button", { name: "Remove light.hall" }),
+    ).toBeNull();
+  });
+
   it("changes nothing at the level admin", async () => {
     app(
       machine({

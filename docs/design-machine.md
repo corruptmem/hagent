@@ -4790,9 +4790,16 @@ A row with Control from another source shows it: "Control (output)" or
 "Control (via lock)". It has no switch, because Read would change nothing.
 A Control row from the scope shows the services list ("Control: lock.lock
 only"). The panel reads the members of a device, an area, a floor and a label
-from the HA catalogue. The catalogue has no hidden flag, no entity category
-and no area labels, so the membership can differ from the app. The app check
-stays the final check.
+from the HA catalogue. A label holds the entities, the devices and the areas
+with the label, as in the app. The catalogue has no hidden flag and no entity
+category, so a group can hold more entities in the panel than in the app.
+That gives a refusal or a Control row too many, never a row with too little
+access. The app check stays the final check.
+
+A definition with a device, an area, a floor or a label in the scope, or a
+device in the inputs, needs the catalogue for its rows. While the catalogue
+loads, after it fails, or while it is stale, the panel says so and keeps the
+HA edits off. A definition with no such target does not wait.
 
 A change gives or takes access only for the row that the operator changed.
 The panel refuses each change that cannot keep to that rule, with a reason,

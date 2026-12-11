@@ -48,7 +48,12 @@ REGISTRIES: dict[str, Any] = {
         },
     ],
     "config/area_registry/list": [
-        {"area_id": "area1", "name": "Room A", "floor_id": "floor1"},
+        {
+            "area_id": "area1",
+            "name": "Room A",
+            "floor_id": "floor1",
+            "labels": ["lbl1"],
+        },
         {"area_id": "area2", "name": "Room B", "floor_id": None},
     ],
     "config/floor_registry/list": [{"floor_id": "floor1", "name": "Ground"}],
@@ -130,6 +135,8 @@ async def test_catalog_joins_states_and_registries(
         {"id": "dev1", "name": "Lamp device", "area_id": "area1", "labels": []}
     ]
     assert [a["id"] for a in body["areas"]] == ["area1", "area2"]
+    # The labels of an area: a label target holds its entities (TASK-210.28).
+    assert [a["labels"] for a in body["areas"]] == [["lbl1"], []]
     assert body["floors"] == [{"id": "floor1", "name": "Ground"}]
     assert body["labels"] == [{"id": "lbl1", "name": "Test label"}]
     assert body["domains"] == ["input_boolean", "light", "sensor"]

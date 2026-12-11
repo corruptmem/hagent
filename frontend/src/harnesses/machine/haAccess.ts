@@ -32,15 +32,17 @@ export interface Registry {
 }
 
 /**
- * The registry from the HA catalogue. The catalogue has no hidden flag, no
- * entity category and no area labels. So a group can hold more or fewer
- * entities here than in the app. More members give more refusals, never
- * more access. The app check stays the final check.
+ * The registry from the HA catalogue. A label holds the entities, the
+ * devices and the areas with the label, as in the app. The catalogue has no
+ * hidden flag and no entity category, so a group can hold more entities here
+ * than in the app. More members give more refusals, never more access. The
+ * app check stays the final check.
  */
 export function registryOf(catalog: Catalog | undefined): Registry | null {
   if (!catalog) return null;
   const devices = new Map(catalog.devices.map((d) => [d.id, d]));
   const floorOf = new Map(catalog.areas.map((a) => [a.id, a.floor_id]));
+  const areaLabels = new Map(catalog.areas.map((a) => [a.id, a.labels ?? []]));
   const sets = new Map<string, Set<string>>();
   const add = (key: string, entity: string) => {
     const set = sets.get(key) ?? new Set<string>();
@@ -56,8 +58,12 @@ export function registryOf(catalog: Catalog | undefined): Registry | null {
       const floor = floorOf.get(area);
       if (floor) add(`floors ${floor}`, e.entity_id);
     }
-    for (const l of [...e.labels, ...(device?.labels ?? [])])
-      add(`labels ${l}`, e.entity_id);
+    const labels = [
+      ...e.labels,
+      ...(device?.labels ?? []),
+      ...(area === null ? [] : (areaLabels.get(area) ?? [])),
+    ];
+    for (const l of labels) add(`labels ${l}`, e.entity_id);
   }
   const none = new Set<string>();
   return { members: (kind, id) => sets.get(`${kind} ${id}`) ?? none };
@@ -154,6 +160,25 @@ export function sourceText(s: Source): string {
 
 function listText(sources: readonly Source[]): string {
   return sources.map(sourceText).join(", ");
+}
+
+/** What the operator can do about the sources. The panel cannot remove an
+ * output: the field `outputs` of the definition holds it. */
+function nextStep(sources: readonly Source[]): string {
+  return sources.some((s) => s.kind === "output")
+    ? "The field outputs of the definition holds the output, not this panel. Change it there first."
+    : "Remove that first.";
+}
+
+/** True when the rows need the members of a device, area, floor or label:
+ * the scope or the inputs name one. Without the HA catalogue, such a
+ * definition shows too little access. */
+export function needsRegistry(definition: AgentDefinition): boolean {
+  const { scope } = definition.tools.ha;
+  return (
+    GROUPS.some((k) => scope[k].length > 0) ||
+    definition.inputs.devices.length > 0
+  );
 }
 
 interface Sources {
@@ -499,7 +524,7 @@ export function setAccess(
   if (otherControl.length) {
     throw new AccessError(
       `${name} keeps Control through ${listText(otherControl)}, so Read ` +
-        "here would change nothing. Remove that first.",
+        `here would change nothing. ${nextStep(otherControl)}`,
     );
   }
   if (!src.control.length && src.read.length) return definition;
@@ -558,7 +583,7 @@ export function removeTarget(
     if (stays.length) {
       throw new AccessError(
         `${row.name} keeps ${left.control.length ? "Control" : "Read"} ` +
-          `through ${listText(stays)}. Remove that first.`,
+          `through ${listText(stays)}. ${nextStep(stays)}`,
       );
     }
   }

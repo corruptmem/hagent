@@ -29,6 +29,7 @@ import {
   canRemove,
   canSwitch,
   haRows,
+  needsRegistry,
   registryOf,
   removeTarget,
   setAccess,
@@ -138,7 +139,19 @@ function HomeAssistant({ agent, saving }: { agent: Agent; saving: Saving }) {
   const catalog = useQuery(haCatalogQuery());
   const reg = registryOf(catalog.data);
   const rows = haRows(d, reg);
-  const editable = canRemove(d);
+  // Without a current catalogue, the rows of a definition with a device,
+  // area, floor or label show too little access. The edits stay off then.
+  const gate = needsRegistry(d)
+    ? catalog.error
+      ? "error"
+      : !catalog.data
+        ? "loading"
+        : catalog.data.stale
+          ? "stale"
+          : null
+    : null;
+  const locked = gate !== null;
+  const editable = canRemove(d) && !locked;
   return (
     <Section title="Home Assistant">
       {rows.length ? (
@@ -149,6 +162,7 @@ function HomeAssistant({ agent, saving }: { agent: Agent; saving: Saving }) {
               row={row}
               definition={d}
               reg={reg}
+              locked={locked}
               saving={saving}
             />
           ))}
@@ -158,6 +172,29 @@ function HomeAssistant({ agent, saving }: { agent: Agent; saving: Saving }) {
           The agent cannot read Home Assistant.
         </p>
       )}
+      {gate === "loading" ? (
+        <p className="machine-rows-muted" role="status">
+          Loading the Home Assistant registry. The access of devices, areas,
+          floors and labels needs it, so the edits wait.
+        </p>
+      ) : null}
+      {gate === "error" ? (
+        <>
+          <p className="machine-rows-muted" role="status">
+            The app cannot read the Home Assistant registry, so the panel cannot
+            show the access of devices, areas, floors and labels. The edits are
+            off.
+          </p>
+          <ErrorMessage error={catalog.error} />
+        </>
+      ) : null}
+      {gate === "stale" ? (
+        <p className="machine-rows-muted" role="status">
+          The Home Assistant registry of the app is not current, so the members
+          of devices, areas, floors and labels can be old. The edits are off
+          until it is current.
+        </p>
+      ) : null}
       {editable ? <AddTarget saving={saving} reg={reg} /> : null}
     </Section>
   );
@@ -177,11 +214,13 @@ function HaRowView({
   row,
   definition,
   reg,
+  locked,
   saving,
 }: {
   row: HaRow;
   definition: AgentDefinition;
   reg: Registry | null;
+  locked: boolean;
   saving: Saving;
 }) {
   const key = rowKey(row);
@@ -205,7 +244,7 @@ function HaRowView({
               type="button"
               aria-pressed={row.access === access}
               data-access={access}
-              disabled={saving.busy !== null}
+              disabled={locked || saving.busy !== null}
               onClick={() => {
                 if (row.access !== access) set(access);
               }}
@@ -232,7 +271,7 @@ function HaRowView({
           </span>
         ) : null}
       </span>
-      {canRemove(definition, row) ? (
+      {canRemove(definition, row) && !locked ? (
         <button
           type="button"
           className="ghost icon-only machine-skill-bin"

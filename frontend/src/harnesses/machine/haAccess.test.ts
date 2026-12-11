@@ -33,7 +33,8 @@ const TABLE = {
   devices: { dev1: ["light.porch", "switch.fan"] },
   areas: { kitchen: ["light.kitchen", "switch.fan"] },
   floors: { ground: ["light.kitchen", "switch.fan"] },
-  labels: { night: ["light.hall"] },
+  // The label secure is on the area garage, so it holds its entities.
+  labels: { night: ["light.hall"], secure: ["lock.garage", "light.garage"] },
 } as const;
 type Group = keyof typeof TABLE;
 
@@ -51,11 +52,19 @@ const CATALOG: Catalog = {
     entity("switch.fan", "dev1", "kitchen", []),
     entity("light.kitchen", null, "kitchen", []),
     entity("light.hall", null, null, ["night"]),
+    entity("lock.garage", null, "garage", []),
+    entity("light.garage", null, "garage", []),
   ],
   devices: [{ id: "dev1", name: "Device 1", area_id: null, labels: [] }],
-  areas: [{ id: "kitchen", name: "Kitchen", floor_id: "ground" }],
+  areas: [
+    { id: "kitchen", name: "Kitchen", floor_id: "ground", labels: [] },
+    { id: "garage", name: "Garage", floor_id: null, labels: ["secure"] },
+  ],
   floors: [{ id: "ground", name: "Ground" }],
-  labels: [{ id: "night", name: "Night" }],
+  labels: [
+    { id: "night", name: "Night" },
+    { id: "secure", name: "Secure" },
+  ],
   domains: [],
   services: [],
 };
@@ -90,6 +99,8 @@ const UNIVERSE = [
   "person.alex",
   "lock.front_door",
   "lock.back_door",
+  "lock.garage",
+  "light.garage",
   "camera.bedroom",
   "sensor.own",
   "new.one",
@@ -197,6 +208,7 @@ const CASES: AgentDefinition[] = [
   def("control", { entities: ["lock.front_door"], domains: ["lock"] }),
   def("control", { entities: ["light.hall"], floors: ["ground"] }),
   def("control", { all: true }),
+  def("control", { labels: ["secure"], entities: ["lock.garage"] }),
 ];
 const NAMES = [
   "sun.sun",
@@ -205,6 +217,7 @@ const NAMES = [
   "switch.fan",
   "switch.heater",
   "lock.front_door",
+  "lock.garage",
   "camera.bedroom",
   "person",
   "light",
@@ -320,9 +333,23 @@ describe("haAccess", () => {
     expect(() =>
       setAccess(out, { kind: "entities", name: "switch.heater" }, "read", REG),
     ).toThrow(/keeps Control through output/);
+    // The panel cannot remove an output: the text says where to change it.
     expect(() =>
       removeTarget(out, { kind: "entities", name: "switch.heater" }, REG),
-    ).toThrow(/keeps Control through output/);
+    ).toThrow(
+      /keeps Control through output\. The field outputs of the definition holds the output/,
+    );
+    // A label on an area holds the entities of the area (I2).
+    const garage = def("control", {
+      labels: ["secure"],
+      entities: ["lock.garage"],
+    });
+    expect(haRows(garage, REG)).toContainEqual(
+      expect.objectContaining({ name: "lock.garage", access: "control" }),
+    );
+    expect(() =>
+      setAccess(garage, { kind: "entities", name: "lock.garage" }, "read", REG),
+    ).toThrow(/keeps Control through label secure/);
 
     const lock = def("control", {
       entities: ["lock.front_door"],

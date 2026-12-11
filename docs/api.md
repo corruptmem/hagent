@@ -4498,7 +4498,9 @@ save. The panel edits these fields:
 
 The panel shows the real access of each entity, with the rules of the scope
 check: an output has Control, and a domain, a device, an area, a floor, a label
-or `all` of the scope covers its entities. A change gives or takes access
+or `all` of the scope covers its entities. The panel reads the members of devices, areas,
+floors and labels from `GET api/ha/catalog`. When the definition names such a
+target, the HA edits stay off while the catalogue loads, fails or is stale. A change gives or takes access
 only for the row that the operator changed. The panel refuses each other
 change with a reason and saves nothing. Examples:
 
@@ -5890,7 +5892,8 @@ This endpoint is not an agent tool. Only the UI uses it.
     {"id": "<device ID>", "name": "<name>", "area_id": "<area ID>",
      "labels": []}
   ],
-  "areas": [{"id": "<area ID>", "name": "<name>", "floor_id": "<floor ID>"}],
+  "areas": [{"id": "<area ID>", "name": "<name>", "floor_id": "<floor ID>",
+             "labels": ["<label ID>"]}],
   "floors": [{"id": "<floor ID>", "name": "<name>"}],
   "labels": [{"id": "<label ID>", "name": "<name>"}],
   "domains": ["light"],
@@ -5904,6 +5907,9 @@ This endpoint is not an agent tool. Only the UI uses it.
 - `name` is the registry name, then the `friendly_name` attribute, then the
   original name, then the entity ID.
 - `area_id` is the area of the entity, or else the area of its device.
+- `labels` of an area are its HA labels. A label target holds the entities,
+  the devices and the areas with the label. The /permissions panel of a
+  machine agent uses them to show Control through a label (TASK-210.28).
 - `stale` is true when the state cache may not match HA, or when a registry
   command failed. When HA is offline, the app returns the last data that it
   has. A list is empty if the app never received it.
