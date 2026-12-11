@@ -7,7 +7,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-11 21:09'
-updated_date: '2026-12-11 22:02'
+updated_date: '2026-12-11 22:03'
 labels:
   - frontend
   - machine
@@ -53,4 +53,6 @@ Build (commits 98cc78b9, ed063c29 on branch machine-panels):
 - At phone width, a short filter chip and a short segmented choice are 44 px wide. These two rules apply to the whole app. A run of all screens at 360 and 390 px shows no overflow.
 - Tests: new machineTabPanels.test.tsx, the Code tab tests moved to machineVersions.test.tsx, a top bar test in Refined.test.tsx. npm run check: 85 files, 1018 tests pass.
 - Screenshots: briefs/build-231.10-shots/.
+
+2026-12-11 lead: merged into main (local, not pushed).
 <!-- SECTION:NOTES:END -->
