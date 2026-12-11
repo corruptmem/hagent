@@ -457,18 +457,21 @@ async def test_the_migration_adds_the_agents_deleted_before_it(tmp_path: Path) -
     conn.execute("PRAGMA foreign_keys = ON")
     migrate(conn, before(tmp_path, MIGRATION))
     conn.row_factory = sqlite3.Row
-    gone = store.create_agent(
-        conn, store.parse_definition(json.dumps(definition(name="Gone")))
-    ).id
-    store.create_agent(
-        conn, store.parse_definition(json.dumps(definition(name="Live")))
-    )
-    # A raw soft delete: store.delete_agent needs the tables of later
-    # migrations. This migration reads only deleted_at.
-    conn.execute(
-        "UPDATE agents SET enabled = 0, deleted_at = ? WHERE id = ?",
-        ("2026-01-01T00:00:00+00:00", gone),
-    )
+    # Raw rows: the code of the store needs the columns of later migrations.
+    gone, at_start = "a" * 32, "2026-01-01T00:00:00+00:00"
+    for ident, name, deleted in ((gone, "Gone", at_start), ("b" * 32, "Live", None)):
+        conn.execute("BEGIN")
+        conn.execute(
+            "INSERT INTO agents (id, name, enabled, current_version, created_at,"
+            " updated_at, deleted_at) VALUES (?, ?, ?, 1, ?, ?, ?)",
+            (ident, name, deleted is None, at_start, at_start, deleted),
+        )
+        conn.execute(
+            "INSERT INTO agent_versions (agent_id, version, definition, change,"
+            " created_at) VALUES (?, 1, ?, 'create', ?)",
+            (ident, json.dumps(definition(name=name)), at_start),
+        )
+        conn.execute("COMMIT")
     migrate(conn)
     rows = conn.execute("SELECT agent_id, records_next, done_at FROM pipeline_prune")
     assert [tuple(r) for r in rows] == [(gone, 0, None)]
