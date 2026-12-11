@@ -47,6 +47,11 @@ It covers:
   that runs gets the device with no restart. A file or a symlink at
   ``/hagent`` never stops the machine: it starts, if necessary without
   the directory.
+- TASK-210.14: the operator reads the files of the machine through the SFTP
+  call of Incus. Links to ``/``, to ``/proc``, to a device and to a path of
+  the host stay inside the machine, also while the machine changes them. A
+  FIFO, a sparse file of 1 TB and a directory with 100,000 entries end
+  inside the limits.
 """
 
 from __future__ import annotations
@@ -71,6 +76,7 @@ import httpx2
 import pytest
 import pytest_asyncio
 from hagent_app.machine.allowlist import META_DEVICE, PORT_DEVICES, paths_for
+from hagent_app.machine.browse import BrowseError, Limits, MachineFiles, path_token
 from hagent_app.machine.channel import ChannelServer, ChannelServices
 from hagent_app.machine.client_dir import write_client_dir
 from hagent_app.machine.config import MachineConfig
@@ -1302,6 +1308,121 @@ async def test_a_symlink_at_hagent_after_an_unmount_does_not_stop_the_machine(
         )
         assert code == 0, err
         await _restart(other)
+
+
+def _browser(live: Live, limits: Limits | None = None) -> MachineFiles:
+    async def starting(_agent_id: str) -> bool:
+        return False
+
+    return MachineFiles(live.incus, live.machines, starting, limits)
+
+
+async def _refusal(files: MachineFiles, path: bytes) -> str:
+    """The error code of a read that must fail."""
+    with pytest.raises(BrowseError) as caught:
+        await files.view(AGENT, path_token(path))
+    return caught.value.code
+
+
+async def test_the_operator_reads_hostile_files_inside_the_machine(
+    live: Live,
+) -> None:
+    """TASK-210.14, AC #2 and #3, with the SFTP server of the real Incus."""
+    host = Path(live.config.root_dir) / "host-only.txt"
+    host.write_text(CANARY)
+    script = f"""
+        set -e
+        mkdir -p /srv/h/many && cd /srv/h
+        printf 'one\\ntwo\\n' > plain.txt
+        ln -s / root; ln -s /proc/1/environ environ; ln -s /dev/zero zero
+        ln -s ../../../../../../../../etc/hostname up; ln -s {host} host
+        mkfifo pipe; truncate -s 1T sparse
+        printf x > "$(printf 'a\\nb')"; printf y > "$(printf '\\377\\376')"
+        cd many && seq 1 100000 | xargs touch
+    """
+    files = _browser(live)
+    try:
+        code, _, err = await sh(live, script)
+        assert code == 0, err
+        listing = await files.view(AGENT, "/srv/h")
+        types = {e["path"].rsplit("/", 1)[1]: e["type"] for e in listing["entries"]}
+        assert types == {
+            "many": "directory",
+            "plain.txt": "file",
+            "root": "link",
+            "environ": "link",
+            "zero": "link",
+            "up": "link",
+            "host": "link",
+            "pipe": "special",
+            "sparse": "file",
+            "a%0Ab": "file",
+            "%FF%FE": "file",
+        }
+        assert (await files.view(AGENT, "/srv/h/plain.txt"))["text"] == "one\ntwo"
+        assert (await files.view(AGENT, "/srv/h/a%0Ab"))["text"] == "x"
+        assert (await files.view(AGENT, "/srv/h/%FF%FE"))["text"] == "y"
+        assert (await files.view(AGENT, "/srv/h/root"))["path"] == "/"
+        _, name, _ = await sh(live, "cat /etc/hostname")
+        assert (await files.view(AGENT, "/srv/h/up"))["text"] == name.strip()
+        assert await _refusal(files, b"/srv/h/host") == "not_found"
+        assert await _refusal(files, b"/srv/h/environ") == "kernel_files"
+        for special in ("zero", "pipe"):
+            assert (await files.view(AGENT, f"/srv/h/{special}"))["kind"] == "special"
+        sparse = await files.view(AGENT, "/srv/h/sparse")
+        assert (sparse["size"], sparse["download"]) == (1024**4, False)
+        many = await files.view(AGENT, "/srv/h/many")
+        assert (len(many["entries"]), many["more"]) == (2000, True)
+        async with files.download(AGENT, "/srv/h/plain.txt") as found:
+            data = b"".join([chunk async for chunk in found.chunks])
+        assert data == b"one\ntwo\n"
+    finally:
+        host.unlink()
+        await sh(live, "rm -rf /srv/h")
+
+
+async def test_a_file_that_changes_during_the_read_stays_in_the_machine(
+    live: Live,
+) -> None:
+    """The machine changes one path in a loop: a file, a link to a path of the
+    host, a link to ``/``, and a FIFO."""
+    host = Path(live.config.root_dir) / "host-only.txt"
+    host.write_text(CANARY)
+    loop = f"""
+        mkdir -p /srv/r && cd /srv/r && mkfifo p
+        nohup sh -c 'while [ -d /srv/r ]; do
+          echo ok > t; mv -fT t x; ln -s {host} t; mv -fT t x
+          ln -s / t; mv -fT t x; ln p t; mv -fT t x
+        done' > /dev/null 2>&1 &
+    """
+    files = _browser(live, Limits(seconds=2.0, agent_requests=1))
+    seen: set[str] = set()
+    try:
+        code, _, err = await sh(live, loop)
+        assert code == 0, err
+        end = asyncio.get_running_loop().time() + 20
+        while asyncio.get_running_loop().time() < end:
+            try:
+                found = await files.view(AGENT, "/srv/r/x")
+            except BrowseError as err:
+                seen.add(err.code)
+                assert CANARY not in str(err)
+            else:
+                seen.add(str(found["type"]))
+                assert CANARY not in json.dumps(found)
+                if found["type"] == "directory":
+                    assert found["path"] == "/"
+        assert "file" in seen
+    finally:
+        host.unlink()
+        await sh(live, "rm -rf /srv/r")
+    # The machine still answers, and the outer shell can still stop it.
+    assert (await files.view(AGENT, "/"))["type"] == "directory"
+    await live.machines.stop(AGENT)
+    assert await _refusal(files, b"/") == "machine_not_running"
+    assert await live.machines.state(AGENT) == "stopped"
+    await live.machines.start(AGENT)
+    await _wait_running(live)
 
 
 async def test_no_app_secret_is_visible(live: Live) -> None:

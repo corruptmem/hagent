@@ -1,0 +1,466 @@
+"""The files of a running machine for the operator (TASK-210.14).
+
+The machine is hostile: root in it makes each file, name and link. So:
+
+- The app reads only through the Incus API of the instance (``sftp.py``),
+  never through a path of the host.
+- The app follows the symbolic links itself, one part of the path at a time
+  and at most ``links`` of them. Then it opens a path with no link. If the
+  machine changes a part between the check and the open, the new path still
+  resolves inside the machine.
+- The app opens only a regular file. It checks the type before the open (a
+  FIFO blocks the open) and again on the open file.
+- It does not read below ``/proc`` and ``/sys``. A file there is a call to
+  the kernel: it can have no end, and it gives no size.
+- Each request has a limit for bytes, entries, lines, time and parallel
+  requests. No request takes the lock of the agent or of the machine.
+- A machine that does not run gives its state. The app does not start it.
+
+A **path token** is a path as text: each byte that is not a plain character
+is ``%XX``. A file name of Linux has no character set, and JSON has no bytes.
+
+A file can hold a key. No log, no table and no message of an error gets the
+content or the name of a file.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import codecs
+import contextlib
+import stat
+import unicodedata
+from collections import Counter
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
+from contextlib import asynccontextmanager
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from typing import TYPE_CHECKING, Any
+from urllib.parse import quote, unquote_to_bytes
+
+from aiohttp import ClientError
+
+from hagent_app.machine.sftp import Attrs, SftpClient, SftpError, SftpProtocolError
+
+if TYPE_CHECKING:
+    from hagent_app.machine.incus import IncusClient
+    from hagent_app.machine.lifecycle import Machines
+
+# The first directory, if the machine has it: the code of the default agent.
+HOME = b"/srv/agent"
+KERNEL = (b"proc", b"sys")
+MAX_PATH = 4096
+KIB = 1024
+
+
+@dataclass(frozen=True, slots=True)
+class Limits:
+    """The limits of one request. ``seconds`` covers a whole view request,
+    and each single read of a download."""
+
+    view_bytes: int = 512 * KIB
+    entries: int = 2000
+    lines: int = 5000
+    line_chars: int = 2000
+    seconds: float = 10.0
+    download_bytes: int = 256 * KIB * KIB
+    download_seconds: float = 600.0
+    links: int = 40
+    # The parts of a path with the parts of each link on the way.
+    parts: int = 256
+    agent_requests: int = 3
+    all_requests: int = 8
+
+
+class BrowseError(Exception):
+    """A request that the app refuses. ``details`` goes to the UI."""
+
+    def __init__(self, code: str, message: str, details: Any = None) -> None:
+        super().__init__(message)
+        self.code = code
+        self.message = message
+        self.details = details
+
+
+def parse_path(token: str) -> bytes:
+    """The path of a path token, with no empty part and no ``.``."""
+    raw = unquote_to_bytes(token)
+    if not raw.startswith(b"/") or b"\0" in raw or len(raw) > MAX_PATH:
+        raise BrowseError("bad_request", "path must be an absolute path")
+    parts = [p for p in raw.split(b"/") if p not in {b"", b"."}]
+    if b".." in parts:
+        raise BrowseError("bad_request", "path must not have a part '..'")
+    return b"/" + b"/".join(parts)
+
+
+def path_token(path: bytes) -> str:
+    return quote(path, safe="/")
+
+
+def shown(name: bytes) -> str:
+    """A name as text. A byte that is not UTF-8 becomes U+FFFD. The UI marks
+    the control characters."""
+    return name.decode("utf-8", "replace")
+
+
+def download_name(path: bytes) -> str:
+    """A file name for the browser: no control character, no character that
+    hides or turns text, no separator, at most 200 characters."""
+    name = shown(path.rsplit(b"/", 1)[-1])
+    safe = "".join(
+        "_" if (unicodedata.category(c)[0] in "CZ" and c != " ") or c in '/\\:"' else c
+        for c in name
+    )
+    return safe[-200:].strip(" .") or "file"
+
+
+def content_disposition(path: bytes) -> str:
+    name = download_name(path)
+    plain = "".join(
+        c if c.isascii() and (c.isalnum() or c in "._-") else "_" for c in name
+    )
+    return f"attachment; filename=\"{plain}\"; filename*=UTF-8''{quote(name, safe='')}"
+
+
+_TYPES = (
+    (b"SQLite format 3\0", "SQLite database"),
+    (b"\x7fELF", "Program (ELF)"),
+    (b"\x89PNG\r\n\x1a\n", "PNG image"),
+    (b"\xff\xd8\xff", "JPEG image"),
+    (b"GIF8", "GIF image"),
+    (b"%PDF-", "PDF document"),
+    (b"PK\x03\x04", "ZIP archive"),
+    (b"\x1f\x8b", "gzip archive"),
+    (b"\x28\xb5\x2f\xfd", "zstd archive"),
+    (b"\xfd7zXZ\0", "xz archive"),
+)
+
+
+def _binary_type(head: bytes) -> str:
+    return next((t for magic, t in _TYPES if head.startswith(magic)), "Binary file")
+
+
+def _as_text(data: bytes, *, whole: bool) -> str | None:
+    """``data`` as text, or ``None`` for a binary file. With ``whole`` false,
+    a character that the end cuts is no fault."""
+    if b"\0" in data or data.startswith(b"%PDF-"):
+        return None
+    try:
+        return codecs.getincrementaldecoder("utf-8")().decode(data, final=whole)
+    except UnicodeDecodeError:
+        return None
+
+
+def _entry_type(attrs: Attrs) -> str:
+    if attrs.is_dir:
+        return "directory"
+    if attrs.is_file:
+        return "file"
+    return "link" if attrs.is_link else "special"
+
+
+def _special_type(attrs: Attrs) -> str:
+    if stat.S_ISFIFO(attrs.mode):
+        return "Named pipe"
+    if stat.S_ISSOCK(attrs.mode):
+        return "Socket"
+    if stat.S_ISCHR(attrs.mode) or stat.S_ISBLK(attrs.mode):
+        return "Device"
+    return "Special file"
+
+
+def _time(attrs: Attrs) -> str:
+    return datetime.fromtimestamp(attrs.mtime, UTC).isoformat()
+
+
+@dataclass(frozen=True, slots=True)
+class Download:
+    """An open file. ``chunks`` gives exactly ``size`` bytes, or it fails."""
+
+    path: bytes
+    size: int
+    chunks: AsyncIterator[bytes]
+
+
+class MachineFiles:
+    """The read requests. ``starting`` tells that a step of the outer shell
+    runs for an agent that is on."""
+
+    def __init__(
+        self,
+        incus: IncusClient,
+        machines: Machines,
+        starting: Callable[[str], Awaitable[bool]],
+        limits: Limits | None = None,
+    ) -> None:
+        self._incus = incus
+        self._machines = machines
+        self._starting = starting
+        self._limits = limits or Limits()
+        self._open: Counter[str] = Counter()
+
+    # --------------------------------------------------------- requests
+
+    async def view(self, agent_id: str, token: str | None) -> dict[str, Any]:
+        """A directory with its entries, or a file with its text. With no
+        path: ``HOME``, else ``/``."""
+        path = HOME if token is None else parse_path(token)
+        limits = self._limits
+        with self._slot(agent_id), _errors():
+            async with (
+                asyncio.timeout(limits.seconds),
+                self._connect(agent_id) as sftp,
+            ):
+                try:
+                    found, attrs = await self._walk(sftp, path)
+                    if token is None and not attrs.is_dir:
+                        found, attrs = await self._walk(sftp, b"/")
+                except BrowseError, SftpError:
+                    if token is not None:
+                        raise
+                    found, attrs = await self._walk(sftp, b"/")
+                if attrs.is_dir:
+                    return await self._directory(sftp, found)
+                return await self._file(sftp, found, attrs)
+
+    @asynccontextmanager
+    async def download(self, agent_id: str, token: str) -> AsyncIterator[Download]:
+        """Open a file for a download."""
+        path = parse_path(token)
+        limits = self._limits
+        with self._slot(agent_id), _errors():
+            async with (
+                asyncio.timeout(limits.download_seconds),
+                _connected(self._connect(agent_id), limits.seconds) as sftp,
+            ):
+                async with asyncio.timeout(limits.seconds):
+                    found, attrs = await self._walk(sftp, path)
+                    if not attrs.is_file:
+                        raise BrowseError("not_a_file", "this is not a file")
+                    handle, attrs = await sftp.open(found)
+                if not attrs.is_file:
+                    raise BrowseError("not_a_file", "this is not a file")
+                if attrs.size > limits.download_bytes:
+                    raise BrowseError(
+                        "too_large",
+                        "the file is above the limit of a download "
+                        f"({limits.download_bytes // KIB**2} MiB)",
+                    )
+                yield Download(
+                    found, attrs.size, self._chunks(sftp, handle, attrs.size)
+                )
+
+    # ------------------------------------------------------------ steps
+
+    @contextlib.contextmanager
+    def _slot(self, agent_id: str) -> Iterator[None]:
+        """One of the parallel requests. A hostile file can hold a request
+        until its time limit, so a request never waits for another one."""
+        if (
+            self._open[agent_id] >= self._limits.agent_requests
+            or self._open.total() >= self._limits.all_requests
+        ):
+            raise BrowseError("busy", "too many file requests run now; try again")
+        self._open[agent_id] += 1
+        try:
+            yield
+        finally:
+            self._open[agent_id] -= 1
+            if not self._open[agent_id]:
+                del self._open[agent_id]
+
+    @asynccontextmanager
+    async def _connect(self, agent_id: str) -> AsyncIterator[SftpClient]:
+        """Connect to the machine of the agent if it runs."""
+        machine = await self._machines.get(agent_id)
+        state: str = (
+            "missing" if machine is None else await self._machines.state(agent_id)
+        )
+        if machine is None or state != "running":
+            if state in {"missing", "stopped"} and await self._starting(agent_id):
+                state = "starting"
+            raise BrowseError(
+                "machine_not_running", "the machine does not run", {"state": state}
+            )
+        async with self._incus.files(machine.name, machine.paths) as sftp:
+            yield sftp
+
+    async def _walk(self, sftp: SftpClient, path: bytes) -> tuple[bytes, Attrs]:
+        """Follow each link of ``path``. Return the path with no link, and
+        the facts of its end."""
+        todo = [p for p in path.split(b"/") if p][::-1]
+        done: list[bytes] = []
+        links = parts = 0
+        attrs = await sftp.lstat(b"/")
+        while todo:
+            parts += 1
+            if parts > self._limits.parts:
+                raise BrowseError("not_found", "the path has too many parts")
+            part = todo.pop()
+            if part == b".":
+                continue
+            if part == b"..":
+                # The app resolved each earlier part, so this is its parent.
+                del done[-1:]
+                attrs = await sftp.lstat(b"/" + b"/".join(done))
+                continue
+            here = b"/" + b"/".join([*done, part])
+            attrs = await sftp.lstat(here)
+            if attrs.is_link:
+                links += 1
+                if links > self._limits.links:
+                    raise BrowseError("not_found", "the path has too many links")
+                target = await sftp.readlink(here)
+                if target.startswith(b"/"):
+                    done = []
+                    attrs = await sftp.lstat(b"/")
+                todo.extend([p for p in target.split(b"/") if p][::-1])
+                continue
+            done.append(part)
+            if done[0] in KERNEL:
+                raise BrowseError(
+                    "kernel_files", "the app does not read the files of the kernel"
+                )
+            if todo and not attrs.is_dir:
+                raise BrowseError("not_found", "no file at this path")
+        return b"/" + b"/".join(done), attrs
+
+    async def _directory(self, sftp: SftpClient, path: bytes) -> dict[str, Any]:
+        found: list[tuple[bytes, Attrs]] = []
+        more = False
+        async with contextlib.aclosing(sftp.entries(path)) as entries:
+            async for entry in entries:
+                if len(found) >= self._limits.entries:
+                    more = True
+                    break
+                found.append(entry)
+        found.sort(key=lambda e: (not e[1].is_dir, e[0]))
+        base = path.rstrip(b"/")
+        return {
+            "type": "directory",
+            **_place(path),
+            "entries": [
+                {
+                    "name": shown(name),
+                    "path": path_token(base + b"/" + name),
+                    "type": _entry_type(attrs),
+                    "size": attrs.size if attrs.is_file else None,
+                }
+                for name, attrs in found
+            ],
+            "more": more,
+        }
+
+    async def _file(
+        self, sftp: SftpClient, path: bytes, attrs: Attrs
+    ) -> dict[str, Any]:
+        """The text of a small text file. Else only the size and the type."""
+        limits = self._limits
+        data = b""
+        if attrs.is_file:
+            handle, attrs = await sftp.open(path)
+        large = attrs.size > limits.view_bytes
+        answer = {
+            "type": "file",
+            **_place(path),
+            "size": attrs.size,
+            "modified_at": _time(attrs),
+            "download": attrs.is_file and attrs.size <= limits.download_bytes,
+        }
+        if not attrs.is_file:
+            return {**answer, "kind": "special", "label": _special_type(attrs)}
+        # The size can be wrong (the file grows), so the read has its own
+        # limit: one byte more shows that the file is too large.
+        want = READ_HEAD if large else limits.view_bytes + 1
+        while len(data) < want:
+            part = await sftp.read(handle, len(data), want - len(data))
+            if not part:
+                break
+            data += part
+        large = large or len(data) > limits.view_bytes
+        text = _as_text(data, whole=not large)
+        if text is None:
+            return {**answer, "kind": "binary", "label": _binary_type(data)}
+        if large:
+            return {**answer, "kind": "large", "label": "Text file"}
+        lines = text.removesuffix("\n").split("\n") if text else []
+        cut = [
+            f"{line[: limits.line_chars]}…" if len(line) > limits.line_chars else line
+            for line in (x.removesuffix("\r") for x in lines[: limits.lines])
+        ]
+        return {
+            **answer,
+            "size": len(data),
+            "kind": "text",
+            "label": "Text file",
+            "text": "\n".join(cut),
+            "lines": len(lines),
+            "shown_lines": len(cut),
+        }
+
+    async def _chunks(
+        self, sftp: SftpClient, handle: bytes, size: int
+    ) -> AsyncIterator[bytes]:
+        """The bytes of the file up to its size at the open. A file that
+        became shorter fails, so no short file looks complete."""
+        at = 0
+        while at < size:
+            async with asyncio.timeout(self._limits.seconds):
+                part = await sftp.read(handle, at, size - at)
+            if not part:
+                raise BrowseError("changed", "the file changed during the download")
+            at += len(part)
+            yield part
+
+
+# The bytes of a large file that show its type.
+READ_HEAD = 4 * KIB
+
+
+def _place(path: bytes) -> dict[str, Any]:
+    """The name, the path token and the directories above, the root first."""
+    parts = [p for p in path.split(b"/") if p]
+    return {
+        "name": shown(parts[-1]) if parts else "/",
+        "path": path_token(path),
+        "parents": [
+            {
+                "name": shown(parts[n - 1]) if n else "/",
+                "path": path_token(b"/" + b"/".join(parts[:n])),
+            }
+            for n in range(len(parts))
+        ],
+    }
+
+
+@asynccontextmanager
+async def _connected(
+    connection: contextlib.AbstractAsyncContextManager[SftpClient], seconds: float
+) -> AsyncIterator[SftpClient]:
+    """Open ``connection`` with a time limit for the open only."""
+    async with asyncio.timeout(seconds):
+        sftp = await connection.__aenter__()
+    try:
+        yield sftp
+    finally:
+        await connection.__aexit__(None, None, None)
+
+
+@contextlib.contextmanager
+def _errors() -> Iterator[None]:
+    """Each fault of the machine as a ``BrowseError`` with a fixed text: the
+    text of the server can hold a file name."""
+    try:
+        yield
+    except TimeoutError as err:
+        raise BrowseError("timeout", "the machine did not answer in time") from err
+    except SftpError as err:
+        if err.not_found:
+            raise BrowseError("not_found", "no file at this path") from err
+        if err.denied:
+            raise BrowseError("no_access", "the machine refused the read") from err
+        raise BrowseError("read_failed", "the machine could not read it") from err
+    except (SftpProtocolError, EOFError, OSError, ClientError) as err:
+        raise BrowseError(
+            "read_failed", "the app has no connection to the machine"
+        ) from err

@@ -4057,6 +4057,82 @@ snapshot directory of the pool, so the app container needs a read-only
 mount of it (`deploy/machine/README.md`). 503 `export_unavailable`
 without that mount.
 
+### Files of a machine
+
+The files on the disk of the machine of a machine agent (TASK-210.14,
+design-machine section 18.10). The routes only read. Only the operator has
+them: the channel of the agent has no such route, and a page on the origin of
+a machine gets 403. The app writes no name and no content to a log, to the
+database or to the agent.
+
+A **path token** is the bytes of an absolute path with percent codes. A name
+of Linux can have bytes that are no UTF-8, so the JSON has two forms: `name`
+for the screen and `path` for the next request. Send a token back as it is,
+with its own codes for the query. `name` can have control characters. The UI
+must show them as codes.
+
+`GET api/agents/{id}/machine/fs?path=<token>` returns a directory or a file.
+With no `path` it returns `/srv/agent`, or `/` when that directory does not
+exist. The app follows a symbolic link inside the machine. The answer then
+has the path of the real place.
+
+```json
+{"type": "directory", "name": "agent", "path": "/srv/agent",
+ "parents": [{"name": "/", "path": "/"}, {"name": "srv", "path": "/srv"}],
+ "entries": [
+   {"name": "skills", "path": "/srv/agent/skills", "type": "directory",
+    "size": null},
+   {"name": "main.py", "path": "/srv/agent/main.py", "type": "file",
+    "size": 1200}],
+ "more": false}
+```
+
+- `type` of an entry is `directory`, `file`, `link` or `special` (a device, a
+  named pipe or a socket). Directories come first, then the order of the
+  bytes of the names.
+- `more` is true when the directory has more than 2,000 entries. The answer
+  has the first 2,000 that the machine gave.
+
+```json
+{"type": "file", "name": "main.py", "path": "/srv/agent/main.py",
+ "parents": [{"name": "/", "path": "/"}, {"name": "srv", "path": "/srv"},
+             {"name": "agent", "path": "/srv/agent"}],
+ "size": 1200, "modified_at": "2026-12-11T09:00:00+00:00",
+ "download": true, "kind": "text", "label": "Text file",
+ "text": "from hagent import channel", "lines": 1, "shown_lines": 1}
+```
+
+- `kind` is `text`, `binary`, `large` (a text above 512 KiB) or `special`.
+  Only `text` has `text`, `lines` and `shown_lines`. `label` names the type,
+  for example `SQLite database`.
+- `text` has at most 5,000 lines. A line has at most 2,000 characters, then
+  `…`.
+- `download` is false for a special file and above 256 MiB.
+
+`GET api/agents/{id}/machine/fs/download?path=<token>` returns the bytes of a
+file as `application/octet-stream` with `Content-Disposition: attachment`, a
+safe name and `Content-Security-Policy: sandbox`. When the file becomes
+shorter during the download, the app breaks the connection. So a part of a
+file never looks complete.
+
+Both routes send `Cache-Control: no-store`, `X-Content-Type-Options: nosniff`
+and `Cross-Origin-Resource-Policy: same-origin`. Their errors:
+
+| Status | `code` | Meaning |
+|---|---|---|
+| 400 | `bad_request` | The path is not absolute, has a part `..` or is too long. |
+| 403 | `no_access` | The machine refused the read. |
+| 403 | `kernel_files` | The path leads to `/proc` or `/sys`. |
+| 404 | `not_found` | Nothing is at this path, or the path has more than 40 links. |
+| 404 | `agent_not_found` | No machine agent has this ID. |
+| 409 | `machine_not_running` | `details.state` is `missing`, `stopped`, `starting` or `error`. The app never starts the machine for a read. |
+| 409 | `not_a_file` | A download of a directory or a special file. |
+| 413 | `too_large` | A download above 256 MiB. |
+| 429 | `busy` | 3 requests of this agent or 8 of all agents run now. |
+| 502 | `read_failed`, `incus_error` | The machine or Incus gave no usable answer. |
+| 503 | `harness_unavailable` | The machine harness does not run. |
+| 504 | `timeout` | A view took more than 10 seconds, or one read of a download did. |
+
 ## Pipeline
 
 The **pipeline** is the configuration that the agent owns (ADR
@@ -8023,6 +8099,40 @@ shows them next to the message box.
   `model_calls` counts the calls, and the token fields are as in "Cost".
   `cache_read_tokens` is the part of `input_tokens` that came from the
   prompt cache.
+- An unknown or deleted agent gives 404 `agent_not_found`.
+
+### Spend of an agent this week
+
+TASK-210.23. `GET api/agents/{id}/usage/week` returns the spend of the last 7
+budget days of one agent and the sources of the spend of today. The `/budget`
+panel of a machine agent shows them.
+
+```json
+{"agent_id": "<32 hex>", "day": "2026-12-11",
+ "days": [{"day": "2026-12-05", "calls": 12, "cost_usd": 0.012},
+          {"day": "2026-12-11", "calls": 12, "cost_usd": 0.0049}],
+ "sources": [
+   {"kind": "model", "name": "openai/gpt-5-mini", "calls": 6,
+    "cost_usd": 0.0041},
+   {"kind": "sub_agents", "name": null, "calls": 2, "cost_usd": 0.0007},
+   {"kind": "embeddings", "name": null, "calls": 3, "cost_usd": 0.0001},
+   {"kind": "home_assistant", "name": null, "calls": 14, "cost_usd": 0.0}]}
+```
+
+- `days` always has 7 entries, the oldest first (the example shows 2). A day
+  with no call has the cost 0. `day` is today.
+- The days count the calls that the budget of the agent counts: the calls of
+  the agent and of each sub-agent below it, by budget day. The cost of today
+  is `agent.spent_usd` of "Use of an agent today". It has no reservations.
+- The sources add up to the cost of today. Each provider call is in one
+  source: `model` (one entry for each model that the agent itself called),
+  `sub_agents` (each call of a sub-agent) or `embeddings` (the embeddings of
+  the agent itself).
+- `home_assistant` counts the HA calls of the agent itself since the start of
+  the budget day, also the refused calls. An HA call costs nothing.
+- A source with no call has no entry.
+- The cost report ("Cost") counts the calls of one agent without its
+  sub-agents. So both agree for an agent with no sub-agent.
 - An unknown or deleted agent gives 404 `agent_not_found`.
 
 ### Budgets of all agents today

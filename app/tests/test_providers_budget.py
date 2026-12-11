@@ -15,6 +15,7 @@ from zoneinfo import ZoneInfo
 import pytest
 from aiohttp.test_utils import make_mocked_request
 from hagent_app.http.errors import ApiError
+from hagent_app.inspection.queries import cost
 from hagent_app.providers import (
     BudgetExceededError,
     CallSpec,
@@ -26,6 +27,7 @@ from hagent_app.providers import (
 )
 from hagent_app.providers.api import UsageApi
 from hagent_app.providers.meter import HOLD_CHECK_INTERVAL, Meter
+from helpers.agents import definition
 from helpers.fake_providers import Reply, fixture, route
 from helpers.providers_env import ProvidersEnv
 from helpers.wait import wait_until
@@ -676,6 +678,169 @@ async def test_the_use_of_a_deleted_agent_is_404(providers_env: StartEnv) -> Non
         await _usage(env, agent_id)
     assert err.value.code == "agent_not_found"
     assert err.value.status == 404
+
+
+# ----------------------------------------- the spend of a week (TASK-210.23)
+
+
+async def _week(env: ProvidersEnv, agent_id: str) -> dict[str, Any]:
+    request = make_mocked_request(
+        "GET", f"/api/agents/{agent_id}/usage/week", match_info={"agent_id": agent_id}
+    )
+    response = await UsageApi(env.component).week(request)
+    data: dict[str, Any] = json.loads(response.text or "{}")
+    return data
+
+
+async def _call(meter: Meter, spec: CallSpec, tokens: int) -> None:
+    usage = TokenUsage(input_tokens=tokens)
+    async with meter.call(spec, usage) as call:
+        call.complete(usage)
+
+
+async def test_the_sources_add_up_to_the_spend_and_to_the_report(
+    providers_env: StartEnv,
+) -> None:
+    """docs/api.md "Spend of an agent this week": the budget, the days and the
+    sources are sums of the same calls. The Report tab reads the calls of the
+    agent alone, so it agrees for an agent with no sub-agent."""
+    env = await providers_env(
+        agent_daily_budget_usd=5.0, installation_daily_budget_usd=9.0
+    )
+    parent, child, alone = "a" * 32, "b" * 32, "c" * 32
+
+    def agents(conn: sqlite3.Connection) -> None:
+        for agent_id, up in ((parent, None), (child, parent), (alone, None)):
+            _agent_row(conn, agent_id, up)
+
+    await env.db.run(agents)
+    meter = env.component.meter
+    for agent_id in (parent, child, alone):
+        await _call(meter, _spec(agent_id), 1_000_000)
+        await _call(meter, _spec(agent_id), 333_333)
+        await _call(meter, _spec(agent_id, "gpt-4o"), 100_000)
+        embedding = CallSpec(
+            agent_id, "openai", "embedding", "text-embedding-3-small", "openai"
+        )
+        await _call(meter, embedding, 1_000_000)
+    for agent_id in (parent, alone):
+        data = await _week(env, agent_id)
+        spent = float((await meter.budget_state(agent_id)).spent_usd)
+        assert spent > 0
+        assert data["day"] == meter.today()
+        assert len(data["days"]) == 7
+        assert data["days"][-1]["day"] == meter.today()
+        assert data["days"][-1]["cost_usd"] == spent
+        assert [d["calls"] for d in data["days"][:-1]] == [0] * 6
+        assert sum(s["cost_usd"] for s in data["sources"]) == pytest.approx(spent)
+        kinds = {(s["kind"], s["name"]): s["calls"] for s in data["sources"]}
+        below: dict[tuple[str, str | None], int] = (
+            {("sub_agents", None): 4} if agent_id == parent else {}
+        )
+        assert kinds == {
+            ("model", "openai/gpt-4o-mini"): 2,
+            ("model", "openai/gpt-4o"): 1,
+            ("embeddings", None): 1,
+            **below,
+        }
+    report = await env.db.run(lambda c: cost(c, data["days"][0]["day"], alone))
+    assert report["total"]["cost_usd"] == data["days"][-1]["cost_usd"]
+    assert [(d["day"], d["cost_usd"]) for d in report["by_day"]] == [
+        (data["day"], data["days"][-1]["cost_usd"])
+    ]
+
+
+async def test_the_days_of_the_week_have_the_border_of_the_budget(
+    providers_env: StartEnv,
+) -> None:
+    """A clock change is inside the week: 1 November 2026 has 25 hours in New
+    York. The HA calls count from the same midnight."""
+    zone = ZoneInfo("America/New_York")
+    clock = Clock()
+    env = await providers_env(clock=clock, agent_daily_budget_usd=5.0)
+    agent_id = "a" * 32
+    meter = env.component.meter
+    await env.db.run(lambda c: _agent_row(c, agent_id, None))
+    for day, hour, minute in ((25, 23, 59), (26, 0, 0), (31, 23, 59)):
+        clock.now = datetime(2026, 10, day, hour, minute, tzinfo=zone)
+        await _call(meter, _spec(agent_id), 1_000_000)
+    clock.now = datetime(2026, 11, 1, 23, 30, tzinfo=zone)
+    await _call(meter, _spec(agent_id), 2_000_000)
+
+    def ha(conn: sqlite3.Connection) -> None:
+        with conn:
+            conn.execute(
+                "INSERT INTO agent_versions (agent_id, version, definition,"
+                " change, created_at) VALUES (?, 1, ?, 'create', '2026-01-01')",
+                (agent_id, json.dumps(definition())),
+            )
+            for at, tool in (
+                # One minute before and after the midnight of New York.
+                ("2026-11-01T03:59:00.000000+00:00", "ha.get_state"),
+                ("2026-11-01T04:01:00.000000+00:00", "ha.get_state"),
+                ("2026-11-02T04:29:00.000000+00:00", "ha.call_service"),
+                ("2026-11-02T04:29:00.000000+00:00", "view.tools/call"),
+            ):
+                conn.execute(
+                    "INSERT INTO tool_audit (created_at, agent_id, agent_version,"
+                    " tool, level, request, decision, status)"
+                    " VALUES (?, ?, 1, ?, 'read', '{}', 'allowed', 'ok')",
+                    (at, agent_id, tool),
+                )
+
+    await env.db.run(ha)
+    data = await _week(env, agent_id)
+    assert [d["day"][5:] for d in data["days"]] == [
+        "10-26",
+        "10-27",
+        "10-28",
+        "10-29",
+        "10-30",
+        "10-31",
+        "11-01",
+    ]
+    assert [d["calls"] for d in data["days"]] == [1, 0, 0, 0, 0, 1, 1]
+    assert data["days"][-1]["cost_usd"] == float(
+        (await meter.budget_state(agent_id)).spent_usd
+    )
+    assert data["sources"][-1] == {
+        "kind": "home_assistant",
+        "name": None,
+        "calls": 2,
+        "cost_usd": 0.0,
+    }
+
+
+async def test_the_week_of_an_unknown_agent_is_404(providers_env: StartEnv) -> None:
+    env = await providers_env()
+    with pytest.raises(ApiError) as err:
+        await _week(env, "e" * 32)
+    assert (err.value.status, err.value.code) == (404, "agent_not_found")
+
+
+async def test_a_budget_below_the_spend_of_today_refuses_the_next_call(
+    providers_env: StartEnv,
+) -> None:
+    """The text of the /budget panel: a call that runs ends, and the next one
+    is refused until the next day or a higher budget."""
+    env = await providers_env(agent_daily_budget_usd=5.0)
+    agent_id = "a" * 32
+    await env.db.run(lambda c: _agent_row(c, agent_id, None))
+    meter = env.component.meter
+    budget: list[float] = [5.0]
+
+    async def lookup(_agent_id: str) -> float:
+        return budget[0]
+
+    meter.budget_lookup = lookup
+    async with meter.call(_spec(agent_id), MILLION_INPUT) as call:
+        budget[0] = 0.01
+        call.complete(MILLION_INPUT)
+    assert (await meter.budget_state(agent_id)).spent_usd == Decimal("0.15")
+    with pytest.raises(BudgetExceededError):
+        await _call(meter, _spec(agent_id), 1000)
+    budget[0] = 5.0
+    await _call(meter, _spec(agent_id), 1000)
 
 
 # ------------------------------------------- budgets of all agents (TASK-182)

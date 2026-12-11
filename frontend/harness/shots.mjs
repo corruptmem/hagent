@@ -187,6 +187,32 @@ const SCREENS = [
     `machine-panel-${name}`,
     `agents/${MACHINE}/chat?view=${name}`,
   ]),
+  ...[
+    ["file", /^main\.py/],
+    ["binary", /^data/, /^history\.db/],
+  ].map(([name, ...rows]) => [
+    `machine-panel-files-${name}`,
+    `agents/${MACHINE}/chat?view=files`,
+    async (page) => {
+      for (const row of rows) {
+        await page.getByRole("button", { name: row }).click();
+      }
+      await page.getByRole("link", { name: /^Download/ }).waitFor();
+    },
+  ]),
+  [
+    "machine-panel-budget-low",
+    `agents/${MACHINE}/chat?view=budget`,
+    (page) => page.getByLabel("Daily budget").fill("0.004"),
+  ],
+  [
+    "machine-panel-brief-edit",
+    `agents/${MACHINE}/chat?view=brief`,
+    (page) =>
+      page
+        .getByRole("textbox", { name: "Brief" })
+        .fill("Watch the boiler pressure."),
+  ],
   [
     "machine-panel-inbox-ask",
     `agents/${MACHINE}/chat?view=inbox`,

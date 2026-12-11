@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-10 02:50'
-updated_date: '2026-12-11 05:13'
+updated_date: '2026-12-11 05:52'
 labels:
   - machine
   - frontend
@@ -28,3 +28,20 @@ Build the /brief, /budget and /files panels of the machine agent screen. /brief 
 - [ ] #2 Budget shows today, the limit, 7 days and the sources from the app's own cost records; Save changes the daily budget (test)
 - [ ] #3 Files meets the acceptance criteria of TASK-210.14 inside the panel
 <!-- AC:END -->
+
+## Implementation Plan
+
+<!-- SECTION:PLAN:BEGIN -->
+1. Brief: pin the version and the text at the first edit. Save sends that version. After a version conflict, compare the brief of the app with the pinned text. If it is equal, save on the new version. If it is not, ask the operator. Keep the draft outside the panel, so that a close or a live update does not remove it.
+2. Budget: add GET api/agents/{id}/usage/week to the providers package. It gives 7 budget days and the sources of today from provider_calls, with the same agents and the same day border as the budget check. The sources are: each model, Home Assistant (a count, no cost) and other (embeddings and sub-agents). The priced rows add up to the spend of today.
+3. Budget panel: the spend, the bar, the reserved part, the 7-day chart, the sources and the daily budget field with Save and Revert. Save uses the version check. A budget below the spend of today shows what happens.
+4. Files: see TASK-210.14.
+5. Add the routes to the screenshot harness. Compare the three boards with the app at 1440 and 390 px.
+6. Tests, docs/api.md, changes/TASK-210.23.md, report.
+<!-- SECTION:PLAN:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Built on branch machine-panels-2. The new route GET api/agents/{id}/usage/week gives the days and the sources. No row "other" is necessary: sub-agents and embeddings each have a row, and the rows add up to the spend of today. frontend/src/harnesses/machine/fieldDraft.ts keeps text that is not saved and stops a save over a change of another tab.
+<!-- SECTION:NOTES:END -->

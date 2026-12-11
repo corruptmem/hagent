@@ -1,0 +1,129 @@
+"""The management API of the files of a machine (TASK-210.14).
+
+- ``GET /api/agents/<id>/machine/fs?path=<token>``: a directory with its
+  entries, or a file with its text.
+- ``GET /api/agents/<id>/machine/fs/download?path=<token>``: the bytes of a
+  file as a download.
+
+Only the management API has these routes: the channel of the agent has none.
+``browse.py`` reads the files and has the limits.
+"""
+
+from __future__ import annotations
+
+import contextlib
+from collections.abc import Callable, Iterator
+from typing import TYPE_CHECKING
+
+from aiohttp import web
+
+from hagent_app.harness.kinds import MACHINE
+from hagent_app.http.errors import ApiError, json_response
+from hagent_app.machine.browse import BrowseError, content_disposition
+from hagent_app.machine.incus import IncusError
+from hagent_app.machine.lifecycle import MachineError
+
+if TYPE_CHECKING:
+    from hagent_app.agents import AgentReader
+    from hagent_app.machine.browse import MachineFiles
+
+BASE = "/api/agents/{agent_id:[A-Za-z0-9_-]{1,64}}/machine/fs"
+STATUS = {
+    "bad_request": 400,
+    "no_access": 403,
+    "kernel_files": 403,
+    "not_found": 404,
+    "machine_not_running": 409,
+    "not_a_file": 409,
+    "too_large": 413,
+    "busy": 429,
+    "read_failed": 502,
+    "timeout": 504,
+}
+# A file can hold a key: no cache keeps it, and no page of another origin
+# (the sandbox origins of the machines) can load it.
+HEADERS = {
+    "Cache-Control": "no-store",
+    "X-Content-Type-Options": "nosniff",
+    "Cross-Origin-Resource-Policy": "same-origin",
+}
+
+
+class BrowseApi:
+    """The routes. ``parts`` gives the running parts of the machine harness,
+    or ``None`` while it does not run."""
+
+    def __init__(
+        self, parts: Callable[[], tuple[AgentReader, MachineFiles] | None]
+    ) -> None:
+        self._parts = parts
+
+    def routes(self) -> list[web.RouteDef]:
+        return [
+            web.get(BASE, self._view),
+            web.get(f"{BASE}/download", self._download),
+        ]
+
+    async def _agent(self, request: web.Request) -> tuple[str, MachineFiles]:
+        parts = self._parts()
+        if parts is None:
+            raise ApiError(
+                503, "harness_unavailable", "the machine harness does not run"
+            )
+        reader, files = parts
+        agent = await reader.get(request.match_info["agent_id"])
+        if agent is None or not MACHINE.owns(agent.definition):
+            raise ApiError(404, "agent_not_found", "no machine agent with this ID")
+        return agent.id, files
+
+    async def _view(self, request: web.Request) -> web.Response:
+        agent_id, files = await self._agent(request)
+        with _errors():
+            found = await files.view(agent_id, request.query.get("path"))
+        return json_response(found, headers=HEADERS)
+
+    async def _download(self, request: web.Request) -> web.StreamResponse:
+        agent_id, files = await self._agent(request)
+        token = request.query.get("path")
+        if token is None:
+            raise ApiError(400, "bad_request", "path is missing")
+        response: web.StreamResponse | None = None
+        try:
+            with _errors():
+                async with files.download(agent_id, token) as found:
+                    response = web.StreamResponse(
+                        headers={
+                            **HEADERS,
+                            "Content-Type": "application/octet-stream",
+                            "Content-Disposition": content_disposition(found.path),
+                            "Content-Security-Policy": "sandbox",
+                        }
+                    )
+                    response.content_length = found.size
+                    await response.prepare(request)
+                    async for chunk in found.chunks:
+                        await response.write(chunk)
+        except ApiError:
+            if response is None or not response.prepared:
+                raise
+            # The head of the answer is out. A closed connection before the
+            # full length shows the browser that the download failed.
+            if request.transport is not None:
+                request.transport.abort()
+            return response
+        await response.write_eof()
+        return response
+
+
+@contextlib.contextmanager
+def _errors() -> Iterator[None]:
+    try:
+        yield
+    except BrowseError as err:
+        raise ApiError(
+            STATUS.get(err.code, 502), err.code, err.message, err.details
+        ) from err
+    except (IncusError, MachineError) as err:
+        raise ApiError(
+            502, "incus_error", "Incus could not open the files of the machine"
+        ) from err

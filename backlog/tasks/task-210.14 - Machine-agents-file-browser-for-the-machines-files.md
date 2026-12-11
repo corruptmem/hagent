@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-10 00:44'
-updated_date: '2026-12-11 05:12'
+updated_date: '2026-12-11 05:51'
 labels:
   - machine
   - frontend
@@ -27,6 +27,18 @@ The operator has no way to see the files of a machine agent (its code, its harne
 - [ ] #3 Large and binary files show size and type, not content; the app caps the read
 <!-- AC:END -->
 
+## Implementation Plan
+
+<!-- SECTION:PLAN:BEGIN -->
+1. Read the machine through GET /1.0/instances/<name>/sftp of the Incus API (an upgrade to SFTP). The files call of Incus gives no file type for a FIFO or a device, and it opens them.
+2. Add machine/sftp.py: a small read-only SFTP version 3 client (LSTAT, READLINK, OPENDIR, READDIR, OPEN for read, FSTAT, READ, CLOSE). Each call has a time limit. A limit applies to each packet.
+3. Add machine/browse.py: the path check, the walk of the symbolic links in the app (at most 40), the type check before and after the open, and the limits for bytes, entries, lines, time and parallel reads. The app takes no lock of the agent or of the machine.
+4. Add the operator routes GET machine/fs and GET machine/fs/download. A machine that does not run gives its state. The app does not start it.
+5. Replace the versions view in the /files panel with the browser: path, directory list, text with line numbers, a note for binary and large files, download.
+6. Test with a fake SFTP server for each hostile file. Add tests for the real Incus to test_machine_incus.py. The lead runs them on the VM.
+7. Update docs/api.md, docs/design-machine.md and changes/TASK-210.14.md.
+<!-- SECTION:PLAN:END -->
+
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
@@ -35,4 +47,6 @@ The operator has no way to see the files of a machine agent (its code, its harne
 2026-12-10 operator decision (design canvas): no Chat/Files/Monitor tabs on the machine agent page. The chat is the only page. Slash commands in the composer (/files, /versions, /monitor; list filters as you type, Enter runs the top match) open a side panel (about 560 px, right, close button); a new command swaps the panel. /files = file browser (directory list above the file view), /versions = disk use and versions with Revert/Export/Delete, /monitor = CPU, memory, disk, cost, processes, ports.
 
 2026-12-10 operator decision (design canvas): no version history in the machine agent UI. No /versions command, no versions panel, no revert dialog on the chat page. The slash commands are /files and /monitor. The files panel has no source picker (live machine only) and no read-only label. The app keeps taking versions in the background; revert/export stay API-only until the operator asks for a UI.
+
+Built on branch machine-panels-2. The app reads the files with the SFTP call of the Incus API (app/src/hagent_app/machine/sftp.py, browse.py, browse_api.py). docs/design-machine.md section 18.10 gives the design and the one risk that stays (a named pipe at the moment of the open, with Incus 6.0). The fakes prove the hostile cases. The two new tests in app/tests/test_machine_incus.py did not run: they need the VM. The versions of the machine are no longer in the /files panel; they stay on the Code page.
 <!-- SECTION:NOTES:END -->

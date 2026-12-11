@@ -14,7 +14,12 @@ import {
   MACHINE,
   versionsOf,
 } from "./seed/agents";
-import { machineAnswer, machinePins, machineTrace } from "./seed/machine";
+import {
+  machineAnswer,
+  machinePins,
+  machineTrace,
+  machineWeek,
+} from "./seed/machine";
 import {
   chatTimeline,
   conversation,
@@ -275,6 +280,8 @@ const GET: Route[] = [
         },
       }),
   ],
+  // The spend of an agent this week (TASK-210.23).
+  [/^api\/agents\/(\w+)\/usage\/week$/, (m) => ok(machineWeek(m[1] ?? ""))],
   // The budget of each agent today (TASK-182): under budget with a
   // reservation, warning, over budget, budget 0, near zero, and a
   // sub-agent.

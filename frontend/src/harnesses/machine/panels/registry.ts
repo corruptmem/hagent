@@ -36,7 +36,7 @@ export const PANELS: readonly PanelSpec[] = [
   {
     name: "files",
     title: "Files",
-    hint: "Versions and disk use of the machine",
+    hint: "Browse the machine",
     icon: "M6 3h8l5 5v13H6zM14 3v5h5",
     content: load(() => import("./FilesPanel")),
   },

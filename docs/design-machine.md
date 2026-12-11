@@ -4070,3 +4070,81 @@ span row, and its longest call was 243 ms.
 - **Case of letters.** The search ignores the case of ASCII letters only: `über`
   does not find `ÜBER`. SQLite has no other rule, and a function for each row
   costs too much.
+
+### 18.10 Brief, budget and files panels (TASK-210.23, TASK-210.14)
+
+#### Files
+
+The machine is hostile, and the app has the administrator socket of Incus. So
+one rule holds: no path of the machine ever becomes a path of the host.
+
+- **Transport.** The app uses the SFTP call of the Incus API
+  (`GET /1.0/instances/<name>/sftp`). SFTP is the file protocol of SSH. The
+  server of this call runs inside the mount namespace of the machine: it has
+  the file tree of the machine and no other. A link to `/` is the root of the
+  machine. The name check of each other Incus call also applies here.
+- **Why not the file call of Incus.** The call `/files` gives no type for a
+  device or a named pipe, and it opens them. It also has no limit for a
+  directory.
+- **Why not the pool directory.** The export of a version reads the disk of
+  the host. A link in that tree could lead to the host.
+- **Links.** The app follows each link itself, one part at a time, with at
+  most 40 links. So the screen shows the real place, and the app knows the
+  type of the target before it opens it.
+- **Kernel files.** The app refuses `/proc` and `/sys`. Their files have no
+  size, and a read of some of them waits or has an effect.
+- **Check, open, check.** The app reads the type, opens the file and reads the
+  type of the open file again. The machine can exchange the file between the
+  two. The second check then refuses a device. A named pipe blocks the open, and
+  the time limit ends the request.
+- **Limits.** 10 seconds for a view, 512 KiB of text, 2,000 entries, 256 MiB
+  for a download, 3 requests for each agent and 8 for all agents. A request
+  above the number fails at once. It does not wait for a hostile one.
+- **No lock.** A read takes no lock of the agent or of the machine. A step of
+  the outer shell can stop the machine during a read. The read then fails.
+- **No start.** The app reads the state first. Incus mounts the disk of a
+  machine that is off, so the app sends no file call for it.
+- **Errors.** An error text of the SFTP server can have a file name. The app
+  gives its own texts and logs none of them.
+
+One risk stays. Incus 6.0 starts one process for the files of a machine. Old
+versions of it open a named pipe with no time limit. When the machine
+exchanges a file for a named pipe in the short time before the open, one thread
+of that process stays until somebody writes to the pipe or the machine stops.
+The thread belongs to the files of this one machine.
+
+In the panel, nothing changes by itself. A change event reloads no file. The
+operator picks a file or uses "Read again".
+
+#### Brief
+
+The brief is `operator_instructions` of the definition. A save makes a new
+version of the definition.
+
+- **Text that is not saved.** It stays in the memory of the page, outside the
+  panel. A live update and a closed panel keep it. A reload of the page loses
+  it.
+- **Two tabs.** The draft holds the saved brief that the operator started from.
+  A save sends the version check of the API. When the version is old, the
+  panel reads the definition again and compares the brief. The same brief: it
+  saves again over the new version, and the other change stays. Another brief:
+  it asks. The operator sees the saved brief, then replaces it or discards the
+  own text.
+
+#### Budget
+
+- **The number at the top** is the number at the composer: the spend and the
+  reservations of the calls that run now. A line tells the reserved part.
+- **The days and the sources** are the spend only, by the budget day of the
+  meter. One read of the cost records gives all of them.
+- **Sources.** One row for each model of the agent itself. The other cost
+  records are the sub-agents and the embeddings, and each has a row. So no row
+  "other" is necessary, and the rows add up to the spend. The HA calls have a
+  row with their number and no cost.
+- **A budget below the spend** is permitted. A call that runs now ends, and the
+  app records its cost. The app refuses each new model call until the next
+  budget day or a higher budget. The panel says so before and after the save.
+- **An empty field** removes the own budget. The default of the settings then
+  applies.
+- **Two tabs.** The check is the one of the brief. The panel tells the new
+  value, and the next Save replaces it.

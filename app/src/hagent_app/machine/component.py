@@ -36,6 +36,8 @@ from hagent_app.harness.kinds import MACHINE
 from hagent_app.http.errors import ApiError, json_response
 from hagent_app.machine.allowlist import PORT_MODES
 from hagent_app.machine.bodies import Total
+from hagent_app.machine.browse import MachineFiles
+from hagent_app.machine.browse_api import BrowseApi
 from hagent_app.machine.channel import ChannelServer, ChannelServices
 from hagent_app.machine.check import machine_config
 from hagent_app.machine.client_dir import write_client_dir
@@ -140,6 +142,9 @@ class MachineComponent:
         self.messages: Messages | None = None
         self.options: Options | None = None
         self.files: Files | None = None
+        # The files on the disk of a machine, for the operator only: no
+        # channel service holds it (TASK-210.14).
+        self.browse: MachineFiles | None = None
         # The harness requests of the agents (TASK-210.17). Their decisions
         # are in ``decisions.py``, which only the management API holds.
         self.requests: Requests | None = None
@@ -194,6 +199,7 @@ class MachineComponent:
             )
         )
         machines = self.machines
+        self.browse = MachineFiles(self._incus, machines, self._starting)
         # The memory of the open requests of all agents together.
         total = Total(config.held_mib * 1024 * 1024)
         self.endpoints = Endpoints(ctx.db, machines.port_path, total)
@@ -258,7 +264,7 @@ class MachineComponent:
                 f"incus_unreachable: The Incus API failed at app start ({err}).",
             )
             await self._incus.close()
-            self._incus = self.machines = self.channel = None
+            self._incus = self.machines = self.channel = self.browse = None
             self.endpoints = self.ui = self.origins = None
             self.traces = None
             self.versions = None
@@ -304,13 +310,15 @@ class MachineComponent:
 
     def routes(self) -> list[web.RouteDef]:
         """The management routes of the MCP Apps views (TASK-210.5), of the
-        versions (TASK-210.7) and of the machine pool (TASK-210.32)."""
+        versions (TASK-210.7), of the files (TASK-210.14) and of the machine
+        pool (TASK-210.32)."""
         return [
             *ViewRoutes(
                 self._view_parts,
                 lambda: None if self._tools is None else self._tools.audit,
             ).routes(),
             *VersionApi(self._version_parts).routes(),
+            *BrowseApi(self._browse_parts).routes(),
             web.get("/api/machine/pool", self._pool_route),
         ]
 
@@ -318,6 +326,11 @@ class MachineComponent:
         if self._reader is None or self.versions is None:
             return None
         return self._reader, self.versions
+
+    def _browse_parts(self) -> tuple[AgentReader, MachineFiles] | None:
+        if self._reader is None or self.browse is None:
+            return None
+        return self._reader, self.browse
 
     def _view_parts(self) -> tuple[AgentReader, SandboxOrigins, Endpoints] | None:
         if self._reader is None or self.origins is None or self.endpoints is None:
@@ -474,6 +487,12 @@ class MachineComponent:
     async def _agent_on(self, agent_id: str) -> bool:
         agent = None if self._reader is None else await self._reader.get(agent_id)
         return agent is not None and agent.enabled
+
+    async def _starting(self, agent_id: str) -> bool:
+        """A step of the outer shell runs for an agent that is on: its
+        machine starts. It looks at the lock and does not take it."""
+        lock = self._agent_locks.get(agent_id)
+        return lock is not None and lock.locked() and await self._agent_on(agent_id)
 
     async def _reforward(self, agent_id: str) -> None:
         """Forward the declared ports again: a restore brings back the
