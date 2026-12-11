@@ -1400,7 +1400,7 @@ async def _file_threads(live: Live) -> int:
     return await asyncio.to_thread(count)
 
 
-async def test_a_file_that_changes_during_the_read_stays_in_the_machine(
+async def test_a_file_that_changes_during_the_read_stays_in_the_machine(  # noqa: PLR0915 - one machine, one sequence
     live: Live,
 ) -> None:
     """The machine changes one path in a loop: a file, a link to a path of the
@@ -1427,6 +1427,10 @@ async def test_a_file_that_changes_during_the_read_stays_in_the_machine(
             except BrowseError as err:
                 if err.code == "machine_not_running":
                     return
+            except IncusError:
+                # Incus has no state for a moment while the machine stops
+                # ("Invalid PID"). The route gives 502 ``incus_error``.
+                await asyncio.sleep(0.05)
 
     try:
         await files.view(AGENT, "/")
@@ -1539,7 +1543,10 @@ async def test_a_second_procfs_stays_inside_the_limits(live: Live) -> None:
                 try:
                     found = await files.view(AGENT, f"/srv/p/{name}")
                 except BrowseError as err:
-                    assert err.code in {"no_access", "read_failed", "timeout"}
+                    # ``self`` is no process: Incus reads from outside.
+                    absent = {"not_found"} if name.startswith("self") else set()
+                    refused = {"no_access", "read_failed", "timeout"}
+                    assert err.code in refused | absent, name
                 else:
                     assert CANARY not in json.dumps(found)
                     assert not (found.get("text") and found["download"])
