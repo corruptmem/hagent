@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-11 01:33'
-updated_date: '2026-12-11 04:05'
+updated_date: '2026-12-11 04:39'
 labels:
   - tests
 dependencies: []
@@ -54,4 +54,6 @@ No test was removed or merged. These tests do less work, and their subject stays
 test_other_database_work_waits_at_most_one_batch asked for a quarter of the batches and got 77 of 346 under load. It now asks for 10. The main check (a query waits for at most one batch) did not change.
 
 What stays: about 690 to 825 s of CPU time on 6 CPUs, spread over many tests. The git processes of the repository tests and the starts of child processes use about 170 s of it. The report names each part and what it would take.
+
+2026-12-11 fix round after the review: S1 to S4 and N1 to N6 are fixed. code_identity runs one more git process (check-ignore) for each clean turn, because git status hides a change in an ignored code folder. test_migrations.py now proves that the template database of the tests holds each migration. Each new test fails on the old code or on a broken copy of it. The full suite did not run after this round.
 <!-- SECTION:NOTES:END -->
