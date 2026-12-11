@@ -1,11 +1,11 @@
 ---
 id: TASK-210.14
 title: 'Machine agents: file browser for the machine''s files'
-status: In Progress
+status: Done
 assignee:
   - '@claude'
 created_date: '2026-12-10 00:44'
-updated_date: '2026-12-11 07:10'
+updated_date: '2026-12-11 08:04'
 labels:
   - machine
   - frontend
@@ -22,9 +22,9 @@ The operator has no way to see the files of a machine agent (its code, its harne
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 The machine screen has a Files tab that lists directories and shows text files of the machine, read-only
-- [ ] #2 The app reads files only through the Incus API with an allowlisted path; a test proves a path outside the machine (or a symlink out) never reaches the host
-- [ ] #3 Large and binary files show size and type, not content; the app caps the read
+- [x] #1 The machine screen has a Files tab that lists directories and shows text files of the machine, read-only
+- [x] #2 The app reads files only through the Incus API with an allowlisted path; a test proves a path outside the machine (or a symlink out) never reaches the host
+- [x] #3 Large and binary files show size and type, not content; the app caps the read
 <!-- AC:END -->
 
 ## Implementation Plan
@@ -51,4 +51,12 @@ The operator has no way to see the files of a machine agent (its code, its harne
 Built on branch machine-panels-2. The app reads the files with the SFTP call of the Incus API (app/src/hagent_app/machine/sftp.py, browse.py, browse_api.py). docs/design-machine.md section 18.10 gives the design and the one risk that stays (a named pipe at the moment of the open, with Incus 6.0). The fakes prove the hostile cases. The two new tests in app/tests/test_machine_incus.py did not run: they need the VM. The versions of the machine are no longer in the /files panel; they stay on the Code page.
 
 Review fixes. Views and downloads have their own places (3 for each agent, 8 for all). A download ends when the browser takes no byte for 30 s. A read ends when the browser goes away. A list has a limit of 256 KiB for its names, and a name above 255 bytes is a protocol fault. An entry has a token only where it differs from the name. The panel has a way on after a failed first read. The lead must run the new tests of app/tests/test_machine_incus.py on the VM.
+
+2026-12-11 lead: one independent review (no blocker, 8 findings) and one fix round. Merged (2ce13ffc), full check PASS, released on the VM. Five tests with the real Incus on the VM (hostile files, a path that changes during the read, a stop during a download, views during stop and start, a second procfs): 4 runs of the set passed in a row. Before that, test_a_file_that_changes_during_the_read_stays_in_the_machine failed one time with a cause that the lead did not record; it passed 17 times after that. The browser is a panel (/files), not a tab, as TASK-210.23 says.
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+A read-only file browser for the machine over the SFTP call of the Incus API, with limits for bytes, entries, time and parallel requests. The app treats each answer of the machine as hostile, and only the operator has the routes.
+<!-- SECTION:FINAL_SUMMARY:END -->

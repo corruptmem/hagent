@@ -1,11 +1,11 @@
 ---
 id: TASK-210.23
 title: 'Machine side panels: brief, budget and files'
-status: In Progress
+status: Done
 assignee:
   - '@claude'
 created_date: '2026-12-10 02:50'
-updated_date: '2026-12-11 07:10'
+updated_date: '2026-12-11 08:04'
 labels:
   - machine
   - frontend
@@ -24,9 +24,9 @@ Build the /brief, /budget and /files panels of the machine agent screen. /brief 
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Brief Save writes a new definition version; Revert restores the saved text (test)
-- [ ] #2 Budget shows today, the limit, 7 days and the sources from the app's own cost records; Save changes the daily budget (test)
-- [ ] #3 Files meets the acceptance criteria of TASK-210.14 inside the panel
+- [x] #1 Brief Save writes a new definition version; Revert restores the saved text (test)
+- [x] #2 Budget shows today, the limit, 7 days and the sources from the app's own cost records; Save changes the daily budget (test)
+- [x] #3 Files meets the acceptance criteria of TASK-210.14 inside the panel
 <!-- AC:END -->
 
 ## Implementation Plan
@@ -46,4 +46,12 @@ Build the /brief, /budget and /files panels of the machine agent screen. /brief 
 Built on branch machine-panels-2. The new route GET api/agents/{id}/usage/week gives the days and the sources. No row "other" is necessary: sub-agents and embeddings each have a row, and the rows add up to the spend of today. frontend/src/harnesses/machine/fieldDraft.ts keeps text that is not saved and stops a save over a change of another tab.
 
 Review fixes. A change of the budget alone makes no version of the machine and no wake (docs/design-machine.md section 11.1). The default agent reads GET /self every 30 s and goes on with the new budget. Open point: GET /self does not give the budget of all machine agents, so a higher value of that budget does not release the waiting items before the next budget day. The limit for the number of definition-change versions is another task.
+
+2026-12-11 lead: one independent review (no blocker, 8 findings) and one fix round. Merged (2ce13ffc), full check PASS, released on the VM. The three panels open there with real data at 1440 and 390 px, with no page error and no sideways scroll. A change of the budget (0.5, 0.55, 0.5) made no wake and no machine version, and /hagent/budget.json had each new value.
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+The /brief, /budget and /files panels follow the design. A save of the brief makes a new version and asks before it replaces another text; the budget shows the same numbers as the meter; a change of the budget alone makes no machine version and no wake.
+<!-- SECTION:FINAL_SUMMARY:END -->

@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-11 01:33'
-updated_date: '2026-12-11 07:18'
+updated_date: '2026-12-11 08:05'
 labels:
   - tests
 dependencies: []
@@ -70,4 +70,6 @@ Tests that failed under load: test_the_old_vectors_stay_while_an_agent_has_no_bu
 A later import of anthropic is not in the branch: the model catalogue loads it at each start of the app. The report is build-236b-report.md.
 
 Correction: the model catalogue does not load anthropic at the start of the app. A test with a real app process showed this. A later import would make the start of the app about 1.1 s shorter. It is still not in the branch: only 3 processes of the suite start the whole app, so the check gains less than 5 s of CPU time, and six modules need a change.
+
+2026-12-11 lead: step 2 merged (5fcc1232) with one more fix of a test that depended on the speed of the host (bbeb029f). Full check PASS in 238 s (app tests 228 s, 6 workers); with the panels of TASK-210.23 and two builders on the host 253 s. The target of 120 s is not met: the builder calculates about 125 s with 12 CPUs of the same speed, and the host has 6 cores. Two options wait for the operator: skip the parts that did not change, or run the check on GitHub. Step 3 (tests that do not depend on the speed of the host) runs.
 <!-- SECTION:NOTES:END -->
