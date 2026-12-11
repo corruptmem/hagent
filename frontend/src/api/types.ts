@@ -448,9 +448,16 @@ export interface SkillDetail extends Skill {
   versions: SkillVersionSummary[];
 }
 
-/** The body of POST api/skills/import. */
-export interface SkillImport {
-  kind: "url" | "git";
+/** The content that the operator saw in a preview. */
+export interface SkillExpected {
+  commit: string;
+  sha256: string;
+}
+
+/** The body of POST api/skills/import. `commit` and `sha256` come from the
+ * preview; an install from GitHub needs them. */
+export interface SkillImport extends Partial<SkillExpected> {
+  kind: "github" | "url" | "git";
   url: string;
   ref?: string;
   path?: string;
@@ -464,9 +471,35 @@ export interface SkillPreview {
   description: string;
   text: string;
   files: string[];
+  file_text: Record<string, string>;
   size: number;
+  sha256: string;
   skipped: string[];
   source: SkillSource;
+  /** The ref is a commit, so it can come from a fork of the repository. */
+  commit_link: boolean;
+  /** The files with text that looks like an attack on an agent. */
+  warnings: { file: string; threats: string[] }[];
+  /** False when an update has the content of the installed version. */
+  changed: boolean;
+}
+
+/** One skill of GET api/skills/find (TASK-230). */
+export interface FoundSkill {
+  name: string;
+  description: string;
+  source: "library" | "installed" | "github";
+  state: "available" | "installed" | "name_taken";
+  skill_id: string | null;
+  url: string | null;
+  ref: string | null;
+  path: string | null;
+}
+
+/** GET api/skills/find. `notice`: what stopped the search on GitHub. */
+export interface SkillSearch {
+  results: FoundSkill[];
+  notice: { code: string; message: string; retry_at: string | null } | null;
 }
 
 /** A saved import or update. */
@@ -1160,11 +1193,14 @@ export interface CodeRetention<T = number> {
   shadow_write_days: T;
 }
 
-/** One skill of the read-only skill library of the app (TASK-115). */
+/** One skill that a code agent can select: a skill of the library of the
+ * app (TASK-115), or an installed skill with its ID and source (TASK-230). */
 export interface LibrarySkill {
   name: string;
   description: string;
   license: string | null;
+  id: string | null;
+  source: SkillSource | null;
 }
 
 /** One entry of an agent workspace (docs/api.md, "Workspaces"). */

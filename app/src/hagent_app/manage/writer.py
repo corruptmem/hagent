@@ -40,7 +40,11 @@ from hagent_app.agents.models import Agent, AgentError
 from hagent_app.agents.store import diff_definitions, flatten_paths, parse_definition
 from hagent_app.common.author import authored
 from hagent_app.scheduler import store as scheduler_store
-from hagent_app.settings.api import SettingsModelUnknownError, apply_settings_change
+from hagent_app.settings.api import (
+    SettingsModelUnknownError,
+    apply_settings_change,
+    check_skill_names,
+)
 from hagent_app.settings.model import Actor, SettingsPatchError, parse_patch
 from hagent_app.settings.service import (
     SettingsConflictError,
@@ -805,6 +809,7 @@ class ManageWriterComponent:
         """A settings change. The validation of ``PATCH api/settings`` runs."""
         try:
             patch = parse_patch(dict(changes))
+            check_skill_names(self._settings.shared_skills, patch.changes())
         except SettingsPatchError as err:
             parts = [
                 f"{'.'.join(str(p) for p in item['loc']) or 'settings'}: {item['msg']}"
@@ -850,6 +855,9 @@ class ManageWriterComponent:
             raise _stale(str(err)) from err
         except SettingsPersonOnlyError as err:
             raise StoreError("person_only_setting", str(err)) from err
+        except SettingsPatchError as err:
+            # A skill that went away after the plan (TASK-230).
+            raise StoreError("settings_invalid", str(err)) from err
         except SettingsModelUnknownError as err:
             raise StoreError(err.code, str(err)) from err
         return {"changed": sorted(values)}, entry_id

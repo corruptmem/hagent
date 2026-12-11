@@ -238,6 +238,11 @@ EAGER_TOOLS = frozenset(
         # TASK-168: the advisor is always visible, so the model asks it
         # before a risky change without a search first.
         "advisor",
+        # TASK-230: the prompt asks for a look at the installed skills at
+        # the start of a task.
+        "list_skills",
+        "load_skill",
+        "read_skill_file",
     }
 )
 # The description of the search tool where the search runs in hagent (the

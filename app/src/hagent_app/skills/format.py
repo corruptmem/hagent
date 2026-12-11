@@ -39,6 +39,8 @@ MAX_FILE_BYTES = 256 * 1024
 MAX_FILES = 50
 MAX_TOTAL_BYTES = 1024 * 1024
 MAX_PATH = 200
+# The most parts of the path of a skill file: folders and the file name.
+MAX_DEPTH = 10
 
 _NAME = re.compile(r"^[a-z0-9]+(-[a-z0-9]+)*$")
 _PATH_PART = re.compile(r"^[A-Za-z0-9_.\-]+$")
@@ -125,6 +127,9 @@ def check_path(path: object) -> str:
             f"not a valid skill file path: {path!r}. Use letters, digits, "
             "'_', '-', '.' and '/', with no empty, '.' or '..' parts"
         )
+        raise SkillFormatError(msg, "invalid_path")
+    if len(parts) > MAX_DEPTH:
+        msg = f"a skill file path has at most {MAX_DEPTH} parts"
         raise SkillFormatError(msg, "invalid_path")
     if path == SKILL_FILE:
         msg = f"{SKILL_FILE} is the main file, not an extra file"

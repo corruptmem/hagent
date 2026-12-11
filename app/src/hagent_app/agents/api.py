@@ -151,6 +151,9 @@ def _int_query(request: web.Request, key: str) -> int:
         ) from err
 
 
+type InstalledSkills = Callable[[], Awaitable[list[dict[str, Any]]]]
+
+
 class AgentsApi:
     """The routes of the agents area. They call ``AgentService``."""
 
@@ -166,6 +169,8 @@ class AgentsApi:
         self._default_budget = default_budget
         self._prompt_settings = prompt_settings
         self._cache_lifetimes = cache_lifetimes
+        # The shared skills that a code agent can select (TASK-230).
+        self.installed_skills: InstalledSkills | None = None
 
     def _prompts(self, kind: str) -> PromptSettings | None:
         """The prompt settings of the harness of ``kind`` (TASK-208.4)."""
@@ -328,9 +333,19 @@ class AgentsApi:
 
     async def library_skills(self, _request: web.Request) -> web.Response:
         """GET /api/agents/library-skills: the skills of the skill library
-        that a code agent can select (TASK-115), sorted by name."""
-        skills = await library_skills()
-        return json_response({"skills": [s.to_data() for s in skills]})
+        that a code agent can select (TASK-115), and the shared skills
+        (TASK-230), sorted by name. A library skill wins a name."""
+        found = {
+            s["name"]: s
+            for s in (
+                await self.installed_skills()
+                if self.installed_skills is not None
+                else ()
+            )
+        }
+        for skill in await library_skills():
+            found[skill.name] = {**skill.to_data(), "id": None, "source": None}
+        return json_response({"skills": [found[n] for n in sorted(found)]})
 
     async def index(self, _request: web.Request) -> web.Response:
         """GET /api/agents."""

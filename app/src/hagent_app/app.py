@@ -373,6 +373,11 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
     # skills of the prompt read it through ``tools.skills``.
     skills = SkillsComponent(http.events)
     tools.skills = skills.access
+    # TASK-230: a code agent selects a shared skill by name, as a skill of
+    # the shipped library.
+    agents.use_shared_skills(skills.shared_names, skills.selectable)
+    settings.shared_skills = skills.shared_names
+    code.shared_skills = skills.shared_files
     http.add_routes(skills.routes())
     # Sub-agents (task-51.5): the sub-agent tools, the sub-agent handler and
     # the skill lineage use the service. A sub-agent sees the agent-written

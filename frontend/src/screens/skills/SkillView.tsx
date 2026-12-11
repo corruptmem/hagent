@@ -1,18 +1,24 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
 import { useState } from "react";
-import { api } from "../../api/client";
+import { ApiError, api } from "../../api/client";
 import {
   agentsQuery,
   keys,
   skillQuery,
   skillVersionQuery,
 } from "../../api/queries";
-import type { SkillDetail, SkillImportResult } from "../../api/types";
+import type {
+  SkillDetail,
+  SkillImportResult,
+  SkillPreview,
+} from "../../api/types";
 import { ErrorMessage } from "../../components/ErrorMessage";
 import { formatBytes, formatTime } from "../../components/format";
 import { HelpText, Intro } from "../../components/helpText";
 import { helpId } from "../../components/helpProps";
+import { visible } from "../../components/plainText";
+import { SkillReview } from "../../components/skills/SkillReview";
 import {
   CodeBlock,
   Dialog,
@@ -21,7 +27,7 @@ import {
   StatusChip,
   TableWrap,
 } from "../../components/ui";
-import { SKILL_FIELDS, SKILL_TEXT } from "../../help";
+import { SKILL_FIELDS, SKILL_FINDER, SKILL_TEXT } from "../../help";
 import { SkillOwner } from "./SkillsList";
 import { sourceText } from "./skillText";
 
@@ -39,7 +45,7 @@ export function SkillView({ skillId }: { skillId: string }) {
         <Actions skill={data} />
       </PageHeader>
       <Intro id="skill" />
-      <p>{data.description}</p>
+      <p>{visible(data.description)}</p>
       <dl className="facts">
         <dt>Owner</dt>
         <dd>
@@ -78,9 +84,24 @@ function Actions({ skill }: { skill: SkillDetail }) {
   const [ref, setRef] = useState("");
   const [result, setResult] = useState<SkillImportResult | null>(null);
   const refresh = () => client.invalidateQueries({ queryKey: keys.skills });
+  // An update is a decision of the operator (TASK-230): first the new
+  // content, then Update.
+  const check = useMutation({
+    mutationFn: () => api.previewSkillUpdate(skill.id, ref.trim() || undefined),
+    onSuccess: () => {
+      setResult(null);
+    },
+  });
+  const seen = check.data;
   const update = useMutation({
-    mutationFn: () => api.updateSkill(skill.id, ref.trim() || undefined),
+    mutationFn: (preview: SkillPreview) =>
+      api.updateSkill(
+        skill.id,
+        { commit: preview.source.pin ?? "", sha256: preview.sha256 },
+        ref.trim() || undefined,
+      ),
     onSuccess: async (r) => {
+      check.reset();
       setResult(r);
       await refresh();
     },
@@ -109,7 +130,8 @@ function Actions({ skill }: { skill: SkillDetail }) {
           aria-label="Update skill"
           onSubmit={(e) => {
             e.preventDefault();
-            update.mutate();
+            update.reset();
+            check.mutate();
           }}
         >
           {skill.source.kind === "git" ? (
@@ -131,8 +153,8 @@ function Actions({ skill }: { skill: SkillDetail }) {
           ) : null}
           <button
             type="submit"
-            disabled={update.isPending}
-            aria-busy={update.isPending}
+            disabled={check.isPending}
+            aria-busy={check.isPending}
           >
             {SKILL_TEXT.update}
           </button>
@@ -157,8 +179,42 @@ function Actions({ skill }: { skill: SkillDetail }) {
       >
         {SKILL_TEXT.delete}
       </button>
-      <ErrorMessage error={update.error} />
-      {result && !result.changed ? (
+      <ErrorMessage error={check.error} />
+      {seen?.changed ? (
+        <Dialog
+          label={`${SKILL_FINDER.update} ${skill.name}`}
+          onClose={() => {
+            check.reset();
+          }}
+          actions={
+            <>
+              <button
+                type="button"
+                onClick={() => {
+                  check.reset();
+                }}
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                className="primary"
+                disabled={update.isPending}
+                aria-busy={update.isPending}
+                onClick={() => {
+                  update.mutate(seen);
+                }}
+              >
+                {SKILL_FINDER.update}
+              </button>
+            </>
+          }
+        >
+          <ErrorMessage error={update.error} />
+          <SkillReview preview={seen} />
+        </Dialog>
+      ) : null}
+      {seen && !seen.changed ? (
         <p role="status">{SKILL_TEXT.unchanged}</p>
       ) : null}
       {result && result.skipped.length ? (
@@ -202,9 +258,29 @@ function Actions({ skill }: { skill: SkillDetail }) {
               : SKILL_TEXT.promoteConfirm}
           </p>
           <ErrorMessage error={promote.error ?? remove.error} />
+          <UsedBy error={remove.error} />
         </Dialog>
       ) : null}
     </>
+  );
+}
+
+/** Who uses a skill that the app did not delete (`skill_in_use`). */
+function UsedBy({ error }: { error: unknown }) {
+  if (!(error instanceof ApiError) || error.code !== "skill_in_use")
+    return null;
+  const { agents, new_agents_of: kinds } = error.details as {
+    agents: { id: string; name: string }[];
+    new_agents_of: string[];
+  };
+  const users = [
+    ...agents.map((a) => a.name),
+    ...kinds.map((kind) => `new ${kind} agents`),
+  ];
+  return (
+    <p>
+      {SKILL_TEXT.usedBy} {users.join(", ")}
+    </p>
   );
 }
 
@@ -261,16 +337,16 @@ function Versions({ skill }: { skill: SkillDetail }) {
         <>
           <h3>SKILL.md (version {shown.version})</h3>
           <CodeBlock variant="content" label="SKILL.md">
-            {shown.text}
+            {visible(shown.text)}
           </CodeBlock>
           {Object.keys(shown.file_text).length ? (
             <>
               <h3>{SKILL_TEXT.files}</h3>
               {Object.entries(shown.file_text).map(([path, text]) => (
                 <details key={path}>
-                  <summary>{path}</summary>
+                  <summary>{visible(path)}</summary>
                   <CodeBlock variant="content" label={path}>
-                    {text}
+                    {visible(text)}
                   </CodeBlock>
                 </details>
               ))}

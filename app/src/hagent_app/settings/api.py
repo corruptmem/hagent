@@ -51,7 +51,11 @@ from hagent_app.settings.model import (
     setting_names,
     split_name,
 )
-from hagent_app.skills_library import DEFAULT_LIBRARY_SKILLS
+from hagent_app.skills_library import (
+    DEFAULT_LIBRARY_SKILLS,
+    SharedNames,
+    unknown_names,
+)
 
 if TYPE_CHECKING:
     from hagent_app.settings.component import SettingsComponent
@@ -254,6 +258,24 @@ def unknown_model_details(
     return out
 
 
+def check_skill_names(shared: SharedNames | None, changes: Mapping[str, Any]) -> None:
+    """Refuse a default set (``library_skills_default``) with a name that is
+    no library skill and no shared skill (TASK-230). Raise
+    ``SettingsPatchError``."""
+    details = [
+        {
+            "loc": [name],
+            "msg": f"no skill of the library and no installed skill is {unknown!r}",
+            "type": "unknown_library_skill",
+        }
+        for name, value in changes.items()
+        if split_name(name)[1] == "library_skills_default" and value
+        for unknown in unknown_names(value, shared)
+    ]
+    if details:
+        raise SettingsPatchError(details)
+
+
 async def apply_settings_change(
     component: SettingsComponent,
     changes: dict[str, Any],
@@ -267,10 +289,13 @@ async def apply_settings_change(
     ``expected`` is the compare-and-swap of ``SettingsService.update``.
     Return the ID of the history row, or ``None`` for no change. Raise
     ``SettingsModelUnknownError`` when a model setting names a model that
-    the app does not know (``SettingsComponent.model_known``).
+    the app does not know (``SettingsComponent.model_known``), and
+    ``SettingsPatchError`` when a default set names a skill that the app
+    does not have.
     """
     if not changes:
         return None
+    check_skill_names(component.shared_skills, changes)
     details = unknown_model_details(component.model_known, changes)
     if details:
         raise SettingsModelUnknownError(details)
@@ -320,6 +345,10 @@ class SettingsApi:
             await apply_settings_change(
                 self._component, patch.changes(), request_actor(request)
             )
+        except SettingsPatchError as err:
+            raise ApiError(
+                422, "settings_invalid", "the settings are not valid", err.details
+            ) from err
         except SettingsModelUnknownError as err:
             raise ApiError(422, err.code, str(err), err.details) from err
         return json_response(self._body())

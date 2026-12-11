@@ -8,8 +8,9 @@ import { ErrorMessage } from "../../components/ErrorMessage";
 import { formatBytes } from "../../components/format";
 import { HelpText, Intro } from "../../components/helpText";
 import { helpId } from "../../components/helpProps";
+import { visible } from "../../components/plainText";
+import { SkillReview } from "../../components/skills/SkillReview";
 import {
-  CodeBlock,
   EmptyState,
   Loading,
   PageHeader,
@@ -126,7 +127,7 @@ export function SkillsList() {
                       {skill.name}
                     </Link>
                   </td>
-                  <td>{skill.description}</td>
+                  <td>{visible(skill.description)}</td>
                   <td>
                     <SkillOwner skill={skill} names={names} />
                   </td>
@@ -162,7 +163,13 @@ function ImportSkill({ onClose }: { onClose: () => void }) {
     onSuccess: setPreview,
   });
   const save = useMutation({
-    mutationFn: () => api.importSkill(body()),
+    // The install gets the content of the preview, or it fails.
+    mutationFn: (seen: SkillPreview) =>
+      api.importSkill({
+        ...body(),
+        commit: seen.source.pin ?? "",
+        sha256: seen.sha256,
+      }),
     onSuccess: async (result) => {
       await client.invalidateQueries({ queryKey: keys.skills });
       onClose();
@@ -182,7 +189,7 @@ function ImportSkill({ onClose }: { onClose: () => void }) {
       aria-label="Import skill"
       onSubmit={(e) => {
         e.preventDefault();
-        if (preview) save.mutate();
+        if (preview) save.mutate(preview);
         else check.mutate();
       }}
     >
@@ -247,21 +254,9 @@ function ImportSkill({ onClose }: { onClose: () => void }) {
       <ErrorMessage error={check.error ?? save.error} />
       {preview ? (
         <div className="skill-preview" aria-label="Preview">
-          <h3>{preview.name}</h3>
-          <p>{preview.description}</p>
-          <CodeBlock variant="content" label="SKILL.md">
-            {preview.text}
-          </CodeBlock>
-          {preview.files.length ? (
-            <p>
-              {SKILL_TEXT.files}: {preview.files.join(", ")}
-            </p>
-          ) : null}
-          {preview.skipped.length ? (
-            <p className="muted">
-              {SKILL_TEXT.skipped} {preview.skipped.join(", ")}
-            </p>
-          ) : null}
+          <h3>{visible(preview.name)}</h3>
+          <p>{visible(preview.description)}</p>
+          <SkillReview preview={preview} />
         </div>
       ) : null}
       <button

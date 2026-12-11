@@ -79,6 +79,9 @@ Tradeoffs:
 ## More Information
 
 - Backlog: TASK-115, TASK-66.12.
+- [Let code agents select installed skills](2026-12-11-let-code-agents-select-installed-skills.md)
+  adds skills that the operator installs to the selection (TASK-230). The
+  skill library itself still changes only with a release.
 - The library: `skills-library/README.md` (source, licence and
   attribution of each skill).
 - The code: `app/src/hagent_app/skills_library.py`, `turn_skills` in

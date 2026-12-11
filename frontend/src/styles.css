@@ -10188,6 +10188,121 @@ i.theme-window-card {
   margin: 0;
 }
 
+.skill-source-github {
+  background: var(--hg-color-success-tint);
+  color: var(--hg-color-success-text);
+}
+
+.skill-note {
+  margin: 0;
+  padding: 8px 14px;
+  border-top: 1px solid var(--hg-color-divider);
+  color: var(--hg-color-text-muted);
+  font-size: var(--hg-font-size-s);
+}
+
+/* The finder of skills (TASK-230): the search box and its list. */
+.skill-finder-box {
+  display: flex;
+  align-items: center;
+  gap: var(--hg-space-2);
+  padding: 0 12px;
+  border: 1px solid var(--hg-color-border-control);
+  border-radius: var(--hg-radius-m);
+  background: var(--hg-color-surface-sunken);
+  color: var(--hg-color-text-muted);
+}
+
+.skill-finder-box:focus-within {
+  outline: 2px solid var(--hg-color-focus);
+  outline-offset: 1px;
+}
+
+.skill-finder-box input {
+  flex: 1;
+  min-width: 0;
+  height: 40px;
+  padding: 0;
+  border: none;
+  outline: none;
+  background: none;
+  box-shadow: none;
+}
+
+.skill-found {
+  margin-top: 6px;
+  border: 1px solid var(--hg-color-divider);
+  border-radius: var(--hg-radius-card);
+  background: var(--hg-color-surface-raised);
+  overflow: hidden;
+}
+
+.skill-found .skill-help,
+.skill-place {
+  overflow-wrap: anywhere;
+}
+
+.skill-found .skill-help {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+
+.skill-place {
+  color: var(--hg-color-text-muted);
+  font-size: var(--hg-font-size-s);
+}
+
+.skill-found :is(button, .skill-state) {
+  flex: none;
+}
+
+.skill-state {
+  color: var(--hg-color-text-muted);
+  font-size: var(--hg-font-size-s);
+}
+
+.skill-state-installed {
+  color: var(--hg-color-success-text);
+}
+
+.skill-review {
+  display: flex;
+  flex-direction: column;
+  gap: var(--hg-space-3);
+}
+
+.skill-review > * {
+  margin: 0;
+}
+
+.skill-review dl {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: var(--hg-space-1) var(--hg-space-4);
+}
+
+.skill-review dt {
+  color: var(--hg-color-text-muted);
+}
+
+.skill-review dd {
+  margin: 0;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.skill-review pre {
+  max-height: 260px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.skill-review summary {
+  overflow-wrap: anywhere;
+}
+
 /* Knowledge: the state of the search in three tiles. */
 .stat-tiles {
   display: grid;
@@ -10506,6 +10621,16 @@ i.theme-window-card {
   .settings-content button.icon-button {
     width: 44px;
     min-height: 44px;
+  }
+
+  .skill-list .skill-name a {
+    display: inline-flex;
+    align-items: center;
+    min-height: 44px;
+  }
+
+  .skill-finder-box input {
+    height: 44px;
   }
 
   /* Each row of a table of inputs is a block with its labels. */

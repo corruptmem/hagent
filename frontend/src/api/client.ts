@@ -63,9 +63,11 @@ import type {
   SettingsResponse,
   Skill,
   SkillDetail,
+  SkillExpected,
   SkillImport,
   SkillImportResult,
   SkillPreview,
+  SkillSearch,
   SkillVersion,
   Store,
   TestRequest,
@@ -347,6 +349,13 @@ export const api = {
     ),
   createSkill: (body: { text: string; note?: string }) =>
     request<SkillDetail>("POST", "api/skills", body),
+  findSkills: (query: string, signal?: AbortSignal) =>
+    request<SkillSearch>(
+      "GET",
+      `api/skills/find?q=${encodeURIComponent(query)}`,
+      undefined,
+      signal,
+    ),
   previewSkill: (body: SkillImport) =>
     request<SkillPreview>("POST", "api/skills/import", {
       ...body,
@@ -354,11 +363,17 @@ export const api = {
     }),
   importSkill: (body: SkillImport) =>
     request<SkillImportResult>("POST", "api/skills/import", body),
-  updateSkill: (id: string, ref?: string) =>
+  previewSkillUpdate: (id: string, ref?: string) =>
+    request<SkillPreview>(
+      "POST",
+      `api/skills/${encodeURIComponent(id)}/update`,
+      { ...(ref ? { ref } : {}), dry_run: true },
+    ),
+  updateSkill: (id: string, expected: SkillExpected, ref?: string) =>
     request<SkillImportResult>(
       "POST",
       `api/skills/${encodeURIComponent(id)}/update`,
-      ref ? { ref } : {},
+      { ...(ref ? { ref } : {}), ...expected },
     ),
   promoteSkill: (id: string) =>
     request<SkillDetail>(

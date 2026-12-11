@@ -60,7 +60,7 @@ from hagent_app.settings.model import (
     scoped,
 )
 from hagent_app.settings.service import Listener, SettingsService
-from hagent_app.skills_library import DEFAULT_LIBRARY_SKILLS
+from hagent_app.skills_library import DEFAULT_LIBRARY_SKILLS, SharedNames
 
 if TYPE_CHECKING:
     from hagent_app.app import AppContext
@@ -103,6 +103,8 @@ class SettingsComponent:
         # Whether the app knows a model (the providers component, TASK-157).
         # A save of a model setting refuses a model that it does not know.
         self.model_known: Callable[[str, str], bool] | None = None
+        # The names of the shared skills (the skills component, TASK-230).
+        self.shared_skills: SharedNames | None = None
 
     def routes(self) -> list[web.RouteDef]:
         """The routes under ``/api/settings``."""

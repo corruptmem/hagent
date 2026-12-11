@@ -17,6 +17,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import unicodedata
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -119,17 +120,31 @@ def library_names() -> frozenset[str]:
     return frozenset(p.parent.name for p in LIBRARY.glob("*/SKILL.md"))
 
 
-def unknown_names(names: tuple[str, ...] | list[str] | None) -> list[str]:
-    """The names in ``names`` that the library does not have."""
-    known = library_names()
+# The names of the shared skills that the operator installed or wrote
+# (TASK-230), or ``None`` before the skill store runs.
+type SharedNames = Callable[[], frozenset[str] | None]
+
+
+def unknown_names(
+    names: tuple[str, ...] | list[str] | None, shared: SharedNames | None = None
+) -> list[str]:
+    """The names in ``names`` that are no skill of the library and no shared
+    skill. Before the skill store runs, the app cannot tell: no name is
+    unknown then. A turn skips a name that no skill has."""
+    installed = shared() if shared is not None else frozenset[str]()
+    if installed is None:
+        return []
+    known = library_names() | installed
     return [n for n in names or () if n not in known]
 
 
-def known_names(names: tuple[str, ...] | list[str]) -> tuple[str, ...]:
-    """``names`` without the names that the library does not have. Log a
+def known_names(
+    names: tuple[str, ...] | list[str], shared: SharedNames | None = None
+) -> tuple[str, ...]:
+    """``names`` without the names that no skill has. Log a
     warning for each dropped name (a stored setting with a removed or
     renamed skill), so that a create never fails on it."""
-    unknown = unknown_names(names)
+    unknown = unknown_names(names, shared)
     for name in unknown:
         _LOG.warning("the skill library has no skill %r: it is left out", name)
     return tuple(n for n in names if n not in unknown)
@@ -152,6 +167,12 @@ def check_library() -> bool:
 
 def _key(name: str) -> str:
     return unicodedata.normalize("NFKC", name).casefold()
+
+
+def is_reserved(name: str) -> bool:
+    """True for the name of a skill that the app ships. No shared skill can
+    take it (TASK-230): one name then always means one skill."""
+    return _key(name) in reserved_skill_names()
 
 
 def reserved_skill_names() -> frozenset[str]:

@@ -3,7 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
 import type { FieldText } from "../../help";
 import { SKILL_FIELDS } from "../../help";
-import type { Skill, SkillDetail } from "../../api/types";
+import type { Skill, SkillDetail, SkillPreview } from "../../api/types";
 import { AGENT_ID, fakeApi, makeAgent, type Call } from "../../test/fakeApi";
 import { renderApp } from "../../test/render";
 
@@ -74,7 +74,26 @@ function detail(skill: Skill): SkillDetail {
 
 const ok = (body: unknown) => ({ status: 200, body });
 
-function skillsApi() {
+function makePreview(change: Partial<SkillPreview> = {}): SkillPreview {
+  return {
+    dry_run: true,
+    name: "heating-guide",
+    description: "Plan heating.",
+    text: TEXT,
+    files: ["references/a.md"],
+    file_text: { "references/a.md": "Extra text." },
+    size: 120,
+    sha256: "c".repeat(64),
+    skipped: ["logo.png"],
+    source: makeSkill().source,
+    commit_link: false,
+    warnings: [],
+    changed: true,
+    ...change,
+  };
+}
+
+function skillsApi({ changed = true } = {}) {
   return fakeApi((call: Call) => {
     const { method, path } = call;
     if (method === "GET" && path.startsWith("/api/skills?owner=shared"))
@@ -85,17 +104,7 @@ function skillsApi() {
       return ok({ agents: [makeAgent()] });
     if (method === "POST" && path === "/api/skills/import") {
       const body = call.body as { dry_run?: boolean };
-      if (body.dry_run)
-        return ok({
-          dry_run: true,
-          name: "heating-guide",
-          description: "Plan heating.",
-          text: TEXT,
-          files: ["references/a.md"],
-          size: 120,
-          skipped: ["logo.png"],
-          source: makeSkill().source,
-        });
+      if (body.dry_run) return ok(makePreview());
       return {
         status: 201,
         body: { skill: makeSkill(), changed: true, skipped: [] },
@@ -113,7 +122,11 @@ function skillsApi() {
         file_text: {},
       });
     if (method === "POST" && path === `/api/skills/${SHARED_ID}/update`)
-      return ok({ skill: makeSkill(), changed: false, skipped: [] });
+      return ok(
+        (call.body as { dry_run?: boolean }).dry_run
+          ? makePreview({ changed })
+          : { skill: makeSkill(), changed: true, skipped: [] },
+      );
     if (method === "POST" && path === `/api/skills/${AGENT_SKILL_ID}/promote`)
       return ok(detail({ ...AGENT_SKILL, shared: true, owner_agent_id: null }));
     if (method === "DELETE" && path === `/api/skills/${SHARED_ID}`)
@@ -187,6 +200,9 @@ describe("skills screen", () => {
       url: "https://git.example.org/team/skills.git",
       ref: "v1",
       path: "skills/heating-guide",
+      // The content of the preview.
+      commit: "a".repeat(40),
+      sha256: "c".repeat(64),
     });
     expect(
       await screen.findByRole("heading", { name: "heating-guide" }),
@@ -231,11 +247,70 @@ describe("skills screen", () => {
     await userEvent.click(
       screen.getByRole("button", { name: "Update from source" }),
     );
-    expect(await screen.findByText(/same content/)).toBeInTheDocument();
-    const update = calls.find(
-      (c) => c.path === `/api/skills/${SHARED_ID}/update`,
+    const updates = () =>
+      calls
+        .filter((c) => c.path === `/api/skills/${SHARED_ID}/update`)
+        .map((c) => c.body);
+    // First the new content, then the decision of the operator.
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).getByText("a".repeat(40))).toBeInTheDocument();
+    expect(updates()).toEqual([{ ref: "v2", dry_run: true }]);
+    await userEvent.click(
+      within(dialog).getByRole("button", { name: "Update" }),
     );
-    expect(update?.body).toEqual({ ref: "v2" });
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog")).toBeNull();
+    });
+    expect(updates()[1]).toEqual({
+      ref: "v2",
+      commit: "a".repeat(40),
+      sha256: "c".repeat(64),
+    });
+  });
+
+  it("says that the source has no new content", async () => {
+    const { calls } = skillsApi({ changed: false });
+    renderApp(`/skills/${SHARED_ID}`);
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Update from source" }),
+    );
+    expect(await screen.findByText(/same content/)).toBeInTheDocument();
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(calls.filter((c) => c.path.endsWith("/update"))).toHaveLength(1);
+  });
+
+  it("names the users of a skill that stays", async () => {
+    fakeApi((call) => {
+      if (call.method === "DELETE")
+        return {
+          status: 409,
+          body: {
+            error: {
+              code: "skill_in_use",
+              message: "the skill is in use",
+              details: {
+                agents: [{ id: AGENT_ID, name: "Plot agent" }],
+                new_agents_of: ["code"],
+              },
+            },
+          },
+        };
+      if (call.path === `/api/skills/${SHARED_ID}`)
+        return ok(detail(makeSkill()));
+      return undefined;
+    });
+    renderApp(`/skills/${SHARED_ID}`);
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Delete skill" }),
+    );
+    await userEvent.click(
+      within(screen.getByRole("dialog")).getByRole("button", {
+        name: "Delete",
+      }),
+    );
+    expect(
+      await screen.findByText("Used by: Plot agent, new code agents"),
+    ).toBeInTheDocument();
   });
 
   it("promotes an agent skill", async () => {
