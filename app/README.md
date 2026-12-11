@@ -1606,8 +1606,10 @@ sqlite3 -bail hagent.db < src/hagent_app/storage/revert/20261210211643_knowledge
 ```
 
 The file puts the original store IDs, the attachments of machine agents
-and the setting `no_agent_daily_budget_usd` back. It cannot restore these
-things:
+and the setting `no_agent_daily_budget_usd` back. It puts the store IDs back
+in the records and the tool calls too. When only the upgrade turned vector
+search off, it goes on again. An agent that attaches a copy and its original
+keeps both IDs. The file cannot restore these things:
 
 - Text that a pipeline agent wrote to a copied store after the upgrade.
   The copy stays as a shared store that no agent attaches. Move the text
@@ -1618,9 +1620,11 @@ things:
 - Vectors that a change of the model deleted.
 
 The migration itself runs in one transaction at the start of the app. With
-100,000 passages that each go into a copy, it took 8 seconds on a
-development host. The write-ahead log grew to the size of the database, so
-the disk needs two times the size of the database as free space.
+100,000 passages that each go into a copy, 50,000 invocation records and
+100,000 tool calls (a database of 867 MiB), it took 14 seconds on a
+development host. The revert took 8 seconds. The write-ahead log grew to the
+size of the database, so the disk needs two times the size of the database as
+free space.
 
 ## How to add configuration keys
 

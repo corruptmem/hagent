@@ -399,7 +399,7 @@ class Embedder:
     def _wait_seconds(self) -> float:
         """The wait before the next try, from the failed tries in a row."""
         # The limit of the exponent keeps the number small.
-        wait = self._retry * 2 ** min(self._failures, 30)
+        wait = self._retry * 2.0 ** min(self._failures, 30)
         return max(min(wait, MAX_RETRY_SECONDS), self._retry)
 
     def _retry_skipped(self) -> None:
