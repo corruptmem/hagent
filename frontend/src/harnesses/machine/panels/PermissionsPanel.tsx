@@ -29,10 +29,13 @@ import {
   canRemove,
   canSwitch,
   haRows,
+  registryOf,
   removeTarget,
   setAccess,
+  sourceText,
   type Access,
   type HaRow,
+  type Registry,
 } from "../haAccess";
 import { MachineChatModel } from "../MachineChatModel";
 import type { PanelProps } from "./registry";
@@ -130,7 +133,11 @@ function rowKey(row: { kind: string; name: string }) {
 
 function HomeAssistant({ agent, saving }: { agent: Agent; saving: Saving }) {
   const d = agent.definition;
-  const rows = haRows(d);
+  // The catalogue tells which entities a device, area, floor or label
+  // holds, so a row can show Control that comes from such a target.
+  const catalog = useQuery(haCatalogQuery());
+  const reg = registryOf(catalog.data);
+  const rows = haRows(d, reg);
   const editable = canRemove(d);
   return (
     <Section title="Home Assistant">
@@ -141,6 +148,7 @@ function HomeAssistant({ agent, saving }: { agent: Agent; saving: Saving }) {
               key={rowKey(row)}
               row={row}
               definition={d}
+              reg={reg}
               saving={saving}
             />
           ))}
@@ -150,18 +158,30 @@ function HomeAssistant({ agent, saving }: { agent: Agent; saving: Saving }) {
           The agent cannot read Home Assistant.
         </p>
       )}
-      {editable ? <AddTarget saving={saving} /> : null}
+      {editable ? <AddTarget saving={saving} reg={reg} /> : null}
     </Section>
   );
+}
+
+/** The access of a row in words: "Control (output)", "Control (via
+ * lock)" or "Read". */
+function accessText(row: HaRow): string {
+  const word = row.access === "read" ? "Read" : "Control";
+  if (row.via === null) return word;
+  return row.via.kind === "output"
+    ? `${word} (output)`
+    : `${word} (via ${sourceText(row.via)})`;
 }
 
 function HaRowView({
   row,
   definition,
+  reg,
   saving,
 }: {
   row: HaRow;
   definition: AgentDefinition;
+  reg: Registry | null;
   saving: Saving;
 }) {
   const key = rowKey(row);
@@ -169,7 +189,7 @@ function HaRowView({
   const name = row.kind === "all" ? "All entities" : row.name;
   const switchable = canSwitch(definition, row);
   const set = (access: Access) => {
-    void saving.save(key, (d) => setAccess(d, row, access));
+    void saving.save(key, (d) => setAccess(d, row, access, reg));
   };
   return (
     <li className="machine-permission-row" aria-busy={busy}>
@@ -196,7 +216,7 @@ function HaRowView({
         </span>
       ) : (
         <span className="machine-access machine-access-fixed">
-          {row.access === "read" ? "Read" : "Control"}
+          {accessText(row)}
         </span>
       )}
       <span className="machine-permission-name">
@@ -206,8 +226,13 @@ function HaRowView({
           </span>
         ) : null}
         <code>{name}</code>
+        {row.access === "control" && row.limit.length ? (
+          <span className="machine-permission-limit">
+            {`Control: ${nameText(row.limit.join(", "), 200)} only`}
+          </span>
+        ) : null}
       </span>
-      {canRemove(definition) ? (
+      {canRemove(definition, row) ? (
         <button
           type="button"
           className="ghost icon-only machine-skill-bin"
@@ -215,7 +240,7 @@ function HaRowView({
           title="Remove"
           disabled={saving.busy !== null}
           onClick={() => {
-            void saving.save(key, (d) => removeTarget(d, row));
+            void saving.save(key, (d) => removeTarget(d, row, reg));
           }}
         >
           <Icon name="trash" size={15} />
@@ -228,11 +253,11 @@ function HaRowView({
 /** The most suggestions in the list of the field. */
 const SUGGESTIONS = 50;
 
-function AddTarget({ saving }: { saving: Saving }) {
+function AddTarget({ saving, reg }: { saving: Saving; reg: Registry | null }) {
   const [open, setOpen] = useState(false);
   const [text, setText] = useState("");
   const [access, setAccessChoice] = useState<Access>("read");
-  const catalog = useQuery({ ...haCatalogQuery(), enabled: open });
+  const catalog = useQuery(haCatalogQuery());
   const list = useId();
   if (!open) {
     return (
@@ -267,7 +292,7 @@ function AddTarget({ saving }: { saving: Saving }) {
     const name = text.trim();
     if (!name) return;
     const done = await saving.save(`ha add ${name}`, (d) =>
-      addTarget(d, name, access),
+      addTarget(d, name, access, reg),
     );
     if (done) {
       setText("");
@@ -408,37 +433,59 @@ function PeerLine({
   saving: Saving;
 }) {
   const ids = agent.definition.peers[field];
-  const [editing, setEditing] = useState<string[] | null>(null);
+  // The list at Edit time and the choice. A save applies only the added
+  // and the removed IDs to the newest list, so a change in another tab
+  // stays.
+  const [editing, setEditing] = useState<{
+    start: string[];
+    chosen: string[];
+  } | null>(null);
   const label = PEER_LABEL[field];
   const nameOf = (id: string) => nameText(names.get(id) ?? id, 60);
   if (editing) {
+    const { start, chosen } = editing;
+    const added = chosen.filter((id) => !start.includes(id));
+    const removed = start.filter((id) => !chosen.includes(id));
     const save = async () => {
-      const chosen = editing;
-      const done = await saving.save(`peers ${field}`, (d) =>
-        sameSet(d.peers[field], chosen)
+      const done = await saving.save(`peers ${field}`, (d) => {
+        const now = d.peers[field];
+        const next = [
+          ...now.filter((id) => !removed.includes(id)),
+          ...added.filter((id) => !now.includes(id)),
+        ];
+        return sameSet(now, next)
           ? d
-          : { ...d, peers: { ...d.peers, [field]: chosen } },
-      );
+          : { ...d, peers: { ...d.peers, [field]: next } };
+      });
       if (done) setEditing(null);
     };
+    // An ID of the list that no live agent has: the operator can remove it.
+    const live = new Set(others.map((o) => o.id));
+    const options = [
+      ...others.map((o) => ({ id: o.id, text: nameText(o.name, 60) })),
+      ...start
+        .filter((id) => !live.has(id))
+        .map((id) => ({ id, text: `${nameOf(id)} (deleted)` })),
+    ];
     return (
       <fieldset className="machine-peer-edit">
         <legend>{label}</legend>
-        {others.length ? (
-          others.map((o) => (
+        {options.length ? (
+          options.map((o) => (
             <label key={o.id}>
               <input
                 type="checkbox"
-                checked={editing.includes(o.id)}
+                checked={chosen.includes(o.id)}
                 onChange={(e) => {
-                  setEditing(
-                    e.target.checked
-                      ? [...editing, o.id]
-                      : editing.filter((id) => id !== o.id),
-                  );
+                  setEditing({
+                    start,
+                    chosen: e.target.checked
+                      ? [...chosen, o.id]
+                      : chosen.filter((id) => id !== o.id),
+                  });
                 }}
               />
-              {nameText(o.name, 60)}
+              {o.text}
             </label>
           ))
         ) : (
@@ -484,7 +531,7 @@ function PeerLine({
         className="small"
         aria-label={`Edit ${label.toLowerCase()}`}
         onClick={() => {
-          setEditing([...ids]);
+          setEditing({ start: [...ids], chosen: [...ids] });
         }}
       >
         Edit

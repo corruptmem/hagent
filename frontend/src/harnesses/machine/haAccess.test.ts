@@ -1,15 +1,20 @@
 /** TASK-210.28: the HA rows of the /permissions panel and their changes. */
 import { describe, expect, it } from "vitest";
-import type { AgentDefinition, HaLevel, HaScope } from "../../api/types";
+import type {
+  AgentDefinition,
+  Catalog,
+  HaLevel,
+  HaScope,
+} from "../../api/types";
 import { DEFAULTS } from "../../test/fakeApi";
 import {
   AccessError,
   addTarget,
   haRows,
+  registryOf,
   removeTarget,
   setAccess,
   type Access,
-  type HaRow,
 } from "./haAccess";
 
 const EMPTY: HaScope = {
@@ -22,12 +27,139 @@ const EMPTY: HaScope = {
   domains: [],
 };
 
+/** The registry of the tests: the members of each device, area, floor and
+ * label. */
+const TABLE = {
+  devices: { dev1: ["light.porch", "switch.fan"] },
+  areas: { kitchen: ["light.kitchen", "switch.fan"] },
+  floors: { ground: ["light.kitchen", "switch.fan"] },
+  labels: { night: ["light.hall"] },
+} as const;
+type Group = keyof typeof TABLE;
+
+function members(kind: Group, id: string): readonly string[] {
+  return (
+    (TABLE[kind] as Record<string, readonly string[] | undefined>)[id] ?? []
+  );
+}
+
+/** The same registry as an HA catalogue, for `registryOf`. */
+const CATALOG: Catalog = {
+  stale: false,
+  entities: [
+    entity("light.porch", "dev1", null, []),
+    entity("switch.fan", "dev1", "kitchen", []),
+    entity("light.kitchen", null, "kitchen", []),
+    entity("light.hall", null, null, ["night"]),
+  ],
+  devices: [{ id: "dev1", name: "Device 1", area_id: null, labels: [] }],
+  areas: [{ id: "kitchen", name: "Kitchen", floor_id: "ground" }],
+  floors: [{ id: "ground", name: "Ground" }],
+  labels: [{ id: "night", name: "Night" }],
+  domains: [],
+  services: [],
+};
+const REG = registryOf(CATALOG);
+
+function entity(
+  entity_id: string,
+  device_id: string | null,
+  area_id: string | null,
+  labels: string[],
+) {
+  return {
+    entity_id,
+    name: entity_id,
+    domain: entity_id.split(".")[0] ?? "",
+    state: null,
+    device_id,
+    area_id,
+    labels,
+    disabled: false,
+  };
+}
+
+const UNIVERSE = [
+  "sun.sun",
+  "zone.home",
+  "light.hall",
+  "light.porch",
+  "light.kitchen",
+  "switch.fan",
+  "switch.heater",
+  "person.alex",
+  "lock.front_door",
+  "lock.back_door",
+  "camera.bedroom",
+  "sensor.own",
+  "new.one",
+];
+
+/**
+ * The access of one entity, as `agent_scope`, `check_read` and the
+ * outputs path of the app give it (`app/src/hagent_app/tools/scope.py`).
+ * 2: Control. 1: Read. 0: nothing. This table does not use `haAccess.ts`.
+ */
+function oracle(d: AgentDefinition, e: string): 0 | 1 | 2 {
+  const { level, scope } = d.tools.ha;
+  if (level === "admin") return 2;
+  const output = d.outputs.includes(e);
+  const scoped =
+    (level === "read" || level === "control") &&
+    (scope.all ||
+      scope.entities.includes(e) ||
+      scope.domains.includes(e.split(".")[0] ?? "") ||
+      (Object.keys(TABLE) as Group[]).some((k) =>
+        scope[k].some((id) => members(k, id).includes(e)),
+      ));
+  if (output || (level === "control" && scoped)) return 2;
+  const read =
+    scoped ||
+    d.inputs.entities.includes(e) ||
+    d.inputs.devices.some((id) => members("devices", id).includes(e));
+  // `check_read` needs the level read, control or admin.
+  return (level === "read" || level === "control") && read ? 1 : 0;
+}
+
+const RANK: Record<Access, 1 | 2> = { read: 1, control: 2 };
+
+/** The rule: a change gives or takes access only for the changed row, and
+ * the services list never changes. */
+function expectOnlyRow(
+  before: AgentDefinition,
+  after: AgentDefinition,
+  row: { kind: string; name: string },
+  access: Access | null,
+) {
+  const changed = (e: string) =>
+    (row.kind === "entities" && e === row.name) ||
+    (row.kind === "domains" && e.split(".")[0] === row.name);
+  for (const e of UNIVERSE) {
+    const was = oracle(before, e);
+    const now = oracle(after, e);
+    const what = `${e} after ${row.kind} ${row.name} ${String(access)}`;
+    if (access === null) {
+      // A removal takes access away: from the row, and from the members of
+      // a removed device, area, floor or label. It never gives access.
+      if (row.kind === "entities" && e === row.name) expect(now, what).toBe(0);
+      else expect(now, what).toBeLessThanOrEqual(was);
+    } else if (!changed(e)) {
+      expect(now, what).toBe(was);
+    } else {
+      expect(now, what).toBeLessThanOrEqual(Math.max(was, RANK[access]));
+    }
+  }
+  expect(after.tools.ha.services).toEqual(before.tools.ha.services);
+  expect(after.outputs).toEqual(before.outputs);
+  expect(after.tools.self).toBe(before.tools.self);
+}
+
 function def(
   level: HaLevel,
   scope: Partial<HaScope> = {},
   inputs: string[] = [],
   services: string[] = [],
-  devices: string[] = [],
+  extra: { devices?: string[]; outputs?: string[] } = {},
 ): AgentDefinition {
   return {
     ...DEFAULTS,
@@ -36,117 +168,207 @@ function def(
       ...DEFAULTS.tools,
       ha: { level, scope: { ...EMPTY, ...scope }, services },
     },
-    inputs: { entities: inputs, devices },
-    outputs: ["sensor.own"],
+    inputs: { entities: inputs, devices: extra.devices ?? [] },
+    outputs: extra.outputs ?? ["sensor.own"],
   };
-}
-
-/** Each target with the access that the definition gives it. Control
- * includes Read. */
-function grants(d: AgentDefinition): Set<string> {
-  const out = new Set<string>();
-  for (const row of haRows(d)) {
-    out.add(`read ${row.kind} ${row.name}`);
-    if (row.access === "control") out.add(`control ${row.kind} ${row.name}`);
-  }
-  return out;
-}
-
-/** The invariant: the result gives nothing that the definition did not
- * give, apart from the row that the operator changed. */
-function expectNoWidening(
-  before: AgentDefinition,
-  after: AgentDefinition,
-  row?: { kind: string; name: string; access: Access },
-) {
-  const old = grants(before);
-  const allowed = new Set(old);
-  if (row) {
-    allowed.add(`read ${row.kind} ${row.name}`);
-    if (row.access === "control")
-      allowed.add(`control ${row.kind} ${row.name}`);
-  }
-  for (const grant of grants(after)) {
-    expect(allowed.has(grant), grant).toBe(true);
-  }
-  // Fields that the panel does not change stay.
-  expect(after.outputs).toEqual(before.outputs);
-  expect(after.tools.self).toBe(before.tools.self);
 }
 
 const CASES: AgentDefinition[] = [
   def("none"),
+  def("none", {}, ["lock.front_door", "camera.bedroom"]),
+  def("none", {}, [], [], { devices: ["dev1"], outputs: ["switch.heater"] }),
   def("read", { entities: ["sun.sun", "zone.home"] }),
   def("read", { entities: ["sun.sun"], domains: ["person"] }),
   def("read", { entities: ["sun.sun"] }, [], ["weather.get_forecasts"]),
   def("read", { entities: ["sun.sun"], devices: ["dev1"] }),
   def("read", { all: true }),
+  def("read", { labels: ["night"] }, ["sun.sun"]),
   def("control", { entities: ["light.hall"] }, ["sun.sun"]),
   def("control", { entities: ["light.hall", "light.porch"] }, ["sun.sun"]),
   def("control", { domains: ["light"] }, ["sun.sun"], ["light.turn_on"]),
-  def(
-    "control",
-    { entities: ["light.hall"], areas: ["kitchen"] },
-    [],
-    [],
-    ["d"],
-  ),
+  def("control", { domains: ["lock"] }, [], ["lock.lock"]),
+  def("control", { entities: ["lock.front_door"] }, [], ["lock.lock"]),
+  def("control", { entities: ["light.hall"], areas: ["kitchen"] }, [], [], {
+    devices: ["dev1"],
+  }),
+  def("control", { entities: ["light.hall"] }, ["switch.heater"], [], {
+    outputs: ["switch.heater"],
+  }),
+  def("control", { entities: ["lock.front_door"], domains: ["lock"] }),
+  def("control", { entities: ["light.hall"], floors: ["ground"] }),
+  def("control", { all: true }),
 ];
 const NAMES = [
   "sun.sun",
   "light.hall",
   "light.porch",
+  "switch.fan",
+  "switch.heater",
+  "lock.front_door",
+  "camera.bedroom",
   "person",
   "light",
+  "lock",
   "new.one",
 ];
 
+function attempt(change: () => AgentDefinition): AgentDefinition | null {
+  try {
+    return change();
+  } catch (err) {
+    expect(err).toBeInstanceOf(AccessError);
+    return null;
+  }
+}
+
 describe("haAccess", () => {
-  it("never gives more than the changed row (each case and change)", () => {
+  it("changes only the changed row and never the services (each case)", () => {
     for (const before of CASES) {
-      const rows: HaRow[] = haRows(before);
+      const rows = haRows(before, REG);
       const targets = [
         ...rows,
         ...NAMES.map((name) => ({
-          kind: name.includes(".") ? "entities" : "domains",
+          kind: name.includes(".")
+            ? ("entities" as const)
+            : ("domains" as const),
           name,
-          access: "read",
         })),
-      ] as HaRow[];
+      ];
       for (const target of targets) {
         for (const access of ["read", "control"] as const) {
-          let after: AgentDefinition | null = null;
-          try {
-            after =
-              target.kind === "entities" || target.kind === "domains"
-                ? setAccess(before, target, access)
-                : null;
-          } catch (err) {
-            expect(err).toBeInstanceOf(AccessError);
-          }
-          if (after) expectNoWidening(before, after, { ...target, access });
+          const after = attempt(() => setAccess(before, target, access, REG));
+          if (after) expectOnlyRow(before, after, target, access);
+          const added =
+            target.kind === "entities" || target.kind === "domains"
+              ? attempt(() => addTarget(before, target.name, access, REG))
+              : null;
+          if (added) expectOnlyRow(before, added, target, access);
         }
-        const removed = removeTarget(before, target);
-        expectNoWidening(before, removed);
-        expect(
-          haRows(removed).some(
-            (r) => r.kind === target.kind && r.name === target.name,
-          ),
-        ).toBe(false);
+        const removed = attempt(() => removeTarget(before, target, REG));
+        if (removed && removed !== before) {
+          expectOnlyRow(before, removed, target, null);
+        }
       }
     }
   });
 
-  it("shows the scope with the level, and the inputs as Read", () => {
-    const d = def("control", { entities: ["light.hall"] }, ["sun.sun"]);
-    expect(haRows(d)).toEqual([
-      { kind: "entities", name: "light.hall", access: "control" },
-      { kind: "entities", name: "sun.sun", access: "read" },
+  it("shows the real access of each entity row", () => {
+    for (const d of CASES) {
+      for (const row of haRows(d, REG)) {
+        if (row.kind !== "entities") continue;
+        expect(
+          oracle(d, row.name),
+          `${row.name} in ${JSON.stringify(d.tools.ha)}`,
+        ).toBe(RANK[row.access]);
+      }
+    }
+  });
+
+  it("keeps the services limit through Read and Control (B1)", () => {
+    const d = def("control", { domains: ["lock"] }, [], ["lock.lock"]);
+    expect(haRows(d, REG)[0]).toMatchObject({
+      name: "lock",
+      access: "control",
+      limit: ["lock.lock"],
+    });
+    expect(() =>
+      setAccess(d, { kind: "domains", name: "lock" }, "read"),
+    ).toThrow(/services list \(lock\.lock\)/);
+    expect(() => removeTarget(d, { kind: "domains", name: "lock" })).toThrow(
+      AccessError,
+    );
+    // With no list, the round trip gives the first definition again.
+    const free = def("control", { domains: ["lock"] });
+    const read = setAccess(free, { kind: "domains", name: "lock" }, "read");
+    expect(read.tools.ha.level).toBe("read");
+    const back = setAccess(read, { kind: "domains", name: "lock" }, "control");
+    expect(back.tools.ha).toEqual(free.tools.ha);
+  });
+
+  it("starts from nothing at the level none (B2)", () => {
+    const d = def("none", {}, ["lock.front_door", "camera.bedroom"]);
+    expect(haRows(d, REG)).toEqual([
+      expect.objectContaining({
+        name: "sensor.own",
+        via: { kind: "output", name: "sensor.own" },
+      }),
     ]);
-    expect(haRows(def("admin"))).toEqual([
-      { kind: "all", name: "", access: "control" },
-    ]);
-    expect(haRows(def("none"))).toEqual([]);
+    for (const access of ["read", "control"] as const) {
+      const after = addTarget(d, "sun.sun", access, REG);
+      expect(after.inputs.entities).toEqual([]);
+      expect(oracle(after, "lock.front_door")).toBe(0);
+      expect(oracle(after, "sun.sun")).toBe(RANK[access]);
+    }
+  });
+
+  it("shows Control from an output or a target, and refuses a Read with no effect (I2)", () => {
+    const out = def(
+      "control",
+      { entities: ["light.hall"] },
+      ["switch.heater"],
+      [],
+      {
+        outputs: ["switch.heater"],
+      },
+    );
+    const heater = haRows(out, REG).find((r) => r.name === "switch.heater");
+    expect(heater).toMatchObject({
+      access: "control",
+      via: { kind: "output" },
+      limit: [],
+    });
+    expect(() =>
+      setAccess(out, { kind: "entities", name: "switch.heater" }, "read", REG),
+    ).toThrow(/keeps Control through output/);
+    expect(() =>
+      removeTarget(out, { kind: "entities", name: "switch.heater" }, REG),
+    ).toThrow(/keeps Control through output/);
+
+    const lock = def("control", {
+      entities: ["lock.front_door"],
+      domains: ["lock"],
+    });
+    expect(() =>
+      setAccess(
+        lock,
+        { kind: "entities", name: "lock.front_door" },
+        "read",
+        REG,
+      ),
+    ).toThrow(/keeps Control through lock/);
+    const floor = def("control", {
+      entities: ["light.hall"],
+      floors: ["ground"],
+    });
+    expect(() => addTarget(floor, "switch.fan", "read", REG)).toThrow(
+      /already has Control of switch\.fan through floor ground/,
+    );
+    expect(
+      haRows(def("read", { labels: ["night"] }, ["light.hall"]), REG),
+    ).toContainEqual(
+      expect.objectContaining({ name: "light.hall", access: "read" }),
+    );
+  });
+
+  it("refuses to add what all entities already give (N4)", () => {
+    for (const level of ["read", "control"] as const) {
+      const d = def(level, { all: true });
+      expect(() => addTarget(d, "sun.sun", "read", REG)).toThrow(
+        /already has .* of sun\.sun through all entities/,
+      );
+      expect(() => addTarget(d, "light", "control", REG)).toThrow(AccessError);
+    }
+    const control = def("control", { all: true });
+    expect(() =>
+      setAccess(control, { kind: "entities", name: "sun.sun" }, "read", REG),
+    ).toThrow(/keeps Control through all entities/);
+    expect(
+      setAccess(control, { kind: "entities", name: "sun.sun" }, "control", REG),
+    ).toBe(control);
+    const read = def("read", { all: true });
+    expect(
+      setAccess(read, { kind: "entities", name: "sun.sun" }, "read", REG),
+    ).toBe(read);
   });
 
   it("moves an entity between the scope and the inputs at control", () => {
@@ -164,12 +386,7 @@ describe("haAccess", () => {
   });
 
   it("rises from read to control for one entity only", () => {
-    const d = def(
-      "read",
-      { entities: ["sun.sun", "light.hall"] },
-      [],
-      ["weather.get_forecasts"],
-    );
+    const d = def("read", { entities: ["sun.sun", "light.hall"] });
     const after = setAccess(
       d,
       { kind: "entities", name: "light.hall" },
@@ -181,6 +398,16 @@ describe("haAccess", () => {
       services: [],
     });
     expect(after.inputs.entities).toEqual(["sun.sun"]);
+    // A read services list would limit control: the rise is refused.
+    const listed = def(
+      "read",
+      { entities: ["light.hall"] },
+      [],
+      ["weather.get_forecasts"],
+    );
+    expect(() =>
+      setAccess(listed, { kind: "entities", name: "light.hall" }, "control"),
+    ).toThrow(AccessError);
   });
 
   it("refuses a rise that gives control of a domain, an area or all", () => {
@@ -209,12 +436,7 @@ describe("haAccess", () => {
   });
 
   it("removes the last target: the inputs become the read scope, else none", () => {
-    const d = def(
-      "control",
-      { entities: ["light.hall"] },
-      ["sun.sun"],
-      ["light.turn_on"],
-    );
+    const d = def("control", { entities: ["light.hall"] }, ["sun.sun"]);
     const after = removeTarget(d, { kind: "entities", name: "light.hall" });
     expect(after.tools.ha).toEqual({
       level: "read",

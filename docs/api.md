@@ -4377,14 +4377,29 @@ save. The panel edits these fields:
 | Peer agents | `peers.send_to`, `peers.accept_from` |
 | Network | `machine.egress` (design-machine section 10). A save reaches the egress proxy at once. |
 
-The panel gives Control or Read only to the row that the operator changed.
-It refuses a change that gives more and saves nothing. An example: at the
-level `read`, Control of one entity needs the level `control`. That level
-gives Control of each target of the scope. So the panel first moves each other
-entity and device of the scope to `inputs`. It refuses the change when the
-scope also has a domain, an area, a floor, a label or `all`. At the level
-`admin`, the panel changes nothing. The allowed models are a setting of the
-machine type (`machine.allowed_models`). The panel shows them with no edit.
+The panel shows the real access of each entity, with the rules of the scope
+check: an output has Control, and a domain, a device, an area, a floor, a label
+or `all` of the scope covers its entities. A change gives or takes access
+only for the row that the operator changed. The panel refuses each other
+change with a reason and saves nothing. Examples:
+
+- At the level `read`, Control of one entity needs the level `control`. That
+  level gives Control of each target of the scope. So the panel first moves
+  each other entity and device of the scope to `inputs`. It refuses the change
+  when the scope also has a domain, an area, a floor, a label or `all`.
+- Read of an entity that keeps Control through an output or another target
+  changes nothing, so the panel refuses it.
+- The panel never changes `tools.ha.services`. It refuses a change of the
+  level while the list is not empty. A Control row shows the list
+  ("Control: lock.lock only").
+- At the level `none`, the inputs give no Read. The first new row clears
+  `inputs.entities` and `inputs.devices`, so that the new level gives Read
+  to the new row only.
+- At the level `admin`, the panel changes nothing.
+
+A peer edit applies only the added and the removed agents to the newest
+list. The allowed models are a setting of the machine type
+(`machine.allowed_models`). The panel shows them with no edit.
 
 ## Pipeline
 

@@ -13,6 +13,10 @@ import { renderApp } from "../../test/render";
 import { cronText } from "./subscriptionText";
 
 const BASE = `/api/agents/${AGENT_ID}`;
+const fault = (status: number, code: string) => ({
+  status,
+  body: { error: { code, message: `fault ${code}` } },
+});
 const PEER = "d".repeat(32);
 Element.prototype.scrollIntoView = () => undefined;
 
@@ -102,7 +106,13 @@ function app(agent: Agent, bodies: Record<string, unknown> = {}) {
   const api = fakeApi((call: Call) => {
     const [path = ""] = call.path.split("?");
     if (call.method === "PUT" && path === BASE) {
-      const body = call.body as { definition: AgentDefinition };
+      const body = call.body as {
+        definition: AgentDefinition;
+        base_version: number;
+      };
+      // The app refuses a save from an old version.
+      if (body.base_version !== current.version)
+        return fault(409, "version_conflict");
       current = {
         ...current,
         definition: body.definition,
@@ -121,7 +131,15 @@ function app(agent: Agent, bodies: Record<string, unknown> = {}) {
       .map(
         (c) => c.body as { definition: AgentDefinition; base_version: number },
       );
-  return { ...api, saves };
+  /** A change in another tab: the next read gives it. */
+  const elsewhere = (change: (d: AgentDefinition) => AgentDefinition) => {
+    current = {
+      ...current,
+      definition: change(current.definition),
+      version: current.version + 1,
+    };
+  };
+  return { ...api, saves, elsewhere };
 }
 
 const open = async (view: string, name: string) => {
@@ -260,6 +278,75 @@ describe("/permissions (TASK-210.28)", () => {
     });
     expect(saves()[0]?.definition.peers.accept_from).toEqual([PEER]);
     expect(saves()[0]?.definition.peers.send_to).toEqual([]);
+  });
+
+  it("applies a peer edit to the newest list, and removes a deleted agent (I1, N2)", async () => {
+    const lights = "e".repeat(32);
+    const gone = "f".repeat(32);
+    const agent = machine({
+      peers: {
+        ...makeAgent().definition.peers,
+        send_to: [],
+        accept_from: [PEER, gone],
+      },
+    });
+    const { saves, elsewhere } = app(agent, {
+      "/api/agents": {
+        agents: [
+          { ...agent, definition: undefined },
+          { ...agent, id: PEER, name: "Heating", definition: undefined },
+          { ...agent, id: lights, name: "Lights", definition: undefined },
+        ],
+      },
+    });
+    const panel = await open("permissions", "Permissions");
+    await userEvent.click(
+      await panel.findByRole("button", { name: "Edit accepts from" }),
+    );
+    expect(
+      await panel.findByRole("checkbox", { name: "Heating" }),
+    ).toBeChecked();
+    const deleted = panel.getByRole("checkbox", { name: `${gone} (deleted)` });
+    expect(deleted).toBeChecked();
+    // Another tab removes Heating while this edit is open.
+    elsewhere((d) => ({ ...d, peers: { ...d.peers, accept_from: [gone] } }));
+    await userEvent.click(deleted);
+    await userEvent.click(panel.getByRole("checkbox", { name: "Lights" }));
+    await userEvent.click(panel.getByRole("button", { name: "Save" }));
+    // The first save names the old version and gets 409. The retry reads
+    // the newest list.
+    await waitFor(() => {
+      expect(saves()).toHaveLength(2);
+    });
+    // Heating stays removed, the deleted ID goes, Lights comes.
+    expect(saves()[1]?.definition.peers.accept_from).toEqual([lights]);
+  });
+
+  it("shows Control of an output and the services limit with no switch", async () => {
+    app(
+      machine({
+        tools: {
+          ...makeAgent().definition.tools,
+          ha: {
+            level: "control",
+            scope: { ...EMPTY, domains: ["lock"] },
+            services: ["lock.lock"],
+          },
+        },
+        inputs: { entities: [], devices: [] },
+        outputs: ["switch.heater"],
+      }),
+    );
+    const panel = await open("permissions", "Permissions");
+    const rows = within(
+      await panel.findByRole("list", { name: "Home Assistant" }),
+    ).getAllByRole("listitem");
+    const [lock, heater] = rows;
+    if (!lock || !heater) throw new Error("two rows expected");
+    expect(lock).toHaveTextContent("Control: lock.lock only");
+    expect(heater).toHaveTextContent("Control (output)");
+    expect(heater).toHaveTextContent("switch.heater");
+    expect(within(heater).queryByRole("button")).toBeNull();
   });
 
   it("changes nothing at the level admin", async () => {

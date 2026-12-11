@@ -4765,19 +4765,29 @@ definitions, for this panel only.
   connections to a removed host (section 10.6,
   `test_machine_permissions_egress.py`).
 
-**HA rows.** The definition has one level for the agent and a scope. The
-panel shows one row for each target, with Read or Control. `haAccess.ts`
-maps the rows to the definition with the meaning of an approved harness
-request (`grants.py`):
+**HA rows.** The definition has one level for the agent, a scope, a
+services list, the inputs and the outputs. The panel shows one row for each
+target of the scope, each input and each output. `haAccess.ts` gives each
+entity row its real access with the rules of `agent_scope`
+(`tools/scope.py`):
 
-| Level | Row with Control | Row with Read |
-|---|---|---|
-| `control` | a target of `tools.ha.scope` | an entity or a device of `inputs` |
-| `read` | none | a target of the scope or of `inputs` |
-| `admin` | one row "All entities". The panel changes nothing. | none |
+| Access | Source |
+|---|---|
+| Control | an output (at each level, with no services list), or the level `control` and a scope target that holds the entity: the entity, its domain, a device, area, floor or label, or `all` |
+| Read | the level `read` or `control`, and the scope, an input or an output holds the entity |
+| none | the level `none`, except the outputs |
 
-A change gives Control or Read only to the row that the operator changed.
-The panel refuses each change that would give more, and saves nothing:
+A row with Control from another source shows it: "Control (output)" or
+"Control (via lock)". It has no switch, because Read would change nothing.
+A Control row from the scope shows the services list ("Control: lock.lock
+only"). The panel reads the members of a device, an area, a floor and a label
+from the HA catalogue. The catalogue has no hidden flag, no entity category
+and no area labels, so the membership can differ from the app. The app check
+stays the final check.
+
+A change gives or takes access only for the row that the operator changed.
+The panel refuses each change that cannot keep to that rule, with a reason,
+and saves nothing:
 
 - At the level `read`, Control of one entity needs the level `control`. That
   level gives Control of each target of the scope. So the panel first moves
@@ -4787,21 +4797,36 @@ The panel refuses each change that would give more, and saves nothing:
 - `inputs` has no domains. So at the level `control`, a domain can have
   Read only when it is the only target with Control. The level then goes to
   `read`.
+- Read of an entity that keeps Control through an output or another target
+  is refused. A bin that would leave Read or Control through another target
+  is refused too. An output that only the field `outputs` holds has no bin.
+- Add of an entity or a domain that the agent already has (for example
+  through `all`) is refused with the source.
 - When the last target of the scope goes, the inputs become the scope at the
   level `read`. With no input either, the level is `none`.
-- A change of the level clears `tools.ha.services`, because the list has
-  another meaning at each level. This makes the access smaller, not larger.
+- The panel never changes `tools.ha.services`. The list has another meaning
+  at each level (extra read services at `read`, a limit at `control`, no
+  list at `none`). So the panel refuses each change of the level while the
+  list is not empty. The operator changes the list in the definition.
+- At the level `none`, the inputs give no Read, and the panel says "The
+  agent cannot read Home Assistant". The first new row clears
+  `inputs.entities` and `inputs.devices`. Kept inputs would get Read with
+  the new level.
 - A device, an area, a floor and a label have a bin, but no switch.
 
-A test checks each change of each sample definition against this rule
-(`haAccess.test.ts`).
+A test checks each change of each sample definition against a table that
+follows `agent_scope` (outputs, inputs at each level, covering targets and
+the services list), not against `haRows` (`haAccess.test.ts`).
 
 **Models.** A machine agent has no list of allowed models of its own. The
 panel shows `machine.allowed_models` of the type settings with no edit, and
 links to Settings > Machine agents > Models. The chat model of the agent stays
 in the panel, because the model chip of the composer opens /permissions.
 
-**Peer agents.** The panel edits `peers.send_to` and `peers.accept_from`. The
+**Peer agents.** The panel edits `peers.send_to` and `peers.accept_from`.
+A save applies only the added and the removed IDs to the newest list, so an
+edit in another tab stays. The checklist also shows each ID of the list that
+no live agent has, with "(deleted)", so the operator can remove it. The
 peer check of a message to the machine reads `accept_from` now. `send_to`
 has no effect until TASK-210.6 adds the `/a2a` route (section 5.5).
 

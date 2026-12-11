@@ -8631,6 +8631,12 @@ button.ghost.machine-skill-bin {
   opacity: 0.6;
 }
 
+.machine-permission-limit {
+  display: block;
+  color: var(--hg-color-text-muted);
+  font-size: 12px;
+}
+
 .machine-permission-name {
   flex: 1;
   min-width: 0;
@@ -8759,6 +8765,7 @@ button.machine-permission-add {
 }
 
 .machine-peer-edit > label {
+  overflow-wrap: anywhere;
   display: flex;
   align-items: center;
   gap: 8px;
@@ -8873,6 +8880,7 @@ button.machine-permission-add {
 }
 
 .machine-output-device-name {
+  overflow-wrap: anywhere;
   display: block;
   font-weight: var(--hg-font-weight-semibold);
 }
@@ -8924,6 +8932,7 @@ button.machine-output-open {
 }
 
 .machine-output-name {
+  overflow-wrap: anywhere;
   font-weight: var(--hg-font-weight-semibold);
 }
 
