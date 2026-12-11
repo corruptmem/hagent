@@ -26,11 +26,14 @@ from hagent_app.storage.database import Database, transaction
 
 MAX_OPTIONS = 8
 MAX_LABEL = 40
+MAX_HINT = 80
 MIN_CHOICES = 2
 MAX_CHOICES = 8
 MAX_CHANGES_PER_HOUR = 60
 _KEY = re.compile(r"[a-z0-9_]{1,32}")
 _VALUE = re.compile(r"[a-z0-9_-]{1,32}")
+# A control character: C0, DEL and C1. A hint is one line of plain text.
+_CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f]")
 
 
 class OptionsError(Exception):
@@ -53,6 +56,19 @@ def _label(value: Any, what: str) -> str:
         or not 1 <= len(value.strip()) <= MAX_LABEL
     ):
         msg = f"{what} must be one line of 1 to {MAX_LABEL} characters"
+        raise _bad(msg)
+    return value.strip()
+
+
+def _hint(value: Any, key: str) -> str:
+    """The hint of a choice: plain text from the machine. The UI shows it
+    as text, never as Markdown or HTML."""
+    if (
+        not isinstance(value, str)
+        or _CONTROL.search(value)
+        or not 1 <= len(value.strip()) <= MAX_HINT
+    ):
+        msg = f"a hint of {key} must be one line of 1 to {MAX_HINT} characters"
         raise _bad(msg)
     return value.strip()
 
@@ -88,14 +104,19 @@ def _option(raw: Any) -> dict[str, Any]:  # noqa: PLR0912 - one check for each r
         raise _bad(msg)
     found: list[dict[str, str]] = []
     for choice in choices:
-        if not isinstance(choice, dict) or set(choice) != {"value", "label"}:
-            msg = f"each choice of {key} is {{value, label}}"
+        if not isinstance(choice, dict) or not (
+            {"value", "label"} <= set(choice) <= {"value", "label", "hint"}
+        ):
+            msg = f"each choice of {key} is {{value, label}} with an optional hint"
             raise _bad(msg)
         value = choice["value"]
         if not isinstance(value, str) or not _VALUE.fullmatch(value):
             msg = f"a choice value of {key} has 1 to 32 characters [a-z0-9_-]"
             raise _bad(msg)
-        found.append({"value": value, "label": _label(choice["label"], "a label")})
+        item = {"value": value, "label": _label(choice["label"], "a label")}
+        if "hint" in choice:
+            item["hint"] = _hint(choice["hint"], key)
+        found.append(item)
     values = [c["value"] for c in found]
     if len(set(values)) != len(values):
         msg = f"the choice values of {key} must be unique"

@@ -796,9 +796,22 @@ export const SETTINGS_SECTIONS = {
     intro:
       "A code agent pins a chat message when it needs a response from you. These people and services get a notification for each new pin.",
   },
-  models: { title: "Models" },
+  creditWarning: {
+    title: "Credit warning",
+    intro:
+      "The app reads the credit balance of the OpenRouter account. A low balance gives a repair issue in HA.",
+  },
+  models: {
+    title: "Models",
+    intro:
+      "The models that agents of this type can use. The app refuses a definition or a model call with another model.",
+  },
   skills: { title: "Skills" },
-  repository: { title: "Repository" },
+  repository: {
+    title: "Repository",
+    intro:
+      "Each code agent keeps its code and its memory in its own git repository. These values warn about a large or uncommitted repository.",
+  },
   jobModels: {
     title: "Job models",
     intro:
@@ -863,7 +876,8 @@ export const SETTINGS_SECTIONS = {
   },
   diagnostics: {
     title: "Troubleshooting",
-    intro: "",
+    intro:
+      "Use these tools when the app is slow or stops. A stall goes to the app log. A memory snapshot shows here.",
   },
 } as const;
 
@@ -1674,7 +1688,7 @@ export const NOTES = {
   embeddingSends: (provider: string) =>
     `This model sends store texts, the agent history and HA entity names to ${provider}, at a cost.`,
   dimensionsInvalid: "Dimensions must be a whole number of 1 or more.",
-  modelAdd: "Add a model or pattern",
+  modelAdd: "Add a model or pattern, then Enter",
   decisionAdd: "Add a model",
   modelListed: "The list already has this entry.",
   patternInvalid:
@@ -1717,6 +1731,13 @@ export const BUDGET_TEXT = {
   noneLabel: (name: string) =>
     `Budget today of ${name}: no budget, the agent can make no model calls`,
   noDataLabel: (name: string) => `Budget today of ${name}: no data`,
+} as const;
+
+/** The toggletips of the /budget panel of a machine agent (TASK-231.9). */
+export const MACHINE_BUDGET_TEXT = {
+  week: "The agent with its sub-agents. /report shows the agent alone.",
+  daily:
+    "The budget of this agent for each local day, in USD. An empty field gives the default budget of the settings.",
 } as const;
 
 /** The status of a chat message that a daily budget blocks (TASK-199). */

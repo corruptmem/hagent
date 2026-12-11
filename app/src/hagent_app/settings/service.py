@@ -6,8 +6,9 @@ database round trip. A change writes the database first, then the memory
 copy, then tells the listeners.
 
 API keys are rows with the key ``api_key.<provider>``. ``key`` returns them
-as a ``Secret``. No method returns a key as plain text, and no log line
-holds one.
+as a ``Secret``. ``key_saved_at`` returns the ``updated_at`` of the row: the
+time of the last save of the key (TASK-231.8). No method returns a key
+as plain text, and no log line holds one.
 """
 
 from __future__ import annotations
@@ -89,6 +90,10 @@ class SettingsPersonOnlyError(Exception):
     person changes."""
 
 
+def _now() -> str:
+    return datetime.now(UTC).isoformat()
+
+
 def _check_actor(actor: Actor, names: Iterable[str]) -> None:
     """Raise ``SettingsPersonOnlyError`` when an agent changes a backstop of
     the operator (``OPERATOR_ONLY_SETTINGS``, TASK-109). The check reads
@@ -108,6 +113,7 @@ class SettingsService:
         self._db = db
         self._values: dict[str, Any] = {}
         self._keys: dict[str, Secret] = {}
+        self._key_saved: dict[str, str] = {}
         self._listeners: list[Listener] = []
         # One change at a time: each change reads the memory copy, writes the
         # database and its history row, then replaces the memory copy.
@@ -116,22 +122,27 @@ class SettingsService:
     async def load(self) -> None:
         """Read every row into memory."""
         rows = await self._db.run(
-            lambda c: c.execute("SELECT key, value FROM app_settings").fetchall()
+            lambda c: c.execute(
+                "SELECT key, value, updated_at FROM app_settings"
+            ).fetchall()
         )
         values: dict[str, Any] = {}
         keys: dict[str, Secret] = {}
+        saved: dict[str, str] = {}
         known = set(setting_names())
-        for name, raw in rows:
+        for name, raw, updated_at in rows:
             if name.startswith(_KEY_PREFIX):
                 provider = name.removeprefix(_KEY_PREFIX)
                 if provider in PROVIDERS:
                     keys[provider] = Secret(json.loads(raw))
+                    saved[provider] = updated_at
             elif name in known:
                 values[name] = json.loads(raw)
             else:
                 _LOG.warning("ignoring unknown setting %r", name)
         self._values = values
         self._keys = keys
+        self._key_saved = saved
 
     # Reads
 
@@ -146,6 +157,13 @@ class SettingsService:
     def key(self, provider: Provider) -> Secret | None:
         """The stored API key of ``provider``, or ``None``."""
         return self._keys.get(provider)
+
+    def key_saved_at(self, provider: Provider) -> str | None:
+        """The UTC time (ISO 8601) of the last save of the stored key of
+        ``provider``, or ``None`` when the settings hold no key."""
+        if provider not in self._keys:
+            return None
+        return self._key_saved.get(provider)
 
     # Changes
 
@@ -235,15 +253,19 @@ class SettingsService:
             "key_delete" if all(v is None for v in keys.values()) else "key_set"
         )
         names = tuple(_KEY_PREFIX + p for p in keys)
+        now = _now()
         await self._write(
             {_KEY_PREFIX + p: v for p, v in keys.items()},
             _Record(actor, action, names, dict(self._values), flags),
+            now,
         )
         for provider, value in keys.items():
             if value is None:
                 self._keys.pop(provider, None)
+                self._key_saved.pop(provider, None)
             else:
                 self._keys[provider] = Secret(value)
+                self._key_saved[provider] = now
         self._notify(frozenset(names))
 
     async def reset(
@@ -283,6 +305,7 @@ class SettingsService:
         self._values = after
         for provider in keys:
             self._keys.pop(provider, None)
+            self._key_saved.pop(provider, None)
         changed = frozenset(rows)
         self._notify(changed)
         return changed
@@ -339,9 +362,13 @@ class SettingsService:
     def _key_flags(self) -> dict[str, bool]:
         return {p: p in self._keys for p in PROVIDERS}
 
-    async def _write(self, rows: Mapping[str, Any], record: _Record) -> int:
-        """Write the rows and the history row. Return the history row ID."""
-        now = datetime.now(UTC).isoformat()
+    async def _write(
+        self, rows: Mapping[str, Any], record: _Record, now: str | None = None
+    ) -> int:
+        """Write the rows and the history row. Return the history row ID.
+
+        ``now`` is the time of the change. Default: the current time."""
+        now = now or _now()
         before = self.stored_values()
         keys_before = self._key_flags()
         after = {name: record.after.get(name) for name in setting_names()}

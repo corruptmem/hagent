@@ -5,6 +5,7 @@ import type {
   MachineEntry,
   MachineInboxItem,
   MachineOption,
+  MachinePool,
   MachineProblems,
   MachineTurn,
   MachineTurnPage,
@@ -25,7 +26,7 @@ import type {
 } from "../../src/api/machineState";
 import type { Pin } from "../../src/api/pins";
 import type { UsageWeek } from "../../src/api/usage";
-import type { MachineVersions } from "../../src/harnesses/machine/MachineScreen";
+import type { MachineVersions } from "../../src/harnesses/machine/MachineVersions";
 import { MACHINE } from "./agents";
 import { DAY, HOUR, MINUTE, ago, hexId } from "./util";
 
@@ -178,7 +179,7 @@ const ENTRIES: NoCursor<MachineEntry>[] = [
     expires_at: ago(-2 * DAY - HOUR),
   }),
   operator(2, 4 * HOUR, "Is the hall damp? Compare it with the outside air.", {
-    chips: [{ key: "depth", label: "Depth", value_label: "Thorough" }],
+    chips: [{ key: "depth", label: "Model", value_label: "Thorough" }],
     attachments: [
       {
         id: `file-${hexId(0xd401, 1)}`,
@@ -365,11 +366,15 @@ const OPTIONS: MachineOption[] = [
   {
     key: "depth",
     type: "choice",
-    label: "Depth",
+    label: "Model",
     default: "fast",
     choices: [
-      { value: "fast", label: "Fast" },
-      { value: "thorough", label: "Thorough" },
+      { value: "fast", label: "Fast", hint: "Quick answers, low cost" },
+      {
+        value: "thorough",
+        label: "Thorough",
+        hint: "Bigger model, more steps",
+      },
     ],
   },
   { key: "plan", type: "toggle", label: "Plan only", default: false },
@@ -964,6 +969,40 @@ export function machineAnswer(
       return machineState();
     case "states":
       return { items: STATES.slice(0, Number(query.get("limit") ?? 50)) };
+    case "egress":
+      // The web requests of the /report panel (TASK-231.10).
+      return {
+        items: [
+          {
+            id: 2,
+            at: "2026-11-30T10:20:00+00:00",
+            result: "allowed",
+            host: "api.example.org",
+            port: 443,
+            sent: 2048,
+            received: 18_432,
+            count: 3,
+          },
+          {
+            id: 1,
+            at: "2026-11-30T09:10:00+00:00",
+            result: "not_listed",
+            host: "tracker.example.net",
+            port: 443,
+            sent: 0,
+            received: 0,
+            count: 1,
+          },
+        ].filter((r) =>
+          query.get("refused") === "true"
+            ? r.result !== "allowed"
+            : query.get("refused") === "false"
+              ? r.result === "allowed"
+              : true,
+        ),
+        used_bytes: 20_480,
+        limit_bytes: 50_000_000,
+      };
     case "logs":
       return machineLog(query);
     case "fs":
@@ -973,4 +1012,21 @@ export function machineAnswer(
         ? TURNS.find((t) => route === `turns/${t.trace_id}`)
         : undefined;
   }
+}
+
+/** `GET api/machine/pool` (TASK-210.32, TASK-231.9). `?fault=pool` gives
+ * one problem. */
+export function machinePool(fault: boolean): MachinePool {
+  return {
+    available: true,
+    problems: fault
+      ? [
+          {
+            code: "override_off",
+            message:
+              "The switch quota_override of the machine pool is off, so a machine with a full disk cannot always start. Next step: start the host service on the host.",
+          },
+        ]
+      : [],
+  };
 }

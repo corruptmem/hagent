@@ -126,11 +126,57 @@ function Steps({ steps }: { steps: MachineStepEntry[] }) {
         </button>
       ) : null}
       {steps.slice(hidden).map((step) => (
-        <p key={step.id}>
+        <p key={step.id} className="machine-step">
           <CommandText text={step.text} />
+          <StepTrace step={step} />
         </p>
       ))}
     </div>
+  );
+}
+
+/** The trace path of the board: lines and two dots. */
+const TRACE_ICON = (
+  <svg
+    className="icon"
+    width={12}
+    height={12}
+    viewBox="0 0 24 24"
+    aria-hidden="true"
+  >
+    <path
+      d="M4 6h10M4 12h16M4 18h7"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth={2}
+      strokeLinecap="round"
+    />
+    <circle cx="18" cy="6" r="2" fill="currentColor" />
+    <circle cx="15" cy="18" r="2" fill="currentColor" />
+  </svg>
+);
+
+/**
+ * The link of a step to its trace (TASK-210.41). It opens the trace panel
+ * at the turn of the step. The trace of the post comes first; else the
+ * trace of the turn. A step with neither has no link.
+ */
+function StepTrace({ step }: { step: MachineStepEntry }) {
+  const nav = useMachineNav();
+  const trace = step.trace?.trace_id ?? step.turn.trace_id;
+  if (!trace) return null;
+  return (
+    <button
+      type="button"
+      className="ghost icon-only machine-step-trace"
+      aria-label="Open the trace of this step"
+      title="Open the trace of this step"
+      onClick={() => {
+        nav.openTrace(trace);
+      }}
+    >
+      {TRACE_ICON}
+    </button>
   );
 }
 

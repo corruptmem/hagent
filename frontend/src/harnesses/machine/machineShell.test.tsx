@@ -140,6 +140,7 @@ const composer = () => screen.findByRole("textbox", { name: "Message" });
 
 const NAMES = [
   "files",
+  "versions",
   "status",
   "trace",
   "skills",
@@ -148,6 +149,7 @@ const NAMES = [
   "outputs",
   "brief",
   "budget",
+  "report",
   "logs",
   "inbox",
   "pins",
@@ -183,7 +185,7 @@ describe("the slash list (TASK-210.22)", () => {
     app();
     renderApp(`/agents/${AGENT_ID}/chat`);
     const box = await composer();
-    await userEvent.type(box, "/{ArrowDown}{ArrowDown}{Enter}");
+    await userEvent.type(box, "/{ArrowDown}{ArrowDown}{ArrowDown}{Enter}");
     expect(
       await screen.findByRole("complementary", { name: "Trace" }),
     ).toBeVisible();
@@ -431,6 +433,55 @@ describe("a turn (TASK-210.22)", () => {
     ]);
   });
 
+  it("opens the trace of a step at its turn (TASK-210.41)", async () => {
+    const other = { ...WAKE, trace_id: "e".repeat(32), item_id: "inbox-10" };
+    const step = (n: number, turn: MachineTurn): MachineEntry => ({
+      type: "step",
+      cursor: `s${String(n)}`,
+      id: post(20 + n),
+      text: `Step ${String(n)}`,
+      at: "2026-12-10T07:40:10+00:00",
+      turn,
+    });
+    Element.prototype.scrollIntoView = () => undefined;
+    app(
+      [
+        step(1, WAKE),
+        agentMessage(1, "Done."),
+        step(2, other),
+        // No trace: no link.
+        step(3, { ...other, trace_id: null, item_id: "inbox-11" }),
+      ],
+      [],
+      {
+        [`${BASE}/machine/turns`]: {
+          turns: [other, WAKE].map((t) => ({
+            ...t,
+            ha_calls: 0,
+            errors: 0,
+            text: null,
+          })),
+        },
+      },
+    );
+    renderApp(`/agents/${AGENT_ID}/chat`);
+    const links = await screen.findAllByRole("button", {
+      name: "Open the trace of this step",
+    });
+    expect(links).toHaveLength(2);
+    expect(screen.getByText("Step 3").closest("p")).not.toContainElement(
+      links[0] ?? null,
+    );
+    await userEvent.click(links[0] as HTMLElement);
+    const panel = await screen.findByRole("dialog", { name: "Trace" });
+    const list = await within(panel).findByRole("list", { name: "Turns" });
+    expect(
+      within(list)
+        .getAllByRole("button")
+        .map((t) => t.getAttribute("aria-current")),
+    ).toEqual([null, "true"]);
+  });
+
   it("groups the entries and knows what the agent does", () => {
     const other = { ...WAKE, trace_id: "e".repeat(32), item_id: "inbox-10" };
     const said = (state: "queued" | "leased" | "acked"): MachineEntry => ({
@@ -522,6 +573,100 @@ describe("the composer tools (TASK-210.22)", () => {
         attachments: ["file-1"],
       });
     });
+  });
+
+  it("shows a choice as a menu with hints (TASK-210.41)", async () => {
+    const { calls } = app([], [], {
+      [`${BASE}/machine/options`]: {
+        version: 1,
+        options: [
+          {
+            key: "model",
+            type: "choice",
+            label: "Model",
+            default: "fast",
+            choices: [
+              { value: "fast", label: "Fast", hint: "Quick answers" },
+              // Machine text: never HTML.
+              { value: "deep", label: "Thorough", hint: "<b>More</b> steps" },
+              { value: "plain", label: "Plain" },
+            ],
+          },
+        ],
+      },
+    });
+    renderApp(`/agents/${AGENT_ID}/chat`);
+    const button = await screen.findByRole("button", { name: "Model: Fast" });
+    expect(button).toHaveAttribute("aria-haspopup", "menu");
+    expect(button).toHaveAttribute("aria-expanded", "false");
+    expect(button).toHaveTextContent("ModelFast");
+    await userEvent.click(button);
+    expect(button).toHaveAttribute("aria-expanded", "true");
+    const menu = screen.getByRole("menu", { name: "Model" });
+    const items = within(menu).getAllByRole("menuitemradio");
+    expect(items.map((i) => i.textContent)).toEqual([
+      "FastQuick answers",
+      "Thorough<b>More</b> steps",
+      "Plain",
+    ]);
+    expect(menu.querySelector("b")).toBeNull();
+    // The checked choice takes the focus; the arrows move it.
+    expect(items[0]).toHaveAttribute("aria-checked", "true");
+    expect(items[0]).toHaveFocus();
+    await userEvent.keyboard("{ArrowUp}");
+    expect(items[2]).toHaveFocus();
+    await userEvent.keyboard("{ArrowDown}{ArrowDown}");
+    expect(items[1]).toHaveFocus();
+    // Escape closes the menu and gives the focus back.
+    await userEvent.keyboard("{Escape}");
+    expect(screen.queryByRole("menu")).toBeNull();
+    expect(button).toHaveFocus();
+    // The keyboard opens it too, and Enter picks.
+    await userEvent.keyboard("{ArrowDown}");
+    expect(
+      within(screen.getByRole("menu")).getAllByRole("menuitemradio")[0],
+    ).toHaveFocus();
+    await userEvent.keyboard("{ArrowDown}{Enter}");
+    expect(screen.queryByRole("menu")).toBeNull();
+    const picked = screen.getByRole("button", { name: "Model: Thorough" });
+    expect(picked).toHaveFocus();
+    // A click outside closes the menu with no change.
+    await userEvent.click(picked);
+    await userEvent.click(document.body);
+    expect(screen.queryByRole("menu")).toBeNull();
+    await userEvent.type(await composer(), "Go{Enter}");
+    await waitFor(() => {
+      expect(
+        calls.find((c) => c.path === `${BASE}/chat/messages`)?.body,
+      ).toEqual({ text: "Go", options: { model: "deep" } });
+    });
+  });
+
+  it("shows the budget as a percent with the amount in the tooltip", async () => {
+    const today = (spent_usd: number, budget_usd: number) => ({
+      [`${BASE}/usage/today`]: {
+        agent_id: AGENT_ID,
+        day: "2026-12-09",
+        resets_at: "2026-12-10T00:00:00",
+        agent: { spent_usd, reserved_usd: 0, budget_usd },
+        harness: { kind: "machine", spent_usd, reserved_usd: 0, budget_usd: 5 },
+        usage: {},
+      },
+    });
+    app([], [], today(0.0014, 0.25));
+    const { unmount } = renderApp(`/agents/${AGENT_ID}/chat`);
+    const meter = await screen.findByRole("button", { name: /^Budget: / });
+    expect(meter).toHaveTextContent("<1%");
+    expect(meter).toHaveAttribute("title", "0.0014 of 0.25 USD today");
+    expect(meter).toHaveAccessibleName(
+      "Budget: <1% used, 0.0014 of 0.25 USD today",
+    );
+    unmount();
+    app([], [], today(0.2, 0));
+    renderApp(`/agents/${AGENT_ID}/chat`);
+    expect(
+      await screen.findByRole("button", { name: /^Budget: / }),
+    ).toHaveTextContent("100%");
   });
 
   it("shows the chat model and opens the panel that changes it", async () => {

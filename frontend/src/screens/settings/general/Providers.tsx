@@ -12,6 +12,7 @@ import { Toggletip } from "../../../components/Explain";
 import { helpContent } from "../../../components/helpProps";
 import { Dialog, Icon, StatusChip } from "../../../components/ui";
 import { SETTINGS_SECTIONS as SECTION } from "../../../help";
+import { ago, when } from "../../inspect/format";
 import { PROVIDER_NAMES, has, text } from "../model";
 import { HiddenHelp, NumberSetting, SettingCard } from "../parts";
 import { settingsSaved } from "../usePatch";
@@ -37,7 +38,10 @@ export function Providers({ data }: { data: ScopedSettings }) {
         ))}
       </SettingCard>
       {has(data, "low_credit_threshold_usd") ? (
-        <SettingCard title="Credit warning">
+        <SettingCard
+          title={SECTION.creditWarning.title}
+          help={SECTION.creditWarning.intro}
+        >
           <NumberSetting
             path="low_credit_threshold_usd"
             stored={data.settings.low_credit_threshold_usd}
@@ -158,7 +162,11 @@ function ApiKey({
             >
               <Icon name="lock" size={14} />
               <code>{info.hint ?? "(hidden)"}</code>
-              {info.source ? (
+              {info.source === "settings" && info.saved_at ? (
+                <span className="key-source" title={when(info.saved_at)}>
+                  Saved {ago(info.saved_at)}
+                </span>
+              ) : info.source ? (
                 <span className="key-source">{SOURCE_TEXT[info.source]}</span>
               ) : null}
             </div>

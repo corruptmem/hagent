@@ -9,10 +9,12 @@ import { usageWeekQuery } from "../../api/usage";
 import { ErrorMessage } from "../../components/ErrorMessage";
 import { reportPart } from "../../harnesses/registry";
 import { formatUsd } from "../inspect/format";
+import { FullTrace } from "../inspect/fullTrace";
 import { Invocations } from "../inspect/Invocations";
 import { DAY_MS, problemCount, rangeDays } from "./reportData";
 
-// The Report tab of an agent (TASK-161): the totals of the last 24 hours,
+// The Report tab of an agent (TASK-161), or the /report panel of a harness
+// with no tabs (TASK-231.10): the totals of the last 24 hours,
 // the cost of each day, and the runs (the invocations) with their traces.
 // It replaces the Invocations and Cost tabs.
 
@@ -22,9 +24,13 @@ type Days = (typeof RANGES)[number];
 export function Report({
   agentId,
   traceId,
+  fullTrace = false,
 }: {
   agentId: string;
   traceId?: string | undefined;
+  /** A run opens the full trace page: the report is in a panel of the
+   * chat (TASK-231.10). */
+  fullTrace?: boolean;
 }) {
   const [days, setDays] = useState<Days>(7);
   const day = useQuery(
@@ -100,7 +106,9 @@ export function Report({
         <header className="report-card-head">
           <h2 id="report-runs">Runs</h2>
         </header>
-        <Invocations traceId={traceId} />
+        <FullTrace.Provider value={fullTrace}>
+          <Invocations traceId={traceId} />
+        </FullTrace.Provider>
       </section>
     </section>
   );

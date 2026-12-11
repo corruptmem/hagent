@@ -1,7 +1,7 @@
 /**
  * The web requests of the machine (TASK-210.39): each host that a program in
- * the machine asked for, with the result and the bytes. The Report tab shows
- * them. The app records no path and no header.
+ * the machine asked for, with the result and the bytes. The /report panel
+ * shows them. The app records no path and no header.
  */
 import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";

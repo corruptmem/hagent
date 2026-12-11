@@ -1440,8 +1440,10 @@ Declaration:
 ```json
 {"options": [
   {"key": "model", "type": "choice", "label": "Model", "default": "fast",
-   "choices": [{"value": "fast", "label": "Fast"},
-               {"value": "thorough", "label": "Thorough"}]},
+   "choices": [{"value": "fast", "label": "Fast",
+                "hint": "Quick answers, low cost"},
+               {"value": "thorough", "label": "Thorough",
+                "hint": "Bigger model, more steps"}]},
   {"key": "plan_only", "type": "toggle", "label": "Plan only", "default": false}
  ],
  "version": 3, "updated_at": "2026-12-10T10:00:00Z"}
@@ -1454,7 +1456,8 @@ Declaration:
 | `type` | `choice` or `toggle`. Other control types are a change of this document. |
 | `label` | 1 to 40 characters, one line. Model text. |
 | `default` | `choice`: the `value` of one of its choices. `toggle`: true or false. |
-| `choices` | Only for `choice`: 2 to 8 items, each `{"value": "<1 to 32 of [a-z0-9_-]>", "label": "<1 to 40 characters>"}`, with unique values. |
+| `choices` | Only for `choice`: 2 to 8 items, each `{"value": "<1 to 32 of [a-z0-9_-]>", "label": "<1 to 40 characters>", "hint": "<1 to 80 characters>"}`, with unique values. `hint` is optional. |
+| `hint` | A short line under the choice in the option menu, for example "Quick answers, low cost". Plain text from the machine: one line, no control characters. The app strips the spaces at the two ends. The UI shows it as text, never as Markdown or HTML (TASK-210.41). |
 | `version` | Set by the app. It grows by 1 at each change. |
 
 | Request | Body | Response |
@@ -1478,7 +1481,10 @@ Values:
   declaration, `options` is `{}`.
 - The chat shows each value that is not the default as a small chip on
   the operator message, with the label of the option and of the choice.
-- The composer draws the controls from the declaration and remembers the
+- The composer draws the controls from the declaration. A choice is a
+  menu button with the label and the value of the option ("Model  Fast").
+  The menu lists the choices, each with its hint under it. A toggle is a
+  switch button. The composer remembers the
   last values for each agent in the browser. A remembered value that the
   current declaration does not permit falls back to the default.
 - The declaration changes no limit. The agent must still pick a model
@@ -2622,7 +2628,7 @@ host. The other requests have the same limits, apart from the refused ones. The
 app keeps the newest 10,000 records of each of the two groups for an agent, for
 30 days. The records go with the agent.
 
-The operator sees the records in the Report tab (`GET
+The operator sees the records in the /report panel (`GET
 /api/agents/<id>/machine/egress`). The agent has no route for them.
 
 ### 10.6 Changes
@@ -3330,6 +3336,10 @@ where a point says otherwise:
   composer draws the declared controls, and none when the agent declared
   none. It remembers the last values for each agent. Each value that is
   not the default shows as a chip on the operator message.
+- **Step trace link.** Each step line has the link "Open the trace of
+  this step". It shows on hover and on keyboard focus, and always on a
+  touch screen. It opens the trace view at the turn of the step
+  (TASK-210.41).
 
 The trace view (TASK-210.18) shows the span tree of one trace. Each span
 shows its name, its type and its time. Model spans show the model, the
@@ -4323,8 +4333,7 @@ the machine screen. It shows each cause and the number of the items that wait.
   - **No timer.** The app checks when the UI asks, each 30 seconds. A read that
     gets an item sends an event, so the box goes at once.
   - **Next step.** A healthy agent can work for a long time before its next read,
-    and a restart stops this work. So the first step is the log. The Code tab
-    names no commands of the chat.
+    and a restart stops this work. So the first step is the log.
   - An item after its deadline does not count: a read does not give it.
   - The status sensor does not show this problem.
 
@@ -4519,9 +4528,9 @@ version of the definition.
 - **The days and the sources** are the spend only, by the budget day of the
   meter. One read of the cost records gives all of them.
 - **Sub-agents.** The numbers include the sub-agents, because their spend counts
-  for the budget of the agent. The Report tab shows the agent alone. For an
+  for the budget of the agent. The /report panel shows the agent alone. For an
   agent that has a sub-agent, or a deleted one with a call in the last 7 days,
-  the panel and the Report tab each have one line about this.
+  /budget and /report each have one line about this.
 - **Sources.** One row for each model of the agent itself. The other cost
   records are the sub-agents and the embeddings, and each has a row. So no row
   "other" is necessary, and the rows add up to the spend. The HA calls have a
@@ -4724,6 +4733,23 @@ adds a skill, switches it on or off, and removes it.
 
 The panel does not show a skill that the app left out of `/hagent` because of the
 size limit or an unsafe path. Only `skills.json` shows that (section 3.6).
+
+### 18.13 No tab strip: versions and report panels (TASK-231.10)
+
+The machine agent screen has no "Chat · Code · Report" tab strip, as on the
+design board of the machine chat. Two panels take the place of the tabs:
+
+- `/versions`: the chat model of the agent, the disk use of the versions and
+  one row for each version, with Revert, Export and Delete. A row wraps its
+  actions below its text on a narrow panel.
+- `/report`: the totals of the last 24 hours, the cost of each day, the
+  machine records, the web requests and the runs. A run opens its full trace
+  page, because the report is in a panel of the chat.
+
+The old addresses stay valid. `/agents/<id>/code` opens the chat with
+`?view=versions`, and `/agents/<id>/report` opens it with `?view=report`. A
+`?trace=<id>` of an old report address opens the trace page of that
+invocation.
 
 ## 19. New machine agent: template repository, skills and limits (TASK-210.30)
 

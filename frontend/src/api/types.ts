@@ -1085,6 +1085,9 @@ export interface KeyInfo {
   source: "settings" | "environment" | "options" | null;
   /** The source in use when the settings hold no key. */
   default_source?: "environment" | "options" | null;
+  /** The UTC time of the last save of a key that the settings hold
+   * (TASK-231.8). Null for another source. */
+  saved_at?: string | null;
 }
 
 export interface PriceOverride {

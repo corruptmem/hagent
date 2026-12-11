@@ -1,6 +1,6 @@
 /**
  * The state records of the machine (TASK-210.9): each start, stop, crash and
- * OOM kill, with its cause. The status panel and the Report tab show them.
+ * OOM kill, with its cause. The /status and /report panels show them.
  */
 import { useQuery } from "@tanstack/react-query";
 import {

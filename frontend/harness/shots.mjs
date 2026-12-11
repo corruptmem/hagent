@@ -237,9 +237,25 @@ const SCREENS = [
     `agents/${MACHINE}/chat`,
     (page) => page.getByRole("button", { name: "Commands" }).click(),
   ],
-  ["machine-code", `agents/${MACHINE}/code`],
+  // TASK-210.41: the option menu with its hints, and the trace link of a
+  // step on hover.
+  [
+    "machine-option-menu",
+    `agents/${MACHINE}/chat`,
+    (page) => page.locator(".machine-option-menu").first().click(),
+  ],
+  [
+    "machine-step-trace",
+    `agents/${MACHINE}/chat`,
+    async (page) => {
+      const step = page.locator(".machine-step").last();
+      await step.scrollIntoViewIfNeeded();
+      await step.hover();
+    },
+  ],
   ...[
     "files",
+    "versions",
     "status",
     "trace",
     "skills",
@@ -248,6 +264,7 @@ const SCREENS = [
     "outputs",
     "brief",
     "budget",
+    "report",
     "logs",
     "inbox",
     "pins",
@@ -277,11 +294,17 @@ const SCREENS = [
     "machine-panel-budget-all",
     `agents/${MACHINE}/chat?view=budget&fault=budget`,
   ],
-  ["report-sub-agents", `agents/${MACHINE}/report`],
+  [
+    "machine-panel-report-runs",
+    `agents/${MACHINE}/chat?view=report`,
+    (page) => page.locator("#report-runs").scrollIntoViewIfNeeded(),
+  ],
+  ["report-sub-agents", `agents/${MACHINE}/chat?view=report`],
   [
     "machine-panel-budget-low",
     `agents/${MACHINE}/chat?view=budget`,
-    (page) => page.getByLabel("Daily budget").fill("0.004"),
+    (page) =>
+      page.getByRole("spinbutton", { name: "Daily budget" }).fill("0.004"),
   ],
   [
     "machine-panel-brief-edit",

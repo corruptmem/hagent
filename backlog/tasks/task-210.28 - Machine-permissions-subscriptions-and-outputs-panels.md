@@ -4,7 +4,7 @@ title: 'Machine /permissions, /subscriptions and /outputs panels'
 status: To Do
 assignee: []
 created_date: '2026-12-10 02:50'
-updated_date: '2026-12-11 13:45'
+updated_date: '2026-12-11 21:09'
 labels:
   - machine
   - frontend
@@ -29,3 +29,9 @@ Build three panels. /permissions: HA entities with a Read or Control choice and 
 - [ ] #3 A paused subscription stops its wakes and its HA events until the operator turns it on again (test)
 - [ ] #4 /outputs groups the outputs of the agent by device (test)
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Operator decision 2026-12-11: the /permissions panel allows edits in the panel, as on the board (Read/Control switch, bin, add an entity or domain, Edit of peer agents, allow a host). This overrides the general preference of no edit forms for definitions, for this panel. Each edit writes a new definition version. The /subscriptions pause switch is part of the same decision.
+<!-- SECTION:NOTES:END -->

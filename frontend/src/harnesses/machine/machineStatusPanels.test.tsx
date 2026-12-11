@@ -436,7 +436,7 @@ describe("/status (TASK-210.25)", () => {
 });
 
 describe("the state records (TASK-210.9)", () => {
-  it("show in the panel and in the Report tab with their cause", async () => {
+  it("show in /status and in /report with their cause", async () => {
     app();
     const { panel, unmount } = await open("status", "Status");
     const check = (list: HTMLElement) => {
@@ -447,15 +447,15 @@ describe("the state records (TASK-210.9)", () => {
     };
     check(await panel.findByRole("list", { name: "Machine changes" }));
     unmount();
-    renderApp(`/agents/${AGENT_ID}/report`);
+    renderApp(`/agents/${AGENT_ID}/chat?view=report`);
     check(await screen.findByRole("list", { name: "Machine changes" }));
   });
 });
 
 describe("the web requests (TASK-210.39)", () => {
-  it("show in the Report tab with their result and bytes", async () => {
+  it("show in /report with their result and bytes", async () => {
     app();
-    renderApp(`/agents/${AGENT_ID}/report`);
+    renderApp(`/agents/${AGENT_ID}/chat?view=report`);
     const rows = () =>
       within(screen.getByRole("list", { name: "Web requests" }))
         .getAllByRole("listitem")

@@ -33,7 +33,8 @@ export type MachineOption =
       type: "choice";
       label: string;
       default: string;
-      choices: { value: string; label: string }[];
+      /** `hint` is plain machine text (TASK-210.41): show it as text. */
+      choices: { value: string; label: string; hint?: string }[];
     }
   | { key: string; type: "toggle"; label: string; default: boolean };
 
@@ -150,6 +151,8 @@ export interface MachineStepEntry {
   id: string;
   text: string;
   at: string;
+  /** The trace context of the post, or null. */
+  trace?: { trace_id: string; span_id: string | null } | null;
   turn: MachineTurn;
 }
 

@@ -1305,6 +1305,120 @@ describe("general settings", () => {
     expect(screen.getByTestId("key-status-openrouter")).toBeVisible();
   });
 
+  it("shows the save time of a key set here (TASK-231.8)", async () => {
+    const savedAt = new Date(Date.now() - 3 * 86400 * 1000).toISOString();
+    const keyed = makeSettings({
+      keys: {
+        openai: {
+          set: true,
+          hint: "…abcd",
+          source: "settings",
+          default_source: null,
+          saved_at: savedAt,
+        },
+        // A key saved before TASK-231.8 has no time in an old answer.
+        openrouter: { set: true, hint: "…wxyz", source: "settings" },
+        anthropic: {
+          set: true,
+          hint: "…efgh",
+          source: "environment",
+          saved_at: null,
+        },
+      },
+    });
+    settingsApi((call) =>
+      call.method === "GET" && call.path === "/api/settings"
+        ? ok(keyed)
+        : undefined,
+    );
+    await openSettings("general", "providers");
+    expect(screen.getByTestId("key-status-openai")).toHaveTextContent(
+      "…abcdSaved 3 d ago",
+    );
+    expect(screen.getByTestId("key-status-openrouter")).toHaveTextContent(
+      "…wxyzSet here",
+    );
+    expect(screen.getByTestId("key-status-anthropic")).toHaveTextContent(
+      "…efghFrom the environment variable",
+    );
+  });
+
+  it("shows stored price rows as text and opens one in place (TASK-231.8)", async () => {
+    const api = settingsApi((call) => {
+      if (call.method === "PATCH") return ok(makeSettings());
+      if (call.path === "/api/settings")
+        return ok(
+          makeSettings({
+            settings: {
+              price_overrides: {
+                "openai:m1": {
+                  input: 3,
+                  output: 15,
+                  cache_write_lifetimes: { "5m": 18.75, "1h": 30 },
+                },
+              },
+            },
+          }),
+        );
+      return undefined;
+    });
+    await openSettings("general", "pricing");
+    const prices = card("Prices");
+    const table = within(prices.getByRole("table"));
+    // A read row has no input.
+    expect(table.queryAllByRole("textbox")).toEqual([]);
+    expect(table.queryAllByRole("spinbutton")).toEqual([]);
+    const row = table.getByText("openai:m1").closest("tr");
+    expect(row).toHaveTextContent("openai:m1315––5m 18.75 · 1h 30");
+    await userEvent.click(
+      prices.getByRole("button", { name: "Change the override for openai:m1" }),
+    );
+    const input = prices.getByLabelText("Input 1");
+    expect(input).toHaveValue(3);
+    await userEvent.clear(input);
+    await userEvent.type(input, "4");
+    await userEvent.click(
+      prices.getByRole("button", { name: "Close the override for openai:m1" }),
+    );
+    expect(table.queryAllByRole("spinbutton")).toEqual([]);
+    expect(table.getByText("openai:m1").closest("tr")).toHaveTextContent(
+      "openai:m1415",
+    );
+    await userEvent.click(prices.getByRole("button", { name: "Save: Prices" }));
+    await waitFor(() => {
+      expect(patches(api)).toEqual([
+        {
+          price_overrides: {
+            "openai:m1": {
+              input: 4,
+              output: 15,
+              cache_write_lifetimes: { "5m": 18.75, "1h": 30 },
+            },
+          },
+        },
+      ]);
+    });
+  });
+
+  it.each([
+    ["general", "providers", "Credit warning"],
+    ["general", "system", "Database"],
+    ["general", "system", "Troubleshooting"],
+    ["code", "models", "Models"],
+    ["code", "workspaces", "Repository"],
+  ])(
+    "has the help button of the board on %s %s: %s (TASK-231.8)",
+    async (scope, page, title) => {
+      settingsApi();
+      await openSettings(scope, page);
+      expect(
+        card(title).getByRole("button", { name: `About ${title}` }),
+      ).toBeVisible();
+      // Memory has no help (recorded decision).
+      expect(screen.queryByRole("button", { name: "About Memory" })).toBeNull();
+    },
+  );
+
   it("saves prices and the automatic update with one Save", async () => {
     const api = settingsApi((call) =>
       call.method === "PATCH" ? ok(makeSettings()) : undefined,

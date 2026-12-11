@@ -119,6 +119,11 @@ def settings_view(component: SettingsComponent) -> dict[str, Any]:
             "hint": hint(secret),
             "source": source,
             "default_source": keys.default_source(provider),
+            # TASK-231.8: the time of the last save, only for a key that
+            # the settings hold.
+            "saved_at": (
+                service.key_saved_at(provider) if source == "settings" else None
+            ),
         }
     return {
         "keys": key_info,

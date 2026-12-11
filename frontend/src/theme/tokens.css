@@ -87,6 +87,12 @@
   --hg-card-critical-fill: #c02a39;
   --hg-card-critical-on-fill: #ffffff;
 
+  /* The span kinds of the trace of a machine agent: the legend of the
+   * board (TASK-231.9). Mid tones, the same in both schemes. */
+  --hg-trace-model: #338ced;
+  --hg-trace-tool: #e76624;
+  --hg-trace-channel: #00a888;
+
   /* The panel of the machine chat. */
   --hg-bubble: rgba(91, 91, 214, 0.18);
   --hg-bubble-edge: rgba(91, 91, 214, 0.2);

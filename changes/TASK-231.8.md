@@ -1,0 +1,2 @@
+- Settings: the cards Credit warning, Models, Repository, Database and Troubleshooting have a "?" button with a short help text. The Prices table shows each override as text. The edit button opens a row in its place, and the card Save stores the table. Added model chips have an indigo tint; built-in chips stay grey with the lock (TASK-231.8).
+- A provider key set in the settings shows the time of its save, for example "Saved 3 d ago". `GET api/settings` returns it in `keys.<provider>.saved_at` (TASK-231.8).

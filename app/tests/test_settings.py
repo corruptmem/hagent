@@ -12,6 +12,7 @@ import json
 import logging
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from decimal import Decimal
 from functools import partial
 from pathlib import Path
@@ -150,12 +151,17 @@ async def test_get_shows_keys_only_masked(env: Env) -> None:
         "hint": "…" + OPENAI_KEY[-4:],
         "source": "options",
         "default_source": "options",
+        # A key from the options has no save time.
+        "saved_at": None,
     }
     _no_key(json.dumps(body))
+    before = datetime.now(UTC)
     status, body = await env.request(
         "PUT", "/api/settings/keys/openai", {"key": NEW_KEY}
     )
     assert status == 200
+    saved_at = body["keys"]["openai"].pop("saved_at")
+    assert before <= datetime.fromisoformat(saved_at) <= datetime.now(UTC)
     assert body["keys"]["openai"] == {
         "set": True,
         "hint": "…abcd",
@@ -240,6 +246,45 @@ async def test_settings_key_wins_over_the_environment(tmp_path: Path) -> None:
         key = env.settings.keys.key("openai")
         assert key is not None
         assert key.reveal() == NEW_KEY
+    finally:
+        await _stop(env, db)
+
+
+async def test_key_save_time_survives_a_restart_and_a_delete_clears_it(
+    tmp_path: Path,
+) -> None:
+    """TASK-231.8: ``saved_at`` is the time of the last save of the key."""
+    env, db = await _start(tmp_path, {}, {})
+    _, body = await env.request("GET", "/api/settings")
+    assert body["keys"]["openrouter"]["saved_at"] is None
+    _, body = await env.request(
+        "PUT", "/api/settings/keys/openrouter", {"key": NEW_KEY}
+    )
+    saved_at = body["keys"]["openrouter"]["saved_at"]
+    assert saved_at is not None
+    await _stop(env, db)
+    env, db = await _start(tmp_path, {}, {})
+    try:
+        _, body = await env.request("GET", "/api/settings")
+        assert body["keys"]["openrouter"]["saved_at"] == saved_at
+        # A new save gives a new time.
+        _, body = await env.request(
+            "PUT", "/api/settings/keys/openrouter", {"key": NEW_KEY + "2"}
+        )
+        assert body["keys"]["openrouter"]["saved_at"] > saved_at
+        _, body = await env.request("DELETE", "/api/settings/keys/openrouter")
+        assert body["keys"]["openrouter"]["saved_at"] is None
+    finally:
+        await _stop(env, db)
+
+
+async def test_environment_key_has_no_save_time(tmp_path: Path) -> None:
+    env_key = "sk-env-test-SENTINEL-0006-wxyz"
+    env, db = await _start(tmp_path, {}, {"HAGENT_OPENAI_API_KEY": env_key})
+    try:
+        _, body = await env.request("GET", "/api/settings")
+        assert body["keys"]["openai"]["source"] == "environment"
+        assert body["keys"]["openai"]["saved_at"] is None
     finally:
         await _stop(env, db)
 

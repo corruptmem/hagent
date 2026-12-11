@@ -6,6 +6,7 @@ import {
 } from "@tanstack/react-query";
 import { Link, useNavigate } from "@tanstack/react-router";
 import {
+  use,
   useCallback,
   useEffect,
   useMemo,
@@ -52,6 +53,7 @@ import {
 import { AgentLink, AgentSelect, InvocationLink } from "./common";
 import { formatTokens, formatUsd } from "./format";
 import { InvocationSummary } from "./InvocationSummary";
+import { FullTrace } from "./fullTrace";
 import { useScopedAgent } from "./scope";
 import { Trace } from "./Trace";
 import { VirtualList } from "./VirtualList";
@@ -117,12 +119,24 @@ function TraceRowLink({
   title?: string;
 }) {
   const agentId = useScopedAgent();
+  const full = use(FullTrace);
   const props = {
     className,
     title,
     resetScroll: false,
     search: { trace: invocationId },
   };
+  if (agentId && full)
+    return (
+      <Link
+        to="/agents/$agentId/invocations/$invocationId"
+        params={{ agentId, invocationId }}
+        className={className}
+        title={title}
+      >
+        {children}
+      </Link>
+    );
   return agentId ? (
     <Link to="/agents/$agentId/report" params={{ agentId }} {...props}>
       {children}

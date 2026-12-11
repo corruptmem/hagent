@@ -168,7 +168,7 @@ export function Diagnostics({ children }: { children?: ReactNode }) {
   });
   const data = status.data;
   return (
-    <SettingCard title={SECTION.title}>
+    <SettingCard title={SECTION.title} help={SECTION.intro}>
       {children}
       <ErrorMessage error={status.error} />
       {data ? (

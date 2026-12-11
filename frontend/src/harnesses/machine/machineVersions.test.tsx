@@ -1,7 +1,8 @@
 /**
- * TASK-210.7: the Code tab of a machine agent shows its machine: the
- * versions with their disk use, the revert with the option of the broken
- * version at /mnt/broken, the delete and the removal of /mnt/broken.
+ * TASK-210.7: the /versions panel of a machine agent shows its machine:
+ * the versions with their disk use, the revert with the option of the
+ * broken version at /mnt/broken, the delete and the removal of
+ * /mnt/broken. TASK-231.10 moved them from the Code tab to the panel.
  */
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -10,9 +11,10 @@ import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
 import { AGENT_ID, fakeApi, makeAgent } from "../../test/fakeApi";
 import { renderApp } from "../../test/render";
-import type { MachineVersions } from "./MachineScreen";
+import type { MachineVersions } from "./MachineVersions";
 
 const BASE = `/api/agents/${AGENT_ID}/machine`;
+const PANEL = `/agents/${AGENT_ID}/chat?view=versions`;
 
 /** Item `i` of a list of elements; fail when it is not there. */
 function at(list: HTMLElement[], i: number): HTMLElement {
@@ -80,20 +82,22 @@ function machineApp(
   });
 }
 
-describe("the machine screen (TASK-210.7)", () => {
+describe("the /versions panel (TASK-210.7, TASK-231.10)", () => {
   it("lists the versions and their disk use", async () => {
     machineApp();
-    renderApp(`/agents/${AGENT_ID}/code`);
-    const table = await screen.findByRole("table", {
+    renderApp(PANEL);
+    const list = await screen.findByRole("list", {
       name: "Machine versions",
     });
-    expect(within(table).getByText("before the new pipeline")).toBeVisible();
-    expect(within(table).getByText("Before revert")).toBeVisible();
+    expect(
+      within(list).getByText("before the new pipeline · 2.0 GB own data"),
+    ).toBeVisible();
+    expect(within(list).getByText("Before revert")).toBeVisible();
     expect(
       screen.getByText(/Disk use: 2.0 GB of 10.0 GB \(20%\)/),
     ).toBeVisible();
     const exportLink = at(
-      within(table).getAllByRole("link", { name: "Export" }),
+      within(list).getAllByRole("link", { name: "Export" }),
       1,
     );
     expect(exportLink).toHaveAttribute(
@@ -106,12 +110,12 @@ describe("the machine screen (TASK-210.7)", () => {
 
   it("reverts with the broken version at /mnt/broken", async () => {
     const { calls } = machineApp();
-    renderApp(`/agents/${AGENT_ID}/code`);
-    const table = await screen.findByRole("table", {
+    renderApp(PANEL);
+    const list = await screen.findByRole("list", {
       name: "Machine versions",
     });
     await userEvent.click(
-      at(within(table).getAllByRole("button", { name: "Revert" }), 1),
+      at(within(list).getAllByRole("button", { name: "Revert" }), 1),
     );
     const dialog = screen.getByRole("dialog", { name: "Revert the machine" });
     expect(within(dialog).getByRole("checkbox")).toBeChecked();
@@ -130,12 +134,12 @@ describe("the machine screen (TASK-210.7)", () => {
 
   it("reverts without /mnt/broken when the operator clears the box", async () => {
     const { calls } = machineApp();
-    renderApp(`/agents/${AGENT_ID}/code`);
-    const table = await screen.findByRole("table", {
+    renderApp(PANEL);
+    const list = await screen.findByRole("list", {
       name: "Machine versions",
     });
     await userEvent.click(
-      at(within(table).getAllByRole("button", { name: "Revert" }), 1),
+      at(within(list).getAllByRole("button", { name: "Revert" }), 1),
     );
     const dialog = screen.getByRole("dialog", { name: "Revert the machine" });
     await userEvent.click(within(dialog).getByRole("checkbox"));
@@ -149,16 +153,16 @@ describe("the machine screen (TASK-210.7)", () => {
 
   it("removes /mnt/broken and deletes a version", async () => {
     const { calls } = machineApp("broken-20261209t120500z-bbbbbb");
-    renderApp(`/agents/${AGENT_ID}/code`);
+    renderApp(PANEL);
     await userEvent.click(
       await screen.findByRole("button", { name: "Remove /mnt/broken" }),
     );
     expect(
       calls.some((c) => c.method === "DELETE" && c.path === `${BASE}/broken`),
     ).toBe(true);
-    const table = screen.getByRole("table", { name: "Machine versions" });
+    const list = screen.getByRole("list", { name: "Machine versions" });
     await userEvent.click(
-      at(within(table).getAllByRole("button", { name: "Delete" }), 0),
+      at(within(list).getAllByRole("button", { name: "Delete" }), 0),
     );
     const dialog = screen.getByRole("dialog", { name: "Delete the version" });
     await userEvent.click(
@@ -183,12 +187,12 @@ describe("the machine screen (TASK-210.7)", () => {
         started: true,
       },
     });
-    renderApp(`/agents/${AGENT_ID}/code`);
-    const table = await screen.findByRole("table", {
+    renderApp(PANEL);
+    const list = await screen.findByRole("list", {
       name: "Machine versions",
     });
     await userEvent.click(
-      at(within(table).getAllByRole("button", { name: "Revert" }), 1),
+      at(within(list).getAllByRole("button", { name: "Revert" }), 1),
     );
     const dialog = screen.getByRole("dialog", { name: "Revert the machine" });
     await userEvent.click(
@@ -204,13 +208,13 @@ describe("the machine screen (TASK-210.7)", () => {
       status: 502,
       body: { error: { code: "incus_error", message: "restore failed" } },
     });
-    renderApp(`/agents/${AGENT_ID}/code`);
-    const table = await screen.findByRole("table", {
+    renderApp(PANEL);
+    const list = await screen.findByRole("list", {
       name: "Machine versions",
     });
     const open = () =>
       userEvent.click(
-        at(within(table).getAllByRole("button", { name: "Revert" }), 1),
+        at(within(list).getAllByRole("button", { name: "Revert" }), 1),
       );
     await open();
     let dialog = screen.getByRole("dialog", { name: "Revert the machine" });
@@ -250,7 +254,7 @@ describe("the machine screen (TASK-210.7)", () => {
         return { status: 200, body: versions(null) };
       return undefined;
     });
-    renderApp(`/agents/${AGENT_ID}/code`);
+    renderApp(PANEL);
     const panel = (await screen.findByRole("heading", { name: "Chat model" }))
       .parentElement as HTMLElement;
     const chat = machine.definition.models.chat;
@@ -304,7 +308,7 @@ describe("the machine screen (TASK-210.7)", () => {
         };
       return undefined;
     });
-    renderApp(`/agents/${AGENT_ID}/code`);
+    renderApp(PANEL);
     const panel = (await screen.findByRole("heading", { name: "Chat model" }))
       .parentElement as HTMLElement;
     await userEvent.click(
@@ -316,10 +320,10 @@ describe("the machine screen (TASK-210.7)", () => {
     expect(within(panel).queryByText("No allowed model matches.")).toBeNull();
   });
 
-  it("keeps the versions table inside the screen at phone width", () => {
+  it("keeps the versions inside the panel at phone width", () => {
     // jsdom has no layout. The grid column must not grow to the
-    // min-content width of the table, so the table scrolls inside its
-    // .table-wrap at 360 px (headless Chrome check in TASK-210.13).
+    // min-content width of its content (headless Chrome check in
+    // TASK-210.13 and TASK-231.10).
     const css = readFileSync(
       join(import.meta.dirname, "../../styles.css"),
       "utf8",
