@@ -24,7 +24,7 @@ from hagent_app import json_body
 from hagent_app.json_body import BodyRefusedError, Changes, InlineBody
 from hagent_app.machine.bodies import Bodies, Share, Total, open_model_body
 from hagent_app.machine.json_worker import JsonWorker, JsonWorkerError
-from helpers.wait import wait_until
+from helpers.wait import HANG_SECONDS, wait_until
 
 MIB = 1024 * 1024
 SAME = Changes("m", {}, {})
@@ -177,7 +177,7 @@ async def test_a_cancel_keeps_the_turn_and_the_bytes_until_the_worker_ends(
     def slow(worker: JsonWorker, step: Any, args: Any) -> Any:
         steps.append(step)
         started.set()
-        go.wait(10)
+        go.wait(HANG_SECONDS)
         return real(worker, step, args)
 
     monkeypatch.setattr(JsonWorker, "_run", slow)

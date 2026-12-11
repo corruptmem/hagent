@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import time
 from collections.abc import AsyncIterator
 from pathlib import Path
 from typing import Any
@@ -170,16 +169,17 @@ async def test_folder_of_thousands_of_items_pages_fast(k: KnowledgeEnv) -> None:
 
     await k.service._db.run(fill)
 
-    start = time.perf_counter()
+    statements: list[str] = []
+    await k.service._db.run(lambda c: c.set_trace_callback(statements.append))
     first = await _folder(k, sid, "/log")
-    took = time.perf_counter() - start
+    await k.service._db.run(lambda c: c.set_trace_callback(None))
     assert first["count"] == 5000
     assert len(first["entries"]) == 200
     assert first["truncated"] is True
     assert first["next_offset"] == 200
-    # The page size above proves the paging. The bound is loose for a
-    # loaded host, so it catches only a large slowdown.
-    assert took < 5
+    # The page size above proves the paging. The count proves that the app
+    # runs no query for each item.
+    assert 0 < len(statements) < 10, len(statements)
     last = await _folder(k, sid, "/log?offset=4900&limit=1000")
     assert len(last["entries"]) == 100
     assert last["truncated"] is False

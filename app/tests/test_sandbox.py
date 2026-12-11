@@ -19,7 +19,7 @@ import stat
 import subprocess
 import sys
 import time
-from collections.abc import AsyncIterator, Iterator
+from collections.abc import AsyncIterator, Awaitable, Iterator
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -80,8 +80,10 @@ from hagent_app.storage import Database
 from hagent_app.workspace import Workspaces
 from hagent_app.workspace.files import WorkspaceError
 from helpers.agents import definition
+from helpers.jump_clock import jump_clock
 from helpers.sandbox import host_runtime
 from helpers.sandbox import open_to_others as _open_to_others
+from helpers.wait import HANG_SECONDS, wait_until
 from pydantic import ValidationError
 
 AGENT_A = "a" * 32
@@ -139,6 +141,18 @@ async def sandbox_for(runtime: Runtime, data: Path, db: Database | None) -> Sand
     status = await sandbox.probe()
     assert status.available, status.reason
     return sandbox
+
+
+# The wall limit and the sleep of a run that another limit must stop. The time
+# of the stop depends on the host, so no test looks at it: a run that the limit
+# does not stop goes on for an hour, and ``stopped`` fails.
+HOUR = 3600
+
+
+async def stopped(run: Awaitable[dict[str, Any]]) -> dict[str, Any]:
+    """The result of ``run``, which a limit of the app stops soon."""
+    async with asyncio.timeout(HANG_SECONDS):
+        return await run
 
 
 # ------------------------------------------------------------ seccomp
@@ -547,21 +561,27 @@ async def test_wall_time_limit_stops_the_run_and_every_process(
 ) -> None:
     sandbox = await sandbox_for(runtime, tmp_path / "data", db)
     workspace = workspaces.get(AGENT_A)
-    data = await sandbox.run(
-        workspace,
-        limits(wall_seconds=1),
-        "bash",
-        "(while :; do date +%s%N >> beat.txt; sleep 0.05; done) & sleep 30",
-    )
-    assert data["limit"] == "wall_time"
-    # Loose bound for a loaded host. A run without the kill takes 30 s.
-    assert data["seconds"] < 10
+    beat = workspace.root / "beat.txt"
+    # On a slow host, the limit can stop the run before its first beat. Then
+    # a longer limit tries again.
+    for seconds in (1, 5, 20):
+        data = await stopped(
+            sandbox.run(
+                workspace,
+                limits(wall_seconds=seconds),
+                "bash",
+                "(while :; do date +%s%N >> beat.txt; sleep 0.05; done) & sleep 3600",
+            )
+        )
+        assert data["limit"] == "wall_time"
+        if beat.exists():
+            break
     # The child writes a beat every 0.05 s. A child that survived the kill
     # keeps on writing.
-    beats = (workspace.root / "beat.txt").read_text()
+    beats = beat.read_text()
     assert beats
     await asyncio.sleep(0.5)
-    assert (workspace.root / "beat.txt").read_text() == beats
+    assert beat.read_text() == beats
 
 
 async def test_memory_limit_stops_a_large_allocation(
@@ -585,14 +605,18 @@ async def test_output_limit_stops_the_run(
     runtime: Runtime, tmp_path: Path, workspaces: Workspaces, db: Database
 ) -> None:
     sandbox = await sandbox_for(runtime, tmp_path / "data", db)
-    data = await sandbox.run(
-        workspaces.get(AGENT_A), limits(output_kb=1), "bash", "yes; sleep 30"
+    data = await stopped(
+        sandbox.run(
+            workspaces.get(AGENT_A),
+            limits(output_kb=1, cpu_seconds=HOUR, wall_seconds=HOUR),
+            "bash",
+            "yes; sleep 3600",
+        )
     )
     assert data["limit"] == "output"
     assert len(data["stdout"]) == 1024
     assert data["stdout_truncated"]
     assert data["stdout_bytes"] > 1024
-    assert data["seconds"] < 5
 
 
 async def test_a_file_cannot_pass_the_free_quota(
@@ -630,11 +654,12 @@ async def test_the_quota_covers_files_that_sandbox_code_writes(
         "import time\n"
         "for i in range(3):\n"
         "    open(f'part{i}.bin', 'wb').write(b'x' * (600 * 1024))\n"
-        "time.sleep(20)\n"
+        "time.sleep(3600)\n"
     )
-    data = await sandbox.run(workspace, limits(), "python", code)
+    data = await stopped(
+        sandbox.run(workspace, limits(wall_seconds=HOUR), "python", code)
+    )
     assert data["limit"] == "workspace_quota"
-    assert data["seconds"] < 5
     assert data["used_bytes"] > workspace.quota_bytes
     assert any("delete files" in note for note in data["notes"])
     # The files stay, and the next run and the next tool write fail.
@@ -667,11 +692,12 @@ async def test_lru_after_a_runaway_run_evicts_the_runs_own_files_first(
         "import time\n"
         "for i in range(3):\n"
         "    open(f'part{i}.bin', 'wb').write(b'x' * (400 * 1024))\n"
-        "time.sleep(20)\n"
+        "time.sleep(3600)\n"
     )
-    data = await sandbox.run(workspace, limits(), "python", code)
+    data = await stopped(
+        sandbox.run(workspace, limits(wall_seconds=HOUR), "python", code)
+    )
     assert data["limit"] == "workspace_quota"
-    assert data["seconds"] < 5
     assert data["evicted"]
     assert all(p.startswith("part") for p in data["evicted"])
     assert (workspace.root / "old.bin").exists()
@@ -738,14 +764,15 @@ async def test_the_entry_limit_covers_entries_that_sandbox_code_makes(
     sandbox = await sandbox_for(runtime, tmp_path / "data", db)
     workspace = small.get(AGENT_A)
     # Empty files take no quota, so only the entry limit stops them.
-    data = await sandbox.run(
-        workspace,
-        limits(),
-        "bash",
-        "for i in $(seq 300); do : > f$i; done; sleep 20",
+    data = await stopped(
+        sandbox.run(
+            workspace,
+            limits(wall_seconds=HOUR),
+            "bash",
+            "for i in $(seq 300); do : > f$i; done; sleep 3600",
+        )
     )
     assert data["limit"] == "workspace_entries"
-    assert data["seconds"] < 5
     assert data["changed"]["truncated"]
     with pytest.raises(WorkspaceError) as err:
         await sandbox.run(workspace, limits(), "bash", "true")
@@ -802,11 +829,12 @@ async def test_kept_disk_blocks_count_for_the_quota(
         "    fd = os.open(f'f{i}', os.O_CREAT | os.O_WRONLY, 0o600)\n"
         "    libc.fallocate(fd, 1, ctypes.c_long(0), ctypes.c_long(600 * 1024))\n"
         "    os.close(fd)\n"
-        "time.sleep(20)\n"
+        "time.sleep(3600)\n"
     )
-    data = await sandbox.run(workspace, limits(), "python", code)
+    data = await stopped(
+        sandbox.run(workspace, limits(wall_seconds=HOUR), "python", code)
+    )
     assert data["limit"] == "workspace_quota", data
-    assert data["seconds"] < 5
     assert await workspace.usage() > workspace.quota_bytes
     with pytest.raises(WorkspaceError):
         await workspace.write_bytes("more.txt", b"x")
@@ -854,11 +882,12 @@ async def test_the_disk_guard_stops_a_run_that_fills_the_disk(
         "    os.write(fd, b'x' * (1024 * 1024 - 8192))\n"
         "    os.fsync(fd)\n"
         "    fds.append(fd)\n"
-        "time.sleep(20)\n"
+        "time.sleep(3600)\n"
     )
-    data = await sandbox.run(workspace, limits(), "python", code)
+    data = await stopped(
+        sandbox.run(workspace, limits(wall_seconds=HOUR), "python", code)
+    )
     assert data["limit"] == "disk_space", data
-    assert data["seconds"] < 10
 
 
 async def test_a_name_that_is_not_utf8_gives_a_valid_result(
@@ -920,7 +949,9 @@ async def test_folder_blocks_count_for_the_quota(
         "    for n in names:\n"
         "        os.remove(n)\n"
     )
-    data = await sandbox.run(workspace, limits(), "python", code)
+    data = await stopped(
+        sandbox.run(workspace, limits(wall_seconds=HOUR), "python", code)
+    )
     assert data["limit"] == "workspace_quota", data
     assert data["used_bytes"] > workspace.quota_bytes
     assert await workspace.usage() > workspace.quota_bytes
@@ -974,10 +1005,13 @@ async def test_a_run_holds_the_workspace_lock(
 ) -> None:
     sandbox = await sandbox_for(runtime, tmp_path / "data", db)
     workspace = workspaces.get(AGENT_A)
-    task = asyncio.create_task(sandbox.run(workspace, limits(), "bash", "sleep 1"))
-    await asyncio.sleep(0.3)
+    # The run goes on until the test lets it end.
+    script = "touch started; until [ -e go ]; do sleep 0.02; done"
+    task = asyncio.create_task(sandbox.run(workspace, limits(), "bash", script))
+    await wait_until((workspace.root / "started").exists)
     assert workspace.lock.locked()
-    await task
+    (workspace.root / "go").touch()
+    assert (await task)["exit_code"] == 0
     assert not workspace.lock.locked()
 
 
@@ -1065,13 +1099,13 @@ async def test_the_process_limit_applies(
     sandbox = await sandbox_for(runtime, tmp_path / "data", db)
     data = await sandbox.run(
         workspaces.get(AGENT_A),
-        limits(processes=8, wall_seconds=5),
+        limits(processes=8, wall_seconds=HOUR),
         "python",
         # bash retries a failed fork with a back-off; Python fails at once.
         "import os, time\n"
         "for _ in range(30):\n"
         "    if os.fork() == 0:\n"
-        "        time.sleep(3)\n"
+        "        time.sleep(60)\n"
         "        os._exit(0)\n",
     )
     assert data["limit_hint"] == "processes", data
@@ -1409,7 +1443,7 @@ def test_the_sampler_thread_stops_a_run_while_the_event_loop_is_blocked() -> Non
         [
             sys.executable,
             "-c",
-            "import time\nx = b'a' * (300 << 20)\ntime.sleep(30)",
+            "import time\nx = b'a' * (300 << 20)\ntime.sleep(3600)",
         ],
         start_new_session=True,
     )
@@ -1417,7 +1451,7 @@ def test_the_sampler_thread_stops_a_run_while_the_event_loop_is_blocked() -> Non
     sampler.start()
     try:
         started = time.monotonic()
-        while child.poll() is None and time.monotonic() - started < 10:
+        while child.poll() is None and time.monotonic() - started < HANG_SECONDS:
             time.sleep(0.05)  # a blocked loop: no await
         assert child.poll() == -9
         assert sampler.over
@@ -1528,14 +1562,15 @@ async def test_the_run_memory_stops_a_run_above_it(
     # TASK-187: run_memory_mb bounds the private memory of all processes of
     # a run; it no longer lowers the process limit.
     sandbox = await sandbox_for(runtime, tmp_path / "data", db)
-    data = await sandbox.run(
-        workspaces.get(AGENT_A),
-        limits(memory_mb=1024, run_memory_mb=256),
-        "python",
-        "import time\nx = b'a' * (400 << 20)\ntime.sleep(10)",
+    data = await stopped(
+        sandbox.run(
+            workspaces.get(AGENT_A),
+            limits(memory_mb=1024, run_memory_mb=256, wall_seconds=HOUR),
+            "python",
+            "import time\nx = b'a' * (400 << 20)\ntime.sleep(3600)",
+        )
     )
     assert data["limit"] == "memory", data
-    assert data["seconds"] < 8
     note = next(n for n in data["notes"] if n.startswith("limit memory: "))
     assert "more than 256 MiB" in note
     assert "sandbox.run_memory_mb" in note
@@ -1550,19 +1585,28 @@ async def test_the_run_memory_holds_when_the_event_loop_stalls(
     # Review B1: the app loop stalls (here: 3 s of a blocking call) while
     # a run allocates. The sampler thread still stops the run.
     sandbox = await sandbox_for(runtime, tmp_path / "data", db)
+    workspace = workspaces.get(AGENT_A)
+    beat = workspace.root / "beat"
     task = asyncio.ensure_future(
         sandbox.run(
-            workspaces.get(AGENT_A),
-            limits(memory_mb=1024, run_memory_mb=256),
+            workspace,
+            limits(memory_mb=1024, run_memory_mb=256, wall_seconds=HOUR),
             "python",
-            "import time\nx = b'a' * (400 << 20)\ntime.sleep(30)",
+            "import time\nopen('started', 'w').close()\nx = b'a' * (400 << 20)\n"
+            "while True:\n    open('beat', 'a').write('x')\n    time.sleep(0.02)\n",
         )
     )
-    await asyncio.sleep(0.5)
-    time.sleep(3)  # noqa: ASYNC251 - the stalled loop of the test
-    data = await task
+    await wait_until((workspace.root / "started").exists)
+    # The stalled loop of the test: no await until the run stands still. The
+    # run writes a beat each 0.02 s for as long as it lives.
+    end = time.monotonic() + HANG_SECONDS
+    last = -1
+    while (size := beat.stat().st_size if beat.exists() else 0) != last:
+        assert time.monotonic() < end, "the run goes on while the loop stalls"
+        last = size
+        time.sleep(1)  # noqa: ASYNC251
+    data = await stopped(task)
     assert data["limit"] == "memory", data
-    assert data["seconds"] < 10
 
 
 async def test_runs_of_one_agent_take_turns(
@@ -1590,6 +1634,12 @@ async def test_runs_of_one_agent_take_turns(
                     sandbox.run(workspaces.get(AGENT_A), limits(), "bash", "true")
                 ),
             ]
+            # Both runs wait for a lock. A wait of more than 1 s gets a note.
+            await wait_until(
+                lambda: all(
+                    sandbox._uid_locks[key].users == 2 for key in (rule, AGENT_A)
+                )
+            )
             await asyncio.sleep(1.2)
             assert not any(run.done() for run in same)
     for data in (free, other):
@@ -1604,21 +1654,22 @@ async def test_runs_of_one_agent_take_turns(
 
 
 async def test_a_run_waits_at_most_its_wall_time_for_the_uid_lock(
-    tmp_path: Path,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     # Review S5: a queue of runs cannot hold a call for many wall times.
     sandbox = Sandbox(None, tmp_path / "data", Runtime(drop_user=False))
-    async with sandbox.uid_lock(AGENT_A):
-        started = time.monotonic()
-        with pytest.raises(SandboxBusyError) as caught:
-            async with sandbox.uid_lock(AGENT_A, 0.3):
-                pytest.fail("the lock was free")
-        assert 0.25 < time.monotonic() - started < 2
-        assert caught.value.code == "sandbox_busy"
-        assert "Try again" in caught.value.message
-        # Another outer UID does not wait.
-        async with sandbox.uid_lock(AGENT_B, 0.3) as waited:
-            assert waited < 0.3
+    with jump_clock(monkeypatch) as passed:
+        async with sandbox.uid_lock(AGENT_A):
+            with pytest.raises(SandboxBusyError) as caught:
+                async with sandbox.uid_lock(AGENT_A, 600):
+                    pytest.fail("the lock was free")
+            assert 500 < passed() <= 600
+            assert caught.value.code == "sandbox_busy"
+            assert "Try again" in caught.value.message
+            # Another outer UID does not wait.
+            before = passed()
+            async with sandbox.uid_lock(AGENT_B, 600):
+                assert passed() == before
     # The locks go away when no caller holds or waits for them.
     assert sandbox._uid_locks == {}
 
@@ -1635,9 +1686,10 @@ async def test_commands_of_one_agent_take_turns_with_a_note(
     async def launch(*_args: Any, **_kwargs: Any) -> RunResult:
         active.append(1)
         most[0] = max(most[0], len(active))
-        await asyncio.sleep(1.3)
+        # The clock jumps when the other command waits for its turn.
+        await asyncio.sleep(10)
         active.pop()
-        return RunResult(0, b"", b"", 0, 0, 1.3)
+        return RunResult(0, b"", b"", 0, 0, 10)
 
     monkeypatch.setattr(service, "run", launch)
     tree = tmp_path / "tree"
@@ -1650,7 +1702,8 @@ async def test_commands_of_one_agent_take_turns_with_a_note(
             AGENT_A, tree, limits(), "true", quota_bytes=1 << 20, max_entries=100
         )
 
-    first, second = await asyncio.gather(command(), command())
+    with jump_clock(monkeypatch):
+        first, second = await asyncio.gather(command(), command())
     assert most[0] == 1
     waited = [n for d in (first, second) for n in d["notes"] if "waited" in n]
     assert len(waited) == 1

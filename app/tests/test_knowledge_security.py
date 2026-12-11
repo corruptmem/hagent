@@ -22,6 +22,7 @@ from hagent_app.knowledge.context import DATA_NOTE
 from hagent_app.knowledge.service import MAX_FILE_VERSIONS
 from hagent_app.pipeline.turns import TurnHistory, TurnInput, TurnRunner, TurnsConfig
 from helpers.knowledge import MODEL, KnowledgeEnv, knowledge_env
+from helpers.wait import polls
 from pydantic_ai.messages import ModelMessage, ModelResponse, TextPart
 from pydantic_ai.models import Model
 from pydantic_ai.models.function import AgentInfo, FunctionModel
@@ -304,7 +305,7 @@ async def test_an_agent_over_budget_does_not_stop_the_queue(tmp_path: Path) -> N
         # When the budget allows it again, the retry embeds the note.
         k.embeddings.over_budget.clear()
         embedder = k.embedder()
-        for _ in range(100):
+        for _ in polls():
             await k.idle()
             if not embedder.budget_skipped and await embedder.pending() == 0:
                 break

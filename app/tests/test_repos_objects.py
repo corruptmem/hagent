@@ -18,6 +18,7 @@ from hagent_app.repos import git as git_module
 from hagent_app.repos.git import BranchRefusedError, Git, GitError
 from hagent_app.repos.objects import blob_pack, loose_commit, only_branch, unborn
 from hagent_app.tools.executor import _json_schema
+from helpers.wait import WAIT_SECONDS
 from pydantic import BaseModel
 
 REF = "refs/heads/main"
@@ -145,7 +146,7 @@ async def test_a_fifo_or_a_link_goes_to_git(git: Git, name: str) -> None:
     assert loose_commit(git.git_dir, REF) is None
     path.unlink()
     os.mkfifo(path)
-    async with asyncio.timeout(10):
+    async with asyncio.timeout(WAIT_SECONDS):
         assert await asyncio.to_thread(loose_commit, git.git_dir, REF) is None
         assert not await asyncio.to_thread(unborn, git.git_dir, REF)
 

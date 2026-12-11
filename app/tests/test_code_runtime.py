@@ -56,7 +56,7 @@ from hagent_app.sandbox.service import SandboxUids, effective_limits
 from helpers.code import Rig, make_rig
 from helpers.router import make_router
 from helpers.runtime import seed_runtime
-from helpers.wait import wait_until
+from helpers.wait import HANG_SECONDS, wait_until
 
 MIB = 1024 * 1024
 # HAGENT_PERF=1 also checks the latency targets. They need an idle host.
@@ -109,19 +109,38 @@ def handle(inv):
     assert stored.to_data() == record.to_data()
 
 
-async def test_a_warm_invocation_meets_the_latency_target(rig: Rig) -> None:
+@pytest.fixture
+def git_runs(monkeypatch: pytest.MonkeyPatch) -> list[tuple[Any, ...]]:
+    """The git commands that the app starts."""
+    runs: list[tuple[Any, ...]] = []
+    start = asyncio.create_subprocess_exec
+
+    async def recorded(*args: Any, **kwargs: Any) -> Any:
+        if Path(args[0]).name == "git":
+            runs.append(args)
+        return await start(*args, **kwargs)
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", recorded)
+    return runs
+
+
+async def test_a_warm_invocation_meets_the_latency_target(
+    rig: Rig, git_runs: list[tuple[Any, ...]]
+) -> None:
     """Spike task-66.1 set the target: about 100 ms per warm invocation (C6).
     The router path test below measures the same through the router.
 
-    A warm invocation reuses the worker process: the test counts that. The
-    wall time depends on the load of the host, so the test checks the
-    target only with ``HAGENT_PERF=1``."""
+    A warm invocation reuses the worker process and starts no git command:
+    the test counts that. The wall time depends on the load of the host, so
+    the test checks the target only with ``HAGENT_PERF=1``."""
     agent = await rig.add_agent()
     rig.handler(agent, code("def handle(inv):\n    return None"))
     assert (await rig.invoke(agent, "warm-up")).ok
     worker = rig.runtime.worker(agent.id)
     assert worker is not None and worker.pid is not None
     pid = worker.pid
+    assert git_runs
+    git_runs.clear()
     times = []
     for n in range(30):
         started = time.perf_counter()
@@ -130,9 +149,7 @@ async def test_a_warm_invocation_meets_the_latency_target(rig: Rig) -> None:
         assert outcome.ok
         assert rig.runtime.worker(agent.id) is worker
         assert worker.pid == pid
-    # Loose bound for a loaded host: a mean of 500 ms, 5x the target. A warm
-    # path with a reload or a git operation per call takes seconds per call.
-    assert sum(times) < 15_000, times
+    assert git_runs == []
     if PERF:
         assert statistics.median(times) < 100, times
 
@@ -201,25 +218,28 @@ async def test_the_first_layout_raises_not_implemented(rig: Rig) -> None:
 async def test_the_wall_limit_stops_the_worker_and_the_next_gets_a_new_one(
     rig: Rig,
 ) -> None:
-    agent = await rig.add_agent(sandbox={"wall_seconds": 1})
+    agent = await rig.add_agent(sandbox={"wall_seconds": 45})
     rig.handler(
         agent,
         code("""
 import time
 def handle(inv):
     if inv["data"].get("sleep"):
-        time.sleep(30)
+        time.sleep(3600)
     return {"log": "ok"}
 """),
     )
     assert (await rig.invoke(agent, "a")).ok
     first = rig.runtime.worker(agent.id)
+    assert first is not None and first.config.wall_seconds == 45
+    # Only the call that must pass the limit has a short one.
+    first.config = dataclasses.replace(first.config, wall_seconds=1.0)
     outcome = await rig.invoke(agent, "b", data={"sleep": True})
     assert not outcome.ok
     assert outcome.reason == "code_failed"
     assert outcome.record.limit_name == "timeout"
     assert outcome.record.fingerprint == "limit:timeout:event"
-    assert first is not None and not first.alive
+    assert not first.alive
     after = await rig.invoke(agent, "c")
     assert after.ok
     assert after.record.worker_id != first.id
@@ -231,7 +251,7 @@ def handle(inv):
 
 
 async def test_the_cpu_limit_uses_the_process_cpu_clock(rig: Rig) -> None:
-    agent = await rig.add_agent(sandbox={"cpu_seconds": 1, "wall_seconds": 20})
+    agent = await rig.add_agent(sandbox={"cpu_seconds": 1, "wall_seconds": 120})
     rig.handler(
         agent,
         code("""
@@ -255,10 +275,10 @@ def handle(inv):
     assert ok.ok, ok.record
     # Two threads of 150 ms: the process clock counts both.
     assert ok.record.cpu_ms is not None and ok.record.cpu_ms >= 250
-    stopped = await rig.invoke(agent, "b", data={"seconds": 30})
+    # The guard stops it at the CPU limit. Without the guard, it stops at the
+    # wall limit.
+    stopped = await rig.invoke(agent, "b", data={"seconds": 3600})
     assert stopped.record.limit_name == "cpu_limit"
-    # The guard stopped it at the CPU limit, long before the wall limit.
-    assert stopped.record.wall_ms < 10_000
     assert (await rig.invoke(agent, "c", data={"seconds": 0})).ok
 
 
@@ -333,7 +353,7 @@ def handle(inv):
     assert (await rig.invoke(agent)).ok
     worker = rig.runtime.worker(agent.id)
     assert worker is not None
-    await asyncio.wait_for(worker.wait_gone(), 15)
+    await asyncio.wait_for(worker.wait_gone(), HANG_SECONDS)
     assert worker.stop_reason == "idle_cpu"
 
 
@@ -350,14 +370,14 @@ def handle(inv):
     event = threading.Event()
     for _ in range(int(inv["data"]["threads"])):
         threading.Thread(target=event.wait, daemon=True).start()
-    time.sleep(1)
+    time.sleep(inv["data"]["seconds"])
     event.set()
     return {"log": "done"}
 """),
     )
-    ok = await rig.invoke(agent, "a", data={"threads": 2})
+    ok = await rig.invoke(agent, "a", data={"threads": 2, "seconds": 1})
     assert ok.ok, ok.record
-    stopped = await rig.invoke(agent, "b", data={"threads": 20})
+    stopped = await rig.invoke(agent, "b", data={"threads": 20, "seconds": 3600})
     assert not stopped.ok
     assert stopped.record.limit_name == "processes", stopped.record
 
@@ -369,7 +389,8 @@ async def test_the_quota_guard_runs_between_invocations(rig: Rig) -> None:
         code("""
 import os, threading, time
 def write():
-    time.sleep(1.0)
+    while not os.path.exists("returned"):
+        time.sleep(0.01)
     for n in range(20):
         with open(f"workspace/big-{n}.bin", "wb") as handle:
             try:
@@ -385,7 +406,9 @@ def handle(inv):
     assert (await rig.invoke(agent)).ok
     worker = rig.runtime.worker(agent.id)
     assert worker is not None and worker.pid is not None
-    await asyncio.wait_for(worker.wait_gone(), 30)
+    # The thread writes only now, so the invocation is over on each host.
+    rig.write(agent, "returned", "")
+    await asyncio.wait_for(worker.wait_gone(), HANG_SECONDS)
     assert worker.stop_reason == "workspace_quota"
 
 
@@ -403,7 +426,7 @@ for n in range(12):
             handle.write(b"x" * (3 * 1024 * 1024))
         except OSError:
             pass
-time.sleep(30)
+time.sleep(3600)
 def handle(inv):
     return None
 """),
@@ -413,8 +436,6 @@ def handle(inv):
     assert outcome.record.failure == "start"
     assert outcome.record.limit_name == "workspace_quota", outcome.record
     assert outcome.record.fingerprint == "start:workspace_quota"
-    # The guard stopped it long before the sleep ended.
-    assert outcome.record.wall_ms < 20_000
     assert rig.runtime.worker(agent.id) is None
     kinds = [e["kind"] for e in await events(rig, agent)]
     assert "worker_start_failed" in kinds
@@ -427,7 +448,7 @@ async def test_an_import_over_the_cpu_limit_stops_the_start(rig: Rig) -> None:
         code("""
 import threading, time
 def burn():
-    end = time.monotonic() + 30
+    end = time.monotonic() + 3600
     while time.monotonic() < end:
         pass
 threads = [threading.Thread(target=burn) for _ in range(2)]
@@ -443,7 +464,6 @@ def handle(inv):
     assert not outcome.ok
     assert outcome.record.failure == "start"
     assert outcome.record.limit_name == "start_cpu", outcome.record
-    assert outcome.record.wall_ms < 20_000
     assert rig.runtime.worker(agent.id) is None
 
 
@@ -501,7 +521,7 @@ async def test_a_slow_fsize_helper_does_not_delay_the_disk_guard(
         '#!/bin/sh\nwhile [ "$1" != "--" ]; do shift; done\nshift\nexec "$@"\n'
     )
     (bin_dir / "prlimit").write_text(
-        f'#!/bin/sh\necho "$$ $*" >> {calls}\nexec sleep 60\n'
+        f'#!/bin/sh\necho "$$ $*" >> {calls}\nexec sleep 3600\n'
     )
     for name in ("setpriv", "prlimit"):
         (bin_dir / name).chmod(0o755)
@@ -516,14 +536,14 @@ async def test_a_slow_fsize_helper_does_not_delay_the_disk_guard(
         rootfs=tmp_path, drop_user=True, chain_path=f"{bin_dir}:/usr/bin:/bin"
     )
     worker = Worker(runtime, config)
-    # A guard that waits for the helper would then block for 30 s.
-    monkeypatch.setattr(worker_module, "_HELPER_SECONDS", 30.0)
+    # A guard that waits for the helper would then block for an hour.
+    monkeypatch.setattr(worker_module, "_HELPER_SECONDS", 3600.0)
     low = [False]
     monkeypatch.setattr(
         worker_module, "free_disk", lambda _path: 0 if low[0] else 1 << 50
     )
     # A plain process in its own group stands in for the worker.
-    proc = await asyncio.create_subprocess_exec("sleep", "60", start_new_session=True)
+    proc = await asyncio.create_subprocess_exec("sleep", "3600", start_new_session=True)
     worker._proc = proc
     worker.pid = proc.pid
     worker._tasks.append(asyncio.create_task(worker._guard()))
@@ -535,12 +555,8 @@ async def test_a_slow_fsize_helper_does_not_delay_the_disk_guard(
         # More quota walks while the helper sleeps start no second helper.
         await asyncio.sleep(1.2)
         low[0] = True
-        start = time.monotonic()
-        await asyncio.wait_for(worker.wait_gone(), 25)
+        await asyncio.wait_for(worker.wait_gone(), HANG_SECONDS)
         assert worker.stop_reason == "disk_space"
-        # The guard ticks every 0.1 s. A waiting guard would block for 30 s.
-        # The bound of 10 s is loose for a loaded host.
-        assert time.monotonic() - start < 10
         lines = calls.read_text().splitlines()
         assert len(lines) == 1, lines
         await wait_until(helper.done)
@@ -628,7 +644,7 @@ def handle(inv):
         b'"value":{"log":{"a":[1,NaN]},"response":1e999}}'
     )
     os.write(fd, struct.pack(">I", len(body)) + body)
-    time.sleep(1)
+    time.sleep(3600)
     return None
 """),
     )
@@ -1141,7 +1157,7 @@ def _router_ctx(rig: Rig) -> AppContext:
 
 
 async def test_the_router_runs_a_code_agent_and_applies_on_failure(
-    rig: Rig,
+    rig: Rig, git_runs: list[tuple[Any, ...]]
 ) -> None:
     # TASK-82.2: the agent sets its on-failure result in [runtime]. The rig
     # has no declaration sync: the seed is the last valid version.
@@ -1171,6 +1187,8 @@ def handle(inv):
         worker = rig.runtime.worker(agent.id)
         assert worker is not None and worker.pid is not None
         pid = worker.pid
+        assert git_runs
+        git_runs.clear()
         times = []
         for _ in range(20):
             started = time.perf_counter()
@@ -1179,9 +1197,7 @@ def handle(inv):
             assert warm.status == "ok"
             assert rig.runtime.worker(agent.id) is worker
             assert worker.pid == pid
-        # Loose bound for a loaded host: a mean of 500 ms, 5x the target (see
-        # the test above for the slow failure).
-        assert sum(times) < 10_000, times
+        assert git_runs == []
         if PERF:
             assert statistics.median(times) < 100, times
         failed = await router.invoke(

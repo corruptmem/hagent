@@ -30,6 +30,7 @@ from hagent_app.code.channel import CallFrame, FrameError, call_result, read_fra
 from hagent_app.envs import files
 from hagent_app.tools.executor import CODE_TOOL_NAMES
 from helpers.code import Rig, make_rig
+from helpers.wait import WAIT_SECONDS
 from pydantic import ValidationError
 
 import hagent
@@ -318,7 +319,7 @@ import os, struct, sys, time
 def handle(inv):
     fd = int(sys.argv[sys.argv.index("--channel") + 1].split(",")[0])
     os.write(fd, struct.pack(">I", {MAX_FRAME + 1}) + b"x" * 1024)
-    time.sleep(5)
+    time.sleep(3600)
     return None
 """),
     )
@@ -339,7 +340,7 @@ class _SlowExecutor:
 
     async def execute(self, *_args: Any) -> Any:
         self.calls += 1
-        await asyncio.sleep(2)
+        await asyncio.sleep(3600)
         msg = "the test must stop the worker first"
         raise AssertionError(msg)
 
@@ -363,16 +364,17 @@ def handle(inv):
     for seq in (1, 2):
         body = json.dumps({"type": "call", "seq": seq, "tool": "peer.list"})
         os.write(fd, struct.pack(">I", len(body)) + body.encode())
-    time.sleep(5)
+    time.sleep(3600)
     return None
 """),
         )
-        outcome = await rig.invoke(agent, "inv-two")
+        # The first call never ends: only the second frame stops the worker.
+        async with asyncio.timeout(WAIT_SECONDS):
+            outcome = await rig.invoke(agent, "inv-two")
         assert not outcome.ok
         assert outcome.record.limit_name == "protocol"
         # The reader can see both frames before the first call starts.
         assert slow.calls <= 1
-        assert outcome.record.wall_ms < 2000
     finally:
         await rig.close()
 

@@ -67,6 +67,7 @@ from hagent_app.providers.prices import PriceTable, to_pusd
 from hagent_app.repos.service import RepoService
 from hagent_app.storage import Database
 from helpers.code import CODE_DEFINITION, Rig, make_rig
+from helpers.wait import polls
 
 START = datetime(2026, 11, 1, 8, 0, tzinfo=UTC)
 
@@ -1576,7 +1577,7 @@ async def test_a_failed_turn_keeps_the_order_of_the_items(env: Env) -> None:
     env.starter.gate = asyncio.Event()
     env.starter.outcome = TurnOutcome(ok=False)
     await env.waker.chat(agent.id, {"text": "r1"})
-    for _ in range(1000):
+    for _ in polls():
         if env.starter.turns:
             break
         await asyncio.sleep(0.001)
@@ -1603,7 +1604,7 @@ async def test_an_interrupted_turn_puts_its_chat_back(tmp_path: Path) -> None:
     agent = await env.agent()
     env.starter.gate = asyncio.Event()
     await env.waker.chat(agent.id, {"text": "hello"})
-    for _ in range(1000):
+    for _ in polls():
         if env.starter.turns:
             break
         await asyncio.sleep(0.001)
@@ -1819,7 +1820,7 @@ async def test_an_app_stop_during_a_turn_resumes_it_in_the_next_app_run(
     agent = await first.agent()
     first.starter.gate = asyncio.Event()
     await first.waker.chat(agent.id, {"text": "r1"})
-    for _ in range(1000):
+    for _ in polls():
         if first.starter.turns:
             break
         await asyncio.sleep(0.001)
@@ -2733,7 +2734,7 @@ async def test_a_stopped_turn_puts_its_reasons_back_and_does_not_resume(
     agent = await env.agent()
     env.starter.gate = asyncio.Event()
     await env.waker.chat(agent.id, {"text": "r1"})
-    for _ in range(1000):
+    for _ in polls():
         if env.starter.turns:
             break
         await asyncio.sleep(0.001)

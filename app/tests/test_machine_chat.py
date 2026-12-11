@@ -60,7 +60,7 @@ from hagent_app.router.models import InvocationResult
 from helpers.fake_incus import FakeIncus, fake_incus, short_dir
 from helpers.router import make_router
 from helpers.tools import Harness, harness
-from helpers.wait import wait_until
+from helpers.wait import WAIT_SECONDS, polls, wait_until
 
 SUPERVISOR = Config(ha_url=SUPERVISOR_WS_URL, ha_token="x", data_dir=Path("/x"))  # noqa: S106
 SCHEMA = {
@@ -236,7 +236,7 @@ async def test_an_operator_message_becomes_an_item_and_the_reply_ends_it(
 ) -> None:
     agent = await env.machine_agent()
     handle = await env.submit(_chat(agent.id, "hello"))
-    (item,) = await env.read(agent.id, wait=5)
+    (item,) = await env.read(agent.id, wait=25)
     assert item["kind"] == "message"
     assert item["cause"] == "operator"
     assert item["state"] == "leased"
@@ -270,7 +270,7 @@ async def test_a_lease_ends_and_the_item_comes_back_then_fails_after_5(
     agent = await env.machine_agent()
     handle = await env.submit(_chat(agent.id, "are you there?"))
     for attempt in range(1, inbox_rows.MAX_ATTEMPTS + 1):
-        (item,) = await env.read(agent.id, wait=5, lease=30)
+        (item,) = await env.read(agent.id, wait=25, lease=30)
         assert item["attempt"] == attempt
         # A second reader in the lease gets nothing.
         assert await env.read(agent.id) == []
@@ -299,9 +299,9 @@ async def test_an_ack_takes_the_valid_items_and_refuses_the_others(
     invocation = await env.submit(request)
     expiring = await env.submit(request)
     chat = await env.submit(_chat(agent.id, "hi"))
-    items = await env.read(agent.id, wait=5, limit=10)
+    items = await env.read(agent.id, wait=25, limit=10)
     while len(items) < 3:
-        items += await env.read(agent.id, wait=5, limit=10)
+        items += await env.read(agent.id, wait=25, limit=10)
     by_invocation = {i["invocation_id"]: i["id"] for i in items}
     open_id = by_invocation[invocation.invocation_id]
     expired_id = by_invocation[expiring.invocation_id]
@@ -339,7 +339,7 @@ async def test_a_stop_keeps_a_chat_invocation_and_the_start_resumes_it(
     reply of the agent reaches it."""
     agent = await env.machine_agent()
     handle = await env.submit(_chat(agent.id, "still there?"))
-    (item,) = await env.read(agent.id, wait=5)
+    (item,) = await env.read(agent.id, wait=25)
     await env.router.stop()
     (row,) = await env.db(
         "SELECT status FROM invocations WHERE id = ?", handle.invocation_id
@@ -353,7 +353,7 @@ async def test_a_stop_keeps_a_chat_invocation_and_the_start_resumes_it(
         found = await env.router.get(handle.invocation_id)
         return found is not None and found["status"] == "ok"
 
-    for _ in range(200):
+    for _ in polls():
         if await ended():
             break
         await asyncio.sleep(0.05)
@@ -367,7 +367,7 @@ async def test_an_operator_cancel_ends_a_queued_item(env: Env) -> None:
     reads it. A leased item stays: the agent has it already."""
     agent = await env.machine_agent()
     leased = await env.submit(_chat(agent.id, "first"))
-    (item,) = await env.read(agent.id, wait=5)
+    (item,) = await env.read(agent.id, wait=25)
     queued = await env.submit(_chat(agent.id, "second"))
 
     async def has_item(invocation_id: str) -> bool:
@@ -376,7 +376,7 @@ async def test_an_operator_cancel_ends_a_queued_item(env: Env) -> None:
         )
         return bool(rows)
 
-    for _ in range(200):
+    for _ in polls():
         if await has_item(queued.invocation_id):
             break
         await asyncio.sleep(0.05)
@@ -413,7 +413,7 @@ async def _items(env: Env, agent_id: str, query: str = "") -> list[dict[str, Any
 async def _waiting(env: Env, agent_id: str, count: int = 1) -> list[dict[str, Any]]:
     """The waiting items, once ``count`` of them are in the inbox."""
     found: list[dict[str, Any]] = []
-    for _ in range(200):
+    for _ in polls():
         found = await _items(env, agent_id, "?state=waiting")
         if len(found) >= count:
             break
@@ -439,7 +439,7 @@ async def _message_with_file(
     handle = await env.submit(_chat(agent_id, text, attachments=[ref]))
     (item,) = await _waiting(env, agent_id)
     ident = ref["id"].removeprefix("file-")
-    for _ in range(200):
+    for _ in polls():
         (row,) = await env.db(
             "SELECT message_id FROM machine_files WHERE id = ?", ident
         )
@@ -552,7 +552,7 @@ async def test_a_message_that_ended_before_a_lease_stays_hidden(env: Env) -> Non
     handle = await env.submit(_chat(agent.id, "cancelled"))
     (item,) = await _waiting(env, agent.id)
     assert await env.router.cancel(handle.invocation_id)
-    for _ in range(200):
+    for _ in polls():
         if not await _items(env, agent.id, "?state=waiting"):
             break
         await asyncio.sleep(0.02)
@@ -687,7 +687,9 @@ async def test_a_remove_holds_against_an_open_long_poll(
     assert not poll.done()
     kept = await inbox.put(agent.id, "peer", "peer", "x", {"text": "kept"})
     assert kept.item is not None
-    assert [i["id"] for i in await asyncio.wait_for(poll, 10)] == [kept.item.id]
+    assert [i["id"] for i in await asyncio.wait_for(poll, WAIT_SECONDS)] == [
+        kept.item.id
+    ]
 
 
 async def test_a_remove_and_a_read_in_either_order_have_one_winner(env: Env) -> None:
@@ -726,7 +728,7 @@ async def test_an_item_that_the_agent_has_cannot_be_removed(env: Env) -> None:
     """Also after the end of the lease: the agent got the item once."""
     agent = await env.machine_agent()
     await env.submit(_chat(agent.id, "hello"))
-    (item,) = await env.read(agent.id, wait=5, lease=30)
+    (item,) = await env.read(agent.id, wait=25, lease=30)
     for shift in (0, 31):
         env.clock.shift = timedelta(seconds=shift)
         (shown,) = await _items(env, agent.id, "?state=waiting")
@@ -797,10 +799,10 @@ async def test_a_start_that_the_app_stops_does_not_cancel_the_run(
 
     monkeypatch.setattr(env.machine, "ensure", slow)
     handle = await env.submit(_chat(agent.id, "hello"))
-    await asyncio.wait_for(started.wait(), 10)
+    await asyncio.wait_for(started.wait(), WAIT_SECONDS)
     assert env.machine._harness is not None
     await env.machine._harness.close()
-    (item,) = await env.read(agent.id, wait=5)
+    (item,) = await env.read(agent.id, wait=25)
     await env.ack(agent.id, item["id"])
     assert (await _result(handle)).status == "ok"
 
@@ -858,7 +860,7 @@ async def test_a_remove_while_the_app_is_stopped_ends_the_chat_invocation(
     assert (await _remove(env, agent.id, item["id"]))[0] == 200
     await env.router.start(env.ctx)
     record: dict[str, Any] | None = None
-    for _ in range(200):
+    for _ in polls():
         record = await env.router.get(handle.invocation_id)
         if record is not None and record["status"] == "cancelled":
             break
@@ -933,14 +935,14 @@ async def test_a_watch_of_an_item_that_ended_gives_its_end_at_once(
     assert put.item is not None
     await inbox.read(agent.id, wait=0, limit=1, lease=60)
     await inbox.ack(agent.id, [put.item.id])
-    ended = await asyncio.wait_for(await inbox.watch(put.item), 5)
+    ended = await asyncio.wait_for(await inbox.watch(put.item), WAIT_SECONDS)
     assert ended.state == "acked"
 
 
 async def test_items_stay_across_a_restart_of_the_inbox(env: Env) -> None:
     agent = await env.machine_agent()
     await env.submit(_chat(agent.id, "persist"))
-    (item,) = await env.read(agent.id, wait=5, lease=30)
+    (item,) = await env.read(agent.id, wait=25, lease=30)
     # A new inbox on the same database: the leased item comes back after
     # its lease.
     fresh = inbox_rows.Inbox(env.h.db)
@@ -961,7 +963,7 @@ async def test_a_reader_that_is_gone_takes_no_item(env: Env) -> None:
     with pytest.raises(asyncio.CancelledError):
         await poll
     await env.submit(_chat(agent.id, "for the next reader"))
-    (item,) = await env.read(agent.id, wait=5)
+    (item,) = await env.read(agent.id, wait=25)
     assert item["attempt"] == 1
     await wait_until(lambda: agent.id not in polls)
 
@@ -972,7 +974,7 @@ async def test_a_stop_of_the_channel_ends_the_long_polls(env: Env) -> None:
     polls = env.machine.inbox._polls
     poll = asyncio.create_task(env.read(agent.id, wait=60))
     await wait_until(lambda: polls.get(agent.id) == 1)
-    async with asyncio.timeout(10):
+    async with asyncio.timeout(WAIT_SECONDS):
         assert env.machine.channel is not None
         await env.machine.channel.close(agent.id)
         assert await poll == []
@@ -986,7 +988,7 @@ async def test_an_invocation_takes_a_result_checked_against_its_schema(
         agent.id, "invoke", text="Heat?", data={"room": "hall"}, result_schema=SCHEMA
     )
     handle = await env.submit(request)
-    (item,) = await env.read(agent.id, wait=5)
+    (item,) = await env.read(agent.id, wait=25)
     assert item["kind"] == "invocation"
     assert item["deadline"] is not None
     assert item["data"]["result_schema"] == SCHEMA
@@ -1006,7 +1008,7 @@ async def test_an_invocation_takes_a_result_checked_against_its_schema(
 
     # An invocation past its deadline expires: the fallback runs.
     handle = await env.submit(request)
-    await env.read(agent.id, wait=5)
+    await env.read(agent.id, wait=25)
     env.clock.shift += timedelta(seconds=3600)
     assert env.machine.inbox is not None
     await env.machine.inbox.sweep()
@@ -1027,7 +1029,7 @@ async def test_triggers_merge_by_their_key(env: Env) -> None:
     first = await env.submit(requests[0])
     results = [await _result(await env.submit(r)) for r in requests[1:]]
     assert [r.result for r in results] == [None, None]
-    (item,) = await env.read(agent.id, wait=5)
+    (item,) = await env.read(agent.id, wait=25)
     assert item["kind"] == "trigger"
     assert item["data"]["count"] == 3
     await env.ack(agent.id, item["id"])
@@ -1087,7 +1089,7 @@ async def test_the_timeline_has_the_cost_of_a_machine_turn(env: Env) -> None:
         return [(e["text"], e["cost_usd"], e["model_calls"]) for e in found]
 
     first = await env.submit(_chat(agent.id, "One"))
-    (item,) = await env.read(agent.id, wait=5)
+    (item,) = await env.read(agent.id, wait=25)
     trace = item["traceparent"].split("-")[1]
     await spend(agent.id, trace, 2_000_000_000)
     # The cost so far, while the turn runs.
@@ -1097,7 +1099,7 @@ async def test_the_timeline_has_the_cost_of_a_machine_turn(env: Env) -> None:
     await env.ack(agent.id, item["id"])
     await _result(first)
     await env.submit(_chat(agent.id, "Two"))
-    await env.read(agent.id, wait=5)
+    await env.read(agent.id, wait=25)
     assert await turns() == [("Two", 0.0, 0), ("One", 0.003, 2)]
 
 
@@ -1171,7 +1173,7 @@ async def test_a_question_is_a_pin_and_the_answer_is_an_item(env: Env) -> None:
     response = await env.api.post(url, json={"choice": "no"})
     assert response.status == 409
 
-    (item,) = await env.read(agent.id, wait=5)
+    (item,) = await env.read(agent.id, wait=25)
     assert item["kind"] == "answer"
     assert item["data"]["message_id"] == question["id"]
     assert item["data"]["choice"] == {"id": "yes", "label": "Yes"}
@@ -1210,7 +1212,7 @@ async def test_a_question_expires_into_an_item(env: Env) -> None:
     env.clock.shift += timedelta(minutes=6)
     assert env.machine.messages is not None
     await env.machine.messages.expire_questions()
-    (item,) = await env.read(agent.id, wait=5)
+    (item,) = await env.read(agent.id, wait=25)
     assert item["data"]["message_id"] == question["id"]
     _, body = await env.call(agent.id, "GET", f"/messages/{question['id']}")
     assert body["question"]["state"] == "expired"
@@ -1234,7 +1236,7 @@ async def test_a_full_inbox_never_drops_a_question_expiry(
     monkeypatch.setattr(inbox_rows, "MAX_WAITING_ITEMS", 1)
     await env.submit(_chat(agent.id, "fills the inbox"))
     # The chat item is in: the inbox is at its limit.
-    (item,) = await env.read(agent.id, wait=5)
+    (item,) = await env.read(agent.id, wait=25)
     assert item["kind"] == "message"
     env.clock.shift += timedelta(minutes=6)
     assert env.machine.messages is not None
@@ -1395,7 +1397,7 @@ async def test_message_options_go_with_each_operator_message(env: Env) -> None:
     sent = await env.chat.send(agent.id, "go", machine={"options": {"dry": True}})
     assert sent["options"] == {"depth": "quick", "dry": True}
     assert sent["item_id"] is not None
-    (item,) = await env.read(agent.id, wait=5)
+    (item,) = await env.read(agent.id, wait=25)
     assert item["id"] == sent["item_id"]
     assert item["data"]["options"] == {"depth": "quick", "dry": True}
     assert item["data"]["options_version"] == 1
@@ -1434,7 +1436,7 @@ async def test_a_pin_reply_of_a_machine_agent_becomes_an_item(env: Env) -> None:
     assert (await response.json())["error"]["code"] == "bad_request"
     response = await env.api.post(url, json={"text": "Open the vent."})
     assert response.status == 202, await response.text()
-    (item,) = await env.read(agent.id, wait=5)
+    (item,) = await env.read(agent.id, wait=25)
     assert item["kind"] == "message"
     assert item["data"]["text"] == "Open the vent."
 
@@ -1528,7 +1530,7 @@ async def test_an_operator_file_goes_with_its_item(env: Env) -> None:
     sent = await env.chat.send(
         agent.id, "See this.", machine={"attachments": [stored["id"]]}
     )
-    (item,) = await env.read(agent.id, wait=5)
+    (item,) = await env.read(agent.id, wait=25)
     assert item["id"] == sent["item_id"]
     await env.ack(agent.id, item["id"])
     files.now = lambda: datetime.now(UTC) + timedelta(days=100)
@@ -1579,7 +1581,7 @@ async def test_an_agent_never_reaches_the_records_of_another(env: Env) -> None:
     )
     await wait_until(lambda: len(env.notifier.notices) == 1)
     await env.submit(_chat(owner.id, "for the owner"))
-    (item,) = await env.read(owner.id, wait=5, lease=30)
+    (item,) = await env.read(owner.id, wait=25, lease=30)
     status, upload = await env.call(owner.id, "POST", "/files?name=a.txt", data=b"abc")
     assert status == 201, upload
 
@@ -1704,7 +1706,7 @@ async def test_the_chat_route_takes_the_machine_fields(
     assert response.status == 202, await response.text()
     sent = await response.json()
     assert sent["options"] == {"dry": True}
-    (item,) = await env.read(agent.id, wait=5)
+    (item,) = await env.read(agent.id, wait=25)
     assert item["id"] == sent["item_id"]
     assert item["data"]["in_reply_to"]["id"] == quoted["id"]
     assert item["data"]["in_reply_to"]["quote"] == "The hall is at 19 C."

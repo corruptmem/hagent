@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import json
 import socket
+import threading
 import time
 from collections.abc import Iterator
 from typing import Any
@@ -240,27 +241,20 @@ async def test_the_result_check_runs_off_the_loop_with_a_time_limit(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """``check_result_async`` runs the check in a thread. A check that takes
-    too long is a refusal, and the loop runs on in the meantime."""
+    too long is a refusal, and the loop runs on in the meantime: the check
+    ends only after the test has the refusal. On the loop, the check would
+    hold the test and then raise."""
+    refused = threading.Event()
 
     def slow(*_args: Any, **_kwargs: Any) -> contract.Checked:
-        time.sleep(0.5)
+        refused.wait(HANG_SECONDS)
         raise AssertionError
 
     monkeypatch.setattr(contract, "check_result", slow)
     monkeypatch.setattr(contract, "CHECK_SECONDS", 0.05)
-    ticks = 0
-
-    async def tick() -> None:
-        nonlocal ticks
-        while True:
-            ticks += 1
-            await asyncio.sleep(0.005)
-
-    ticker = asyncio.create_task(tick())
     checked = await check_result_async(ReturnedValue({}, "dict"), specs={}, kind="call")
-    ticker.cancel()
+    refused.set()
     assert [e.code for e in checked.errors] == ["check_timeout"]
-    assert ticks >= 3
 
 
 def test_the_pipeline_fails_closed_on_a_refused_result_schema() -> None:

@@ -46,7 +46,7 @@ from hagent_app.tools import ToolContext
 from helpers.agents import definition
 from helpers.fake_ha import FakeHA
 from helpers.router import pipeline_of
-from helpers.wait import wait_until
+from helpers.wait import WAIT_SECONDS, polls, wait_until
 from pydantic import ValidationError
 from pydantic_ai.messages import (
     ModelMessage,
@@ -170,7 +170,7 @@ async def _ended(env: Env, fork_id: str) -> dict[str, Any]:
             return rows[0]
         return None
 
-    for _ in range(400):
+    for _ in polls():
         row = await done()
         if row is not None and env.router.fork_count(row["agent_id"]) == 0:
             return row
@@ -289,7 +289,7 @@ async def test_the_fork_turn_stays_out_of_the_main_history_but_is_found(
         hits = await env.call(agent, "memory.search", {"query": "fork found nothing"})
         return hits.ok and any(h.get("turn_id") == fork_turn for h in hits.data)
 
-    for _ in range(200):
+    for _ in polls():
         if await found():
             break
         await asyncio.sleep(0.02)
@@ -323,8 +323,8 @@ async def test_a_fork_never_blocks_a_main_invocation(env: Env, brain: Brain) -> 
     await wait_until(lambda: brain.runs == 1)
 
     # Two main invocations run and end while the fork waits.
-    one = await asyncio.wait_for(_invoke(env, agent, "one"), 10)
-    two = await asyncio.wait_for(_invoke(env, agent, "two"), 10)
+    one = await asyncio.wait_for(_invoke(env, agent, "one"), WAIT_SECONDS)
+    two = await asyncio.wait_for(_invoke(env, agent, "two"), WAIT_SECONDS)
     assert (one.result, two.result) == (MAIN_REPLY, MAIN_REPLY)
     assert not handle.done()
     # The status sensor counts the main thread only.
@@ -547,7 +547,7 @@ async def test_a_fork_handler_answers_at_once_and_runs_in_a_fork(
     request = InvocationRequest(
         agent.id, "schedule", data={"schedule": {"id": "s1", "note": "deep review"}}
     )
-    result = await asyncio.wait_for(env.router.invoke(request), 10)
+    result = await asyncio.wait_for(env.router.invoke(request), WAIT_SECONDS)
 
     # The invocation ended at once: the handler answered with the fork ID.
     assert result.status == "ok"
@@ -563,7 +563,7 @@ async def test_a_fork_handler_answers_at_once_and_runs_in_a_fork(
     assert block["source"] == "schedule"
     assert block["started_by"] == result.invocation_id
     # The main queue is free while the fork runs.
-    main = await asyncio.wait_for(_invoke(env, agent, "next"), 10)
+    main = await asyncio.wait_for(_invoke(env, agent, "next"), WAIT_SECONDS)
     assert main.result == MAIN_REPLY
 
     gate.set()
@@ -601,7 +601,7 @@ async def test_a_fork_handler_answers_at_once_and_runs_in_a_fork(
 
 async def _fork_step(env: Env, invocation_id: str) -> dict[str, Any]:
     """The chain step of a fork handler, once the fork wrote its outcome."""
-    for _ in range(300):
+    for _ in polls():
         [row] = await env.rows(
             "SELECT handler_chain FROM invocations WHERE id = ?", invocation_id
         )
@@ -723,7 +723,7 @@ async def test_a_fork_stops_when_its_agent_is_turned_off(
     handle = await pipeline_of(env.router).forks.fork(agent.id, FORK_TASK)
     await wait_until(lambda: brain.runs == 1)
     await env.agents.set_enabled(agent.id, False)
-    result = await asyncio.wait_for(handle.result(), 10)
+    result = await asyncio.wait_for(handle.result(), WAIT_SECONDS)
     assert result.status == "cancelled"
     brain.gate.set()
 
@@ -755,7 +755,7 @@ async def test_a_cancelled_sub_agent_invocation_stops_its_forks(
     )
     await wait_until(lambda: brain.runs == 3)
     assert await env.router.cancel(call.invocation_id)
-    assert (await asyncio.wait_for(fork.result(), 10)).status == "cancelled"
+    assert (await asyncio.wait_for(fork.result(), WAIT_SECONDS)).status == "cancelled"
     assert not other.done()
     brain.gate.set()
     brain.main_gate.set()

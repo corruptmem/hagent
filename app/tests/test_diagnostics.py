@@ -20,7 +20,8 @@ import asyncio
 import faulthandler
 import logging
 import os
-import time
+import sys
+import threading
 import tracemalloc
 from datetime import UTC, datetime
 from pathlib import Path
@@ -54,6 +55,7 @@ from hagent_app.settings.model import (
     parse_patch,
 )
 from helpers.source import trees_with
+from helpers.wait import HANG_SECONDS, wait_until
 
 SRC = Path(__file__).resolve().parents[1] / "src" / "hagent_app"
 APP_PID = 100
@@ -62,21 +64,54 @@ APP_PID = 100
 # ------------------------------------------------------------ stall watch
 
 
-def _block_the_loop(seconds: float) -> None:
-    time.sleep(seconds)
+class WatchClock:
+    """The clock of a watch. It does not run on a slow host: only the test
+    moves it. During a block, each step of the watch thread moves it by 0.25 s.
+    Call it in the event loop."""
+
+    def __init__(self) -> None:
+        self.now = 100.0
+        self.steps = 0
+        self.end = 0.0
+        self.done = threading.Event()
+        self._loop_thread = threading.get_ident()
+
+    def __call__(self) -> float:
+        if threading.get_ident() != self._loop_thread:
+            self.steps += 1
+            if self.now < self.end and self._loop_waits():
+                self.now += 0.25
+                if self.now >= self.end:
+                    self.done.set()
+        return self.now
+
+    def _loop_waits(self) -> bool:
+        frame = sys._current_frames()[self._loop_thread]
+        return frame.f_code is threading.Condition.wait.__code__
+
+
+def _block_the_loop(clock: WatchClock, seconds: float) -> None:
+    clock.end = clock.now + seconds
+    assert clock.done.wait(HANG_SECONDS)
 
 
 async def test_a_blocked_loop_logs_one_stall_with_the_stack(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    watch = LoopWatch(stall_seconds=0.5, beat_seconds=0.05, fallback_seconds=None)
+    clock = WatchClock()
+    watch = LoopWatch(
+        stall_seconds=0.5, beat_seconds=0.05, fallback_seconds=None, clock=clock
+    )
     watch.stall_seconds = 0.5
     caplog.set_level(logging.WARNING, logger="hagent_app.diagnostics.loop_watch")
     watch.start()
     try:
-        await asyncio.sleep(0.2)
-        _block_the_loop(1.2)
-        await asyncio.sleep(0.3)
+        await wait_until(lambda: len(watch._beats) > 0)
+        _block_the_loop(clock, 1.25)
+        await wait_until(lambda: "runs again" in caplog.text)
+        # The watch looks again: there is no second record.
+        steps = clock.steps
+        await wait_until(lambda: clock.steps >= steps + 3)
     finally:
         watch.stop()
     records = [r.getMessage() for r in caplog.records]
@@ -87,25 +122,35 @@ async def test_a_blocked_loop_logs_one_stall_with_the_stack(
     assert starts[0].startswith(LOG_PREFIX)
     # The stack names the blocking call, innermost last.
     assert "_block_the_loop" in starts[0]
-    assert "time.sleep(seconds)" in starts[0]
+    assert "clock.done.wait(HANG_SECONDS)" in starts[0]
     snap = watch.snapshot()
     assert snap["stall_count"] == 1
     assert not snap["stalled"]
     stall = snap["stalls"][0]
-    assert 0.9 <= stall["seconds"] <= 2.0
+    assert 0.9 <= stall["seconds"] <= 1.3
     assert not stall["starved"]
     assert any("_block_the_loop" in line for line in stall["stack"])
     assert snap["max_lag_seconds"] >= 0.9
 
 
 async def test_a_healthy_loop_logs_nothing(caplog: pytest.LogCaptureFixture) -> None:
-    # 2 s: a busy test host can wake the watch thread late.
-    watch = LoopWatch(stall_seconds=2.0, beat_seconds=0.05, fallback_seconds=None)
+    clock = WatchClock()
+    watch = LoopWatch(
+        stall_seconds=0.5, beat_seconds=0.05, fallback_seconds=None, clock=clock
+    )
     caplog.set_level(logging.WARNING, logger="hagent_app.diagnostics.loop_watch")
     watch.start()
     try:
-        for _ in range(10):
-            await asyncio.sleep(0.03)
+        # Two thresholds of time. Between two steps of the clock, the loop
+        # gives a heartbeat and the watch thread looks.
+        for _ in range(20):
+            steps, beats = clock.steps, len(watch._beats)
+            await wait_until(
+                lambda steps=steps, beats=beats: (  # type: ignore[misc]
+                    clock.steps > steps and len(watch._beats) > beats
+                )
+            )
+            clock.now += 0.05
     finally:
         watch.stop()
     assert not caplog.records
@@ -276,7 +321,7 @@ def test_the_watch_thread_ends_when_the_loop_closes() -> None:
     thread = watch._thread
     assert thread is not None
     loop.close()
-    thread.join(2.0)
+    thread.join(HANG_SECONDS)
     assert not thread.is_alive()
 
 

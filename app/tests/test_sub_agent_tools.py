@@ -24,6 +24,7 @@ from hagent_app.router.models import InvocationRequest
 from hagent_app.subagents.service import SubAgentError
 from helpers.fake_ha import FakeHA
 from helpers.tools import Harness, harness
+from helpers.wait import WAIT_SECONDS, polls
 from pydantic_ai.messages import ModelMessage, ModelResponse
 from pydantic_ai.models.function import AgentInfo
 from test_handlers import (
@@ -695,7 +696,7 @@ async def test_a_cancelled_parent_cancels_its_sub_agent(env: Env) -> None:
     child = await _app_child(env, parent)
     await env.add_handler(parent, _sub_agent_spec(child))
     handle = await env.router.submit(InvocationRequest(parent.id, "invoke", text="hi"))
-    await asyncio.wait_for(gate.started.wait(), 10)
+    await asyncio.wait_for(gate.started.wait(), WAIT_SECONDS)
     assert await _status(env, child) == ["running"]
     assert await env.router.cancel(handle.invocation_id)
     result = await handle.result()
@@ -705,7 +706,7 @@ async def test_a_cancelled_parent_cancels_its_sub_agent(env: Env) -> None:
     async def cancelled() -> bool:
         return await _status(env, child) == ["cancelled"]
 
-    for _ in range(100):
+    for _ in polls():
         if await cancelled():
             break
         await asyncio.sleep(0.05)
@@ -733,12 +734,12 @@ async def test_a_cancelled_parent_cancels_the_grandchild(env: Env) -> None:
         {**_sub_agent_spec(grandchild), "match": "{{ source == 'parent' }}"},
     )
     handle = await env.router.submit(InvocationRequest(parent.id, "invoke", text="hi"))
-    await asyncio.wait_for(gate.started.wait(), 10)
+    await asyncio.wait_for(gate.started.wait(), WAIT_SECONDS)
     assert await _status(env, grandchild) == ["running"]
     await env.router.cancel(handle.invocation_id)
     assert (await handle.result()).status == "cancelled"
     gate.release.set()
-    for _ in range(100):
+    for _ in polls():
         if await _status(env, grandchild) == ["cancelled"]:
             break
         await asyncio.sleep(0.05)

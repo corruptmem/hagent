@@ -70,7 +70,7 @@ from helpers.agents import definition
 from helpers.fake_ha import FakeHA
 from helpers.fixed import apply_fixed, pop_fixed
 from helpers.home import populate
-from helpers.wait import HANG_SECONDS, check_step_budget, wait_until
+from helpers.wait import HANG_SECONDS, check_step_budget, polls, wait_until
 from pydantic_ai.messages import (
     ModelMessage,
     ModelRequest,
@@ -1175,7 +1175,7 @@ async def _finished(
     env: Env, agent: Agent, count: int, source: str = "schedule"
 ) -> list[dict[str, Any]]:
     """Wait until ``count`` invocations of the agent from ``source`` ended."""
-    for _ in range(200):
+    for _ in polls():
         rows = await env.rows(
             "SELECT id, source, path, status, handler_chain FROM invocations"
             " WHERE agent_id = ? AND source = ?"
@@ -1524,7 +1524,7 @@ async def test_a_review_schedule_still_reaches_its_review_handler(
 
 async def _ended(env: Env, agent: Agent, source: str, count: int = 1) -> dict[str, Any]:
     """The last of ``count`` ended invocations of ``agent`` from ``source``."""
-    for _ in range(200):
+    for _ in polls():
         rows = await env.rows(
             "SELECT id, source, path, request, handler_chain FROM invocations"
             " WHERE agent_id = ? AND source = ?"
@@ -1540,7 +1540,7 @@ async def _ended(env: Env, agent: Agent, source: str, count: int = 1) -> dict[st
 
 async def _idle(env: Env, agent: Agent) -> None:
     """Wait until ``agent`` has no queued or running invocation."""
-    for _ in range(200):
+    for _ in polls():
         rows = await env.rows(
             "SELECT id FROM invocations WHERE agent_id = ?"
             " AND status IN ('queued', 'running')",
@@ -1556,7 +1556,7 @@ async def _ended_due(
     env: Env, agent: Agent, source: str, due_prefix: str
 ) -> dict[str, Any]:
     """The ended invocation of ``agent`` whose review is due at the prefix."""
-    for _ in range(200):
+    for _ in polls():
         rows = await env.rows(
             "SELECT id, source, path, request, handler_chain FROM invocations"
             " WHERE agent_id = ? AND source = ?"

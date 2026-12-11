@@ -29,13 +29,14 @@ import pytest
 from hagent_app.code import cli_channel
 from hagent_app.code.cli_channel import CliCallFrame, open_channel
 from hagent_app.code.test_runs import frame_streams
+from helpers.wait import WAIT_SECONDS
 
 from hagent import _socket
 
 _HEADER = struct.Struct(">I")
 # Each wait of a test that can hang has a bound: a fault fails, it does not
 # hang.
-BOUND = 5.0
+BOUND = float(WAIT_SECONDS)
 
 
 def _open_fds() -> set[int]:
@@ -295,6 +296,17 @@ async def test_the_client_retries_a_busy_call(
     """S3: the client tries a channel_busy call again and gets the reply
     when a place is free."""
     monkeypatch.setattr(cli_channel, "WAIT_SECONDS", 0.1)
+    # The client tries for longer than a slow host needs.
+    monkeypatch.setattr(_socket, "BUSY_SECONDS", 3600.0)
+    tries: list[str] = []
+    call_once = _socket._call_once
+
+    def counted(*args: Any, **kwargs: Any) -> dict[str, Any] | None:
+        reply = call_once(*args, **kwargs)
+        tries.append("busy" if reply is None else "reply")
+        return reply
+
+    monkeypatch.setattr(_socket, "_call_once", counted)
     gate = _Gate()
     async with open_channel(gate) as fd:
         with _control(fd) as control:
@@ -307,13 +319,14 @@ async def test_the_client_retries_a_busy_call(
                 asyncio.to_thread(_socket.request, "x.y", {}, live=False)
             )
             # The first tries get channel_busy, then the places are free.
-            await asyncio.sleep(0.5)
+            await _until(lambda: "busy" in tries)
             assert not call.done()
             gate.opened.set()
             for mine in held:
                 mine.close()
             reply = await asyncio.wait_for(call, BOUND)
     assert reply["ok"] is True, reply
+    assert tries[-1] == "reply"
 
 
 def test_the_client_names_pass_fds_for_a_closed_descriptor(client_fd: Any) -> None:

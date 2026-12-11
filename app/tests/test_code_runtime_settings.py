@@ -34,6 +34,7 @@ from hagent_app.repos.runtime_rewrite import add_runtime
 from hagent_app.router.component import fallback_result
 from hagent_app.router.models import InvocationRequest, InvocationResult
 from helpers.code import Rig
+from helpers.wait import WAIT_SECONDS
 from test_code_declarations import Sync, home, s  # noqa: F401 - fixtures
 from test_code_wakes import Env, rig_env  # noqa: F401 - fixtures
 
@@ -537,7 +538,7 @@ async def test_the_scheduler_reads_the_runtime_after_the_apply(
         [item] = await s.env.scheduler.list_public(agent.id, "trigger")
         return float(item["debounce_seconds"])
 
-    async with asyncio.timeout(10):
+    async with asyncio.timeout(WAIT_SECONDS):
         while await floor() != 2.0:  # noqa: ASYNC110 - polls test state
             await asyncio.sleep(0.005)
 

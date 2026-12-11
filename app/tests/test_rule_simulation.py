@@ -28,7 +28,7 @@ from hagent_app.pipeline.rules.render_pool import shared_pool
 from hagent_app.providers.errors import BudgetExceededError
 from hagent_app.tools import ToolContext
 from helpers.sandbox import SandboxSource, probe_or_skip
-from helpers.wait import wait_until
+from helpers.wait import WAIT_SECONDS, wait_until
 from test_backtest import (
     AGREE_WITHIN_ONE,
     DECISION,
@@ -391,7 +391,7 @@ async def test_a_python_shadow_run_never_writes(py_env: Env) -> None:
     env.h.ha.commands.clear()
     result = await env.invoke(agent)
     assert (result.path, result.result) == ("agent_turn", 40)
-    await wait_until(lambda: not env.backtest.shadows.tasks, limit=30)
+    await wait_until(lambda: not env.backtest.shadows.tasks)
     [row] = await _shadow_rows(env)
     assert row["status"] == "agreed", row["detail"]
     assert "input_number.set_value" in row["writes"]
@@ -486,7 +486,7 @@ async def test_stop_cancels_running_shadow_runs(env: Env) -> None:
 
     env.decisions.decide = slow  # type: ignore[method-assign]
     await env.invoke(agent)
-    await asyncio.wait_for(started.wait(), 5)
+    await asyncio.wait_for(started.wait(), WAIT_SECONDS)
     await env.backtest.shadows.stop()
     [row] = await _shadow_rows(env)
     assert row["status"] == "cancelled"
@@ -508,7 +508,7 @@ async def test_a_cancel_before_the_match_records_nothing(env: Env) -> None:
 
     shadows._still_shadow = held  # type: ignore[method-assign,assignment]
     await env.invoke(agent)
-    await asyncio.wait_for(reached.wait(), 5)
+    await asyncio.wait_for(reached.wait(), WAIT_SECONDS)
     await shadows.stop()
     assert await _shadow_rows(env) == []
 

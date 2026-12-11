@@ -13,7 +13,7 @@ from hagent_app.ha import (
 )
 from hagent_app.own_writes import OwnWriteTracker
 from helpers.fake_ha import FakeCommandError, FakeHA
-from helpers.wait import wait_until
+from helpers.wait import WAIT_SECONDS, wait_until
 
 FAST = {"backoff_initial": 0.01, "backoff_max": 0.05, "timeout": 2.0}
 
@@ -22,7 +22,7 @@ FAST = {"backoff_initial": 0.01, "backoff_max": 0.05, "timeout": 2.0}
 async def client(fake_ha: FakeHA) -> AsyncIterator[HAClient]:
     ha = HAClient(fake_ha.url, fake_ha.token, **FAST)
     await ha.start()
-    await asyncio.wait_for(ha.wait_connected(), 10)
+    await asyncio.wait_for(ha.wait_connected(), WAIT_SECONDS)
     yield ha
     await ha.stop()
 
@@ -125,13 +125,13 @@ async def test_reconnects_and_resubscribes(fake_ha: FakeHA, client: HAClient) ->
         lambda e: events.append(e["data"]["entity_id"]), "state_changed"
     )
     await fake_ha.restart()
-    await wait_until(lambda: not client.connected)
-    assert disconnects == 1
+    await wait_until(lambda: disconnects == 1)
+    assert not client.connected
     with pytest.raises(HAConnectionError):
         await client.get_states()
     await asyncio.sleep(0.1)  # Several refused attempts while HA is down.
     fake_ha.up()
-    await asyncio.wait_for(client.wait_connected(), 10)
+    await asyncio.wait_for(client.wait_connected(), WAIT_SECONDS)
     assert client.connect_count == 2
     assert len(fake_ha.commands_of("subscribe_events")) == 2
     await fake_ha.set_state("sensor.after", "1")
@@ -150,7 +150,7 @@ async def test_subscription_before_connect(fake_ha: FakeHA) -> None:
     await ha.subscribe_events(lambda e: events.append(e["event_type"]), "custom")
     await ha.start()
     try:
-        await asyncio.wait_for(ha.wait_connected(), 10)
+        await asyncio.wait_for(ha.wait_connected(), WAIT_SECONDS)
         await fake_ha.fire_event("custom", {})
         await fake_ha.fire_event("other", {})
         await wait_until(lambda: events == ["custom"])
@@ -207,8 +207,7 @@ async def test_subscribe_during_a_drop_subscribes_after_reconnect(
     await client.subscribe_events(seen.append, "test_event")
     assert dropped
     await wait_until(lambda: fake_ha.connections_accepted == 2)
-    await wait_until(lambda: bool(fake_ha.commands_of("subscribe_events")[1:]))
-    await asyncio.sleep(0.05)
+    await wait_until(lambda: any(conn.subs for conn in fake_ha._conns))
     await fake_ha.fire_event("test_event", {"n": 1})
     await wait_until(lambda: len(seen) == 1)
 
@@ -292,7 +291,7 @@ async def test_a_refusal_after_a_connect_drops_only_that_subscription(
     good = await ha.subscribe_events(handler, "custom", on_refused=broken)
     await ha.start()
     try:
-        await asyncio.wait_for(ha.wait_connected(), 10)
+        await asyncio.wait_for(ha.wait_connected(), WAIT_SECONDS)
         assert [sub for sub, _ in refused] == [bad, large]
         assert "Event filter is required" in refused[0][1]
         assert ha._subs == [good]
@@ -323,7 +322,7 @@ async def test_a_subscribe_that_raises_leaves_nothing(
 
     await ha.start()
     try:
-        await asyncio.wait_for(ha.wait_connected(), 10)
+        await asyncio.wait_for(ha.wait_connected(), WAIT_SECONDS)
         fake_ha.handlers["subscribe_events"] = slow
         task = asyncio.create_task(ha.subscribe_events(lambda _event: None, "x"))
         await wait_until(lambda: bool(fake_ha.commands_of("subscribe_events")))
@@ -364,7 +363,7 @@ async def test_a_setup_that_fails_waits_longer_each_time(fake_ha: FakeHA) -> Non
             assert gap >= least * 0.95
         assert not ha.connected
         del fake_ha.handlers["subscribe_events"]
-        await asyncio.wait_for(ha.wait_connected(), 10)
+        await asyncio.wait_for(ha.wait_connected(), WAIT_SECONDS)
         assert ha._subs == [sub]
         assert sub.ha_id is not None
     finally:
@@ -376,6 +375,8 @@ async def test_a_setup_with_no_answer_connects_again(fake_ha: FakeHA) -> None:
     refused: list[Any] = []
 
     async def late(_fake: FakeHA, _msg: dict[str, Any]) -> None:
+        # The next setup gets an answer, so it needs no short limit.
+        ha._timeout = WAIT_SECONDS
         await asyncio.sleep(0.3)
 
     fake_ha.handlers["subscribe_events"] = late
@@ -386,7 +387,7 @@ async def test_a_setup_with_no_answer_connects_again(fake_ha: FakeHA) -> None:
     try:
         await wait_until(lambda: fake_ha.connections_accepted >= 2)
         del fake_ha.handlers["subscribe_events"]
-        await asyncio.wait_for(ha.wait_connected(), 10)
+        await asyncio.wait_for(ha.wait_connected(), WAIT_SECONDS)
         assert (ha._subs, refused) == ([sub], [])
     finally:
         await ha.stop()

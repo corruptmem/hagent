@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-11 01:33'
-updated_date: '2026-12-11 07:18'
+updated_date: '2026-12-11 08:04'
 labels:
   - tests
 dependencies: []
@@ -38,6 +38,12 @@ Step 2 (branch fast-tests-2, base f7d3a329).
 5. Imports: find out if pydantic_ai or its harness loads anthropic and openai in any case. Measure the start of the app. Keep a later import only if it is worth its cost and does not block the event loop.
 6. Fix the tests that fail under load: hold the gate in the test.
 7. Break the app for each test that does less work. Measure the full check again, next to the base. State what 6, 8 and 12 CPUs give. Update docs/tooling.md and write the report.
+
+Step 3 (branch steady-tests): tests that do not depend on the speed of the host.
+1. Search all test suites for wall limits, fixed sleeps, short polls, short windows and state that a thread or a process releases after the result.
+2. Run the suspect tests on a simulated slow host (a late thread, a late process start, a loop that gets no CPU), with no change to them. A test that fails there is on the list.
+3. Change each test: hold the gate in the test, use a count and not a time, or wait for the end state. Use a higher limit only where the broken app needs minutes or hours.
+4. For each changed test: it passes on the slow host, and it fails with a fault in the app. Write the report.
 <!-- SECTION:PLAN:END -->
 
 ## Implementation Notes

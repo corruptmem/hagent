@@ -36,7 +36,7 @@ from hagent_app.storage import Database, connect, migrate
 from hagent_app.storage.migrate import default_source
 from helpers.code import CODE_DEFINITION
 from helpers.router import make_router
-from helpers.wait import wait_until
+from helpers.wait import WAIT_SECONDS, wait_until
 from pydantic_ai.messages import (
     ModelMessage,
     ModelRequest,
@@ -152,7 +152,7 @@ async def test_a_chat_invocation_shows_the_summed_cost_of_its_turns(
         await wenv.waker.idle()
         # The failed turn put the message back; the next tick runs it.
         await wenv.turn()
-        result = await asyncio.wait_for(handle.result(), 5)
+        result = await asyncio.wait_for(handle.result(), WAIT_SECONDS)
     finally:
         await router.stop()
     assert (result.status, result.path) == ("ok", "conversation")

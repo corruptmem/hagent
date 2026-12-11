@@ -37,6 +37,8 @@ from hagent_app.backup.snapshot import (
 from hagent_app.config import Config
 from hagent_app.repos.git import Git, Identity
 from helpers.fake_ha import FakeHA
+from helpers.jump_clock import jump_clock
+from helpers.wait import WAIT_SECONDS
 
 AUTHOR = Identity("agent", "agent@hagent.invalid")
 
@@ -73,7 +75,7 @@ async def test_a_pause_waits_for_the_running_write_and_holds_new_ones() -> None:
 
     task = asyncio.create_task(first())
     await asyncio.sleep(0)
-    pause = asyncio.create_task(gate.pause(5))
+    pause = asyncio.create_task(gate.pause(3600))
     await asyncio.sleep(0.01)
     assert not pause.done()
     later = asyncio.create_task(second())
@@ -126,7 +128,7 @@ async def test_git_writes_wait_for_the_pause_and_reads_do_not(tmp_path: Path) ->
         assert await git.text("log", "--format=%s") == "first\n"
     finally:
         GIT_WRITES.resume()
-    second = await asyncio.wait_for(commit, 10)
+    second = await asyncio.wait_for(commit, WAIT_SECONDS)
     assert second is not None
     assert await git.head() == second
 
@@ -549,7 +551,7 @@ async def test_a_start_after_the_pause_time_does_not_pause(
 
 
 async def test_a_marker_from_the_future_pauses_at_most_max_pause(
-    fake_ha: FakeHA, tmp_path: Path, sock_dir: Path
+    fake_ha: FakeHA, tmp_path: Path, sock_dir: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Re-review R3: a clock that went back gives a negative marker age.
     The pause still ends after ``max_pause``."""
@@ -565,11 +567,12 @@ async def test_a_marker_from_the_future_pauses_at_most_max_pause(
     body = json.loads(path.read_text())
     body["time"] = time.time() + 3600
     path.write_text(json.dumps(body))
-    app = App(config, [BackupComponent(sock_dir / "c.sock", max_pause=0.2)])
+    app = App(config, [BackupComponent(sock_dir / "c.sock", max_pause=600)])
     try:
         await app.start()
         assert _paused()
-        await asyncio.sleep(0.6)
+        with jump_clock(monkeypatch):
+            await asyncio.sleep(601)
         assert not _paused()
     finally:
         await app.stop()
@@ -720,13 +723,13 @@ async def test_pre_fails_and_resumes_when_a_write_does_not_end(
 
 
 async def test_a_pause_ends_by_itself_and_keeps_the_snapshots(
-    fake_ha: FakeHA, tmp_path: Path, sock_dir: Path
+    fake_ha: FakeHA, tmp_path: Path, sock_dir: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The expiry resumes the git writes. A slow copy can still read the
     snapshots, so they stay."""
     sock = sock_dir / "control.sock"
     data = tmp_path / "data"
-    component = BackupComponent(sock, max_pause=0.1)
+    component = BackupComponent(sock, max_pause=600)
     config = _config(fake_ha, data)
     app = App(config, [component])
     await app.start()
@@ -734,10 +737,8 @@ async def test_a_pause_ends_by_itself_and_keeps_the_snapshots(
         assert await send(sock, "pause") == {"ok": True}
         _pre(data, snap.database_files(config))
         assert _paused()
-        for _ in range(100):
-            if not _paused():
-                break
-            await asyncio.sleep(0.02)
+        with jump_clock(monkeypatch):
+            await asyncio.sleep(601)
         assert not _paused()
         assert snapshot_path(config.database_path).exists()
         assert read_marker(data) is not None

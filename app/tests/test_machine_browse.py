@@ -20,7 +20,13 @@ from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, cast
 
 import pytest
-from aiohttp import ClientConnectionResetError, ClientError, ClientSession, web
+from aiohttp import (
+    ClientConnectionResetError,
+    ClientError,
+    ClientSession,
+    ClientTimeout,
+    web,
+)
 from hagent_app.http.server import HttpServer
 from hagent_app.machine import browse, browse_api
 from hagent_app.machine.browse import (
@@ -36,6 +42,8 @@ from hagent_app.machine.config import MachineConfig
 from hagent_app.machine.incus import IncusClient
 from hagent_app.machine.lifecycle import Machines, machine_name
 from helpers.fake_incus import FakeIncus, fake_incus, short_dir
+from helpers.jump_clock import jump_clock
+from helpers.wait import WAIT_SECONDS, wait_until
 
 if TYPE_CHECKING:
     from hagent_app.app import AppContext
@@ -217,12 +225,24 @@ async def _serve_until_closed(
     """The SFTP server of one connection. A closed connection ends it, also
     while a call hangs."""
 
-    async def closed() -> None:
-        while not reader.at_eof():  # noqa: ASYNC110 - a stream has no event
-            await asyncio.sleep(0.01)
+    # A stream has no event for its end. A poll would hold the jump clock.
+    closed = asyncio.Event()
 
+    def watch(name: str) -> None:
+        real = getattr(reader, name)
+
+        def call(*args: Any) -> None:
+            real(*args)
+            closed.set()
+
+        setattr(reader, name, call)
+
+    watch("feed_eof")
+    watch("set_exception")
+    if reader.at_eof():
+        closed.set()
     work = asyncio.ensure_future(disk.serve(reader, writer))
-    gone = asyncio.ensure_future(closed())
+    gone = asyncio.ensure_future(closed.wait())
     try:
         await asyncio.wait({work, gone}, return_when=asyncio.FIRST_COMPLETED)
     finally:
@@ -325,7 +345,11 @@ class Env:
         )
 
 
-LIMITS = Limits(seconds=0.3, download_seconds=2)
+# No request of a slow host reaches these limits. A test of a limit uses the
+# jump clock or ``SHORT``.
+LIMITS = Limits(seconds=600, download_seconds=36_000, stall_seconds=600)
+# For a request that can only end at the limit.
+SHORT = replace(LIMITS, seconds=0.3)
 
 
 @pytest.fixture
@@ -353,7 +377,9 @@ async def env() -> AsyncIterator[Env]:
             # does not cancel a request when the browser goes away.
             await http.start(cast("AppContext", None))
             try:
-                async with ClientSession(f"http://127.0.0.1:{http.port}") as api:
+                async with ClientSession(
+                    f"http://127.0.0.1:{http.port}", timeout=ClientTimeout(total=None)
+                ) as api:
                     fake.requests.clear()
                     yield Env(disk, fake, files, api, machines, starting, reader)
             finally:
@@ -586,25 +612,27 @@ async def test_a_file_that_becomes_a_device_before_the_open_is_not_read(
 
 
 async def test_a_file_that_becomes_a_fifo_before_the_open_ends_in_time(
-    env: Env,
+    env: Env, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     def swap(kind: int, path: bytes) -> None:
         if kind == 3:
             env.disk.nodes[path] = FIFO
 
     env.disk.before = swap
-    loop = asyncio.get_running_loop()
-    start = loop.time()
+    monkeypatch.setattr(browse_api, "WATCH_SECONDS", 10)
     blocked = asyncio.create_task(env.view(b"/srv/agent/main.py"))
-    await asyncio.sleep(0.05)
+    await wait_until(lambda: env.disk.opened() == [b"/srv/agent/main.py"])
     # The blocked read holds no lock: a step of the machine goes on.
     assert not env.machines._lock(machine_name(env.machines.config, AGENT)).locked()
-    async with asyncio.timeout(0.2):
+    async with asyncio.timeout(WAIT_SECONDS):
         status, _ = await env.view(b"/srv")
     assert status == 200
-    status, body = await blocked
+    assert not blocked.done()
+    with jump_clock(monkeypatch) as waited:
+        status, body = await blocked
+        assert waited() <= LIMITS.seconds
     assert (status, body["error"]["code"]) == (504, "timeout")
-    assert loop.time() - start < 2
+    monkeypatch.setattr(env.files, "_limits", SHORT)
     env.disk.add(b"/srv/agent/main.py", text("x"))
     assert (await env.download(b"/srv/agent/main.py"))[0] == 504
 
@@ -771,12 +799,6 @@ async def _paused(env: Env, path: bytes) -> AsyncIterator[asyncio.StreamReader]:
         writer.transport.abort()
 
 
-async def _until(check: Callable[[], bool], seconds: float = 2) -> None:
-    async with asyncio.timeout(seconds):
-        while not check():  # noqa: ASYNC110 - the app has no event for it
-            await asyncio.sleep(0.01)
-
-
 async def test_downloads_take_no_place_of_a_view(env: Env) -> None:
     env.disk.add(b"/srv/big", sparse(64 * 1024**2))
     async with (
@@ -784,7 +806,7 @@ async def test_downloads_take_no_place_of_a_view(env: Env) -> None:
         _paused(env, b"/srv/big"),
         _paused(env, b"/srv/big"),
     ):
-        await _until(lambda: env.disk.live == 3)
+        await wait_until(lambda: env.disk.live == 3)
         assert (await env.download(b"/srv/big"))[0] == 429
         assert (await env.view(b"/srv"))[0] == 200
 
@@ -792,15 +814,14 @@ async def test_downloads_take_no_place_of_a_view(env: Env) -> None:
 async def test_a_download_that_the_browser_does_not_read_ends(
     env: Env, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(
-        env.files, "_limits", replace(LIMITS, download_seconds=60, stall_seconds=0.5)
-    )
-    monkeypatch.setattr(browse_api, "WATCH_SECONDS", 0.05)
+    monkeypatch.setattr(browse_api, "WATCH_SECONDS", 10)
     size = 64 * 1024**2
     env.disk.add(b"/srv/big", sparse(size))
     async with _paused(env, b"/srv/big") as reader:
-        await _until(lambda: env.disk.live == 1)
-        await _until(lambda: env.disk.live == 0, 5)
+        await wait_until(lambda: env.disk.live == 1)
+        with jump_clock(monkeypatch):
+            await asyncio.sleep(2 * LIMITS.stall_seconds)
+        await wait_until(lambda: env.disk.live == 0)
         # The browser sees a failed download, not a short file.
         got = 0
         with contextlib.suppress(ConnectionError):
@@ -810,22 +831,22 @@ async def test_a_download_that_the_browser_does_not_read_ends(
     # A slow browser that reads goes on: each part comes before the limit.
     env.disk.add(b"/srv/slow", sparse(16 * 1024**2))
     got = 0
-    start = asyncio.get_running_loop().time()
-    async with env.api.get(
-        f"/api/agents/{AGENT}/machine/fs/download", params={"path": "/srv/slow"}
-    ) as answer:
-        async for chunk in answer.content.iter_chunked(1024**2):
-            got += len(chunk)
-            await asyncio.sleep(0.08)
+    with jump_clock(monkeypatch) as waited:
+        async with env.api.get(
+            f"/api/agents/{AGENT}/machine/fs/download",
+            params={"path": "/srv/slow"},
+        ) as answer:
+            async for chunk in answer.content.iter_chunked(1024**2):
+                got += len(chunk)
+                await asyncio.sleep(LIMITS.stall_seconds / 6)
+        assert waited() > 2 * LIMITS.stall_seconds
     assert got == 16 * 1024**2
-    assert asyncio.get_running_loop().time() - start > 1
 
 
 @pytest.mark.parametrize("route", ["fs", "fs/download"])
 async def test_a_browser_that_goes_away_gives_its_place_back(
-    env: Env, monkeypatch: pytest.MonkeyPatch, route: str
+    env: Env, route: str
 ) -> None:
-    monkeypatch.setattr(env.files, "_limits", replace(LIMITS, seconds=30))
     env.disk.add(b"/srv/x", text("x"))
 
     def hang(kind: int, path: bytes) -> None:
@@ -836,39 +857,57 @@ async def test_a_browser_that_goes_away_gives_its_place_back(
     asked = asyncio.create_task(
         env.api.get(f"/api/agents/{AGENT}/machine/{route}", params={"path": "/srv/x"})
     )
-    await _until(lambda: env.disk.opened() == [b"/srv/x"])
+    await wait_until(lambda: env.disk.opened() == [b"/srv/x"])
     asked.cancel()
-    await _until(lambda: env.files.places() == 0 and env.disk.live == 0)
+    await wait_until(lambda: env.files.places() == 0 and env.disk.live == 0)
 
 
 async def test_a_browser_that_goes_away_at_the_end_is_no_fault(
     env: Env, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
-    async def gone(_response: web.StreamResponse, _data: bytes = b"") -> None:
+    write_eof = web.StreamResponse.write_eof
+    ended: list[str] = []
+
+    async def gone(response: web.StreamResponse, data: bytes = b"") -> None:
+        # The fake Incus uses this class too: only the answer of the app fails.
+        path = "" if response._req is None else response._req.path
+        if not path.endswith("/machine/fs/download"):
+            await write_eof(response, data)
+            return
+        ended.append(path)
         msg = "Cannot write to closing transport"
         raise ClientConnectionResetError(msg)
 
     monkeypatch.setattr(web.StreamResponse, "write_eof", gone)
     with contextlib.suppress(ClientError):
         await env.download(b"/srv/agent/main.py")
+    # The client can ask again when its connection closes early.
+    assert ended
     monkeypatch.undo()
     assert (await env.view(b"/srv"))[0] == 200
     assert not [r for r in caplog.records if r.levelname == "ERROR"]
 
 
-async def test_hanging_requests_do_not_pile_up(env: Env) -> None:
+async def test_hanging_requests_do_not_pile_up(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
     def hang(kind: int, path: bytes) -> None:
         # A file at the check, and a FIFO at the open.
         if path == b"/srv/agent/main.py":
             env.disk.nodes[path] = FIFO if kind == 3 else text("x")
 
     env.disk.before = hang
+    monkeypatch.setattr(browse_api, "WATCH_SECONDS", 10)
     tasks = [asyncio.create_task(env.view(b"/srv/agent/main.py")) for _ in range(6)]
-    codes = sorted([(await t)[0] for t in tasks])
+    # Three requests hang, and the app refuses the others at once.
+    await wait_until(lambda: len(env.disk.opened()) == 3)
+    await wait_until(lambda: sum(t.done() for t in tasks) == 3)
+    with jump_clock(monkeypatch):
+        codes = sorted([(await t)[0] for t in tasks])
     assert codes == [429] * 3 + [504] * 3
     # No connection to the machine stays open behind a request.
     assert env.disk.connections == 3
-    await _until(lambda: env.disk.live == 0)
+    await wait_until(lambda: env.disk.live == 0)
     assert env.files.places() == 0
     env.disk.before = lambda _k, _p: None
     assert (await env.view(b"/srv"))[0] == 200
@@ -896,14 +935,15 @@ BAD_ANSWERS: dict[str, Callable[[bytes], bytes]] = {
 @pytest.mark.parametrize("number", [1, 2, 5, 6])
 @pytest.mark.parametrize("bad", BAD_ANSWERS)
 async def test_an_answer_that_is_not_sftp_ends_the_request(
-    env: Env, bad: str, number: int
+    env: Env, monkeypatch: pytest.MonkeyPatch, bad: str, number: int
 ) -> None:
+    monkeypatch.setattr(env.files, "_limits", SHORT)
     env.disk.garbage = (number, BAD_ANSWERS[bad])
     status, body = await env.view(b"/srv/agent")
     assert status in {502, 504}
     assert body["error"]["code"] in {"read_failed", "timeout"}
     assert env.files.places() == 0
-    await _until(lambda: env.disk.live == 0)
+    await wait_until(lambda: env.disk.live == 0)
 
 
 async def test_an_incus_that_does_not_answer_is_no_crash(env: Env) -> None:
@@ -972,7 +1012,9 @@ async def test_no_log_and_no_error_holds_a_name_or_a_content(
     assert "SECRET" not in caplog.text
 
 
-async def test_the_places_are_free_after_each_fault(env: Env) -> None:
+async def test_the_places_are_free_after_each_fault(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
     env.disk.add(b"/srv/short", Node(stat.S_IFREG, 9, lambda _a, _n: b""))
     env.disk.add(b"/srv/fifo", text("x"))
     env.disk.add(b"/proc", folder())
@@ -990,6 +1032,8 @@ async def test_the_places_are_free_after_each_fault(env: Env) -> None:
 
     codes = []
     for token in ("/none", "/proc", "/srv/short", "/srv/fifo"):
+        if token == "/srv/fifo":
+            monkeypatch.setattr(env.files, "_limits", SHORT)
         for read in (download(token), env.files.view(AGENT, token)):
             env.disk.add(b"/srv/fifo", text("x"))
             try:
@@ -1003,14 +1047,15 @@ async def test_the_places_are_free_after_each_fault(env: Env) -> None:
         "changed",
         *["timeout"] * 2,
     ]
+    monkeypatch.setattr(env.files, "_limits", LIMITS)
     for read in (download("/srv/fifo"), env.files.view(AGENT, "/srv/fifo")):
         env.disk.add(b"/srv/fifo", text("x"))
         task = asyncio.ensure_future(read)
-        await _until(lambda: env.files.places() == 1)
+        await wait_until(lambda: env.files.places() == 1)
         task.cancel()
         await asyncio.gather(task, return_exceptions=True)
         assert env.files.places() == 0
-    await _until(lambda: env.disk.live == 0)
+    await wait_until(lambda: env.disk.live == 0)
 
 
 async def test_a_read_changes_no_state_of_the_machine(env: Env) -> None:

@@ -15,7 +15,7 @@ from __future__ import annotations
 import asyncio
 import json
 import sqlite3
-import time
+import threading
 import uuid
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
@@ -56,6 +56,7 @@ from hagent_app.storage import Database
 from hagent_app.storage.migrate import migrate
 from helpers.agents import definition
 from helpers.migrations import before
+from helpers.wait import polls
 
 NOW = datetime(2026, 12, 9, 12, 0, tzinfo=UTC)
 POLICY = Policy.from_values({})
@@ -665,9 +666,16 @@ async def test_the_pause_is_at_least_the_batch_time(
     assert max(sleeps) >= report.max_batch_ms / 1000 - 1e-9
 
 
-async def test_other_database_work_waits_at_most_one_batch(db: Database) -> None:
-    """The lag check: while a prune deletes about 30 MB of turns, a query on
-    the database and the event loop stay responsive."""
+async def test_other_database_work_waits_at_most_one_batch(
+    db: Database, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The lag check, by order and not by wall time: while a prune deletes
+    about 30 MB of turns, a query on the database waits for at most one batch,
+    and the prune does not run on the event loop.
+
+    The database runs one call at a time, in the order of the calls. A probe
+    notes the count of finished batches when it asks for the database, and
+    again when its query runs."""
     gone = await make_agent(db, "Gone")
     live = await make_agent(db, "Live")
 
@@ -677,22 +685,33 @@ async def test_other_database_work_waits_at_most_one_batch(db: Database) -> None
 
     await db.run(fill)
     await delete_agent(db, gone)
-    lags: list[float] = []
-    loop_lags: list[float] = []
+    here = threading.get_ident()
+    batches: list[int] = []
+    on_loop: list[bool] = []
+    real_batch = retention.prune_turn_batch
+
+    def counted(conn: sqlite3.Connection, **kwargs: Any) -> dict[str, int]:
+        on_loop.append(threading.get_ident() == here)
+        counts = real_batch(conn, **kwargs)
+        batches.append(counts.get("turns", 0))
+        return counts
+
+    monkeypatch.setattr(retention, "prune_turn_batch", counted)
+    # For each query: the finished batches when it asked and when it ran.
+    asks: list[tuple[int, int]] = []
     done = asyncio.Event()
+
+    def query(conn: sqlite3.Connection) -> int:
+        conn.execute(
+            "SELECT COUNT(*) FROM turns WHERE agent_id = ?", (live,)
+        ).fetchone()
+        return len(batches)
 
     async def probe() -> None:
         while not done.is_set():
-            t0 = time.perf_counter()
-            await db.run(
-                lambda c: c.execute(
-                    "SELECT COUNT(*) FROM turns WHERE agent_id = ?", (live,)
-                ).fetchone()
-            )
-            lags.append(time.perf_counter() - t0)
-            t1 = time.perf_counter()
+            asked = len(batches)
+            asks.append((asked, await db.run(query)))
             await asyncio.sleep(0.005)
-            loop_lags.append(time.perf_counter() - t1 - 0.005)
 
     task = asyncio.create_task(probe())
     report = await prune(db, POLICY, NOW)
@@ -700,11 +719,14 @@ async def test_other_database_work_waits_at_most_one_batch(db: Database) -> None
     await task
     assert report.deleted["turns"] == 300
     assert report.batches > 10
-    assert lags
+    # One batch holds a bounded number of turns.
+    assert max(batches) <= retention.MAX_TURN_BATCH
     # A query waits for at most one batch (and its own run).
-    assert max(lags) <= report.max_batch_ms / 1000 + 0.5
+    assert max(ran - asked for asked, ran in asks) <= 1
+    # The queries ran between the batches, not only before or after the prune.
+    assert len({ran for _, ran in asks}) >= 3
     # The prune runs on the database thread: the event loop stays free.
-    assert max(loop_lags) < 0.5
+    assert not any(on_loop)
 
 
 # ------------------------------------------------------------ component
@@ -731,7 +753,7 @@ async def test_the_delete_of_an_agent_starts_a_prune(tmp_path: Path) -> None:
         await asyncio.sleep(0.05)
         assert await db.run(lambda c: count(c, "SELECT COUNT(*) FROM turns")) == 1
         events.publish("agents", "deleted", gone)
-        for _ in range(100):
+        for _ in polls():
             if await db.run(lambda c: count(c, "SELECT COUNT(*) FROM turns")) == 0:
                 break
             await asyncio.sleep(0.02)

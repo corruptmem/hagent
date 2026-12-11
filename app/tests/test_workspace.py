@@ -13,7 +13,7 @@ import csv
 import io
 import json
 import os
-import time
+import threading
 from collections.abc import AsyncIterator
 from pathlib import Path
 from typing import Any
@@ -35,6 +35,7 @@ from hagent_app.workspace import files as files_module
 from hagent_app.workspace.files import disk_size
 from hagent_app.workspace.output import encode_rows, history_rows, statistics_rows
 from helpers.tools import Harness, harness
+from helpers.wait import HANG_SECONDS, WAIT_SECONDS, polls, wait_until
 
 AGENT = "a" * 32
 OTHER = "b" * 32
@@ -194,7 +195,7 @@ async def test_a_fifo_is_not_read(tmp_path: Path) -> None:
     ws.root.mkdir(parents=True)
     os.mkfifo(ws.root / "pipe")
     with pytest.raises(WorkspaceError) as err:
-        await asyncio.wait_for(ws.read("pipe"), 5)
+        await asyncio.wait_for(ws.read("pipe"), WAIT_SECONDS)
     assert err.value.code == "not_a_file"
     listing = await ws.listing()
     assert listing["files"][0]["kind"] == "other"
@@ -715,7 +716,7 @@ async def test_deleting_an_agent_removes_its_workspace(
     _client, (component, workspaces, events, seen) = api
     await workspaces.get(AGENT).write_bytes("a.csv", b"1")
     events.publish("agents", "deleted", AGENT)
-    for _ in range(100):
+    for _ in polls():
         if not (workspaces.base / AGENT).exists():
             break
         await asyncio.sleep(0.01)
@@ -894,7 +895,9 @@ async def test_api_read_and_download_keep_the_path_rules(
     }
     for route in ("files", "download"):
         for path, status in cases.items():
-            response = await asyncio.wait_for(client.get(f"{base}/{route}/{path}"), 5)
+            response = await asyncio.wait_for(
+                client.get(f"{base}/{route}/{path}"), WAIT_SECONDS
+            )
             body = await response.read()
             assert response.status == status, (route, path)
             assert b"secret" not in body
@@ -1044,26 +1047,33 @@ async def test_a_cancelled_download_open_closes_the_descriptor(
     await ws.write_bytes("a.bin", b"1")
     opened: list[int] = []
     original = AgentWorkspace.open_for_download
+    started, go = threading.Event(), threading.Event()
 
     def slow(self: AgentWorkspace, path: str) -> tuple[int, int]:
-        time.sleep(0.2)
+        started.set()
+        assert go.wait(HANG_SECONDS)
         result = original(self, path)
         opened.append(result[0])
         return result
 
     monkeypatch.setattr(AgentWorkspace, "open_for_download", slow)
     task = asyncio.create_task(component_module._open_owned(ws, "a.bin"))
-    await asyncio.sleep(0.05)
+    await wait_until(started.is_set)
     task.cancel()
+    await asyncio.sleep(0)
+    go.set()
     with pytest.raises(asyncio.CancelledError):
         await task
-    for _ in range(100):
-        if opened:
-            break
-        await asyncio.sleep(0.01)
-    await asyncio.sleep(0.05)
-    with pytest.raises(OSError, match="Bad file descriptor"):
-        os.fstat(opened[0])
+
+    def closed() -> bool:
+        try:
+            os.fstat(opened[0])
+        except OSError:
+            return True
+        return False
+
+    await wait_until(lambda: bool(opened))
+    await wait_until(closed)
 
 
 # ------------------------------------------------- the invocation export
