@@ -478,6 +478,8 @@ export interface SkillPreview {
   source: SkillSource;
   /** The ref is a commit, so it can come from a fork of the repository. */
   commit_link: boolean;
+  /** False when the skill says that no model may load it. */
+  model_invocable: boolean;
   /** The files with text that looks like an attack on an agent. */
   warnings: { file: string; threats: string[] }[];
   /** False when an update has the content of the installed version. */

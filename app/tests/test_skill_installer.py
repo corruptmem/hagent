@@ -4,6 +4,7 @@ answers."""
 
 from __future__ import annotations
 
+import ast
 import asyncio
 import json
 import subprocess
@@ -13,6 +14,7 @@ from pathlib import Path
 from typing import Any
 
 import aiohttp
+import hagent_app
 import pytest
 from hagent_app.agents import AgentsComponent
 from hagent_app.app import App, default_components
@@ -21,15 +23,17 @@ from hagent_app.code.tree_workspace import TreeBackend
 from hagent_app.config import Config
 from hagent_app.http import HttpServer
 from hagent_app.machine.channel import ChannelServer
-from hagent_app.pipeline.tools import ALL_TOOLS
 from hagent_app.settings import SettingsComponent
 from hagent_app.skills.component import SkillsComponent
+from hagent_app.skills.fetch import GitTree
+from hagent_app.skills.github import LOAD_SECONDS
+from hagent_app.skills.service import SkillLibrary
 from hagent_app.skills.workspace import ROOT, SharedSkill, SkillsBackend
-from hagent_app.tools.executor import CODE_TOOL_NAMES
 from helpers.agents import definition
 from helpers.fake_github import SCRIPT, FakeGitHub, Repo, fake_github, skill_text
 from helpers.fake_ha import FakeHA
 from helpers.fake_incus import short_dir
+from helpers.jump_clock import jump_clock
 from pydantic_ai.messages import ModelMessage, ModelResponse, ToolCallPart
 from pydantic_ai.models.function import AgentInfo
 from pydantic_ai.workspaces import WorkspaceReadOnlyError
@@ -116,6 +120,11 @@ async def api(fake_ha: FakeHA, tmp_path: Path) -> AsyncIterator[Api]:
             await app.stop()
 
 
+def forget_commits(api: Api) -> None:
+    """The end of the minute in which the app keeps the commit of a branch."""
+    api.skills.library()._github._commits._items.clear()
+
+
 # -------------------------------------------------------------------- find
 
 
@@ -158,6 +167,79 @@ async def test_find_takes_a_pasted_url(api: Api) -> None:
     }
 
 
+async def test_the_case_of_a_repository_does_not_matter(api: Api) -> None:
+    api.github.repos["Example/Demo-Skills"] = api.github.repos[REPO]
+    await api.install("skills/charts")
+    data = await api.find("https://github.com/Example/Demo-Skills/tree/main/skills")
+    states = {r["path"]: r["state"] for r in data["results"]}
+    assert states["skills/charts"] == "installed"
+
+
+# Front matters that PyYAML or the JSON answer cannot hold.
+BROKEN = [
+    "x: 2026-13-45",
+    "x: 2026-12-11T99:00:00",
+    "x: 0x_",
+    "x: !!int ''",
+    "x: !!bool maybe",
+    "x: !!timestamp soon",
+    "x: " + "9" * 5000,
+    "license: 0x" + "f" * 5000,
+    'description: "a \\ud800 b"',
+    'license: "a \\ud800 b"',
+    'metadata: {"a \\ud800 b": "c"}',
+    'x: "\\U00110000"',
+    "x: " + "[" * 3000,
+    "metadata: {a: " + "[" * 500 + "]" * 500 + "}",
+]
+
+
+@pytest.mark.parametrize("line", BROKEN)
+async def test_no_text_of_a_stranger_is_an_error_of_the_app(
+    api: Api, line: str
+) -> None:
+    """The search, a pasted URL, the preview and the install: never HTTP 500.
+    The broken skill removes only itself."""
+    first = "" if line.startswith("description") else "description: A.\n"
+    text = f"---\nname: bad-charts\n{first}{line}\n---\nx\n"
+    other = api.github.repos["other/bad"] = Repo(stars=9)
+    commit = other.commit(
+        {"charts/SKILL.md": text, "good-charts/SKILL.md": skill_text("good-charts")}
+    )
+    for query in ("charts", "https://github.com/other/bad"):
+        names = {r["name"] for r in (await api.find(query))["results"]}
+        assert "good-charts" in names
+    body: dict[str, Any] = {
+        "kind": "github",
+        "url": "https://github.com/other/bad",
+        "path": "charts",
+    }
+    status, seen = await api.call(
+        "POST", "/api/skills/import", {**body, "dry_run": True}
+    )
+    assert status in {200, 422}, seen
+    sha256 = seen.get("sha256", "0" * 64)
+    body |= {"commit": commit, "sha256": sha256}
+    installed, data = await api.call("POST", "/api/skills/import", body)
+    assert installed == (201 if status == 200 else 422), data
+    # The same text from the operator.
+    await api.call("DELETE", f"/api/skills/{data.get('skill', {}).get('id', 'x')}")
+    status, data = await api.call("POST", "/api/skills", {"text": text})
+    assert status in {201, 422}, data
+
+
+async def test_a_name_that_is_no_text_gives_an_answer(api: Api) -> None:
+    """A path and a text with half of a surrogate pair."""
+    repo = api.github.repos[REPO]
+    repo.commit({"a/SKILL.md": skill_text("a"), "a/x\ud800.md": "x"})
+    body = {"kind": "github", "url": URL, "path": "a", "dry_run": True}
+    seen = await api.ok("POST", "/api/skills/import", body)
+    assert seen["skipped"] == ["x?.md"]
+    for change in ({"text": skill_text("a", "\ud800")}, {"files": {"a.md": "\ud800"}}):
+        data = {"text": skill_text("a"), **change}
+        await api.refused(422, "invalid_skill", "POST", "/api/skills", data)
+
+
 async def test_a_problem_of_github_is_a_notice(api: Api) -> None:
     """No error page: the answer is 200 with the library skills."""
     api.github.refuse["search"] = (403, {"x-ratelimit-remaining": "0"})
@@ -197,7 +279,13 @@ async def test_the_preview_shows_what_the_install_saves(api: Api) -> None:
     await api.refused(409, "content_changed", "POST", "/api/skills/import", body)
     # A new commit after the preview changes nothing: the install takes the
     # commit that the operator saw.
-    api.github.repos[REPO].commit({"skills/charts/SKILL.md": skill_text("charts")})
+    new = api.github.repos[REPO].commit(
+        {"skills/charts/SKILL.md": skill_text("charts")}
+    )
+    forget_commits(api)
+    again = {**body, "commit": None, "dry_run": True}
+    later = await api.ok("POST", "/api/skills/import", again)
+    assert later["source"]["pin"] == new
     body |= {"sha256": seen["sha256"]}
     skill = (await api.ok("POST", "/api/skills/import", body))["skill"]
     assert skill["source"]["pin"] == commit
@@ -262,6 +350,45 @@ async def test_a_skill_that_no_agent_can_load_is_refused(api: Api) -> None:
     assert "\n" not in error["message"]
 
 
+async def test_the_preview_names_a_skill_that_no_model_can_load(api: Api) -> None:
+    front = "name: a\ndescription: A.\ndisable-model-invocation: true"
+    repo = api.github.repos[REPO]
+    for text, expected in (
+        (f"---\n{front}\n---\nx\n", False),
+        (skill_text("a"), True),
+    ):
+        body = {"kind": "github", "url": URL, "path": "a", "dry_run": True}
+        body["ref"] = repo.commit({"a/SKILL.md": text})
+        seen = await api.ok("POST", "/api/skills/import", body)
+        assert seen["model_invocable"] is expected
+
+
+async def test_a_slow_skill_ends_the_preview(
+    api: Api, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """One limit for the whole preview, not one for each file."""
+    files = {f"slow/{i}.md": "x" for i in range(24)}
+    commit = api.github.repos[REPO].commit({"slow/SKILL.md": skill_text("s"), **files})
+    api.github.slow = (f"/{REPO}/{commit}/slow/",)
+    api.github.slow_seconds = 14.0
+    # 25 files that take 14 s each, 6 at a time: no file is too slow.
+    body = {"kind": "github", "url": URL, "path": "slow", "dry_run": True}
+    with jump_clock(monkeypatch) as waited:
+        await api.refused(502, "timeout", "POST", "/api/skills/import", body)
+        assert LOAD_SECONDS <= waited() < LOAD_SECONDS + 5
+
+
+async def test_a_promoted_skill_cannot_take_a_name_of_the_app(api: Api) -> None:
+    data = definition(name="Pipe")
+    agent = await api.ok("POST", "/api/agents", {"definition": data})
+    library = api.skills.library()
+    skill, _ = await library.agent_write(agent["id"], "writing-plans", "Mine.", "x")
+    path = f"/api/skills/{skill.id}/promote"
+    await api.refused(409, "name_taken", "POST", path)
+    skill, _ = await library.agent_write(agent["id"], "other-plans", "Mine.", "x")
+    await api.ok("POST", f"/api/skills/{skill.id}/promote")
+
+
 async def test_one_name_is_one_skill(api: Api) -> None:
     """A second install of a name, and the name of a skill of the app."""
     await api.install("skills/charts")
@@ -286,8 +413,7 @@ async def test_an_update_is_a_decision_of_the_operator(api: Api) -> None:
     await api.find("charts")
     assert (await api.ok("GET", path))["source"]["pin"] != new
     await api.refused(422, "preview_needed", "POST", path + "/update")
-    client = api.skills.library()._github
-    client._commits._items.clear()  # the minute of the commit cache
+    forget_commits(api)
     seen = await api.ok("POST", path + "/update", {"dry_run": True})
     assert (seen["changed"], seen["source"]["pin"]) == (True, new)
     assert (await api.ok("GET", path))["version"] == 1
@@ -295,6 +421,61 @@ async def test_an_update_is_a_decision_of_the_operator(api: Api) -> None:
     data = await api.ok("POST", path + "/update", body)
     assert (data["changed"], data["skill"]["version"]) == (True, 2)
     assert data["skill"]["source"]["pin"] == new
+
+
+class OldGit:
+    """The Git import, with the ``SKILL.md`` in a subfolder."""
+
+    def __init__(self) -> None:
+        self.text = skill_text("heat")
+        self.calls: list[tuple[str, str, str]] = []
+
+    async def fetch(self, url: str, ref: str, path: str) -> GitTree:
+        self.calls.append((url, ref, path))
+        return GitTree("b" * 40, {"skills/heat/SKILL.md": self.text.encode()})
+
+
+async def test_an_older_git_import_updates_as_before(
+    api: Api, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A Git import of a GitHub URL with no path keeps the Git command. An
+    install of the finder keeps the GitHub client."""
+    git = OldGit()
+    library = api.skills.library()
+    monkeypatch.setattr(library, "_git", git)
+    body = {"kind": "git", "url": URL, "ref": "main"}
+    skill = (await api.ok("POST", "/api/skills/import", body))["skill"]
+    git.text = skill_text("heat", "New.")
+    api.github.seen.clear()
+    path = f"/api/skills/{skill['id']}/update"
+    seen = await api.ok("POST", path, {"dry_run": True})
+    assert (seen["changed"], seen["description"]) == (True, "New.")
+    data = await api.ok("POST", path)
+    assert (data["changed"], data["skill"]["version"]) == (True, 2)
+    # The second update too: the note of a new version changes nothing.
+    assert (await api.ok("POST", path))["changed"] is False
+    assert git.calls == [(URL, "main", "")] * 4
+    assert api.github.seen == []
+    found = await api.install("skills/charts")
+    await api.ok("POST", f"/api/skills/{found['id']}/update", {"dry_run": True})
+    assert len(git.calls) == 4
+
+
+async def test_an_update_with_the_same_content_saves_the_ref(api: Api) -> None:
+    skill = await api.install("skills/charts")
+    repo = api.github.repos[REPO]
+    files = {p: (m, d) for p, (m, d) in repo.commits[repo.refs["main"]].items()}
+    new = repo.commit({**files, "README.md": "x"}, ref="v2")
+    path = f"/api/skills/{skill['id']}/update"
+    seen = await api.ok("POST", path, {"dry_run": True, "ref": "v2"})
+    assert seen["changed"] is False
+    body = {"ref": "v2", "commit": new, "sha256": seen["sha256"]}
+    data = await api.ok("POST", path, body)
+    assert (data["changed"], data["skill"]["version"]) == (False, 1)
+    assert (data["skill"]["source"]["ref"], data["skill"]["source"]["pin"]) == (
+        "v2",
+        new,
+    )
 
 
 # ------------------------------------------------------------------ remove
@@ -441,16 +622,31 @@ async def test_a_page_of_a_machine_cannot_install(
         await app.stop()
 
 
-def test_no_tool_installs_a_skill() -> None:
-    """The tools of the skills: read and, for a pipeline agent, its own
-    private skill. None takes a URL."""
-    names = {t.name for t in ALL_TOOLS} | set(CODE_TOOL_NAMES)
-    found = {n for n in names if "skill" in n}
-    assert found <= {"skill.list", "skill.load", "skill.read", "skill.write"}
-    for tool in ALL_TOOLS:
-        if tool.name in found:
-            schema = json.dumps(tool.args_model.model_json_schema())
-            assert '"url"' not in schema
+def test_only_the_routes_change_the_shared_library() -> None:
+    """Each caller of a method that changes the shared library is a route of
+    the management API. A tool with any name gets an object with no such
+    method."""
+    writers = {"create", "edit", "import_skill", "update", "promote", "delete"}
+    for name in writers | {"preview", "preview_update", "find"}:
+        assert callable(getattr(SkillLibrary, name)), name
+    source = Path(hagent_app.__file__).parent
+    found: dict[str, set[str]] = {}
+    for file in source.rglob("*.py"):
+        if file.name == "service.py" and file.parent.name == "skills":
+            continue
+        for node in ast.walk(ast.parse(file.read_text())):
+            # ``self.library().update``, ``self._skills.delete`` and others.
+            if isinstance(node, ast.Attribute) and node.attr in writers:
+                owner = ast.unparse(node.value).lower()
+                if node.attr in {"import_skill", "promote"} or (
+                    "skill" in owner or "library" in owner
+                ):
+                    found.setdefault(node.attr, set()).add(
+                        file.relative_to(source).as_posix()
+                    )
+    assert found == {name: {"skills/component.py"} for name in writers}
+    access = {n for n in dir(SkillsComponent().access) if not n.startswith("_")}
+    assert access == {"visible", "resolve", "read_version", "agent_write"}
 
 
 # --------------------------------------------------------- a code agent turn

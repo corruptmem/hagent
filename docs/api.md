@@ -6179,13 +6179,17 @@ repository or of a folder in it. The route saves nothing.
   GitHub does not fail the request: the answer is 200 with the skills that
   the app found. The codes are `rate_limited` (`retry_at` gives the time
   when GitHub answers again), `more_skills` (the place has more skills than
-  the list), `invalid_url`, `invalid_ref`, `invalid_path`, `no_skill`,
+  the list), `timeout` (a part of GitHub did not answer in time, so skills
+  can be missing), `too_large` (GitHub gives only a part of the file list of
+  the repository), `invalid_url`, `invalid_ref`, `invalid_path`, `no_skill`,
   `source_not_found` and the fetch errors below.
 
 These URL forms work: `github.com/<owner>/<repository>`, the same with
-`/tree/<ref>/<folder>` or `/blob/<ref>/<folder>/SKILL.md`, and the raw URL
-of a `SKILL.md`. The ref is one path part: a branch with a `/` in its name
-does not work. The app sends no request to GitHub for words that are all
+`/tree/<ref>/<folder>`, `/blob/<ref>/<folder>/SKILL.md` or
+`/raw/<ref>/<folder>/SKILL.md`, and the address
+`raw.githubusercontent.com/<owner>/<repository>/<ref>/<folder>/SKILL.md`. The
+ref is a name, `refs/heads/<name>` or `refs/tags/<name>`. The name is one
+path part: a branch with a `/` in its name does not work. The app sends no request to GitHub for words that are all
 shorter than 3 characters. `q` with more than 500 characters fails with 422
 `invalid_query`.
 
@@ -6198,7 +6202,7 @@ shorter than 3 characters. `q` with more than 500 characters fails with 422
 | `kind` | `github`, `url` or `git`. |
 | `url` | An HTTPS URL. For `github`: the repository. For `url`: a `SKILL.md` file, a zip archive or a gzip-compressed tar archive. For `git`: the repository. |
 | `ref` | A branch, a tag or a commit. Needed for `git`. Optional for `github`: the default branch. |
-| `path` | Optional. The folder of the skill in the archive or the repository. Empty: the folder of the only `SKILL.md`. |
+| `path` | Optional. The folder of the skill in the archive or the repository. Empty for `url` and `git`: the folder of the only `SKILL.md`. Empty for `github`: the top folder. |
 | `dry_run` | Optional. `true` fetches and checks the skill and saves nothing. |
 | `commit`, `sha256` | `source.pin` and `sha256` of the dry run. Needed for `github`, else 422 `preview_needed`. The import then saves this content only, or it fails with 409 `content_changed`. |
 
@@ -6207,18 +6211,24 @@ It returns 201 with `{"skill": skill, "changed": true, "skipped": [path,
 unsafe paths, files that are not UTF-8 text and files over the file limit.
 A dry run returns 200 with `{"dry_run": true, "name", "description",
 "text", "files", "file_text", "size", "sha256", "skipped", "source",
-"commit_link", "warnings", "changed"}`.
+"commit_link", "model_invocable", "warnings", "changed"}`.
 
 - `file_text`: the text of each file by path. `sha256`: the hash of the
   whole skill.
 - `commit_link`: true when `ref` is a commit. GitHub shows a commit of a
   fork under the address of the first repository.
+- `model_invocable`: false when the skill sets `disable-model-invocation`. No
+  code agent can load it. An install works.
 - `warnings`: `[{"file", "threats"}]`, the files with text that looks like
   an attack on an agent.
 - `changed`: false when an update has the content of the current version.
 
 A skill from GitHub gets `source.kind` `git`. The app sends its requests to
 `api.github.com` and `raw.githubusercontent.com` only.
+`source.ref` is a label: the app stores the ref of the request and does not
+check that it named the commit. `source.pin` is the commit of the content.
+A preview or an install that takes more than 45 seconds fails with 502
+`timeout`.
 
 The fetch refuses a host that is not a public address, a host name with
 characters other than ASCII letters, digits, hyphens and dots (use the
@@ -6255,7 +6265,9 @@ fetches the source of an imported skill again. `ref` changes the ref of a
 Git import. New content adds a version. The same content only records the
 new pin. With `{"dry_run": true}` it returns the preview of the import and
 saves nothing. `commit` and `sha256` have the same meaning as for an import.
-A skill from GitHub needs them. It returns `{"skill": skill, "changed": true | false, "skipped":
+An install of the kind `github` needs them. An update takes the way of the
+import: an import of the kind `git` keeps the Git command, also for a URL of
+GitHub. It returns `{"skill": skill, "changed": true | false, "skipped":
 [...]}`. A skill without an import source fails with 409 `no_source`.
 
 ### Promote a skill

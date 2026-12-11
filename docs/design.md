@@ -3614,18 +3614,31 @@ A skill from GitHub is hostile input. These rules apply:
 - The app uses no Git process and no archive for GitHub. It reads the list
   of the files of the commit, then each file. The list gives the type and
   the size of each file, so the app checks the limits before a download:
-  at most 200 files in the folder, 256 KiB for a file, 4 MiB in total, a
-  path of 200 characters and 10 parts. It skips and reports a symbolic
-  link, a submodule, an unsafe path, a file above the limit and a binary
-  file. The limits of the format apply after that. Each file must have the
-  blob ID (the Git hash of the content) that the list gives.
+  at most 200 files in the folder, and the limits of the format for the
+  files that it keeps. It skips and reports a symbolic link, a submodule, an
+  unsafe path, a file above the limit and a binary file. A download stops at
+  the size that the list gives. Each file must have the blob ID (the Git
+  hash of the content) that the list gives.
+- A front matter can hold a value that the YAML parser cannot read, text
+  that is not valid Unicode, or thousands of brackets that keep the parser
+  busy. Each of them is an error of the skill (`invalid_skill`), never an
+  error of the app. A front matter has at most 20 levels.
+- A search has 20 seconds and a preview has 45 seconds. A slow or a broken
+  repository costs only its own skills: the finder shows the other ones and
+  a message.
+- GitHub gives only a part of the file list of a very large repository. The
+  app refuses such a repository, because a file of the skill can be missing.
 - The files are text in the database. The app writes no file of a skill to
   its disk for an install, and runs none.
 - The operator sees the repository, the folder, the commit, the text of
   `SKILL.md` and the text of each file before Install. The UI shows them as
-  plain text, with each hidden character as its code. The harness
+  plain text, and each character with no visible form as its code. Two
+  characters stay as they are: a space of another width, and the selector
+  of the colour form after a symbol. The harness
   `ArtifactScanner` marks a file that looks like an attack on an agent. A
   file with no mark is not safe for that reason.
+- A skill can set `disable-model-invocation`. No code agent can load it. The
+  preview says this, and an install is still possible.
 - GitHub shows a commit of a fork under the address of the first
   repository. So the preview says when the URL names a commit: the owner
   did not need to accept it.
@@ -3633,6 +3646,14 @@ A skill from GitHub is hostile input. These rules apply:
   fetches this commit. Other content fails with `content_changed`. An
   update works in the same way: first the preview of the new commit, then
   the decision of the operator. The app never updates a skill by itself.
+  When the content is the same, the app has nothing to show: it saves the
+  new ref and the new commit.
+- The stored ref is a label: the text that the operator gave. The stored
+  commit is the fact. The app does not check that the ref named this commit.
+- A skill updates in the way of its import. An import of the kind `git` keeps
+  the Git command, also for a URL of GitHub. So an older import with an
+  empty path still finds the only `SKILL.md` in a subfolder. The note of the
+  first version holds the kind.
 - GitHub allows 10 searches each minute and 60 other API calls each hour
   without an account. The app keeps the answers in memory: one hour for a
   search, one minute for the commit of a branch. After a limit it sends no

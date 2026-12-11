@@ -1018,6 +1018,8 @@ export const SKILL_FINDER = {
   commitLink:
     "The link names a commit. It can come from a fork, not from this owner.",
   warning: "This text looks like an attack on an agent:",
+  notInvocable:
+    "No code agent can load this skill: it sets disable-model-invocation.",
   installedDone: "is installed. Turn it on for new agents below.",
   existing:
     "An agent that exists keeps its skills: change them in its Definition tab.",

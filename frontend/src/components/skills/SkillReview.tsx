@@ -33,6 +33,9 @@ export function SkillReview({ preview }: { preview: SkillPreview }) {
       {preview.commit_link ? (
         <p className="warning-box">{SKILL_FINDER.commitLink}</p>
       ) : null}
+      {preview.model_invocable ? null : (
+        <p className="warning-box">{SKILL_FINDER.notInvocable}</p>
+      )}
       {preview.warnings.length ? (
         <p className="warning-box">
           {SKILL_FINDER.warning}{" "}

@@ -21,6 +21,7 @@ stop an agent from replacing a skill that the operator or a parent chose.
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import logging
 from collections.abc import Awaitable, Callable, Mapping, Sequence
@@ -65,6 +66,9 @@ TOPIC = "skills"
 # The kind of an import from GitHub in the API. The store keeps the source
 # as ``git``: the content comes from a Git commit.
 GITHUB = "github"
+# The note of the first version of an import. An update reads it: it takes
+# the way of the import, because the two ways have other limits.
+_IMPORT_NOTE = "import from "
 MAX_QUERY = 500
 
 type Lineage = Callable[[str], Awaitable[Sequence[str]]]
@@ -474,10 +478,16 @@ class SkillLibrary:
             msg = "only a URL of a public GitHub repository works here"
             raise FetchError(msg, "invalid_url")
         ref = ref or DEFAULT_REF
-        commit = commit or await self._github.commit(repository, ref)
-        loaded = await self._github.load(repository, commit, path)
+        seconds = self._github.load_seconds
+        try:
+            async with asyncio.timeout(seconds):
+                commit = commit or await self._github.commit(repository, ref)
+                loaded = await self._github.load(repository, commit, path)
+        except TimeoutError as err:
+            msg = f"GitHub did not give the skill in {seconds:.0f} seconds"
+            raise FetchError(msg, "timeout") from err
         imported = _from_files(loaded.files, skipped=loaded.skipped)
-        problem = await load_problem(imported.doc)
+        problem, _ = await load_problem(imported.doc)
         if problem is not None:
             raise SkillError("invalid_skill", f"an agent cannot load it: {problem}")
         source = SkillSource("git", repository.url, ref, path or None, commit)
@@ -496,6 +506,7 @@ class SkillLibrary:
         imported, source = await self.fetch(kind, url, ref, path)
         doc = imported.doc
         sha256 = doc.sha256()
+        _, invocable = await load_problem(doc)
         return {
             "dry_run": True,
             "name": doc.name,
@@ -511,6 +522,7 @@ class SkillLibrary:
             # repository: the owner did not need to accept it.
             "commit_link": source.kind == "git"
             and names_commit(source.ref or "", source.pin or ""),
+            "model_invocable": invocable,
             "warnings": _warnings(doc),
             "changed": skill is None or skill.sha256 != sha256,
         }
@@ -534,7 +546,7 @@ class SkillLibrary:
                 owner_agent_id=None,
                 source=source,
                 author=None,
-                note=f"import from {kind}",
+                note=_IMPORT_NOTE + kind,
             )
         )
         await self.refresh_shared()
@@ -570,13 +582,17 @@ class SkillLibrary:
         if ref is not None and source.kind != "git":
             msg = "only a Git import takes a ref"
             raise SkillError("invalid_ref", msg)
-        repository = repository_of_url(source.url) if source.kind == "git" else None
-        kind = (
-            GITHUB
-            if repository is not None and repository.url == source.url
-            else source.kind
-        )
+        kind = source.kind
+        if kind == "git" and await self._came_from_github(skill_id):
+            kind = GITHUB
         return skill, (kind, source.url, ref or source.ref, source.path or "")
+
+    async def _came_from_github(self, skill_id: str) -> bool:
+        """True for an install of the GitHub client. A Git import of a
+        GitHub URL keeps the Git command: it finds a ``SKILL.md`` in a
+        subfolder, and it reads a repository of any number of files."""
+        first = await self.read_version(skill_id, 1)
+        return first is not None and first.note == _IMPORT_NOTE + GITHUB
 
     async def preview_update(
         self, skill_id: str, ref: str | None = None
@@ -654,7 +670,7 @@ class SkillLibrary:
             notice = {
                 "code": "more_skills",
                 "message": f"This place has {answer.total} skills. Paste the URL "
-                "of the folder of one skill to see a skill that is not in the list.",
+                "of the folder of one skill to see a skill that is not in the list",
                 "retry_at": None,
             }
         return {"results": rows, "notice": notice}
@@ -716,10 +732,7 @@ def _found_row(skill: FoundSkill, shared: Mapping[str, Skill]) -> dict[str, Any]
     if is_reserved(skill.name):
         state = "name_taken"
     elif other is not None:
-        same = (other.source.url, other.source.path or "") == (
-            skill.repository.url,
-            skill.path,
-        )
+        same = _same_place(skill, other.source.url, other.source.path)
         state = "installed" if same else "name_taken"
     return _row(
         skill.name,
@@ -736,9 +749,19 @@ def _found_row(skill: FoundSkill, shared: Mapping[str, Skill]) -> dict[str, Any]
 def _is_listed(skill: FoundSkill, rows: Sequence[Mapping[str, Any]]) -> bool:
     """True when the list has the installed skill of the same place."""
     return any(
-        (r["url"], r["path"] or "", r["name"])
-        == (skill.repository.url, skill.path, skill.name)
+        r["name"] == skill.name and _same_place(skill, r["url"], r["path"])
         for r in rows
+    )
+
+
+def _same_place(skill: FoundSkill, url: str | None, path: str | None) -> bool:
+    """True when a source names the folder of ``skill``. GitHub does not
+    look at the case of an owner and of a repository. A path has a case."""
+    repository = repository_of_url(url)
+    return (
+        repository is not None
+        and repository.full_name.lower() == skill.repository.full_name.lower()
+        and (path or "") == skill.path
     )
 
 

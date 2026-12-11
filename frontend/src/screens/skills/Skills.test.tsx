@@ -87,13 +87,14 @@ function makePreview(change: Partial<SkillPreview> = {}): SkillPreview {
     skipped: ["logo.png"],
     source: makeSkill().source,
     commit_link: false,
+    model_invocable: true,
     warnings: [],
     changed: true,
     ...change,
   };
 }
 
-function skillsApi({ changed = true } = {}) {
+function skillsApi({ changed = true, source = makeSkill().source } = {}) {
   return fakeApi((call: Call) => {
     const { method, path } = call;
     if (method === "GET" && path.startsWith("/api/skills?owner=shared"))
@@ -124,7 +125,7 @@ function skillsApi({ changed = true } = {}) {
     if (method === "POST" && path === `/api/skills/${SHARED_ID}/update`)
       return ok(
         (call.body as { dry_run?: boolean }).dry_run
-          ? makePreview({ changed })
+          ? makePreview({ changed, source })
           : { skill: makeSkill(), changed: true, skipped: [] },
       );
     if (method === "POST" && path === `/api/skills/${AGENT_SKILL_ID}/promote`)
@@ -277,6 +278,29 @@ describe("skills screen", () => {
     expect(await screen.findByText(/same content/)).toBeInTheDocument();
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(calls.filter((c) => c.path.endsWith("/update"))).toHaveLength(1);
+  });
+
+  it("saves a new ref when the content is the same", async () => {
+    const source = { ...makeSkill().source, ref: "v2", pin: "d".repeat(40) };
+    const { calls } = skillsApi({ changed: false, source });
+    renderApp(`/skills/${SHARED_ID}`);
+    await userEvent.type(
+      await screen.findByLabelText(SKILL_FIELDS.updateRef.label),
+      "v2",
+    );
+    await userEvent.click(
+      screen.getByRole("button", { name: "Update from source" }),
+    );
+    expect(await screen.findByText(/same content/)).toBeInTheDocument();
+    await waitFor(() => {
+      expect(
+        calls.filter((c) => c.path.endsWith("/update")).map((c) => c.body),
+      ).toEqual([
+        { ref: "v2", dry_run: true },
+        { ref: "v2", commit: "d".repeat(40), sha256: "c".repeat(64) },
+      ]);
+    });
+    expect(screen.queryByRole("dialog")).toBeNull();
   });
 
   it("names the users of a skill that stays", async () => {

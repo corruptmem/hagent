@@ -9,6 +9,8 @@ import { formatBytes } from "../../components/format";
 import { HelpText, Intro } from "../../components/helpText";
 import { helpId } from "../../components/helpProps";
 import { visible } from "../../components/plainText";
+import { useOneAtATime } from "../../components/useOneAtATime";
+import { ActionError } from "../../components/skills/ActionError";
 import { SkillReview } from "../../components/skills/SkillReview";
 import {
   EmptyState,
@@ -179,6 +181,7 @@ function ImportSkill({ onClose }: { onClose: () => void }) {
       });
     },
   });
+  const install = useOneAtATime(save.mutateAsync);
   const ready = url.trim() !== "" && (kind === "url" || ref.trim() !== "");
   const reset = () => {
     setPreview(null);
@@ -189,7 +192,7 @@ function ImportSkill({ onClose }: { onClose: () => void }) {
       aria-label="Import skill"
       onSubmit={(e) => {
         e.preventDefault();
-        if (preview) save.mutate(preview);
+        if (preview) install(preview);
         else check.mutate();
       }}
     >
@@ -251,7 +254,7 @@ function ImportSkill({ onClose }: { onClose: () => void }) {
         />
         <HelpText path="skill.path" text={SKILL_FIELDS.path} />
       </div>
-      <ErrorMessage error={check.error ?? save.error} />
+      <ErrorMessage error={check.error} />
       {preview ? (
         <div className="skill-preview" aria-label="Preview">
           <h3>{visible(preview.name)}</h3>
@@ -259,6 +262,7 @@ function ImportSkill({ onClose }: { onClose: () => void }) {
           <SkillReview preview={preview} />
         </div>
       ) : null}
+      <ActionError error={save.error} />
       <button
         type="submit"
         className="primary"

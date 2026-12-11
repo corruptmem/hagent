@@ -4,12 +4,20 @@ internet."""
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import AsyncIterator
 from typing import Any
 
 import pytest
+from hagent_app.skills import github as github_module
 from hagent_app.skills.fetch import FetchError, HttpFetcher
-from hagent_app.skills.format import MAX_DEPTH, MAX_FILE_BYTES, MAX_PATH
+from hagent_app.skills.format import (
+    MAX_DEPTH,
+    MAX_FILE_BYTES,
+    MAX_FILES,
+    MAX_PATH,
+    parse_skill,
+)
 from hagent_app.skills.github import (
     HOSTS,
     MAX_FOLDER_FILES,
@@ -32,6 +40,7 @@ from helpers.fake_github import (
     fake_github,
     skill_text,
 )
+from helpers.jump_clock import jump_clock
 
 DEMO = Repository("example", "demo-skills")
 
@@ -78,6 +87,25 @@ async def github() -> AsyncIterator[FakeGitHub]:
             "v1",
             "a",
         ),
+        # The link of the "Raw" button of GitHub, and the address it leads to.
+        (
+            "https://github.com/example/demo-skills/raw/refs/heads/main/a/SKILL.md",
+            "main",
+            "a",
+        ),
+        (
+            "https://raw.githubusercontent.com/example/demo-skills/refs/heads/main/"
+            "a/b/SKILL.md",
+            "main",
+            "a/b",
+        ),
+        (
+            "https://raw.githubusercontent.com/example/demo-skills/refs/tags/v1/SKILL.md",
+            "v1",
+            "",
+        ),
+        ("https://github.com/example/demo-skills/raw/v1/a/SKILL.md", "v1", "a"),
+        ("https://github.com/example/demo-skills/tree/refs/heads/v1/a", "v1", "a"),
     ],
 )
 def test_a_pasted_url_names_a_place(text: str, ref: str, path: str) -> None:
@@ -105,6 +133,9 @@ def test_search_words_are_no_url(text: str) -> None:
         "https://github.com/example/..",
         "https://github.com/example/demo-skills/issues/1",
         "https://github.com/example/demo-skills/tree",
+        "https://github.com/example/demo-skills/raw",
+        "https://github.com/example/demo-skills/raw/refs/heads",
+        "https://github.com/example/demo-skills/raw/refs/pull/1/merge/SKILL.md",
         "https://github.com/example/demo-skills/tree/--upload-pack/a",
         "https://github.com/example/demo-skills/tree/main/../../other",
         "https://[github.com/example/demo-skills",
@@ -258,7 +289,58 @@ async def test_a_large_folder_is_refused_before_a_download(github: FakeGitHub) -
     with pytest.raises(FetchError) as err:
         await client.load(DEMO, commit, "s")
     assert err.value.code == "too_large"
+    # A pasted URL names the cause too, with and without a skill in the list.
+    for files in ({"s/SKILL.md": skill_text("s")}, {"README.md": "x"}):
+        repo.commit(files)
+        with pytest.raises(FetchError) as err:
+            await github.client().list_source(GitHubSource(DEMO))
+        assert err.value.code == "too_large"
+        assert "too large" in err.value.message
     assert github.paths(f"/{DEMO.full_name}/") == []
+
+
+@pytest.mark.parametrize(
+    "files",
+    [
+        {f"s/{i}.md": "x" for i in range(MAX_FILES + 1)},
+        {f"s/{i}.md": b"x" * 250_000 for i in range(5)},
+    ],
+)
+async def test_a_skill_over_the_format_is_refused_before_a_download(
+    github: FakeGitHub, files: dict[str, Any]
+) -> None:
+    commit = github.repos[DEMO.full_name].commit(
+        {"s/SKILL.md": skill_text("s"), **files}
+    )
+    with pytest.raises(FetchError) as err:
+        await github.client().load(DEMO, commit, "s")
+    assert err.value.code == "too_large"
+    assert github.paths(f"/{DEMO.full_name}/") == []
+
+
+async def test_a_file_that_the_format_skips_does_not_count(github: FakeGitHub) -> None:
+    files = {f"s/a b {i}.md": "x" for i in range(MAX_FILES + 1)}
+    commit = github.repos[DEMO.full_name].commit(
+        {"s/SKILL.md": skill_text("s"), **files}
+    )
+    skill = await github.client().load(DEMO, commit, "s")
+    assert (list(skill.files), len(skill.skipped)) == (["SKILL.md"], len(files))
+
+
+async def test_a_download_stops_at_the_size_of_the_tree(github: FakeGitHub) -> None:
+    """The limits use the sizes of the tree, so a file gets no more bytes."""
+    repo = github.repos[DEMO.full_name]
+    commit = repo.commit({"s/SKILL.md": skill_text("s"), "s/a.md": b"x" * 200_000})
+    github.sizes["s/a.md"] = 1
+    with pytest.raises(FetchError) as err:
+        await github.client().load(DEMO, commit, "s")
+    assert err.value.code == "content_changed"
+    url = f"{github.base}/{DEMO.full_name}/{commit}/s/a.md"
+    http = github.client()._http
+    with pytest.raises(FetchError) as err:
+        await http.get(url, max_bytes=1)
+    assert err.value.code == "too_large"
+    assert len((await http.get(url)).data) == 200_000
 
 
 async def test_other_bytes_than_the_commit_are_refused(github: FakeGitHub) -> None:
@@ -323,6 +405,73 @@ async def test_a_broken_skill_does_not_break_the_search(github: FakeGitHub) -> N
     answer = await github.client().search("charts")
     assert [s.name for s in answer.found] == ["ok"]
     assert answer.error is None
+
+
+async def test_a_slow_repository_costs_only_its_own_skills(
+    github: FakeGitHub, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """One repository that never answers, for its list and for one file."""
+    with jump_clock(monkeypatch):
+        slow = github.repos["other/slow-charts"] = Repo(stars=99)
+        slow.commit({"charts/SKILL.md": skill_text("charts")})
+        half = github.repos["other/half"] = Repo(stars=98)
+        half.commit(
+            {"a/charts/SKILL.md": skill_text("a"), "b/charts/SKILL.md": skill_text("b")}
+        )
+        github.slow = ("/repos/other/slow-charts/", "/other/half/HEAD/a/")
+        client = github.client()
+        # Two searches at the same time: the wait for the slow one costs the
+        # second one nothing else.
+        for answer in await asyncio.gather(
+            client.search("charts"), client.search("chart")
+        ):
+            names = {(s.repository.full_name, s.name) for s in answer.found}
+            assert names == {(DEMO.full_name, "charts"), ("other/half", "b")}
+            assert answer.error is not None
+            assert answer.error.code == "timeout"
+
+
+async def test_a_slow_search_keeps_the_known_repositories(
+    github: FakeGitHub, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    with jump_clock(monkeypatch):
+        client = github.client()
+        await client.search("charts")
+        github.slow = ("/search/",)
+        answer = await client.search("tables")
+        assert [s.name for s in answer.found] == ["tables"]
+        assert answer.error is not None
+        assert answer.error.code == "timeout"
+
+
+async def test_a_slow_file_of_a_pasted_place(
+    github: FakeGitHub, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    with jump_clock(monkeypatch):
+        client = github.client()
+        commit = await client.commit(DEMO, "main")
+        github.slow = (f"/{DEMO.full_name}/{commit}/skills/charts/",)
+        answer = await client.list_source(GitHubSource(DEMO, "main"))
+        assert [s.name for s in answer.found] == ["tables"]
+        assert answer.error is not None
+        assert answer.error.code == "timeout"
+
+
+async def test_a_fault_of_the_app_stays_in_one_repository(
+    github: FakeGitHub, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Also an error that nobody expects removes only its own skill."""
+
+    def parse(text: str) -> Any:
+        if "BROKEN" in text:
+            raise ZeroDivisionError
+        return parse_skill(text)
+
+    monkeypatch.setattr(github_module, "parse_skill", parse)
+    other = github.repos["other/x"] = Repo(stars=99)
+    other.commit({"charts/SKILL.md": skill_text("x", "BROKEN")})
+    answer = await github.client().search("charts")
+    assert [s.name for s in answer.found] == ["charts"]
 
 
 async def test_a_pasted_place(github: FakeGitHub) -> None:

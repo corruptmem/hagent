@@ -18,6 +18,8 @@ import { formatBytes, formatTime } from "../../components/format";
 import { HelpText, Intro } from "../../components/helpText";
 import { helpId } from "../../components/helpProps";
 import { visible } from "../../components/plainText";
+import { useOneAtATime } from "../../components/useOneAtATime";
+import { ActionError } from "../../components/skills/ActionError";
 import { SkillReview } from "../../components/skills/SkillReview";
 import {
   CodeBlock,
@@ -88,8 +90,14 @@ function Actions({ skill }: { skill: SkillDetail }) {
   // content, then Update.
   const check = useMutation({
     mutationFn: () => api.previewSkillUpdate(skill.id, ref.trim() || undefined),
-    onSuccess: () => {
+    onSuccess: (preview) => {
       setResult(null);
+      // The same content at another ref or commit: the operator has nothing
+      // to review, and the app keeps the new place.
+      const { ref: oldRef, pin } = skill.source;
+      const { source } = preview;
+      if (!preview.changed && (source.ref !== oldRef || source.pin !== pin))
+        save(preview);
     },
   });
   const seen = check.data;
@@ -100,12 +108,13 @@ function Actions({ skill }: { skill: SkillDetail }) {
         { commit: preview.source.pin ?? "", sha256: preview.sha256 },
         ref.trim() || undefined,
       ),
-    onSuccess: async (r) => {
-      check.reset();
+    onSuccess: async (r, preview) => {
+      if (preview.changed) check.reset();
       setResult(r);
       await refresh();
     },
   });
+  const save = useOneAtATime(update.mutateAsync);
   const promote = useMutation({
     mutationFn: () => api.promoteSkill(skill.id),
     onSuccess: async () => {
@@ -199,10 +208,9 @@ function Actions({ skill }: { skill: SkillDetail }) {
               <button
                 type="button"
                 className="primary"
-                disabled={update.isPending}
                 aria-busy={update.isPending}
                 onClick={() => {
-                  update.mutate(seen);
+                  save(seen);
                 }}
               >
                 {SKILL_FINDER.update}
@@ -210,16 +218,19 @@ function Actions({ skill }: { skill: SkillDetail }) {
             </>
           }
         >
-          <ErrorMessage error={update.error} />
           <SkillReview preview={seen} />
+          <ActionError error={update.error} />
         </Dialog>
       ) : null}
       {seen && !seen.changed ? (
-        <p role="status">{SKILL_TEXT.unchanged}</p>
+        <>
+          <p role="status">{SKILL_TEXT.unchanged}</p>
+          <ErrorMessage error={update.error} />
+        </>
       ) : null}
       {result && result.skipped.length ? (
         <p className="muted">
-          {SKILL_TEXT.skipped} {result.skipped.join(", ")}
+          {SKILL_TEXT.skipped} {visible(result.skipped.join(", "))}
         </p>
       ) : null}
       {confirm ? (

@@ -176,6 +176,7 @@ export const SKILL_PREVIEW: SkillPreview = {
     pin: "3f".repeat(20),
   },
   commit_link: false,
+  model_invocable: true,
   warnings: [],
   changed: true,
 };

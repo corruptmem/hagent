@@ -20,7 +20,8 @@ control a home, so the text must not get the authority of the operator.
    field that selects the skills of the skill library. One name is one
    skill: a shared skill cannot take the name of a skill that the app ships.
 3. A shared skill that the operator did not write has no operator authority.
-   The model gets it as the output of a tool, never in the instructions.
+   The app gives it to the model as the output of a tool, not in the
+   instructions.
 4. The app keeps the commit of the install. Only the operator installs,
    updates and deletes. The operator sees the content first.
 5. The app refuses to delete a skill that an agent or a default names.
@@ -30,6 +31,11 @@ Tradeoffs:
 - A code agent with an installed skill has three more tools and some lines
   of prompt. An agent without one has no change.
 - The operator must turn a skill off for each agent before a delete.
+- The app does not stop an agent that copies the text of an installed skill
+  into a private skill, also under the same name. The private skill then
+  wins, and its name and description are in the instructions. An agent can
+  write any text in its private skills, so a check of the name gives no
+  protection. The operator reads a skill before the install for this reason.
 - The search finds only repositories with the topic `agent-skills`. A
   search in the code of GitHub needs an account. A pasted URL finds each
   other public skill.

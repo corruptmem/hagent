@@ -10287,6 +10287,21 @@ i.theme-window-card {
   margin: 0;
 }
 
+.action-error > .error-box {
+  margin: var(--hg-space-4) 0;
+}
+
+/* A stranger chooses the names of a skill and of its files: a long one
+ * breaks, so that it makes no box wider. */
+.skill-review,
+.skill-note,
+.skill-name code,
+.dialog-title,
+.error-box {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
 .skill-review dl {
   display: grid;
   grid-template-columns: max-content minmax(0, 1fr);

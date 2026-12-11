@@ -154,13 +154,15 @@ def shared_sources(skills: Sequence[SharedSkill]) -> list[Skills[None]]:
     return [skills_source(g, trusted=trusted) for trusted, g in groups if g]
 
 
-async def load_problem(doc: SkillDoc) -> str | None:
-    """Why the harness cannot load the skill, or ``None``. Its rules for the
-    front matter are in part more strict than ``parse_skill``."""
+async def load_problem(doc: SkillDoc) -> tuple[str | None, bool]:
+    """Why the harness cannot load the skill, or ``None``, and whether the
+    model of a code agent can load it (``disable-model-invocation`` hides a
+    skill from the model). The rules of the harness for the front matter are
+    in part more strict than ``parse_skill``."""
     files = {doc.name: {SKILL_FILE: doc.text, **doc.files}}
     catalog = await skills_source(files, trusted=False).load()
     if catalog.skills:
-        return None
+        return None, catalog.skills[0].model_invocable
     reason = catalog.skipped[0].message if catalog.skipped else "no skill"
     # The message of a pydantic error: one line, without the input.
-    return " ".join(reason.split("[type=", 1)[0].split())[:MAX_REASON]
+    return " ".join(reason.split("[type=", 1)[0].split())[:MAX_REASON], False

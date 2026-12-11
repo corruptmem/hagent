@@ -276,12 +276,18 @@ class HttpFetcher:
         self._schemes = schemes
 
     async def get(
-        self, url: str, *, headers: Mapping[str, str] | None = None
+        self,
+        url: str,
+        *,
+        headers: Mapping[str, str] | None = None,
+        max_bytes: int | None = None,
     ) -> Download:
-        """Fetch ``url``. Follow at most ``MAX_REDIRECTS`` redirects."""
+        """Fetch ``url``. Follow at most ``MAX_REDIRECTS`` redirects.
+        ``max_bytes`` makes the byte limit of this fetch lower."""
+        limit = self.max_bytes if max_bytes is None else min(max_bytes, self.max_bytes)
         try:
             async with asyncio.timeout(self._timeout):
-                return await self._get(url, headers or {})
+                return await self._get(url, headers or {}, limit)
         except TimeoutError as err:
             msg = f"the fetch took longer than {self._timeout:.0f} seconds"
             raise FetchError(msg, "timeout") from err
@@ -298,7 +304,7 @@ class HttpFetcher:
             raise FetchError(msg, "host_refused")
         return checked
 
-    async def _get(self, url: str, headers: Mapping[str, str]) -> Download:
+    async def _get(self, url: str, headers: Mapping[str, str], limit: int) -> Download:
         connector = aiohttp.TCPConnector(
             resolver=PublicResolver(allow_private=self._allow_private),
             use_dns_cache=False,
@@ -329,24 +335,24 @@ class HttpFetcher:
                             continue
                         if response.status != 200:  # noqa: PLR2004
                             raise HttpStatusError(response.status, response.headers)
-                        return Download(checked.url, await self._read(response))
+                        return Download(checked.url, await self._read(response, limit))
                 except aiohttp.ClientError as err:
                     msg = f"the fetch failed: {err}"
                     raise FetchError(msg) from err
             msg = f"more than {MAX_REDIRECTS} redirects"
             raise FetchError(msg, "too_many_redirects")
 
-    async def _read(self, response: aiohttp.ClientResponse) -> bytes:
+    async def _read(self, response: aiohttp.ClientResponse, limit: int) -> bytes:
         length = response.content_length
-        if length is not None and length > self.max_bytes:
-            msg = f"the download is larger than {self.max_bytes} bytes"
+        if length is not None and length > limit:
+            msg = f"the download is larger than {limit} bytes"
             raise FetchError(msg, "too_large")
         chunks: list[bytes] = []
         total = 0
         async for chunk in response.content.iter_chunked(64 * 1024):
             total += len(chunk)
-            if total > self.max_bytes:
-                msg = f"the download is larger than {self.max_bytes} bytes"
+            if total > limit:
+                msg = f"the download is larger than {limit} bytes"
                 raise FetchError(msg, "too_large")
             chunks.append(chunk)
         return b"".join(chunks)

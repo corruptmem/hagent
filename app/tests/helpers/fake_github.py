@@ -6,9 +6,10 @@ with the JSON fields that the app reads, in the form of the GitHub REST API.
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 from collections.abc import AsyncIterator, Sequence
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -81,6 +82,13 @@ class FakeGitHub:
     changed: dict[str, bytes] = field(default_factory=dict)
     # A path to the target of a redirect.
     redirects: dict[str, str] = field(default_factory=dict)
+    # The start of a path that gets its answer after ``slow_seconds``, or not
+    # before the end of the test.
+    slow: tuple[str, ...] = ()
+    slow_seconds: float | None = None
+    released: asyncio.Event = field(default_factory=asyncio.Event)
+    # A path in a tree to the size that the API gives for it.
+    sizes: dict[str, int] = field(default_factory=dict)
     base: str = ""
 
     def paths(self, start: str = "/") -> list[str]:
@@ -91,6 +99,9 @@ class FakeGitHub:
     ) -> web.Response:
         path = request.path
         self.seen.append(Seen(path, dict(request.query), dict(request.headers)))
+        if self.slow and path.startswith(self.slow):
+            with suppress(TimeoutError):
+                await asyncio.wait_for(self.released.wait(), self.slow_seconds)
         if path in self.redirects:
             return web.Response(status=302, headers={"Location": self.redirects[path]})
         parts = path.strip("/").split("/")
@@ -122,8 +133,7 @@ class FakeGitHub:
             }
         )
 
-    @staticmethod
-    def _entry(path: str, mode: str, data: bytes) -> dict[str, Any]:
+    def _entry(self, path: str, mode: str, data: bytes) -> dict[str, Any]:
         if mode == SUBMODULE:
             return {"path": path, "mode": mode, "type": "commit", "sha": "a" * 40}
         return {
@@ -131,7 +141,7 @@ class FakeGitHub:
             "mode": mode,
             "type": "blob",
             "sha": blob_id(data),
-            "size": len(data),
+            "size": self.sizes.get(path, len(data)),
         }
 
     def _raw(self, repo: Repo, ref: str, file: str, path: str) -> web.Response:
@@ -165,4 +175,7 @@ async def fake_github() -> AsyncIterator[FakeGitHub]:
     app.router.add_get("/{path:.*}", fake.handle)
     async with TestServer(app, host="127.0.0.1") as server:
         fake.base = f"http://127.0.0.1:{server.port}"
-        yield fake
+        try:
+            yield fake
+        finally:
+            fake.released.set()

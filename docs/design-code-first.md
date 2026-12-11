@@ -4033,6 +4033,13 @@ from GitHub, or writes one, into the shared library of the app
   text are not in the instructions. The model reads them as the output of
   `list_skills`, `load_skill` and `read_skill_file`. These three tools are
   in the eager set, because the prompt asks for them at the start of a task.
+- This rule has a limit. An agent writes its own private skills. It can copy
+  the text of an installed skill into `.agents/skills/`, also under the same
+  name. The private skill then wins, and its name and description are in the
+  instructions. The guard does not refuse the name of an installed skill,
+  because that gives no protection: the agent can write the same text under
+  another name. So the authority `none` stops the text of a stranger at the
+  first read. It does not stop an agent that decides to keep the text.
 - The order of the sources is: private skills, app skills, library skills,
   shared skills. The first one with a name wins.
 - An error in the read of the shared skills leaves them out. It never stops

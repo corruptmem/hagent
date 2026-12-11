@@ -13,6 +13,8 @@ import { ErrorMessage } from "../ErrorMessage";
 import { formatTime } from "../format";
 import { nameText } from "../plainText";
 import { Dialog, Icon, Loading } from "../ui";
+import { useOneAtATime } from "../useOneAtATime";
+import { ActionError } from "./ActionError";
 import { SkillReview } from "./SkillReview";
 import { placeText } from "./skillSource";
 
@@ -83,7 +85,12 @@ export function SkillFinder({
           onKeyDown={(e) => {
             if (e.key === "Enter") {
               e.preventDefault();
-              if (active) setQuery(wanted);
+              if (!active) return;
+              // After a limit or a fault, the same words search again.
+              const again =
+                query === wanted && (found.isError || found.data?.notice);
+              if (again && !found.isFetching) void found.refetch();
+              setQuery(wanted);
             }
           }}
         />
@@ -224,6 +231,7 @@ function InstallDialog({
       onInstalled(result.skill);
     },
   });
+  const save = useOneAtATime(install.mutateAsync);
   const data = preview.data;
   return (
     <Dialog
@@ -237,11 +245,13 @@ function InstallDialog({
           <button
             type="button"
             className="primary"
-            disabled={!data || install.isPending}
+            // Not disabled while it runs: a disabled button loses the focus,
+            // and Escape then does not reach the dialog.
+            disabled={!data}
             aria-busy={install.isPending}
             onClick={() => {
               if (data)
-                install.mutate({
+                save({
                   ...importOf(skill),
                   commit: data.source.pin ?? "",
                   sha256: data.sha256,
@@ -254,8 +264,9 @@ function InstallDialog({
       }
     >
       {preview.isPending ? <Loading /> : null}
-      <ErrorMessage error={preview.error ?? install.error} />
+      <ErrorMessage error={preview.error} />
       {data ? <SkillReview preview={data} /> : null}
+      <ActionError error={install.error} />
     </Dialog>
   );
 }

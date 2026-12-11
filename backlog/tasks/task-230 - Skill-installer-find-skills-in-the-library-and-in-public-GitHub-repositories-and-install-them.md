@@ -7,7 +7,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-10 02:50'
-updated_date: '2026-12-11 12:45'
+updated_date: '2026-12-11 13:50'
 labels:
   - app
   - frontend
@@ -54,4 +54,11 @@ Built on the branch skill-installer. The task stays In Progress until the lead m
 - One name is one skill. A delete of a skill in use fails with skill_in_use.
 - The touched app tests, the structure tests, strict mypy, ruff and npm run check pass. The full app suite did not run.
 - The board shows library skills with an Install button. The app has no data for this: each library skill ships with the app.
+
+Fix round after the independent review. The branch has main.
+- No text of a stranger gives HTTP 500. A front matter has at most 20 levels: deep brackets kept the YAML parser busy for 4 seconds.
+- A slow or a broken repository costs only its own skills. A preview has 45 seconds in total.
+- An import of the kind git keeps the Git command for its updates. The note of the first version holds the kind.
+- The stored ref is a label. The stored commit is the fact.
+- An agent can copy an installed skill into its private skills. The design and the decision record name this limit.
 <!-- SECTION:NOTES:END -->
