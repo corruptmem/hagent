@@ -503,4 +503,9 @@ class HarnessSettings:
         value = self.stored("library_skills_default")
         if isinstance(value, list):
             return tuple(str(v) for v in value)
-        return DEFAULT_LIBRARY_SKILLS
+        try:
+            own = DESCRIPTORS.get(self.kind).setting_defaults
+        except UnknownKindError:
+            own = {}
+        found = own.get("library_skills_default")
+        return tuple(found) if found is not None else DEFAULT_LIBRARY_SKILLS

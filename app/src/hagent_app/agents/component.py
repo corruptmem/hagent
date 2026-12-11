@@ -32,7 +32,7 @@ class DefinitionChecker:
     N1).
     """
 
-    __slots__ = ("_allowed", "_known", "_table", "shared_skills")
+    __slots__ = ("_allowed", "_known", "_table", "kind_checks", "shared_skills")
 
     def __init__(
         self,
@@ -45,6 +45,11 @@ class DefinitionChecker:
         self._known = model_known
         # The names of the shared skills (the skills component, TASK-230).
         self.shared_skills: SharedNames | None = None
+        # The checks of one harness against its own settings, by kind: for
+        # example the limits of a machine (TASK-210.30).
+        self.kind_checks: dict[
+            str, Callable[[AgentDefinition], list[dict[str, Any]]]
+        ] = {}
 
     def __call__(self, definition: AgentDefinition) -> list[dict[str, Any]]:
         """The errors of the checks, or an empty list. ``allowed_models``
@@ -69,6 +74,9 @@ class DefinitionChecker:
             errors += unknown_errors(self._known, definition)
         if self._allowed is not None:
             errors += definition_errors(self._allowed(definition.kind), definition)
+        kind_check = self.kind_checks.get(definition.kind)
+        if kind_check is not None:
+            errors += kind_check(definition)
         if self._table is not None:
             chat = definition.models.chat
             errors += cache_lifetime_errors(

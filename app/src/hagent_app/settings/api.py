@@ -210,7 +210,10 @@ def setting_defaults(base: ProvidersConfig) -> dict[str, Any]:
     harness = _harness_defaults(base)
     for descriptor in DESCRIPTORS:
         for name in descriptor.setting_names():
-            defaults[scoped(descriptor.kind, name)] = harness.get(name)
+            value = descriptor.setting_defaults.get(name, harness.get(name))
+            if isinstance(value, tuple):
+                value = list(value)
+            defaults[scoped(descriptor.kind, name)] = value
     return defaults
 
 

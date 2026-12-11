@@ -10,6 +10,7 @@ import type {
   Prompts,
   VersionSummary,
 } from "../api/types";
+import type { MachineNew } from "../api/machineNew";
 import defaults from "./fixtures/defaults.json";
 import harnesses from "./fixtures/harnesses.json";
 
@@ -42,6 +43,18 @@ export const LIBRARY_SKILLS: LibrarySkill[] = [
     source: null,
   },
 ];
+/** GET api/machine/new (TASK-210.30): one installed default skill. */
+export const MACHINE_NEW: MachineNew = {
+  limits: {
+    daily_usd: 0.5,
+    memory_mib: 1024,
+    cpus: 1,
+    disk_gib: 8,
+    max: { daily_usd: 5, memory_mib: 2048, cpus: 2, disk_gib: 16 },
+  },
+  skills: [{ name: "tariff-math", description: "Tariffs.", source: null }],
+  base: { name: "debian-13", label: "Debian 13" },
+};
 export const AGENT_ID = "a".repeat(32);
 export const STORE_ID = "b".repeat(32);
 
@@ -267,6 +280,8 @@ export function fakeApi(handler: Handler = () => undefined, base = "") {
         return { status: 200, body: CACHE_LIFETIMES };
       case "GET /api/agents/library-skills":
         return { status: 200, body: { skills: LIBRARY_SKILLS } };
+      case "GET /api/machine/new":
+        return { status: 200, body: MACHINE_NEW };
       case `GET /api/agents/${AGENT_ID}`:
         return { status: 200, body: agent };
       case `GET /api/agents/${AGENT_ID}/versions`:

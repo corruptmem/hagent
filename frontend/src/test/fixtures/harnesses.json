@@ -24,6 +24,7 @@
       "other_fields": [
         "library_skills",
         "machine.egress",
+        "machine.limits",
         "machine.notify_critical",
         "models.jobs",
         "operator_instructions"
@@ -78,6 +79,7 @@
         "budget.max_tool_calls",
         "concurrency",
         "machine.egress",
+        "machine.limits",
         "machine.notify_critical",
         "models.cache_lifetime",
         "models.summary",
@@ -134,6 +136,7 @@
       "definition_fields": [
         "concurrency",
         "machine.egress",
+        "machine.limits",
         "machine.notify_critical",
         "on_failure",
         "operator_instructions"
@@ -186,6 +189,7 @@
         "daily_budget_usd",
         "agent_daily_budget_usd",
         "allowed_models",
+        "library_skills_default",
         "trace_limits"
       ],
       "available": false,

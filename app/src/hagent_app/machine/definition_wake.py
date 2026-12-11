@@ -25,7 +25,11 @@ from hagent_app.storage.database import transaction
 EVENT = "definition_changed"
 # The app reads these fields for a machine agent, but no route and no file of
 # the machine shows them. The agent can do nothing with such a change.
-_UNSEEN = frozenset({"concurrency", "on_failure", "machine.notify_critical"})
+# ``machine.limits`` (TASK-210.30) changes the machine itself: the agent sees the
+# new memory, CPU and disk in the machine.
+_UNSEEN = frozenset(
+    {"concurrency", "on_failure", "machine.notify_critical", "machine.limits"}
+)
 # The fields of this section have different readers, so each one counts alone,
 # for example ``machine.egress``.
 _SECTION = "machine"

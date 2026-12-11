@@ -173,6 +173,7 @@ Sources:
 | `/hagent/` | The metadata directory of this agent: the brief, the skills and the permissions. Read-only (section 3.6). | Directory disk device `hagent-meta`, one host directory for each machine. |
 | `/usr/bin/hagent` | Symlink to `/opt/hagent/hagent`. | In the image. |
 | `/mnt/broken/` | A broken version, read-only, only after a revert with this option. | Disk device (section 11). |
+| `/srv/agent/` | The tree of a template repository (section 19). Root owns it. | The app writes a tar file through the Incus file API before the first start; a unit in the machine extracts it. |
 
 Both channel forms reach the same host endpoint, so both carry the
 identity of the machine. TASK-210.3 tested both forms on Incus 6.0.4
@@ -2133,6 +2134,14 @@ The btrfs quota counts the shared data of the image. So the root disk
 size is the disk limit plus the setting `image_size_mib` (the Incus API
 does not report the unpacked image size). `GET /self` shows
 `limits.disk_full` while less than 4 MiB are free.
+
+**Limits of one agent (TASK-210.30).** The definition field
+`machine.limits` can set a lower memory, CPU or disk limit for one machine.
+The settings are the ceilings: a save above a setting fails, and the outer
+shell also clamps each value to the setting when it applies it. So a later
+lower setting applies at once. The outer shell patches the Incus config and
+the root disk at the next converge, with no restart. Section 19 has the
+rules.
 
 **A full disk (TASK-210.38).** Incus writes its own files, for example
 `backup.yaml`, into the volume of the machine at each start and each
@@ -4741,3 +4750,166 @@ The old addresses stay valid. `/agents/<id>/code` opens the chat with
 `?view=versions`, and `/agents/<id>/report` opens it with `?view=report`. A
 `?trace=<id>` of an old report address opens the trace page of that
 invocation.
+
+## 19. New machine agent: template repository, skills and limits (TASK-210.30)
+
+A person can create a machine agent from a template repository. A template
+repository is a git repository with the agent code and an optional setup
+script. The setup script is a program that prepares the machine, for
+example `apt-get install` and `pip install`. The New machine agent page shows
+what the template holds before Create. The app builds from the commit that
+the page showed.
+
+### 19.1 The manifest
+
+The file `hagent-machine.toml` in the root of the repository is the
+manifest. It is optional. It has these keys only:
+
+| Key | Value | Default |
+|---|---|---|
+| `base` | The image of the machine. Only `debian-13`. | `debian-13` |
+| `setup` | The path of the setup script. | `setup.sh`, if the root holds it |
+| `agent` | The path of the agent program. An executable file or a `.py` file. | none: the default agent runs |
+| `ports` | A list of `{name, mode, port}`, as the port rules of section 8. | none |
+
+The app refuses a manifest with another key, a path outside the tree, a
+path that the tree does not hold, or a reserved port.
+
+### 19.2 Where the clone runs, and why
+
+The app reads the template on the host side, not in the machine. Reasons:
+
+- The page needs the preview before the machine exists.
+- A deploy key must not go into the machine. The agent in the machine is
+  not trusted with secrets.
+- The egress allowlist of a new machine is empty (section 10). The egress
+  proxy also passes only `CONNECT` for HTTPS, not SSH.
+
+The host side runs only git plumbing. It never checks out a tree and never
+runs code of the repository:
+
+- git runs with no system or global configuration, no hooks
+  (`core.hooksPath=/dev/null`), no submodules, no redirects, `fsck` of
+  each object, and only the protocol of the URL (`https` or `ssh`). A
+  `file://` URL or a local path is refused; only a test switch allows it.
+- The app resolves the host first and refuses a private address. It also
+  refuses each address in a network of the interfaces of the host, IPv4
+  and IPv6 (`/proc/net/route` and `/proc/net/if_inet6`). A home with
+  global IPv6 addresses has public addresses that are not the internet:
+  a template or a skill import must not reach a device of the home. git
+  then connects only to the checked address (`http.curloptResolve` for
+  HTTPS, `HostName` with `HostKeyAlias` for SSH).
+- The whole check, and the whole build, has one time limit (120 s). The
+  fetch has a size limit (256 MiB). The tree has a limit of 20,000 files
+  and 128 MiB.
+- Each git command has a memory limit (`RLIMIT_AS`, 1 GiB; a `/bin/sh`
+  `ulimit -v` sets it, so no Python code runs in the child) and small pack
+  windows. A delta bomb (a small pack that expands to a large blob) fails
+  with `too_large`. The app reads the output of git as a stream with a
+  byte limit for each command. It stops `ls-tree` at 20,001 records, so a
+  tree bomb (trees that repeat one subtree) never comes into memory. At a
+  limit, a cancel or a time-out, the app kills git and its children and
+  waits for them.
+- `git archive` makes the tar file from the commit. The app writes
+  `info/attributes` into the clone, so no `.gitattributes` of the
+  repository changes the tar (`export-ignore`, `export-subst`, line ends,
+  `ident`, filters). The tar holds exactly the blobs that the check
+  showed. The app reads the manifest with `git cat-file`.
+- At start, the app removes each clone folder that a killed app left in
+  the work folders (`machine-templates-git`, `skill-imports`). A clone
+  folder can hold a deploy key. The backup leaves out
+  `machine-templates-git`.
+
+SSH uses trust on first use (TOFU) for the host key: the first connection
+to a host keeps its key. The app keeps one known hosts file for all
+template hosts, `machine-templates-known_hosts` in the app data. A later
+connection with another key fails with `host_key_changed`: somebody can be
+between the app and the host. At the first connection the check returns
+the key fingerprint, and the page shows it, so the person can compare it
+with the fingerprint that the host publishes. To trust a new key, an
+administrator removes the old line from the file.
+
+The pinned commit does not prove the origin of the content. A commit ID
+names a tree, but a server that sits between the app and the host can
+serve its own commit at the first check. The host key and the HTTPS
+certificate protect the first check; the pinned commit then makes sure
+that the build gets the tree that the check showed.
+
+### 19.3 The pinned commit
+
+The check gives the commit of the branch or the tag. The create request
+names that commit. The app fetches the branch with depth 1. If the head
+moved, it fetches the commit by its ID. If the server no longer has the
+commit, the create fails with `template_moved` and makes no agent.
+
+### 19.4 What runs in the machine
+
+The app creates the machine stopped. It writes these files through the
+Incus file API before the first start. The outer shell refuses each other
+path, mode or content (`template_files.check_file`):
+
+- the tar file of the tree, mode 0600;
+- the env file with the setup path, the entry path and the commit;
+- a fixed apply script and a fixed oneshot unit `hagent-template.service`;
+- if the manifest names an agent: a unit `hagent-template-agent.service`
+  that runs it, and a drop-in that stops the default agent. Only one
+  program reads the inbox.
+
+At boot, the oneshot unit extracts the tree to `/srv/agent` and runs the
+setup script as root, in the machine. It writes a mark when the script
+succeeds. A failed script runs again at the next boot. So the setup
+script runs only inside the machine, with the egress rules of section 10.
+A setup script that downloads packages needs the hosts on the allowlist.
+
+The app deletes its copy of the tar file after the write. The table
+`machine_templates` keeps the URL, the commit and the state (`staged` or
+`applied`).
+
+### 19.5 The deploy key
+
+A private repository needs a deploy key: an SSH private key with read
+access. The person gives it once, at the check and at Create. The app:
+
+- stores it in the table `machine_template_keys`, apart from the
+  definition. It deletes the row when the machine has its files
+  (`applied`), and with the agent. A trigger on the soft delete of the
+  agent, and the foreign keys, delete the rows also when the machine
+  harness does not run;
+- never returns it from the API: the record shows only `deploy_key: true`;
+- removes it from each git error text before a log or an answer;
+- leaves it out of the export, and leaves out the work folder of the fetch;
+- never writes it into the machine or into `/hagent`.
+
+During a fetch the key is in a 0600 file in a temporary folder of the app
+data. The app deletes the folder after the fetch.
+
+### 19.6 Limits
+
+Each save of a definition (the create, an update and the `manage` tools)
+checks the daily budget against the budget of the machine type, and
+`machine.limits` against the machine settings (`limit_above_setting`). The outer shell clamps again
+when it applies the limits. Only a person sets `machine.limits`: a
+`manage` tool gets `person_only_field`.
+
+### 19.7 Skills
+
+A machine loads only installed skills (shared skills of the library). The
+setting `library_skills_default` of the machine type names the default
+skills. Its default is empty for the machine type, because the skills that
+the app ships are only for code agents. The page shows the default skills
+as chips; "Customise skills" shows the finder and a switch for each
+installed skill. The metadata writer puts each skill into
+`/hagent/skills/<name>/` (section 3.6).
+
+### 19.8 Known gaps
+
+- A template that runs its own agent must read the inbox itself. The
+  default agent stops while the template agent runs.
+- The setup script has no output in the UI. The journal of
+  `hagent-template.service` holds it (logs panel).
+- The page does not show the port list as port records before the first
+  start: the agent declares its ports through the channel (section 5.6).
+- The networks of the host come from the network namespace of the app.
+  When the app runs in a container with its own network (an HA app
+  without host network), the app sees only the networks of the container.
+  A global IPv6 network of the home is then not refused.

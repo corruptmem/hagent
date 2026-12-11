@@ -13,7 +13,7 @@ definition can validate its ``kind`` field against the registry.
 from __future__ import annotations
 
 import logging
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import Any, Protocol
@@ -99,7 +99,8 @@ class HarnessDescriptor:
     budget settings (``BUDGET_SETTINGS``) to each harness, so that no
     harness can leave them out. The settings area stores each one as
     ``<kind>.<name>``, and the Settings screen shows them on the pages of the
-    harness.
+    harness. ``setting_defaults`` gives a default of this harness that differs
+    from the default of the settings area.
 
     ``prerequisite`` is the check of an install for the harness. The app
     calls it once at start with its configuration
@@ -120,6 +121,10 @@ class HarnessDescriptor:
     commands: tuple[str, ...] = ()
     new_agent_order: int = 100
     settings: tuple[str, ...] = ()
+    # The defaults of harness settings that differ for this harness, by
+    # unscoped name (TASK-210.30). Each other setting takes the default of
+    # the settings area.
+    setting_defaults: Mapping[str, Any] = field(default_factory=dict)
     prerequisite: Callable[[Any], str | None] | None = field(
         default=None, compare=False, repr=False
     )
@@ -185,6 +190,8 @@ HARNESS_FIELDS = frozenset(
         "machine.notify_critical",
         # TASK-210.39: the egress allowlist of a machine agent.
         "machine.egress",
+        # TASK-210.30: the limits of the machine of a machine agent.
+        "machine.limits",
     }
 )
 

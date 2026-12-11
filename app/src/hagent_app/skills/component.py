@@ -9,14 +9,16 @@ running library. Before the start, the ``skill`` tools return
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Awaitable, Callable, Mapping, Sequence
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from aiohttp import web
 
 from hagent_app.http.errors import ApiError, json_response, read_json
 from hagent_app.http.events import ChangeEvents
-from hagent_app.skills.fetch import GitFetcher, HttpFetcher
+from hagent_app.skills.fetch import GitFetcher, HttpFetcher, remove_stale_folders
 from hagent_app.skills.github import GitHubClient
 from hagent_app.skills.service import Expected, Lineage, SkillLibrary, VisibleSkill
 from hagent_app.skills.store import Skill, SkillError, SkillInUseError, SkillVersion
@@ -79,7 +81,10 @@ class SkillsComponent:
 
     async def start(self, ctx: AppContext) -> None:
         """Create the library."""
-        git = self._git or GitFetcher(work_dir=ctx.config.data_dir / _IMPORTS_DIR)
+        work = Path(ctx.config.data_dir) / _IMPORTS_DIR
+        # A killed app can leave a clone folder behind (review I2).
+        await asyncio.to_thread(remove_stale_folders, work)
+        git = self._git or GitFetcher(work_dir=work)
         library = SkillLibrary(
             ctx.db,
             events=self._events,

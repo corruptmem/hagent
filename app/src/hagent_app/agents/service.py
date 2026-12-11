@@ -218,16 +218,24 @@ class AgentService:
         return await self._db.run(lambda c: store.get_agent(c, agent_id))
 
     async def create(
-        self, definition: AgentDefinition, *, parent_agent_id: str | None = None
+        self,
+        definition: AgentDefinition,
+        *,
+        parent_agent_id: str | None = None,
+        also: Callable[[sqlite3.Connection, str], None] | None = None,
     ) -> Agent:
         """Create an agent. A pipeline agent gets its private store.
 
         ``parent_agent_id`` creates a sub-agent of that agent (task-51.5).
+        ``also`` writes the rows of the caller in the same transaction
+        (``store.create_agent``).
         """
         definition = self._with_library(definition)
         self.check(definition)
         agent = await self._db.run(
-            lambda c: store.create_agent(c, definition, parent_agent_id=parent_agent_id)
+            lambda c: store.create_agent(
+                c, definition, parent_agent_id=parent_agent_id, also=also
+            )
         )
         self._publish("created", agent)
         return agent

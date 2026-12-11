@@ -119,6 +119,11 @@ class FakeIncus:
     output: Callable[[list[str]], tuple[AsyncIterator[bytes], int]] | None = None
     execs: list[dict[str, Any]] = field(default_factory=list)
     signals: list[str] = field(default_factory=list)
+    # The writes of the file API by instance and path: the type, the mode and
+    # the data (TASK-210.30). ``running_writes`` counts writes to a machine
+    # that runs.
+    files: dict[str, dict[str, tuple[str, str, bytes]]] = field(default_factory=dict)
+    running_writes: int = 0
 
     async def lifecycle(self, name: str, action: str, *, asked: bool = False) -> None:
         """Send a lifecycle event to each listener."""
@@ -240,7 +245,9 @@ def _app(fake: FakeIncus) -> web.Application:  # noqa: PLR0915 - one fake API
         request: web.Request,
         handler: Callable[[web.Request], Awaitable[web.StreamResponse]],
     ) -> web.StreamResponse:
-        body: dict[str, Any] = await request.json() if request.can_read_body else {}
+        # The file API takes the bytes of a file, not JSON (TASK-210.30).
+        is_json = request.can_read_body and not request.path.endswith("/files")
+        body: dict[str, Any] = await request.json() if is_json else {}
         fake.requests.append((request.method, request.path, body))
         request[BODY] = body
         return await handler(request)
@@ -563,7 +570,25 @@ def _app(fake: FakeIncus) -> web.Application:  # noqa: PLR0915 - one fake API
                 fake.signals.append(message.data)
         return ws
 
+    async def write_file(request: web.Request) -> web.Response:
+        found = find(request)
+        if found is None:
+            return _error(404, "Instance not found")
+        name = request.match_info["name"]
+        if fake.live.get(name, {}).get("status") == "Running" or (
+            found.get("status") == "Running"
+        ):
+            fake.running_writes += 1
+        data = await request.read()
+        fake.files.setdefault(name, {})[request.query["path"]] = (
+            request.headers["X-Incus-type"],
+            request.headers["X-Incus-mode"],
+            data,
+        )
+        return _sync({})
+
     app = web.Application(middlewares=[record])
+    app.router.add_post("/1.0/instances/{name}/files", write_file)
     app.router.add_get("/1.0/events", events)
     app.router.add_get("/1.0/metrics", metrics)
     app.router.add_post("/1.0/instances/{name}/exec", execute)

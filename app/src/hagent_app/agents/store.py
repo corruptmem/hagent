@@ -11,7 +11,7 @@ import json
 import re
 import sqlite3
 import uuid
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from datetime import UTC, datetime
 from typing import Any
 
@@ -583,8 +583,13 @@ def create_agent(  # noqa: PLR0913 - keyword-only options
     source: tuple[str, int] | None = None,
     replace_store: str | None = None,
     parent_agent_id: str | None = None,
+    also: Callable[[sqlite3.Connection, str], None] | None = None,
 ) -> Agent:
     """Create an agent, its private store and version 1.
+
+    ``also`` writes the rows of a caller in the same transaction, with the
+    ID of the new agent: the template of a machine agent (TASK-210.30). Its
+    error rolls the create back.
 
     A code agent gets no private store: ``knowledge/`` in its tree replaces
     it (design-code-first section 18). ``replace_store`` (the private store
@@ -638,6 +643,8 @@ def create_agent(  # noqa: PLR0913 - keyword-only options
         if parent_agent_id is not None:
             _check_bounds(conn, parent_agent_id, definition, store_id)
         _insert_version(conn, agent_id, 1, definition, change, now, source)
+        if also is not None:
+            also(conn, agent_id)
     return get_agent(conn, agent_id)
 
 

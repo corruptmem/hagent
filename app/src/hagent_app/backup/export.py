@@ -94,6 +94,9 @@ EXPORT_DIR = "exports"
 # The prefix of the provider API keys in ``app_settings``
 # (``hagent_app.settings.service``).
 KEY_PREFIX = "api_key."
+# The table of the deploy keys of machine templates (TASK-210.30). The name
+# is text here: a shared module does not import a harness package.
+TEMPLATE_KEYS = "machine_template_keys"
 # The export ends with an error when the pause of the git writes is this
 # close to its end (``PAUSE_MAX_SECONDS``): the app could then commit
 # during the copy of the repositories.
@@ -119,6 +122,8 @@ LEFT_OUT: Mapping[str, str] = {
     "host and the provider API keys",
     EXPORT_DIR: "earlier export files",
     "skill-imports": "the work folder of the skill imports; the app fetches again",
+    "machine-templates-git": "the work folder of the template fetches of new "
+    "machine agents (TASK-210.30); it can hold a deploy key during a fetch",
     "sandbox-probe": "a work folder of the sandbox check",
     "sandbox-rules": "a work folder of the sandbox",
 }
@@ -302,7 +307,8 @@ def _write_tar(
 
 
 def _drop_keys(database: Path) -> None:
-    """Remove the provider API keys from the copy, and their bytes."""
+    """Remove the provider API keys and the deploy keys of the machine
+    templates (TASK-210.30) from the copy, and their bytes."""
     conn = sqlite3.connect(database, autocommit=True)
     try:
         conn.execute("PRAGMA secure_delete = ON")
@@ -310,6 +316,12 @@ def _drop_keys(database: Path) -> None:
             "DELETE FROM app_settings WHERE substr(key, 1, ?) = ?",
             (len(KEY_PREFIX), KEY_PREFIX),
         )
+        found = conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?",
+            (TEMPLATE_KEYS,),
+        ).fetchone()
+        if found is not None:
+            conn.execute(f"DELETE FROM {TEMPLATE_KEYS}")  # noqa: S608 - a constant
         conn.execute("VACUUM")
     finally:
         conn.close()

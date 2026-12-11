@@ -3,7 +3,7 @@ import { Link, useNavigate } from "@tanstack/react-router";
 import { useState, type ReactNode } from "react";
 import { ApiError, api } from "../api/client";
 import { defaultsQuery, keys } from "../api/queries";
-import type { AgentDefinition, AgentKind } from "../api/types";
+import type { Agent, AgentDefinition, AgentKind } from "../api/types";
 import { ErrorMessage } from "../components/ErrorMessage";
 import { Loading } from "../components/ui";
 import { issuePath } from "../definition";
@@ -16,20 +16,33 @@ import "../screens/definition/definition.css";
  * (`children`), Cancel and Create agent, and an optional `aside` beside
  * the card (below it on a phone). The definition is the defaults with the
  * name, the kind and the `fields` of the harness. The frame knows no
- * kind: each harness gives its own fields.
+ * kind: each harness gives its own fields. A harness with its own create
+ * route gives `submit` (TASK-210.30).
  */
 export function NewAgentForm({
   kind,
   fields,
   aside,
   children,
+  createLabel = NEW_AGENT_TEXT.create,
+  submit = api.createAgent,
+  blocked = false,
+  namePlaceholder = NEW_AGENT_TEXT.namePlaceholder,
 }: {
   kind: AgentKind;
-  /** The definition fields that the harness sets from its controls. */
-  fields: () => Partial<AgentDefinition>;
+  /** The definition fields that the harness sets from its controls. It
+   * gets the defaults, for a field that changes part of an object. */
+  fields: (defaults: AgentDefinition) => Partial<AgentDefinition>;
   /** A box beside the form, for example the brief guide. */
   aside?: ReactNode;
   children?: ReactNode;
+  /** The text of the create button. */
+  createLabel?: string;
+  /** Creates the agent from the definition. */
+  submit?: (definition: AgentDefinition) => Promise<Agent>;
+  /** True while a field of the harness is not ready: Create is off. */
+  blocked?: boolean;
+  namePlaceholder?: string;
 }) {
   const defaults = useQuery(defaultsQuery());
   const client = useQueryClient();
@@ -38,11 +51,12 @@ export function NewAgentForm({
   const create = useMutation({
     mutationFn: () => {
       if (!defaults.data) throw new Error("The defaults did not load.");
-      return api.createAgent({
-        ...defaults.data.definition,
+      const base = defaults.data.definition;
+      return submit({
+        ...base,
         name: name.trim(),
         kind,
-        ...fields(),
+        ...fields(base),
       });
     },
     onSuccess: async (agent) => {
@@ -74,7 +88,7 @@ export function NewAgentForm({
           <input
             type="text"
             data-path="name"
-            placeholder={NEW_AGENT_TEXT.namePlaceholder}
+            placeholder={namePlaceholder}
             value={name}
             onChange={(e) => {
               setName(e.target.value);
@@ -89,10 +103,10 @@ export function NewAgentForm({
           <button
             type="submit"
             className="primary"
-            disabled={!name.trim() || create.isPending}
+            disabled={!name.trim() || blocked || create.isPending}
             aria-busy={create.isPending}
           >
-            {NEW_AGENT_TEXT.create}
+            {createLabel}
           </button>
         </div>
         {issues.length ? (
