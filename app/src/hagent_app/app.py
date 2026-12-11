@@ -148,6 +148,9 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
     from hagent_app.machine.decisions import (  # noqa: PLC0415 - import cycle
         RequestDecisions,
     )
+    from hagent_app.machine.subscriptions_api import (  # noqa: PLC0415 - import cycle
+        SubscriptionsApi,
+    )
     from hagent_app.machine.trace_api import (  # noqa: PLC0415 - import cycle
         MachineTraceApi,
     )
@@ -494,6 +497,13 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
     code.scheduler = scheduler
     scheduler.conversation = code.wake_trigger
     tools.calls = scheduler.calls
+    # The /subscriptions panel of a machine agent (TASK-210.28): its
+    # triggers, and the switch that pauses one.
+    http.add_routes(
+        SubscriptionsApi(
+            machine.db_parts, lambda: scheduler.state_store, scheduler.next_due
+        ).routes()
+    )
     # The agent-owned pipeline (task-51.1): its routes, and the service of
     # the self pipeline tools. It shows the live triggers of the scheduler.
     pipeline = PipelineComponent(http.events)

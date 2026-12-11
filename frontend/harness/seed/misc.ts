@@ -948,6 +948,7 @@ export const SETTINGS: SettingsResponse = {
   settings: {
     ...stored({}),
     "code.daily_budget_usd": 8,
+    "machine.allowed_models": ["openai/*", "anthropic/claude-haiku-*"],
     "code.allowed_models": [
       "openai/gpt-6-*",
       "openrouter/anthropic/claude-*",
@@ -1183,6 +1184,9 @@ const ENTITIES: [string, string, string][] = [
   ["lock.back_door", "Back door", "locked"],
   ["cover.garage", "Garage door", "closed"],
   ["binary_sensor.window_landing", "Landing window", "off"],
+  ["sun.sun", "Sun", "above_horizon"],
+  ["sensor.boiler_pressure", "Boiler pressure", "1.4"],
+  ["input_boolean.guest_mode", "Guest mode", "off"],
 ];
 
 export const CATALOG: Catalog = {

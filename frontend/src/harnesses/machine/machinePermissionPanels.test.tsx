@@ -1,0 +1,498 @@
+/**
+ * TASK-210.28: the /permissions, /subscriptions and /outputs panels of a
+ * machine agent.
+ */
+import { screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type { MachineSubscription } from "../../api/machinePermissions";
+import type { ManagedDevice, OutputState } from "../../api/outputs";
+import type { Agent, AgentDefinition } from "../../api/types";
+import { AGENT_ID, fakeApi, makeAgent, type Call } from "../../test/fakeApi";
+import { renderApp } from "../../test/render";
+import { cronText } from "./subscriptionText";
+
+const BASE = `/api/agents/${AGENT_ID}`;
+const PEER = "d".repeat(32);
+Element.prototype.scrollIntoView = () => undefined;
+
+const EMPTY = {
+  all: false,
+  entities: [],
+  devices: [],
+  areas: [],
+  floors: [],
+  labels: [],
+  domains: [],
+};
+
+function machine(change: Partial<AgentDefinition> = {}): Agent {
+  const agent = makeAgent();
+  return {
+    ...agent,
+    definition: {
+      ...agent.definition,
+      kind: "machine",
+      machine: { notify_critical: false, egress: ["github.com:443"] },
+      tools: {
+        ...agent.definition.tools,
+        ha: {
+          level: "control",
+          scope: { ...EMPTY, entities: ["light.hall"] },
+          services: [],
+        },
+      },
+      inputs: { entities: ["sun.sun"], devices: [] },
+      peers: { ...agent.definition.peers, send_to: [], accept_from: [] },
+      ...change,
+    },
+  };
+}
+
+/** The fake API. A save of the agent gives the saved definition back with
+ * the next version. */
+function app(agent: Agent, bodies: Record<string, unknown> = {}) {
+  let current = agent;
+  const found: Record<string, unknown> = {
+    [`${BASE}/machine/chat`]: {
+      agent_id: AGENT_ID,
+      next_cursor: null,
+      entries: [],
+    },
+    [`${BASE}/machine/requests`]: { requests: [] },
+    [`${BASE}/machine/problems`]: { problems: [], waiting: 0 },
+    [`${BASE}/machine/options`]: { options: [], version: 0 },
+    [`${BASE}/pins`]: { agent_id: AGENT_ID, pins: [] },
+    "/api/agents": {
+      agents: [
+        { ...agent, definition: undefined },
+        { ...agent, id: PEER, name: "Heating", definition: undefined },
+      ],
+    },
+    "/api/settings": {
+      keys: {},
+      settings: { "machine.allowed_models": ["openai/*"] },
+      defaults: {},
+      scopes: [],
+      built_in_decision_models: [],
+    },
+    "/api/ha/catalog": {
+      stale: false,
+      entities: [
+        {
+          entity_id: "lock.front_door",
+          name: "Front door",
+          domain: "lock",
+          state: "locked",
+          device_id: null,
+          area_id: null,
+          labels: [],
+          disabled: false,
+        },
+      ],
+      devices: [],
+      areas: [],
+      floors: [],
+      labels: [],
+      domains: ["light", "lock"],
+      services: [],
+    },
+    ...bodies,
+  };
+  const api = fakeApi((call: Call) => {
+    const [path = ""] = call.path.split("?");
+    if (call.method === "PUT" && path === BASE) {
+      const body = call.body as { definition: AgentDefinition };
+      current = {
+        ...current,
+        definition: body.definition,
+        version: current.version + 1,
+      };
+      return { status: 200, body: current };
+    }
+    if (call.method !== "GET") return { status: 200, body: {} };
+    if (path === BASE) return { status: 200, body: current };
+    const body = found[path];
+    return body === undefined ? undefined : { status: 200, body };
+  });
+  const saves = () =>
+    api.calls
+      .filter((c) => c.method === "PUT" && c.path === BASE)
+      .map(
+        (c) => c.body as { definition: AgentDefinition; base_version: number },
+      );
+  return { ...api, saves };
+}
+
+const open = async (view: string, name: string) => {
+  renderApp(`/agents/${AGENT_ID}/chat?view=${view}`);
+  const panel = await screen.findByRole("dialog", { name });
+  return within(panel);
+};
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
+
+describe("/permissions (TASK-210.28)", () => {
+  it("switches an entity to Control with one save of the definition", async () => {
+    const { saves } = app(machine());
+    const panel = await open("permissions", "Permissions");
+    const sun = within(
+      await panel.findByRole("group", { name: "Access to sun.sun" }),
+    );
+    expect(sun.getByRole("button", { name: "Read" })).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+    await userEvent.click(sun.getByRole("button", { name: "Control" }));
+    await waitFor(() => {
+      expect(saves()).toHaveLength(1);
+    });
+    const [save] = saves();
+    expect(save?.base_version).toBe(2);
+    expect(save?.definition.tools.ha.scope.entities).toEqual([
+      "light.hall",
+      "sun.sun",
+    ]);
+    expect(save?.definition.inputs.entities).toEqual([]);
+    // The other fields stay.
+    expect(save?.definition.machine.egress).toEqual(["github.com:443"]);
+  });
+
+  it("shows why a change would give too much, and saves nothing", async () => {
+    const { saves } = app(
+      machine({
+        tools: {
+          ...makeAgent().definition.tools,
+          ha: {
+            level: "read",
+            scope: { ...EMPTY, entities: ["sun.sun"], domains: ["person"] },
+            services: [],
+          },
+        },
+        inputs: { entities: [], devices: [] },
+      }),
+    );
+    const panel = await open("permissions", "Permissions");
+    const sun = within(
+      await panel.findByRole("group", { name: "Access to sun.sun" }),
+    );
+    await userEvent.click(sun.getByRole("button", { name: "Control" }));
+    expect(await panel.findByRole("alert")).toHaveTextContent(
+      "Control of sun.sun would also give Control of person",
+    );
+    expect(saves()).toEqual([]);
+  });
+
+  it("adds an entity with Read, and removes one", async () => {
+    const { saves } = app(machine());
+    const panel = await open("permissions", "Permissions");
+    await userEvent.click(
+      await panel.findByRole("button", { name: /Add an entity or domain/ }),
+    );
+    await userEvent.type(
+      panel.getByRole("combobox", { name: "Entity ID or domain" }),
+      "lock.front_door",
+    );
+    await userEvent.click(panel.getByRole("button", { name: "Add" }));
+    await waitFor(() => {
+      expect(saves()).toHaveLength(1);
+    });
+    expect(saves()[0]?.definition.inputs.entities).toEqual([
+      "sun.sun",
+      "lock.front_door",
+    ]);
+    await userEvent.click(
+      await panel.findByRole("button", { name: "Remove sun.sun" }),
+    );
+    await waitFor(() => {
+      expect(saves()).toHaveLength(2);
+    });
+    expect(saves()[1]?.definition.inputs.entities).toEqual(["lock.front_door"]);
+    expect(saves()[1]?.base_version).toBe(3);
+  });
+
+  it("allows and removes a host", async () => {
+    const { saves } = app(machine());
+    const panel = await open("permissions", "Permissions");
+    await userEvent.click(
+      await panel.findByRole("button", { name: "Remove github.com:443" }),
+    );
+    await waitFor(() => {
+      expect(saves()).toHaveLength(1);
+    });
+    expect(saves()[0]?.definition.machine.egress).toEqual([]);
+    expect(
+      await panel.findByText("The machine can reach no host."),
+    ).toBeVisible();
+    await userEvent.click(panel.getByRole("button", { name: /Allow a host/ }));
+    await userEvent.type(
+      panel.getByRole("textbox", { name: "Host and port" }),
+      "pypi.org:443",
+    );
+    await userEvent.click(panel.getByRole("button", { name: "Allow" }));
+    await waitFor(() => {
+      expect(saves()).toHaveLength(2);
+    });
+    expect(saves()[1]?.definition.machine.egress).toEqual(["pypi.org:443"]);
+  });
+
+  it("shows the allowed models of the type with no edit, and edits peers", async () => {
+    const { saves } = app(machine());
+    const panel = await open("permissions", "Permissions");
+    const models = within(
+      await panel.findByRole("generic", { name: "Allowed models" }),
+    );
+    expect(models.getByText("openai/*")).toBeVisible();
+    expect(
+      panel.getByRole("link", { name: "Machine agent settings" }),
+    ).toHaveAttribute("href", "/settings/machine/models");
+    await userEvent.click(
+      panel.getByRole("button", { name: "Edit accepts from" }),
+    );
+    await userEvent.click(
+      await panel.findByRole("checkbox", { name: "Heating" }),
+    );
+    await userEvent.click(panel.getByRole("button", { name: "Save" }));
+    await waitFor(() => {
+      expect(saves()).toHaveLength(1);
+    });
+    expect(saves()[0]?.definition.peers.accept_from).toEqual([PEER]);
+    expect(saves()[0]?.definition.peers.send_to).toEqual([]);
+  });
+
+  it("changes nothing at the level admin", async () => {
+    app(
+      machine({
+        tools: {
+          ...makeAgent().definition.tools,
+          ha: { level: "admin", scope: EMPTY, services: [] },
+        },
+      }),
+    );
+    const panel = await open("permissions", "Permissions");
+    expect(await panel.findByText("All entities")).toBeVisible();
+    expect(
+      panel.queryByRole("button", { name: /Add an entity/ }),
+    ).not.toBeInTheDocument();
+    expect(
+      panel.queryByRole("button", { name: "Remove All entities" }),
+    ).not.toBeInTheDocument();
+  });
+});
+
+const sub = (
+  id: string,
+  change: Partial<MachineSubscription> = {},
+): MachineSubscription => ({
+  id,
+  enabled: true,
+  trigger: {
+    id,
+    item_id: id,
+    type: "event",
+    deliver: "code",
+    entity_ids: ["binary_sensor.front_door"],
+  },
+  last_at: new Date(Date.now() - 3_600_000).toISOString(),
+  count_24h: 3,
+  next_due_at: null,
+  ...change,
+});
+
+describe("/subscriptions (TASK-210.28)", () => {
+  it("shows each trigger and pauses one", async () => {
+    const { calls } = app(machine(), {
+      [`${BASE}/machine/subscriptions`]: {
+        items: [
+          sub("door"),
+          sub("daily", {
+            enabled: false,
+            trigger: {
+              id: "daily",
+              item_id: "daily",
+              type: "time",
+              deliver: "code",
+              every_seconds: 3600,
+            },
+            count_24h: 0,
+          }),
+        ],
+      },
+    });
+    const panel = await open("subscriptions", "Subscriptions");
+    const rows = within(
+      await panel.findByRole("list", { name: "Subscriptions" }),
+    ).getAllByRole("listitem");
+    expect(rows[0]).toHaveTextContent(
+      /Home Assistant state.*binary_sensor\.front_door changes.*last .* · 3 in 24 h/,
+    );
+    expect(rows[1]).toHaveTextContent(/Schedule.*every 1 h.*Paused/);
+    const door = within(rows[0] as HTMLElement).getByRole("switch");
+    expect(door).toBeChecked();
+    await userEvent.click(door);
+    await waitFor(() => {
+      expect(
+        calls.find(
+          (c) =>
+            c.method === "PUT" &&
+            c.path === `${BASE}/machine/subscriptions/door/enabled`,
+        )?.body,
+      ).toEqual({ enabled: false });
+    });
+  });
+
+  it("says why a trigger got no event, and what to do (TASK-233)", async () => {
+    const denied = (detail: string, entity: string | null) => ({
+      event_type: entity ? "state_changed" : "test_event",
+      entity_id: entity,
+      origin: "external",
+      received_at: new Date(Date.now() - 60_000).toISOString(),
+      outcome: "denied",
+      detail,
+      invocation_id: null,
+    });
+    app(machine(), {
+      [`${BASE}/machine/subscriptions`]: {
+        items: [
+          sub("ha", {
+            last_event: denied("ha_refused: not allowed\u202e for you", null),
+          }),
+          sub("scope", {
+            last_event: denied("out_of_scope", "light.test_lamp"),
+          }),
+          sub("registry", {
+            last_event: denied("registry_unavailable", "light.test_lamp"),
+          }),
+          // A paused trigger gets no event: no old reason shows.
+          sub("off", {
+            enabled: false,
+            last_event: denied("out_of_scope", "light.test_lamp"),
+          }),
+        ],
+      },
+    });
+    const panel = await open("subscriptions", "Subscriptions");
+    const [ha, scope, registry, off] = within(
+      await panel.findByRole("list", { name: "Subscriptions" }),
+    ).getAllByRole("listitem");
+    expect(ha).toHaveTextContent(
+      "Home Assistant refused the event type test_event",
+    );
+    expect(ha).toHaveTextContent("Reason: not allowed⟨U+202E⟩ for you");
+    expect(ha).toHaveTextContent("Ask the agent to use another event type.");
+    expect(scope).toHaveTextContent(
+      "The scope of the agent does not permit this event (light.test_lamp)",
+    );
+    expect(scope).toHaveTextContent("Give the agent more Home Assistant scope");
+    expect(registry).toHaveTextContent("The app could not check the scope");
+    expect(off).not.toHaveTextContent("scope");
+  });
+
+  it("reads a simple cron text", () => {
+    expect(cronText("0 6 * * *")).toBe("Every day at 06:00");
+    expect(cronText("15 * * * *")).toBe("Every hour at :15");
+    expect(cronText("0 6 * * 1-5")).toBe("cron 0 6 * * 1-5");
+  });
+
+  it("says when no trigger wakes the agent", async () => {
+    app(machine(), { [`${BASE}/machine/subscriptions`]: { items: [] } });
+    const panel = await open("subscriptions", "Subscriptions");
+    expect(await panel.findByText(/No trigger wakes this agent/)).toBeVisible();
+  });
+});
+
+function output(
+  key: string,
+  device: string | null,
+  value: string | number | boolean,
+): OutputState {
+  const at = new Date(Date.now() - 600_000).toISOString();
+  const write = {
+    id: 1,
+    key,
+    invocation_id: null,
+    written_at: at,
+    value,
+    shadow: false,
+    changed: true,
+  };
+  return {
+    id: key,
+    agent_id: AGENT_ID,
+    key,
+    name: `Name ${key}`,
+    platform: "sensor",
+    spec: device ? { device } : {},
+    value,
+    value_at: at,
+    last_confirmed: at,
+    unique_id: key,
+    created_at: at,
+    updated_at: at,
+    required: false,
+    stale_after_seconds: null,
+    last_live: write,
+    last_shadow: null,
+    mode: "live",
+    last: write,
+    changed_at: at,
+    freshness: null,
+    entity_id: `sensor.watch_${key}`,
+  };
+}
+
+const device = (key: string, name: string): ManagedDevice => ({
+  id: key,
+  key,
+  name,
+  spec: { key, name, suggested_area: "Hall" },
+  identifier: `x_device_${key}`,
+});
+
+describe("/outputs (TASK-210.28)", () => {
+  it("groups the outputs by device, then the entities with no device", async () => {
+    app(machine({ outputs: ["lock.front_door"] }), {
+      [`${BASE}/outputs`]: {
+        items: [
+          output("people", "presence", 2),
+          output("someone", "presence", true),
+          output("elevation", null, 14.2),
+          output("pressure", "boiler", 1.4),
+          // A device that the list lacks: the output has no device.
+          output("lost", "gone", "x"),
+        ],
+        devices: [device("presence", "Presence"), device("boiler", "Boiler")],
+      },
+    });
+    const panel = await open("outputs", "Outputs");
+    const presence = within(
+      await panel.findByRole("region", { name: "Presence" }),
+    );
+    expect(presence.getByText("Device · Hall · 2 entities")).toBeVisible();
+    expect(
+      presence.getAllByRole("button").map((b) => b.getAttribute("aria-label")),
+    ).toEqual([
+      "Name people: show the history",
+      "Name someone: show the history",
+    ]);
+    expect(presence.getByText("sensor.watch_people")).toBeVisible();
+    expect(presence.getByText("on")).toBeVisible();
+    const boiler = within(panel.getByRole("region", { name: "Boiler" }));
+    expect(boiler.getAllByRole("listitem")).toHaveLength(1);
+    const loose = within(
+      panel.getByRole("list", { name: "Entities without a device" }),
+    );
+    const rows = loose.getAllByRole("listitem");
+    expect(rows.map((r) => r.querySelector("code")?.textContent)).toEqual([
+      "sensor.watch_elevation",
+      "sensor.watch_lost",
+      "lock.front_door",
+    ]);
+    expect(await loose.findByText("locked")).toBeVisible();
+    // The regions come before the list with no device.
+    const regions = panel.getAllByRole("region").map((r) => r.ariaLabel);
+    expect(regions).toEqual(["Boiler", "Presence"]);
+  });
+});

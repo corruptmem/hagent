@@ -24,6 +24,8 @@ import type {
   MachineState,
   MachineStateRecord,
 } from "../../src/api/machineState";
+import type { MachineSubscription } from "../../src/api/machinePermissions";
+import type { ManagedDevice, OutputState } from "../../src/api/outputs";
 import type { Pin } from "../../src/api/pins";
 import type { UsageWeek } from "../../src/api/usage";
 import type { MachineVersions } from "../../src/harnesses/machine/MachineVersions";
@@ -1003,6 +1005,8 @@ export function machineAnswer(
         used_bytes: 20_480,
         limit_bytes: 50_000_000,
       };
+    case "subscriptions":
+      return { items: SUBSCRIPTIONS };
     case "logs":
       return machineLog(query);
     case "fs":
@@ -1028,5 +1032,178 @@ export function machinePool(fault: boolean): MachinePool {
           },
         ]
       : [],
+  };
+}
+
+/** The triggers of the /subscriptions panel (TASK-210.28). */
+const SUBSCRIPTIONS: MachineSubscription[] = [
+  {
+    id: "trig-door",
+    enabled: true,
+    trigger: {
+      id: "trig-door",
+      item_id: "trig-door",
+      type: "event",
+      deliver: "code",
+      entity_ids: ["binary_sensor.front_door"],
+      debounce_seconds: 5,
+    },
+    last_at: ago(2 * HOUR),
+    count_24h: 4,
+    next_due_at: null,
+  },
+  {
+    id: "trig-daily",
+    enabled: true,
+    trigger: {
+      id: "trig-daily",
+      item_id: "trig-daily",
+      type: "time",
+      deliver: "code",
+      cron: "0 6 * * *",
+      note: "Daily check",
+    },
+    last_at: ago(30 * HOUR),
+    count_24h: 1,
+    next_due_at: ago(-18 * HOUR),
+  },
+  {
+    id: "trig-boiler",
+    enabled: true,
+    trigger: {
+      id: "trig-boiler",
+      item_id: "trig-boiler",
+      type: "event",
+      deliver: "code",
+      entity_ids: ["sensor.boiler_pressure", "sensor.boiler_flow"],
+    },
+    last_at: ago(HOUR),
+    count_24h: 2,
+    next_due_at: null,
+  },
+  {
+    id: "trig-hourly",
+    enabled: false,
+    trigger: {
+      id: "trig-hourly",
+      item_id: "trig-hourly",
+      type: "time",
+      deliver: "code",
+      every_seconds: 3600,
+    },
+    last_at: ago(3 * DAY),
+    count_24h: 0,
+    next_due_at: null,
+  },
+];
+
+function output(
+  key: string,
+  name: string,
+  platform: "sensor" | "binary_sensor",
+  value: string | number | boolean,
+  device: string | null,
+  age: number,
+  unit?: string,
+): OutputState {
+  const at = ago(age);
+  const write = {
+    id: 1,
+    key,
+    invocation_id: null,
+    written_at: at,
+    value,
+    shadow: false,
+    changed: true,
+  };
+  return {
+    id: hexId(0xe001, key.length),
+    agent_id: MACHINE,
+    key,
+    name,
+    platform,
+    spec: { name, ...(device ? { device } : {}), ...(unit ? { unit } : {}) },
+    value,
+    value_at: at,
+    last_confirmed: at,
+    unique_id: `hagent_${MACHINE.slice(0, 8)}_${key}`,
+    created_at: ago(5 * DAY),
+    updated_at: at,
+    required: false,
+    stale_after_seconds: null,
+    last_live: write,
+    last_shadow: null,
+    mode: "live",
+    last: write,
+    changed_at: at,
+    freshness: null,
+    entity_id: `${platform}.house_watch_${key}`,
+  };
+}
+
+function device(key: string, name: string, area: string): ManagedDevice {
+  return {
+    id: hexId(0xe101, key.length),
+    key,
+    name,
+    spec: { key, name, suggested_area: area },
+    identifier: `${MACHINE}_device_${key}`,
+  };
+}
+
+/** The outputs of the /outputs panel (TASK-210.28): two devices and one
+ * output without a device. */
+export function machineOutputs(): {
+  items: OutputState[];
+  devices: ManagedDevice[];
+} {
+  return {
+    items: [
+      output(
+        "someone_home",
+        "Someone home",
+        "binary_sensor",
+        true,
+        "presence",
+        40 * MINUTE,
+      ),
+      output(
+        "people_home",
+        "People home",
+        "sensor",
+        2,
+        "presence",
+        40 * MINUTE,
+      ),
+      output(
+        "boiler_low",
+        "Boiler pressure low",
+        "binary_sensor",
+        false,
+        "boiler",
+        3 * HOUR,
+      ),
+      output(
+        "boiler_trend",
+        "Pressure trend",
+        "sensor",
+        "falling",
+        "boiler",
+        3 * HOUR,
+      ),
+      output(
+        "sun_elevation",
+        "Sun elevation",
+        "sensor",
+        14.2,
+        null,
+        10 * MINUTE,
+        "°",
+      ),
+    ],
+    devices: [
+      device("presence", "Presence", "Home"),
+      device("boiler", "Boiler watch", "Utility room"),
+    ],
   };
 }

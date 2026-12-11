@@ -396,6 +396,12 @@ class MachineComponent:
             web.get("/api/machine/pool", self._pool_route),
         ]
 
+    def db_parts(self) -> tuple[Database, AgentReader] | None:
+        """The database and the agent reader, while the harness runs."""
+        if self._db is None or self._reader is None:
+            return None
+        return self._db, self._reader
+
     def _version_parts(self) -> tuple[AgentReader, MachineVersions] | None:
         if self._reader is None or self.versions is None:
             return None

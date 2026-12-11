@@ -68,7 +68,7 @@ export const PANELS: readonly PanelSpec[] = [
   {
     name: "permissions",
     title: "Permissions",
-    hint: "Home Assistant, model and tools",
+    hint: "Home Assistant, models, peer agents",
     icon: "M12 3l7 3v6c0 4.5-3 7.5-7 9-4-1.5-7-4.5-7-9V6z",
     content: load(() => import("./PermissionsPanel")),
   },

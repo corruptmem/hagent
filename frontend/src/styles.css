@@ -8574,6 +8574,409 @@ button.ghost.machine-skill-bin {
   margin: 0;
 }
 
+/* The /permissions, /subscriptions and /outputs panels (TASK-210.28). */
+.machine-permissions,
+.machine-subscriptions,
+.machine-outputs {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 6px;
+}
+
+.machine-permissions-section > header {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.machine-permissions-section > header > :not(h3) {
+  font-size: 12px;
+}
+
+.machine-permissions-section:first-of-type .machine-previous {
+  margin-top: 4px;
+}
+
+.machine-permission-link {
+  color: var(--hg-color-primary-text);
+}
+
+.machine-permissions-error {
+  margin: 0;
+  padding: 8px 12px;
+  border-radius: var(--hg-radius-m);
+  background: var(--hg-color-warning-tint);
+  color: var(--hg-color-warning-text);
+  font-size: 13px;
+}
+
+.machine-permission-rows {
+  margin: 0 0 8px;
+  padding: 0;
+  list-style: none;
+}
+
+.machine-permission-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 46px;
+  padding: 6px 0;
+  border-bottom: 1px solid var(--hg-color-divider);
+  font-size: 13px;
+}
+
+.machine-permission-row[aria-busy="true"] {
+  opacity: 0.6;
+}
+
+.machine-permission-name {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.machine-permission-rows code {
+  padding: 0;
+  background: none;
+  font-size: 13px;
+}
+
+.machine-permission-kind {
+  margin-right: 6px;
+  color: var(--hg-color-text-muted);
+  font-size: 11px;
+}
+
+/* The Read and Control switch: two buttons in one frame. */
+.machine-access {
+  display: inline-flex;
+  flex: none;
+  padding: 2px;
+  border: 1px solid var(--hg-color-border);
+  border-radius: var(--hg-radius-s);
+  background: var(--hg-color-surface-sunken);
+}
+
+.machine-access > button {
+  min-height: 26px;
+  padding: 0 9px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--hg-color-text-muted);
+  font-size: 11px;
+}
+
+.machine-access > button[aria-pressed="true"][data-access="read"] {
+  background: var(--hg-color-primary-tint-strong);
+  color: var(--hg-color-text);
+}
+
+.machine-access > button[aria-pressed="true"][data-access="control"] {
+  background: var(--hg-color-warning-tint);
+  color: var(--hg-color-warning-text);
+}
+
+.machine-access-fixed {
+  min-width: 58px;
+  padding: 4px 9px;
+  justify-content: center;
+  color: var(--hg-color-text-muted);
+  font-size: 11px;
+}
+
+button.machine-permission-add {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  justify-self: start;
+  margin: 4px 0 8px;
+}
+
+.machine-permission-form {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin: 4px 0 8px;
+}
+
+.machine-permission-form > input {
+  flex: 1 1 180px;
+  min-width: 0;
+}
+
+.machine-permission-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  min-height: 46px;
+  padding: 6px 0;
+  border-bottom: 1px solid var(--hg-color-divider);
+  font-size: 13px;
+}
+
+.machine-permission-label {
+  min-width: 92px;
+  color: var(--hg-color-text-muted);
+}
+
+.machine-chips {
+  display: flex;
+  flex: 1;
+  flex-wrap: wrap;
+  justify-content: flex-start;
+  gap: 6px;
+  min-width: 0;
+}
+
+.machine-chip {
+  padding: 2px 8px;
+  border: 1px solid var(--hg-color-border);
+  border-radius: var(--hg-radius-s);
+  background: var(--hg-color-surface-sunken);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.machine-chip-peer {
+  border-color: var(--hg-color-primary-tint-strong);
+  border-radius: var(--hg-radius-pill);
+  background: var(--hg-color-primary-tint);
+}
+
+.machine-peer-edit {
+  display: grid;
+  gap: 6px;
+  margin: 6px 0;
+  padding: 10px 12px;
+  border: 1px solid var(--hg-color-border);
+  border-radius: var(--hg-radius-m);
+  font-size: 13px;
+}
+
+.machine-peer-edit > label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.machine-permission-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.machine-permissions .machine-screen-model,
+.machine-permissions-section .chat-model {
+  margin-bottom: 4px;
+}
+
+/* /subscriptions: one row for each trigger. */
+.machine-subscription-rows {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.machine-subscription {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 12px 0;
+  border-bottom: 1px solid var(--hg-color-divider);
+}
+
+.machine-subscription-icon {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  border-radius: var(--hg-radius-s);
+  background: var(--hg-color-neutral-tint);
+  color: var(--hg-color-warning-text);
+}
+
+.machine-subscription-text {
+  display: grid;
+  flex: 1;
+  gap: 1px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.machine-subscription-kind,
+.machine-subscription-last,
+.machine-subscription-note {
+  color: var(--hg-color-text-muted);
+  font-size: 11px;
+}
+
+.machine-subscription-what {
+  font-size: 13px;
+}
+
+.machine-subscription-denied {
+  display: grid;
+  gap: 2px;
+  margin-top: 4px;
+  padding: 6px 10px;
+  border-radius: var(--hg-radius-s);
+  background: var(--hg-color-warning-tint);
+  color: var(--hg-color-warning-text);
+  font-size: 12px;
+}
+
+.machine-subscription-next {
+  color: var(--hg-color-text-muted);
+}
+
+.machine-subscription.is-off .machine-subscription-what {
+  color: var(--hg-color-text-muted);
+}
+
+.machine-subscription .switch {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  margin-top: 4px;
+}
+
+/* /outputs: a card for each device, then the entities with no device. */
+.machine-output-device {
+  margin-bottom: 8px;
+  padding: 12px 14px 4px;
+  border: 1px solid var(--hg-color-border);
+  border-radius: var(--hg-radius-card);
+  background: var(--hg-color-surface);
+}
+
+.machine-output-device > header {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 4px;
+}
+
+.machine-output-device-icon {
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  border-radius: var(--hg-radius-s);
+  background: var(--hg-color-primary-tint);
+  color: var(--hg-color-primary-text);
+}
+
+.machine-output-device-name {
+  display: block;
+  font-weight: var(--hg-font-weight-semibold);
+}
+
+.machine-output-device-sub {
+  display: block;
+  color: var(--hg-color-text-muted);
+  font-size: 11px;
+}
+
+.machine-output-device > ul,
+.machine-output-loose {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.machine-output-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 8px 0;
+  border-top: 1px solid var(--hg-color-divider);
+  font-size: 13px;
+}
+
+.machine-output-loose > .machine-output-row:first-child {
+  border-top: 0;
+}
+
+button.machine-output-open {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  text-align: left;
+}
+
+.machine-output-text {
+  display: grid;
+  flex: 1;
+  gap: 2px;
+  min-width: 0;
+}
+
+.machine-output-name {
+  font-weight: var(--hg-font-weight-semibold);
+}
+
+.machine-output-text code {
+  overflow: hidden;
+  padding: 0;
+  background: none;
+  color: var(--hg-color-text-muted);
+  font-size: 11px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.machine-output-state {
+  display: grid;
+  flex: none;
+  justify-items: end;
+  max-width: 45%;
+  overflow-wrap: anywhere;
+  text-align: right;
+}
+
+.machine-output-value {
+  font-weight: var(--hg-font-weight-semibold);
+}
+
+.machine-output-time {
+  color: var(--hg-color-text-muted);
+  font-size: 11px;
+}
+
+/* A phone: each control of the panels takes a tap of 44 px. */
+@media (max-width: 720px) {
+  .machine-access > button {
+    min-width: 52px;
+    min-height: 44px;
+  }
+
+  a.machine-permission-link {
+    position: relative;
+  }
+
+  a.machine-permission-link::after {
+    position: absolute;
+    top: 50%;
+    left: 0;
+    width: 100%;
+    height: 44px;
+    content: "";
+    transform: translateY(-50%);
+  }
+}
+
 button.machine-bin {
   position: absolute;
   top: 8px;
