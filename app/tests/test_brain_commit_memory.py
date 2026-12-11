@@ -44,6 +44,7 @@ from hagent_app.repos import brain
 from hagent_app.repos.brain_repo import BRAIN_REF
 from hagent_app.repos.git import Git, GitError
 from hagent_app.repos.tree import READ_CHUNK, blob_id, read_file
+from helpers.wait import wait_until
 from pydantic import ValidationError
 from test_code_conversation import _chat
 from test_code_files import Rig
@@ -66,8 +67,11 @@ def traced() -> Iterator[Callable[[], None]]:
     """Start the trace of the allocations. The test calls it after its
     setup: the trace makes each allocation slow. One frame is enough,
     because ``_read_bytes`` filters by the file that allocates."""
+    # No garbage search: it would hide bytes that only a cycle keeps alive.
+    gc.disable()
     yield tracemalloc.start
     tracemalloc.stop()
+    gc.enable()
 
 
 def _read_bytes() -> int:
@@ -80,6 +84,15 @@ def _read_bytes() -> int:
         ]
     )
     return sum(stat.size for stat in snapshot.statistics("filename"))
+
+
+async def _freed(size: int) -> None:
+    """Fail when ``size`` read bytes or more stay alive.
+
+    The thread of ``asyncio.to_thread`` gives its result first, and drops the
+    files that it read a moment later. On a loaded host the commit can end
+    before that. So this waits, and only bytes that stay are a fault."""
+    await wait_until(lambda: _read_bytes() < size)
 
 
 # A commit of the whole history stores its blobs with one of two commands
@@ -126,7 +139,7 @@ async def test_many_brain_commits_keep_no_read_bytes(
     for index in range(20):
         path = _change(history)
         assert await rig.repos.commit_brain(agent_id, f"commit {index}") is not None
-        assert _read_bytes() < SIZE
+        await _freed(SIZE)
         name = path.relative_to(tree).as_posix()
         assert await _show(rig, agent_id, name) == path.read_bytes()
 
@@ -359,7 +372,7 @@ async def test_a_cancelled_commit_keeps_no_read_bytes(
         await asyncio.wait([task])
         assert task.cancelled()
         del task
-    assert _read_bytes() < size
+    await _freed(size)
 
 
 @BOTH_WAYS
@@ -389,9 +402,7 @@ async def test_a_failed_commit_keeps_no_read_bytes(
         with pytest.raises(GitError):
             await rig.repos.commit_brain(agent_id, f"c{index}")
     assert command in ran
-    assert _read_bytes() < size
-    gc.collect()
-    assert _read_bytes() < size
+    await _freed(size)
 
 
 # ------------------------------------------------------------ round 3
