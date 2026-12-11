@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@builder'
 created_date: '2026-12-11 21:01'
-updated_date: '2026-12-11 21:22'
+updated_date: '2026-12-11 21:23'
 labels:
   - frontend
 dependencies: []
@@ -48,4 +48,6 @@ Built in commit b8d521b9.
 - shots.mjs: the budget-low screen finds the field by its role, because the toggletip button also has the name 'Daily budget'.
 - Tests: machineFilePanels.test.tsx (toggletips, hidden default line, save status line).
 - Shots: briefs/build-231.8-9-shots/health-*, machine-panel-budget-*, machine-panel-trace-*.
+
+2026-12-11 lead: merged into main (local, not pushed).
 <!-- SECTION:NOTES:END -->

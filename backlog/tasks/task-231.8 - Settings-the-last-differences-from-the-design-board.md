@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@builder'
 created_date: '2026-12-11 21:01'
-updated_date: '2026-12-11 21:14'
+updated_date: '2026-12-11 21:23'
 labels:
   - frontend
   - settings
@@ -48,4 +48,6 @@ Built in commit 40c1d890.
 - Key save time: app_settings.updated_at of an api_key row is already the save time. No migration writes key rows, so the column is correct for old keys too. SettingsService keeps it in memory (load, set, delete, reset). GET api/settings returns keys.<provider>.saved_at, null unless the source is settings. So keys saved before this change also show their real time; the lead expected no time for them. docs/api.md defines the field.
 - Tests: app/tests/test_settings.py (saved_at on PUT, restart, new save, delete, environment key). Settings.test.tsx (save time, read-first price rows, help buttons on the five cards).
 - Shots: briefs/build-231.8-9-shots/settings-*.
+
+2026-12-11 lead: merged into main (local, not pushed). Accepted the builder's choice: old keys show the real save time from app_settings.updated_at (no migration writes api_key rows).
 <!-- SECTION:NOTES:END -->
