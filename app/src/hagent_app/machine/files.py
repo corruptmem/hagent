@@ -41,7 +41,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-from hagent_app.machine.inbox import get_item, iso
+from hagent_app.machine.inbox import iso, item_for_agent
 from hagent_app.machine.messages import file_json
 from hagent_app.storage.database import Database, transaction
 
@@ -269,7 +269,7 @@ class Files:
             if row is None:
                 return None
             if item is not None:
-                found = get_item(conn, agent_id, item)
+                found = item_for_agent(conn, agent_id, item)
                 listed = [] if found is None else found.data.get("attachments") or []
                 ids = {a.get("id") if isinstance(a, dict) else a for a in listed}
                 if file_ref not in ids:

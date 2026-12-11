@@ -46,6 +46,9 @@ MAX_REQUEST_BYTES = 8 * 1024 * 1024
 # this depth. A chain of spans must not break the JSON encoder.
 MAX_DEPTH = 100
 PREVIEW_CHARS = 200
+# The turns that one call of ``list_turns`` reads. A call with no match then
+# takes about 10 ms for turns of a normal size (design-machine section 18.9).
+SCAN_TURNS = 500
 TURN_TYPES = ("message", "trigger", "schedule", "error")
 
 
@@ -187,6 +190,7 @@ def _turn_entry(
         **turn,
         "kind": None if item is None else item.kind,
         "state": None if item is None else item.state,
+        "removed": item is not None and item.removed,
         "text": _preview(item),
         "ha_calls": records.ha_calls,
         "errors": records.errors + int(item is not None and _failed(item)),
@@ -197,13 +201,14 @@ def _turn_entry(
 
 
 def _failed(item: inbox_rows.Item) -> bool:
-    cancelled = item.data.get("ended_by") == "cancel"
-    return item.state in ("failed", "expired") and not cancelled
+    by_operator = item.data.get("ended_by") in ("cancel", inbox_rows.REMOVED)
+    return item.state in ("failed", "expired") and not by_operator
 
 
 _ERROR = (
-    "((i.state IN ('failed', 'expired')"
-    " AND COALESCE(json_extract(i.data, '$.ended_by'), '') != 'cancel')"
+    "((i.state IN ('failed', 'expired')"  # noqa: S608 - fixed text
+    " AND COALESCE(json_extract(i.data, '$.ended_by'), '') NOT IN"
+    f" ('cancel', '{inbox_rows.REMOVED}'))"
     " OR EXISTS (SELECT 1 FROM machine_spans s WHERE s.trace = t.id"
     " AND s.status = 'error')"
     " OR EXISTS (SELECT 1 FROM provider_calls p WHERE p.agent_id = t.agent_id"
@@ -217,15 +222,30 @@ _TYPES = {
     "schedule": "i.cause = 'schedule'",
     "error": _ERROR,
 }
-_SEARCH = (
-    "(t.trace_id = ? OR i.cause_text LIKE ? ESCAPE '\\'"
-    " OR json_extract(i.data, '$.text') LIKE ? ESCAPE '\\'"
-    " OR EXISTS (SELECT 1 FROM machine_messages m JOIN code_chat_posts c"
+# The parts of a turn that the search reads. The text of the operator and the
+# agent, the data of a trigger, the app records, and the name and the status
+# text of the spans. Not the attributes of the spans: they can hold 256 MiB.
+_SEARCHED = (
+    "i.cause_text LIKE ? ESCAPE '\\'",
+    "json_extract(i.data, '$.text') LIKE ? ESCAPE '\\'",
+    "json_extract(i.data, '$.choice.label') LIKE ? ESCAPE '\\'",
+    "json_extract(i.data, '$.trigger') LIKE ? ESCAPE '\\'",
+    "json_extract(i.data, '$.data') LIKE ? ESCAPE '\\'",
+    "EXISTS (SELECT 1 FROM machine_messages m JOIN code_chat_posts c"
     " ON c.id = m.id WHERE m.agent_id = t.agent_id AND m.trace_id = t.trace_id"
-    " AND (c.text LIKE ? ESCAPE '\\' OR m.title LIKE ? ESCAPE '\\'))"
-    " OR EXISTS (SELECT 1 FROM machine_spans s WHERE s.trace = t.id"
-    " AND s.name LIKE ? ESCAPE '\\'))"
+    " AND (c.text LIKE ? ESCAPE '\\' OR m.title LIKE ? ESCAPE '\\'))",
+    "EXISTS (SELECT 1 FROM machine_spans s WHERE s.trace = t.id"
+    " AND (s.name LIKE ? ESCAPE '\\' OR s.status_message LIKE ? ESCAPE '\\'))",
+    "EXISTS (SELECT 1 FROM tool_audit a WHERE a.agent_id = t.agent_id"
+    " AND a.trace_id = t.trace_id AND (a.tool LIKE ? ESCAPE '\\'"
+    " OR a.request LIKE ? ESCAPE '\\' OR a.reason LIKE ? ESCAPE '\\'"
+    " OR a.error LIKE ? ESCAPE '\\'))",
+    "EXISTS (SELECT 1 FROM provider_calls p WHERE p.agent_id = t.agent_id"
+    " AND p.trace_id = t.trace_id AND (p.model LIKE ? ESCAPE '\\'"
+    " OR p.error LIKE ? ESCAPE '\\'))",
 )
+_SEARCH = f"(t.trace_id = ? OR {' OR '.join(_SEARCHED)})"
+_SEARCH_TEXTS = _SEARCH.count("LIKE ?")
 
 
 @dataclass(frozen=True, slots=True)
@@ -244,18 +264,26 @@ class TurnFilter:
 def list_turns(
     conn: sqlite3.Connection, agent_id: str, filters: TurnFilter
 ) -> dict[str, Any]:
-    """One page of the turns of the agent, newest first."""
-    where, args = ["t.agent_id = ?"], [agent_id]
-    values: list[Any] = [*args]
+    """One page of the turns of the agent, newest first. One call reads at
+    most ``SCAN_TURNS`` turns: a search with few matches would hold the
+    database thread for long. ``next_cursor`` is then the last turn that the
+    call read, and the page is not full. A caller goes on from it."""
+    scope, values = ["agent_id = ?"], [agent_id]
+    bounds: list[Any] = [*values]
     if filters.since is not None:
-        where.append("t.first_at >= ?")
-        values.append(filters.since)
+        scope.append("first_at >= ?")
+        bounds.append(filters.since)
     if filters.until is not None:
-        where.append("t.first_at < ?")
-        values.append(filters.until)
+        scope.append("first_at < ?")
+        bounds.append(filters.until)
     if filters.before is not None:
-        where.append("(t.first_at, t.id) < (?, ?)")
-        values += filters.before
+        scope.append("(first_at, id) < (?, ?)")
+        bounds += filters.before
+    read = (
+        f"FROM machine_traces WHERE {' AND '.join(scope)}"
+        " ORDER BY first_at DESC, id DESC LIMIT ?"
+    )
+    where, args = ["1 = 1"], list[Any]()
     if filters.type is not None:
         where.append(_TYPES[filters.type])
     if filters.query:
@@ -263,25 +291,45 @@ def list_turns(
         for char in "\\%_":
             text = text.replace(char, f"\\{char}")
         where.append(_SEARCH)
-        values += [filters.query.lower(), *([f"%{text}%"] * 5)]
+        args += [filters.query.lower(), *([f"%{text}%"] * _SEARCH_TEXTS)]
     rows = conn.execute(
-        "SELECT t.* FROM machine_traces t LEFT JOIN machine_inbox i"  # noqa: S608 - fixed clauses
+        f"SELECT t.* FROM (SELECT * {read}) t LEFT JOIN machine_inbox i"  # noqa: S608 - fixed clauses
         " ON i.id = t.item_id AND i.agent_id = t.agent_id"
         f" WHERE {' AND '.join(where)} ORDER BY t.first_at DESC, t.id DESC LIMIT ?",
-        (*values, filters.limit + 1),
+        (*bounds, SCAN_TURNS, *args, filters.limit + 1),
     ).fetchall()
-    more = len(rows) > filters.limit
-    rows = rows[: filters.limit]
+    last: sqlite3.Row | None
+    if len(rows) > filters.limit:
+        rows = rows[: filters.limit]
+        last = rows[-1]
+    else:
+        last = conn.execute(
+            f"SELECT first_at, id {read} OFFSET ?",
+            (*bounds, 1, SCAN_TURNS - 1),
+        ).fetchone()
     records = records_of(conn, agent_id, [r["trace_id"] for r in rows])
     cursor = None
-    if more:
+    if last is not None:
         # ``Z`` in place of ``+00:00``: a query string reads ``+`` as a space.
-        at = str(rows[-1]["first_at"]).removesuffix("+00:00")
-        cursor = f"{at}Z~{rows[-1]['id']}"
+        at = str(last["first_at"]).removesuffix("+00:00")
+        cursor = f"{at}Z~{last['id']}"
     return {
         "turns": [_turn_entry(conn, r, agent_id, records[r["trace_id"]]) for r in rows],
         "next_cursor": cursor,
     }
+
+
+def count_turns(
+    conn: sqlite3.Connection, agent_id: str, filters: TurnFilter, before: str, row: int
+) -> int:
+    """The turns before the turn ``before`` (its time) with the row ID
+    ``row``, with no filter but ``since``. It reads the index only."""
+    found = conn.execute(
+        "SELECT COUNT(*) FROM machine_traces WHERE agent_id = ?"
+        " AND first_at >= ? AND (first_at, id) < (?, ?)",
+        (agent_id, filters.since or "", before, row),
+    ).fetchone()
+    return int(found[0])
 
 
 def dropped_hours(conn: sqlite3.Connection, agent_id: str) -> list[dict[str, Any]]:
@@ -349,6 +397,7 @@ def get_turn(
         **turn_json(trace_id, item, records),
         "kind": None if item is None else item.kind,
         "state": None if item is None else item.state,
+        "removed": item is not None and item.removed,
         "text": _preview(item),
         "ha_calls": records.ha_calls,
         "errors": records.errors + int(item is not None and _failed(item)),

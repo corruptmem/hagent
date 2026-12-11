@@ -42,7 +42,7 @@ from hagent_app.common.traces import current_trace
 from hagent_app.harness.kinds import CODE, MACHINE
 from hagent_app.http.errors import ApiError
 from hagent_app.http.server import HttpServer
-from hagent_app.machine import bodies, otlp, trace_routes, trace_view, traces
+from hagent_app.machine import bodies, otlp, trace_api, trace_routes, trace_view, traces
 from hagent_app.machine import channel as channel_module
 from hagent_app.machine.bodies import BODIES, Bodies, Total
 from hagent_app.machine.channel import ChannelServer, ChannelServices
@@ -1622,18 +1622,81 @@ async def test_the_turn_list_filters_and_pages(env: Env) -> None:
         assert (status, body["error"]["code"]) == (400, "invalid_query"), query
 
 
+async def test_the_search_reads_the_records_and_the_trigger(env: Env) -> None:
+    """The text, the tool, the entity and the error of a turn (TASK-210.27)."""
+    item = await env.item()
+    at = item.created_at
+    await env.inbox.put(
+        A, "trigger", "event", "Event", {"data": {"entity_id": "binary_sensor.gate"}}
+    )
+    await env.rows(
+        "INSERT INTO agent_versions (agent_id, version, definition, change,"
+        " created_at) VALUES (?, 1, '{}', 'create', ?)",
+        A,
+        at,
+    )
+    await env.rows(
+        "INSERT INTO tool_audit (created_at, agent_id, agent_version, tool, level,"
+        " request, decision, status, error, trace_id) VALUES (?, ?, 1,"
+        " 'ha.call_service', 'control', ?, 'allowed', 'error', 'lamp is stuck', ?)",
+        at,
+        A,
+        '{"entity_id": "light.porch"}',
+        item.trace_id,
+    )
+    for query, cause in (
+        ("light.porch", "operator"),
+        ("CALL_SERVICE", "operator"),
+        ("lamp is stuck", "operator"),
+        ("binary_sensor.gate", "event"),
+    ):
+        assert [t["cause"] for t in await env.turns(f"q={query}")] == [cause], query
+    assert await env.turns("q=light.attic") == []
+
+
+async def test_a_search_finds_a_turn_behind_many_others(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The filters read all turns, not one loaded page. Each database call
+    reads few turns, and a search past its time gives the cursor."""
+    monkeypatch.setattr(trace_view, "SCAN_TURNS", 5)
+    oldest = await env.item()
+    for _ in range(23):
+        await env.inbox.put(A, "trigger", "event", "Event", {})
+    base = f"/api/agents/{A}/machine/turns"
+    _, page = await env.get(f"{base}?type=message")
+    assert [t["trace_id"] for t in page["turns"]] == [oldest.trace_id]
+    assert (page["next_cursor"], page["older"], page["searched_to"]) == (None, 0, None)
+    _, page = await env.get(f"{base}?limit=4")
+    assert (len(page["turns"]), page["older"]) == (4, 20)
+
+    monkeypatch.setattr(trace_api, "SEARCH_SECONDS", 0)
+    found, cursor, calls = list[str](), "", 0
+    while True:
+        _, page = await env.get(f"{base}?type=message{cursor}")
+        found += [t["trace_id"] for t in page["turns"]]
+        calls += 1
+        if page["next_cursor"] is None:
+            break
+        assert page["older"] is None
+        assert page["searched_to"] is not None
+        cursor = f"&before={page['next_cursor']}"
+    assert (found, calls) == ([oldest.trace_id], 5)
+
+
 async def test_only_a_cancel_is_no_error(env: Env) -> None:
-    for ended_by in ("cancel", "limit", None):
+    for ended_by in ("cancel", "operator", "limit", None):
         item = await env.item()
         await env.rows(
-            "UPDATE machine_inbox SET state = 'failed',"
+            "UPDATE machine_inbox SET state = 'expired',"
             " data = json_set(data, '$.ended_by', ?) WHERE trace_id = ?",
             ended_by,
             item.trace_id,
         )
     found = await env.turns("type=error")
     assert [t["errors"] for t in found] == [1, 1]
-    assert sorted(t["errors"] for t in await env.turns()) == [0, 1, 1]
+    assert sorted(t["errors"] for t in await env.turns()) == [0, 0, 1, 1]
+    assert [t["removed"] for t in await env.turns()] == [False, False, True, False]
 
 
 async def test_the_first_span_of_a_trace_pays_its_row(env: Env) -> None:

@@ -266,7 +266,9 @@ class MessageRoutes:
         )
 
     async def _item(self, request: web.Request) -> web.Response:
-        item = await self._inbox.get(self._agent_of(request), request.match_info["id"])
+        item = await self._inbox.get_for_agent(
+            self._agent_of(request), request.match_info["id"]
+        )
         if item is None:
             return self._error("not_found", "no inbox item with this ID")
         return json_response(item.to_json())

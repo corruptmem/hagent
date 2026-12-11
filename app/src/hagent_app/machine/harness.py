@@ -53,6 +53,7 @@ MACHINE_BUSY = "machine_busy"
 INBOX_FULL = "inbox_full"
 INBOX_FAILED = "inbox_failed"
 NO_RESULT = "no_result"
+INBOX_REMOVED = "inbox_removed"
 # The machine harness does not take Assist requests yet: Assist is not
 # designed for machines (no thread for each conversation).
 MACHINE_ASSIST_UNSUPPORTED = "machine_assist_unsupported"
@@ -396,6 +397,17 @@ class MachineHarness(BaseHarness):
         except asyncio.CancelledError:
             delivery.inbox.forget(item, ended_future)
             raise
+        if ended.removed:
+            # Nobody waits for ever: the caller of an invocation gets the
+            # fallback result, and each other invocation is cancelled.
+            error = "the operator removed the item before the agent got it"
+            if spec.kind == "invocation":
+                return await run.fallback(
+                    "runtime_unavailable", error=f"{INBOX_REMOVED}: {error}"
+                )
+            return await run.finish(
+                "cancelled", path=PATH, error_code=INBOX_REMOVED, error=error
+            )
         if ended.state == "failed":
             return await run.finish(
                 "error",

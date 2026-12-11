@@ -265,9 +265,12 @@ def chat_rows(  # noqa: PLR0913 - the bounds of a page
     before: tuple[str, str] | None,
     limit: int,
     newest_first: bool,
+    removed: bool = False,
 ) -> list[dict[str, Any]]:
     """The chat of the agent: agent messages and operator messages, by
-    (time, ID). ``after`` and ``before`` are (time, ID) bounds."""
+    (time, ID). ``after`` and ``before`` are (time, ID) bounds. ``removed``
+    also gives the messages that the operator removed from the inbox: only
+    the chat of the operator sets it, because the agent never gets them."""
     order = "DESC" if newest_first else "ASC"
     params: list[Any] = [agent_id, agent_id]
     where = ""
@@ -285,6 +288,7 @@ def chat_rows(  # noqa: PLR0913 - the bounds of a page
         " UNION ALL"
         " SELECT 'item', created_at, printf('inbox-%020d', id), id FROM machine_inbox"
         " WHERE agent_id = ? AND kind IN ('message', 'answer')"
+        f"{'' if removed else f' AND {inbox_rows.NOT_REMOVED}'}"
         f") WHERE 1 = 1{where} ORDER BY at {order}, ident {order} LIMIT ?",
         params,
     ).fetchall()
@@ -1204,7 +1208,7 @@ def _reply_target(conn: sqlite3.Connection, agent_id: str, value: Any) -> str | 
         if _row(conn, agent_id, post) is None:
             raise MessageError("not_found", f"no message {value!r}")
         return str(value)
-    if inbox_rows.get_item(conn, agent_id, str(value)) is None:
+    if inbox_rows.item_for_agent(conn, agent_id, str(value)) is None:
         raise MessageError("not_found", f"no message or inbox item {value!r}")
     return str(value)
 
@@ -1223,7 +1227,7 @@ def _started_by(
         return AGENT_STARTED
     if value == AGENT_STARTED:
         return AGENT_STARTED
-    if inbox_rows.get_item(conn, agent_id, str(value)) is None:
+    if inbox_rows.item_for_agent(conn, agent_id, str(value)) is None:
         raise MessageError("not_found", f"no inbox item {value!r}")
     return str(value)
 
