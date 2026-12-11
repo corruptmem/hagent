@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@builder'
 created_date: '2026-12-11 21:01'
-updated_date: '2026-12-11 21:14'
+updated_date: '2026-12-11 21:22'
 labels:
   - frontend
 dependencies: []
@@ -36,3 +36,16 @@ The design audit of 2026-12-11 (part B) found small gaps. Health: the page colum
 4. /trace: change the Tool call colour to the orange of the board where the legend and the bars read it. Compare each legend colour with the board.
 5. Shots of health and the budget and trace panels at 1440 and 390 px, dark.
 <!-- SECTION:PLAN:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Built in commit b8d521b9.
+- Health: .health has max-width 1000 px and sits in the middle of the page column (x 220 to 1220 at 1440 px, as on the board). Only the health section of styles.css changed.
+- Harness: fakeApi.ts serves GET api/machine/pool from seed/machine.ts (machinePool). The seed has no problem; ?fault=pool gives one override_off problem with the text of the app. harness/README.md names the flag. The Machine disks card shows in the harness.
+- /budget: the line under 'Last 7 days' is now a '?' toggletip (only with sub-agents). The line 'This is the default budget of the settings.' is visually hidden: a screen reader still reads it through aria-describedby. A '?' toggletip beside 'Daily budget' tells that an empty field gives the default. The line for an empty field while you edit stays: it is the result of the edit, not help. Texts in help.ts (MACHINE_BUDGET_TEXT).
+- /trace: new tokens --hg-trace-model #338ced, --hg-trace-tool #e76624 and --hg-trace-channel #00a888, the board legend colours, the same in both schemes. The legend and the bars read them. Other stays grey.
+- shots.mjs: the budget-low screen finds the field by its role, because the toggletip button also has the name 'Daily budget'.
+- Tests: machineFilePanels.test.tsx (toggletips, hidden default line, save status line).
+- Shots: briefs/build-231.8-9-shots/health-*, machine-panel-budget-*, machine-panel-trace-*.
+<!-- SECTION:NOTES:END -->
