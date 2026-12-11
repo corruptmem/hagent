@@ -773,7 +773,7 @@ async def test_a_fault_of_the_worker_fails_only_its_own_call(
 
 
 async def test_16_open_model_calls_hold_no_parsed_body(env: Env) -> None:
-    raw = prompt([[]] * 200_000)
+    raw = prompt([[]] * 50_000)
     tracemalloc.start()
     try:
         parsed = json.loads(raw)

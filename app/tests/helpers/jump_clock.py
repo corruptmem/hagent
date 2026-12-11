@@ -1,0 +1,72 @@
+"""A clock that jumps over the waits of the event loop (TASK-236).
+
+Some tests prove a limit in seconds: a read timeout, or a request that is
+longer than one. With the real clock, such a test waits for the limit. A
+shorter limit saves time, but it then fires too early on a busy host.
+
+``jump_clock`` keeps the limits and skips the waits. When the loop has
+nothing to do until its next timer, the clock jumps to that timer. The
+clock never jumps while a thread of the app works for the loop, or while a
+socket has data. So the work of the test takes no time on this clock when
+the host is slow: only a real wait ends a limit.
+
+Use it only when each party of the test runs in the event loop or in a
+thread that the loop waits for. The clock knows nothing about another
+process.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import time
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from typing import Any
+
+import pytest
+
+# The loop is idle when this time brings no event. A socket on 127.0.0.1 has
+# its data at once, so the time is only a margin.
+IDLE_SECONDS = 0.002
+
+
+@contextmanager
+def jump_clock(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    """Run the block with a clock that jumps. Call it in the event loop."""
+    loop: Any = asyncio.get_running_loop()
+    select = loop._selector.select
+    submit = loop.run_in_executor
+    jumped = 0.0
+    # The calls in a thread whose result the loop does not have yet.
+    working = 0
+
+    def shifted(real: Callable[[], float]) -> Callable[[], float]:
+        return lambda: real() + jumped
+
+    def done(_future: object) -> None:
+        nonlocal working
+        working -= 1
+
+    def counted(*args: Any) -> Any:
+        nonlocal working
+        future = submit(*args)
+        working += 1
+        future.add_done_callback(done)
+        return future
+
+    def jump(timeout: float | None = None) -> Any:
+        nonlocal jumped
+        if timeout is None or timeout <= IDLE_SECONDS:
+            return select(timeout)
+        events = select(IDLE_SECONDS)
+        if not events and not working:
+            jumped += timeout - IDLE_SECONDS
+        return events
+
+    with monkeypatch.context() as patch:
+        # ``loop.time`` reads ``time.monotonic``.
+        patch.setattr(time, "monotonic", shifted(time.monotonic))
+        patch.setattr(time, "perf_counter", shifted(time.perf_counter))
+        patch.setattr(loop, "run_in_executor", counted)
+        patch.setattr(loop._selector, "select", jump)
+        yield

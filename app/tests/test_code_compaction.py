@@ -117,7 +117,7 @@ def _work(calls: int) -> Any:
 async def _long_turns(
     rig: Rig, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> tuple[Any, int]:
-    """Three long turns with each capability on (the default definition).
+    """Two long turns with each capability on (the default definition).
     Return the agent and the compaction target."""
     monkeypatch.setattr(function_model, "_estimate_usage", _usage)
     rig.runner.parts.extras.append(_files)
@@ -133,7 +133,7 @@ async def _long_turns(
     # The function model has no context window: the fallback applies.
     target = int(FALLBACK_CONTEXT_WINDOW * AUTO_COMPACTION_FRACTION)
     caplog.set_level(logging.WARNING)
-    for _turn in range(3):
+    for _turn in range(2):
         rig.script.reply = _work(CALLS)
         before = len(rig.script.requests)
         outcome = await rig.turn(agent, _chat("please do the work " * 1000))

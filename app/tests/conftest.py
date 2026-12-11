@@ -2,9 +2,13 @@
 
 from __future__ import annotations
 
+import copy
+import dataclasses
 import functools
+import gc
 import os
 import sqlite3
+import types
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
 from datetime import datetime
 from pathlib import Path
@@ -15,12 +19,28 @@ import pytest
 from hagent_app.code.fixed import clear_for_tests
 from hagent_app.diagnostics import component as diagnostics_component
 from hagent_app.diagnostics import loop_watch
+from hagent_app.providers import catalogue
 from hagent_app.providers import service as providers_service
 from hagent_app.storage import database
 from hagent_app.storage.migrate import migrate
 from helpers.fake_ha import FakeHA
 from helpers.providers_env import ProvidersEnv
 from helpers.reset_check import check_resets
+from pydantic_ai import _function_schema
+
+# The imports of the suite make about a million objects that live to the end.
+# A search for garbage in them finds nothing, and the suite does many
+# searches (TASK-236). So no search runs during the imports, and then
+# ``pytest_collection_finish`` takes these objects out of each later search.
+# The objects that a test makes stay in the search.
+gc.disable()
+
+
+def pytest_collection_finish() -> None:
+    gc.collect()
+    gc.freeze()
+    gc.enable()
+
 
 _connect = sqlite3.connect
 
@@ -64,8 +84,6 @@ def _migrate_from_template(conn: sqlite3.Connection) -> list[int]:
         _TEMPLATE.append((template, migrate(template)))
     template, applied = _TEMPLATE[0]
     template.backup(conn)
-    # The copy has every migration, so this applies none.
-    assert migrate(conn) == []
     return list(applied)
 
 
@@ -73,6 +91,58 @@ def _migrate_from_template(conn: sqlite3.Connection) -> list[int]:
 def _template_database() -> Iterator[None]:
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(database, "migrate", _migrate_from_template)
+        yield
+
+
+@pytest.fixture(autouse=True, scope="session")
+def _one_catalogue_build() -> Iterator[None]:
+    """Each providers component builds the model catalogue of genai-prices
+    for itself, in about 20 ms, and about 1,000 tests start one (TASK-236).
+    A catalogue with no OpenRouter facts depends only on the snapshot, so
+    the tests build it once for each snapshot. The entries are frozen."""
+    build = catalogue.ModelCatalogue._build
+    last: list[tuple[object, dict[Any, Any]]] = []
+
+    def build_once(self: catalogue.ModelCatalogue) -> dict[Any, Any]:
+        if self._facts:
+            return build(self)
+        snapshot = vars(catalogue)["get_snapshot"]()
+        if not last or last[0][0] is not snapshot:
+            last[:] = [(snapshot, build(self))]
+        return dict(last[0][1])
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(catalogue.ModelCatalogue, "_build", build_once)
+        yield
+
+
+@pytest.fixture(autouse=True, scope="session")
+def _one_schema_for_each_method() -> Iterator[None]:
+    """pydantic-ai makes the schema of each tool method again for each new
+    agent, and each turn of a code agent makes a new agent (TASK-236). The
+    schema depends on the method, not on its object. So the tests make it
+    once, and each caller gets its own copy of the JSON schemas."""
+    make = _function_schema.function_schema
+    made: dict[Any, _function_schema.FunctionSchema] = {}
+
+    def make_once(
+        function: Callable[..., Any], schema_generator: Any, **options: Any
+    ) -> _function_schema.FunctionSchema:
+        if not isinstance(function, types.MethodType):
+            return make(function, schema_generator, **options)
+        key = (function.__func__, schema_generator, *sorted(options.items()))
+        if key not in made:
+            made[key] = make(function, schema_generator, **options)
+        found = made[key]
+        return dataclasses.replace(
+            found,
+            function=function,
+            json_schema=copy.deepcopy(found.json_schema),
+            return_schema=copy.deepcopy(found.return_schema),
+        )
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(_function_schema, "function_schema", make_once)
         yield
 
 

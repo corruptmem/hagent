@@ -32,7 +32,7 @@ import shutil
 import stat
 import subprocess
 import tracemalloc
-from collections.abc import Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from pathlib import Path
 from typing import Any
 
@@ -62,12 +62,12 @@ def rig(files_rig: Rig) -> Rig:  # noqa: F811 - the fixture argument
 
 
 @pytest.fixture
-def traced() -> Iterator[None]:
-    tracemalloc.start(8)
-    try:
-        yield
-    finally:
-        tracemalloc.stop()
+def traced() -> Iterator[Callable[[], None]]:
+    """Start the trace of the allocations. The test calls it after its
+    setup: the trace makes each allocation slow. One frame is enough,
+    because ``_read_bytes`` filters by the file that allocates."""
+    yield tracemalloc.start
+    tracemalloc.stop()
 
 
 def _read_bytes() -> int:
@@ -103,11 +103,13 @@ async def _show(rig: Rig, agent_id: str, path: str) -> bytes:
     return await rig.repos.brain_git(agent_id).run("show", f"{BRAIN_REF}:{path}")
 
 
-@pytest.mark.usefixtures("traced")
-async def test_many_brain_commits_keep_no_read_bytes(rig: Rig) -> None:
+async def test_many_brain_commits_keep_no_read_bytes(
+    rig: Rig, traced: Callable[[], None]
+) -> None:
     """AC1: each commit holds the bytes of the tree, and no read bytes stay
     alive after it, without a garbage collection."""
     agent_id, history = await _history(rig)
+    traced()
     await rig.repos.commit_brain(agent_id, "first")
     tree = history.parents[1]
     for index in range(20):
@@ -315,12 +317,12 @@ def test_a_sha256_repository_finds_the_same_files(tmp_path: Path) -> None:
     assert set(read.found) == {b}
 
 
-@pytest.mark.usefixtures("traced")
 async def test_a_cancelled_commit_keeps_no_read_bytes(
-    rig: Rig, monkeypatch: pytest.MonkeyPatch
+    rig: Rig, traced: Callable[[], None], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A cancel while git stores the blobs frees the read bytes."""
     agent_id, history = await _history(rig)
+    traced()
     real = Git._internal
     started = asyncio.Event()
 
@@ -344,12 +346,12 @@ async def test_a_cancelled_commit_keeps_no_read_bytes(
     assert _read_bytes() < SIZE
 
 
-@pytest.mark.usefixtures("traced")
 async def test_a_failed_commit_keeps_no_read_bytes(
-    rig: Rig, monkeypatch: pytest.MonkeyPatch
+    rig: Rig, traced: Callable[[], None], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A git failure in the commit frees the read bytes."""
     agent_id, history = await _history(rig)
+    traced()
     real = Git._internal
 
     async def late(self: Git, *args: str, **kwargs: Any) -> str:

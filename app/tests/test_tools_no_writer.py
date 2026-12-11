@@ -52,6 +52,7 @@ from hagent_app.storage import Database
 from hagent_app.subagents.service import SubAgentService
 from hagent_app.tools import ToolsComponent
 from helpers.fake_ha import FakeHA
+from helpers.source import trees_with
 from helpers.tools import Harness, harness
 
 TOOLS_DIR = Path(__file__).resolve().parents[1] / "src" / "hagent_app" / "tools"
@@ -123,9 +124,8 @@ def test_only_the_peer_tools_use_the_peer_service() -> None:
     src = TOOLS_DIR.parent
     env_users = []
     service_users = []
-    for path in sorted(src.rglob("*.py")):
+    for path, tree in trees_with(src, "peers"):
         name = str(path.relative_to(src))
-        tree = ast.parse(path.read_text(encoding="utf-8"))
         for node in ast.walk(tree):
             if isinstance(node, ast.Attribute) and node.attr == "peers":
                 owner = node.value

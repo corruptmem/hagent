@@ -359,7 +359,11 @@ async def test_due_once_a_day_at_the_quiet_hour(rig: Rig) -> None:
     assert await service.repack_due(agent_id, later, quiet=True)
 
 
-async def test_due_after_the_commit_count(rig: Rig) -> None:
+async def test_due_after_the_commit_count(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The rule is the same for each count. 100 commits cost 5 s.
+    monkeypatch.setattr(repo_service, "REPACK_COMMITS", 8)
     agent_id = await rig.create()
     service = rig.service
     now = datetime.now(UTC)

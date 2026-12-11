@@ -11,6 +11,7 @@ import ast
 from pathlib import Path
 
 import hagent_app
+from helpers.source import trees_with
 
 ROOT = Path(hagent_app.__file__).parent
 
@@ -69,9 +70,9 @@ def _kind_checks(tree: ast.AST) -> list[int]:
 
 def test_the_surface_does_not_check_the_kind_of_an_agent() -> None:
     found: list[str] = []
-    for path in sorted(ROOT.rglob("*.py")):
+    for path, tree in trees_with(ROOT, "kind"):
         rel = path.relative_to(ROOT).as_posix()
         if rel.split("/", 1)[0] in ALLOWED_DIRS or rel in ALLOWED_FILES:
             continue
-        found += [f"{rel}:{n}" for n in _kind_checks(ast.parse(path.read_text()))]
+        found += [f"{rel}:{n}" for n in _kind_checks(tree)]
     assert found == [], "ask a harness feature, not the kind: " + ", ".join(found)

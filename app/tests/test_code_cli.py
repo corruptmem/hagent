@@ -368,22 +368,42 @@ async def test_hagent_help_and_logs_in_a_command(real: Real) -> None:
 
 # ------------------------------------------------------------ chains (S3)
 
+# One Python process forks 12 children. Each child sends a call, and then
+# keeps its stream until 8 children (the open cap) hold one.
 HOLD_STREAMS = """\
-for i in $(seq 12); do
-  python -c '
-import time
-from hagent._call import send
-from hagent._call import ToolError
-try:
-    send("logs.errors", {})
-    time.sleep(2)
-    send("logs.errors", {})
-    print("ok")
-except ToolError as err:
-    print("fail", err.code, err)
-' &
-done
-wait
+python - <<'PY'
+import os
+from hagent._call import ToolError, send
+held, hold = os.pipe()
+wait, go = os.pipe()
+children = []
+for _ in range(12):
+    pid = os.fork()
+    if pid == 0:
+        os.close(go)
+        try:
+            send("logs.errors", {})
+            os.write(hold, b"x")
+            os.read(wait, 1)
+            send("logs.errors", {})
+            print("ok", flush=True)
+        except ToolError as err:
+            print("fail", err.code, err, flush=True)
+        finally:
+            os._exit(0)
+    children.append(pid)
+os.close(hold)
+opened = 0
+while opened < 8:
+    got = len(os.read(held, 12))
+    if not got:
+        break
+    opened += got
+print("held", opened, flush=True)
+os.close(go)
+for pid in children:
+    os.waitpid(pid, 0)
+PY
 """
 
 
@@ -396,6 +416,7 @@ async def test_processes_above_the_open_cap_wait_for_a_place(real: Real) -> None
     assert result.exit_code == 0, result.stderr
     lines = result.stdout.splitlines()
     assert lines.count("ok") == 12, result.stdout
+    assert "held 8" in lines
 
 
 # One Python process forks 300 children, 6 at a time. A forked child gets

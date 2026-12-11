@@ -21,6 +21,7 @@ can only become shorter.
 from __future__ import annotations
 
 import ast
+import functools
 from collections import deque
 from collections.abc import Iterable
 from pathlib import Path
@@ -125,6 +126,8 @@ def reach(root: Path, package: str, harnesses: Iterable[str]) -> set[Edge]:
     names = tuple(harnesses)
     modules = _modules(root, package)
     stops = {f"{package}.{s}" for s in STOPS}
+    # The harnesses reach the same surface modules: parse each one time.
+    imports = functools.cache(functools.partial(_imports, modules))
 
     def harness_of(module: str) -> str | None:
         parts = module.split(".")
@@ -137,7 +140,7 @@ def reach(root: Path, package: str, harnesses: Iterable[str]) -> set[Edge]:
         queue = deque(starts)
         while queue:
             module = queue.popleft()
-            for target in _imports(modules, module):
+            for target in imports(module):
                 kind = harness_of(target)
                 if kind is not None and kind != own:
                     if harness_of(module) is None:
@@ -158,8 +161,14 @@ def reach(root: Path, package: str, harnesses: Iterable[str]) -> set[Edge]:
     }
 
 
+@functools.cache
+def _app_edges() -> frozenset[Edge]:
+    """The edges of the app. Two tests read them."""
+    return frozenset(reach(ROOT, PACKAGE, HARNESSES))
+
+
 def test_no_harness_reaches_another_harness_through_the_surface() -> None:
-    found = reach(ROOT, PACKAGE, HARNESSES)
+    found = _app_edges()
     new = sorted(found - RECORDED.keys())
     assert new == [], "a harness reaches another harness: " + ", ".join(
         " -> ".join(edge) for edge in new
@@ -168,7 +177,7 @@ def test_no_harness_reaches_another_harness_through_the_surface() -> None:
 
 def test_each_recorded_edge_still_exists() -> None:
     """A recorded edge that is gone must leave the list."""
-    found = reach(ROOT, PACKAGE, HARNESSES)
+    found = _app_edges()
     gone = sorted(RECORDED.keys() - found)
     assert gone == [], "remove these recorded edges: " + ", ".join(
         " -> ".join(edge) for edge in gone

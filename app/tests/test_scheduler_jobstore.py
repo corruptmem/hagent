@@ -29,7 +29,7 @@ from hagent_app.scheduler.jobstore import Batch, WriteBehindJobStore, load_rows
 from sqlalchemy import event
 
 FIRED: list[str] = []
-SLOW = 2.0
+SLOW = 1.0
 MAX_LAG = 0.2
 
 
@@ -139,16 +139,27 @@ async def test_the_control_store_holds_the_loop(tmp_path: Path) -> None:
     """The lag meter and the loop watchdog catch the stall of the APScheduler
     SQLAlchemy store, and the watchdog stack names the job store commit."""
     store = SQLAlchemyJobStore(url=f"sqlite:///{tmp_path / 'jobs.sqlite'}")
-    event.listen(store.engine, "commit", lambda _conn: time.sleep(1.0))
     scheduler = _scheduler(store)
     watch = _watch()
+    # Two slow commits prove the stall. A job fires each second, so a sleep
+    # in each commit would keep the loop busy for most of a minute.
+    slow = [SLOW, SLOW]
+
+    def commit(_conn: object) -> None:
+        if slow:
+            time.sleep(slow.pop())
+
     try:
         async with lag_meter() as lags:
             scheduler.start()
+            # The meter and the watchdog run before the first slow commit.
+            await asyncio.sleep(0.2)
+            event.listen(store.engine, "commit", commit)
             await _drive(scheduler)
             scheduler.shutdown(wait=False)
     finally:
         watch.stop()
+    assert slow == []
     assert max(lags) > 0.8
     stacks = _stall_stacks(watch)
     assert stacks
