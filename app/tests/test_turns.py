@@ -38,7 +38,7 @@ from hagent_app.providers.meter import current_purpose
 from helpers.providers_env import ProvidersEnv
 from helpers.router import with_pipeline_tools
 from helpers.tools import Harness, harness
-from helpers.wait import HANG_SECONDS
+from helpers.wait import HANG_SECONDS, check_step_budget
 from pydantic_ai.messages import (
     CachePoint,
     ModelMessage,
@@ -1056,6 +1056,7 @@ async def test_the_step_budget_bounds_the_turn_result_check(h: Harness) -> None:
     checks 20,000 distinct objects. Pydantic AI refuses the 30-level chain
     itself (its ``$ref`` values expand past its limit), so a 14-level chain
     reaches the step budget of the check."""
+    check_step_budget()
     agent = await make_agent(h)
     for levels, reason in ((30, None), (14, "invalid_result")):
         chat = Script(default=final({"x": 1}))

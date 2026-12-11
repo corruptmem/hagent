@@ -70,7 +70,7 @@ from helpers.agents import definition
 from helpers.fake_ha import FakeHA
 from helpers.fixed import apply_fixed, pop_fixed
 from helpers.home import populate
-from helpers.wait import HANG_SECONDS, wait_until
+from helpers.wait import HANG_SECONDS, check_step_budget, wait_until
 from pydantic_ai.messages import (
     ModelMessage,
     ModelRequest,
@@ -674,6 +674,7 @@ async def test_a_refused_result_schema_fails_the_handler_call(
 async def test_the_step_budget_bounds_the_handler_result_check(env: Env) -> None:
     """TASK-66.8.4 re-review B1: the pipeline check runs on the event loop.
     A 30-level oneOf chain fails the call in under 1 s, with no retry."""
+    check_step_budget()
     defs: dict[str, Any] = {
         f"d{i}": {"oneOf": [{"$ref": f"#/$defs/d{i + 1}"}] * 2} for i in range(30)
     }

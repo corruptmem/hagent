@@ -24,7 +24,7 @@ from hagent_app.json_schema import (
     safe_validator,
     schema_errors,
 )
-from helpers.wait import HANG_SECONDS
+from helpers.wait import HANG_SECONDS, check_step_budget
 from pydantic_ai.exceptions import UnexpectedModelBehavior
 from referencing import Registry
 
@@ -336,6 +336,7 @@ def test_a_ref_into_a_data_value_cannot_reach_re(where: str) -> None:
 def test_the_step_budget_stops_a_branching_chain(keyword: str) -> None:
     """A 30-level chain would run for hours. The step budget refuses it in
     under 1 s, also through the helpers of ``unevaluatedProperties``."""
+    check_step_budget()
     for schema in (
         chain(keyword=keyword),
         {**chain(keyword=keyword), "unevaluatedProperties": False},
@@ -419,6 +420,7 @@ def test_unique_items_keeps_the_json_schema_rules(
 
 async def test_the_code_check_refuses_large_work_quickly() -> None:
     """The code path: each attack is a clear result in under 1 s."""
+    check_step_budget()
     start = time.perf_counter()
     checked = await check_result_async(
         ReturnedValue({"response": {"x": 1}}, "dict"),

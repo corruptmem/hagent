@@ -77,6 +77,9 @@ run = "deploy/machine/image/build.sh"
 [tasks.frontend]
 description = "Front end: eslint, prettier, tsc and vitest"
 dir = "frontend"
+# Three processes of vitest, because the app tests run at the same time in
+# `mise run check`. Each one uses up to 650 MB of memory.
+env = { VITEST_MAX_WORKERS = "{{env.VITEST_MAX_WORKERS | default(value='3')}}" }
 run = "npm run check"
 
 [tasks.frontend-build]
