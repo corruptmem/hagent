@@ -4,6 +4,7 @@ title: 'Machine agents: warn when a running machine does not read its inbox'
 status: To Do
 assignee: []
 created_date: '2026-12-10 15:24'
+updated_date: '2026-12-11 12:41'
 labels:
   - machine
 dependencies: []
@@ -31,3 +32,9 @@ An agent in a machine can stop to read its inbox: an old default agent after an 
 - [ ] #5 A machine that is off or starts gives no warning
 - [ ] #6 Tests cover each case with no Incus
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+2026-12-11 lead: one independent review: no blocker, 2 important and 6 minor findings. A fix round runs (repeated paid work after a budget refusal, a false warning after midnight, the hold of another agent).
+<!-- SECTION:NOTES:END -->

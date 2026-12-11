@@ -6,6 +6,7 @@ title: >-
 status: To Do
 assignee: []
 created_date: '2026-12-10 02:50'
+updated_date: '2026-12-11 13:16'
 labels:
   - app
   - frontend
@@ -26,3 +27,9 @@ The design adds a skill finder: search the hagent skill library and public GitHu
 - [ ] #3 Settings › Code › Skills shows the finder above the installed skills, with the 'On for new agents' switch
 - [ ] #4 docs/api.md lists the new routes
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+2026-12-11 lead: one independent security review: no blocker, 4 important and 14 minor findings. A fix round runs. Decision on M8: a private skill can hold any text, also a copy of an installed skill; the decision record must say this.
+<!-- SECTION:NOTES:END -->
