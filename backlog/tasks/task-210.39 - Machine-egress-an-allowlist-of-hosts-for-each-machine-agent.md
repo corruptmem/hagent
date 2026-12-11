@@ -4,6 +4,7 @@ title: 'Machine egress: an allowlist of hosts for each machine agent'
 status: To Do
 assignee: []
 created_date: '2026-12-11 13:45'
+updated_date: '2026-12-11 15:05'
 labels:
   - machine
   - security
@@ -27,3 +28,9 @@ Split from TASK-210.6. The machine has no network interface. An Incus proxy devi
 - [ ] #4 The app records each request with host, result and bytes, and the operator can see them
 - [ ] #5 An agent cannot change its own list or use the socket of another machine (test)
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+2026-12-11 lead: the tests with the real Incus ran on the VM at 5ceb69b2: 45 passed. An independent security review runs.
+<!-- SECTION:NOTES:END -->

@@ -1,11 +1,11 @@
 ---
 id: TASK-210.29
 title: Machine /skills panel
-status: In Progress
+status: Done
 assignee:
   - '@claude'
 created_date: '2026-12-10 02:50'
-updated_date: '2026-12-11 14:49'
+updated_date: '2026-12-11 15:05'
 labels:
   - machine
   - frontend
@@ -44,4 +44,12 @@ Build the /skills panel: search, 'Add skill' (through the skill installer), one 
 
 <!-- SECTION:NOTES:BEGIN -->
 The branch machine-skills holds the panel. SkillRef has the optional field enabled. The panel changes the newest definition and repeats the change after version_conflict. Undo is a new change and keeps later changes. The tests are in test_machine_metadata.py, test_skills.py, test_skill_installer.py and machineSkills.test.tsx. The task waits for the review and the merge.
+
+Live test on the VM (d62fbacb): add, off, remove, Undo and on, each with the buttons of the page. Each change was in /hagent/skills in less than 4 s with no restart. The agent answered a question from the text of the skill. The app refused to delete a skill in use. The changes in a short time gave one visible wake.
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+The /skills panel adds, switches off and removes a skill of a machine agent, with Undo. It uses the shared skill finder. A skill reference has the new optional field enabled. Full check PASS (d62fbacb). Released on the VM on 2026-12-11.
+<!-- SECTION:FINAL_SUMMARY:END -->
