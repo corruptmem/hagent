@@ -36,6 +36,7 @@ from hagent_app.machine.monitor import (
     listening_ports,
     parse_stat,
 )
+from hagent_app.machine.pool import DiskUse
 from hagent_app.machine.states import MachineStatus
 from hagent_app.machine.status_api import StatusApi, StatusParts
 from helpers.fake_incus import FakeIncus, fake_incus, short_dir
@@ -229,12 +230,28 @@ async def test_the_state_has_the_values_and_the_limits(env: Env) -> None:
     assert body["memory"] == {"used": 300 * MIB, "limit": 1024 * MIB}
     # One reading gives no rate.
     assert body["cpu"] == {"used": None, "limit": 1.0}
-    assert body["disk"]["limit"] == 10 * 1024 * MIB
+    assert body["disk"] == {"used": None, "limit": 10 * 1024 * MIB}
     # 2 s later the machine used 1 s of CPU time: 0.5 CPU.
     env.clock.now += 2
     env.set_live(6_000_000_000, 300 * MIB)
     _, body = await env.get("state")
     assert body["cpu"]["used"] == 0.5
+
+
+@pytest.mark.parametrize(
+    ("used", "shown"), [(400, 400), (9000, 9000), (10 * 1024 + 300, 10 * 1024)]
+)
+async def test_the_disk_use_counts_the_base_system(
+    env: Env, monkeypatch: pytest.MonkeyPatch, used: int, shown: int
+) -> None:
+    """Seen on the VM: a machine with 400 MiB of data showed 0 bytes."""
+
+    async def use(_self: object, _agent_id: str) -> DiskUse:
+        return DiskUse(used * MIB, (10 * 1024 + 512) * MIB)
+
+    monkeypatch.setattr(Machines, "disk_use", use)
+    _, body = await env.get("state")
+    assert body["disk"] == {"used": shown * MIB, "limit": 10 * 1024 * MIB}
 
 
 async def test_no_limit_is_null_and_not_zero(env: Env) -> None:

@@ -324,17 +324,18 @@ class MachineMonitor:
         else:
             state = "error"
         started = start_time(data.get("last_used_at"))
-        image = self._machines.config.image_size_mib * MIB
+        limit = self._machines.config.disk_gib * 1024 * MIB
         answer = {
             **_off(state),
             "started_at": started if state == "running" else None,
             "image": _image(config),
             "cpu": {"used": None, "limit": cpu_limit(config)},
             "memory": {"used": None, "limit": memory_limit(config)},
-            # The disk limit of the kernel counts the image too.
+            # The use counts the data of the image too, as the limit of the kernel
+            # does. The kernel gives a small reserve above ``limit``.
             "disk": {
-                "used": None if disk is None else max(0, disk.used - image),
-                "limit": self._machines.config.disk_gib * 1024 * MIB,
+                "used": None if disk is None else min(disk.used, limit),
+                "limit": limit,
             },
         }
         if state != "running" or live is None:
