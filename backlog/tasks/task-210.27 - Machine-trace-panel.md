@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-10 02:50'
-updated_date: '2026-12-11 02:38'
+updated_date: '2026-12-11 03:27'
 labels:
   - machine
   - frontend
@@ -29,3 +29,21 @@ Build the /trace panel on the spans of TASK-210.18: a turn list with one search 
 - [ ] #2 A turn shows its spans as a timeline; a span shows its attributes (test)
 - [ ] #3 Span text is untrusted and shows as text only (test)
 <!-- AC:END -->
+
+## Implementation Plan
+
+<!-- SECTION:PLAN:BEGIN -->
+1. Measure GET machine/turns with 10,000 turns, spans, messages and records: no filter, each type, a search with and without a match. Record EXPLAIN QUERY PLAN and the times.
+2. Extend the search to what the board names (text, tool, entity, error): the tool, the request and the error of an HA call, the model and the error of a model call, the status text of a span. Bound the scan of one call, so that a search never holds the database thread for long. The cursor continues the search.
+3. Panel: one search field with the text, the type and the day. Older turns load on request. The filters run in the app.
+4. A selected turn shows its spans as a timeline (model call, tool call, channel, other) with the app records under their span. A selected span shows its attributes and, closed, its model messages.
+5. Span text is text only: no Markdown, no links, control and direction characters visible, each value cut with Show more. The tree is flattened with no recursion.
+6. The key of one trace is outside the key that each event reloads. The trace loads again only when its turn changed.
+7. Tests with HTML, long text, control characters, a missing parent, a loop and a deep tree. Screenshots, docs, the fragment.
+<!-- SECTION:PLAN:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Build: the turn filters run in the app in steps of 500 turns, at most 2 seconds for each request. With 10,000 turns a text search with no match takes 200 ms; the longest database call is 12 ms. No new index is necessary. Section 18.9 of docs/design-machine.md has the table. Span text shows as text only, with visible control characters and size limits. Tests: test_machine_traces.py, machinePanels.test.tsx, traceRows.test.ts.
+<!-- SECTION:NOTES:END -->

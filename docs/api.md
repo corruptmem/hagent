@@ -3348,12 +3348,14 @@ an operator message with `in_reply_to`.
 
 ##### Inbox items
 
-`GET api/agents/{id}/machine/inbox?state=<state>&limit=<n>`
+`GET api/agents/{id}/machine/inbox?state=<state>&before=<item ID>&limit=<n>`
 
-Returns `{"items": [<item>]}`, newest first, for Inspect. `state` is
-optional: `queued`, `leased`, `acked`, `expired` or `failed`. `limit` is
-1 to 200 (default 50). An operator cancel of an invocation ends its queued
-item as `expired`, with `"ended_by": "cancel"` in `data`.
+Returns `{"items": [<item>], "next_cursor": <item ID or null>}`, newest
+first. `state` is optional: `queued`, `leased`, `acked`, `expired` or
+`failed`, or a group: `waiting` (`queued` and `leased`) or `ended` (the other
+three). `limit` is 1 to 200 (default 50). `before` is the `next_cursor` of the
+page before. An operator cancel of an invocation ends its queued item as
+`expired`, with `"ended_by": "cancel"` in `data`.
 
 ```json
 {"id": "inbox-1234", "kind": "message", "cause": "operator",
@@ -3361,13 +3363,39 @@ item as `expired`, with `"ended_by": "cancel"` in `data`.
  "attempt": 1, "lease_until": "...", "deadline": null,
  "invocation_id": "<32 hex>", "traceparent": "00-<32 hex>-<16 hex>-01",
  "data": {"text": "Check the hall.", "options": {}, "options_version": 0,
-          "attachments": [], "in_reply_to": null, "user_id": null}}
+          "attachments": [], "in_reply_to": null, "user_id": null},
+ "ended_at": null, "removable": false, "removed": false}
 ```
+
+- `ended_at` is the time of the end, else null.
+- `removable` is true when the operator can remove the item now.
+- `removed` is true when the operator removed the item.
+
+The channel of the agent does not send these three fields.
 
 `kind` is `message`, `answer`, `trigger`, `peer`, `invocation`,
 `question_expired`, `request_decision` or `wake`. The Inspect trace of an invocation of a
 machine agent (`GET api/inspect/invocations/{id}`) has the field
 `inbox_items`: the item of the invocation, or an empty list.
+
+`POST api/agents/{id}/machine/inbox/{item_id}/remove`
+
+The operator removes an item that waits (TASK-210.26). The request has no
+body. The agent never gets the item. The answer is the item, with the state
+`expired`. `data` then has `"ended_by": "operator"` and `ended_by_user` (the HA
+user, or null). The row stays as the record.
+
+- Only a `queued` item of the kind `message`, `trigger`, `peer` or
+  `invocation` can go. `design-machine.md` section 18.9 gives the reason.
+- The invocation of a `message`, `trigger` or `peer` ends as `cancelled` with
+  the error code `inbox_removed`. An `invocation` ends with the fallback result
+  of its definition.
+- The message stays in the chat of the operator with `"removed": true`.
+
+Only the management API has this route. The channel of the agent has none.
+
+Errors: 404 `not_found`; 409 `not_removable` (the agent needs this kind); 409
+`conflict` (the agent has the item already, or the item ended).
 
 ##### Problems of a machine agent
 
@@ -3543,8 +3571,11 @@ Returns one page of the turns, newest first.
   `trigger` (triggers and invocations with another cause than a
   schedule), `schedule`, or `error` (the item failed or expired, or a
   model call, an HA call or a span has an error). Without it: each turn.
-- `q`: at most 200 characters. It finds the trace ID, or a part of the
-  cause text, the item text, the agent messages or the span names.
+- `q`: at most 200 characters. It finds the trace ID, or a part of one of
+  these texts: the cause, the item text and the trigger data, the agent
+  messages, the HA calls (tool, request, reason and error), the model calls
+  (model and error), and the spans (name and status message). It does not read
+  the attributes of the spans.
 - `since` and `until`: ISO times with a time zone. `since` is inclusive.
 - `before`: the `next_cursor` of the page before. `limit`: 1 to 200
   (default 50).
@@ -3557,9 +3588,9 @@ Returns one page of the turns, newest first.
     "started_at": "...", "ended_at": "...",
     "cost_usd": 0.0123, "model_calls": 3,
     "kind": "message", "state": "acked", "text": "Check the hall.",
-    "ha_calls": 2, "errors": 0,
+    "removed": false, "ha_calls": 2, "errors": 0,
     "spans": 14, "reported_errors": 1, "dropped": 0}],
- "next_cursor": null,
+ "next_cursor": null, "older": 0, "searched_to": null,
  "dropped_spans": [
    {"hour": "2026-12-10T07:00:00Z", "reason": "hourly_limit", "count": 12}],
  "outside": [
@@ -3571,8 +3602,14 @@ Returns one page of the turns, newest first.
   `started_at` and `ended_at`.
 - `kind`, `state` and `text` come from the inbox item. They are null for
   a turn that the agent started. `text` has at most 200 characters.
+- `removed` is true when the operator removed the item of the turn.
+- `older` is the number of turns after this page in the time window. It is
+  null for a page with `type` or `q` that has a next page.
+- `searched_to` is null, or the time of the last turn that the app read. One
+  request searches for at most 2 seconds. The page can then have fewer turns
+  than `limit`, or none. `next_cursor` goes on with the search.
 - `errors` counts the app records with an error or a denial, and a failed
-  item. `reported_errors` counts the spans with the status `error`.
+  item. An item that the operator cancelled or removed is no error. `reported_errors` counts the spans with the status `error`.
 - `spans` counts the stored spans. `dropped` counts the spans of this trace
   that a limit dropped, when the trace has a stored span or an app record.
 - `dropped_spans` gives each dropped span of the agent by hour (UTC) and
@@ -6736,7 +6773,9 @@ Only code agents have these tools, in a turn (`self__pin`,
 ```json
 {"id": "<32 hex>", "agent_id": "...", "message_id": "post-<32 hex>",
  "title": "Room order", "pinned_at": "...", "open": true,
- "critical": false, "unpinned_at": null, "unpinned_by": null,
+ "critical": false, "kind": "question", "state": "open",
+ "question": {"choices": [{"id": "yes", "label": "Yes"}], "expires_at": null},
+ "unpinned_at": null, "unpinned_by": null,
  "message": {"text": "...", "at": "...", "turn_id": 13},
  "reply_count": 1,
  "replies": [{"invocation_id": "<32 hex>", "user_id": "<HA user ID>",
@@ -6747,6 +6786,10 @@ Only code agents have these tools, in a turn (`self__pin`,
   the message is not there any more.
 - `critical` is true when a machine agent sent the message with
   `notify: "critical"` and its definition has `machine.notify_critical`.
+- `kind` says what the pin asks (TASK-210.26): `question` or `request` (a
+  harness request) for a machine agent, else `notice`. `state` is the state of
+  the question or the request, and null for a notice. `question` is null for the
+  other kinds.
 - `unpinned_by` is `agent`, `operator`, or the HA user ID of the
   operator.
 - `replies` holds the newest 20 replies in a list, and each reply in a

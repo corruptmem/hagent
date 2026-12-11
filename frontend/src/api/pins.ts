@@ -27,6 +27,15 @@ export interface Pin {
   /** The agent sent the message as a critical notice (TASK-210.22). An
    * older app does not send the field. */
   critical?: boolean;
+  /** What the pin asks of the operator (TASK-210.26). An older app does not
+   * send `kind`, `state` and `question`. */
+  kind?: "notice" | "question" | "request";
+  /** The state of the question or of the harness request. */
+  state?: string | null;
+  question?: {
+    choices: { id: string; label: string }[];
+    expires_at: string | null;
+  } | null;
   unpinned_at: string | null;
   /** `agent`, `operator` or the HA user ID. */
   unpinned_by: string | null;
@@ -71,6 +80,7 @@ export const pinKeys = {
   all: ["pins"] as const,
   open: ["pins", "open"] as const,
   agent: (agentId: string) => ["pins", "agent", agentId] as const,
+  history: (agentId: string) => ["pins", "agent", agentId, "all"] as const,
 };
 
 export const openPinsQuery = () =>

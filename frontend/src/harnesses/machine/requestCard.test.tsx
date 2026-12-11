@@ -364,6 +364,7 @@ describe("a harness request in the chat (TASK-210.17)", () => {
     });
     const first = renderApp(`/agents/${AGENT_ID}/chat?view=pins`);
     const panel = within(await screen.findByRole("dialog", { name: "Pins" }));
+    await userEvent.click(await panel.findByRole("button", { name: "Review" }));
     expect(
       await panel.findByRole("button", { name: "Approve all" }),
     ).toBeVisible();

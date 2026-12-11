@@ -5,6 +5,8 @@ export interface MachineNav {
   open: (panel: string) => void;
   /** Open the trace panel at one turn. */
   openTrace: (traceId: string) => void;
+  /** Scroll the chat to a message. At phone width it closes the panel. */
+  showMessage: (messageId: string) => void;
   /** The turn that the trace panel marks, or null. */
   trace: string | null;
   /** True in the pins panel: its cards need no link to it. */
@@ -17,6 +19,7 @@ export interface MachineNav {
 export const MachineNavContext = createContext<MachineNav>({
   open: () => undefined,
   openTrace: () => undefined,
+  showMessage: () => undefined,
   trace: null,
   criticalAllowed: false,
 });

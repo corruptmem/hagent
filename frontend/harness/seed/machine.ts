@@ -7,9 +7,15 @@ import type {
   MachineOption,
   MachineProblems,
   MachineTurn,
+  MachineTurnPage,
   MachineTurnRow,
   HarnessRequest,
 } from "../../src/api/machineChat";
+import type {
+  MachineTrace,
+  TraceRecord,
+  TraceSpan,
+} from "../../src/api/machineTrace";
 import type { Pin } from "../../src/api/pins";
 import type { MachineVersions } from "../../src/harnesses/machine/MachineScreen";
 import { MACHINE } from "./agents";
@@ -259,6 +265,7 @@ export function machinePins(): Pin[] {
     text: string,
     at: number,
     critical = false,
+    more: Partial<Pin> = {},
   ): Pin => ({
     id: hexId(0xd301, n),
     agent_id: MACHINE,
@@ -272,6 +279,15 @@ export function machinePins(): Pin[] {
     message: { text, at: ago(at), turn_id: null },
     reply_count: 0,
     replies: [],
+    kind: "notice",
+    state: null,
+    question: null,
+    ...more,
+  });
+  const ended = (at: number, by: string): Partial<Pin> => ({
+    open: false,
+    unpinned_at: ago(at),
+    unpinned_by: by,
   });
   return [
     pin(
@@ -289,14 +305,51 @@ export function machinePins(): Pin[] {
       HOUR - MINUTE,
       true,
     ),
-    pin(2, 31, "Read 3 entities", REQUEST.reason, 2 * HOUR - 2 * MINUTE),
+    pin(
+      2,
+      31,
+      "Read 3 entities",
+      REQUEST.reason,
+      2 * HOUR - 2 * MINUTE,
+      false,
+      { kind: "request", state: "open" },
+    ),
     pin(
       1,
       16,
       "I want to remove 1.2 GB of old logs from /var/log. Go ahead?",
       "",
       30 * HOUR - MINUTE,
+      false,
+      {
+        kind: "question",
+        state: "open",
+        question: {
+          choices: [
+            { id: "yes", label: "Remove them" },
+            { id: "no", label: "Keep them" },
+          ],
+          expires_at: null,
+        },
+      },
     ),
+    pin(
+      5,
+      51,
+      "The water tank is full",
+      "",
+      3 * HOUR,
+      false,
+      ended(HOUR, "operator"),
+    ),
+    pin(6, 52, "Warm the study first on weekdays?", "", 4 * DAY, false, {
+      kind: "question",
+      state: "answered",
+      ...ended(3 * DAY, "operator"),
+    }),
+    pin(7, 53, "The back door is open and nobody is home", "", 5 * DAY, true, {
+      ...ended(4 * DAY, "agent"),
+    }),
   ];
 }
 
@@ -322,52 +375,236 @@ const inbox = (
   text: string,
   at: number,
   state: MachineInboxItem["state"],
-  body?: string,
+  more: Partial<MachineInboxItem> = {},
 ): MachineInboxItem => ({
   id: `inbox-${String(n)}`,
   kind,
-  cause: kind,
+  cause: kind === "message" ? "operator" : kind,
   cause_text: text,
   created_at: ago(at),
   state,
-  data: body ? { text: body } : {},
+  data: {},
+  ended_at: state === "queued" || state === "leased" ? null : ago(at - MINUTE),
+  removable: state === "queued" && kind !== "request_decision",
+  removed: false,
+  ...more,
 });
 
 const INBOX: MachineInboxItem[] = [
-  inbox(8, "trigger", "Humidity changed (trigger)", 30_000, "queued"),
-  inbox(
-    7,
-    "message",
-    "Operator message",
-    MINUTE,
-    "leased",
-    "Tell me when it is above 1.0 bar.",
-  ),
-  inbox(
-    6,
-    "message",
-    "Operator message",
-    20 * MINUTE,
-    "failed",
-    "Also send me the weekly graph.",
-  ),
+  inbox(13, "trigger", "Humidity changed (trigger)", 4_000, "queued"),
+  inbox(12, "peer", "Message from Occupancy", 2 * MINUTE, "queued", {
+    data: {
+      sender: { name: "Occupancy" },
+      text: "Two people are in the study. Do you need the room temperature there?",
+    },
+  }),
+  inbox(11, "message", "Operator message", 3 * MINUTE, "queued", {
+    data: { text: "Keep the hall at 19 degrees until the evening." },
+  }),
+  inbox(10, "request_decision", "Request denied", 4 * MINUTE, "queued"),
+  inbox(7, "message", "Operator message", 6 * MINUTE, "leased", {
+    data: { text: "Tell me when it is above 1.0 bar." },
+  }),
+  inbox(8, "message", "Operator message", 12 * MINUTE, "expired", {
+    data: { text: "Ignore this.", ended_by: "operator" },
+    removed: true,
+  }),
+  inbox(6, "message", "Operator message", 20 * MINUTE, "failed", {
+    data: { text: "Also send me the weekly graph." },
+  }),
   inbox(3, "trigger", "Front door opened (trigger)", 2 * HOUR, "acked"),
+  inbox(2, "message", "Operator message", 4 * HOUR, "acked", {
+    data: { text: "Is the hall damp? Compare it with the outside air." },
+  }),
 ];
 
-const TURNS: MachineTurnRow[] = [NOW_TURN, BOILER, DOOR, ASKED, DAILY].map(
-  (t, i) => ({
-    trace_id: t.trace_id ?? "",
-    cause_text: t.cause_text,
-    started_at: t.started_at,
-    ended_at: t.ended_at,
-    cost_usd: t.cost_usd,
-    model_calls: t.model_calls,
-    ha_calls: i,
-    errors: t === DOOR ? 1 : 0,
-    text:
-      t === ASKED ? "Is the hall damp? Compare it with the outside air." : null,
-  }),
-);
+const turnRow = (t: MachineTurn, more: Partial<MachineTurnRow> = {}) => ({
+  trace_id: t.trace_id ?? "",
+  cause_text: t.cause_text,
+  started_at: t.started_at,
+  ended_at: t.ended_at,
+  cost_usd: t.cost_usd,
+  model_calls: t.model_calls,
+  ha_calls: 1,
+  errors: t === DOOR ? 1 : 0,
+  text:
+    t === ASKED ? "Is the hall damp? Compare it with the outside air." : null,
+  state: "acked" as const,
+  removed: false,
+  spans: 6,
+  reported_errors: 0,
+  ...more,
+});
+
+/** The turns of today, then 40 older ones. */
+const TURNS: MachineTurnRow[] = [
+  ...[NOW_TURN, BOILER, DOOR, ASKED].map((t) => turnRow(t)),
+  ...Array.from({ length: 40 }, (_, n) =>
+    turnRow(
+      turn(
+        20 + n,
+        "trigger",
+        n % 3 === 0 ? "Humidity changed" : "Boiler pressure changed",
+        4 * HOUR + (n + 1) * 10 * MINUTE,
+        0.0008,
+      ),
+    ),
+  ),
+  turnRow(DAILY),
+];
+
+function turns(query: URLSearchParams): MachineTurnPage {
+  const q = (query.get("q") ?? "").toLowerCase();
+  const type = query.get("type");
+  const since = query.get("since") ?? "";
+  const before = Number(query.get("before") ?? 0);
+  const limit = Number(query.get("limit") ?? 50);
+  const found = TURNS.filter(
+    (t) =>
+      `${t.cause_text} ${t.text ?? ""}`.toLowerCase().includes(q) &&
+      (type !== "error" || t.errors > 0) &&
+      (type !== "message" || t.cause_text === "Operator message") &&
+      (type !== "schedule" || t.cause_text === "Daily check") &&
+      Date.parse(t.started_at ?? "") >= Date.parse(since || "2000-01-01"),
+  );
+  const end = before + limit;
+  return {
+    turns: found.slice(before, end),
+    next_cursor: found.length > end ? String(end) : null,
+    older: Math.max(0, found.length - end),
+    searched_to: null,
+  };
+}
+
+/** The trace of a turn. Its spans are text of the agent. */
+export function machineTrace(id: string): MachineTrace | undefined {
+  const of = TURNS.find((t) => t.trace_id === id);
+  if (!of?.started_at) return undefined;
+  const zero = Date.parse(of.started_at);
+  const at = (ms: number) => new Date(zero + ms).toISOString();
+  const span = (
+    n: number,
+    name: string,
+    type: string,
+    from: number,
+    to: number,
+    attributes: Record<string, unknown> = {},
+    children: TraceSpan[] = [],
+  ): TraceSpan => ({
+    span_id: String(n).padStart(16, "0"),
+    parent_span_id: null,
+    name,
+    type,
+    start: at(from),
+    end: at(to),
+    status: { code: "unset", message: "" },
+    attributes,
+    events: [],
+    links: [],
+    resource: null,
+    scope: null,
+    reported: true,
+    children,
+  });
+  const call = (n: number, from: number, to: number): TraceRecord => ({
+    type: "model_call",
+    id: n,
+    span_id: String(n).padStart(16, "0"),
+    at: at(from),
+    ended_at: at(to),
+    provider: "openai",
+    model: "gpt-5-mini",
+    status: "ok",
+    error: null,
+    input_tokens: 2140,
+    cache_read_tokens: 1800,
+    cache_write_tokens: 0,
+    output_tokens: 96,
+    cost_usd: 0.0005,
+  });
+  const inner = [
+    span(2, "chat gpt-5-mini", "chat", 400, 2100, {
+      "gen_ai.request.model": "gpt-5-mini",
+      "gen_ai.response.finish_reasons": ["tool_call"],
+      "hagent.refs.input_messages": ["sha256:a", "sha256:b"],
+      "hagent.refs.output_messages": ["sha256:c"],
+    }),
+    span(3, "execute_tool read_state", "execute_tool", 2200, 2700, {
+      "gen_ai.tool.name": "read_state",
+    }),
+    span(4, "chat gpt-5-mini", "chat", 2800, 4100, {
+      "gen_ai.request.model": "gpt-5-mini",
+      "hagent.refs.input_messages": ["sha256:a", "sha256:b", "sha256:c"],
+    }),
+  ];
+  return {
+    trace_id: id,
+    turn: of,
+    spans: [
+      {
+        ...span(
+          1,
+          "hagent.inbox_item inbox-3",
+          "inbox_item",
+          0,
+          4600,
+          { "hagent.inbox_item.cause_text": of.cause_text },
+          [span(5, "invoke_agent house", "invoke_agent", 300, 4400, {}, inner)],
+        ),
+        reported: false,
+      },
+    ],
+    span_count: 4,
+    spans_omitted: 0,
+    dropped: 0,
+    sources: {},
+    messages: {
+      "sha256:a": {
+        role: "system",
+        parts: [{ type: "text", content: "You look after a house." }],
+      },
+      "sha256:b": {
+        role: "user",
+        parts: [{ type: "text", content: of.text ?? of.cause_text }],
+      },
+      "sha256:c": {
+        role: "assistant",
+        parts: [{ type: "text", content: "I read the sensor first." }],
+      },
+    },
+    messages_omitted: [],
+    records: [
+      call(2, 420, 2080),
+      {
+        type: "ha_call",
+        id: 1,
+        span_id: "0000000000000003",
+        at: at(2250),
+        ended_at: at(2600),
+        tool: "ha.get_state",
+        request: { entity_id: "sensor.boiler_pressure" },
+        request_omitted: false,
+        decision: "allowed",
+        reason_code: null,
+        reason: null,
+        status: "ok",
+        error: null,
+      },
+      call(4, 2820, 4080),
+      {
+        type: "message",
+        id: post(41),
+        span_id: "0000000000000005",
+        at: at(4300),
+        ended_at: null,
+        kind: "text",
+        title: "Boiler pressure is 0.6 bar",
+        text: "Top it up before tonight.",
+        request_id: null,
+      },
+    ],
+  };
+}
 
 const VERSIONS: MachineVersions = {
   disk_used_bytes: 2.1e9,
@@ -396,7 +633,10 @@ const VERSIONS: MachineVersions = {
 };
 
 /** The body of a GET below `api/agents/{id}/machine/`, or undefined. */
-export function machineAnswer(route: string): unknown {
+export function machineAnswer(
+  route: string,
+  query: URLSearchParams = new URLSearchParams(),
+): unknown {
   switch (route) {
     case "chat":
       return chat();
@@ -407,9 +647,16 @@ export function machineAnswer(route: string): unknown {
     case "problems":
       return PROBLEMS;
     case "inbox":
-      return { items: INBOX };
+      return {
+        items: INBOX.filter(
+          (i) =>
+            (i.state === "queued" || i.state === "leased") ===
+            (query.get("state") === "waiting"),
+        ),
+        next_cursor: null,
+      };
     case "turns":
-      return { agent_id: MACHINE, turns: TURNS, next_cursor: null };
+      return { agent_id: MACHINE, ...turns(query) };
     case "versions":
       return VERSIONS;
     default:

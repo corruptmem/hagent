@@ -49,6 +49,17 @@ export interface MachineInboxItem {
   created_at: string;
   state: "queued" | "leased" | "acked" | "expired" | "failed";
   data: { text?: unknown } & Record<string, unknown>;
+  ended_at?: string | null;
+  /** The operator can remove the item now (TASK-210.26). */
+  removable?: boolean;
+  /** The operator removed the item before the agent got it. */
+  removed?: boolean;
+}
+
+/** A page of the inbox, newest first. */
+export interface MachineInboxPage {
+  items: MachineInboxItem[];
+  next_cursor: string | null;
 }
 
 /** A turn of `GET .../machine/turns`, from the records of the app. */
@@ -62,6 +73,29 @@ export interface MachineTurnRow {
   ha_calls: number;
   errors: number;
   text: string | null;
+  state?: MachineInboxItem["state"] | null;
+  removed?: boolean;
+  /** The spans that the agent sent, and those with an error. */
+  spans?: number;
+  reported_errors?: number;
+}
+
+/** The filters of the turn list. The app applies them to all turns. */
+export interface TurnFilters {
+  type: "" | "message" | "trigger" | "schedule" | "error";
+  q: string;
+  /** ISO times, or null for no bound. */
+  since: string | null;
+  until: string | null;
+}
+
+export interface MachineTurnPage {
+  turns: MachineTurnRow[];
+  next_cursor: string | null;
+  /** The turns behind this page, or null when the app did not count them. */
+  older?: number | null;
+  /** The search stopped here for its time limit. `next_cursor` goes on. */
+  searched_to?: string | null;
 }
 
 export interface MachineChoice {
@@ -104,6 +138,8 @@ export interface MachineMessageEntry {
   /** Operator messages. */
   chips?: { key: string; label: string; value_label: string }[];
   failed?: boolean;
+  /** The operator removed the message from the inbox (TASK-210.26). */
+  removed?: boolean;
   /** The state of the inbox item of the message. */
   item_state?: MachineInboxItem["state"] | null;
 }
@@ -288,20 +324,38 @@ export const machineChatApi = {
     appUrl(
       `${base(agentId)}/machine/files/${encodeURIComponent(fileId)}`,
     ).toString(),
-  inbox: async (agentId: string) =>
-    (
-      await request<{ items: MachineInboxItem[] }>(
-        "GET",
-        `${base(agentId)}/machine/inbox?limit=100`,
-      )
-    ).items,
-  turns: async (agentId: string) =>
-    (
-      await request<{ turns: MachineTurnRow[] }>(
-        "GET",
-        `${base(agentId)}/machine/turns?limit=100`,
-      )
-    ).turns,
+  inbox: (
+    agentId: string,
+    state: "waiting" | "ended",
+    limit: number,
+    before?: string,
+  ) =>
+    request<MachineInboxPage>(
+      "GET",
+      `${base(agentId)}/machine/inbox?state=${state}&limit=${String(limit)}${
+        before ? `&before=${encodeURIComponent(before)}` : ""
+      }`,
+    ),
+  /** Remove a waiting item: the agent never gets it. */
+  removeItem: (agentId: string, itemId: string) =>
+    request<MachineInboxItem>(
+      "POST",
+      `${base(agentId)}/machine/inbox/${encodeURIComponent(itemId)}/remove`,
+    ),
+  turns: (
+    agentId: string,
+    filters: TurnFilters,
+    limit: number,
+    before?: string,
+  ) => {
+    const query = new URLSearchParams({ limit: String(limit) });
+    for (const [key, value] of Object.entries({ ...filters, before }))
+      if (value) query.set(key, value);
+    return request<MachineTurnPage>(
+      "GET",
+      `${base(agentId)}/machine/turns?${query.toString()}`,
+    );
+  },
   answer: (agentId: string, messageId: string, choice: string) =>
     request<MachineMessageEntry>(
       "POST",
@@ -356,8 +410,10 @@ export const machineChatKeys = {
   requests: (agentId: string) => ["machine-chat", agentId, "requests"] as const,
   problems: (agentId: string) => ["machine-chat", agentId, "problems"] as const,
   options: (agentId: string) => ["machine-chat", agentId, "options"] as const,
-  inbox: (agentId: string) => ["machine-chat", agentId, "inbox"] as const,
-  turns: (agentId: string) => ["machine-chat", agentId, "turns"] as const,
+  inbox: (agentId: string, state: "waiting" | "ended") =>
+    ["machine-chat", agentId, "inbox", state] as const,
+  turns: (agentId: string, filters: TurnFilters) =>
+    ["machine-chat", agentId, "turns", filters] as const,
   grant: (agentId: string, requestId: string, subset: string) =>
     ["machine-chat", agentId, "grant", requestId, subset] as const,
 };

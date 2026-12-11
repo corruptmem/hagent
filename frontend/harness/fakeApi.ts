@@ -14,7 +14,7 @@ import {
   MACHINE,
   versionsOf,
 } from "./seed/agents";
-import { machineAnswer, machinePins } from "./seed/machine";
+import { machineAnswer, machinePins, machineTrace } from "./seed/machine";
 import {
   chatTimeline,
   conversation,
@@ -220,9 +220,16 @@ const GET: Route[] = [
   [/^api\/pins$/, () => ok({ pins: [] })],
   [
     /^api\/agents\/(\w+)\/machine\/(.+)$/,
-    (m) => {
-      const body = m[1] === MACHINE ? machineAnswer(m[2] ?? "") : undefined;
+    (m, q) => {
+      const body = m[1] === MACHINE ? machineAnswer(m[2] ?? "", q) : undefined;
       return body === undefined ? notFound("The route") : ok(body);
+    },
+  ],
+  [
+    /^api\/inspect\/traces\/(\w+)$/,
+    (m) => {
+      const body = machineTrace(m[1] ?? "");
+      return body ? ok(body) : notFound("The trace");
     },
   ],
   [/^api\/models\/catalogue$/, (_m, q) => ok(catalogueOf(q.get("provider")))],

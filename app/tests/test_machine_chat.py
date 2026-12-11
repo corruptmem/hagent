@@ -585,8 +585,8 @@ async def test_a_removed_invocation_ends_at_once_with_its_fallback(env: Env) -> 
     assert item["kind"] == "invocation"
     assert (await _remove(env, agent.id, item["id"]))[0] == 200
     result = await _result(handle)
-    assert result.status == "fallback"
-    assert (result.error or "").startswith("inbox_removed:")
+    assert result.fallback_reason == "runtime_unavailable"
+    assert "inbox_removed: the operator removed the item" in (result.error or "")
 
 
 async def test_a_trigger_after_a_remove_makes_a_new_item(env: Env) -> None:
@@ -1047,6 +1047,33 @@ async def test_a_pin_says_if_its_message_is_critical(env: Env) -> None:
     await env.post(plain.id, {**body, "notify": "critical"})
     response = await env.api.get(f"/api/agents/{plain.id}/pins")
     assert [p["critical"] for p in (await response.json())["pins"]] == [False]
+
+
+async def test_a_pin_says_what_it_asks(env: Env) -> None:
+    """TASK-210.26: the pins panel can show the question of a pin whose
+    message is older than the loaded chat, and how a pin ended."""
+    agent = await env.machine_agent()
+    choices = [{"id": "yes", "label": "Yes"}, {"id": "no", "label": "No"}]
+    asked = await env.post(
+        agent.id, {"title": "Open the vent?", "text": "x", "choices": choices}
+    )
+    await env.post(agent.id, {"title": "Filter", "text": "x", "pin": True})
+
+    async def pins() -> dict[str, dict[str, Any]]:
+        response = await env.api.get(f"/api/agents/{agent.id}/pins?state=all")
+        assert response.status == 200
+        return {p["title"]: p for p in (await response.json())["pins"]}
+
+    found = await pins()
+    vent = found["Open the vent?"]
+    assert (vent["kind"], vent["state"], vent["open"]) == ("question", "open", True)
+    assert vent["question"]["choices"] == choices
+    assert found["Filter"]["kind"] == "notice"
+    assert (found["Filter"]["state"], found["Filter"]["question"]) == (None, None)
+    url = f"/api/agents/{agent.id}/machine/messages/{asked['id']}/answer"
+    assert (await env.api.post(url, json={"choice": "yes"})).status == 200
+    vent = (await pins())["Open the vent?"]
+    assert (vent["state"], vent["open"]) == ("answered", False)
 
 
 async def test_a_notice_with_no_target_is_not_sent(env: Env) -> None:

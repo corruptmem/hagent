@@ -20,6 +20,7 @@ is.
 
 from __future__ import annotations
 
+import json
 import re
 import sqlite3
 import uuid
@@ -357,6 +358,40 @@ def _critical(conn: sqlite3.Connection, agent_id: str, message_id: str) -> bool:
     return row is not None
 
 
+def _subject(
+    conn: sqlite3.Connection, agent_id: str, message_id: str
+) -> dict[str, Any]:
+    """What the pin asks of the operator (TASK-210.26): ``kind`` is
+    ``question``, ``request`` (a harness request) or ``notice``. ``state`` is
+    the state of the question or the request, else null. ``question`` holds
+    what a client needs to show the question."""
+    notice: dict[str, Any] = {"kind": "notice", "state": None, "question": None}
+    if not _POST_ID.fullmatch(message_id):
+        return notice
+    row = conn.execute(
+        "SELECT m.question_state, m.choices, m.expires_at, m.request_id,"
+        " r.state AS request_state FROM machine_messages AS m"
+        " LEFT JOIN machine_requests AS r"
+        " ON r.id = m.request_id AND r.agent_id = m.agent_id"
+        " WHERE m.id = ? AND m.agent_id = ?",
+        (message_id.removeprefix(POST_PREFIX), agent_id),
+    ).fetchone()
+    if row is None:
+        return notice
+    if row["request_id"] is not None:
+        return {"kind": "request", "state": row["request_state"], "question": None}
+    if row["question_state"] is None:
+        return notice
+    return {
+        "kind": "question",
+        "state": row["question_state"],
+        "question": {
+            "choices": json.loads(row["choices"] or "[]"),
+            "expires_at": row["expires_at"],
+        },
+    }
+
+
 def _pin(
     conn: sqlite3.Connection, row: sqlite3.Row, *, all_replies: bool
 ) -> dict[str, Any]:
@@ -379,6 +414,7 @@ def _pin(
         "pinned_at": row["pinned_at"],
         "open": row["unpinned_at"] is None,
         "critical": _critical(conn, agent_id, row["message_id"]),
+        **_subject(conn, agent_id, row["message_id"]),
         "unpinned_at": row["unpinned_at"],
         "unpinned_by": row["unpinned_by"],
         "message": None
