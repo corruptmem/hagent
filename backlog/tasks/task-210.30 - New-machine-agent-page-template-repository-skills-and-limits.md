@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-10 02:51'
-updated_date: '2026-12-11 23:09'
+updated_date: '2026-12-11 23:25'
 labels:
   - machine
   - frontend
@@ -81,4 +81,6 @@ Review fixes (fix round, 2026-12-11), commits 7c4d1dd0 and 73484cda, main merged
 Checks: 565 touched and structure tests, ruff, strict mypy on changed files, npm run check (1027 tests).
 
 Fix round 2 (2026-12-11), commit 79d38d3f: the real Incus test on the VM failed with git exit code -11 (a segfault in the child after fork). Cause: preexec_fn (the RLIMIT_AS setup) runs Python code in the child of a process with threads. Fix: no preexec_fn in any spawn; a fixed /bin/sh line ('ulimit -v "$1" || exit 125; shift; exec "$@"') sets the limit and execs git, with the limit and the git argv as separate arguments. start_new_session stays. New tests: the spawn arguments hold no preexec_fn (fails with it), and 40 spawns while 4 threads allocate read the limit back. Bomb tests still pass. The Incus test needs a new run on the VM.
+
+2026-12-11 lead: real Incus tests on the VM: 45 passed plus the template test after a test fix (ae081b8b: the host mark touch made the setup fail inside the machine; the app was right). Merged into main (local, not pushed).
 <!-- SECTION:NOTES:END -->
