@@ -811,9 +811,10 @@ async def test_a_cancel_does_not_stop_the_start_of_the_machine(
     env: Env, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     agent = await env.machine_agent()
-    release, ends = asyncio.Event(), list[str]()
+    started, release, ends = asyncio.Event(), asyncio.Event(), list[str]()
 
     async def slow(agent_id: str) -> None:
+        started.set()
         try:
             await release.wait()
         except asyncio.CancelledError:
@@ -823,7 +824,10 @@ async def test_a_cancel_does_not_stop_the_start_of_the_machine(
 
     monkeypatch.setattr(env.machine, "ensure", slow)
     handle = await env.submit(_chat(agent.id, "hello"))
-    await _waiting(env, agent.id)
+    # The item is in the inbox a moment before the start: a cancel between
+    # the two needs no start.
+    async with asyncio.timeout(WAIT_SECONDS):
+        await started.wait()
     assert await env.router.cancel(handle.invocation_id)
     assert (await _result(handle)).status == "cancelled"
     release.set()
