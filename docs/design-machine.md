@@ -4274,13 +4274,18 @@ machine, also of the agent.
 - **Decision: the app reads the journal when a panel asks, and stores
   nothing.** A store in the app needs a reader for each machine all the time, a
   limit for each machine, and its own retention. A machine that writes without
-  end would fill it. The journal has all of this: it is on the disk of the
-  machine, below the disk limit, and systemd removes the old lines.
+  end would fill it. The journal is in the machine, below the limits of the
+  machine, and systemd removes the old lines.
+- **Place of the journal.** The image sets no place, so the default of Debian
+  applies. With the directory `/var/log/journal`, the journal is on the disk of
+  the machine and stays after a restart. Without it, the journal is in the memory
+  of the machine and a restart loses it. `test_the_operator_reads_the_journal`
+  checks on a real machine that the directory exists.
 - **The cost:** a machine that is off has no log in the panel. The state records
-  and the versions stay readable. A revert also brings back the old journal.
+  and the versions stay readable. A revert also brings back the old journal, when
+  it is on the disk.
 - **Retention.** The app shows no line older than the retention of the traces.
-  The disk limit of the machine limits the rest. The journal goes with the
-  machine.
+  The limits of the machine limit the rest. The journal goes with the machine.
 - **The command** is `journalctl`, with fixed arguments. Only the level, the
   number of days, the place and the name of a service change, and the allowlist
   checks each. No shell runs. The app never uses `record-output` of Incus: it

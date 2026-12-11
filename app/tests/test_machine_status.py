@@ -358,8 +358,8 @@ def test_a_bad_stat_file_is_no_process(data: bytes) -> None:
 
 
 async def test_a_proc_that_hangs_leaves_the_other_values(env: Env) -> None:
-    """The time limit of the read of ``/proc`` is its own. The test lets the
-    clock of the event loop reach it at once."""
+    """The time limit of the read of ``/proc`` is its own. The read never ends,
+    so the short limit always applies, also on a slow host."""
     env.disk.add(b"/proc/7/stat", FIFO)
     env.set_live(1, 5 * MIB)
     monitor = MachineMonitor(

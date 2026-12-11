@@ -1582,6 +1582,9 @@ def _logs(live: Live, limits: LogLimits | None = None) -> MachineLogs:
 async def test_the_operator_reads_the_journal(live: Live) -> None:
     """TASK-210.24: the real ``journalctl`` takes each form of the command."""
     logs = _logs(live)
+    # The journal is on the disk, so it stays after a restart (section 18.11).
+    code, _, _ = await sh(live, "test -d /var/log/journal")
+    assert code == 0, "the journal is in memory: a restart loses it"
     code, _, err = await sh(
         live,
         "systemd-run --wait --collect --unit=h210web sh -c '"
