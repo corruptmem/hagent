@@ -320,11 +320,13 @@ def unread_since(
     """The time since which an item waits and no lease of the agent runs: since
     the oldest item came, or since the last lease ended. ``None`` when no item
     waits, or when the agent works on an item now (a lease runs): an agent can
-    finish its work before it reads again."""
+    finish its work before it reads again. An item after its deadline does not
+    count: a read does not give it."""
     oldest, lease = conn.execute(
         "SELECT MIN(created_at), MAX(CASE state WHEN 'leased' THEN lease_until END)"
-        " FROM machine_inbox WHERE agent_id = ? AND state IN ('queued', 'leased')",
-        (agent_id,),
+        " FROM machine_inbox WHERE agent_id = ? AND state IN ('queued', 'leased')"
+        " AND (deadline IS NULL OR deadline > ?)",
+        (agent_id, iso(now)),
     ).fetchone()
     if oldest is None or (lease is not None and lease > iso(now)):
         return None

@@ -19,6 +19,11 @@
   agent, the budget of all machine agents or the model. After a refused call,
   they also go on when another run works, and after ``REFUSED_SECONDS``. The app
   shows the cause to the operator, so the agent posts nothing.
+- A run can pay for calls and use tools, and then meet a spent budget. A budget
+  that is free again can be too small for the same run. So such an item starts
+  again at most ``PAID_RESTARTS`` times for a free budget. After that, it waits
+  for the next budget day, or for a change of the budget of the agent or of the
+  model. The agent then tells the operator one time.
 - A refused call can also be the fault of one item. This is so when an earlier
   call of the same run worked, or when the first call fails again after another
   turn of the chat worked. Then the item goes back to the inbox as after each
@@ -65,8 +70,15 @@ PARK_ROUNDS = 10
 REFUSED_SECONDS = 600.0
 FIRST_WAIT = 1.0
 LAST_WAIT = 30.0
-# The items with a refused call that the agent remembers.
+# The items with a refused call, or with a paid run, that the agent remembers.
 MAX_REFUSED = 100
+PAID_RESTARTS = 2
+WAITS_FOR_BUDGET = (
+    "Some of my work waits for budget. A daily budget stopped it"
+    f" {PAID_RESTARTS + 1} times, each time after model calls that cost money. It goes"
+    " on at the start of the next budget day. To let it go on now, raise my own"
+    " daily budget or change my chat model."
+)
 # The kinds that the operator waits for. After a decision on a request, they
 # can wait for the work that needed it.
 REPLY_KINDS = frozenset({"message", "answer", "request_decision"})
@@ -125,6 +137,12 @@ class Worker:
         # The items with a refused call, and the number of the good turns of
         # the chat at their first refusal.
         self._refused: dict[str, int] = {}
+        # The runs of an item that paid and then met a spent budget.
+        self._paid: dict[str, int] = {}
+        # The parked items with too many of these runs, and the state that must
+        # change first. ``_told``: the operator knows about them.
+        self._stopped: dict[str, CallState] = {}
+        self._told = False
         self._freed = asyncio.Event()
         self._chat: asyncio.Queue[Item] = asyncio.Queue()
 
@@ -215,7 +233,14 @@ class Worker:
             del self._parked[old.id]
             if old.id in self._refused:
                 self._refused[item.id] = self._refused.pop(old.id)
+            if old.id in self._paid:
+                runs = self._paid.pop(old.id)
+                self._paid[item.id] = max(runs, self._paid.get(item.id, 0))
+            if old.id in self._stopped:
+                self._stopped[item.id] = self._stopped.pop(old.id)
         self._parked[item.id] = item
+        if self._paid.get(item.id, 0) > PAID_RESTARTS:
+            self._stopped.setdefault(item.id, block.state)
         self._drop(item.id)
         await self._lease(item.id, PARK_LEASE)
         for old in older:
@@ -230,32 +255,52 @@ class Worker:
         rounds = 0
         while True:
             await asyncio.sleep(RENEW_SECONDS)
-            if self._blocked is None:
+            if not self._stopped:
+                self._told = False
+            if self._blocked is None and not self._parked:
                 continue
             try:
                 now = await self._turns.state()
             except ChannelError as err:
                 log.info("cannot read the budget: %s", err)
                 continue
-            if self._blocked.ended(now, self._turns.worked):
-                self._unpark()
-                continue
+            if self._blocked is None or self._blocked.ended(now, self._turns.worked):
+                self._unpark(now)
+            if self._stopped and not self._told:
+                await self._tell()
             rounds += 1
             if rounds % PARK_ROUNDS == 0:
                 for item_id in list(self._parked):
                     if not await self._lease(item_id, PARK_LEASE):
-                        self._parked.pop(item_id, None)
+                        for kept in (self._parked, self._stopped, self._paid):
+                            kept.pop(item_id, None)
 
-    def _unpark(self) -> None:
-        log.info("a model call can work again; %d items go on", len(self._parked))
+    async def _tell(self) -> None:
+        """Tell the operator that work waits. A failure: try again in the next
+        round. The message is no reply to the item: such a message ends it."""
+        try:
+            await asyncio.to_thread(self._channel.post, WAITS_FOR_BUDGET)
+        except ChannelError as err:
+            log.info("cannot tell that work waits for budget: %s", err)
+        else:
+            self._told = True
+
+    def _unpark(self, now: CallState) -> None:
+        """Let the parked items go on. An item of ``_stopped`` also needs
+        another state."""
+        changed = self._blocked is not None and self._blocked.state != now
         self._blocked = None
+        free = [i for i in self._parked.values() if self._stopped.get(i.id) != now]
+        if free:
+            log.info("a model call can work again; %d items go on", len(free))
         # An item with a refused call goes last. When the fault is in this
         # item, the others run before it stops them again.
-        items = sorted(self._parked.values(), key=lambda i: i.id in self._refused)
-        for item in items:
+        for item in sorted(free, key=lambda i: i.id in self._refused):
+            if self._stopped.pop(item.id, None) is not None or changed:
+                self._paid.pop(item.id, None)
+            del self._parked[item.id]
             self._held[item.id] = item
             self._chat.put_nowait(item)
-        self._parked.clear()
 
     async def _handle(self, item: Item) -> None:
         """Do the work of ``item`` and end it. Never raise for one item. A
@@ -270,6 +315,10 @@ class Worker:
                     await self._lease(item.id, RETRY_LEASE)
                     self._drop(item.id)
                     return
+                if err.budget and err.paid:
+                    self._paid[item.id] = self._paid.get(item.id, 0) + 1
+                    if len(self._paid) > MAX_REFUSED:
+                        del self._paid[next(iter(self._paid))]
                 # The run can have done a part of its work, so the prompt of
                 # the next one says that an attempt stopped.
                 await self._park(
@@ -316,6 +365,7 @@ class Worker:
         # After the mark of the end: a second attempt must show the same change.
         await self._turns.settle(item)
         self._refused.pop(item.id, None)
+        self._paid.pop(item.id, None)
         await self._ack(item.ack)
 
     async def _ack(self, ack: Callable[[], None]) -> None:

@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-10 15:24'
-updated_date: '2026-12-11 12:02'
+updated_date: '2026-12-11 13:15'
 labels:
   - machine
 dependencies: []
@@ -49,4 +49,6 @@ An agent in a machine can stop to read its inbox: an old default agent after an 
 
 <!-- SECTION:NOTES:BEGIN -->
 Built on the branch stuck-agents. The new problem code is inbox_not_read, with a limit of 5 minutes. GET machine/problems has the new field last_read. The app keeps the last read in memory. The check reads only the database and runs when the UI asks. Tests: app/tests/test_machine_unread.py and machineProblems.test.tsx. No test needs Incus. The status sensor does not change.
+
+Fix round after the review. The relay tells the machine component about each HTTP 402 of a budget, so an agent gets 5 minutes after a spent budget that nobody saw. The refused call of one agent does not show a spent budget for another agent. The 402 text holds no amount of a budget of a parent agent or of all machine agents. The warning names the time with no read and the possible causes. The UI adds the next step, and the Code tab names no chat commands. An item after its deadline does not count.
 <!-- SECTION:NOTES:END -->

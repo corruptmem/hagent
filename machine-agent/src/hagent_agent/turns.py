@@ -261,7 +261,8 @@ class Turns:
             # After a call that worked, a refused call is the fault of this run:
             # the model takes calls. The run can have paid and used tools, so it
             # must not start again without a limit.
-            refused = call_refused(err) and _unused(turn, seen)
+            unused = _unused(turn, seen)
+            refused = call_refused(err) and unused
             if isinstance(err, ModelHTTPError) and not (refused or budget_spent(err)):
                 raise
             # The state from before the run: a change during the run then
@@ -273,6 +274,7 @@ class Turns:
                 state,
                 refused=refused,
                 budget=budget_spent(err),
+                paid=not unused,
                 status=status,
             ) from err
         self.worked += 1

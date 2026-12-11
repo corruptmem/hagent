@@ -78,7 +78,7 @@ describe("the problems of a machine agent (TASK-210.36)", () => {
     ["2026-12-10T10:00:00+00:00", /^Last read: /],
     [null, "No read since the app started"],
   ])("names an inbox that nobody reads (TASK-210.33)", async (since, line) => {
-    const message = `The program hangs. Next step: restart it. ${"x".repeat(300)}`;
+    const message = `The program can hang. ${"x".repeat(300)}`;
     machineApp({
       problems: [{ code: "inbox_not_read", message, since, until: null }],
       waiting: 2,
@@ -88,10 +88,26 @@ describe("the problems of a machine agent (TASK-210.36)", () => {
       "The agent does not read its messages",
     );
     const box = within(title.parentElement as HTMLElement);
-    // The next step is at the end, so the box does not cut this text.
     expect(box.getByText(message)).not.toHaveClass("machine-problem-cause");
     expect(box.getByText(line)).toBeVisible();
     expect(box.getByText("2 inbox items wait.")).toBeVisible();
+  });
+
+  it.each([
+    ["chat", true],
+    ["code", false],
+  ])("gives a next step that works in the %s tab", async (tab, commands) => {
+    const problem = { code: "inbox_not_read", message: "It can hang." };
+    machineApp({
+      problems: [{ ...problem, since: null, until: null }],
+      waiting: 1,
+    });
+    renderApp(`/agents/${AGENT_ID}/${tab}`);
+    const step = await screen.findByText(/^Next step: look at /);
+    const text = step.textContent;
+    expect(text.includes("/logs")).toBe(commands);
+    expect(text.includes("/status")).toBe(commands);
+    expect(text.indexOf("logs")).toBeLessThan(text.indexOf("restart"));
   });
 
   it("has one title for two kinds of problems", async () => {

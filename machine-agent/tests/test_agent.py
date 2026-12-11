@@ -601,6 +601,149 @@ async def test_a_higher_budget_of_all_machine_agents_lets_the_items_go_on(
     assert fake.posted() == []
 
 
+def _paid_then_spent(messages: list[ModelMessage], _info: AgentInfo) -> Reply:
+    """The first call works and runs a command. The second one is refused."""
+    if _returned(messages) is not None:
+        return SPENT
+    return {"shell": {"command": "true", "summary": "Work"}}
+
+
+def _starts(model: FakeModel) -> int:
+    """The runs of the model: the calls with no tool result at the end."""
+    return sum(_returned(seen) is None for seen in model.seen)
+
+
+@pytest.mark.usefixtures("_rounds")
+@pytest.mark.parametrize("change", ["day", "budget", "model"])
+async def test_paid_work_starts_again_only_two_times_for_a_free_budget(
+    settings: Settings, change: str
+) -> None:
+    """The budget is free for the first call, and too small for the second."""
+    fake = FakeChannel()
+    budget = {"daily_usd": 0.5, "day_ends": "2026-12-11T00:00:00+00:00", "spent": False}
+    fake.facts["budget"] = budget
+    model = FakeModel(_paid_then_spent)
+    first = fake.put("peer", {"text": "first"})
+    async with _running(settings, fake, model):
+        await _until(lambda: len(fake.posted()) == 1)
+        assert _starts(model) == 1 + worker.PAID_RESTARTS
+        (told,) = fake.posted()
+        assert told["text"] == worker.WAITS_FOR_BUDGET
+        # Such a reply would end the item.
+        assert told.get("in_reply_to") is None
+
+        # Other work goes on with the free budget. A second item that stops
+        # gives no second message.
+        second = fake.put("peer", {"text": "second"})
+        # Each run has two calls.
+        await _until(lambda: len(model.seen) == 4 * (1 + worker.PAID_RESTARTS))
+        model.script = lambda *_: SILENT
+        model.seen.clear()
+        third = fake.put("peer", {"text": "third"})
+        await _until(lambda: fake.state(third) == "acked")
+        count = len(_leases(fake, first))
+        await _until(lambda: len(_leases(fake, first)) > count + 2)
+        assert len(model.seen) == 1
+        assert {fake.state(i) for i in (first, second)} == {"leased"}
+
+        if change == "day":
+            budget["day_ends"] = "2026-12-12T00:00:00+00:00"
+        elif change == "budget":
+            budget["daily_usd"] = 2.0
+        else:
+            fake.facts["chat_model"]["key"] = "openai/gpt-5.2"
+        await _until(lambda: {fake.state(i) for i in (first, second)} == {"acked"})
+    assert len(fake.posted()) == 1
+    # No read took the items again.
+    assert {fake.items[i]["attempt"] for i in (first, second)} == {1}
+
+
+@pytest.mark.usefixtures("_rounds")
+async def test_the_count_of_paid_work_starts_again_after_a_change(
+    settings: Settings,
+) -> None:
+    fake = FakeChannel()
+    budget: dict[str, Any] = {"daily_usd": 0.5, "spent": False}
+    fake.facts["budget"] = budget
+    model = FakeModel(_paid_then_spent)
+    fake.put("peer", {"text": "work"})
+    async with _running(settings, fake, model):
+        for period in (1, 2):
+            await _until(lambda n=period: len(fake.posted()) == n)  # type: ignore[misc]
+            assert _starts(model) == period * (1 + worker.PAID_RESTARTS)
+            budget["daily_usd"] += 1.0
+
+
+@pytest.mark.usefixtures("_rounds")
+async def test_work_that_paid_nothing_goes_on_for_each_free_budget(
+    settings: Settings,
+) -> None:
+    fake = FakeChannel()
+    fake.facts["budget"] = {"daily_usd": 0.5, "spent": False}
+    model = FakeModel(lambda *_: SPENT)
+    item = fake.put("peer", {"text": "work"})
+    async with _running(settings, fake, model):
+        await _until(lambda: len(model.seen) > 2 * (1 + worker.PAID_RESTARTS))
+        model.script = lambda *_: SILENT
+        await _until(lambda: fake.state(item) == "acked")
+    assert fake.posted() == []
+
+
+@pytest.mark.usefixtures("_rounds")
+async def test_merged_ticks_keep_the_count_of_paid_work(settings: Settings) -> None:
+    """Each tick of a schedule is a new item. Its one paid run merges with the
+    older tick that waits."""
+    fake = FakeChannel()
+    fake.facts["budget"] = {"daily_usd": 0.5, "spent": False}
+    model = FakeModel(_paid_then_spent)
+
+    def tick() -> str:
+        return fake.put("trigger", {"trigger": {"schedule_id": "a"}}, cause="schedule")
+
+    tick()
+    async with _running(settings, fake, model):
+        await _until(lambda: len(fake.posted()) == 1)
+        last = tick()
+        await _until(lambda: _leases(fake, last).count(600) > 2)
+        assert _starts(model) == 2 + worker.PAID_RESTARTS
+    assert len(fake.posted()) == 1
+
+
+@pytest.mark.usefixtures("_rounds")
+async def test_a_new_tick_takes_the_count_of_a_tick_that_can_still_start(
+    settings: Settings,
+) -> None:
+    fake = FakeChannel()
+    budget = {"daily_usd": 0.5, "spent": True}
+    fake.facts["budget"] = budget
+    model = FakeModel(_paid_then_spent)
+    data = {"trigger": {"schedule_id": "a"}}
+    first = fake.put("trigger", data, cause="schedule")
+    async with _running(settings, fake, model):
+        await _until(lambda: 600 in _leases(fake, first))
+        fake.put("trigger", data, cause="schedule")
+        await _until(lambda: fake.state(first) == "acked")
+        assert _starts(model) == 1
+        budget["spent"] = False
+        await _until(lambda: len(fake.posted()) == 1)
+        assert _starts(model) == 1 + worker.PAID_RESTARTS
+
+
+@pytest.mark.usefixtures("_rounds")
+async def test_the_agent_tells_about_waiting_work_after_a_failed_post(
+    settings: Settings,
+) -> None:
+    fake = FakeChannel()
+    fake.facts["budget"] = {"daily_usd": 0.5, "spent": False}
+    fake.refuse["POST /messages"] = (429, "rate_limited")
+    model = FakeModel(_paid_then_spent)
+    item = fake.put("peer", {"text": "work"})
+    async with _running(settings, fake, model):
+        await _until(lambda: _leases(fake, item).count(600) > 5)
+        fake.refuse.clear()
+        await _until(lambda: len(fake.posted()) == 1)
+
+
 def test_the_agent_checks_the_budget_two_times_in_a_minute() -> None:
     assert worker.RENEW_SECONDS <= 30
 

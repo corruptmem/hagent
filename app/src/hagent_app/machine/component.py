@@ -88,8 +88,8 @@ from hagent_app.machine.versions import MachineVersions
 from hagent_app.machine.view_routes import ViewRoutes
 from hagent_app.pins import store as pin_store
 from hagent_app.providers.errors import PriceUnknownError
-from hagent_app.providers.meter import CallSpec
-from hagent_app.providers.prices import TokenUsage
+from hagent_app.providers.meter import HOLD_CHECK_INTERVAL, CallSpec
+from hagent_app.providers.prices import TokenUsage, to_pusd
 
 if TYPE_CHECKING:
     from hagent_app.agents import Agent, AgentDefinition
@@ -97,6 +97,7 @@ if TYPE_CHECKING:
     from hagent_app.harness.interface import HarnessRuntimes
     from hagent_app.http.events import ChangeEvents
     from hagent_app.providers import ProvidersComponent
+    from hagent_app.providers.meter import Meter, SpentBudget
     from hagent_app.providers.relay import ModelRelay
     from hagent_app.skills.service import SkillLibrary
     from hagent_app.storage import Database
@@ -178,7 +179,14 @@ class MachineComponent:
         self._failed: dict[str, Action] = {}
         # The last time that the app saw a spent budget of an agent. Such an
         # agent can stop its reads on purpose (TASK-210.33).
-        self._spent_at: dict[str, datetime] = {}
+        # The agents whose last known budget was spent, with the start of the
+        # next budget day, and the time since which the budget is free again.
+        self._spent_until: dict[str, datetime] = {}
+        self._free_at: dict[str, datetime] = {}
+        # The last refused call of each agent for each payer: the budget day, the
+        # time and the amount. The holds of the meter do not name the agent. They
+        # end at a start of the app, as this does.
+        self._refusals: dict[tuple[str, str], tuple[str, datetime, int]] = {}
         # The work after a start that the app did not make.
         self._after: set[asyncio.Task[None]] = set()
         # The harness requests of the agents (TASK-210.17). Their decisions
@@ -1056,6 +1064,7 @@ class MachineComponent:
                 self._relay = self._providers.relay()
             except RuntimeError:
                 return None
+            self._relay.on_budget_refused = self._budget_refused
         return self._relay
 
     def _chat_model(self, agent_id: str, definition: AgentDefinition) -> dict[str, Any]:
@@ -1083,9 +1092,11 @@ class MachineComponent:
         end."""
         found = await self._model_problems(agent, waiting=waiting)
         if any(p.code == "budget_spent" for p in found):
-            self._saw_spent(agent.id)
-        elif waiting and (unread := await self._unread(agent)) is not None:
-            found = [unread, *found]
+            self._saw_budget(agent.id, spent=True)
+        else:
+            self._saw_budget(agent.id, spent=False)
+            if waiting and (unread := await self._unread(agent)) is not None:
+                found = [unread, *found]
         if self.machines is None or self._config is None:
             return found
         use = await self.machines.disk_use(agent.id)
@@ -1096,9 +1107,50 @@ class MachineComponent:
         )
         return [*([disk] if disk else []), *found]
 
-    def _saw_spent(self, agent_id: str) -> None:
-        if self.inbox is not None:
-            self._spent_at[agent_id] = self.inbox.now()
+    def _saw_budget(self, agent_id: str, *, spent: bool) -> None:
+        """Note the budget of the agent. An agent can stop its reads while it is
+        spent. So the first look at a free budget gives it some minutes, or the
+        start of the budget day when the day made it free. A later look changes
+        nothing, so no look can hide the warning again."""
+        if self.inbox is None or self._providers is None:
+            return
+        if spent:
+            self._spent_until[agent_id] = self._providers.meter.resets_at()
+        elif (until := self._spent_until.pop(agent_id, None)) is not None:
+            self._free_at[agent_id] = min(until, self.inbox.now())
+
+    def _budget_refused(self, agent_id: str, payer: str, needed: int) -> None:
+        """The relay refused a model call of the agent for the budget of
+        ``payer``."""
+        if self.inbox is None or self._providers is None:
+            return
+        day = self._providers.meter.today()
+        self._refusals[agent_id, payer] = (day, self.inbox.now(), needed)
+        self._saw_budget(agent_id, spent=True)
+
+    async def _spent_budgets(self, agent_id: str, meter: Meter) -> list[SpentBudget]:
+        """The budgets that stop the calls of this agent. The meter also names a
+        budget with a rest, when the last refused call of any agent needed more.
+        Such a budget counts only for the agent whose own call it refused, and
+        as long as a hold of the meter (``HOLD_CHECK_INTERVAL``). Else an agent
+        could stop the others with a large call that costs nothing."""
+        found = []
+        for budget in await meter.spent_budgets(agent_id):
+            payer = budget.payer or agent_id
+            state = await meter.budget_state(payer, budget.day)
+            rest = to_pusd(state.remaining_usd)
+            day, at, needed = self._refusals.get(
+                (agent_id, payer), ("", datetime.min.replace(tzinfo=UTC), 0)
+            )
+            own = (
+                self.inbox is not None
+                and day == budget.day
+                and needed > rest
+                and self.inbox.now() - at < HOLD_CHECK_INTERVAL
+            )
+            if rest <= 0 or own:
+                found.append(budget)
+        return found
 
     async def _unread(self, agent: Agent) -> Problem | None:
         """The problem of a running machine that does not read its inbox. The
@@ -1126,8 +1178,8 @@ class MachineComponent:
         ready = [quiet]
         if mark.started_at is not None:
             ready.append(datetime.fromisoformat(mark.started_at))
-        if (spent := self._spent_at.get(agent.id)) is not None:
-            ready.append(spent)
+        if (free := self._free_at.get(agent.id)) is not None:
+            ready.append(free)
         return inbox_problem(waits, ready, inbox.last_read(agent.id), now)
 
     async def _model_problems(self, agent: Agent, *, waiting: bool) -> list[Problem]:
@@ -1143,7 +1195,7 @@ class MachineComponent:
                 meter.estimate(spec, TokenUsage(input_tokens=1))
             except PriceUnknownError:
                 found = f"no price is known for {chat.provider}/{chat.model}"
-        problems = budget_problems(await meter.spent_budgets(agent.id))
+        problems = budget_problems(await self._spent_budgets(agent.id, meter))
         if found is not None:
             return [Problem("model_not_callable", found), *problems]
         if not agent.enabled:
@@ -1188,9 +1240,8 @@ class MachineComponent:
         data["day_ends"] = meter.resets_at().isoformat()
         # One fact for all budgets that the agent pays from. The amounts of the
         # others stay out: they tell the costs of other agents (TASK-238).
-        data["spent"] = bool(await meter.spent_budgets(agent_id))
-        if data["spent"]:
-            self._saw_spent(agent_id)
+        data["spent"] = bool(await self._spent_budgets(agent_id, meter))
+        self._saw_budget(agent_id, spent=data["spent"])
         return data
 
     async def _ha_facts(self, agent_id: str, level: str) -> dict[str, Any]:

@@ -386,7 +386,7 @@ function problems(): MachineProblems {
       {
         code: "inbox_not_read",
         message:
-          "The machine runs, but the agent program in it does not read its inbox. The program stopped, hangs or is too old for this app. Next step: look at /logs, then restart the machine in /status. If this does not help, revert the machine to an older version or update the program.",
+          "The machine runs, but the agent program in it did not read its inbox for 26 minutes. The program can be busy with long work, can hang, can have stopped, or can be too old for this app.",
         since,
         until: null,
       },

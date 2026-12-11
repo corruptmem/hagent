@@ -44,6 +44,8 @@ MAX_MESSAGE = 500
 # The default agent always has a long poll open, and it waits at most 30 s
 # after an error. The start of a machine and of its agent takes less than this.
 UNREAD_AGE = timedelta(minutes=5)
+# A longer time shows in hours.
+MAX_MINUTES = 120
 # The error of a refused call in ``provider_calls`` (``relay.UpstreamError``).
 _ERROR = re.compile(
     r"UpstreamError: the provider returned HTTP (\d{3})(?: in the stream)?: (.*)", re.S
@@ -118,15 +120,19 @@ def inbox_problem(
     read: the app gives it ``UNREAD_AGE`` after each one.
 
     The agent can be a program of the operator, so the text names no part of
-    the default agent."""
-    if waits is None or now - max(waits, *ready) < UNREAD_AGE:
+    the default agent. A healthy program can work for a long time before its next
+    read, so the text gives no cause as a fact. The UI adds the next step: it
+    depends on the place of the box."""
+    if waits is None or now - (start := max(waits, *ready)) < UNREAD_AGE:
         return None
+    # With no read since the start of the app, only this time is sure.
+    minutes = int((now - (last_read or start)).total_seconds() // 60)
+    time = f"{minutes} minutes" if minutes < MAX_MINUTES else f"{minutes // 60} hours"
     return Problem(
         "inbox_not_read",
-        "The machine runs, but the agent program in it does not read its inbox. The"
-        " program stopped, hangs or is too old for this app. Next step: look at"
-        " /logs, then restart the machine in /status. If this does not help, revert"
-        " the machine to an older version or update the program.",
+        "The machine runs, but the agent program in it did not read its inbox for"
+        f" {time}. The program can be busy with long work, can hang, can have"
+        " stopped, or can be too old for this app.",
         since=None if last_read is None else last_read.isoformat(),
     )
 

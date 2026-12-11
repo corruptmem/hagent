@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-11 08:04'
-updated_date: '2026-12-11 12:02'
+updated_date: '2026-12-11 13:15'
 labels:
   - machine
 dependencies: []
@@ -37,4 +37,6 @@ GET /self gives the daily budget of the agent, but not the state of the budget o
 
 <!-- SECTION:NOTES:BEGIN -->
 Built on the branch stuck-agents. GET /self has the new field budget.spent. The default agent reads it every 30 seconds and goes on when it is false. IMAGE_VERSION is 5, because update-agent.sh skips a machine with the same version. Finding, not changed: the text of the HTTP 402 for the budget of all machine agents holds the spend of that budget, so the agent can read it there.
+
+Fix round after the review. Work that paid for model calls and then met a spent budget starts again at most 2 times for a free budget. Then it waits for a new budget day or for a change of the own budget or the chat model, and the agent posts one message. A test runs the real agent with the real relay and meter.
 <!-- SECTION:NOTES:END -->

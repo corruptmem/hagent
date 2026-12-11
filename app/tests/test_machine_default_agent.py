@@ -74,10 +74,19 @@ async def _tcp(sock: Path) -> AsyncIterator[int]:
 
 
 @asynccontextmanager
-async def _agent(
-    python: Path, folder: Path, state: Path, model: str = CHAT_MODEL
+async def _agent(  # noqa: PLR0913 - the parts of one process
+    python: Path,
+    folder: Path,
+    state: Path,
+    model: str = CHAT_MODEL,
+    *,
+    sock: Path | None = None,
+    setup: str = "",
 ) -> AsyncIterator[None]:
-    sock = folder / f"{A[:1]}.sock"
+    """``setup`` is Python code that runs in the process before the agent."""
+    sock = sock or folder / f"{A[:1]}.sock"
+    start = f"{setup}\nimport hagent_agent.__main__ as m\nraise SystemExit(m.main())"
+    arguments = ["-c", start] if setup else ["-m", "hagent_agent"]
     log = state / "agent.log"
     async with _tcp(sock) as port:
         base = f"http://127.0.0.1:{port}"
@@ -96,7 +105,7 @@ async def _agent(
         }
         with log.open("wb") as out:
             process = await asyncio.create_subprocess_exec(
-                str(python), "-m", "hagent_agent", env=variables, stdout=out, stderr=out
+                str(python), *arguments, env=variables, stdout=out, stderr=out
             )
         try:
             yield

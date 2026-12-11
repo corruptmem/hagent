@@ -3422,7 +3422,11 @@ The list is empty when the agent can work.
   `model_not_callable`, `budget_spent` or `model_call_refused`. A problem of the
   disk comes first, then `inbox_not_read`.
 - `inbox_not_read`: the machine runs, an item waits, and the agent did not read
-  its inbox for 5 minutes. It does not come with `budget_spent`.
+  its inbox for 5 minutes. It does not come with `budget_spent`. `message` names
+  the time with no read and the possible causes. It holds no next step: the UI
+  adds it.
+- `budget_spent`: the budget has no rest, or it refused a call of this agent in
+  the last 30 minutes. A refused call of another agent does not count.
 - `message` is text for a person, at most 500 characters for a refused call.
   It can hold a text of the provider.
 - `since` is the time of the last refused call. For `inbox_not_read` it is

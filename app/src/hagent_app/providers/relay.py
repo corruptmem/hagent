@@ -85,7 +85,12 @@ from hagent_app.providers.errors import (
     PriceUnknownError,
     ProviderHTTPError,
 )
-from hagent_app.providers.meter import CallSpec, MeteredCall, current_operator
+from hagent_app.providers.meter import (
+    CallSpec,
+    MeteredCall,
+    current_operator,
+    harness_kind,
+)
 from hagent_app.providers.prices import TokenUsage
 
 if TYPE_CHECKING:
@@ -166,6 +171,20 @@ class RelayRefusal(Exception):  # noqa: N818 - a refusal, not a fault
         super().__init__(message)
         self.code = code
         self.message = message
+
+
+def _budget_text(agent_id: str | None, err: BudgetExceededError) -> str:
+    """The text of a 402 for the agent. The amounts of a budget that is not its
+    own tell the costs of other agents, so they stay out. The agent knows a
+    budget of hagent by the start of the text."""
+    if err.payer is not None and err.payer == agent_id:
+        return str(err)
+    owner = (
+        "all machine agents"
+        if err.payer is None or harness_kind(err.payer) is not None
+        else f"the parent agent {err.payer}"
+    )
+    return f"daily budget of {owner} is spent, or its rest is too small for this call"
 
 
 class ChannelWriter(Protocol):
@@ -610,6 +629,9 @@ class ModelRelay:
         self._catalogue = catalogue
         self._allowed = allowed
         self._pins = pins
+        # Called before the agent gets a 402 for a budget of hagent: the agent,
+        # the payer of the budget and the amount of the call in pico-USD.
+        self.on_budget_refused: Callable[[str, str, int], None] | None = None
 
     # ------------------------------------------------------------ models
 
@@ -713,13 +735,18 @@ class ModelRelay:
         # No operator turn: the app cannot tell from inside the machine if
         # a call serves the operator (design-machine section 5.1).
         token = current_operator.set(None)
+        needed = 0
         try:
+            needed, _priced = self._meter.estimate(spec, prepared.estimate)
             async with self._meter.call(spec, prepared.estimate) as call:
                 await self._send(
                     prepared.family, prepared.request, prepared.stream, call, writer
                 )
         except BudgetExceededError as err:
-            raise RelayRefusal("budget_spent", str(err)) from None
+            if self.on_budget_refused is not None and spec.agent_id and err.payer:
+                self.on_budget_refused(spec.agent_id, err.payer, needed)
+            text = _budget_text(spec.agent_id, err)
+            raise RelayRefusal("budget_spent", text) from None
         except PriceUnknownError:
             msg = f"no price is known for {spec.provider}/{spec.model}"
             raise RelayRefusal("model_not_allowed", msg) from None

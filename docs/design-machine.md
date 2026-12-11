@@ -697,7 +697,11 @@ and other tools read it to check a key.
   add a field to the request.
 - The reservation counts against the daily budget of the agent and the
   installation budget. A refusal returns `budget_spent` before any byte
-  goes to the provider.
+  goes to the provider. The text of the refusal starts with "daily budget of".
+  It holds the amounts only for the own budget of the agent, which also counts
+  its sub-agents. For a budget of a parent agent or of all machine agents, it
+  holds no amount, because such an amount tells the costs of other agents. The
+  operator sees the amounts in the UI.
 - The meter settles the cost from the usage of the response. OpenRouter
   sends usage with each response, and with the last chunk of a stream.
   A stream that stops with no usage costs an estimate, at most the
@@ -965,7 +969,10 @@ budget day from the meter (TASK-210.4).
   calls of the agent: its own budget, the one of a parent agent, or the one of
   all machine agents. It does not name the budget, and it gives no cost of
   another agent. An agent with no model call to make can wait until it is false.
-  An older app does not send it.
+  An older app does not send it. A budget stops the agent in two cases: its rest
+  is 0 or less, or it refused a call of this agent in the last 30 minutes that
+  needs more than the rest. A refused call of another agent does not count. So
+  no agent can stop the others with a large call that costs nothing.
 - `chat_model` is the chat model of the definition. `problem` is null
   when the agent can call the model now. Else it names the cause: the
   provider has no key, `allowed_models` does not allow the model, the app
@@ -2552,7 +2559,8 @@ add to them:
     read `GET /self` in the same way.
   - **The budget of all machine agents (TASK-238).** When the operator raises it,
     only `budget.spent` of `GET /self` changes. The waiting items run at the next
-    read, so in less than a minute. A default agent of an older image does not
+    read, so in less than a minute. Work that paid and met a spent budget 3 times
+    is the exception (section 18.7). A default agent of an older image does not
     know the field. Its items wait for the next budget day, for a change of the
     own budget or the chat model, or for a restart of the agent. A new agent with
     an older app waits in the same way. The image version is now 5, so
@@ -3731,7 +3739,14 @@ option for each one:
   Each other item of the chat waits in the agent. The agent renews its lease,
   so the wait costs no attempt. It reads `GET /self` every 30 s. The items
   go on when the budget day, the daily budget or the chat model changes. After a
-  spent budget, they also go on when `budget.spent` is false (TASK-238). A
+  spent budget, they also go on when `budget.spent` is false (TASK-238). But a
+  run can pay for calls, use tools and then meet the spent budget. A budget that
+  is free again can be too small for the same run. So such an item starts again
+  for a free budget at most 2 times. After that, it waits for a new budget day,
+  or for a change of the own budget or the chat model. A raise of the budget of
+  all machine agents does not start it. The agent posts one message that its work
+  waits for budget. Other items go on. The agent keeps the count in memory. A
+  restart of the agent loses it, and costs one of the 5 attempts of the app. A
   restart of the agent gives the items back and costs one attempt. Two
   waiting items of the same trigger become one, as in the queue of the app
   (section 5.7.6). The count of the merged triggers is only in the agent: after
@@ -3948,7 +3963,7 @@ the machine screen. It shows each cause and the number of the items that wait.
 |---|---|---|
 | `disk_start_failed` | The last start failed, because the disk is full and Incus cannot write there. The host switch is then off (section "A full disk"). The message names the host service to start. | the error of Incus |
 | `disk_full` | The machine runs or is stopped, and less than 4 MiB of its disk are free. The message says to remove files or to revert. | the qgroup of the machine in sysfs |
-| `inbox_not_read` | The machine runs, an item waits, and the agent did not read its inbox for 5 minutes (below). `since` is the time of the last read, or null when no read came since the app started. | the reads of the channel and the state records |
+| `inbox_not_read` | The machine runs, an item waits, and the agent did not read its inbox for 5 minutes (below). `since` is the time of the last read, or null when no read came since the app started. The message names the time with no read and the possible causes. The UI adds the next step. | the reads of the channel and the state records |
 | `model_not_callable` | The agent cannot call its chat model: no key, not allowed, not known, or no price. | the checks of the relay, as `chat_model.problem` of `GET /self`, and the price table |
 | `budget_spent` | The budget of the agent or of the machine agents is spent. `until` is the start of the next budget day. | the meter |
 | `model_call_refused` | The provider refused the last model call: HTTP 400, 401, 403, 404, 413 or 422, or an account with no credit or quota (402, or 429 with a quota code). `since` is the time of that call. | the model calls of the meter |
@@ -3956,7 +3971,9 @@ the machine screen. It shows each cause and the number of the items that wait.
 - **The app finds each problem.** No value comes from the agent. So the box also
   shows for an agent that the operator or the agent itself wrote, and for an
   agent that stopped. The agent posts no message about a problem, so the chat
-  has no repeat of a cause. An answer to an operator message still names it.
+  has no repeat of a cause. An answer to an operator message still names it. One
+  message is different: paid work that waits for budget after 2 new starts
+  (section 18.7). The budget can be free then, so the box does not show it.
 - **Refused call with waiting items.** The default agent tries again every 10
   minutes. So only a refusal of the last 30 minutes counts. The app reads the
   last model call of the agent, and the last call of its chat model. A program
@@ -4004,8 +4021,12 @@ the machine screen. It shows each cause and the number of the items that wait.
   - **The 5 minutes** count from the latest of these times: the last read, the
     last ack, result or renewal by the agent, the end of its last lease, the
     creation of the oldest item that waits, the open of the channel after a start
-    of the app, the start of the machine, and the last time that the app saw a
-    spent budget of the agent.
+    of the app, the start of the machine, and the end of a spent budget.
+  - **End of a spent budget.** An agent can stop its reads after a refused model
+    call. The app notes each refusal of the relay, and each look at a spent
+    budget. When the next budget day makes the budget free, the 5 minutes count
+    from the start of this day. Else they count from the first look at the free
+    budget. Only the first look counts, so the warning comes 5 minutes later.
   - **A lease that runs** gives no warning, also when other items wait. An agent
     can finish one item before it reads the next one. An agent whose work takes
     longer must renew its lease (section 5.7.6). An agent that stops with a long
@@ -4018,6 +4039,10 @@ the machine screen. It shows each cause and the number of the items that wait.
     not: it keeps the waiting items with their leases, and it reads on.
   - **No timer.** The app checks when the UI asks, each 30 seconds. A read that
     gets an item sends an event, so the box goes at once.
+  - **Next step.** A healthy agent can work for a long time before its next read,
+    and a restart stops this work. So the first step is the log. The Code tab
+    names no commands of the chat.
+  - An item after its deadline does not count: a read does not give it.
   - The status sensor does not show this problem.
 
 ### 18.9 Inbox, pins and trace panels (TASK-210.26, TASK-210.27)

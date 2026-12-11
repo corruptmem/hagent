@@ -52,21 +52,24 @@ class BlockedError(Exception):
     provider or the channel refused the first call of the run
     (``call_refused``), with the HTTP status ``status``. The operator can
     repair that outside ``state``, for example with a new key. ``budget`` is
-    true when the app refused the call for a spent budget of hagent."""
+    true when the app refused the call for a spent budget of hagent, and
+    ``paid`` when an earlier call of the run worked."""
 
-    def __init__(
+    def __init__(  # noqa: PLR0913 - the facts of one refusal
         self,
         cause: str,
         state: CallState,
         *,
         refused: bool = False,
         budget: bool = False,
+        paid: bool = False,
         status: int | None = None,
     ) -> None:
         super().__init__(cause)
         self.state = state
         self.refused = refused
         self.budget = budget
+        self.paid = paid
         self.status = status
 
 

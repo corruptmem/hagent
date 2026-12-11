@@ -22,7 +22,20 @@ const TITLES: Record<string, string> = {
 };
 const NO_MODEL = "The agent cannot call its model";
 
-export function MachineProblems({ agentId }: { agentId: string }) {
+/** The commands of the chat do not work in the Code tab. A restart stops a
+ * program that only works for a long time, so the logs come first. */
+const NEXT_STEP = {
+  chat: "Next step: look at /logs. If the program does not work, restart the machine in /status. If this does not help, revert the machine to an older version or update the program.",
+  code: "Next step: look at the logs of the machine. If the program does not work, restart the machine. If this does not help, revert it to an older version or update the program.",
+};
+
+export function MachineProblems({
+  agentId,
+  place = "chat",
+}: {
+  agentId: string;
+  place?: keyof typeof NEXT_STEP;
+}) {
   const { data } = useQuery({
     queryKey: machineChatKeys.problems(agentId),
     queryFn: () => machineChatApi.problems(agentId),
@@ -55,11 +68,14 @@ export function MachineProblems({ agentId }: { agentId: string }) {
             <p>{p.message}</p>
           )}
           {p.code === "inbox_not_read" ? (
-            <p className="meta">
-              {p.since
-                ? `Last read: ${formatDate(p.since)}`
-                : "No read since the app started"}
-            </p>
+            <>
+              <p>{NEXT_STEP[place]}</p>
+              <p className="meta">
+                {p.since
+                  ? `Last read: ${formatDate(p.since)}`
+                  : "No read since the app started"}
+              </p>
+            </>
           ) : p.since ? (
             <p className="meta">
               {past ? "Time" : "Last try"}: {formatDate(p.since)}
