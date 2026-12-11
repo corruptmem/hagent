@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-10 02:50'
-updated_date: '2026-12-11 23:32'
+updated_date: '2026-12-11 23:49'
 labels:
   - machine
   - frontend
@@ -65,4 +65,11 @@ Fix round of 2026-12-11 (commits 20027ed0, a53f095f), after the review of 0018e8
 - N1: long output, device and peer names wrap.
 - N3: haAccess.test.ts checks each change against an oracle table that follows agent_scope, not haRows. Mutations M7, M8, B1 and I2 fail tests.
 - Main was already in the branch. Checks: 48 Python tests, npm run check (1046 tests). Report: briefs/fix-210.28-report.md.
+
+Second fix round of 2026-12-11 (merge 383b3d15, fix 2c86c16a), after review 2:
+- Merged main (13 commits). Two conflicts, both resolved by keeping both sides: machine/component.py (db_parts and the TASK-210.30 methods) and design-machine.md (18.14 and the new section 19).
+- I1, N2: when the definition names a device, area, floor or label, the HA edits stay off while the catalogue loads, fails or is stale. The panel says why.
+- I2: GET api/ha/catalog sends the labels of each area. registryOf adds the entities of a labelled area to the label.
+- N1: a refusal because of an output names the field outputs of the definition.
+- Checks: 65 Python tests, ruff, ruff format, strict mypy, npm run check (1055 tests). Report: briefs/fix2-210.28-report.md.
 <!-- SECTION:NOTES:END -->
