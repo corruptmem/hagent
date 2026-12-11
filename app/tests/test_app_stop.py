@@ -30,9 +30,10 @@ from helpers.fake_ha import FakeHA
 from helpers.jump_clock import jump_clock
 from helpers.wait import HANG_SECONDS, WAIT_SECONDS
 
-# The app must wait less than this time in its stop (``STOP_SECONDS`` of the
-# app is the budget). The jump clock counts only the waits, not the work.
-STOP_BOUND_SECONDS = 8.0
+# The app must wait less than this time in its stop. It is below the limit of
+# one component (``COMPONENT_STOP_SECONDS``, 5 s): no component may reach its
+# limit. The jump clock counts only the waits, not the work.
+STOP_BOUND_SECONDS = 4.0
 
 # Starts the app as ``python -m hagent_app`` does, but with no time limits
 # for its stop: a stop that waits for an open connection never ends then.
@@ -130,10 +131,12 @@ async def test_sigterm_ends_the_process_with_exit_code_0_in_time(
         async with aiohttp.ClientSession() as session:
             events = await session.ws_connect(f"http://127.0.0.1:{port}/api/events")
             proc.send_signal(signal.SIGTERM)
+            # The heartbeat of the server ends a silent connection after 45 s.
+            # A longer limit would hide a stop that waits for the stream.
             await asyncio.wait_for(
-                _read_until(proc.stderr, "hagent stopped in", lines), HANG_SECONDS
+                _read_until(proc.stderr, "hagent stopped in", lines), WAIT_SECONDS
             )
-            code = await asyncio.wait_for(proc.wait(), HANG_SECONDS)
+            code = await asyncio.wait_for(proc.wait(), WAIT_SECONDS)
             await events.close()
     finally:
         if proc.returncode is None:
