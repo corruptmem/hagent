@@ -28,20 +28,25 @@ Charges:
 The embedder makes the vectors of the chosen model. The search uses the
 model in use until each text has a vector of the chosen model. Then the
 chosen model becomes the model in use. A text whose agent has no budget does
-not stop the change: it gets its vector later.
+not stop the change: it gets its vector later. But a refusal that only the
+open reservations of other calls cause does stop it: the next try comes soon.
 
 The type keeps the vectors of each model that the operator chose since the
 last complete index (``kept_models``): they cost money. So they stay when the
-operator turns vector search off, also in the middle of a change. When the
-index of a chosen model is complete, the embedder deletes the vectors of the
-other models that no type keeps. It also deletes vectors whose text no longer
-exists.
+operator turns vector search off, also in the middle of a change. An index is
+complete when each text has a vector, also the texts of agents with no
+budget. Then the embedder deletes the vectors of the other models that no
+type keeps. It also deletes vectors whose text no longer exists.
 
 If the provider fails, the embedder records the reason, waits, and tries
-again. Each failed try makes the wait two times longer, up to
-``MAX_RETRY_SECONDS``, because a try can cost money. A batch with vectors, a
-change of the model and ``retry_now`` end the long wait. Search uses keywords
-only for passages that have no vector.
+again. Each failed try that cost money (a bad response) makes the next wait
+two times longer, up to ``MAX_RETRY_SECONDS``. Another failed try does not.
+These events end a wait: a new budget day, ``retry_now`` (a change of the
+settings or of the model), and a query of the same model that works. Search
+uses keywords only for passages that have no vector.
+
+``search_error`` says if the search can use vectors. It is the only place
+that decides this for the status.
 
 If the budget of one agent refuses a batch (``BudgetExceededError`` with
 scope ``agent``), the embedder skips the passages of that agent for the
@@ -67,12 +72,13 @@ from hagent_app.knowledge import vectors
 from hagent_app.knowledge.index import SearchIndex, content_hash
 from hagent_app.providers.config import CHAT_ONLY_PROVIDERS, PROVIDERS, Provider
 from hagent_app.providers.embeddings import CHARS_PER_TOKEN, EmbeddingClient
-from hagent_app.providers.errors import BudgetExceededError
+from hagent_app.providers.errors import BudgetExceededError, billed_unknown
+from hagent_app.providers.meter import local_now, next_budget_day
 from hagent_app.storage import Database, transaction
 
 _LOG = logging.getLogger(__name__)
 QUERY_CACHE_SIZE = 256
-# The longest wait after a failed try.
+# The longest wait after failed tries that cost money.
 MAX_RETRY_SECONDS = 3600.0
 
 
@@ -184,7 +190,14 @@ class Embedder:
         self._in_use: EmbeddingModel | None = None
         # The keys of the models chosen since the last complete index.
         self._kept: set[str] = set()
+        self._clock = local_now
+        # The failed tries in a row that cost money.
         self._failures = 0
+        # True from the answer of the provider until its vectors are stored:
+        # a failure in this time cost money.
+        self._paid = False
+        # A query ended a wait, and no batch worked since.
+        self._query_retried = False
         self._retry_now = asyncio.Event()
         self._wake = asyncio.Event()
         self._idle = asyncio.Event()
@@ -194,7 +207,10 @@ class Embedder:
         self._task: asyncio.Task[None] | None = None
         self._query_cache: dict[tuple[str, str], list[float]] = {}
         self._retry_handle: asyncio.TimerHandle | None = None
-        self.last_error: str | None = None
+        # The last error of the queue for each model key.
+        self._queue_errors: dict[str, str] = {}
+        # The last query that asked the provider: its model key and error.
+        self._last_query: tuple[str, str | None] | None = None
         self.embedded_texts = 0
         # Agents whose budget refused their batch in the last drain.
         self.budget_skipped: tuple[str, ...] = ()
@@ -213,10 +229,24 @@ class Embedder:
         return self._in_use or self._model
 
     @property
+    def last_error(self) -> str | None:
+        """The error of the queue, for the chosen model."""
+        return None if self._model is None else self._queue_errors.get(self._model.key)
+
+    @property
     def search_error(self) -> str | None:
-        """The error of the provider, when it concerns the model that the
-        search uses. An error of a new model does not change the search."""
-        return self.last_error if self.search_model == self._model else None
+        """Why the search cannot use the vectors of its model, or ``None``.
+
+        The last query of that model decides. With no query, the last error
+        of the queue for that model decides. An error of a new model does
+        not change the search.
+        """
+        model = self.search_model
+        if model is None:
+            return None
+        if self._last_query is not None and self._last_query[0] == model.key:
+            return self._last_query[1]
+        return self._queue_errors.get(model.key)
 
     def model_keys(self) -> set[str]:
         """The keys of the models whose vectors this type keeps."""
@@ -240,7 +270,8 @@ class Embedder:
         if model != self._model:
             self._model = model
             self._query_cache.clear()
-            self.last_error = None
+            if model is not None:
+                self._queue_errors.pop(model.key, None)
         if model is not None and self._index.vectors_loaded:
             self._index.embed_queries[self.kind] = self.embed_query
         else:
@@ -251,6 +282,7 @@ class Embedder:
         """Try again at once, also in the wait after a failed try: the
         operator changed something."""
         self._failures = 0
+        self._query_retried = False
         self._retry_now.set()
         self.wake()
 
@@ -297,20 +329,49 @@ class Embedder:
         cache_key = (model.key, content_hash(text))
         cached = self._query_cache.get(cache_key)
         if cached is None:
-            result = await client.embed(
-                model.provider,
-                model.model,
-                [text],
-                agent_id=agent_id,
-                harness=self.kind,
-                dimensions=model.dimensions,
-                purpose="recall",
-            )
+            try:
+                result = await client.embed(
+                    model.provider,
+                    model.model,
+                    [text],
+                    agent_id=agent_id,
+                    harness=self.kind,
+                    dimensions=model.dimensions,
+                    purpose="recall",
+                )
+            except Exception as err:
+                # The spent budget of one agent says nothing about the type.
+                if not (isinstance(err, BudgetExceededError) and err.scope == "agent"):
+                    self._last_query = (model.key, str(err))
+                raise
+            self._query_worked(model)
             cached = result.vectors[0]
             if len(self._query_cache) >= QUERY_CACHE_SIZE:
                 self._query_cache.pop(next(iter(self._query_cache)))
             self._query_cache[cache_key] = cached
         return model.key, cached
+
+    def _query_worked(self, model: EmbeddingModel) -> None:
+        """The provider answers for ``model``. So the old error of the queue
+        for this model is over, and the queue tries again at once.
+
+        A batch can fail while queries work, and each such try can cost
+        money. So only the first query after a batch that worked does this.
+        """
+        self._last_query = (model.key, None)
+        if model.key not in self._queue_errors or self._query_retried:
+            return
+        del self._queue_errors[model.key]
+        if model == self._model:
+            self._query_retried = self._failures > 0
+            self._retry_now.set()
+            self.wake()
+
+    def _batch_worked(self, key: str) -> None:
+        """The provider made vectors of the model ``key``, or no text waits."""
+        self._queue_errors.pop(key, None)
+        self._failures = 0
+        self._query_retried = False
 
     async def pending(self) -> int:
         """The number of texts of the type with no vector for the model."""
@@ -366,14 +427,18 @@ class Embedder:
             self._wake.clear()
             self._retry_now.clear()
             wakes = self._wakes
+            model = self._model
+            self._paid = False
             try:
-                skipped = await self._drain()
+                skipped, reserved = await self._drain()
             except asyncio.CancelledError:
                 raise
             except Exception as err:
-                self.last_error = str(err)
-                wait = self._wait_seconds()
-                self._failures += 1
+                if model is not None:
+                    self._queue_errors[model.key] = str(err)
+                paid = self._paid or billed_unknown(err)
+                wait = self._wait_seconds(paid=paid)
+                self._failures += paid
                 _LOG.warning(
                     "the embedding for %s agents failed, retry in %ss: %s",
                     self.kind,
@@ -385,22 +450,27 @@ class Embedder:
                     await asyncio.wait_for(self._retry_now.wait(), wait)
                 self._wake.set()
                 continue
-            # No text waits for the provider, so the last error is over.
-            self.last_error = None
-            self._failures = 0
+            if model is not None:
+                self._batch_worked(model.key)
             self.budget_skipped = tuple(sorted(skipped))
-            if skipped and self._retry_handle is None:
+            if (skipped or reserved) and self._retry_handle is None:
                 self._retry_handle = asyncio.get_running_loop().call_later(
                     self._retry, self._retry_skipped
                 )
             if wakes == self._wakes:
                 self._idle.set()
 
-    def _wait_seconds(self) -> float:
-        """The wait before the next try, from the failed tries in a row."""
-        # The limit of the exponent keeps the number small.
-        wait = self._retry * 2.0 ** min(self._failures, 30)
-        return max(min(wait, MAX_RETRY_SECONDS), self._retry)
+    def _wait_seconds(self, *, paid: bool) -> float:
+        """The wait before the next try. ``paid``: the failed try cost
+        money. A new budget day ends each wait."""
+        wait = self._retry
+        if paid:
+            # The limit of the exponent keeps the number small.
+            longer = self._retry * 2.0 ** min(self._failures, 30)
+            wait = max(min(longer, MAX_RETRY_SECONDS), self._retry)
+        now = self._clock()
+        # One second more: the timer must not end before the day does.
+        return min(wait, (next_budget_day(now) - now).total_seconds() + 1)
 
     def _retry_skipped(self) -> None:
         self._retry_handle = None
@@ -421,26 +491,28 @@ class Embedder:
 
         return read
 
-    async def _drain(self) -> set[str]:
+    async def _drain(self) -> tuple[set[str], set[str]]:
         """Embed batches until no passage waits. Then delete stale vectors.
 
-        Return the agents whose budget refused their batch.
+        Return the agents whose budget refused their batch, and the agents
+        whose batch did not fit only because of open reservations.
         """
         skip: set[str] = set()
+        reserved: set[str] = set()
         model = self._model
         if model is None or not self._index.vectors_loaded:
-            return skip
+            return skip, reserved
         client = self._client()
         if client is None:
-            return skip
+            return skip, reserved
         key = model.key
         while True:
             if self._model != model:
                 # Another model: ``set_model`` woke the task, and the next
                 # drain takes it. The old queue must cost nothing more.
-                return skip
+                return skip, reserved
             async with self._locks.setdefault(key, asyncio.Lock()):
-                batch = await self._db.run(self._batch_reader(key, skip))
+                batch = await self._db.run(self._batch_reader(key, skip | reserved))
                 if not batch:
                     break
                 charge, items = batch
@@ -457,32 +529,51 @@ class Embedder:
                     if charge is None or err.scope != "agent":
                         raise
                     _LOG.info("agent %s is over budget; skip its embeddings", charge)
-                    skip.add(charge)
+                    (reserved if err.reserved else skip).add(charge)
                     continue
+                self._paid = True
                 rows = [
                     (h, key, len(v), vectors.serialize(v))
                     for (h, _), v in zip(items, result.vectors, strict=True)
                 ]
                 await self._db.run(_writer(rows))
+                self._paid = False
             self.embedded_texts += len(rows)
-            self.last_error = None
-            self._failures = 0
-        if self._model != model:
-            return skip
-        if self._in_use != model or self._kept != {key}:
-            # Each text has a vector, apart from the texts of agents with no
-            # budget: the search changes to the model. The stored rows come
-            # first, so that a restart keeps the state.
-            before = set(self._kept)
-            await self._db.run(lambda c: _store_complete(c, self.kind, key))
-            if self._in_use != model:
-                self._query_cache.clear()
+            self._batch_worked(key)
+        if self._model == model:
+            await self._finish(model, skip, reserved)
+        return skip, reserved
+
+    async def _finish(
+        self, model: EmbeddingModel, skip: set[str], reserved: set[str]
+    ) -> None:
+        """Each text has a vector of ``model``, apart from the texts of the
+        agents in ``skip`` (no budget) and ``reserved`` (the drain can embed
+        them soon). Only ``reserved`` stops the change of the search.
+
+        The vectors of the other models go only when each text has one: until
+        then, a change back costs nothing. The stored rows come first, so
+        that a restart keeps the state.
+        """
+        key = model.key
+        state: dict[str, str] = {}
+        switch = not reserved and self._in_use != model
+        complete = not reserved and not skip and self._kept != {key}
+        if switch:
+            state[in_use_setting(self.kind)] = key
+        if complete:
+            state[kept_setting(self.kind)] = json.dumps([key])
+        before = set(self._kept)
+        if state:
+            await self._db.run(lambda c: store_settings(c, state))
+        if switch:
+            self._query_cache.clear()
             self._in_use = model
+        if complete:
             # The operator can choose one more model during the write.
             self._kept = (self._kept - before) | {key}
         keep = sorted({*self._used_models(), key})
         await self._db.run(lambda c: _prune(c, keep))
-        return skip
 
 
 def in_use_setting(kind: str) -> str:
@@ -504,13 +595,6 @@ def store_settings(conn: sqlite3.Connection, rows: dict[str, str]) -> None:
             "ON CONFLICT (key) DO UPDATE SET value = excluded.value",
             list(rows.items()),
         )
-
-
-def _store_complete(conn: sqlite3.Connection, kind: str, key: str) -> None:
-    """The index of a model is complete."""
-    store_settings(
-        conn, {in_use_setting(kind): key, kept_setting(kind): json.dumps([key])}
-    )
 
 
 def _writer(

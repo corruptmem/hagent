@@ -2755,12 +2755,14 @@ every turn. Rules never use recall.
 - A change of the model needs a vector of each text of the type. The app
   shows the cost first and asks for a confirmation. The search uses the old
   model until each text has a new vector. A text whose agent has no budget
-  does not stop the change: it gets its vector later. After the change, the
-  app deletes the vectors that no type uses. When the user turns vector
+  does not stop the change: it gets its vector later. The app names these
+  agents before the change and after it. When each text has a new vector, the
+  app deletes the old ones. Until then, a change back costs nothing. When the user turns vector
   search off, the vectors stay, also in the middle of a change. They go when
   the index of another model is complete.
-- After a failed try, the queue waits. Each more failed try makes the wait
-  two times longer, up to one hour.
+- After a failed try, the queue waits. Each failed try that cost money makes
+  the next wait two times longer, up to one hour. A new budget day and a
+  search that works end the wait.
 - Two types with the same model share the vector of an equal text. The text
   costs one time.
 - A spent budget, a missing key or a provider error of one type does not stop

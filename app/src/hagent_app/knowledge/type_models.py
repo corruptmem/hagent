@@ -40,7 +40,7 @@ from hagent_app.knowledge.embedder import (
 from hagent_app.knowledge.index import SearchIndex
 from hagent_app.providers.embeddings import EmbeddingClient
 from hagent_app.providers.errors import PriceUnknownError
-from hagent_app.storage import Database
+from hagent_app.storage import Database, transaction
 
 _LOG = logging.getLogger(__name__)
 
@@ -59,6 +59,9 @@ class EmbeddingCosts(Protocol):
     async def type_budget(self, kind: str) -> tuple[Decimal, Decimal]:
         """The daily budget of an agent type and its rest, in USD."""
 
+    async def agent_budget_left(self, agent_id: str) -> Decimal:
+        """What an agent can still spend today, in USD."""
+
 
 def model_setting(kind: str) -> str:
     """The key of the chosen model of a type in ``knowledge_settings``."""
@@ -68,7 +71,7 @@ def model_setting(kind: str) -> str:
 class TypeModels:
     """The embedders, the chosen models and the estimates of all types."""
 
-    def __init__(
+    def __init__(  # noqa: PLR0913 - keyword-only options
         self,
         db: Database,
         index: SearchIndex,
@@ -76,8 +79,12 @@ class TypeModels:
         *,
         config: KnowledgeConfig,
         costs: Callable[[], EmbeddingCosts | None],
+        option_budget_usd: float,
     ) -> None:
         self._db = db
+        # The option ``installation_daily_budget_usd``: the old limit of the
+        # calls of no agent, when no setting held one.
+        self._option_budget = option_budget_usd
         self._index = index
         self._config = config
         self._costs = costs
@@ -122,14 +129,21 @@ class TypeModels:
             embedder.retry_now()
 
     async def _report_update(self) -> None:
-        """Log one time what the update to one model for each type did with
-        the removed setting ``no_agent_daily_budget_usd``."""
-        found = await self._db.run(_take_removed_budget)
+        """At the first start after the update to one model for each type:
+        log what the update did with the limit ``no_agent_daily_budget_usd``.
+
+        With no stored value, the limit was the option. The migration cannot
+        read the options, so the rule for the value 0 is here for the option.
+        """
+        searching = [k for k in self.embedders if (await self._stored(k))[0]]
+        found = await self._db.run(
+            lambda c: _take_removed_budget(c, self._option_budget, searching)
+        )
         if found is None:
             return
         budget, stopped = found
         _LOG.warning(
-            "the update removed the setting no_agent_daily_budget_usd (value %s). "
+            "the update removed the setting no_agent_daily_budget_usd (%s). "
             "It no longer limits the embeddings of documents: they count in the "
             "daily budget of each agent type",
             budget,
@@ -239,12 +253,13 @@ class TypeModels:
         tokens = sum(p.tokens for p in missing)
         try:
             total = cost(tokens)
-            payers = [
+            payers: list[dict[str, Any]] = [
                 {
                     "agent_id": p.agent_id,
                     "texts": p.texts,
                     "tokens": p.tokens,
                     "cost_usd": cost(p.tokens),
+                    "over_budget": False,
                 }
                 for p in missing
             ]
@@ -252,6 +267,11 @@ class TypeModels:
             raise ApiError(
                 422, "price_unknown", f"no price is known for {model.model}"
             ) from err
+        for payer in payers:
+            if payer["agent_id"] is not None:
+                left = float(await costs.agent_budget_left(payer["agent_id"]))
+                # An unknown price: only an empty budget is sure to refuse.
+                payer["over_budget"] = left <= 0 or left < (payer["cost_usd"] or 0)
         budget, rest = await costs.type_budget(kind)
         return {
             "embedding": model.to_data(),
@@ -275,25 +295,63 @@ def _require_confirm(estimate: dict[str, Any], confirm: bool) -> None:
 
 
 def _take_removed_budget(
-    conn: sqlite3.Connection,
+    conn: sqlite3.Connection, option: float, searching: Sequence[str]
 ) -> tuple[str, list[str]] | None:
-    """The removed value and the types whose vector search the migration
-    turned off, the first time only. ``None`` when there was no value."""
-    # The marker is a row of its own: the revert file needs the backup row.
-    row = conn.execute(
+    """The old limit and the types whose vector search the update turned
+    off, the first time only. ``None`` at a later start and in a new install,
+    which had no old limit.
+
+    A stored number was the limit, else ``option``. For an option of 0, this
+    function does what the migration does for a stored 0: it turns the vector
+    search of the types ``searching`` off, and the backup rows let the revert
+    file turn it on again.
+    """
+    with transaction(conn):
+        # The marker is a row of its own: the revert file needs the others.
+        first = conn.execute(
+            "INSERT OR IGNORE INTO knowledge_store_types_backup "
+            "(tbl, row_key, old, new) VALUES "
+            "('notice', 'no_agent_daily_budget_usd', '', 'logged') RETURNING 1"
+        ).fetchone()
+        [used] = conn.execute(
+            "SELECT EXISTS (SELECT 1 FROM agents) "
+            "OR EXISTS (SELECT 1 FROM provider_calls) "
+            "OR EXISTS (SELECT 1 FROM search_embeddings)"
+        ).fetchone()
+        if first is None or not used:
+            return None
+        row = conn.execute(
+            "SELECT old FROM knowledge_store_types_backup "
+            "WHERE tbl = 'app_settings' AND row_key = 'no_agent_daily_budget_usd'"
+        ).fetchone()
+        stored = None if row is None else json.loads(row[0])
+        if isinstance(stored, int | float) and not isinstance(stored, bool):
+            budget = f"value {row[0]}"
+        else:
+            budget = f"value {option} of the option installation_daily_budget_usd"
+            if option <= 0:
+                _turn_off(conn, searching)
+        stopped = conn.execute(
+            "SELECT row_key FROM knowledge_store_types_backup "
+            "WHERE tbl = 'knowledge_settings' ORDER BY row_key"
+        ).fetchall()
+    return budget, [str(r[0]).partition(".")[0] for r in stopped]
+
+
+def _turn_off(conn: sqlite3.Connection, kinds: Sequence[str]) -> None:
+    """Turn the vector search of ``kinds`` off, with the backup rows of the
+    migration 20261210211643."""
+    keys = [(model_setting(kind),) for kind in kinds]
+    conn.executemany(
         "INSERT INTO knowledge_store_types_backup (tbl, row_key, old, new) "
-        "SELECT 'notice', row_key, old, 'logged' FROM knowledge_store_types_backup "
-        "WHERE tbl = 'app_settings' AND row_key = 'no_agent_daily_budget_usd' "
-        "AND NOT EXISTS (SELECT 1 FROM knowledge_store_types_backup "
-        "WHERE tbl = 'notice') RETURNING old"
-    ).fetchone()
-    if row is None:
-        return None
-    stopped = conn.execute(
-        "SELECT row_key FROM knowledge_store_types_backup "
-        "WHERE tbl = 'knowledge_settings' ORDER BY row_key"
-    ).fetchall()
-    return str(row[0]), [str(r[0]).partition(".")[0] for r in stopped]
+        "VALUES ('knowledge_settings', ?1, COALESCE("
+        "(SELECT value FROM knowledge_settings WHERE key = ?1), ''), 'null')",
+        keys,
+    )
+    conn.executemany(
+        "INSERT OR REPLACE INTO knowledge_settings (key, value) VALUES (?, 'null')",
+        keys,
+    )
 
 
 def _parse(raw: str) -> EmbeddingModel | None:

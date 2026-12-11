@@ -141,7 +141,12 @@ class EmbeddingAdapter:
                 TokenUsage(input_tokens=int(usage.get("prompt_tokens") or 0)),
                 None if cost is None else Decimal(str(cost)),
             )
-            vectors, tokens, reported = parse_embeddings(response, len(texts))
+            try:
+                vectors, tokens, reported = parse_embeddings(response, len(texts))
+            except (AttributeError, TypeError, ValueError) as err:
+                # A paid response: the caller must see that (``billed_unknown``).
+                msg = "embeddings response does not have the expected shape"
+                raise ProviderResponseError(msg) from err
         return EmbeddingResult(
             str(response.get("model", model)), vectors, tokens, reported
         )

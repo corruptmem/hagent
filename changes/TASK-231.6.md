@@ -16,10 +16,16 @@
 - If `no_agent_daily_budget_usd` was 0, the upgrade turns vector search off
   for both agent types, and keeps the vectors. To turn it on, choose the
   embedding model on the Knowledge page of the agent type in the settings.
+  With no value of your own, the limit was the option
+  `installation_daily_budget_usd`. The same rule for 0 applies to it.
 - Text of an agent with no budget left does not stop a change of the model.
-  It gets its vector when the agent has budget again.
-- After a failed embedding call, the app waits longer before each new try, up
-  to one hour. A change of the settings starts a new try at once.
+  It gets its vector when the agent has budget again. The app names these
+  agents before the change and on the Knowledge page. It keeps the old vectors
+  until each text has a new one, so a change back costs nothing.
+- After a failed embedding call that cost money, the app waits longer before
+  each new try, up to one hour. Another failed call does not make the wait
+  longer. A change of the settings, a search that works and a new day start a
+  new try at once.
 - A pipeline agent whose store was copied can list its old files as new one
   time, in its first turn after the upgrade.
 - The upgrade does not change text. If a note, a skill or a schedule
@@ -29,4 +35,4 @@
   attachments, which no part of the app used.
 - API: the stores have `agent_kind`, and a new store needs it. The embedding
   model is at `api/knowledge/settings/{kind}`. `api/knowledge/status` and a
-  search with no store need `kind`.
+  search with no store need `kind`. The status also has `budget_skipped_texts`.

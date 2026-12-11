@@ -851,3 +851,23 @@ async def test_a_call_with_no_agent_and_no_type_sends_no_request(
     assert env.fake.seen == []
     assert await env.calls() == []
     assert await env.reservations() == 0
+
+
+async def test_a_refusal_says_if_open_reservations_cause_it(
+    providers_env: StartEnv,
+) -> None:
+    """The embedding queue waits for the end of a running turn, but not for
+    the next budget day (TASK-231.6). What an agent can still spend does not
+    count the reservations."""
+    env = await providers_env(agent_daily_budget_usd=0.20)
+    meter = env.component.meter
+    async with meter.call(_spec("a1"), MILLION_INPUT) as call:
+        with pytest.raises(BudgetExceededError) as info:
+            await meter.reserve(_spec("a1"), 150_000_000_000, priced=True)
+        assert info.value.reserved
+        assert await env.component.agent_budget_left("a1") == Decimal("0.20")
+        call.complete(MILLION_INPUT)
+    with pytest.raises(BudgetExceededError) as info:
+        await meter.reserve(_spec("a1"), 150_000_000_000, priced=True)
+    assert not info.value.reserved
+    assert await env.component.agent_budget_left("a1") == Decimal("0.05")

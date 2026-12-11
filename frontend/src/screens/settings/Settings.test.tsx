@@ -201,7 +201,13 @@ describe("settings", () => {
                   cost_usd: 6,
                   payers: [
                     { agent_id: null, texts: 1000, tokens: 1, cost_usd: 5 },
-                    { agent_id: "a", texts: 200, tokens: 1, cost_usd: 1 },
+                    {
+                      agent_id: "a",
+                      texts: 200,
+                      tokens: 1,
+                      cost_usd: 1,
+                      over_budget: true,
+                    },
                   ],
                   budget_usd: 5,
                   budget_left_usd: 4,
@@ -225,12 +231,14 @@ describe("settings", () => {
     await userEvent.click(save);
     const dialog = await screen.findByRole("dialog", { name: "New vectors" });
     expect(dialog).toHaveTextContent("1,200");
+    // The operator sees before the change whose texts must wait (F3).
+    expect(dialog).toHaveTextContent(
+      "Not enough agent budget today: a (200 texts).",
+    );
     expect(dialog).toHaveTextContent("$6");
     expect(dialog).toHaveTextContent("$4 of $5");
     expect(dialog).toHaveTextContent("The budget of 1 agent pays $1 of it.");
-    expect(within(dialog).getByRole("note")).toHaveTextContent(
-      "more than the rest of the budget",
-    );
+    expect(dialog).toHaveTextContent("more than the rest of the budget");
     // The refusal is a question, not an error.
     expect(screen.queryByRole("alert")).toBeNull();
     await userEvent.click(
@@ -267,6 +275,7 @@ describe("settings", () => {
           embedding: model("new-model"),
           search_embedding: model("old-model"),
           pending_embeddings: 40,
+          budget_skipped_texts: [{ agent_id: "a", texts: 1 }],
           last_error: "the new model is down",
         });
       return undefined;
@@ -278,6 +287,9 @@ describe("settings", () => {
     // The search works, and the operator sees why the change waits.
     expect(screen.getByText("Keyword and vector")).toBeVisible();
     expect(screen.getByText(/the new model is down/)).toBeVisible();
+    expect(
+      screen.getByText(/Not enough agent budget today: a \(1 text\)/),
+    ).toBeVisible();
     expect(
       must(document.querySelector<HTMLElement>(".stat-tiles")),
     ).toHaveTextContent("old-model");

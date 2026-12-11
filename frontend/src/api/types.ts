@@ -993,9 +993,17 @@ export interface EmbeddingEstimate {
     texts: number;
     tokens: number;
     cost_usd: number | null;
+    /** The agent cannot pay for all of its texts today. */
+    over_budget: boolean;
   }[];
   budget_usd: number;
   budget_left_usd: number;
+}
+
+/** Texts that wait for the budget of an agent. */
+export interface SkippedTexts {
+  agent_id: string;
+  texts: number;
 }
 
 /** The knowledge search of one agent type. */
@@ -1009,6 +1017,8 @@ export interface KnowledgeStatus {
    * vector of the chosen one. */
   search_embedding: EmbeddingModel | null;
   pending_embeddings: number;
+  /** The agents with no budget, and the number of their texts that wait. */
+  budget_skipped_texts: SkippedTexts[];
   last_error: string | null;
   entity_catalog: number;
 }

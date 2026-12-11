@@ -183,6 +183,18 @@ def local_now() -> datetime:
     return datetime.now().astimezone()
 
 
+def next_budget_day(now: datetime) -> datetime:
+    """The start of the budget day after ``now``: the next local midnight."""
+    naive = datetime.combine(now.date() + timedelta(days=1), datetime.min.time())
+    if isinstance(now.tzinfo, ZoneInfo):
+        return naive.replace(tzinfo=now.tzinfo)
+    if now.utcoffset() == now.astimezone().utcoffset():
+        # The clock is the system clock with a fixed offset. The system
+        # zone gives midnight its own offset, also across a clock change.
+        return naive.astimezone()
+    return naive.replace(tzinfo=now.tzinfo)
+
+
 @dataclass(frozen=True, slots=True)
 class CallSpec:
     """What a call is: who pays, which provider, which model.
@@ -703,6 +715,17 @@ class Meter:
         ancestors = await self._db.run(lambda c: _ancestors(c, agent_id))
         return [agent_id, *ancestors, await self.harness_payer_of(agent_id)]
 
+    async def agent_budget_left(self, agent_id: str) -> Decimal:
+        """What ``agent_id`` can still spend today in USD: the lowest rest of
+        its budget and the budget of each ancestor. Open reservations do not
+        count, because they end in a short time."""
+        states = [
+            await self.budget_state(payer)
+            for payer in await self.payers(agent_id)
+            if harness_kind(payer) is None
+        ]
+        return min(s.budget_usd - s.spent_usd for s in states)
+
     async def _budget_of(self, payer: str) -> int:
         """The daily budget of ``payer`` in pico-USD: an agent or a harness."""
         kind = harness_kind(payer)
@@ -779,15 +802,7 @@ class Meter:
 
     def resets_at(self, now: datetime | None = None) -> datetime:
         """The start of the next budget day: the next local midnight."""
-        now = self._clock() if now is None else now
-        naive = datetime.combine(now.date() + timedelta(days=1), datetime.min.time())
-        if isinstance(now.tzinfo, ZoneInfo):
-            return naive.replace(tzinfo=now.tzinfo)
-        if now.utcoffset() == now.astimezone().utcoffset():
-            # The clock is the system clock with a fixed offset. The system
-            # zone gives midnight its own offset, also across a clock change.
-            return naive.astimezone()
-        return naive.replace(tzinfo=now.tzinfo)
+        return next_budget_day(self._clock() if now is None else now)
 
     async def clear_reservations(self) -> int:
         """Delete all reservations and all refusals (``budget_holds``). Call
@@ -1083,19 +1098,22 @@ def _refused(
         spent, held = _totals(conn, day, payer)
         if spent + held + amount <= budget:
             continue
+        reserved = spent + amount <= budget
         kind = harness_kind(payer)
         if kind is not None:
             msg = _refusal(
                 f"daily budget of the {kind} harness", budget, spent, held, amount
             )
-            return BudgetExceededError(msg, "installation", payer=payer)
+            return BudgetExceededError(
+                msg, "installation", payer=payer, reserved=reserved
+            )
         name = (
             f"daily budget of agent {agent_id}"
             if payer == agent_id
             else f"daily budget of the parent agent {payer}"
         )
         msg = _refusal(name, budget, spent, held, amount)
-        return BudgetExceededError(msg, "agent", payer=payer)
+        return BudgetExceededError(msg, "agent", payer=payer, reserved=reserved)
     return None
 
 

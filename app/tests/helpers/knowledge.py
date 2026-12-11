@@ -65,6 +65,10 @@ class FakeEmbeddings:
     fail: bool = False
     # Agents whose budget refuses each call.
     over_budget: set[str] = field(default_factory=set)
+    # Agents whose budget other calls hold with open reservations.
+    reserved: set[str] = field(default_factory=set)
+    # Models whose calls fail, with the error. None is each model.
+    errors: dict[str | None, Exception] = field(default_factory=dict)
     # The purpose of each call, in call order.
     purposes: list[str] = field(default_factory=list)
     # The agent type of each call, in call order (TASK-231.6).
@@ -84,6 +88,12 @@ class FakeEmbeddings:
         if self.fail:
             msg = "the fake provider is down"
             raise RuntimeError(msg)
+        error = self.errors.get(model) or self.errors.get(None)
+        if error is not None:
+            raise error
+        if agent_id in self.reserved:
+            msg = "the agent budget is reserved"
+            raise BudgetExceededError(msg, "agent", reserved=True)
         if agent_id in self.over_budget:
             msg = "the agent budget is spent"
             raise BudgetExceededError(msg, "agent")
@@ -106,6 +116,8 @@ class FakeCosts:
     priced: bool = True
     # The option ``unknown_price_reserve_usd`` is set.
     reserve: bool = False
+    # What an agent can still spend today. The default is USD 1.
+    agent_left: dict[str, Decimal] = field(default_factory=dict)
 
     def has_key(self, provider: str) -> bool:
         return provider in self.keys
@@ -119,6 +131,9 @@ class FakeCosts:
 
     async def type_budget(self, kind: str) -> tuple[Decimal, Decimal]:
         return Decimal(10), Decimal(4)
+
+    async def agent_budget_left(self, agent_id: str) -> Decimal:
+        return self.agent_left.get(agent_id, Decimal(1))
 
 
 class FakeTools:
@@ -200,6 +215,7 @@ async def knowledge_env(
     options: Mapping[str, Any] | None = None,
     model: EmbeddingModel | None = None,
     history: Any = None,
+    providers: Mapping[str, Any] | None = None,
 ) -> AsyncIterator[KnowledgeEnv]:
     """Start the knowledge component on the tool harness database."""
     async with harness(tmp_path) as h:
@@ -218,7 +234,10 @@ async def knowledge_env(
             ha_url=h.ha.url,
             ha_token=h.ha.token,
             data_dir=tmp_path,
-            options={"knowledge": dict(options or {"embed_retry_seconds": 0.05})},
+            options={
+                "knowledge": dict(options or {"embed_retry_seconds": 0.05}),
+                "providers": dict(providers or {}),
+            },
         )
         ctx = AppContext(config, h.db, h.client, h.states, "test-installation")
         await component.start(ctx)

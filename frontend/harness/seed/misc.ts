@@ -273,6 +273,7 @@ export const KNOWLEDGE_STATUS: KnowledgeStatus = {
     dimensions: 1536,
   },
   pending_embeddings: 3,
+  budget_skipped_texts: [],
   last_error: null,
   entity_catalog: 412,
 };

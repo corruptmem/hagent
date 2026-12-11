@@ -806,7 +806,7 @@ class KnowledgeService:
         Only a store that no live agent attaches can get another type. The
         check runs in the write transaction, as each definition write does
         (``agents/store.py``). So no agent can attach the store between the
-        check and the change.
+        check and the change. A request that changes no value writes nothing.
 
         With ``expected``, the named store fields (``name``,
         ``description``, ``size_limit``) must still hold those values. The
@@ -815,9 +815,19 @@ class KnowledgeService:
         """
         _check_update_fields(kind, name, size_limit)
 
-        def update(conn: sqlite3.Connection) -> None:
+        changes = {
+            "agent_kind": kind,
+            "name": name,
+            "description": description,
+            "size_limit": size_limit,
+        }
+
+        def update(conn: sqlite3.Connection) -> bool:
             with transaction(conn):
                 _check_update(conn, store_id, kind, name, size_limit, expected)
+                current = get_store(conn, store_id).to_data()
+                if all(v is None or current[k] == v for k, v in changes.items()):
+                    return False
                 conn.execute(
                     "UPDATE knowledge_stores SET "
                     "agent_kind = COALESCE(?, agent_kind), "
@@ -826,9 +836,10 @@ class KnowledgeService:
                     "size_limit = COALESCE(?, size_limit), updated_at = ? WHERE id = ?",
                     (kind, name, description, size_limit, _now(), store_id),
                 )
+                return True
 
-        await self._db.run(update)
-        self._changed("updated", store_id, {})
+        if await self._db.run(update):
+            self._changed("updated", store_id, {})
         return await self.store(store_id)
 
     async def check_update(

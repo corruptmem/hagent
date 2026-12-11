@@ -5768,7 +5768,9 @@ of one agent type. With no `kind`, it fails with 400 `kind_required`.
  "search_embedding": {"provider": "openai",
                       "model": "text-embedding-3-small", "dimensions": null},
  "pending_embeddings": 0, "last_error": null,
- "budget_skipped_agents": [], "entity_catalog": 214}
+ "budget_skipped_agents": ["<agent ID>"],
+ "budget_skipped_texts": [{"agent_id": "<agent ID>", "texts": 12}],
+ "entity_catalog": 214}
 ```
 
 `embedding` is the chosen model, or `null` when vector search is off.
@@ -5776,22 +5778,31 @@ of one agent type. With no `kind`, it fails with 400 `kind_required`.
 model, it stays the old model until each text has a vector of the new one.
 A text of an agent in `budget_skipped_agents` does not count for this.
 `search_mode` and `fallback_reason` are about the model that the search uses.
+The last search that asked the provider for a vector decides them. With no
+such search, the last error of the queue for that model decides.
 `last_error` is the last error of the queue, also when the search still works
 with the old model. It is `null` after a batch that worked.
 `pending_embeddings` is the number of texts of the type that wait for a
 vector: the texts of its stores, the history of its agents and, while the
 type has a live agent, the entity catalogue and its reference store.
 `budget_skipped_agents` lists the agents whose budget refused the
-embeddings of their text. The app embeds the other texts of the type first,
+embeddings of their text. `budget_skipped_texts` gives the number of their
+texts with no vector. The app keeps the vectors of the old model while an
+agent is in this list. A refusal that only the open reservations of other
+calls cause is not in the list: the search then stays on the old model until
+the next try. The app embeds the other texts of the type first,
 and tries these agents again later. This does not change `search_mode`. A
 spent budget, a missing key or a provider error of one type does not stop
 the other type. A slow provider call of one type can delay the other type
 when both use the same model: the second queue waits for the call, so that
 the app does not pay two times for an equal text. The delay of one call ends
 at the HTTP timeout of 60 seconds.
-After a failed try, the queue waits `embed_retry_seconds`. Each more failed
-try makes the wait two times longer, up to one hour. A change of the settings
-or of the model ends the wait.
+After a failed try, the queue waits `embed_retry_seconds`. Each failed try
+that cost money (a bad response) makes the next wait two times longer, up to
+one hour. Other errors keep the normal wait. A change of the settings or of
+the model and a new budget day end the wait. A search that works with the
+chosen model ends it too, and clears `last_error`. When the next try costs
+money and fails again, later searches do not end the wait.
 `entity_catalog` is the number of HA entities in the search index.
 
 ### Skills
@@ -6193,7 +6204,7 @@ and a `manage` tool cannot start a paid index.
   `openai` or `openrouter`. `dimensions` is optional. Send
   `{"embedding": null}` to turn vector search off: the app keeps the
   vectors of each model that you chose since the last complete index. It
-  deletes them when the index of another model is complete. When texts need a vector of the new model, the route fails with
+  deletes them when each text has a vector of another model. When texts need a vector of the new model, the route fails with
   409 `reindex_confirm_required` until `confirm` is true. `details` is then
   the estimate. Embedding sends text to the provider: the UI must state this
   when the user selects a model (design section 13.3).
@@ -6205,15 +6216,18 @@ The estimate:
                "dimensions": null},
  "texts": 1840, "tokens": 412000, "cost_usd": 0.0536,
  "payers": [{"agent_id": null, "texts": 1700, "tokens": 390000,
-             "cost_usd": 0.0507},
+             "cost_usd": 0.0507, "over_budget": false},
             {"agent_id": "<agent ID>", "texts": 140, "tokens": 22000,
-             "cost_usd": 0.0029}],
+             "cost_usd": 0.0029, "over_budget": true}],
  "budget_usd": 5.0, "budget_left_usd": 4.2}
 ```
 
 - `texts` counts the different texts that have no vector of the model. Equal
   texts share one vector. A vector of the same model that the other type made
   counts too. `tokens` is the estimate that the budget reservation uses.
+- `over_budget` is true when the agent cannot pay for all of its texts today.
+  Its own budget and the budget of each parent agent count, without open
+  reservations. The change does not wait for these texts.
 - `payers` splits the sum. `agent_id` `null` is the budget of the type. Text
   that a live agent of the type wrote counts in the budget of that agent.
 - `cost_usd` is `null` when the price is unknown and the option

@@ -17,6 +17,7 @@ from typing import Any
 
 import pytest
 from hagent_app.agents import store
+from hagent_app.knowledge.embedder import EmbeddingModel
 from hagent_app.pipeline.backtest.evaluate import _read_matcher
 from hagent_app.pipeline.backtest.records import item_key
 from hagent_app.pipeline.rules.spec import StoreFileItem
@@ -508,6 +509,63 @@ async def test_the_app_logs_the_removed_budget_one_time(
     row = old.conn.execute("SELECT key, value, updated_at FROM app_settings").fetchone()
     assert tuple(row) == ("no_agent_daily_budget_usd", value, NOW)
     assert json.loads(old.settings()["embedding_model"]) == MODEL
+
+
+@pytest.mark.parametrize("stored", ["null", None])
+@pytest.mark.parametrize(("option", "off"), [(0, True), (2.5, False)])
+async def test_the_option_was_the_limit_with_no_stored_number(
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+    option: float,
+    off: bool,
+    stored: str | None,
+) -> None:
+    """The first start treats the option as the migration treats a stored
+    value. A later start does nothing (F7)."""
+    providers = {"installation_daily_budget_usd": option}
+    old = Old(tmp_path, "hagent.db")
+    old.store(sid("1"), "heating")
+    old.document(sid("1"), "boiler.txt", ["boiler pressure"])
+    old.model(MODEL)
+    if stored is not None:
+        old.budget(stored)
+    old.agent("C", sid("1"), kind="code")
+    old.conn.close()
+    caplog.set_level(logging.WARNING, "hagent_app.knowledge.type_models")
+    async with knowledge_env(tmp_path, providers=providers) as k:
+        await k.idle()
+        limit = f"(value {option} of the option installation_daily_budget_usd)"
+        assert limit in caplog.text
+        assert ("turned vector search off for: code, pipeline" in caplog.text) is off
+        assert (k.embeddings.calls == []) is off
+        assert (k.embedder("code").model is None) is off
+        rows = await k.rows("SELECT DISTINCT model FROM search_embeddings")
+        assert [r[0] for r in rows] == [KEY]
+    caplog.clear()
+    if off:
+        # The operator turns the search of one type on: it stays on.
+        async with knowledge_env(tmp_path, providers=providers) as k:
+            await k.set_model(EmbeddingModel("openai", str(MODEL["model"]), 32), "code")
+            await k.idle()
+        async with knowledge_env(tmp_path, providers=providers) as k:
+            assert k.embedder("code").model is not None
+            assert k.embedder("pipeline").model is None
+        assert "no_agent_daily_budget_usd" not in caplog.text
+    old.conn = connect(old.path)
+    old.revert()
+    assert old.settings() == {"embedding_model": json.dumps(MODEL)}
+
+
+async def test_a_new_install_has_no_old_limit(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    options = {"embedding_model": MODEL["model"], "embed_retry_seconds": 0.05}
+    providers = {"installation_daily_budget_usd": 0}
+    for name in ("First", "Second"):
+        async with knowledge_env(tmp_path, options=options, providers=providers) as k:
+            assert k.embedder("code").model is not None
+            await k.agent(name)
+    assert "no_agent_daily_budget_usd" not in caplog.text
 
 
 def test_a_backtest_finds_the_past_content_of_a_copied_store(old: Old) -> None:

@@ -5,12 +5,19 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import AsyncIterator
+from datetime import UTC, datetime
+from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
 import pytest
 from hagent_app.knowledge.embedder import EmbeddingModel
-from hagent_app.providers.errors import BudgetExceededError
+from hagent_app.providers.errors import (
+    BudgetExceededError,
+    MissingKeyError,
+    ProviderHTTPError,
+    ProviderResponseError,
+)
 from helpers.knowledge import MODEL, KnowledgeEnv, knowledge_env
 from helpers.wait import wait_until
 
@@ -354,27 +361,250 @@ async def test_off_in_a_change_keeps_the_paid_vectors(tmp_path: Path) -> None:
         assert await _models(k) == {third.key}
 
 
-async def test_a_failed_try_makes_the_next_wait_longer(tmp_path: Path) -> None:
-    """A bad response costs money at each try (N2)."""
+def _bad_response() -> ProviderResponseError:
+    """The error after a paid call."""
+    return ProviderResponseError("embeddings response misses a vector")
+
+
+async def test_only_a_try_that_cost_money_makes_the_next_wait_longer(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A connection error, a missing key or a spent budget costs nothing, so
+    the next try comes after the normal wait (N2, F1)."""
+    free = [
+        ProviderHTTPError("no connection"),
+        ProviderHTTPError("server error", 503),
+        MissingKeyError("no key"),
+        BudgetExceededError("the type budget is spent", "installation"),
+    ]
+    paid = [_bad_response(), ProviderHTTPError("read timeout", sent=True)]
     async with knowledge_env(
         tmp_path, model=MODEL, options={"embed_retry_seconds": 60.0}
     ) as k:
+        await k.idle()
         embedder = k.embedder()
-        waits = []
-        for embedder._failures in (0, 1, 2, 3, 10, 5000):
-            waits.append(embedder._wait_seconds())
-        assert waits == [60, 120, 240, 480, 3600, 3600]
-        embedder._failures = 0
-        k.embeddings.fail = True
-        await _file(k, "pipeline", "The pump is green.")
+        embedder._clock = lambda: datetime(2026, 12, 10, 12, tzinfo=UTC)
+        waits: list[float] = []
+
+        async def wait_for(awaitable: Any, seconds: float) -> Any:
+            waits.append(seconds)
+            return await awaitable
+
+        monkeypatch.setattr("hagent_app.knowledge.embedder.asyncio.wait_for", wait_for)
+
+        async def failed(error: Exception) -> None:
+            """One failed try, after the wait of the try before it."""
+            count = len(waits)
+            k.embeddings.errors = {None: error}
+            embedder._retry_now.set()
+            embedder.wake()
+            await wait_until(lambda: len(waits) > count)
+
+        store = await k.service.create_store("notes", "", None, kind="pipeline")
+        k.embeddings.errors = {None: free[0]}
+        await k.service.put_file(store["id"], "a.md", "The pump is green.", None)
+        await wait_until(lambda: len(waits) == 1)
+        for error in [*free[1:], *paid, free[0], *paid]:
+            await failed(error)
+        assert waits == [60, 60, 60, 60, 60, 120, 60, 240, 480]
+        # A failure after the answer cost money too.
+        k.embeddings.errors = {}
+        monkeypatch.setattr("hagent_app.knowledge.embedder._writer", lambda _: 1)
+        embedder._retry_now.set()
+        await wait_until(lambda: len(waits) == 10)
+        assert waits[-1] == 960
+
+
+async def test_the_wait_has_a_limit_and_ends_with_the_budget_day(
+    k: KnowledgeEnv,
+) -> None:
+    embedder = k.embedder()
+    embedder._retry = 60.0
+    embedder._clock = lambda: datetime(2026, 12, 10, 12, tzinfo=UTC)
+    waits = []
+    for embedder._failures in (0, 1, 10, 5000):
+        waits.append(embedder._wait_seconds(paid=True))
+    assert waits == [60, 120, 3600, 3600]
+    embedder._clock = lambda: datetime(2026, 12, 10, 23, 50, tzinfo=UTC)
+    assert embedder._wait_seconds(paid=True) == 601
+
+
+@pytest.mark.parametrize("end", ["settings", "query"])
+async def test_an_event_ends_the_wait(tmp_path: Path, end: str) -> None:
+    """A change of the settings or a query that works ends the wait, and the
+    old error goes (F1)."""
+    async with knowledge_env(
+        tmp_path, model=MODEL, options={"embed_retry_seconds": 60.0}
+    ) as k:
+        k.embeddings.errors = {None: _bad_response()}
+        sid = await _file(k, "pipeline", "The pump is green.")
         await k.idle()
-        assert embedder._failures == 1
-        # A change of the settings ends the wait.
-        k.embeddings.fail = False
-        k.hub.publish("settings", "updated", "settings")
+        assert await _modes(k, sid, search=False) == "keyword"
+        k.embeddings.errors = {}
+        if end == "settings":
+            k.hub.publish("settings", "updated", "settings")
+        else:
+            await k.service.search_stores([sid], "pump", 5, kind="pipeline")
+            assert k.embedder().search_error is None
         await k.idle()
-        assert (embedder._failures, embedder.last_error) == (0, None)
+        assert k.embedder().last_error is None
         assert "The pump is green." in k.embeddings.embedded_texts()
+
+
+async def test_only_the_first_query_starts_a_try_that_costs_money(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A text can give a bad response at each try while queries work. A busy
+    search must not pay for it again and again."""
+    async with knowledge_env(
+        tmp_path, model=MODEL, options={"embed_retry_seconds": 60.0}
+    ) as k:
+        embed, tries = k.embeddings.embed, []
+
+        async def bad_batch(*args: Any, **kwargs: Any) -> Any:
+            if kwargs.get("purpose") != "recall":
+                tries.append(args)
+                raise _bad_response()
+            return await embed(*args, **kwargs)
+
+        monkeypatch.setattr(k.embeddings, "embed", bad_batch)
+        sid = await _file(k, "pipeline", "The pump is green.")
+        await k.idle()
+        assert len(tries) == 1
+        for query in ("one", "two", "three"):
+            await k.service.search_stores([sid], query, 5, kind="pipeline")
+            await k.idle()
+        assert len(tries) == 2
+        assert k.embedder().last_error is not None
+
+
+async def _modes(k: KnowledgeEnv, sid: str, *, search: bool) -> str:
+    """The mode of the status, after a search or with no search."""
+    if search:
+        result = await k.service.search_stores([sid], "boiler", 5, kind="pipeline")
+    _, body = await k.request("GET", "/api/knowledge/status?kind=pipeline")
+    assert (body["fallback_reason"] is None) == (body["search_mode"] == "hybrid")
+    if search:
+        assert body["search_mode"] == result.mode
+    return str(body["search_mode"])
+
+
+@pytest.mark.parametrize("search", [True, False])
+@pytest.mark.parametrize(
+    ("change", "broken", "mode"),
+    [
+        (True, [OTHER.model], "hybrid"),
+        (True, [MODEL.model, OTHER.model], "keyword"),
+        (False, [MODEL.model], "keyword"),
+        (False, [], "hybrid"),
+        ("off", [], "keyword"),
+    ],
+)
+async def test_the_status_and_the_search_have_the_same_mode(
+    tmp_path: Path, search: bool, change: bool | str, broken: list[str], mode: str
+) -> None:
+    """Each row of the table of the review (F2), with the last query and with
+    no query. In the second row, the old model failed before the change."""
+    async with knowledge_env(
+        tmp_path, model=MODEL, options={"embed_retry_seconds": 60.0}
+    ) as k:
+        sid = await _file(k, "pipeline", "The furnace is green.")
+        await k.idle()
+        k.embeddings.errors = {m: ProviderHTTPError("down") for m in broken}
+        await _file(k, "pipeline", "The roof is red.", name="more")
+        await k.idle()
+        if change == "off":
+            await _put(k, "pipeline", embedding=None)
+        elif change:
+            await _put(k, "pipeline", embedding=OTHER.to_data(), confirm=True)
+        await k.idle()
+        assert await _modes(k, sid, search=search) == mode
+
+
+async def test_the_status_follows_the_last_query(k: KnowledgeEnv) -> None:
+    """The provider works again, and then it fails for a query only (F2)."""
+    k.embedder()._retry = 60.0
+    sid = await _file(k, "pipeline", "The furnace is green.")
+    await k.idle()
+    k.embeddings.errors = {None: ProviderHTTPError("down")}
+    await _file(k, "pipeline", "The roof is red.", name="more")
+    await k.idle()
+    assert await _modes(k, sid, search=False) == "keyword"
+    k.embeddings.errors = {}
+    assert await _modes(k, sid, search=True) == "hybrid"
+    await k.idle()
+    k.embeddings.errors = {None: ProviderHTTPError("down")}
+    with_error = await k.service.search_stores([sid], "new", 5, kind="pipeline")
+    assert with_error.mode == "keyword"
+    assert await _modes(k, sid, search=False) == "keyword"
+    # The spent budget of one agent does not change the mode of the type.
+    k.embeddings.errors = {}
+    await k.service.search_stores([sid], "again", 5, kind="pipeline")
+    agent = await k.agent("Spent")
+    k.embeddings.over_budget = {agent.id}
+    result = await k.service.search_stores(
+        [sid], "more", 5, kind="pipeline", agent_id=agent.id
+    )
+    assert result.mode == "keyword"
+    assert await _modes(k, sid, search=False) == "hybrid"
+
+
+async def _spent_agent(k: KnowledgeEnv, text: str) -> str:
+    """An agent that pays for one text."""
+    agent = await k.agent("Spent")
+    await _file(k, "pipeline", text, name="own")
+    await k.rows(
+        "UPDATE search_passages SET charge_agent_id = ? WHERE text = ?", agent.id, text
+    )
+    await k.idle()
+    return agent.id
+
+
+async def test_the_old_vectors_stay_while_an_agent_has_no_budget(
+    tmp_path: Path,
+) -> None:
+    """The way back costs nothing, also after a restart. The old vectors go
+    when each text has a vector of the new model (F3)."""
+    async with knowledge_env(tmp_path, model=MODEL) as k:
+        await k.set_model(None, "code")
+        agent = await _spent_agent(k, "The roof is red.")
+        k.embeddings.over_budget = {agent}
+        await _put(k, "pipeline", embedding=OTHER.to_data(), confirm=True)
+        await k.idle()
+        assert k.embedder().search_model == OTHER
+        assert k.embedder()._kept == {MODEL.key, OTHER.key}
+        assert await _models(k) == {MODEL.key, OTHER.key}
+        _, body = await k.request("GET", "/api/knowledge/status?kind=pipeline")
+        assert body["budget_skipped_texts"] == [{"agent_id": agent, "texts": 1}]
+    async with knowledge_env(tmp_path) as k:
+        k.embeddings.over_budget = {agent}
+        await k.idle()
+        assert MODEL.key in await _models(k)
+        # No question about a cost: each text still has its old vector.
+        status, _ = await _put(k, "pipeline", embedding=MODEL.to_data())
+        assert status == 200
+        await k.idle()
+        assert (k.embedder().search_model, k.embeddings.calls) == (MODEL, [])
+        await _put(k, "pipeline", embedding=OTHER.to_data(), confirm=True)
+        await k.idle()
+        k.embeddings.over_budget = set()
+        await wait_until(lambda: k.embedder()._kept == {OTHER.key})
+        _, body = await k.request("GET", "/api/knowledge/status?kind=pipeline")
+        assert (body["budget_skipped_texts"], body["pending_embeddings"]) == ([], 0)
+
+
+async def test_a_short_refusal_does_not_complete_the_change(k: KnowledgeEnv) -> None:
+    """A running turn holds the rest of the budget. The search keeps the old
+    model until the turn ends (F3)."""
+    agent = await _spent_agent(k, "The roof is red.")
+    k.embeddings.reserved = {agent}
+    await _put(k, "pipeline", embedding=OTHER.to_data(), confirm=True)
+    await k.idle()
+    assert k.embedder().search_model == MODEL
+    _, body = await k.request("GET", "/api/knowledge/status?kind=pipeline")
+    assert (body["budget_skipped_agents"], body["pending_embeddings"]) == ([], 1)
+    k.embeddings.reserved = set()
+    await wait_until(lambda: k.embedder().search_model == OTHER)
 
 
 # ------------------------------------------------------------ the estimate
@@ -400,6 +630,7 @@ async def test_a_change_needs_a_confirmed_estimate(k: KnowledgeEnv) -> None:
                 "texts": 1,
                 "tokens": tokens,
                 "cost_usd": pytest.approx(tokens / 1e6),
+                "over_budget": False,
             }
         ],
         "budget_usd": 10.0,
@@ -438,6 +669,25 @@ async def test_the_estimate_names_what_each_agent_pays(k: KnowledgeEnv) -> None:
     assert payers[agent.id] == 1
     # The type pays for the entity catalogue.
     assert payers[None] == body["texts"] - 1 > 0
+
+
+@pytest.mark.parametrize(
+    ("left", "priced", "over"),
+    [("1", True, False), ("0.000001", True, True), ("0", False, True)],
+)
+async def test_the_estimate_names_an_agent_that_cannot_pay(
+    k: KnowledgeEnv, left: str, priced: bool, over: bool
+) -> None:
+    """The operator sees before the change whose texts must wait (F3)."""
+    agent = await _spent_agent(k, "The roof is red.")
+    k.costs.agent_left = {agent: Decimal(left)}
+    k.costs.priced, k.costs.reserve = priced, True
+    _, body = await _put(k, "pipeline", embedding=OTHER.to_data())
+    payers = body["error"]["details"]["payers"]
+    assert {p["agent_id"]: p["over_budget"] for p in payers} == {
+        None: False,
+        agent: over,
+    }
 
 
 async def test_a_model_that_the_app_cannot_use_is_refused(k: KnowledgeEnv) -> None:
@@ -523,3 +773,20 @@ async def test_one_request_moves_and_changes_a_store(k: KnowledgeEnv) -> None:
     assert status == 200
     changed = {key for key in after if after[key] != before[key]}
     assert changed == {"agent_kind", "name", "description", "size_limit", "updated_at"}
+
+
+async def test_a_change_of_nothing_writes_nothing(k: KnowledgeEnv) -> None:
+    """The old values in a PATCH make no new time and no event (F10)."""
+    sid = await _file(k, "pipeline", "The pump is green.")
+    await k.idle()
+    before = await k.service.store(sid)
+    path = f"/api/knowledge/stores/{sid}"
+    k.events.clear()
+    for body in ({"agent_kind": "pipeline"}, {"name": before["name"]}):
+        assert await k.request("PATCH", path, body) == (200, before)
+    assert k.events == []
+    _, after = await k.request(
+        "PATCH", path, {"agent_kind": "pipeline", "description": "x"}
+    )
+    assert after["updated_at"] > before["updated_at"]
+    assert len(k.events) == 1

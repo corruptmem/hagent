@@ -421,6 +421,10 @@ class ProvidersComponent:
         state = await self.meter.budget_state(harness_payer(kind))
         return state.budget_usd, state.remaining_usd
 
+    async def agent_budget_left(self, agent_id: str) -> Decimal:
+        """What an agent can still spend today (``Meter.agent_budget_left``)."""
+        return await self.meter.agent_budget_left(agent_id)
+
     def routes(self) -> list[web.RouteDef]:
         """The model catalogue routes (``docs/api.md``, "Models") and the
         use of an agent today."""

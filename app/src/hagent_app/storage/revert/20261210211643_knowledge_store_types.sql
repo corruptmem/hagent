@@ -166,7 +166,8 @@ WHERE t.tbl = 'pipeline_versions' AND t.rid = pipeline_versions.rowid;
 -- The context of an invocation record: the key of a value is the JSON text of
 -- a context item, so the JSON text of the key holds the store ID. Only the
 -- keys of store files change. In a JSON string each quote has a backslash,
--- so the search text matches no part of a value.
+-- so the search text matches no string value. An object inside a value can
+-- have an equal key, and then that key changes too.
 CREATE TEMP TABLE kst_record (
     rid INTEGER NOT NULL,
     n INTEGER NOT NULL,

@@ -13,7 +13,10 @@ import {
   type Provider,
   type ScopedSettings,
 } from "../../../api/types";
-import { EstimateDialog } from "../../../components/EmbeddingEstimate";
+import {
+  AgentsWithoutBudget,
+  EstimateDialog,
+} from "../../../components/EmbeddingEstimate";
 import { estimateOf } from "../../../components/estimate";
 import { ErrorMessage } from "../../../components/ErrorMessage";
 import { Toggletip } from "../../../components/Explain";
@@ -84,6 +87,7 @@ function StatusTiles({
           The search changes to {current.model} when each text has a vector.
         </p>
       ) : null}
+      <AgentsWithoutBudget agents={status?.budget_skipped_texts ?? []} />
       {/* With a model, keyword search only is a fault. */}
       {current &&
       status?.search_mode === "keyword" &&

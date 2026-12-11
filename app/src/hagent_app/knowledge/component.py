@@ -34,6 +34,7 @@ from hagent_app.knowledge.prune import StorePrune
 from hagent_app.knowledge.service import KnowledgeService
 from hagent_app.knowledge.type_models import EmbeddingCosts, TypeModels
 from hagent_app.knowledge.type_stores import AgentTypeStores
+from hagent_app.providers.config import ProvidersConfig
 from hagent_app.providers.embeddings import EmbeddingClient
 from hagent_app.storage import Database
 from hagent_app.tools.base import ToolUnavailableError
@@ -116,7 +117,14 @@ class KnowledgeComponent:
         else:
             index.vector_reason = "sqlite-vec is turned off in the options"
         models = TypeModels(
-            ctx.db, index, self._client, config=config, costs=lambda: self._costs
+            ctx.db,
+            index,
+            self._client,
+            config=config,
+            costs=lambda: self._costs,
+            option_budget_usd=ctx.config.section(
+                "providers", ProvidersConfig
+            ).installation_daily_budget_usd,
         )
         await models.start()
         self.index, self.models = index, models
@@ -236,6 +244,8 @@ class KnowledgeComponent:
         if reason is None and embedder.search_error:
             reason = f"the embedding provider failed: {embedder.search_error}"
         in_use = embedder.search_model
+        missing = [] if model is None else await embedder.missing(model)
+        skipped = embedder.budget_skipped if model is not None else ()
         return {
             "kind": kind,
             "search_mode": "hybrid" if reason is None else "keyword",
@@ -243,9 +253,14 @@ class KnowledgeComponent:
             "sqlite_vec": index.vectors_loaded,
             "embedding": model.to_data() if model else None,
             "search_embedding": in_use.to_data() if in_use else None,
-            "pending_embeddings": await embedder.pending(),
+            "pending_embeddings": sum(p.texts for p in missing),
             "last_error": embedder.last_error,
-            "budget_skipped_agents": list(embedder.budget_skipped),
+            "budget_skipped_agents": list(skipped),
+            "budget_skipped_texts": [
+                {"agent_id": p.agent_id, "texts": p.texts}
+                for p in missing
+                if p.agent_id in skipped
+            ],
             "entity_catalog": self.catalog.size if self.catalog else 0,
         }
 

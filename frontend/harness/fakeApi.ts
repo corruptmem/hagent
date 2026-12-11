@@ -516,12 +516,19 @@ const REINDEX_CONFIRM: Reply = {
         tokens: 6_140_000,
         cost_usd: 0.8,
         payers: [
-          { agent_id: null, texts: 12_020, tokens: 4_000_000, cost_usd: 0.52 },
+          {
+            agent_id: null,
+            texts: 12_020,
+            tokens: 4_000_000,
+            cost_usd: 0.52,
+            over_budget: false,
+          },
           {
             agent_id: ENERGY,
             texts: 6400,
             tokens: 2_140_000,
             cost_usd: 0.28,
+            over_budget: true,
           },
         ],
         budget_usd: 5,

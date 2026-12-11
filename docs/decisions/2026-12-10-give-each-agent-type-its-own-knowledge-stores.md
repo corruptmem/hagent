@@ -125,11 +125,14 @@ in `agents/store.py`. Two places call it:
    model. A text that is new in this time has only a new vector, so keyword
    search finds it. A text whose agent has no budget does not stop the
    change. It gets its vector when the agent has budget, and the type does
-   not pay for it.
-5. Then the search changes to the new model. The app deletes the old
-   vectors when no other type uses that model.
+   not pay for it. The estimate and the status name these agents. A refusal
+   that only open reservations cause does stop the change for a short time.
+5. Then the search changes to the new model.
+6. When each text has a vector of the new model, also the texts of agents
+   that had no budget, the app deletes the old vectors. It keeps them when
+   another type uses that model.
 
-Before step 5, a change back to the old model costs nothing for the texts
+Before step 6, a change back to the old model costs nothing for the texts
 that still have their old vector. When the operator turns vector search
 off, the app keeps the vectors of each model that the operator chose since
 the last complete index. It deletes them when the index of another model is
@@ -218,7 +221,10 @@ part of the machine harness reads it.
   setting".
 - With the value 0, the operator allowed none of these calls. Then the
   migration turns vector search off for both types. The vectors stay.
-- The app writes the removed value to the log one time.
+- With no stored number, the limit was the option
+  `installation_daily_budget_usd`. The migration cannot read the options, so
+  the app applies the same rule for 0 at its first start.
+- The app writes the old limit to the log one time.
 - A call of no agent from before the migration has no type. It counts for
   no budget after the update. This affects the day of the update only.
 
@@ -249,6 +255,15 @@ The revert cannot restore these things:
   The older release needs new ones, for a price.
 - **The type of earlier spend.** The older release counts these calls as
   calls of no agent again.
+
+### Known limits
+
+- The migration and the revert remove the spaces between the JSON elements of
+  a tool call that they change. The data stays equal, but a history search for
+  text with `": "` does not find that call.
+- An invocation record with `NaN` is not valid JSON for SQLite. It keeps the
+  old store ID, so a backtest of that record does not find the past content of
+  a copied store.
 
 ### Tradeoffs
 

@@ -1,6 +1,24 @@
-import type { EmbeddingEstimate } from "../api/types";
+import { useQuery } from "@tanstack/react-query";
+import { agentsQuery } from "../api/queries";
+import type { EmbeddingEstimate, SkippedTexts } from "../api/types";
 import { usd } from "./budget";
 import { Dialog } from "./ui";
+
+/** The agents with no budget for the vectors of their texts. */
+export function AgentsWithoutBudget({ agents }: { agents: SkippedTexts[] }) {
+  const all = useQuery({ ...agentsQuery(), enabled: agents.length > 0 });
+  if (agents.length === 0) return null;
+  const names = agents.map(({ agent_id, texts }) => {
+    const name = all.data?.find((a) => a.id === agent_id)?.name;
+    return `${name ?? agent_id} (${texts.toLocaleString()} ${texts === 1 ? "text" : "texts"})`;
+  });
+  return (
+    <p className="warning-box" role="note">
+      Not enough agent budget today: {names.join(", ")}. Until these texts have
+      a vector, only a keyword search finds them.
+    </p>
+  );
+}
 
 /** The cost of the vectors of a change, with a confirmation. */
 export function EstimateDialog({
@@ -64,6 +82,13 @@ export function EstimateDialog({
           {agentCost === null ? "a part" : usd(agentCost)} of it.
         </p>
       ) : null}
+      <AgentsWithoutBudget
+        agents={agents.flatMap((p) =>
+          p.agent_id !== null && p.over_budget
+            ? [{ agent_id: p.agent_id, texts: p.texts }]
+            : [],
+        )}
+      />
       {over ? (
         <p className="warning-box" role="note">
           The cost is more than the rest of the budget. The agents of this type
