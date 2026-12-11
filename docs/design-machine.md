@@ -2426,6 +2426,8 @@ machine can reach no host. Only a person changes it.
   changes one (`person_only_field`).
 - No channel route writes it. An approved harness request changes only the HA
   scope.
+- A machine agent cannot be a sub-agent, and `agent.toml` of a code agent has no
+  such field. So these writers of a definition cannot set a list either.
 
 An entry is `host:port` or `*.domain:port`. A save writes each entry in one form.
 
@@ -2469,9 +2471,23 @@ that port, also for a name that resolves to it.
 a network of its own. It does not see the interfaces of the host. So the app reads
 them from Incus (`/1.0/networks` and the state of each interface), and refuses
 each network of each interface. This covers a global IPv6 address of the host and
-of its neighbours in the LAN. The app reads the list again after 60 s. After an
-error, the last list stays. Before the first answer, the proxy refuses each name
+of its neighbours in the same network. The app reads the list again after 60 s.
+So a new network of the host can be unknown for 60 s. After an error, the last
+list stays. Before the first answer, the proxy refuses each name
 with HTTP 503. An IP literal still works.
+
+**What the check does not know.** The operator must know these limits before they
+put a `*.domain` entry on the list.
+
+- The public IPv4 address of the router of the home is not a network of the host.
+  When the router sends such traffic back into the home, a name with this address
+  can reach the ports that the router forwards.
+- A home can have more than one IPv6 network. The app knows only those of the
+  interfaces of the host. The addresses of the others count as public.
+- The owner of `domain` decides the addresses of the names below it, and sees each
+  name that the machine asks for. So the machine can send data to that owner in
+  the names. Do not list a domain where anybody can make a name, for example a
+  dynamic DNS service.
 
 ### 10.3 HTTP
 
@@ -2497,7 +2513,8 @@ with HTTP 503. An IP literal still works.
 
 ### 10.4 Limits
 
-`EgressLimits` holds all limits. They stop only a runaway. Each one is for one
+`EgressLimits` holds the limits. The number of headers is a constant of the
+parser (`egress_http.py`). They stop only a runaway. Each one is for one
 agent.
 
 | Limit | Value |

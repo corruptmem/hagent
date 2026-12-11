@@ -2043,9 +2043,11 @@ async def _egress(live: Live) -> AsyncIterator[Out]:
     server = await asyncio.start_server(answer, "127.0.0.1", 0)
     port = server.sockets[0].getsockname()[1]
 
-    async def connect(address: IPAddress, asked: int) -> Stream:
+    async def connect(address: IPAddress, asked: int, head: int) -> Stream:
         connects.append((str(address), asked))
-        return await egress_module.connect(ipaddress.ip_address("127.0.0.1"), port)
+        return await egress_module.connect(
+            ipaddress.ip_address("127.0.0.1"), port, head
+        )
 
     agent = await live.ha.agent(kind="machine", machine={"egress": ["a.example:80"]})
     egress = Egress(

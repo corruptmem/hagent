@@ -75,10 +75,9 @@ _LOG = logging.getLogger(__name__)
 
 type Stream = tuple[asyncio.StreamReader, asyncio.StreamWriter]
 type Lookup = Callable[[str], Collection[IPAddress]]
-type Connect = Callable[[IPAddress, int], Awaitable[Stream]]
+type Connect = Callable[[IPAddress, int, int], Awaitable[Stream]]
 type Networks = Callable[[], Awaitable[Collection[IPNetwork] | None]]
 
-_HEAD_BYTES = 32 * 1024
 _OK = 200
 _SWITCH = 101
 _REASONS = {
@@ -96,7 +95,7 @@ class EgressLimits:
     """All limits of the proxy. Each one stops only a runaway."""
 
     # The bytes of the head of a message.
-    head_bytes: int = _HEAD_BYTES
+    head_bytes: int = 32 * 1024
     # The wait for a full head, also between two requests of a connection.
     head_seconds: float = 30.0
     resolve_seconds: float = 10.0
@@ -207,14 +206,15 @@ def lookup(name: str) -> list[IPAddress]:
     return list(dict.fromkeys(ip_address(str(item[4][0])) for item in found))
 
 
-async def connect(address: IPAddress, port: int) -> Stream:
-    """Connect to an address. There is no name here, so nothing resolves."""
+async def connect(address: IPAddress, port: int, head_bytes: int) -> Stream:
+    """Connect to an address. There is no name here, so nothing resolves.
+    ``head_bytes`` is the limit of the head of an answer."""
     family = socket.AF_INET6 if isinstance(address, IPv6Address) else socket.AF_INET
     sock = socket.socket(family, socket.SOCK_STREAM)
     try:
         sock.setblocking(False)
         await asyncio.get_running_loop().sock_connect(sock, (str(address), port))
-        return await asyncio.open_connection(sock=sock, limit=_HEAD_BYTES)
+        return await asyncio.open_connection(sock=sock, limit=head_bytes)
     except BaseException:
         sock.close()
         raise
@@ -616,7 +616,9 @@ class Egress:
         for address in list(addresses)[: self.limits.addresses]:
             try:
                 async with asyncio.timeout(self.limits.connect_seconds):
-                    target = await self._connect(address, flow.port)
+                    target = await self._connect(
+                        address, flow.port, self.limits.head_bytes
+                    )
             except OSError:
                 continue
             target[1].transport.set_write_buffer_limits(0)

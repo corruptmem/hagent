@@ -65,13 +65,13 @@ class Web:
             raise OSError
         return [ip_address(a) for a in self.names[name]]
 
-    async def connect(self, address: IPAddress, port: int) -> Stream:
+    async def connect(self, address: IPAddress, port: int, head: int) -> Stream:
         self.connects.append((str(address), port))
         if self.gate is not None:
             await self.gate.wait()
         if str(address) in self.down:
             raise ConnectionRefusedError
-        return await egress.connect(ip_address("127.0.0.1"), self.port)
+        return await egress.connect(ip_address("127.0.0.1"), self.port, head)
 
     async def handle(
         self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter
