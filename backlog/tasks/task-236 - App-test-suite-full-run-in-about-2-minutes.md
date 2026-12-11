@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-11 01:33'
-updated_date: '2026-12-11 04:39'
+updated_date: '2026-12-11 04:53'
 labels:
   - tests
 dependencies: []
@@ -56,4 +56,6 @@ test_other_database_work_waits_at_most_one_batch asked for a quarter of the batc
 What stays: about 690 to 825 s of CPU time on 6 CPUs, spread over many tests. The git processes of the repository tests and the starts of child processes use about 170 s of it. The report names each part and what it would take.
 
 2026-12-11 fix round after the review: S1 to S4 and N1 to N6 are fixed. code_identity runs one more git process (check-ignore) for each clean turn, because git status hides a change in an ignored code folder. test_migrations.py now proves that the template database of the tests holds each migration. Each new test fails on the old code or on a broken copy of it. The full suite did not run after this round.
+
+2026-12-11 lead: one independent review (no blocker, 4 findings) and one fix round. Merged (93da365d) and pushed at 2d74d7b7 after a full check with PASS. Times of the lead with 6 workers and one builder on the same host: app tests 236 s (6577 passed), full check 301 s. Before: about 810 s and 870 s. The target of 120 s is not met. The first full check failed on test_runs_of_one_agent_take_turns: it had a limit of 2 s and the run took 3.0 s. The time alone did not show if the run waited for the lock or if the host was slow. The test now holds the locks itself, and it fails when all agents share one lock. Next: later imports of the provider packages (import of the app 3.4 s, anthropic 1.1 s of it), and the CPU cost of the code agent turns in the tests.
 <!-- SECTION:NOTES:END -->
