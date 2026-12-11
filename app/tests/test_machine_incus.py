@@ -1712,6 +1712,8 @@ async def test_the_status_values_come_from_the_real_machine(live: Live) -> None:
         assert found["memory"]["limit"] == MEMORY_MIB * 1024 * 1024
         assert 0 < found["memory"]["used"] <= found["memory"]["limit"]
         assert found["disk"]["limit"] == DISK_GIB * 1024**3
+        # The data of the image counts, so the use is never 0.
+        assert 100 * 1024**2 < found["disk"]["used"] < DISK_GIB * 1024**3
         assert 8123 in found["listening"]
         commands = [p["command"] for p in found["processes"]["items"]]
         assert any("http.server 8123" in c for c in commands)
