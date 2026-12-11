@@ -413,7 +413,9 @@ The pages of an agent type (TASK-231.5):
 - `Skills.tsx` shows the finder of skills, then the skills of the library
   and the installed skills with a switch for new agents. The finder is
   `SkillFinder` (`src/components/skills/`), for each screen that installs
-  skills. It shows a skill with `SkillReview` before Install. The text of a
+  skills. With the prop `agent`, it adds skills to one agent
+  (`SkillsPanel` of a machine agent, TASK-210.29). It shows a skill with
+  `SkillReview` before Install. The text of a
   skill is hostile: show it with `visible` or `nameText`, never as Markdown.
 - `Knowledge.tsx` shows the search mode, the embedding model in use and the
   number of texts that wait for a vector, for one agent type
@@ -837,6 +839,11 @@ machine agent has one (`src/harnesses/machine/`, TASK-210.22).
 - A panel takes the focus when it opens, at each width. Escape or the close
   button closes it, and the focus goes back. Below 1000 px
   (`SIDE_PANEL_QUERY`) the panel covers the chat.
+- A panel that changes the definition uses `changeDefinition`
+  (`src/harnesses/machine/changeDefinition.ts`). It makes the change on the
+  newest definition again after a `version_conflict`, so that two changes at
+  the same time do not lose one. Give it a change, not a definition that the
+  panel saw before.
 - A **command link** is a known `/word` in the text of the agent. It opens
   its panel and does no action: `PANEL_TITLES` holds no name of an action.
   Code, a path, the label of a link and an unknown word stay text. The

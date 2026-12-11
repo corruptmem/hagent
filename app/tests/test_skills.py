@@ -491,6 +491,18 @@ def test_definition_skill_refs() -> None:
     )
     assert definition.skills == (SkillRef(name="guide", version=2), SkillRef(name="b"))
     assert definition.tools.skill is False
+    # TASK-210.29: the data from before the switch stays the same.
+    assert definition.to_data()["skills"] == [
+        {"name": "guide", "version": 2},
+        {"name": "b", "version": None},
+    ]
+    off = AgentDefinition.from_json(
+        json.dumps({**base, "skills": [{"name": "guide", "enabled": False}]})
+    )
+    assert off.to_data()["skills"] == [
+        {"name": "guide", "version": None, "enabled": False}
+    ]
+    assert AgentDefinition.from_json(off.to_json()) == off
     for bad in (
         [{"name": "guide"}, {"name": "guide", "version": 1}],
         [{"name": "Bad"}],
@@ -594,6 +606,11 @@ async def test_skill_context_without_library_marks_skills_missing() -> None:
     assert "Not available to this agent." in context.text
     assert context.identity == ("missing:ops",)
     assert (await build_skill_context(None, "a" * 32, [])).text == ""
+    # A skill that is off gives no text (TASK-210.29).
+    off = SkillRef(name="off", enabled=False)
+    assert (await build_skill_context(None, "a" * 32, [off])).text == ""
+    both = await build_skill_context(None, "a" * 32, [off, SkillRef(name="ops")])
+    assert both == context
 
 
 # ------------------------------------------- security review (task-51.2)

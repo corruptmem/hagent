@@ -8345,6 +8345,80 @@ button.machine-older {
   padding-right: 44px;
 }
 
+/* The skills of the agent (TASK-210.29): the rows have no box of their own,
+ * so they start at the edge of the panel. */
+.machine-skills > .skill-list > li {
+  gap: 10px;
+  padding: 9px 0;
+  font-size: 13px;
+}
+
+/* Without this, the line box of the label moves the switch up. */
+.machine-skills > .skill-list .switch {
+  display: inline-flex;
+  align-items: center;
+}
+
+.machine-skills > .skill-list .skill-help,
+.machine-skills > .skill-list .skill-place {
+  overflow-wrap: anywhere;
+  font-size: 12px;
+}
+
+.machine-skill-off .skill-name code {
+  color: var(--hg-color-text-muted);
+}
+
+.skill-source.machine-skill-missing {
+  background: var(--hg-color-warning-tint);
+  color: var(--hg-color-warning-text);
+}
+
+button.ghost.machine-skill-bin {
+  flex: none;
+  width: 28px;
+  min-height: 28px;
+  color: var(--hg-color-text-muted);
+}
+
+.machine-skills-removed,
+.machine-skills-failure {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 10px 0 0;
+  padding: 8px 12px;
+  border-radius: var(--hg-radius-m);
+  background: var(--hg-color-neutral-tint);
+  color: var(--hg-color-text-muted);
+  font-size: 12px;
+}
+
+.machine-skills-removed > span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.machine-skills-removed button.link {
+  margin-left: auto;
+  color: var(--hg-color-primary-text);
+  font-size: 12px;
+}
+
+.machine-skills > .machine-previous {
+  margin-top: 22px;
+}
+
+.machine-skills-failure {
+  flex-direction: column;
+  align-items: flex-start;
+  color: var(--hg-color-text);
+}
+
+.machine-skills-failure > * {
+  margin: 0;
+}
+
 button.machine-bin {
   position: absolute;
   top: 8px;
@@ -9533,7 +9607,12 @@ button.machine-fs-row[aria-current]:hover:not(:disabled) {
     display: none;
   }
 
-  button.machine-panel-close {
+  .machine-skills-removed {
+    padding-block: 0;
+  }
+
+  button.machine-panel-close,
+  button.ghost.machine-skill-bin {
     width: 44px;
     height: 44px;
   }
@@ -9554,6 +9633,7 @@ button.machine-fs-row[aria-current]:hover:not(:disabled) {
   :is(.machine-turns, .machine-spans) button,
   button.machine-older,
   .machine-ask button,
+  .machine-skills button,
   .machine-span-detail summary,
   .machine-span-detail button.link,
   .machine-pins > .agent-card > .agent-card-actions button {
@@ -10212,6 +10292,20 @@ i.theme-window-card {
 }
 
 /* The finder of skills (TASK-230): the search box and its list. */
+.skill-finder-bar {
+  display: flex;
+  gap: var(--hg-space-2);
+}
+
+.skill-finder-bar > .skill-finder-box {
+  flex: 1;
+  min-width: 0;
+}
+
+.skill-finder-bar > button {
+  flex: none;
+}
+
 .skill-finder-box {
   display: flex;
   align-items: center;

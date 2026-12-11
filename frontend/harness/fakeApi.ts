@@ -12,7 +12,7 @@ import {
 } from "./seed/cache";
 import defaults from "../src/test/fixtures/defaults.json";
 import harnessFixture from "../src/test/fixtures/harnesses.json";
-import type { EmbeddingEstimate } from "../src/api/types";
+import type { Agent, EmbeddingEstimate } from "../src/api/types";
 import {
   AGENTS,
   AGENT_SUMMARIES,
@@ -498,7 +498,11 @@ const GET: Route[] = [
     (_m, q) =>
       ok({
         skills: SKILLS.filter(
-          (s) => !q.get("owner") || s.owner_agent_id === q.get("owner"),
+          (s) =>
+            !q.get("owner") ||
+            (q.get("owner") === "shared"
+              ? s.shared
+              : s.owner_agent_id === q.get("owner")),
         ),
       }),
   ],
@@ -572,8 +576,23 @@ const REINDEX_CONFIRM: Reply = {
 };
 
 /** The reply of the fake API to one request. */
-export function answer(method: string, url: URL, base: string): Reply {
+export function answer(
+  method: string,
+  url: URL,
+  base: string,
+  body?: unknown,
+): Reply {
   const path = url.pathname.slice(base.length).replace(/^\/+/, "");
+  // The skills of the machine agent change on the page (TASK-210.29).
+  const agent = AGENTS[MACHINE];
+  if (method === "PUT" && path === `api/agents/${MACHINE}` && agent) {
+    const { definition } = JSON.parse(String(body)) as Pick<
+      Agent,
+      "definition"
+    >;
+    AGENTS[MACHINE] = { ...agent, definition, version: agent.version + 1 };
+    return ok(AGENTS[MACHINE]);
+  }
   // A new embedding model asks for a confirmation of its cost.
   if (method === "PUT" && path.startsWith("api/knowledge/settings/"))
     return REINDEX_CONFIRM;

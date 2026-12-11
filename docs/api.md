@@ -216,7 +216,7 @@ every default value.
 | `peers.accept_from` | list of agent IDs | `[]` | As `peers.send_to`. The peer agents whose messages the agent accepts. |
 | `peers.max_depth` | integer | 3 | 1 to 10. The most messages in one chain (see "Peer tools"). The app uses the lower value of the sender and the receiver. |
 | `peers.max_per_hour` | integer | 12 | 1 to 120. The most messages from one sender to one receiver in one hour. The app uses the lower value of the sender and the receiver. |
-| `skills` | list of skill references | `[]` | At most 20, each name once. A **skill reference** is `{"name": "<skill name>", "version": <integer> | null}`. `null` loads the current version. The runtime loads each skill into every turn of the agent, after the instructions (see "Skills"). A save does not check that the skill exists: a reference that the agent cannot see gives a "Not available" line in the prompt. |
+| `skills` | list of skill references | `[]` | At most 20, each name once. A **skill reference** is `{"name": "<skill name>", "version": <integer> | null, "enabled": true | false}`. A `version` of `null` loads the current version. `enabled` is optional, with the default `true`. `false` keeps the skill in the list, but the agent does not get it (TASK-210.29). The app returns `enabled` only when it is `false`. The runtime loads each skill into every turn of the agent, after the instructions (see "Skills"). A save does not check that the skill exists: a reference that the agent cannot see gives a "Not available" line in the prompt. |
 
 TASK-82.1 removed `worker.*` and `capabilities.*` from the definition. A
 code agent now gets fixed internal worker limits and fixed capabilities
@@ -6296,7 +6296,8 @@ returns `{"deleted": "<id>"}`. A shared skill in use fails with 409
 `skill_in_use`. `details` names the users: `{"agents": [{"id", "name"}],
 "new_agents_of": ["code"]}`. `agents` are the live agents with the skill in
 `skills`, `library_skills` or a handler. `new_agents_of` are the agent types
-with the skill in `library_skills_default`.
+with the skill in `library_skills_default`. A skill that is off
+(`enabled: false`) is also in use.
 
 ### Skill tools
 

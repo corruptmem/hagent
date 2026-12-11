@@ -394,6 +394,9 @@ export interface AgentDefinition {
 export interface SkillRef {
   name: string;
   version: number | null;
+  /** False: the skill stays in the list, but the agent does not get it
+   * (TASK-210.29). The app leaves the field out when it is true. */
+  enabled?: boolean;
 }
 
 /** Where a skill came from (docs/api.md "Skills"). */

@@ -8,6 +8,8 @@ import type {
 } from "../../src/api/types";
 import { DAY, HOUR, MINUTE, ago, hexId } from "./util";
 
+const FAULT = new URLSearchParams(location.search).get("fault");
+
 export const DEFAULTS = defaults.definition as AgentDefinition;
 export const PROMPTS = defaults.prompts as Prompts;
 
@@ -213,6 +215,17 @@ const seeds: AgentSeed[] = [
       models: { ...DEFAULTS.models, chat: MINI },
       operator_instructions:
         "Watch the doors, the boiler pressure and the humidity. Tell me when something needs me. Never unlock a door.\n",
+      // `?fault=no-skills`: a machine agent with no skills (TASK-210.29).
+      skills:
+        FAULT === "no-skills"
+          ? []
+          : [
+              { name: "report-writing", version: null },
+              { name: "tariff-math", version: 3 },
+              { name: "appliance-scheduling", version: null },
+              { name: "door-checks", version: null, enabled: false },
+              { name: "old-notes", version: null },
+            ],
       tools: {
         ...DEFAULTS.tools,
         ha: {

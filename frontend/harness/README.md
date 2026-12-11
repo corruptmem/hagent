@@ -10,7 +10,8 @@ screenshots before and after a UI change.
 - **Seed data**: the synthetic data of the fake API, in `seed/`. It names
   no real person or home.
 - **Fake API**: `fakeApi.ts`. It answers each GET route of `docs/api.md`
-  from the seed data, and each write with an empty success.
+  from the seed data, and each write with an empty success. A save of the
+  machine agent changes the seed data in the page.
 
 ## Files
 
@@ -51,6 +52,9 @@ a thinking text, and each text at the cut size of the page. Add
 the HA cloud proxy does. With a latency, the console logs each request
 with its start and end time. Use both to measure the time to the first
 content of a screen, for example `?heavy=30&latency=300`.
+
+The skills of the machine agent change on the page until a reload
+(TASK-210.29). Add `?fault=no-skills` for a machine agent with no skills.
 
 Add `?empty=1` to the address for an empty agents list (TASK-231.2).
 

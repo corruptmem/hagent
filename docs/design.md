@@ -3676,7 +3676,8 @@ would change the behaviour of an agent with no version of its definition.
 **Only the operator installs.** The routes are part of the management API.
 No tool of an agent, no path of the machine channel and no page of a
 machine reaches them. An agent can select a skill that the operator
-installed. This is no install.
+installed. This is no install. A machine agent cannot select a skill: only
+the operator changes its definition (section 18.12 of `design-machine.md`).
 
 **Tools.** The `skill` tool group (section 8) has `skill.list`,
 `skill.load` and `skill.write`. It is off by default. The scope is the
@@ -3691,7 +3692,9 @@ agent saved.
 
 **Fallback skills.** The definition field `skills` names up to 20 skills
 by name and an optional version. Without a version, the runtime loads the
-current version. The runtime loads each skill with the agent ID of the
+current version. A skill with `enabled: false` is off (TASK-210.29). It
+stays in the list, and the app leaves it out of the prompt and out of
+`/hagent` of a machine agent. The runtime loads each skill with the agent ID of the
 invocation, so a reference to a skill outside the owner chain gives the
 line "Not available to this agent" and no text. The skills go into the base
 prompt after the instructions (section 9.5). The `skill` tool group is not

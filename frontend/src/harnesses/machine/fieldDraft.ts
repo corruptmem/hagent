@@ -15,9 +15,9 @@
  */
 import { useQueryClient } from "@tanstack/react-query";
 import { useSyncExternalStore } from "react";
-import { ApiError, api } from "../../api/client";
-import { agentQuery, keys } from "../../api/queries";
+import { keys } from "../../api/queries";
 import type { Agent, AgentDefinition } from "../../api/types";
+import { changeDefinition } from "./changeDefinition";
 
 interface Draft {
   text: string;
@@ -64,9 +64,6 @@ function draftOf(key: string, saved: string): Draft | null {
 /** The field has a newer saved text than the one that the draft is from. */
 class FieldChangedError extends Error {}
 
-/** Another save can come between the read and the write. */
-const TRIES = 3;
-
 export function useFieldDraft(
   agent: Agent,
   name: string,
@@ -81,24 +78,11 @@ export function useFieldDraft(
   const dirty = draft !== null && draft.text !== saved;
   const pending = field.save === "runs";
 
-  const send = async ({ text, base }: Draft) => {
-    const query = agentQuery(agent.id);
-    let newest = client.getQueryData(query.queryKey) ?? agent;
-    for (let n = 1; ; n += 1) {
-      if (read(newest.definition) !== base) throw new FieldChangedError();
-      try {
-        return await api.updateAgent(
-          agent.id,
-          write(newest.definition, text),
-          newest.version,
-        );
-      } catch (err) {
-        const old = err instanceof ApiError && err.code === "version_conflict";
-        if (!old || n === TRIES) throw err;
-        newest = await client.query({ ...query, staleTime: 0 });
-      }
-    }
-  };
+  const send = ({ text, base }: Draft) =>
+    changeDefinition(client, agent.id, (definition) => {
+      if (read(definition) !== base) throw new FieldChangedError();
+      return write(definition, text);
+    });
   const run = async (sent: Draft) => {
     try {
       const result = await send(sent);
@@ -106,7 +90,6 @@ export function useFieldDraft(
       const now = fields.get(key)?.draft;
       // The operator can type on while the save runs.
       const more = now && now.text !== sent.text;
-      client.setQueryData(keys.agent(agent.id), result);
       put(key, {
         draft: more ? { text: now.text, base } : null,
         save: more ? "none" : "done",

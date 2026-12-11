@@ -553,6 +553,34 @@ async def test_a_skill_of_a_handler_stays(api: Api) -> None:
     assert error["details"]["agents"] == [{"id": agent["id"], "name": "Pipe"}]
 
 
+async def test_a_machine_agent_holds_its_skill_also_when_it_is_off(api: Api) -> None:
+    """TASK-210.29: the operator attaches an install, switches it off and
+    removes it. Each write names the version that it is based on."""
+    skill = await api.install("skills/charts")
+    path = f"/api/skills/{skill['id']}"
+    data = definition(kind="machine", name="Box")
+    agent = await api.ok("POST", "/api/agents", {"definition": data})
+    where = f"/api/agents/{agent['id']}"
+
+    def body(refs: list[dict[str, Any]], version: int) -> dict[str, Any]:
+        new = {**agent["definition"], "skills": refs}
+        return {"definition": new, "base_version": version}
+
+    off = {"name": "charts", "version": None, "enabled": False}
+    states: list[list[dict[str, Any]]] = [[{"name": "charts"}], [off]]
+    for number, refs in enumerate(states, start=1):
+        saved = await api.ok("PUT", where, body(refs, number))
+        assert saved["version"] == number + 1
+        error = await api.refused(409, "skill_in_use", "DELETE", path)
+        assert error["details"]["agents"] == [{"id": agent["id"], "name": "Box"}]
+    assert saved["definition"]["skills"] == [off]
+    # An old base loses no change, and the same content makes no version.
+    await api.refused(409, "version_conflict", "PUT", where, body([], 2))
+    assert (await api.ok("PUT", where, body([off], 3)))["version"] == 3
+    await api.ok("PUT", where, body([], 3))
+    await api.ok("DELETE", path)
+
+
 async def test_the_selectable_list_has_the_installed_skills(api: Api) -> None:
     skill = await api.install("skills/charts")
     data = await api.ok("GET", "/api/agents/library-skills")
@@ -578,6 +606,11 @@ async def test_a_machine_agent_has_no_install_route(tmp_path: Path) -> None:
                 ("POST", "/api/skills/import"),
                 ("GET", "/api/skills/find?q=charts"),
                 ("POST", "/skills/import"),
+                # No route attaches or switches a skill (TASK-210.29).
+                ("PUT", "/api/agents/a1"),
+                ("POST", "/skills"),
+                ("PUT", "/skills/charts"),
+                ("DELETE", "/skills/charts"),
                 ("GET", "/skills/find?q=charts"),
             ):
                 status, _, _ = await channel_call(folder / "a.sock", method, path)

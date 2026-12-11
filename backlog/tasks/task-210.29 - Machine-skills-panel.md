@@ -1,9 +1,11 @@
 ---
 id: TASK-210.29
 title: Machine /skills panel
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - '@claude'
 created_date: '2026-12-10 02:50'
+updated_date: '2026-12-11 14:49'
 labels:
   - machine
   - frontend
@@ -23,6 +25,23 @@ Build the /skills panel: search, 'Add skill' (through the skill installer), one 
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Add, switch off and remove a skill; each change shows in /hagent/skills (test)
-- [ ] #2 Undo restores a removed skill
+- [x] #1 Add, switch off and remove a skill; each change shows in /hagent/skills (test)
+- [x] #2 Undo restores a removed skill
 <!-- AC:END -->
+
+## Implementation Plan
+
+<!-- SECTION:PLAN:BEGIN -->
+1. Add the field enabled (default true) to a skill reference. Leave it out of the saved data when it is true, so that an old definition stays the same. The metadata directory and the prompt of a pipeline agent leave out a skill that is off.
+2. Extend the shared SkillFinder with an optional attach mode: Add for a skill that is in the shared library, and Install for a skill on GitHub. The panel gives the text after an install.
+3. Write the store of the panel (agentSkills.ts): each change is a step on the newest definition with base_version. After version_conflict it reads the definition again and repeats the step. A step with no effect sends nothing. Undo puts the reference back at its place.
+4. Replace the content of SkillsPanel: finder, rows with switch and bin, Undo, missing skills, empty state.
+5. Tests: definition, metadata directory, delete of a skill in use, no route of the machine, and the panel (two tabs, failed step, Undo).
+6. Docs (api.md, design.md, design-machine.md, frontend README), fragment, harness seed, screenshots.
+<!-- SECTION:PLAN:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+The branch machine-skills holds the panel. SkillRef has the optional field enabled. The panel changes the newest definition and repeats the change after version_conflict. Undo is a new change and keeps later changes. The tests are in test_machine_metadata.py, test_skills.py, test_skill_installer.py and machineSkills.test.tsx. The task waits for the review and the merge.
+<!-- SECTION:NOTES:END -->
