@@ -134,6 +134,7 @@
 }
 
 .machine-ref svg {
+  flex: none;
   fill: none;
   stroke: currentcolor;
   stroke-width: 2;
@@ -186,6 +187,8 @@
 
 .machine-ref-menu code {
   flex: 1;
+  min-width: 0;
+  white-space: normal;
   overflow-wrap: anywhere;
 }
 

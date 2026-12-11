@@ -25,6 +25,7 @@ const REFS: [string, "branch" | "tag"][] = [
   ["dev", "branch"],
   ["v1.2.0", "tag"],
   ["v1.1.0", "tag"],
+  ["feature/overnight-charging-window-with-a-long-branch-name", "branch"],
 ];
 
 /** The preview of any URL, at the branch or tag that the body names. */
@@ -36,7 +37,7 @@ export function templatePreview(body: unknown): TemplatePreview {
   const refs = REFS.map(([name, kind], n) => ({
     name,
     kind,
-    commit: `${["3f9c2a1", "8d41e07", "c0ffee5", "a1b2c3d"][n] ?? "0000000"}${"e".repeat(33)}`,
+    commit: `${["3f9c2a1", "8d41e07", "c0ffee5", "a1b2c3d", "5e6f7a8"][n] ?? "0000000"}${"e".repeat(33)}`,
   }));
   const chosen = refs.find((r) => r.name === (ref ?? "main")) ?? refs[0];
   if (!chosen) throw new Error("no refs");
@@ -55,6 +56,13 @@ export function templatePreview(body: unknown): TemplatePreview {
     files: 14,
     bytes: 48_213,
     skipped: [],
-    host_key: null,
+    host_key: url.startsWith("git@")
+      ? {
+          host: url.slice(4).split(":")[0] ?? url,
+          type: "ssh-ed25519",
+          fingerprint: "SHA256:nThbg6kXUpJWGl7E1IGOCspRomTxdCARLviKw6E5SY8",
+          first_use: true,
+        }
+      : null,
   };
 }
