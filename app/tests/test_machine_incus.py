@@ -2270,7 +2270,8 @@ async def test_a_template_sets_up_the_machine_from_its_pinned_commit(
         "#!/bin/sh\nset -eu\n"
         "id -u > /root/setup-uid\n"
         "cat /srv/agent/README.md > /root/setup-readme\n"
-        f"touch {host_mark}\n"
+        # The path exists only on the host: inside the machine the touch fails.
+        f"touch {host_mark} 2>/dev/null || true\n"
     )
     repo, first = _repo(tmp_path, {"setup.sh": setup, "README.md": "first\n"})
     repo.commit({"README.md": "second\n"})
