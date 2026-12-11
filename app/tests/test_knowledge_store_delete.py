@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import sqlite3
+import threading
 import time
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable
@@ -26,6 +27,7 @@ from hagent_app.storage import Database
 from hagent_app.storage.migrate import migrate
 from helpers.knowledge import KnowledgeEnv, knowledge_env
 from helpers.migrations import before
+from helpers.wait import polls
 
 MIGRATION = 20261209131631
 NOW = "2026-12-09T12:00:00+00:00"
@@ -166,7 +168,7 @@ async def test_the_delete_event_starts_the_prune(k: KnowledgeEnv) -> None:
     await k.service.put_file(store["id"], "a.md", "alpha", None)
     status, _ = await k.request("DELETE", f"/api/knowledge/stores/{store['id']}")
     assert status == 200
-    for _ in range(200):
+    for _ in polls():
         if not await k.rows("SELECT 1 FROM knowledge_stores WHERE id = ?", store["id"]):
             break
         await asyncio.sleep(0.02)
@@ -302,19 +304,22 @@ async def test_other_database_work_waits_at_most_one_batch(
     """
     gone = await db.run(_add_store)
     await db.run(lambda c: _fill(c, gone, items=500, versions=4, size=2000))
+    here = threading.get_ident()
     batches: list[int] = []
+    on_loop: list[bool] = []
     real_batch = prune_module.prune_store_batch
 
     def counted(
         conn: sqlite3.Connection, store_id: str, *, limit: int
     ) -> dict[str, int]:
+        on_loop.append(threading.get_ident() == here)
         counts = real_batch(conn, store_id, limit=limit)
         batches.append(sum(counts.values()))
         return counts
 
     monkeypatch.setattr(prune_module, "prune_store_batch", counted)
     waits: list[int] = []
-    loop_lags: list[float] = []
+
     done = asyncio.Event()
 
     async def probe() -> None:
@@ -322,9 +327,7 @@ async def test_other_database_work_waits_at_most_one_batch(
             asked = len(batches)
             ran = await db.run(lambda _c: len(batches))
             waits.append(ran - asked)
-            t1 = time.perf_counter()
             await asyncio.sleep(0)
-            loop_lags.append(time.perf_counter() - t1)
 
     task = asyncio.create_task(probe())
     report = await prune_stores(db, pause=0.0, pace=Pace(16, 1, 16))
@@ -343,7 +346,7 @@ async def test_other_database_work_waits_at_most_one_batch(
     # So the check asks for a few batches, not for a share of them.
     assert sum(1 for w in waits if w == 1) >= 10
     # The prune runs on the database thread: the event loop stays free.
-    assert max(loop_lags) < 0.5
+    assert not any(on_loop)
 
 
 async def test_the_pause_is_at_least_the_batch_time(
@@ -393,7 +396,7 @@ async def test_a_restart_resumes_the_prune(tmp_path: Path) -> None:
     try:
         prune = StorePrune(first_delay=0.01, pause=0.0)
         prune.start(db)
-        for _ in range(500):
+        for _ in polls():
             if not await _count(
                 db, "SELECT COUNT(*) FROM knowledge_stores WHERE id = ?", gone
             ):

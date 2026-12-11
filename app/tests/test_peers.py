@@ -31,6 +31,7 @@ from hagent_app.router.models import InvocationRequest, InvocationResult
 from helpers.fake_ha import FakeHA
 from helpers.router import make_router
 from helpers.tools import Harness, harness
+from helpers.wait import WAIT_SECONDS
 from test_handlers import FALLBACK, STRONG, Env, Script, app_env
 
 PEER = {"tools__peer": True}
@@ -493,7 +494,7 @@ async def _env_pair(env: Env) -> tuple[Agent, Agent]:
 async def _wait_for(env: Env, receiver: Agent) -> dict[str, Any]:
     """The peer invocation row of the receiver, once it ended."""
     sql = "SELECT * FROM invocations WHERE agent_id = ? AND source = 'peer'"
-    async with asyncio.timeout(5):
+    async with asyncio.timeout(WAIT_SECONDS):
         while True:
             rows = await env.rows(sql, receiver.id)
             if rows and rows[0]["status"] not in {"queued", "running"}:
@@ -598,7 +599,7 @@ async def test_two_agents_that_always_answer_stop_at_the_depth_limit(
         "SELECT agent_id, status, json_extract(request, '$.caller.peer.depth') AS d"
         " FROM invocations WHERE source = 'peer' ORDER BY d"
     )
-    async with asyncio.timeout(10):
+    async with asyncio.timeout(WAIT_SECONDS):
         while True:
             rows = await env.rows(sql)
             if len(rows) == 3 and all(

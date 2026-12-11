@@ -40,6 +40,7 @@ from hagent_app.storage import Database
 from hagent_app.workspace import Workspaces
 from helpers.sandbox import host_runtime
 from helpers.sandbox import open_to_others as _open_to_others
+from helpers.wait import HANG_SECONDS
 
 AGENT_A = "a" * 32
 ON = Thresholds(min_available_mb=256, pressure_percent=20)
@@ -268,7 +269,7 @@ def short_guard() -> HostMemoryGuard:
 def _limits() -> EffectiveLimits:
     return EffectiveLimits(
         cpu_seconds=10,
-        wall_seconds=20,
+        wall_seconds=3600,
         memory_mb=1024,
         processes=64,
         run_memory_mb=65536,
@@ -293,11 +294,12 @@ async def test_the_guard_stops_a_workspace_run_with_a_note(
         )
         assert (await sandbox.probe()).available
         workspace = Workspaces(tmp_path / "data" / "workspaces", lambda: 1).get(AGENT_A)
-        data = await sandbox.run(workspace, _limits(), "bash", "sleep 15")
+        async with asyncio.timeout(HANG_SECONDS):
+            data = await sandbox.run(workspace, _limits(), "bash", "sleep 3600")
     finally:
         guard.close()
     assert data["limit"] == "host_memory", data
-    assert data["seconds"] < 10, data
+
     assert any(
         n.startswith("limit host_memory: the host was short of memory")
         and "500 MiB" in n

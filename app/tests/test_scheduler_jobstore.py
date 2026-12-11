@@ -1,17 +1,19 @@
 """Tests of the write-behind job store of the scheduler (TASK-188).
 
-A slow SQLite commit must never hold the event loop. The tests measure the
-loop lag with a ticker coroutine: it sleeps 10 ms and records how late it
-wakes. A control test shows that the same measurement catches the stall
-with the APScheduler ``SQLAlchemyJobStore``.
+A slow SQLite commit must never hold the event loop. The tests hold each
+commit until the event loop did its work (``HeldWrite``), so they do not
+measure a time. A control test shows that the loop watchdog catches the stall
+with the APScheduler ``SQLAlchemyJobStore``: a ticker coroutine sleeps 10 ms
+and records how late it wakes.
 """
 
 from __future__ import annotations
 
 import asyncio
 import sqlite3
+import threading
 import time
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -23,14 +25,16 @@ from apscheduler.jobstores.base import BaseJobStore
 from apscheduler.jobstores.sqlalchemy import SQLAlchemyJobStore
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from apscheduler.triggers.interval import IntervalTrigger
+from hagent_app import app as app_module
 from hagent_app.diagnostics.loop_watch import LoopWatch
+from hagent_app.scheduler import component as component_module
 from hagent_app.scheduler import jobstore
 from hagent_app.scheduler.jobstore import Batch, WriteBehindJobStore, load_rows
+from helpers.wait import HANG_SECONDS, WAIT_SECONDS, wait_until
 from sqlalchemy import event
 
 FIRED: list[str] = []
 SLOW = 1.0
-MAX_LAG = 0.2
 
 
 def record(name: str) -> None:
@@ -80,20 +84,32 @@ def _scheduler(store: BaseJobStore) -> AsyncIOScheduler:
     )
 
 
-def _slow_write(
-    calls: list[float],
-) -> Callable[[sqlite3.Connection, Batch], None]:
-    def write(conn: sqlite3.Connection, batch: Batch) -> None:
-        calls.append(time.monotonic())
-        time.sleep(SLOW)
-        jobstore.write_batch(conn, batch)
+class HeldWrite:
+    """A commit that takes until the test calls ``go.set()``.
 
-    return write
+    A commit on the event loop would hold the code that lets it go. It fails
+    after the limit then, and ``on_loop`` names the fault."""
+
+    def __init__(self, after: float = 0.0) -> None:
+        self.loop_thread = threading.get_ident()
+        self.started = threading.Event()
+        self.go = threading.Event()
+        self.on_loop = False
+        self._after = after
+        self._write = jobstore.write_batch
+
+    def __call__(self, conn: sqlite3.Connection, batch: Batch) -> None:
+        if threading.get_ident() == self.loop_thread:
+            self.on_loop = True
+            msg = "the commit runs on the event loop"
+            raise AssertionError(msg)
+        self.started.set()
+        assert self.go.wait(HANG_SECONDS)
+        time.sleep(self._after)
+        self._write(conn, batch)
 
 
-async def _drive(scheduler: AsyncIOScheduler) -> None:
-    """Fire jobs and change them for 1.5 s, as the component does."""
-    FIRED.clear()
+def _add_jobs(scheduler: AsyncIOScheduler) -> None:
     for n in range(3):
         scheduler.add_job(
             JOB_FUNC,
@@ -103,33 +119,35 @@ async def _drive(scheduler: AsyncIOScheduler) -> None:
             kwargs={"name": f"item:{n}"},
             next_run_time=datetime.now(UTC) + timedelta(milliseconds=100),
         )
-    await asyncio.sleep(0.5)
+
+
+def _change_job(scheduler: AsyncIOScheduler) -> None:
     job = scheduler.get_job("item:0")
     assert job is not None
     job.modify(next_run_time=datetime.now(UTC) + timedelta(milliseconds=100))
-    await asyncio.sleep(1.0)
 
 
 async def test_a_slow_commit_never_holds_the_loop(tmp_path: Path) -> None:
     path = tmp_path / "jobs.sqlite"
-    calls: list[float] = []
+    held = HeldWrite()
     store = WriteBehindJobStore(
-        path, await asyncio.to_thread(load_rows, path), write=_slow_write(calls)
+        path, await asyncio.to_thread(load_rows, path), write=held
     )
     scheduler = _scheduler(store)
-    watch = _watch()
+    FIRED.clear()
     try:
-        async with lag_meter() as lags:
-            scheduler.start()
-            await _drive(scheduler)
-            scheduler.shutdown(wait=False)
-            assert await asyncio.to_thread(store.close, 30.0)
+        scheduler.start()
+        _add_jobs(scheduler)
+        # One commit runs now. The jobs fire, and a job changes, all the same.
+        await wait_until(held.started.is_set)
+        await wait_until(lambda: {"item:0", "item:1", "item:2"} <= set(FIRED))
+        _change_job(scheduler)
+        scheduler.shutdown(wait=False)
+        assert store.pending() > 0
     finally:
-        watch.stop()
-    assert {"item:0", "item:1", "item:2"} <= set(FIRED)
-    assert calls  # the slow write ran, in the writer thread
-    assert max(lags) < MAX_LAG
-    assert _stall_stacks(watch) == []
+        held.go.set()
+        assert await asyncio.to_thread(store.close, WAIT_SECONDS)
+    assert not held.on_loop
     # The file holds the last state of each job.
     rows = dict(await asyncio.to_thread(load_rows, path))
     assert set(rows) == {"item:0", "item:1", "item:2"}
@@ -155,7 +173,9 @@ async def test_the_control_store_holds_the_loop(tmp_path: Path) -> None:
             # The meter and the watchdog run before the first slow commit.
             await asyncio.sleep(0.2)
             event.listen(store.engine, "commit", commit)
-            await _drive(scheduler)
+            _add_jobs(scheduler)
+            _change_job(scheduler)
+            await asyncio.sleep(1.0)
             scheduler.shutdown(wait=False)
     finally:
         watch.stop()
@@ -197,7 +217,7 @@ async def test_jobs_of_the_sqlalchemy_store_survive_the_upgrade(
     # The job belongs to the new store: a change goes to the file.
     job.modify(next_run_time=due + timedelta(hours=1))
     new.shutdown(wait=False)
-    assert await asyncio.to_thread(store.close, 10.0)
+    assert await asyncio.to_thread(store.close, WAIT_SECONDS)
 
     again = WriteBehindJobStore(path, await asyncio.to_thread(load_rows, path))
     third = _scheduler(again)
@@ -206,7 +226,7 @@ async def test_jobs_of_the_sqlalchemy_store_survive_the_upgrade(
     assert restored is not None
     assert restored.next_run_time == due + timedelta(hours=1)
     third.shutdown(wait=False)
-    assert await asyncio.to_thread(again.close, 10.0)
+    assert await asyncio.to_thread(again.close, WAIT_SECONDS)
 
 
 async def test_a_shutdown_keeps_the_jobs_and_a_removal_deletes_one(
@@ -222,7 +242,7 @@ async def test_a_shutdown_keeps_the_jobs_and_a_removal_deletes_one(
         )
     scheduler.remove_job("item:b")
     scheduler.shutdown(wait=False)
-    assert await asyncio.to_thread(store.close, 10.0)
+    assert await asyncio.to_thread(store.close, WAIT_SECONDS)
     assert [r[0] for r in await asyncio.to_thread(load_rows, path)] == ["item:a"]
 
 
@@ -247,11 +267,11 @@ async def test_a_failed_write_is_tried_again(
     scheduler.add_job(
         JOB_FUNC, "interval", seconds=60, id="item:a", kwargs={"name": "a"}
     )
-    assert await asyncio.to_thread(store.flush, 10.0)
+    assert await asyncio.to_thread(store.flush, WAIT_SECONDS)
     assert store.pending() == 0
     assert [r[0] for r in await asyncio.to_thread(load_rows, path)] == ["item:a"]
     scheduler.shutdown(wait=False)
-    assert await asyncio.to_thread(store.close, 10.0)
+    assert await asyncio.to_thread(store.close, WAIT_SECONDS)
 
 
 async def test_a_job_that_cannot_be_restored_is_dropped(tmp_path: Path) -> None:
@@ -268,7 +288,7 @@ async def test_a_job_that_cannot_be_restored_is_dropped(tmp_path: Path) -> None:
     scheduler.start(paused=True)
     assert scheduler.get_jobs() == []
     scheduler.shutdown(wait=False)
-    assert await asyncio.to_thread(store.close, 10.0)
+    assert await asyncio.to_thread(store.close, WAIT_SECONDS)
     assert await asyncio.to_thread(load_rows, path) == []
 
 
@@ -277,7 +297,7 @@ async def test_a_permanent_failure_retries_at_the_retry_rate(
 ) -> None:
     """A write that always fails: new changes do not speed up the retry, the
     traceback logs once, and each try uses a new connection."""
-    monkeypatch.setattr(jobstore, "RETRY_SECONDS", 0.2)
+    monkeypatch.setattr(jobstore, "RETRY_SECONDS", 0.02)
     connects: list[int] = []
     real_connect = jobstore._connect
 
@@ -286,10 +306,13 @@ async def test_a_permanent_failure_retries_at_the_retry_rate(
         return real_connect(path)
 
     monkeypatch.setattr(jobstore, "_connect", connect)
-    tries: list[float] = []
+    tries: list[int] = []
 
     def broken(conn: sqlite3.Connection, batch: Batch) -> None:
-        tries.append(time.monotonic())
+        tries.append(1)
+        if len(tries) == 3:
+            # The next retry comes in an hour.
+            monkeypatch.setattr(jobstore, "RETRY_SECONDS", 3600.0)
         raise sqlite3.OperationalError("full")
 
     path = tmp_path / "jobs.sqlite"
@@ -303,19 +326,16 @@ async def test_a_permanent_failure_retries_at_the_retry_rate(
     job = scheduler.add_job(
         JOB_FUNC, "interval", seconds=60, id="item:a", kwargs={"name": "a"}
     )
-    # 100 changes in 0.5 s: each one notifies the writer.
+    await wait_until(lambda: len(tries) == 3)
+    # 100 changes before the next retry: each one notifies the writer.
     for n in range(100):
         job.modify(name=f"job {n}")
         await asyncio.sleep(0.005)
-    await asyncio.sleep(0.1)
     scheduler.shutdown(wait=False)
-    started = time.monotonic()
-    assert await asyncio.to_thread(store.close, 10.0)
-    # The close ends the retry wait at once.
-    assert time.monotonic() - started < 1.0
-    # About 0.6 s at one try each 0.2 s: 3 or 4 tries, not 100.
-    assert 2 <= len(tries) <= 5
-    assert len(connects) == len(tries)
+    # The close ends the retry wait at once, and not after an hour.
+    assert await asyncio.to_thread(store.close, WAIT_SECONDS)
+    assert len(tries) == 3
+    assert len(connects) == 3
     tracebacks = [r for r in caplog.records if r.exc_info]
     assert len(tracebacks) == 1
     assert "failed" in tracebacks[0].getMessage()
@@ -347,9 +367,9 @@ async def test_a_failure_streak_logs_a_warning_per_period(
     scheduler.add_job(
         JOB_FUNC, "interval", seconds=60, id="item:a", kwargs={"name": "a"}
     )
-    assert await asyncio.to_thread(store.flush, 10.0)
+    assert await asyncio.to_thread(store.flush, WAIT_SECONDS)
     scheduler.shutdown(wait=False)
-    assert await asyncio.to_thread(store.close, 10.0)
+    assert await asyncio.to_thread(store.close, WAIT_SECONDS)
     messages = [r.getMessage() for r in caplog.records]
     assert len([r for r in caplog.records if r.exc_info]) == 1
     assert len([m for m in messages if "still fails" in m]) == 2
@@ -373,31 +393,38 @@ async def test_a_job_that_cannot_be_stored_is_refused(tmp_path: Path) -> None:
     assert scheduler.get_jobs() == []
     assert store.pending() == 0
     scheduler.shutdown(wait=False)
-    assert await asyncio.to_thread(store.close, 10.0)
+    assert await asyncio.to_thread(store.close, WAIT_SECONDS)
     assert await asyncio.to_thread(load_rows, path) == []
 
 
 async def test_the_scheduler_component_keeps_the_loop_free(
     fake_ha: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The app scheduler with a slow commit: a timer fires, the loop lag stays
-    low, and the stop waits for the writer (the file holds the last state)."""
+    """The app scheduler with a slow commit: a timer fires during the commit,
+    and the stop waits for the writer (the file holds the last state)."""
     from helpers.home import populate  # noqa: PLC0415
-    from helpers.wait import wait_until  # noqa: PLC0415
     from test_scheduler import READ_HALL, scheduler_env  # noqa: PLC0415
 
     populate(fake_ha)
-    calls: list[float] = []
-    monkeypatch.setattr(jobstore, "write_batch", _wrap_slow(calls))
+    held = HeldWrite(after=SLOW)
+    monkeypatch.setattr(jobstore, "write_batch", held)
+    close = WriteBehindJobStore.close
+
+    def close_after_go(self: WriteBehindJobStore, timeout: float) -> bool:
+        # The commit goes on only now, so the stop always has to wait for it.
+        held.go.set()
+        return close(self, timeout)
+
+    monkeypatch.setattr(WriteBehindJobStore, "close", close_after_go)
+    monkeypatch.setattr(component_module, "_CLOSE_SECONDS", HANG_SECONDS)
+    monkeypatch.setattr(app_module, "COMPONENT_STOP_SECONDS", HANG_SECONDS)
     async with scheduler_env(fake_ha, tmp_path) as env:
         agent = await env.agent(scheduling__min_interval_seconds=1, **READ_HALL)
-        async with lag_meter() as lags:
-            await env.create(agent, "schedule", {"type": "timer", "delay_seconds": 1})
-            await env.create(agent, "schedule", {"type": "cron", "cron": "0 4 * * *"})
-            await wait_until(lambda: len(env.router.requests) == 1, 10.0)
-            await asyncio.sleep(0.3)
-        assert calls
-        assert max(lags) < MAX_LAG
+        await env.create(agent, "schedule", {"type": "timer", "delay_seconds": 1})
+        await env.create(agent, "schedule", {"type": "cron", "cron": "0 4 * * *"})
+        await wait_until(lambda: len(env.router.requests) == 1)
+        assert held.started.is_set()
+        assert not held.on_loop
         path = tmp_path / env.scheduler._config.job_store
         jobs = {job.id: job.next_run_time for job in env.scheduler._jobs.get_jobs()}
         assert jobs
@@ -416,14 +443,12 @@ async def test_a_cancelled_stop_still_clears_the_component(
 ) -> None:
     """The app cancels a component stop at its time limit. A slow writer at
     the stop must not leave the component registered or its context set."""
-    from hagent_app import app as app_module  # noqa: PLC0415
-    from hagent_app.scheduler import component as component_module  # noqa: PLC0415
     from helpers.home import populate  # noqa: PLC0415
     from test_scheduler import READ_HALL, scheduler_env  # noqa: PLC0415
 
     populate(fake_ha)
-    calls: list[float] = []
-    monkeypatch.setattr(jobstore, "write_batch", _wrap_slow(calls))
+    held = HeldWrite()
+    monkeypatch.setattr(jobstore, "write_batch", held)
     monkeypatch.setattr(app_module, "COMPONENT_STOP_SECONDS", 0.3)
     caplog.set_level("WARNING", logger=component_module.__name__)
     async with scheduler_env(fake_ha, tmp_path) as env:
@@ -434,21 +459,12 @@ async def test_a_cancelled_stop_still_clears_the_component(
         key = component._key
         assert store is not None
         assert key in component_module._RUNNING
+        await wait_until(held.started.is_set)
     assert key not in component_module._RUNNING
     assert component.tracker is None
     assert component._ctx is None
     assert component._store is None
     assert any("did not stop in time" in r.getMessage() for r in caplog.records)
     # Let the writer finish before the test removes its folder.
-    assert await asyncio.to_thread(store.close, 10.0)
-
-
-def _wrap_slow(calls: list[float]) -> Callable[[sqlite3.Connection, Batch], None]:
-    real = jobstore.write_batch
-
-    def write(conn: sqlite3.Connection, batch: Batch) -> None:
-        calls.append(time.monotonic())
-        time.sleep(SLOW)
-        real(conn, batch)
-
-    return write
+    held.go.set()
+    assert await asyncio.to_thread(store.close, WAIT_SECONDS)

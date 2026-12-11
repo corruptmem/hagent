@@ -45,7 +45,7 @@ from hagent_app.subagents.service import SubAgentService
 from helpers.fake_incus import FakeIncus, fake_incus, short_dir
 from helpers.router import make_router
 from helpers.tools import Harness, harness
-from helpers.wait import wait_until
+from helpers.wait import WAIT_SECONDS, wait_until
 from test_tools_no_writer import _path_to
 
 SUPERVISOR = Config(ha_url=SUPERVISOR_WS_URL, ha_token="x", data_dir=Path("/x"))  # noqa: S106
@@ -509,7 +509,7 @@ async def _compared(env: Env, agent: Agent, version: int) -> None:
     """Wait until the app compared ``version`` for a wake. The mark moves in
     the transaction that puts the wake."""
     sql = "SELECT version FROM machine_wake_marks WHERE agent_id = ?"
-    async with asyncio.timeout(10):
+    async with asyncio.timeout(WAIT_SECONDS):
         while True:
             rows = await env.db(sql, agent.id)
             if rows and rows[0]["version"] >= version:

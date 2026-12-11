@@ -27,7 +27,7 @@ from hagent_app.tools.scope import agent_scope
 from helpers.fake_ha import FakeCommandError
 from helpers.fake_incus import short_dir
 from helpers.tools import Harness, harness
-from helpers.wait import wait_until
+from helpers.wait import WAIT_SECONDS, wait_until
 
 URL = "http://127.0.0.1:3180"
 KITCHEN = {"level": "control", "scope": {"areas": ["kitchen"]}}
@@ -430,7 +430,7 @@ async def test_subscribe_entities_sends_the_scope_in_compressed_form(env: Env) -
         await wait_until(lambda: len(env.h.ha.commands_of("subscribe_events")) >= 1)
         await env.h.ha.set_state("light.lounge", "on")
         await env.h.ha.set_state("switch.kettle", "on")
-        change = await asyncio.wait_for(ws.receive_json(), 5)
+        change = await asyncio.wait_for(ws.receive_json(), WAIT_SECONDS)
         assert change["event"] == {
             "a": {"switch.kettle": change["event"]["a"]["switch.kettle"]}
         }
@@ -487,7 +487,7 @@ async def test_a_subscription_that_ha_refuses_later_ends_with_an_error(
         count = env.h.client.connect_count
         await env.h.ha.restart()
         env.h.ha.up()
-        ended = await asyncio.wait_for(_result(ws, 1), 5)
+        ended = await asyncio.wait_for(_result(ws, 1), WAIT_SECONDS)
         assert ended["success"] is False
         assert ended["error"]["code"] == "home_assistant_error"
         assert "HA refused the subscription: unauthorized" in ended["error"]["message"]
@@ -542,7 +542,7 @@ async def test_a_slow_reader_loses_its_subscriptions_once(
         await wait_until(lambda: len(env.h.ha.commands_of("subscribe_events")) >= 1)
         for state in ("on", "off", "on", "off", "on", "off"):
             await env.h.ha.set_state("light.kitchen", state)
-        ended = await asyncio.wait_for(_result(ws, 1), 5)
+        ended = await asyncio.wait_for(_result(ws, 1), WAIT_SECONDS)
         assert ended["success"] is False
         assert ended["error"]["code"] == "home_assistant_error"
         release.set()
@@ -550,7 +550,7 @@ async def test_a_slow_reader_loses_its_subscriptions_once(
         # The subscription is gone: a new event does not reach the machine.
         await env.h.ha.set_state("light.kitchen", "on")
         await ws.send_json({"id": 2, "type": "ping"})
-        assert await asyncio.wait_for(ws.receive_json(), 5) == {
+        assert await asyncio.wait_for(ws.receive_json(), WAIT_SECONDS) == {
             "id": 2,
             "type": "pong",
         }

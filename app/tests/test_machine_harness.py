@@ -37,7 +37,7 @@ from hagent_app.router.models import HARNESS_UNAVAILABLE
 from helpers.fake_incus import FakeIncus, fake_incus, short_dir
 from helpers.router import make_router
 from helpers.tools import Harness, harness
-from helpers.wait import wait_until
+from helpers.wait import WAIT_SECONDS, polls, wait_until
 
 # The catalogue keys of the fake relay. The chat model of a new test agent
 # (openai/gpt-5-mini) is not first, so the test sees the reorder.
@@ -342,7 +342,7 @@ async def test_self_shows_the_spend_and_the_ha_scope(env: Env) -> None:
     await env.h.agents.update(
         agent.id, type(agent.definition).from_json(json.dumps(data))
     )
-    for _ in range(100):
+    for _ in polls():
         status, _body = await _get(sock, "/ha/api/states/light.kitchen")
         if status == 404:
             break
@@ -352,11 +352,13 @@ async def test_self_shows_the_spend_and_the_ha_scope(env: Env) -> None:
 
 async def test_a_delete_during_a_slow_create_leaves_no_machine(env: Env) -> None:
     assert env.fake is not None
-    env.fake.create_delay = 0.3
+    fake = env.fake
+    fake.create_gate = asyncio.Event()
     agent = await env.h.agent(kind="machine")
     # The delete lands while the image unpacks (review S3).
-    await asyncio.sleep(0.05)
+    await wait_until(lambda: fake.creating == 1)
     await env.h.agents.delete(agent.id, "delete")
+    fake.create_gate.set()
     await wait_until(lambda: not env.router._follow_ups)
     assert _status(env, agent.id) is None
     assert not _channel_dir(env, agent.id).exists()
@@ -365,10 +367,12 @@ async def test_a_delete_during_a_slow_create_leaves_no_machine(env: Env) -> None
 
 async def test_off_during_a_slow_create_leaves_the_machine_stopped(env: Env) -> None:
     assert env.fake is not None
-    env.fake.create_delay = 0.3
+    fake = env.fake
+    fake.create_gate = asyncio.Event()
     agent = await env.h.agent(kind="machine")
-    await asyncio.sleep(0.05)
+    await wait_until(lambda: fake.creating == 1)
     await env.h.agents.set_enabled(agent.id, False)
+    fake.create_gate.set()
     await wait_until(lambda: not env.router._follow_ups)
     assert _status(env, agent.id) == "Stopped"
 
@@ -453,11 +457,11 @@ async def test_an_invocation_starts_the_machine(env: Env) -> None:
     # acks the item.
     inbox = env.machine.inbox
     assert inbox is not None
-    read = await inbox.read(agent.id, wait=5, limit=10, lease=60)
+    read = await inbox.read(agent.id, wait=25, limit=10, lease=60)
     (item,) = read.items
     assert item.kind == "trigger"
     await inbox.ack(agent.id, [item.id])
-    result = await asyncio.wait_for(handle.result(), 10)
+    result = await asyncio.wait_for(handle.result(), WAIT_SECONDS)
     assert (result.status, result.path) == ("ok", "machine")
 
 

@@ -50,7 +50,7 @@ from hagent_app.router import store as router_store
 from hagent_app.tools import StateView
 from helpers.router import make_router, pipeline_of
 from helpers.tools import Harness, harness
-from helpers.wait import wait_until
+from helpers.wait import polls, wait_until
 from pydantic_ai.exceptions import ModelHTTPError
 from pydantic_ai.messages import ModelMessage, ModelResponse, TextPart
 from pydantic_ai.models.function import AgentInfo, FunctionModel
@@ -453,7 +453,7 @@ async def test_a_failed_follow_up_is_logged_and_recorded(
     async def recorded() -> bool:
         return bool(await env.h.db.run(failed))
 
-    for _ in range(100):
+    for _ in polls():
         if await recorded():
             break
         await asyncio.sleep(0.01)

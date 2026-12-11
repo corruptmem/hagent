@@ -20,7 +20,7 @@ import json
 import os
 import re
 import sqlite3
-import time
+import threading
 import tracemalloc
 import types
 from collections.abc import AsyncIterator, Callable
@@ -61,7 +61,7 @@ from hagent_app.tools import audit
 from helpers.fake_incus import short_dir
 from helpers.providers_env import ProvidersEnv
 from helpers.tools import harness
-from helpers.wait import wait_until
+from helpers.wait import HANG_SECONDS, WAIT_SECONDS, wait_until
 from opentelemetry.proto.collector.logs.v1.logs_service_pb2 import (
     ExportLogsServiceRequest,
     ExportLogsServiceResponse,
@@ -1106,13 +1106,23 @@ async def test_the_model_path_refuses_a_json_flood(env: Env) -> None:
     assert await env.one("SELECT COUNT(*) FROM provider_calls") == 0
 
 
-async def test_the_cost_of_a_resource_does_not_grow_with_the_spans(env: Env) -> None:
-    """The review sent 4 MiB of values with 50 spans: 36 s."""
+async def test_the_cost_of_a_resource_does_not_grow_with_the_spans(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The review sent 4 MiB of values with 50 spans: 36 s. The app converted
+    the resource again for each span, so the test counts the conversions."""
+    converted: list[type] = []
+    source = traces._source
+
+    def counted(value: Any, out: traces.Decoded) -> str | None:
+        converted.append(type(value))
+        return source(value, out)
+
+    monkeypatch.setattr(traces, "_source", counted)
     raw = [span(n).SerializeToString() for n in range(1, 101)]
     body = _request(_field(1, _flood(200_000)), b"", *raw)
-    started = time.process_time()
     found = _decode(body)
-    assert time.process_time() - started < 4
+    assert converted == [Resource, InstrumentationScope]
     assert len(found.rows) == 100
     assert len(found.messages) == 1
     (resource,) = found.messages.values()
@@ -1348,7 +1358,7 @@ async def test_waiting_trace_requests_leave_the_other_calls_free(
     monkeypatch.setattr(env.traces, "ingest", slow)
     waiting = [asyncio.create_task(env.send(span(n))) for n in range(1, 7)]
     # The requests past the limit get their answer at once.
-    async with asyncio.timeout(20):
+    async with asyncio.timeout(WAIT_SECONDS):
         await started.wait()
         early = asyncio.as_completed(waiting)
         for _ in range(2):
@@ -1731,11 +1741,13 @@ async def test_a_search_stops_when_its_client_is_gone(
     for _ in range(12):
         await env.item()
     steps = list[int]()
+    go = threading.Event()
     list_turns = trace_view.list_turns
 
     def slow(*args: Any, **kwargs: Any) -> Any:
         steps.append(1)
-        time.sleep(0.05)
+        # The first step goes on until the app sees that the client is gone.
+        assert go.wait(HANG_SECONDS)
         return list_turns(*args, **kwargs)
 
     http = HttpServer(host="127.0.0.1", port=0)
@@ -1750,9 +1762,16 @@ async def test_a_search_stops_when_its_client_is_gone(
         request.cancel()
         with contextlib.suppress(asyncio.CancelledError):
             await request
-        await asyncio.sleep(0.8)
+        runner = http._runner
+        assert runner is not None
+        assert runner.server is not None
+        server = runner.server
+        await wait_until(lambda: all(c.transport is None for c in server.connections))
+        go.set()
+        # The server drops the connection when the handler ends.
+        await wait_until(lambda: not server.connections)
     await http.stop()
-    assert len(steps) < 6, steps
+    assert len(steps) == 1, steps
 
 
 async def test_the_search_reads_the_names_and_the_errors_of_the_spans(
@@ -1964,30 +1983,56 @@ async def test_hostile_parents_still_make_a_tree(env: Env) -> None:
     assert walk(body["spans"]) == (1003, trace_view.MAX_DEPTH)
 
 
-async def test_a_large_request_leaves_the_loop_free(env: Env) -> None:
+async def test_a_large_request_leaves_the_loop_free(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """The decode runs in a worker thread and the writes in batches. A
-    hostile body does not hold the interpreter lock for long."""
+    hostile body does not hold the interpreter lock for long.
+
+    The lock is busy for one call of a C parser. So the test looks at the
+    bytes of each call and not at a time."""
     body = export(*(span(n, text="x" * 3000) for n in range(1, 3001)))
     flood = b'{"x":[' + b"[]," * 2_600_000 + b"[]]}"
-    longest, last, done = 0.0, 0.0, False
-    loop = asyncio.get_running_loop()
+    here = threading.get_ident()
+    decoded: list[bool] = []
+    parsed: list[int] = []
+    batches: list[tuple[bool, int]] = []
+    json_parsed: list[int] = []
+    decode, parse, store = traces.decode, otlp._parse, traces.store_batch
+    loads = json.loads
 
-    async def watch() -> None:
-        nonlocal longest, last
-        last = loop.time()
-        while not done:
-            await asyncio.sleep(0.005)
-            now = loop.time()
-            longest, last = max(longest, now - last), now
+    def counted_decode(*args: Any) -> traces.Decoded:
+        decoded.append(threading.get_ident() != here)
+        return decode(*args)
 
-    task = asyncio.create_task(watch())
+    def counted_parse(kind: Any, data: memoryview, fields: Any) -> Any:
+        parsed.append(len(data))
+        return parse(kind, data, fields)
+
+    def counted_store(*args: Any, **kwargs: Any) -> Any:
+        batches.append((threading.get_ident() != here, len(kwargs["rows"])))
+        return store(*args, **kwargs)
+
+    def counted_loads(text: Any, *args: Any, **kwargs: Any) -> Any:
+        json_parsed.append(len(text))
+        return loads(text, *args, **kwargs)
+
+    monkeypatch.setattr(traces, "decode", counted_decode)
+    monkeypatch.setattr(otlp, "_parse", counted_parse)
+    monkeypatch.setattr(traces, "store_batch", counted_store)
+    monkeypatch.setattr(json, "loads", counted_loads)
     await env.traces.ingest(A, body, "protobuf")
     with pytest.raises(otlp.MalformedError):
         await env.traces.ingest(A, flood, "json")
-    done = True
-    await task
+    # Each decode ran in a thread, and each write on the database thread.
+    assert decoded == [True, True]
+    assert all(thread for thread, _ in batches)
+    assert max(rows for _, rows in batches) <= traces.BATCH_SPANS
+    # The app parsed one span at a time, and no JSON text of the flood.
+    assert len(parsed) >= 3000
+    assert max(parsed) < 10_000
+    assert max(json_parsed, default=0) < 100_000
     assert await env.one("SELECT COUNT(*) FROM machine_spans") == 3000
-    assert longest < 1
 
 
 def test_the_default_limits_are_the_limits_of_the_spec() -> None:

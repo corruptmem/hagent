@@ -31,8 +31,12 @@ IDLE_SECONDS = 0.002
 
 
 @contextmanager
-def jump_clock(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
-    """Run the block with a clock that jumps. Call it in the event loop."""
+def jump_clock(monkeypatch: pytest.MonkeyPatch) -> Iterator[Callable[[], float]]:
+    """Run the block with a clock that jumps. Call it in the event loop.
+
+    The value is a function: the seconds that the clock jumped up to now. This
+    is the time that the app waited. The time that it worked is not in it, so
+    it does not depend on the speed of the host."""
     loop: Any = asyncio.get_running_loop()
     select = loop._selector.select
     submit = loop.run_in_executor
@@ -69,4 +73,4 @@ def jump_clock(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
         patch.setattr(time, "perf_counter", shifted(time.perf_counter))
         patch.setattr(loop, "run_in_executor", counted)
         patch.setattr(loop._selector, "select", jump)
-        yield
+        yield lambda: jumped

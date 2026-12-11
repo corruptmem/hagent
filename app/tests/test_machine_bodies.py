@@ -39,8 +39,9 @@ from hagent_app.machine.channel import ChannelServer, ChannelServices
 from hagent_app.machine.config import MAX_HELD_MIB, MIN_HELD_MIB
 from hagent_app.machine.json_worker import JsonWorker, JsonWorkerError
 from helpers.fake_incus import short_dir
+from helpers.jump_clock import jump_clock
 from helpers.providers_env import ProvidersEnv
-from helpers.wait import wait_until
+from helpers.wait import HANG_SECONDS, WAIT_SECONDS, wait_until
 
 MIB = 1024 * 1024
 AGENT = "m" * 32
@@ -265,7 +266,7 @@ async def test_each_path_refuses_a_hostile_body_before_the_parse(
     assert "levels deep" in found[1][1]
     assert found[4][1].endswith("the body is not JSON")
     assert (env.service.calls, env.sent) == ([], [])
-    assert env.bodies.held == env.models.held == 0
+    await wait_until(lambda: env.bodies.held == env.models.held == 0)
 
 
 @pytest.mark.parametrize("extra", [-1, 0, 1, 2 * MIB])
@@ -283,7 +284,7 @@ async def test_a_body_arrives_in_full_at_each_size(env: Env, extra: int) -> None
         assert (await env.call("POST", CHAT, body, **headers))[0] == 200
         sent = json.loads(env.sent.pop().content)
         assert sent["messages"][0]["content"] == text
-    assert env.total.held == 0
+    await wait_until(lambda: env.total.held == 0)
 
 
 async def test_the_largest_command_arrives_in_full(env: Env) -> None:
@@ -323,7 +324,7 @@ async def test_the_app_does_not_unpack_the_rest_of_a_refused_body(
             f"Content-Length: {len(raw) + 1}\r\n\r\n".encode()
         )
         writer.write(raw)
-        async with asyncio.timeout(5):
+        async with asyncio.timeout(WAIT_SECONDS):
             with contextlib.suppress(ConnectionResetError):
                 assert (await reader.read()).startswith(b"HTTP/1.1 4")
         writer.close()
@@ -548,7 +549,8 @@ async def test_an_upload_that_stops_ends(
     """S1: its bytes stayed until the agent closed the connection. A slow
     upload with new parts goes on."""
     assert bodies_module.IDLE_SECONDS == 30
-    monkeypatch.setattr(bodies_module, "IDLE_SECONDS", 0.4)
+    # The jump clock skips the waits. The client waits 300 s for an answer.
+    monkeypatch.setattr(bodies_module, "IDLE_SECONDS", 60)
 
     async def stops() -> AsyncIterator[bytes]:
         yield b" " * MIB
@@ -557,21 +559,24 @@ async def test_an_upload_that_stops_ends(
     async def slow() -> AsyncIterator[bytes]:
         for part in (b'{"a"', b": ", b'"b', b'"', b"}"):
             yield part
-            await asyncio.sleep(0.15)
+            await asyncio.sleep(25)
 
     for path in ("/messages", HA_CALL, CHAT):
-        async with (
-            asyncio.timeout(10),
-            env.session() as session,
-            session.post(URL + path, data=stops()) as answer,
-        ):
-            assert answer.status == 400
-            body = await answer.json()
-            code, text = _refusal(path, body, answer.headers)
+        with jump_clock(monkeypatch):
+            async with (
+                asyncio.timeout(200),
+                env.session() as session,
+                session.post(URL + path, data=stops()) as answer,
+            ):
+                assert answer.status == 400
+                body = await answer.json()
+                code, text = _refusal(path, body, answer.headers)
         assert code == "bad_request"
         assert "no new part of the body" in text
-        assert env.total.held == 0
-    assert (await env.call("POST", "/requests", slow()))[0] == 201
+        await wait_until(lambda: env.total.held == 0)
+    with jump_clock(monkeypatch) as waited:
+        assert (await env.call("POST", "/requests", slow()))[0] == 201
+        assert waited() > 60
 
 
 async def test_all_agents_have_one_limit_together(env: Env) -> None:
@@ -593,7 +598,7 @@ async def test_all_agents_have_one_limit_together(env: Env) -> None:
     env.total.limit = MIB
     env.service.go.set()
     assert (await first)[0] == 200
-    assert env.total.held == 0
+    await wait_until(lambda: env.total.held == 0)
     assert (await env.call("POST", HA_CALL, raw, OTHER))[0] == 200
 
 
@@ -633,7 +638,7 @@ async def test_one_parse_at_a_time_for_all_agents(
         with lock:
             running[0] += 1
             running[1] = max(running)
-        go.wait(10)
+        go.wait(HANG_SECONDS)
         with lock:
             running[0] -= 1
 
@@ -665,7 +670,7 @@ async def test_one_parse_at_a_time_for_all_agents(
         go.set()
     assert [(await call)[0] for call in calls] == [200, 201, 200, 201]
     assert running == [0, 1]
-    assert env.total.held == 0
+    await wait_until(lambda: env.total.held == 0)
 
 
 async def test_a_disconnect_gives_each_held_byte_back(env: Env) -> None:
@@ -742,7 +747,7 @@ async def test_a_body_that_grows_counts_before_the_dump(
     # A call that is alone always fits.
     env.models.limit = env.total.limit = MIB
     assert (await env.call("POST", CHAT, raw))[0] == 200
-    assert env.total.held == 0
+    await wait_until(lambda: env.total.held == 0)
 
 
 async def test_text_does_not_grow(env: Env) -> None:
@@ -766,7 +771,7 @@ async def test_a_fault_of_the_worker_fails_only_its_own_call(
         status, body, _headers = await env.call("POST", CHAT, raw)
     assert (status, body["error"]["code"]) == (502, "upstream_error")
     assert env.sent == []
-    assert env.total.held == 0
+    await wait_until(lambda: env.total.held == 0)
     await env.open_other()
     for agent in (AGENT, OTHER):
         assert (await env.call("POST", CHAT, raw, agent))[0] == 200
@@ -795,7 +800,7 @@ async def test_16_open_model_calls_hold_no_parsed_body(env: Env) -> None:
     assert peak - before < 2 * held + 4 * one < 8 * one
     env.go.set()
     assert {(await call)[0] for call in calls} == {200}
-    assert env.models.held == 0
+    await wait_until(lambda: env.models.held == 0)
 
 
 async def test_large_normal_model_calls_pass_unchanged(env: Env) -> None:

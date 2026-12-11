@@ -16,7 +16,7 @@ from hagent_app.config import Config
 from hagent_app.ha_catalog import REGISTRY_COMMANDS
 from hagent_app.http import HttpServer
 from helpers.fake_ha import FakeCommandError, FakeHA
-from helpers.wait import wait_until
+from helpers.wait import polls, wait_until
 
 REGISTRIES: dict[str, Any] = {
     "config/entity_registry/list": [
@@ -178,7 +178,7 @@ async def test_catalog_when_ha_fails_or_is_offline(
     assert body["stale"] is True
     assert "light.test_lamp" in {e["entity_id"] for e in body["entities"]}
     fake_ha.up()
-    await wait_until(lambda: fake_ha.connection_count > 0, limit=5)
+    await wait_until(lambda: fake_ha.connection_count > 0)
 
 
 # ------------------------------------------------- HA users (task-20)
@@ -256,7 +256,7 @@ async def test_users_marks_the_users_of_a_person(catalog: str, fake_ha: FakeHA) 
     fake_ha.handlers["config/auth/list"] = _reply(AUTH_LIST)
     fake_ha.set_state("person.a", "home", {"friendly_name": "A", "user_id": USER_A})
     person: dict[str, bool] = {}
-    for _ in range(100):
+    for _ in polls():
         body = await _get(_users_url(catalog))
         person = {u["id"]: u["person"] for u in body["users"]}
         if person[USER_A]:
@@ -293,7 +293,7 @@ async def test_users_fall_back_to_persons_when_ha_refuses(
     fake_ha.handlers["config/auth/list"] = refuse
     fake_ha.set_state("person.a", "home", {"friendly_name": "A", "user_id": USER_A})
     fake_ha.set_state("person.no_user", "home", {"friendly_name": "Nobody"})
-    for _ in range(100):
+    for _ in polls():
         body = await _get(_users_url(catalog))
         if body["users"]:
             break

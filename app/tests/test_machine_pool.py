@@ -21,6 +21,7 @@ from hagent_app.machine.pool import (
     status_problem,
 )
 from hagent_app.machine.problems import disk_problem
+from helpers.wait import WAIT_SECONDS
 
 UUID = "16ad0f9c-0000-4000-8000-000000000001"
 GOOD = PoolState(quota=True, consistent=True, override=True)
@@ -250,7 +251,7 @@ def test_a_failed_show_is_not_consistent(
     assert status_problem(host.status, time.time()) is not None
 
 
-def _until(done: object, seconds: float = 10.0) -> None:
+def _until(done: object, seconds: float = WAIT_SECONDS) -> None:
     assert callable(done)
     end = time.monotonic() + seconds
     while not done():

@@ -58,6 +58,10 @@ class FakeIncus:
     # Seconds that each create takes before the instance exists (an image
     # unpack).
     create_delay: float = 0.0
+    # Each create waits for this event before the instance exists, and
+    # ``creating`` counts the creates that came.
+    create_gate: asyncio.Event | None = None
+    creating: int = 0
     # The instance list fails with a server error.
     list_error: bool = False
     # Each operation stays "Running": the wait reaches its time limit.
@@ -219,6 +223,9 @@ def _app(fake: FakeIncus) -> web.Application:  # noqa: PLR0915 - one fake API
         name = body["name"]
         if name in fake.instances:
             return _error(409, "Instance already exists")
+        fake.creating += 1
+        if fake.create_gate is not None:
+            await fake.create_gate.wait()
         if fake.create_delay:
             await asyncio.sleep(fake.create_delay)
         fake.instances[name] = {

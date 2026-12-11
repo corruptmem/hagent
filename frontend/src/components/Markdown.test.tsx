@@ -7,6 +7,7 @@ import {
   MarkdownBoundary,
 } from "./Markdown";
 import { cutMarkdown, cutText, safeUrl } from "./markdownText";
+import { cpuMs } from "../test/cpu";
 
 function md(text: string): HTMLElement {
   const { container } = render(<Markdown text={text} />);
@@ -157,11 +158,11 @@ describe("cutText and cutMarkdown", () => {
 });
 
 describe("Markdown hardening", () => {
-  /** Render `text` and return the time in ms. */
+  /** Render `text` and return the CPU time in ms. */
   function timed(text: string): number {
-    const start = performance.now();
+    const start = cpuMs();
     const { unmount } = render(<Markdown text={text} />);
-    const ms = performance.now() - start;
+    const ms = cpuMs() - start;
     unmount();
     return ms;
   }
@@ -186,9 +187,8 @@ describe("Markdown hardening", () => {
       ),
     ],
   ])("renders %s quickly", (_, text) => {
-    // An idle host renders each text in under 0.4 s. The bound is loose,
-    // because parallel test runs share the CPU, so it catches only a large
-    // slowdown. The test time limit (30 s in vite.config.ts) is above it.
+    // Each text costs under 0.7 s. The bound is loose, because the speed of
+    // the CPU differs, so it catches only a large slowdown.
     expect(timed(text)).toBeLessThan(5000);
   });
 

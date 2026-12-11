@@ -38,7 +38,7 @@ from hagent_app.providers.meter import current_purpose
 from helpers.providers_env import ProvidersEnv
 from helpers.router import with_pipeline_tools
 from helpers.tools import Harness, harness
-from helpers.wait import HANG_SECONDS, check_step_budget
+from helpers.wait import HANG_SECONDS, WAIT_SECONDS, check_step_budget
 from pydantic_ai.messages import (
     CachePoint,
     ModelMessage,
@@ -797,11 +797,13 @@ async def test_concurrent_turns_get_into_the_history_in_finish_order(
     """AC12: both turns get in, in finish order; one compaction at a time."""
     agent = await make_agent(h, models=TWO_MODELS)
     release = asyncio.Event()
+    slow_runs = asyncio.Event()
     summaries = {"running": 0, "max": 0, "count": 0}
 
     async def respond(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
         prompt = str(messages[0].parts[-1].content)  # type: ignore[union-attr]
         if "slow" in prompt:
+            slow_runs.set()
             await release.wait()
         return ModelResponse(parts=[TextPart("ok")])
 
@@ -826,7 +828,7 @@ async def test_concurrent_turns_get_into_the_history_in_finish_order(
     slow = asyncio.create_task(
         run.run_turn(agent, TurnInput("invoke", data={"slow": 1}))
     )
-    await asyncio.sleep(0.05)
+    await asyncio.wait_for(slow_runs.wait(), WAIT_SECONDS)
     fast = await run.run_turn(agent, TurnInput("schedule", data={"fast": 1}))
     release.set()
     late = await slow

@@ -17,6 +17,8 @@ from hagent_app.link.protocol import credit_state
 from hagent_app.providers.config import Provider, Secret
 from hagent_app.providers.credits import CreditWatcher, parse_credits
 from hagent_app.providers.errors import payment_required
+from helpers.jump_clock import jump_clock
+from helpers.wait import polls
 from pydantic_ai.exceptions import ModelHTTPError, ModelQuotaExceededError
 
 KEY = "sk-or-test-secret"
@@ -233,23 +235,28 @@ async def test_an_unknown_balance_is_never_low() -> None:
     assert changes == []
 
 
-async def test_the_loop_reads_after_a_kick_but_not_more_often_than_the_gap() -> None:
+async def test_the_loop_reads_after_a_kick_but_not_more_often_than_the_gap(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     fake = FakeCredits()
-    w, _ = watcher(fake, first_delay=0, interval=3600, kick_gap=0.2)
-    w.start()
-    try:
-        await _until(lambda: len(fake.requests) == 1)
-        w.kick()
-        w.kick()
-        await asyncio.sleep(0.05)
-        # The kick waits for the rest of the gap.
-        assert len(fake.requests) == 1
-        await _until(lambda: len(fake.requests) == 2)
-        await asyncio.sleep(0.3)
-        # Two kicks gave one read.
-        assert len(fake.requests) == 2
-    finally:
-        await w.stop()
+    w, _ = watcher(fake, first_delay=0, interval=36_000, kick_gap=600)
+    with jump_clock(monkeypatch):
+        w.start()
+        try:
+            await asyncio.sleep(1)
+            assert len(fake.requests) == 1
+            w.kick()
+            w.kick()
+            await asyncio.sleep(400)
+            # The kick waits for the rest of the gap.
+            assert len(fake.requests) == 1
+            await asyncio.sleep(400)
+            assert len(fake.requests) == 2
+            await asyncio.sleep(2000)
+            # Two kicks gave one read.
+            assert len(fake.requests) == 2
+        finally:
+            await w.stop()
 
 
 async def test_a_kick_during_a_read_gives_one_more_read() -> None:
@@ -288,8 +295,8 @@ async def test_a_new_openrouter_key_reads_the_balance_soon(
 
 
 async def _until(check: Any) -> None:
-    """Wait at most 2 s for ``check``: the loop runs in its own task."""
-    for _ in range(200):
+    """Wait for ``check``: the loop runs in its own task."""
+    for _ in polls():
         if check():
             return
         await asyncio.sleep(0.01)

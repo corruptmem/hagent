@@ -2106,6 +2106,7 @@ async def test_a_stopped_turn_keeps_its_goal_outcomes(rig: Rig) -> None:
     _write_goal(rig, agent)
     reply = _judging(_steps(CLAIM), met=False)
     judged = asyncio.Event()
+    asked = asyncio.Event()
     never = asyncio.Event()
 
     async def answer(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
@@ -2113,14 +2114,14 @@ async def test_a_stopped_turn_keeps_its_goal_outcomes(rig: Rig) -> None:
             judged.set()
         elif judged.is_set():
             # The turn request after the rejection waits for the stop.
+            asked.set()
             await never.wait()
         return reply(messages, info)
 
     model_for = rig.runner.parts.model_for
     rig.runner.parts.model_for = lambda *_a, **_k: _streaming(answer)
     first = asyncio.ensure_future(rig.goal_turn(agent))
-    await asyncio.wait_for(judged.wait(), timeout=30)
-    await asyncio.sleep(0.1)
+    await asyncio.wait_for(asked.wait(), timeout=30)
     first.cancel()
     with pytest.raises(asyncio.CancelledError):
         await first

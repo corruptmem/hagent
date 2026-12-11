@@ -45,7 +45,7 @@ from hagent_app.code.waker import (
 from hagent_app.code.wakes import Wake
 from hagent_app.http.errors import ApiError
 from hagent_app.storage import Database
-from helpers.wait import wait_until
+from helpers.wait import WAIT_SECONDS, wait_until
 from test_chat import Env as ChatEnv
 from test_chat import chat_env
 from test_code_conversation import Rig, rig
@@ -265,7 +265,7 @@ async def test_a_message_with_the_same_choice_joins_the_running_turn(
     assert wenv.waker.running(agent.id)
     await wenv.waker.send_chat(agent.id, "inv-2", "two", model=CHOICE)
     starter.ready.set()
-    await asyncio.wait_for(first, 5)
+    await asyncio.wait_for(first, WAIT_SECONDS)
     await wenv.waker.idle()
     [(_, wake, _)] = starter.turns
     assert [m["invocation_id"] for m in wake.chat] == ["inv-1", "inv-2"]
@@ -283,8 +283,8 @@ async def test_a_message_with_another_choice_waits_for_the_next_turn(
     assert wenv.waker.running(agent.id)
     second = await wenv.waker.send_chat(agent.id, "inv-2", "two", model=CHOICE)
     starter.ready.set()
-    await asyncio.wait_for(first, 5)
-    await asyncio.wait_for(second, 5)
+    await asyncio.wait_for(first, WAIT_SECONDS)
+    await asyncio.wait_for(second, WAIT_SECONDS)
     await wenv.waker.idle()
     # The first turn did not take the message with another model.
     assert starter.joined[0] is None
@@ -307,8 +307,8 @@ async def test_a_new_turn_takes_the_choice_of_the_oldest_message(wenv: Env) -> N
     wenv.clock.advance(seconds=1)
     b = await wenv.waker.send_chat(agent.id, "inv-b", "b")
     wenv.starter.gate.set()
-    await asyncio.wait_for(a, 5)
-    await asyncio.wait_for(b, 5)
+    await asyncio.wait_for(a, WAIT_SECONDS)
+    await asyncio.wait_for(b, WAIT_SECONDS)
     await wenv.waker.idle()
     chats = [[m["invocation_id"] for m in t[1].chat] for t in wenv.starter.turns]
     assert chats == [[], ["inv-a"], ["inv-b"]]
@@ -358,7 +358,7 @@ async def test_the_operator_stop_ends_the_turn_and_puts_nothing_back(
     await asyncio.sleep(0)
     assert wenv.waker.running(agent.id)
     assert await wenv.waker.stop_by_operator(agent.id) is None
-    reply = await asyncio.wait_for(future, 5)
+    reply = await asyncio.wait_for(future, WAIT_SECONDS)
     assert (reply.ok, reply.error) == (False, OPERATOR_STOPPED)
     assert (await wenv.pending(agent)).empty()
     assert not wenv.waker.running(agent.id)
@@ -396,9 +396,9 @@ async def test_the_operator_stop_puts_back_a_message_that_joined(wenv: Env) -> N
     assert joined is not None
     assert [m["invocation_id"] for m in joined.chat] == ["inv-2"]
     assert await wenv.waker.stop_by_operator(agent.id) is None
-    reply = await asyncio.wait_for(first, 5)
+    reply = await asyncio.wait_for(first, WAIT_SECONDS)
     assert (reply.ok, reply.error) == (False, OPERATOR_STOPPED)
-    reply = await asyncio.wait_for(second, 5)
+    reply = await asyncio.wait_for(second, WAIT_SECONDS)
     assert (reply.ok, reply.text) == (True, "the answer")
     await wenv.waker.idle()
     assert [[m["invocation_id"] for m in t[1].chat] for t in starter.turns] == [
@@ -421,7 +421,7 @@ async def test_the_operator_stop_does_not_stop_an_ending_turn(wenv: Env) -> None
     assert state.stop is None
     state.ending = False
     wenv.starter.gate.set()
-    reply = await asyncio.wait_for(future, 5)
+    reply = await asyncio.wait_for(future, WAIT_SECONDS)
     assert reply.ok
 
 
@@ -439,7 +439,7 @@ async def test_the_operator_stop_does_not_cancel_a_compaction(wenv: Env) -> None
     assert not state.task.cancelled()
     state.compacting = False
     wenv.starter.gate.set()
-    assert (await asyncio.wait_for(future, 5)).ok
+    assert (await asyncio.wait_for(future, WAIT_SECONDS)).ok
 
 
 async def test_the_stop_route(wenv: Env) -> None:
@@ -482,7 +482,7 @@ async def test_the_stop_route(wenv: Env) -> None:
         state.ending = False
         resp = await client.post(path)
         assert await resp.json() == {"agent_id": agent.id, "stopped": True}
-        reply = await asyncio.wait_for(future, 5)
+        reply = await asyncio.wait_for(future, WAIT_SECONDS)
         assert reply.error == OPERATOR_STOPPED
 
 

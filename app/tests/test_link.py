@@ -53,9 +53,10 @@ from hagent_app.pipeline.turns.runner import user_prompt
 from hagent_app.router import InvocationRequest, RouterComponent
 from hagent_app.tools.stores import StoreError
 from helpers.agents import definition
+from helpers.jump_clock import jump_clock
 from helpers.router import make_router
 from helpers.tools import Harness, harness
-from helpers.wait import wait_until
+from helpers.wait import WAIT_SECONDS, wait_until
 from pydantic_ai.messages import BinaryContent
 from yarl import URL
 
@@ -203,7 +204,7 @@ async def env(tmp_path: Path) -> AsyncIterator[Env]:
 
 
 async def receive(ws: aiohttp.ClientWebSocketResponse) -> dict[str, Any]:
-    msg = await ws.receive_json(timeout=5)
+    msg = await ws.receive_json(timeout=WAIT_SECONDS)
     assert isinstance(msg, dict)
     return msg
 
@@ -432,14 +433,18 @@ async def test_invoke_without_wait_returns_at_once_and_sends_the_result(
     assert result["result"]["status"] == "ok"
 
 
-async def test_timeout_continue_finishes_in_the_background(env: Env) -> None:
+async def test_timeout_continue_finishes_in_the_background(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
     agent = await env.agent()
     env.turns.gated = True
     ws = await env.connect()
     await receive_type(ws, "hello")
-    resp = await command(
-        ws, 1, "invoke", agent_id=agent.id, timeout=0.2, on_timeout="continue"
-    )
+    # The clock jumps to the timeout when the turn runs and waits.
+    with jump_clock(monkeypatch):
+        resp = await command(
+            ws, 1, "invoke", agent_id=agent.id, timeout=10, on_timeout="continue"
+        )
     assert resp["success"] is True
     assert resp["data"]["status"] == "running"
     assert resp["data"]["timed_out"] is True
@@ -449,14 +454,18 @@ async def test_timeout_continue_finishes_in_the_background(env: Env) -> None:
     assert result["result"]["status"] == "ok"
 
 
-async def test_timeout_cancel_stops_the_invocation(env: Env) -> None:
+async def test_timeout_cancel_stops_the_invocation(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
     agent = await env.agent()
     env.turns.gated = True
     ws = await env.connect()
     await receive_type(ws, "hello")
-    resp = await command(
-        ws, 1, "invoke", agent_id=agent.id, timeout=0.2, on_timeout="cancel"
-    )
+    # The clock jumps to the timeout when the turn runs and waits.
+    with jump_clock(monkeypatch):
+        resp = await command(
+            ws, 1, "invoke", agent_id=agent.id, timeout=10, on_timeout="cancel"
+        )
     assert resp["success"] is False
     assert resp["error"]["code"] == "timeout"
     result = await receive_type(ws, "result")
@@ -467,7 +476,10 @@ async def test_timeout_cancel_stops_the_invocation(env: Env) -> None:
 
 @pytest.mark.parametrize(("outputs", "expected"), [([], "running"), (None, "error")])
 async def test_default_on_timeout_depends_on_outputs(
-    env: Env, outputs: list[str] | None, expected: str
+    env: Env,
+    monkeypatch: pytest.MonkeyPatch,
+    outputs: list[str] | None,
+    expected: str,
 ) -> None:
     changes: dict[str, Any] = {}
     if outputs is None:
@@ -476,7 +488,8 @@ async def test_default_on_timeout_depends_on_outputs(
     env.turns.gated = True
     ws = await env.connect()
     await receive_type(ws, "hello")
-    resp = await command(ws, 1, "invoke", agent_id=agent.id, timeout=0.2)
+    with jump_clock(monkeypatch):
+        resp = await command(ws, 1, "invoke", agent_id=agent.id, timeout=10)
     if expected == "running":
         assert resp["data"]["status"] == "running"
     else:

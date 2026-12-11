@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-11 01:33'
-updated_date: '2026-12-11 08:05'
+updated_date: '2026-12-11 10:39'
 labels:
   - tests
 dependencies: []
@@ -38,6 +38,12 @@ Step 2 (branch fast-tests-2, base f7d3a329).
 5. Imports: find out if pydantic_ai or its harness loads anthropic and openai in any case. Measure the start of the app. Keep a later import only if it is worth its cost and does not block the event loop.
 6. Fix the tests that fail under load: hold the gate in the test.
 7. Break the app for each test that does less work. Measure the full check again, next to the base. State what 6, 8 and 12 CPUs give. Update docs/tooling.md and write the report.
+
+Step 3 (branch steady-tests): tests that do not depend on the speed of the host.
+1. Search all test suites for wall limits, fixed sleeps, short polls, short windows and state that a thread or a process releases after the result.
+2. Run the suspect tests on a simulated slow host (a late thread, a late process start, a loop that gets no CPU), with no change to them. A test that fails there is on the list.
+3. Change each test: hold the gate in the test, use a count and not a time, or wait for the end state. Use a higher limit only where the broken app needs minutes or hours.
+4. For each changed test: it passes on the slow host, and it fails with a fault in the app. Write the report.
 <!-- SECTION:PLAN:END -->
 
 ## Implementation Notes
@@ -72,4 +78,6 @@ A later import of anthropic is not in the branch: the model catalogue loads it a
 Correction: the model catalogue does not load anthropic at the start of the app. A test with a real app process showed this. A later import would make the start of the app about 1.1 s shorter. It is still not in the branch: only 3 processes of the suite start the whole app, so the check gains less than 5 s of CPU time, and six modules need a change.
 
 2026-12-11 lead: step 2 merged (5fcc1232) with one more fix of a test that depended on the speed of the host (bbeb029f). Full check PASS in 238 s (app tests 228 s, 6 workers); with the panels of TASK-210.23 and two builders on the host 253 s. The target of 120 s is not met: the builder calculates about 125 s with 12 CPUs of the same speed, and the host has 6 cores. Two options wait for the operator: skip the parts that did not change, or run the check on GitHub. Step 3 (tests that do not depend on the speed of the host) runs.
+
+2026-12-11 builder, step 3 (branch steady-tests): tests that could fail only because the host is slow now hold a gate, use the jump clock, wait for the end state or count the work. 63 app test files, 2 frontend files, the integration and the machine agent changed. The app did not change. No test was removed. Each changed app test passed on a simulated slow host (late threads, late process starts, an event loop with no CPU). 25 faults in a copy of the app: each one made a rewritten test fail. One fault first survived: a limit of 60 s hid a stop that waits for an open stream, because the heartbeat ends the connection after 45 s. The limit is now 25 s. The full suite did not run. The report is build-236c-report.md.
 <!-- SECTION:NOTES:END -->

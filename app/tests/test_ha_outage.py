@@ -37,6 +37,7 @@ from helpers.code import Rig, make_rig
 from helpers.router import make_router
 from helpers.runtime import seed_runtime
 from helpers.tools import harness
+from helpers.wait import WAIT_SECONDS, wait_until
 from test_code_wakes import Env, _make_env
 from test_router import FakeTurns, context
 
@@ -117,6 +118,8 @@ class FakeOutage:
         self.down = down
         self.window = window
         self.masking = True
+        # The invocations that wait for HA now.
+        self.waiting = 0
         self._up = asyncio.Event()
 
     @property
@@ -127,9 +130,13 @@ class FakeOutage:
         return None
 
     async def wait_current(self) -> None:
-        while self.down:
-            self._up.clear()
-            await self._up.wait()
+        self.waiting += 1
+        try:
+            while self.down:
+                self._up.clear()
+                await self._up.wait()
+        finally:
+            self.waiting -= 1
 
     def outage_overlaps(self, start: datetime, end: datetime) -> bool:
         return self.masking and (self.down or self.window)
@@ -209,9 +216,9 @@ async def test_wait_current_returns_at_the_end_of_the_outage() -> None:
     await asyncio.sleep(0.01)
     assert not waiter.done()
     await client.connect()
-    await asyncio.wait_for(waiter, 1)
+    await asyncio.wait_for(waiter, WAIT_SECONDS)
     # A current cache does not wait.
-    await asyncio.wait_for(cache.wait_current(), 1)
+    await asyncio.wait_for(cache.wait_current(), WAIT_SECONDS)
 
 
 # ------------------------------------------------------ the code runtime
@@ -315,8 +322,9 @@ async def test_an_event_waits_for_ha_and_ends_with_the_outage_code(
         assert await _count(rig) == 0
 
         # HA comes back during the wait: the handler runs.
+        monkeypatch.setattr(router_outage, "HA_WAIT_SECONDS", 3600.0)
         handle = await router.submit(InvocationRequest(agent.id, "schedule"))
-        await asyncio.sleep(0.05)
+        await wait_until(lambda: outage.waiting == 1)
         outage.end()
         done = await handle.result()
         assert (done.status, done.path) == ("ok", "code"), done
@@ -324,7 +332,8 @@ async def test_an_event_waits_for_ha_and_ends_with_the_outage_code(
 
         # A call does not wait: a caller waits for it.
         outage.down = True
-        await router.invoke(InvocationRequest(agent.id, "invoke"))
+        async with asyncio.timeout(WAIT_SECONDS):
+            await router.invoke(InvocationRequest(agent.id, "invoke"))
         assert await _count(rig) == 2
     finally:
         await router.stop()
@@ -479,7 +488,7 @@ async def test_a_failed_load_while_connected_retries_and_ends_the_outage() -> No
         client.fail = 2
         await client.connect()
         assert not _current(cache)
-        await asyncio.wait_for(cache.wait_current(), 1)
+        await asyncio.wait_for(cache.wait_current(), WAIT_SECONDS)
         assert _current(cache)
         assert client.loads == 3
     finally:
@@ -515,8 +524,8 @@ async def test_a_stuck_load_expires_the_episode_once(
         warnings = [r for r in caplog.records if r.levelno == logging.WARNING]
         assert len([r for r in warnings if "not current for" in r.message]) == 1
         # The waiting invocations run now.
-        await asyncio.wait_for(waiter, 1)
-        await asyncio.wait_for(cache.wait_current(), 1)
+        await asyncio.wait_for(waiter, WAIT_SECONDS)
+        await asyncio.wait_for(cache.wait_current(), WAIT_SECONDS)
 
         # HA loads again. After the grace time the episode ends, and the
         # next outage hides failures again.
@@ -632,12 +641,12 @@ async def test_a_failed_registry_load_retries_while_connected() -> None:
     registry = HARegistry(client)  # type: ignore[arg-type]
     await registry.start()
     try:
-        await asyncio.wait_for(registry.wait_loaded(), 1)
+        await asyncio.wait_for(registry.wait_loaded(), WAIT_SECONDS)
         assert registry.synced
         # A registry event while HA is up keeps ``synced``.
         registry._on_event({})
         assert registry.synced
-        await asyncio.wait_for(registry.wait_loaded(), 1)
+        await asyncio.wait_for(registry.wait_loaded(), WAIT_SECONDS)
         await client.disconnect()
         assert not registry.synced
     finally:
@@ -660,7 +669,7 @@ async def test_an_expired_episode_runs_the_handler_at_once(
     try:
         result = await asyncio.wait_for(
             router.invoke(InvocationRequest(agent.id, "event", data={"fail": True})),
-            5,
+            WAIT_SECONDS,
         )
         assert result.fallback_reason == "code_failed"
         assert await _count(rig) == 1
@@ -681,9 +690,9 @@ async def test_an_app_stop_cancels_a_waiting_invocation_at_once(
     router.code = rig.runtime
     await router.start(_router_ctx(rig, outage))
     handle = await router.submit(InvocationRequest(agent.id, "event"))
-    await asyncio.sleep(0.05)
-    await asyncio.wait_for(router.stop(), 2)
-    result = await asyncio.wait_for(handle.result(), 1)
+    await wait_until(lambda: outage.waiting == 1)
+    await asyncio.wait_for(router.stop(), WAIT_SECONDS)
+    result = await asyncio.wait_for(handle.result(), WAIT_SECONDS)
     assert result.fallback_reason == "app_stopped"
     assert await _count(rig) == 0
 
@@ -783,7 +792,8 @@ async def test_a_stuck_first_load_at_app_start_expires() -> None:
     try:
         client.fail = 1_000_000
         await client.connect()
-        await asyncio.sleep(0.05)
+        # The load at the connect failed, and a retry too.
+        await wait_until(lambda: client.loads >= 2)
         assert _masking(cache)
         clock.advance(minutes=16)
         assert not _masking(cache)
@@ -798,10 +808,12 @@ class GateClient(FakeClient):
     def __init__(self) -> None:
         super().__init__()
         self.state_gate: asyncio.Event | None = None
+        self.gated = False
         self.cmd_fail = 0
 
     async def get_states(self) -> list[dict[str, Any]]:
         if self.state_gate is not None:
+            self.gated = True
             await self.state_gate.wait()
         return await super().get_states()
 
@@ -833,23 +845,22 @@ async def test_an_old_registry_failure_is_not_a_stuck_load_later(
     cache.attach_registry(registry)
     try:
         await client.connect()
-        await asyncio.wait_for(registry.wait_loaded(), 1)
+        await asyncio.wait_for(registry.wait_loaded(), WAIT_SECONDS)
         assert cache.current
         client.cmd_fail = 1_000
         registry._on_event({})
-        await asyncio.sleep(0.005)
-        assert _load_failed(registry)
+        await wait_until(lambda: _load_failed(registry))
         await client.disconnect()
         assert not _load_failed(registry)
         clock.advance(minutes=40)
         client.cmd_fail = 0
         client.state_gate = asyncio.Event()
         connecting = asyncio.create_task(client.connect())
-        await asyncio.sleep(0.01)
+        await wait_until(lambda: client.gated)
         assert cache.masking
         client.state_gate.set()
         await connecting
-        await asyncio.wait_for(registry.wait_loaded(), 1)
+        await asyncio.wait_for(registry.wait_loaded(), WAIT_SECONDS)
         clock.advance(minutes=20)
         await client.disconnect()
         await client.connect()

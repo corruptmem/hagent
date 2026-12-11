@@ -574,7 +574,7 @@ async def test_n1_scratch_runs_of_one_agent_do_not_overlap(tmp_path: Path) -> No
     with pytest.raises(asyncio.CancelledError):
         await long
     # The removal of the folder of the cancelled run runs shielded.
-    await wait_until(lambda: list(root.iterdir()) == [], limit=10)
+    await wait_until(lambda: list(root.iterdir()) == [])
 
 
 async def test_l1_a_cancelled_run_waits_and_removes_its_folder(
@@ -593,12 +593,12 @@ async def test_l1_a_cancelled_run_waits_and_removes_its_folder(
     def started() -> bool:
         return root.exists() and any((p / "started").exists() for p in root.iterdir())
 
-    await wait_until(started, limit=10)
+    await wait_until(started)
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
         await task
     # The removal runs shielded; give it its retry time.
-    await wait_until(lambda: list(root.iterdir()) == [], limit=5)
+    await wait_until(lambda: list(root.iterdir()) == [])
 
 
 def test_l1_the_timer_removes_only_old_scratch_folders(tmp_path: Path) -> None:
@@ -627,7 +627,7 @@ async def test_l1_the_component_sweeps_scratch_folders_on_a_timer(
     component = SandboxComponent()
     component.sweep_seconds = 0.01
     sweeper = asyncio.create_task(component._sweep(sandbox))
-    await wait_until(lambda: len(calls) >= 2, limit=5)
+    await wait_until(lambda: len(calls) >= 2)
     sweeper.cancel()
     with pytest.raises(asyncio.CancelledError):
         await sweeper

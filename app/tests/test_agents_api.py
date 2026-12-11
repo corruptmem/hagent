@@ -20,6 +20,7 @@ from hagent_app.providers.catalogue import ModelCatalogue
 from hagent_app.providers.prices import PriceTable
 from helpers.agents import definition
 from helpers.fake_ha import FakeHA
+from helpers.wait import WAIT_SECONDS
 
 
 @dataclass
@@ -548,10 +549,10 @@ async def test_delete_store_that_others_attach(api: Api) -> None:
 
 async def test_events_websocket(api: Api) -> None:
     async with api.session.ws_connect(api.base + "/api/events") as ws:
-        ready = await ws.receive_json(timeout=10)
+        ready = await ws.receive_json(timeout=WAIT_SECONDS)
         assert ready["action"] == "ready"
         agent = await api.create()
-        event = await ws.receive_json(timeout=10)
+        event = await ws.receive_json(timeout=WAIT_SECONDS)
         assert event == {
             "topic": "agents",
             "action": "created",
@@ -559,7 +560,7 @@ async def test_events_websocket(api: Api) -> None:
             "data": {"version": 1, "enabled": True},
         }
         await api.put(agent, budget__daily_usd=3)
-        event = await ws.receive_json(timeout=10)
+        event = await ws.receive_json(timeout=WAIT_SECONDS)
         assert event["action"] == "updated"
         assert event["data"]["version"] == 2
 

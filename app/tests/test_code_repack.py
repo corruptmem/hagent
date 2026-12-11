@@ -49,6 +49,8 @@ from hagent_app.repos.git import (
 from hagent_app.settings import SettingsComponent
 from helpers.agents import definition
 from helpers.fake_ha import FakeHA
+from helpers.jump_clock import jump_clock
+from helpers.wait import WAIT_SECONDS, polls, wait_until
 
 GIT = shutil.which("git") or "git"
 pytestmark = pytest.mark.skipif(shutil.which("git") is None, reason="needs git")
@@ -284,22 +286,24 @@ async def test_the_agent_repository_never_drops_an_object(rig: Rig) -> None:
 
 
 async def test_repack_time_limit_kills_the_whole_process_group(
-    tmp_path: Path,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     pid_file = tmp_path / "child"
     fake = tmp_path / "fake-git"
-    fake.write_text(f"#!/bin/sh\nsleep 60 &\necho $! > {pid_file}\nwait\n")
+    fake.write_text(f"#!/bin/sh\nsleep 3600 &\necho $! > {pid_file}\nwait\n")
     fake.chmod(0o700)
     for name in ("git", "tree", "home"):
         (tmp_path / name).mkdir()
     git = Git(tmp_path / "git", tmp_path / "tree", tmp_path / "home", git=str(fake))
 
-    with pytest.raises(GitError) as info:
-        await git.repack(seconds=0.5)
+    repack = asyncio.create_task(git.repack(seconds=600))
+    await wait_until(lambda: pid_file.exists() and pid_file.read_text().endswith("\n"))
+    with jump_clock(monkeypatch), pytest.raises(GitError) as info:
+        await repack
 
     assert info.value.code == "git_timeout"
     child = int(pid_file.read_text())
-    for _ in range(100):
+    for _ in polls():
         if not _alive(child):
             break
         await asyncio.sleep(0.05)
@@ -439,7 +443,7 @@ async def test_timer_goes_on_after_a_failed_pass(
     # Start a timer with the short tick; the stop of the app cancels it.
     await rig.repos.stop_timer()
     rig.repos.start_timer()
-    await asyncio.wait_for(second.wait(), 5)
+    await asyncio.wait_for(second.wait(), WAIT_SECONDS)
     assert "the maintenance pass of the repositories failed" in caplog.text
 
 

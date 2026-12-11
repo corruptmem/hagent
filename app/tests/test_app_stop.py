@@ -11,6 +11,7 @@ import asyncio
 import json
 import logging
 import os
+import re
 import signal
 import subprocess
 import sys
@@ -26,10 +27,22 @@ from hagent_app.config import Config
 from hagent_app.http import HttpServer
 from hagent_app.link import LINK_PATH, LinkComponent
 from helpers.fake_ha import FakeHA
+from helpers.jump_clock import jump_clock
+from helpers.wait import HANG_SECONDS, WAIT_SECONDS
 
-# The app must stop well inside this time (``STOP_SECONDS`` of the app is
-# the budget; this bound leaves room for a slow test host).
-STOP_BOUND_SECONDS = 8.0
+# The app must wait less than this time in its stop. It is below the limit of
+# one component (``COMPONENT_STOP_SECONDS``, 5 s): no component may reach its
+# limit. The jump clock counts only the waits, not the work.
+STOP_BOUND_SECONDS = 4.0
+
+# Starts the app as ``python -m hagent_app`` does, but with no time limits
+# for its stop: a stop that waits for an open connection never ends then.
+APP_WITHOUT_LIMITS = """
+import runpy
+from hagent_app import app
+app.STOP_SECONDS = app.COMPONENT_STOP_SECONDS = 3600.0
+runpy.run_module("hagent_app", run_name="__main__", alter_sys=True)
+"""
 
 
 def _component[T](components: list[Any], cls: type[T]) -> T:
@@ -47,7 +60,7 @@ def _config(fake_ha: FakeHA, data_dir: Path) -> Config:
 
 
 async def test_stop_with_open_link_and_event_stream_is_fast(
-    fake_ha: FakeHA, tmp_path: Path
+    fake_ha: FakeHA, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     components = default_components()
     app = App(_config(fake_ha, tmp_path / "data"), components)
@@ -60,12 +73,11 @@ async def test_stop_with_open_link_and_event_stream_is_fast(
             base + LINK_PATH, headers={"Authorization": f"Bearer {link.secret}"}
         )
         events = await session.ws_connect(base + "/api/events")
-        started = time.monotonic()
-        await app.stop()
-        took = time.monotonic() - started
+        with jump_clock(monkeypatch) as waited:
+            await app.stop()
         await ws.close()
         await events.close()
-    assert took < STOP_BOUND_SECONDS, f"the stop took {took:.1f} s"
+    assert waited() < STOP_BOUND_SECONDS, f"the stop waited {waited():.1f} s"
 
 
 async def _read_until(
@@ -102,8 +114,8 @@ async def test_sigterm_ends_the_process_with_exit_code_0_in_time(
     }
     proc = await asyncio.create_subprocess_exec(
         sys.executable,
-        "-m",
-        "hagent_app",
+        "-c",
+        APP_WITHOUT_LIMITS,
         env=env,
         stdout=asyncio.subprocess.DEVNULL,
         stderr=asyncio.subprocess.PIPE,
@@ -112,25 +124,25 @@ async def test_sigterm_ends_the_process_with_exit_code_0_in_time(
     lines: list[str] = []
     try:
         line = await asyncio.wait_for(
-            _read_until(proc.stderr, "HTTP server listens on port", lines), 60
+            _read_until(proc.stderr, "HTTP server listens on port", lines),
+            HANG_SECONDS,
         )
         port = int(line.rsplit(" ", 1)[1])
         async with aiohttp.ClientSession() as session:
             events = await session.ws_connect(f"http://127.0.0.1:{port}/api/events")
-            started = time.monotonic()
             proc.send_signal(signal.SIGTERM)
+            # The heartbeat of the server ends a silent connection after 45 s.
+            # A longer limit would hide a stop that waits for the stream.
             await asyncio.wait_for(
-                _read_until(proc.stderr, "hagent stopped in", lines), 30
+                _read_until(proc.stderr, "hagent stopped in", lines), WAIT_SECONDS
             )
-            code = await asyncio.wait_for(proc.wait(), 30)
-            took = time.monotonic() - started
+            code = await asyncio.wait_for(proc.wait(), WAIT_SECONDS)
             await events.close()
     finally:
         if proc.returncode is None:
             proc.kill()
             await proc.wait()
     assert code == 0, "".join(lines)[-3000:]
-    assert took < STOP_BOUND_SECONDS, f"the stop took {took:.1f} s"
     # No backup ran: the stop makes no snapshot.
     assert not (data / "backup" / "hagent.db.snapshot").exists()
 
@@ -141,17 +153,15 @@ def test_the_watchdog_ends_a_process_that_does_not_exit(tmp_path: Path) -> None:
     script = (
         "import threading, time\n"
         "from hagent_app.__main__ import _Watchdog\n"
-        "threading.Thread(target=time.sleep, args=(60,)).start()\n"
+        "threading.Thread(target=time.sleep, args=(3600,)).start()\n"
         "dog = _Watchdog(0.5)\n"
         "dog.stopped = True\n"
         "dog.arm()\n"
     )
-    started = time.monotonic()
     done = subprocess.run(  # noqa: S603 - a fixed test script
-        [sys.executable, "-c", script], check=False, timeout=30, cwd=tmp_path
+        [sys.executable, "-c", script], check=False, timeout=HANG_SECONDS, cwd=tmp_path
     )
     assert done.returncode == 0
-    assert time.monotonic() - started < 10
 
 
 class _Hangs:
@@ -173,13 +183,12 @@ async def test_a_component_that_does_not_stop_is_left_behind(
     config = _config(fake_ha, tmp_path / "data")
     app = App(config, [_Hangs()])
     await app.start()
-    started = time.monotonic()
     with caplog.at_level(logging.INFO, logger="hagent_app.app"):
-        await app.stop()
-    assert time.monotonic() - started < 2
+        async with asyncio.timeout(WAIT_SECONDS):
+            await app.stop()
     assert app.ctx is None
     assert "component hangs did not stop in 0.2 s" in caplog.text
-    assert "slow: hangs 0.2 s" in caplog.text
+    assert re.search(r"slow: hangs \d+\.\d s", caplog.text)
     # The database closed: its WAL went into the file.
     wal = Path(f"{config.database_path}-wal")
     assert await asyncio.to_thread(lambda: not wal.exists() or not wal.stat().st_size)
@@ -218,7 +227,7 @@ class _Never:
 
 
 async def test_a_stop_signal_during_the_start_keeps_to_the_budget(
-    fake_ha: FakeHA, tmp_path: Path
+    fake_ha: FakeHA, tmp_path: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
     """The start ends after the component that starts at the signal, and
     the stop budget counts from the signal, not from the stop start."""
@@ -229,8 +238,10 @@ async def test_a_stop_signal_during_the_start_keeps_to_the_budget(
         [_StartsSlowly(holder, stop), _Never()],
     )
     holder.append(app)
-    started = time.monotonic()
-    await app.run(stop)
-    assert time.monotonic() - started < 2
+    async with asyncio.timeout(WAIT_SECONDS):
+        await app.run(stop)
+    # 0.1 s is what the signal left of the budget. A budget from the stop
+    # start gives the component 5 s.
+    assert "component slow did not stop in 0.1 s" in caplog.text
     assert not _Never.started
     assert app.ctx is None

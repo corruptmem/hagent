@@ -36,6 +36,7 @@ from helpers.fake_providers import (
     OPENROUTER_KEY,
 )
 from helpers.providers_env import ProvidersEnv
+from helpers.wait import WAIT_SECONDS, polls
 from pydantic_ai import Agent
 from pydantic_ai.models.openai import OpenAIChatModel
 from pydantic_ai.providers.openai import OpenAIProvider
@@ -496,8 +497,8 @@ async def test_a_machine_that_closes_a_stream_closes_the_upstream_stream(
         )
         assert await response.content.readuntil(b"\n\n") == first
         response.close()
-    await asyncio.wait_for(closed.wait(), 5)
-    for _ in range(200):
+    await asyncio.wait_for(closed.wait(), WAIT_SECONDS)
+    for _ in polls():
         rows = await env.rows()
         if rows:
             break

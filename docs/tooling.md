@@ -163,17 +163,34 @@ The app keeps the import at its start, for these reasons:
 
 Rules for a fast test:
 
-- Wait for an event, not for a fixed time. For a long limit, use the
-  virtual clock of `app/tests/helpers/jump_clock.py`.
+- Wait for an event, not for a fixed time: `wait_until` of
+  `app/tests/helpers/wait.py`. Use `polls()` for a poll loop that awaits. A
+  count of tries is a short time limit.
+- For a long limit of the app, use the virtual clock of
+  `app/tests/helpers/jump_clock.py`. It gives the seconds that the app
+  waited. It does not know another process: there, let only the one call that
+  must reach the limit have a short limit.
+- To test that something is *not yet* done, hold it. Use a gate (an event or
+  a file) that only the test opens. Do not use a sleep.
+- After an end, wait until a thread, a task or a process is gone. It can
+  release its data a moment later.
 - Do not assert a share of time or a count that depends on the load of the
   host.
+- To test a cost, count the work: the calls, the bytes or the SQL
+  statements. To test that work leaves the event loop free, compare the
+  thread. Where no count is possible (the frontend render), use the CPU time.
 - Set a large limit of the app (for example a commit count) to a small
   value in the test.
 - Share only data that no test changes. `app/tests/conftest.py` shares the
   migrated database, the model catalogue and the tool schemas.
-- Do not limit a step to a few seconds of wall time. Check the bound itself
-  (`check_step_budget` of `app/tests/helpers/wait.py`), or use a limit that
-  is far from both the good and the broken case (`HANG_SECONDS`).
+- Do not limit a step to a few seconds of wall time. Two limits exist in
+  `app/tests/helpers/wait.py`. `WAIT_SECONDS` (25 s) is for an event that
+  comes at once. It is below the timers of 30 s of the app, because such a
+  timer can do the work of a lost event. `HANG_SECONDS` (60 s) is for a step
+  that takes minutes or hours when the app is broken. Make that case long:
+  for example `sleep 3600` and not `sleep 30`.
+- For a check with a step budget, check the budget itself
+  (`check_step_budget` of `app/tests/helpers/wait.py`).
 - The reference store of the app holds short documents in the tests. A test
   that needs the full text adds its module to `_FULL_REFERENCE` in
   `app/tests/conftest.py`.

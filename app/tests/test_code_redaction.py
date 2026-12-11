@@ -17,14 +17,14 @@ from __future__ import annotations
 
 import json
 import subprocess
-import time
+from collections import Counter
 from collections.abc import AsyncIterator, Iterable
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
-from hagent_app.code import step_log
+from hagent_app.code import redaction, step_log
 from hagent_app.code.compaction_steps import STEPS_FILE, CompactionSteps
 from hagent_app.code.history import history_store
 from hagent_app.code.redaction import (
@@ -353,32 +353,55 @@ async def test_a_secret_in_a_large_result_never_reaches_a_brain_commit(
 # ------------------------------------------------------------ the cost
 
 
-def test_the_redaction_of_a_large_result_is_fast() -> None:
+@pytest.fixture
+def costs(monkeypatch: pytest.MonkeyPatch) -> Counter[str]:
+    """The calls that cost time: the forms of the secrets, the JSON text of a
+    value (one for the fast path), and the walk over each part of a value."""
+    counts: Counter[str] = Counter()
+
+    def count(owner: Any, name: str) -> None:
+        real = getattr(owner, name)
+
+        def counted(*args: Any, **kwargs: Any) -> Any:
+            counts[name] += 1
+            return real(*args, **kwargs)
+
+        monkeypatch.setattr(owner, name, counted)
+
+    count(redaction, "secret_forms")
+    count(redaction, "redact")
+    count(json, "dumps")
+    return counts
+
+
+def test_the_redaction_of_a_large_result_is_fast(costs: Counter[str]) -> None:
     """The redaction of a record of 256 KiB with four secrets: the fast
-    path (no secret in it) and the walk (one secret in it). The bound is
-    loose: it catches a slow path, not a slow machine."""
+    path (no secret in it) and the walk (one secret in it). The test counts
+    the work, so the speed of the machine does not change the result."""
     redactor = SecretRedactor(
         lambda: [SECRET, ROTATED, "a" * 40 + "b", "link-secret-" + "c" * 52]
     )
     clean = dict(_record("x" * BIG))
     dirty = dict(_record(_big_result()))
     redactor.forms()
+    costs.clear()
     runs = 20
-    start = time.perf_counter()
     for _ in range(runs):
         redactor.value(clean)
-    fast = (time.perf_counter() - start) / runs
-    start = time.perf_counter()
+    # The fast path: one JSON text, no walk, and the forms from the cache.
+    assert costs == {"dumps": runs}
+    costs.clear()
     for _ in range(runs):
         redactor.value(dirty)
-    walk = (time.perf_counter() - start) / runs
+    # The walk visits the record, its keys and its values once.
+    assert costs == {"dumps": runs, "redact": runs * (1 + 2 * len(dirty))}
     assert redact(dirty, redactor.forms())["content"].count(REDACTED) == 2
-    assert fast < 0.05
-    assert walk < 0.05
 
 
 @pytest.mark.parametrize("size", [4 * 1024 * 1024])
-def test_the_redaction_of_a_large_snapshot_is_fast(size: int) -> None:
+def test_the_redaction_of_a_large_snapshot_is_fast(
+    size: int, costs: Counter[str]
+) -> None:
     """A snapshot of 4 MiB in 2,000 messages, with no secret: the store
     checks it at each save."""
     redactor = SecretRedactor(lambda: [SECRET, ROTATED])
@@ -388,6 +411,6 @@ def test_the_redaction_of_a_large_snapshot_is_fast(size: int) -> None:
         for _ in range(2000)
     ]
     redactor.forms()
-    start = time.perf_counter()
+    costs.clear()
     assert redactor.value(messages) is messages
-    assert time.perf_counter() - start < 0.5
+    assert costs == {"dumps": 1}

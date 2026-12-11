@@ -29,7 +29,7 @@ from hagent_app.router.config import RouterConfig
 from hagent_app.router.models import InvocationRequest
 from hagent_app.storage import Database
 from helpers.router import make_router
-from helpers.wait import wait_until
+from helpers.wait import WAIT_SECONDS, polls, wait_until
 from test_code_chat import ChatCode, _chat_request, _ctx
 from test_code_wakes import Env, _make_env
 from test_operator_turns import _bind, _spend
@@ -83,7 +83,7 @@ async def _leave_running(env: Env, agent: Agent, ident: str) -> None:
 
 async def _ended(env: Env, ident: str) -> bool:
     """Wait up to 5 s for the router row ``ident`` to end ``ok``."""
-    for _ in range(500):
+    for _ in polls():
         row = await env.db.run(lambda c: router_store.get(c, ident))
         if row is not None and row["status"] == "ok":
             return True
@@ -123,7 +123,7 @@ async def test_a_held_message_does_not_block_a_flagged_message(henv: Env) -> Non
         later = await router.submit(_chat_request(agent, "no flag either"))
         await wait_until(lambda: env.waker.chat_state(later.invocation_id) is not None)
         flagged = await router.submit(_flagged(agent, "a person asks"))
-        result = await asyncio.wait_for(flagged.result(), 5)
+        result = await asyncio.wait_for(flagged.result(), WAIT_SECONDS)
         assert (result.status, result.path) == ("ok", "conversation")
         await env.waker.idle()
         # AC1: one operator turn with only the flagged message.
@@ -151,7 +151,7 @@ async def test_a_held_message_does_not_block_a_flagged_message(henv: Env) -> Non
         [(_, wake, _)] = await env.turn()
         assert [m["invocation_id"] for m in wake.chat] == [old, later.invocation_id]
         assert starter.operators[-1] is None
-        later_result = await asyncio.wait_for(later.result(), 5)
+        later_result = await asyncio.wait_for(later.result(), WAIT_SECONDS)
         assert later_result.result == "now I can answer both"
         assert await _ended(env, old)
     finally:
@@ -240,8 +240,8 @@ async def test_a_free_budget_keeps_one_chat_message_at_a_time(henv: Env) -> None
         assert _waiting(router, agent) == [second.invocation_id]
         assert env.waker.chat_state(second.invocation_id) is None
         env.starter.gate.set()
-        await asyncio.wait_for(first.result(), 5)
-        await asyncio.wait_for(second.result(), 5)
+        await asyncio.wait_for(first.result(), WAIT_SECONDS)
+        await asyncio.wait_for(second.result(), WAIT_SECONDS)
     finally:
         await router.stop()
     assert [[m["invocation_id"] for m in w.chat] for _, w, _ in env.starter.turns] == [
@@ -291,7 +291,7 @@ async def test_held_messages_still_count_toward_the_chat_queue(henv: Env) -> Non
             handles.append(await router.submit(_flagged(agent, f"message {n}")))
             await _held(env, handles[-1].invocation_id)
         refused = await router.submit(_flagged(agent, "one too many"))
-        result = await asyncio.wait_for(refused.result(), 5)
+        result = await asyncio.wait_for(refused.result(), WAIT_SECONDS)
         assert (result.status, result.error_code) == ("error", "queue_full")
         assert env.starter.turns == []
         pending = await env.pending(agent)
@@ -351,8 +351,8 @@ async def test_a_turn_that_takes_a_held_message_holds_the_chat_queue(
         # The real runner calls ``deliver`` before each model request.
         assert await env.waker.deliver(agent.id, turn_id) is None
         starter.gate.set()
-        await asyncio.wait_for(a.result(), 5)
-        await asyncio.wait_for(c.result(), 5)
+        await asyncio.wait_for(a.result(), WAIT_SECONDS)
+        await asyncio.wait_for(c.result(), WAIT_SECONDS)
     finally:
         await router.stop()
     assert [[m["invocation_id"] for m in w.chat] for _, w, _ in starter.turns] == [
@@ -390,7 +390,7 @@ async def test_a_budget_stop_after_a_hold_frees_the_chat_queue_again(
         await _held(env, a.invocation_id)
         starter.gate = None
         flagged = await router.submit(_flagged(agent, "a person asks"))
-        result = await asyncio.wait_for(flagged.result(), 5)
+        result = await asyncio.wait_for(flagged.result(), WAIT_SECONDS)
         assert (result.status, result.path) == ("ok", "conversation")
         assert not a.done()
     finally:
@@ -453,10 +453,10 @@ async def test_held_unflagged_messages_do_not_refuse_a_flagged_message(
             handle = await router.submit(_chat_request(agent, f"message {n}"))
             await _held(env, handle.invocation_id)
         refused = await router.submit(_chat_request(agent, "one too many"))
-        result = await asyncio.wait_for(refused.result(), 5)
+        result = await asyncio.wait_for(refused.result(), WAIT_SECONDS)
         assert (result.status, result.error_code) == ("error", "queue_full")
         flagged = await router.submit(_flagged(agent, "a person asks"))
-        result = await asyncio.wait_for(flagged.result(), 5)
+        result = await asyncio.wait_for(flagged.result(), WAIT_SECONDS)
         assert (result.status, result.path) == ("ok", "conversation")
     finally:
         await router.stop()

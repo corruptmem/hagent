@@ -37,7 +37,7 @@ from homeassistant.exceptions import (
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
 
-from .conftest import FakeApp, agent, messages, setup_entry, wait_for
+from .conftest import WAIT_SECONDS, FakeApp, agent, messages, setup_entry, wait_for
 
 AGENT = "agent-1"
 
@@ -440,7 +440,7 @@ async def test_ai_task_checks_each_caller_in_concurrent_calls(
     other = call(Context(user_id=user.id))
     # The admin call stays open in the app while the other call runs.
     # wait_for() cannot be used here: it waits for all HA tasks.
-    async with asyncio.timeout(5):
+    async with asyncio.timeout(WAIT_SECONDS):
         await started.wait()
         with pytest.raises(Unauthorized):
             await other
@@ -570,7 +570,7 @@ async def test_invoke_fails_at_once_when_the_link_drops(
 
     async def hang(cmd: dict[str, Any]) -> dict[str, Any]:
         started.set()
-        await asyncio.sleep(60)
+        await asyncio.sleep(3600)
         return messages()["invoke_response"]
 
     fake_app.handlers["invoke"] = hang
@@ -586,7 +586,7 @@ async def test_invoke_fails_at_once_when_the_link_drops(
     )
     await started.wait()
     await fake_app.drop()
-    async with asyncio.timeout(5):
+    async with asyncio.timeout(WAIT_SECONDS):
         with pytest.raises(HomeAssistantError, match="unreachable"):
             await call
 
@@ -782,7 +782,7 @@ def test_attachment_must_be_a_regular_file(tmp_path: Path) -> None:
     with concurrent.futures.ThreadPoolExecutor(1) as pool:
         future = pool.submit(read_attachments, [item])
         try:
-            error = future.exception(timeout=5)
+            error = future.exception(timeout=WAIT_SECONDS)
         except TimeoutError:
             # open() blocks on the FIFO. A writer releases it, so the test
             # fails and does not hang.

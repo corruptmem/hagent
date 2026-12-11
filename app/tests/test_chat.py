@@ -41,7 +41,7 @@ from hagent_app.tools import StateView
 from helpers.fake_ha import FakeHA
 from helpers.router import make_router, pipeline_of
 from helpers.tools import Harness, harness
-from helpers.wait import wait_until
+from helpers.wait import WAIT_SECONDS, polls, wait_until
 from pydantic_ai.messages import ModelMessage, ModelResponse
 from pydantic_ai.models.function import AgentInfo, FunctionModel
 from test_turns import TWO_MODELS, Call, Models, Script, text, tool
@@ -203,7 +203,7 @@ class Env:
                 return True
             return False
 
-        for _ in range(300):
+        for _ in polls():
             if await ready():
                 return found
             await asyncio.sleep(0.02)
@@ -507,7 +507,7 @@ def test_chat_invocation_needs_a_conversation() -> None:
 
 
 async def _finished(env: Env, invocation_id: str) -> dict[str, Any]:
-    for _ in range(200):
+    for _ in polls():
         row = await env.router.get(invocation_id)
         if row is not None and row["status"] not in {"queued", "running"}:
             return row
@@ -600,7 +600,7 @@ async def test_review_now_waits_for_a_busy_single_agent(env: Env) -> None:
     assert status == 202, body
     await handle.result()
     row = None
-    for _ in range(200):
+    for _ in polls():
         row = await env.router.get(body["invocation_id"])
         if row is not None and row["status"] == "ok":
             break
@@ -759,7 +759,7 @@ async def test_a_router_job_never_inherits_the_operator_value(env: Env) -> None:
         )
     finally:
         current_operator.reset(token)
-    result = await asyncio.wait_for(handle.result(), 10)
+    result = await asyncio.wait_for(handle.result(), WAIT_SECONDS)
     assert result.status == "ok", result
     assert seen == [None]
 

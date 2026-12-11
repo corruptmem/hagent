@@ -89,6 +89,7 @@ from hagent_app.tools.tree_tools import CURRENT, TREE_TOOLS, HarnessCall
 from helpers.code import INTERPRETER, PLAIN_CAPABILITIES, make_rig
 from helpers.sandbox import open_to_others
 from helpers.tools import Harness, harness
+from helpers.wait import polls
 from pydantic_ai.messages import (
     ModelMessage,
     ModelRequest,
@@ -1153,7 +1154,7 @@ async def test_all_processes_of_a_command_end_with_it(tmp_path: Path) -> None:
         with pytest.raises(WorkspaceTimeoutError):
             await runner.command(agent, script, invocation_id="t", timeout=2)
         left: list[str] = []
-        for _ in range(20):
+        for _ in polls():
             left = _processes_with(marker)
             if not left:
                 break
@@ -1471,7 +1472,7 @@ async def test_as_root_a_process_flood_stops_at_the_process_limit(
             "import os, time\n"
             "for _ in range(200):\n"
             "    if os.fork() == 0:\n"
-            "        time.sleep(2)\n"
+            "        time.sleep(60)\n"
             "        os._exit(0)\n"
             "EOF\n"
         )

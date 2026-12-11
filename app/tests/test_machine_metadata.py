@@ -39,7 +39,7 @@ from hagent_app.skills import store as skill_store
 from hagent_app.skills.format import compose_skill
 from hagent_app.skills.service import SkillLibrary
 from hagent_app.skills.store import SkillSource
-from helpers.wait import wait_until
+from helpers.wait import HANG_SECONDS, WAIT_SECONDS, wait_until
 from test_machine_harness import Env, _env, _status
 
 NAMES = [
@@ -400,7 +400,7 @@ async def test_a_long_operation_of_one_machine_does_not_hold_the_others(
 
     await _idle(env)
     async with env.machine._agent_lock(busy.id):
-        async with asyncio.timeout(5):
+        async with asyncio.timeout(WAIT_SECONDS):
             await env.machine.check_metadata()
         assert (state(busy), state(other)) == ("missing", "ok")
     await _check(env)
@@ -450,7 +450,7 @@ async def test_a_cancel_during_a_write_never_puts_an_old_set_back(
     def held(folder: Path, name: str, target: str) -> None:
         if name == metadata.CURRENT and not entered.is_set():
             entered.set()
-            go.wait(20)
+            go.wait(HANG_SECONDS)
         link(folder, name, target)
 
     monkeypatch.setattr(metadata, "_link", held)
@@ -485,7 +485,7 @@ async def test_a_cancel_during_a_clean_waits_for_its_end(
 
     def held(_: Path) -> None:
         entered.set()
-        go.wait(20)
+        go.wait(HANG_SECONDS)
 
     monkeypatch.setattr(metadata, "_clean", held)
     task = asyncio.create_task(env.machine.ensure(agent.id))

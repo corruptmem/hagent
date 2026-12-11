@@ -54,7 +54,7 @@ from hagent_app.storage import Database
 from hagent_app.tools.base import StateView
 from hagent_app.tools.executor import ToolExecutor
 from helpers.router import make_router
-from helpers.wait import wait_until
+from helpers.wait import HANG_SECONDS, WAIT_SECONDS, polls, wait_until
 from pydantic_ai.messages import ModelRequest, UserPromptPart
 from test_code_calls import TURN_ON
 from test_code_conversation import (
@@ -95,7 +95,7 @@ async def test_a_chat_message_starts_a_turn_and_its_ticket_gets_the_reply(
     agent = await wenv.agent()
     wenv.starter.outcome = TurnOutcome(reply="the reply")
     future = await _ticket(wenv, agent, "inv-1", "what do you do?")
-    reply = await asyncio.wait_for(future, 5)
+    reply = await asyncio.wait_for(future, WAIT_SECONDS)
     assert reply == ChatReply(True, text="the reply", turn_id=1)
     [(_, wake, _)] = wenv.starter.turns
     assert wake.kinds() == ["chat"]
@@ -117,7 +117,7 @@ async def test_a_chat_message_waits_while_another_turn_runs(wenv: Env) -> None:
     assert state is not None and state["state"] == "pending"
     assert "a turn of the agent runs" in (state["reason"] or "")
     wenv.starter.gate.set()
-    reply = await asyncio.wait_for(future, 5)
+    reply = await asyncio.wait_for(future, WAIT_SECONDS)
     assert reply.ok and reply.turn_id == 2
     assert [t[1].kinds() for t in wenv.starter.turns] == [
         ["trigger"],
@@ -152,7 +152,7 @@ async def test_a_spent_budget_keeps_the_chat_message_pending(tmp_path: Path) -> 
         ]
         left[0] = Decimal("0.2")
         await env.turn()
-        assert (await asyncio.wait_for(future, 5)).ok
+        assert (await asyncio.wait_for(future, WAIT_SECONDS)).ok
     finally:
         await env.waker.close()
         await db.close()
@@ -173,7 +173,7 @@ async def test_a_failed_turn_reopens_the_ticket_until_the_app_drops_it(
     for _ in range(MAX_REQUEUES):
         wenv.clock.advance(seconds=30)
         await wenv.turn()
-    reply = await asyncio.wait_for(future, 5)
+    reply = await asyncio.wait_for(future, WAIT_SECONDS)
     assert not reply.ok
     assert "dropped" in (reply.error or "")
 
@@ -192,7 +192,7 @@ async def test_a_second_send_of_the_same_message_merges_once(wenv: Env) -> None:
     await wenv.db.run(put)
     wenv.waker.starter = wenv.starter
     future = await _ticket(wenv, agent, "inv-1")
-    assert (await asyncio.wait_for(future, 5)).ok
+    assert (await asyncio.wait_for(future, WAIT_SECONDS)).ok
     [(_, wake, _)] = wenv.starter.turns
     assert [m["invocation_id"] for m in wake.chat] == ["inv-1"]
 
@@ -297,7 +297,7 @@ async def test_the_reply_of_the_turn_shows_in_the_chat_timeline(wenv: Env) -> No
         state = wenv.waker.chat_state(handle.invocation_id)
         assert state is not None and state["state"] == "running"
         wenv.starter.gate.set()
-        result = await asyncio.wait_for(handle.result(), 5)
+        result = await asyncio.wait_for(handle.result(), WAIT_SECONDS)
     finally:
         await router.stop()
     assert (result.status, result.path) == ("ok", "conversation")
@@ -437,7 +437,7 @@ async def test_a_restart_keeps_a_waiting_chat_message(wenv: Env) -> None:
             row = await wenv.db.run(lambda c: router_store.get(c, ident))
             return row is not None and row["status"] == "ok"
 
-        for _ in range(500):
+        for _ in polls():
             if await ended():
                 break
             await asyncio.sleep(0.01)
@@ -701,7 +701,7 @@ async def test_an_app_stop_during_the_turn_keeps_the_chat_message(
     router.code = ChatCode(again.waker)
     await router.start(_ctx(db, tmp_path))
     try:
-        for _ in range(500):
+        for _ in polls():
             row = await db.run(lambda c: router_store.get(c, handle.invocation_id))
             if row is not None and row["status"] == "ok":
                 break
@@ -722,6 +722,8 @@ async def _chat_component(env: Env, router: RouterComponent) -> Any:
 
     chat = ChatComponent(router, None)  # type: ignore[arg-type]
     chat.code_state = env.waker.chat_state
+    # The response waits for the state of the turn, also on a slow host.
+    chat.code_wait_seconds = HANG_SECONDS
     await chat.start(_ctx(env.db, env.base))
     return chat
 
@@ -812,7 +814,7 @@ async def test_a_turn_that_the_budget_stops_does_not_drop_the_message(
     assert not future.done()
     wenv.starter.outcome = TurnOutcome(reply="at last")
     await wenv.turn()
-    reply = await asyncio.wait_for(future, 5)
+    reply = await asyncio.wait_for(future, WAIT_SECONDS)
     assert (reply.ok, reply.text) == (True, "at last")
 
 
@@ -904,7 +906,7 @@ async def test_an_app_stop_after_an_ok_turn_does_not_run_the_message_again(
     router.code = ChatCode(again.waker)
     await router.start(_ctx(db, tmp_path))
     try:
-        for _ in range(500):
+        for _ in polls():
             row = await db.run(lambda c: router_store.get(c, handle.invocation_id))
             if row is not None and row["status"] == "ok":
                 break
@@ -951,7 +953,7 @@ async def test_a_cancelled_chat_message_runs_in_no_later_turn(wenv: Env) -> None
             lambda: wenv.waker.chat_state(handle.invocation_id) is not None
         )
         assert await router.cancel(handle.invocation_id)
-        result = await asyncio.wait_for(handle.result(), 5)
+        result = await asyncio.wait_for(handle.result(), WAIT_SECONDS)
         assert result.status == "cancelled"
         row = await wenv.db.run(lambda c: wake_store.load(c, agent.id))
         assert row.wake.chat == []
@@ -996,7 +998,7 @@ async def test_a_chat_message_of_an_agent_turned_off_ends_with_an_error(
     future = await _pending_chat(wenv, agent, "inv-1")
     await wenv.db.run(lambda c: store.set_enabled(c, agent.id, False))
     await wenv.waker.check_chats()
-    reply = await asyncio.wait_for(future, 5)
+    reply = await asyncio.wait_for(future, WAIT_SECONDS)
     assert (reply.ok, reply.code) == (False, "agent_off")
     assert "turned off" in (reply.error or "")
     row = await wenv.db.run(lambda c: wake_store.load(c, agent.id))
@@ -1027,7 +1029,7 @@ async def test_the_router_reports_the_code_of_an_ended_chat_ticket(
         )
         await wenv.db.run(lambda c: store.set_enabled(c, agent.id, False))
         await wenv.waker.check_chats()
-        result = await asyncio.wait_for(handle.result(), 5)
+        result = await asyncio.wait_for(handle.result(), WAIT_SECONDS)
     finally:
         gate.set()
         await router.stop()
@@ -1143,4 +1145,4 @@ async def test_a_reply_to_keeps_its_pin_in_the_wake(wenv: Env) -> None:
     [(_, wake, _)] = wenv.starter.turns
     assert wake.chat[0]["reply_to"] == reply_to
     wenv.starter.gate.set()
-    await asyncio.wait_for(future, 5)
+    await asyncio.wait_for(future, WAIT_SECONDS)

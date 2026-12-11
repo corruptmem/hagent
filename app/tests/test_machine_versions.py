@@ -61,7 +61,7 @@ from hagent_app.storage import Database
 from helpers.fake_incus import FakeIncus, fake_incus, short_dir
 from helpers.router import make_router
 from helpers.tools import harness
-from helpers.wait import wait_until
+from helpers.wait import WAIT_SECONDS, polls, wait_until
 
 SUPERVISOR = Config(ha_url=SUPERVISOR_WS_URL, ha_token="t", data_dir=Path())  # noqa: S106
 AGENT = "v1"
@@ -749,7 +749,7 @@ async def test_the_operator_reverts_from_the_management_api(env: Env) -> None:
     assert result["started"] is True
     # The agent finds a wake item with the reverted event in its inbox
     # (TASK-210.16).
-    status, body = await env.channel(agent.id, "GET", "/inbox?wait=5")
+    status, body = await env.channel(agent.id, "GET", "/inbox?wait=25")
     assert status == 200, body
     (wake,) = [i for i in body["items"] if i["kind"] == "wake"]
     assert wake["cause"] == "revert"
@@ -981,7 +981,7 @@ async def test_a_definition_change_puts_one_wake_item(env: Env) -> None:
         found.extend(await wakes())
         return bool(found)
 
-    for _ in range(100):
+    for _ in polls():
         if await one():
             break
         await asyncio.sleep(0.05)
@@ -1004,7 +1004,7 @@ async def test_a_definition_change_puts_one_wake_item(env: Env) -> None:
     data["peers"]["max_per_hour"] = 5
     await env.h.agents.update(agent.id, AgentDefinition.from_json(json.dumps(data)))
     found.clear()
-    for _ in range(100):
+    for _ in polls():
         if await one():
             break
         await asyncio.sleep(0.05)
@@ -1033,7 +1033,7 @@ async def _settled(env: Env, agent: Agent, version: int) -> None:
     """Wait until the app compared ``version``. The mark moves in the
     transaction that puts the wake."""
     sql = "SELECT version FROM machine_wake_marks WHERE agent_id = ?"
-    async with asyncio.timeout(10):
+    async with asyncio.timeout(WAIT_SECONDS):
         while True:
             row = await env.h.db.run(lambda c: c.execute(sql, (agent.id,)).fetchone())
             if row is not None and row["version"] >= version:

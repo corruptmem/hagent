@@ -25,6 +25,7 @@ from hagent_app.router import InvocationRequest
 from hagent_app.router.coalesce import merge_key
 from hagent_app.router.models import NO_RULE_SOURCES, SOURCES
 from helpers.router import pipeline_of
+from helpers.wait import polls
 from test_router import Env, env, req, started
 
 __all__ = ["env"]
@@ -318,7 +319,7 @@ async def test_a_fork_handler_ends_the_review_only_when_its_fork_answers(
 
 
 async def _ended(env: Env, invocation_id: str) -> None:
-    for _ in range(400):
+    for _ in polls():
         row = await env.router.get(invocation_id)
         if row is not None and row["status"] not in {"queued", "running"}:
             return

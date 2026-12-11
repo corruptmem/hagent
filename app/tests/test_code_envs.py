@@ -57,6 +57,7 @@ from helpers.agents import definition
 from helpers.envs import PYTHON, UV, lock, needs_uv, sdist, wheel
 from helpers.fake_ha import FakeHA
 from helpers.sandbox import host_runtime, open_to_others
+from helpers.wait import HANG_SECONDS, polls, wait_until
 
 AGENT_A = "a" * 32
 AGENT_B = "b" * 32
@@ -384,7 +385,7 @@ async def test_a_cancel_during_the_switch_keeps_the_new_build(
 
     def slow_switch(folder: Path, name: str) -> None:
         started.set()
-        release.wait(10)
+        release.wait(HANG_SECONDS)
         real(folder, name)
 
     monkeypatch.setattr(envs, "_switch", slow_switch)
@@ -487,13 +488,13 @@ async def test_a_cancelled_build_kills_uv_and_removes_its_folder(
 ) -> None:
     pid_file = tmp_path / "uv.pid"
     fake = tmp_path / "fake-uv"
-    fake.write_text(f"#!/bin/sh\necho $$ > {pid_file}\nexec sleep 60\n")
+    fake.write_text(f"#!/bin/sh\necho $$ > {pid_file}\nexec sleep 3600\n")
     fake.chmod(0o755)
     envs = EnvBuilder(
         tmp_path / "envs", tmp_path / "cache", python=PYTHON, uv=str(fake)
     )
     task = asyncio.create_task(envs.build(AGENT_A, template()))
-    for _ in range(200):
+    for _ in polls():
         if pid_file.exists() and pid_file.read_text().strip():
             break
         await asyncio.sleep(0.02)
@@ -501,15 +502,21 @@ async def test_a_cancelled_build_kills_uv_and_removes_its_folder(
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
         await task
-    await asyncio.sleep(0.1)
-    with pytest.raises(ProcessLookupError):
-        os.kill(pid, 0)
+
+    def gone() -> bool:
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return True
+        return False
+
+    await wait_until(gone)
     assert list(envs.folder(AGENT_A).iterdir()) == []
 
 
 async def test_a_build_over_its_time_limit_fails(tmp_path: Path) -> None:
     fake = tmp_path / "fake-uv"
-    fake.write_text("#!/bin/sh\nexec sleep 60\n")
+    fake.write_text("#!/bin/sh\nexec sleep 3600\n")
     fake.chmod(0o755)
     envs = EnvBuilder(
         tmp_path / "envs",
@@ -1112,7 +1119,8 @@ async def test_a_failed_start_build_after_a_restore_tries_again_on_demand(
         assert record is not None
         assert record.failed_digest == template().digest
         fake.fail = False
-        start = time.monotonic()
+        # The time of the failed build: the clock of the host goes on since.
+        start = service._failed_at[agent["id"]]
         now = [start + RETRY_MISSING_SECONDS - 1]
 
         def clock(now: list[float] = now) -> float:

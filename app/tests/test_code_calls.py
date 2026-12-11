@@ -37,6 +37,7 @@ from hagent_app.code import calls as calls_module
 from hagent_app.code import worker as worker_module
 from hagent_app.code.calls import CodeCalls
 from hagent_app.code.fixed import WORKER, worker_limits_of
+from hagent_app.code.worker import Worker
 from hagent_app.guardrails.runtime import (
     InvocationGuard,
     current_guard,
@@ -48,6 +49,7 @@ from hagent_app.tools.audit import AuditCall
 from hagent_app.tools.executor import CODE_ORIGIN, CODE_TOOL_NAMES
 from helpers.code import Rig, make_rig
 from helpers.tools import Harness, harness
+from helpers.wait import WAIT_SECONDS, wait_until
 from test_tool_executor import (
     CASES,
     DECIDE_ACTION,
@@ -515,7 +517,7 @@ def _call(fd, seq, tool="peer.list", args="{}"):
 """
 
 
-async def _stopped(worker: Any, seconds: float = 10.0) -> list[int]:
+async def _stopped(worker: Any, seconds: float = WAIT_SECONDS) -> list[int]:
     """Wait for the stop of ``worker``. Return the write buffer sizes."""
     sizes: list[int] = []
     async with asyncio.timeout(seconds):
@@ -537,18 +539,20 @@ async def test_a_call_from_a_thread_after_the_return_gets_no_invocation(
     rig.handler(
         agent,
         code("""
-import threading, time
+import os, threading, time
 from hagent import ToolError, peer
 
 def _late():
-    time.sleep(0.3)
+    while not os.path.exists("returned"):
+        time.sleep(0.01)
     try:
         peer.list()
         code = None
     except ToolError as err:
         code = err.code
-    with open("late.txt", "w") as handle:
+    with open("late.tmp", "w") as handle:
         handle.write(str(code))
+    os.rename("late.tmp", "late.txt")
 
 def handle(inv):
     if inv["data"].get("step") == "start":
@@ -559,7 +563,9 @@ def handle(inv):
 """),
     )
     assert (await rig.invoke(agent, "inv-a", data={"step": "start"})).ok
-    await asyncio.sleep(1.0)
+    # The thread calls only now, so the call is late on each host.
+    rig.write(agent, "returned", "")
+    await wait_until((rig.tree(agent) / "late.txt").exists)
     worker = rig.runtime.worker(agent.id)
     assert worker is not None
     outcome = await rig.invoke(agent, "inv-b", data={"step": "read"})
@@ -585,7 +591,8 @@ async def test_a_raw_call_flood_between_invocations_stops_the_worker(
             + """
 def _flood():
     fd = _fd()
-    time.sleep(0.2)
+    while not os.path.exists("returned"):
+        time.sleep(0.01)
     seq = 0
     while True:
         seq += 1
@@ -601,6 +608,7 @@ def handle(inv):
     assert (await rig.invoke(agent, "inv-a")).ok
     worker = rig.runtime.worker(agent.id)
     assert worker is not None
+    rig.write(agent, "returned", "")
     sizes = await _stopped(worker)
     assert worker.stop_reason == "protocol"
     assert max(sizes, default=0) < 64 * 1024
@@ -617,6 +625,18 @@ async def test_replies_that_the_worker_does_not_read_stop_it(
     monkeypatch.setattr(worker_module, "WRITE_BUFFER_CAP", 4096)
     h, rig = hr
     agent = await rig.add_agent(tools={"peer": True}, worker={"tool_calls": 1})
+    # The code does not read its replies, so the app tells it in a file how
+    # many it wrote: one byte for each.
+    rig.write(agent, "replies", "")
+    replies = rig.tree(agent) / "replies"
+    reply = Worker._reply
+
+    def counted(self: Worker, seq: int, result: dict[str, Any]) -> None:
+        reply(self, seq, result)
+        with replies.open("a") as handle:
+            handle.write(".")
+
+    monkeypatch.setattr(Worker, "_reply", counted)
     rig.handler(
         agent,
         code(
@@ -636,27 +656,25 @@ def _read_reply():
 
 def handle(inv):
     import fcntl
-    # The smallest pipe (one page): few unread replies fill it, so the
-    # frames can come 0.1 s apart.
+    # The smallest pipe (one page): few unread replies fill it.
     fcntl.fcntl(_reply_fd(), fcntl.F_SETPIPE_SZ, 4096)
     fd = _fd()
     for seq in range(20000):
         _call(fd, seq)
-        # A frame before a reply would be a protocol stop. The first two
-        # calls write audit rows: the code reads their replies, so a slow
-        # host cannot make this race. Later refusals write none. The app
-        # has 0.1 s for each; the code never reads their replies.
+        # A frame before a reply would be a protocol stop, so the code waits
+        # until the app wrote the reply. It reads the first two replies and
+        # none of the later ones.
         if seq < 2:
             _read_reply()
-        else:
-            time.sleep(0.1)
+        while os.path.getsize("replies") <= seq:
+            time.sleep(0.002)
     return None
 """
         ),
     )
     task = asyncio.create_task(rig.invoke(agent, "inv-flood"))
     worker = None
-    async with asyncio.timeout(10):
+    async with asyncio.timeout(WAIT_SECONDS):
         while worker is None:
             worker = rig.runtime.worker(agent.id)
             await asyncio.sleep(0.01)
@@ -684,7 +702,7 @@ async def test_a_call_frame_with_nan_stops_the_worker_and_writes_no_row(
             + """
 def handle(inv):
     _call(_fd(), 1, "no.such_tool", '{"x": NaN}')
-    time.sleep(5)
+    time.sleep(3600)
     return None
 """
         ),

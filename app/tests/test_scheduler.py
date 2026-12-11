@@ -34,9 +34,10 @@ from hagent_app.tools import ToolContext, ToolResult, ToolsComponent
 from helpers.agents import definition
 from helpers.fake_ha import FakeCommandError, FakeHA
 from helpers.home import populate
+from helpers.jump_clock import jump_clock
 from helpers.router import with_pipeline_tools
 from helpers.runtime import seed_runtime
-from helpers.wait import wait_until
+from helpers.wait import WAIT_SECONDS, polls, wait_until
 
 HEX = "0123456789abcdef" * 2
 READ_HALL = {
@@ -206,7 +207,9 @@ async def scheduler_env(
         ha_token=ha.token,
         data_dir=tmp_path,
         port=0,
-        options={"scheduler": {"timezone": "UTC", "own_write_hold_seconds": 1.0}},
+        # The app holds an event until it knows the result of the call that
+        # can be its cause. A short limit would end the hold on a slow host.
+        options={"scheduler": {"timezone": "UTC", "own_write_hold_seconds": 3600}},
     )
     events = ChangeEvents()
     tools = with_pipeline_tools(ToolsComponent(events))
@@ -235,12 +238,9 @@ async def scheduler_env(
         await app.stop()
 
 
-async def eventually(check: Callable[[], Awaitable[bool]], limit: float = 10.0) -> None:
-    """Poll the async ``check`` until it is true. Fail after ``limit`` seconds.
-
-    The limit is 10 s, as in ``helpers.wait``: parallel runs share the CPU.
-    """
-    async with asyncio.timeout(limit):
+async def eventually(check: Callable[[], Awaitable[bool]]) -> None:
+    """Poll the async ``check`` until it is true, as ``wait_until`` does."""
+    async with asyncio.timeout(WAIT_SECONDS):
         while not await check():  # noqa: ASYNC110 - polls the database
             await asyncio.sleep(0.01)
 
@@ -284,7 +284,7 @@ async def test_schedules_and_subscriptions_persist_across_a_restart(
         assert [i["item_id"] for i in after.data if i["type"] == "event"] == [sub]
         # The restored subscription receives events again.
         await home.set_state("light.hall", "off")
-        await wait_until(lambda: len(env.router.of("event")) == 1, 4.0)
+        await wait_until(lambda: len(env.router.of("event")) == 1)
         request = env.router.of("event")[0]
         assert request.caller == {"subscription_id": sub, "trigger_id": sub}
         assert request.data["changes"][0]["entity_id"] == "light.hall"
@@ -298,7 +298,7 @@ async def test_a_timer_fires_through_apscheduler(home: FakeHA, tmp_path: Path) -
             "schedule",
             {"type": "timer", "delay_seconds": 1, "note": "check", "data": {"a": 1}},
         )
-        await wait_until(lambda: len(env.router.requests) == 1, 5.0)
+        await wait_until(lambda: len(env.router.requests) == 1)
         request = env.router.requests[0]
         assert request.source == "schedule"
         assert request.caller == {"schedule_id": timer, "trigger_id": timer}
@@ -326,7 +326,7 @@ async def test_a_conversation_timer_fires_a_review_turn(
             "schedule",
             {"type": "timer", "delay_seconds": 1, "deliver": "conversation"},
         )
-        await wait_until(lambda: len(env.router.requests) == 1, 5.0)
+        await wait_until(lambda: len(env.router.requests) == 1)
         request = env.router.requests[0]
         assert request.source == "review"
         assert request.data["review"]["reason"] == "trigger"
@@ -346,7 +346,7 @@ async def test_a_review_mark_keeps_the_schedule_source_and_data_review(
         timer = await env.create(
             agent, "schedule", {"type": "timer", "delay_seconds": 1, "review": True}
         )
-        await wait_until(lambda: len(env.router.requests) == 1, 5.0)
+        await wait_until(lambda: len(env.router.requests) == 1)
         request = env.router.requests[0]
         assert request.source == "schedule"
         assert request.data["review"] == {"reason": "schedule"}
@@ -590,19 +590,21 @@ async def _true(value: bool) -> bool:
 
 
 async def test_debounce_merges_changes_and_the_definition_is_a_floor(
-    home: FakeHA, tmp_path: Path
+    home: FakeHA, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     async with scheduler_env(home, tmp_path) as env:
-        agent = await env.agent(scheduling__debounce_seconds=0.4, **READ_HALL)
+        agent = await env.agent(scheduling__debounce_seconds=600, **READ_HALL)
         sub = await env.create(
             agent, "subscription", {"entity_ids": ["light.hall"], "debounce_seconds": 0}
         )
         listed = await env.call(agent, "self.list", {"kind": "trigger"})
-        assert listed.data[0]["debounce_seconds"] == 0.4
+        assert listed.data[0]["debounce_seconds"] == 600
         for value in ("off", "on", "off"):
             await home.set_state("light.hall", value)
-        await wait_until(lambda: len(env.router.requests) == 1, 4.0)
-        await asyncio.sleep(0.6)
+        await wait_until(lambda: len(env.scheduler._subs[sub].pending) == 3)
+        assert env.router.requests == []
+        with jump_clock(monkeypatch):
+            await asyncio.sleep(1300)
         assert len(env.router.requests) == 1
         data = env.router.requests[0].data
         assert data["subscription"]["id"] == sub
@@ -643,7 +645,7 @@ async def test_a_report_with_the_same_value_triggers_no_subscription(
         assert await env.events(agent) == []
         # A real change still arrives, alone.
         await home.set_state("light.hall", "on" if before.state == "off" else "off")
-        await wait_until(lambda: len(env.router.requests) == 1, 4.0)
+        await wait_until(lambda: len(env.router.requests) == 1)
         assert env.router.requests[0].data["count"] == 1
 
 
@@ -657,14 +659,14 @@ async def test_a_delivered_state_has_the_three_times(
         await env.create(agent, "subscription", {"entity_ids": ["light.hall"]})
         # Give the entity a full HA state first, then take its times.
         await home.set_state("light.hall", "off", {"brightness": 10})
-        await wait_until(lambda: len(env.router.requests) == 1, 4.0)
+        await wait_until(lambda: len(env.router.requests) == 1)
         env.router.requests.clear()
         before = dict(home.states["light.hall"])
         await asyncio.sleep(0.01)
         # An attribute-only update: last_changed stays, last_updated moves.
         attributes = {**before["attributes"], "brightness": 99}
         await home.set_state("light.hall", before["state"], attributes)
-        await wait_until(lambda: len(env.router.requests) == 1, 4.0)
+        await wait_until(lambda: len(env.router.requests) == 1)
         change = env.router.requests[0].data["changes"][0]
         old, new = change["old_state"], change["new_state"]
         assert {k: old[k] for k in times} == {k: before[k] for k in times}
@@ -675,7 +677,7 @@ async def test_a_delivered_state_has_the_three_times(
         assert new["last_updated"] > before["last_updated"]
         # A removed entity has no new state.
         await home.remove_state("light.hall")
-        await wait_until(lambda: len(env.router.requests) == 2, 4.0)
+        await wait_until(lambda: len(env.router.requests) == 2)
         gone = env.router.requests[1].data["changes"][0]
         assert gone["new_state"] is None
         assert gone["old_state"]["last_reported"] == after["last_reported"]
@@ -703,7 +705,7 @@ async def test_a_delivered_state_without_last_reported_uses_last_updated(
                 },
             },
         )
-        await wait_until(lambda: len(env.router.requests) == 1, 4.0)
+        await wait_until(lambda: len(env.router.requests) == 1)
         change = env.router.requests[0].data["changes"][0]
         assert change["old_state"] is None
         assert change["new_state"] == {
@@ -755,7 +757,7 @@ async def test_own_writes_are_ignored_and_history_marks_the_origin(
         assert env.router.requests == []
         # A person changes the light: the agent receives it as external.
         await home.set_state("light.hall", "off")
-        await wait_until(lambda: len(env.router.requests) == 1, 4.0)
+        await wait_until(lambda: len(env.router.requests) == 1)
         change = env.router.requests[0].data["changes"][0]
         assert change["origin"] == "external"
         assert change["own"] is False
@@ -789,7 +791,7 @@ async def test_include_own_writes_delivers_them_marked_as_agent(
                 "target": {"entity_id": "light.hall"},
             },
         )
-        await wait_until(lambda: len(env.router.requests) == 1, 4.0)
+        await wait_until(lambda: len(env.router.requests) == 1)
         change = env.router.requests[0].data["changes"][0]
         assert change["origin"] == "agent"
         assert change["own"] is True
@@ -812,7 +814,7 @@ async def test_a_write_by_another_agent_is_not_an_own_write(
                 "target": {"entity_id": "light.hall"},
             },
         )
-        await wait_until(lambda: len(env.router.requests) == 1, 4.0)
+        await wait_until(lambda: len(env.router.requests) == 1)
         request = env.router.requests[0]
         assert request.agent_id == watcher.id
         assert request.data["changes"][0]["origin"] == "agent"
@@ -872,7 +874,7 @@ async def test_a_subscription_outside_the_current_scope_is_not_delivered(
             rows = await env.events(agent)
             return bool(rows) and rows[0]["outcome"] == "denied"
 
-        await eventually(denied, 4)
+        await eventually(denied)
         assert env.router.requests == []
         rows = await env.events(agent)
         assert rows[0]["detail"] == "out_of_scope"
@@ -889,7 +891,7 @@ async def test_a_turned_off_agent_gets_no_events(home: FakeHA, tmp_path: Path) -
             rows = await env.events(agent)
             return bool(rows) and rows[0]["outcome"] == "dropped"
 
-        await eventually(dropped, 4)
+        await eventually(dropped)
         assert env.router.requests == []
 
 
@@ -1039,7 +1041,7 @@ async def test_a_refused_invocation_is_recorded(home: FakeHA, tmp_path: Path) ->
             runs = await env.runs(agent)
             return bool(runs[0]["status"] == "refused")
 
-        await eventually(refused, 2)
+        await eventually(refused)
         assert (await env.runs(agent))[0]["result_code"] == "agent_off"
 
 
@@ -1226,7 +1228,7 @@ async def test_a_conversation_trigger_of_a_code_agent_wakes_it(
 
 
 async def test_a_conversation_event_trigger_waits_for_the_minimum_interval(
-    home: FakeHA, tmp_path: Path
+    home: FakeHA, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """TASK-160: the minimum interval applies to a conversation delivery of
     an event trigger. A fire that comes too soon is held (one ``deferred``
@@ -1235,7 +1237,7 @@ async def test_a_conversation_event_trigger_waits_for_the_minimum_interval(
     async with scheduler_env(home, tmp_path) as env:
         agent = await env.agent(
             scheduling__debounce_seconds=0,
-            scheduling__min_interval_seconds=1,
+            scheduling__min_interval_seconds=600,
             **READ_HALL,
         )
         item = await env.create(
@@ -1249,19 +1251,24 @@ async def test_a_conversation_event_trigger_waits_for_the_minimum_interval(
             },
         )
         await home.set_state("light.hall", "on")
-        await wait_until(lambda: len(env.router.of("review")) == 1, 4.0)
+        await wait_until(lambda: len(env.router.of("review")) == 1)
         first = env.router.of("review")[0].data["review"]["trigger"]
         assert first["entity_ids"] == ["light.hall"]
         assert first["debounce_seconds"] == 0
         assert first["data"] == {"room": "hall"}
         await home.set_state("light.hall", "off")
         await home.set_state("light.hall", "on")
-        for _ in range(40):
+        for _ in polls():
             if any(r["status"] == "deferred" for r in await env.runs(agent)):
                 break
             await asyncio.sleep(0.05)
+        await wait_until(lambda: len(env.scheduler._subs[item].pending) == 2)
         assert len(env.router.of("review")) == 1
-        await wait_until(lambda: len(env.router.of("review")) == 2, 6.0)
+        # The interval ends on the clock of the scheduler and of the loop.
+        env.clock.offset += timedelta(seconds=600)
+        with jump_clock(monkeypatch):
+            await asyncio.sleep(700)
+        await wait_until(lambda: len(env.router.of("review")) == 2)
         second = env.router.of("review")[1].data["review"]["trigger"]
         assert second["count"] == 2
         assert [c["new_state"]["state"] for c in second["changes"]] == ["off", "on"]
@@ -1298,7 +1305,7 @@ async def test_a_failed_conversation_wake_records_its_real_status(
             declared_id="hall",
         )
         await home.set_state("light.hall", "on")
-        for _ in range(40):
+        for _ in polls():
             if await env.events(agent):
                 break
             await asyncio.sleep(0.1)
@@ -1422,7 +1429,7 @@ async def test_no_delivered_payload_holds_an_approval_secret(
             "off",
             {"note": f"x HAGENT_REJECT_{HEX} y", f"hagent-approval-{HEX}": 1},
         )
-        await wait_until(lambda: len(env.router.requests) == 2, 4.0)
+        await wait_until(lambda: len(env.router.requests) == 2)
         for request in env.router.requests:
             assert not contains_secret(request.data)
             assert "[redacted]" in json.dumps(request.data)

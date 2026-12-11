@@ -74,6 +74,7 @@ from hagent_app.tools.tree_tools import TREE_TOOLS
 from helpers.code import PLAIN_CAPABILITIES, make_rig
 from helpers.code import Rig as CodeRig
 from helpers.tools import Harness, harness
+from helpers.wait import HANG_SECONDS, WAIT_SECONDS
 from test_code_conversation import OPERATOR, FakeRuntime, Script, _chat
 from test_code_files import _calls as _turn_calls
 from test_code_shadow import (
@@ -1348,10 +1349,11 @@ async def test_the_host_memory_guard_stops_a_one_off_worker(real: Real) -> None:
     """TASK-189: when the host is short of memory, the guard stops a one-off
     worker, and the result names the limit host_memory with its note."""
     agent = await _code_agent(real)
+    real.rig.settings["wall_seconds"] = 3600
     real.turn.write(
         agent,
         "src/agent/__init__.py",
-        "import time\n\ndef handle(invocation):\n    time.sleep(20)\n",
+        "import time\n\ndef handle(invocation):\n    time.sleep(3600)\n",
     )
     guard = HostMemoryGuard(
         lambda: Thresholds(min_available_mb=256, pressure_percent=0),
@@ -1361,13 +1363,14 @@ async def test_the_host_memory_guard_stops_a_one_off_worker(real: Real) -> None:
     real.sandbox.memory_guard = guard
     guard.start()
     try:
-        data = (await real.turn.cli(agent, "code.test_invoke", {})).data
+        async with asyncio.timeout(HANG_SECONDS):
+            data = (await real.turn.cli(agent, "code.test_invoke", {})).data
     finally:
         guard.close()
         real.sandbox.memory_guard = None
     assert data["status"] == "failed", data
     assert data["limit"] == "host_memory", data
-    assert data["wall_ms"] < 15_000, data
+
     assert any(
         n.startswith("limit host_memory: the host was short of memory")
         for n in data["notes"]
@@ -1563,7 +1566,7 @@ async def test_a_fifo_gitignore_does_not_stall_the_git_tools(turn: Turn) -> None
     (tree / "src/sub").mkdir()
     os.mkfifo(tree / "src/sub/.gitignore")
     for name, args in (("git.status", {}), ("git.commit", {"message": "x"})):
-        result = await asyncio.wait_for(turn.call(agent, name, args), 10)
+        result = await asyncio.wait_for(turn.call(agent, name, args), WAIT_SECONDS)
         assert result.error_code == "invalid_tree", (name, result)
         assert result.error is not None
         assert "src/sub/.gitignore" in result.error
@@ -1580,7 +1583,7 @@ async def test_a_fifo_mailmap_does_not_stall_git_log_or_show(turn: Turn) -> None
     os.mkfifo(turn.tree(agent) / ".mailmap")
     os.mkfifo(turn.repos.git(agent.id).home / ".mailmap")
     for name, args in (("git.log", {}), ("git.show", {"ref": "main"})):
-        result = await asyncio.wait_for(turn.call(agent, name, args), 10)
+        result = await asyncio.wait_for(turn.call(agent, name, args), WAIT_SECONDS)
         assert result.ok, (name, result)
 
 

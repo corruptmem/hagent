@@ -6,6 +6,7 @@ import type {
   WorkspaceFolder,
   WorkspaceFolderEntry,
 } from "../api/types";
+import { cpuMs } from "../test/cpu";
 import { AGENT_ID, DEFAULTS, fakeApi, makeAgent } from "../test/fakeApi";
 import type { Call } from "../test/fakeApi";
 import { renderApp } from "../test/render";
@@ -821,7 +822,7 @@ describe("workspace explorer: review fixes", () => {
     const deep = `${">".repeat(60)} deep`;
     const hostile = `${"[".repeat(20000)}\n\n${"*a".repeat(10000)}\n\n${"|-".repeat(10000)}`;
     withFiles([{ path: "x.md", content: `${deep}\n\n${hostile}` }]);
-    const start = performance.now();
+    const start = cpuMs();
     renderApp(`/agents/${AGENT_ID}/workspace?file=x.md`);
     const region = await screen.findByRole("region", {
       name: "Preview of x.md",
@@ -829,9 +830,9 @@ describe("workspace explorer: review fixes", () => {
     await waitFor(() => {
       expect(region.querySelector(".ws-md")).not.toBeNull();
     });
-    // Loose bound for a loaded host. The test time limit (30 s in vite.config.ts) is above
-    // it, so a slow render fails here with its time.
-    expect(performance.now() - start).toBeLessThan(5000);
+    // CPU time, so a loaded host does not count. The bound is loose, because
+    // the speed of the CPU differs.
+    expect(cpuMs() - start).toBeLessThan(5000);
     expect(region.querySelectorAll("blockquote").length).toBeLessThanOrEqual(
       10,
     );

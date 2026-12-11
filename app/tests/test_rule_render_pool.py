@@ -26,7 +26,7 @@ from hagent_app.pipeline.rules.templates import (
     plain_data,
     render_sync,
 )
-from helpers.wait import wait_until
+from helpers.wait import HANG_SECONDS, WAIT_SECONDS, wait_until
 
 NOW = datetime(2026, 1, 2, 3, 4, 5, tzinfo=UTC)
 SENSOR_STATES = [State(f"sensor.s{i}", "1", {}, NOW, NOW, {}, NOW) for i in range(300)]
@@ -34,16 +34,22 @@ SENSORS = ScopedStates.build(SENSOR_STATES, lambda _e: True)
 S = "{% set s = 'a' * 250000 %}"
 # A regular expression that backtracks: about 2**30 steps in one C call.
 STUCK = "{{ ('" + "a" * 30 + "!') is match('(a+)+$') }}"
+# The same with 2**60 steps.
+ENDLESS = "{{ ('" + "a" * 60 + "!') is match('(a+)+$') }}"
 
 
-def sync(source: str, seconds: float = 1.0, view: ScopedStates | None = None) -> str:
+def sync(
+    source: str, seconds: float = HANG_SECONDS, view: ScopedStates | None = None
+) -> str:
     return render_sync(view or ScopedStates(), TemplateClock(), seconds, source, {})
 
 
 @pytest.fixture
 async def pool() -> AsyncIterator[RenderPool]:
     """A pool of its own, so that killed workers do not touch other tests."""
-    own = RenderPool(2)
+    # A slow host can start or stop a worker late: no render of these tests
+    # fails because it waits for a free worker.
+    own = RenderPool(2, queue_seconds=HANG_SECONDS)
     yield own
     await asyncio.to_thread(own.close)
 
@@ -59,13 +65,11 @@ def test_h1_a_caught_deadline_never_yields_a_result() -> None:
         "{% for a in range(4000) %}{% for b in range(400) %}"
         "{% if states.sensor is sequence %}{% endif %}{% endfor %}{% endfor %}done"
     )
+    # A render that ignores the deadline runs all 1.6 million loops and gives
+    # a result.
     for _ in range(3):
-        started = time.monotonic()
         with pytest.raises(TemplateError, match="took longer"):
             sync(source, seconds=0.2, view=SENSORS)
-        # The bound is loose: parallel test runs share the CPU. A render that
-        # ignores the deadline runs all 1.6 million loops, far past 5 s.
-        assert time.monotonic() - started < 5
 
 
 @pytest.mark.parametrize(
@@ -125,15 +129,13 @@ def test_m2_a_normal_format_still_works() -> None:
 
 def test_l1_integer_multiplication_has_a_size_limit() -> None:
     source = (
-        "{% set ns = namespace(x=2**1000) %}{% for i in range(40) %}"
+        "{% set ns = namespace(x=2**1000) %}{% for i in range(8) %}"
         "{% set ns.x = ns.x * ns.x %}{% endfor %}{{ ns.x > 1 }}"
     )
-    started = time.monotonic()
+    # Without the limit, the product has 256,000 bits and the render gives a
+    # result at once. The deadline is long, so only the size can stop it.
     with pytest.raises(TemplateError, match="product is too large"):
-        sync(source)
-    # Loose bound for a loaded host. Without the limit, the product has
-    # 1000 * 2**40 bits and the render never ends.
-    assert time.monotonic() - started < 5
+        sync(source, seconds=HANG_SECONDS)
     assert sync("{{ 6 * 7 }}") == "42"
 
 
@@ -151,9 +153,8 @@ def test_the_check_never_runs_template_code(source: str) -> None:
     (in the app process, at ``self.create``) ran a backtracking regex."""
     started = time.monotonic()
     check_template(source)
-    # Loose bound for a loaded host. A regex run at compile time
-    # backtracks 2**40 times: hours, not seconds.
-    assert time.monotonic() - started < 5
+    # A regex run at compile time backtracks 2**40 times: hours.
+    assert time.monotonic() - started < HANG_SECONDS
 
 
 def test_autoescape_is_refused() -> None:
@@ -202,7 +203,7 @@ async def test_the_worker_renders_with_the_scoped_view(pool: RenderPool) -> None
         ],
         lambda _e: True,
     )
-    engine = TemplateEngine(view, TemplateClock(), pool=pool)
+    engine = TemplateEngine(view, TemplateClock(), HANG_SECONDS, pool=pool)
     text = await engine.render(
         "{{ states('sensor.a', with_unit=True) }} {{ inputs.x }} "
         "{{ states.sensor.a.last_changed.year }} {{ states('sensor.b') }} "
@@ -222,7 +223,6 @@ async def test_m1_a_stuck_c_call_is_killed_and_the_pool_recovers(
 ) -> None:
     """Review probes p6 and p7: stuck renders must not hold the pool."""
     view, clock = ScopedStates(), TemplateClock()
-    started = time.monotonic()
     results = await asyncio.gather(
         *(
             TemplateEngine(view, clock, 0.2, pool=pool, owner=f"a{i}").render(STUCK, {})
@@ -232,11 +232,10 @@ async def test_m1_a_stuck_c_call_is_killed_and_the_pool_recovers(
     )
     assert all(isinstance(r, TemplateError) for r in results)
     assert all("took longer" in str(r) for r in results)
+    # The app ended each stuck call: none of them ended by itself.
     assert pool.killed == 5
-    engine = TemplateEngine(view, clock, 0.2, pool=pool)
+    engine = TemplateEngine(view, clock, HANG_SECONDS, pool=pool)
     assert await engine.render("{{ 1 + 1 }}", {}) == "2"
-    # Five kills in three rounds of two workers, about 0.7 s each.
-    assert time.monotonic() - started < 6
 
 
 async def test_m1_one_agent_cannot_hold_every_worker(pool: RenderPool) -> None:
@@ -244,15 +243,22 @@ async def test_m1_one_agent_cannot_hold_every_worker(pool: RenderPool) -> None:
     ``per_owner`` workers, so that another agent still renders."""
     assert pool.per_owner == 1
     view, clock = ScopedStates(), TemplateClock()
-    # The greedy renders hold their workers for 2 s. A count proves that
-    # the other agent did not wait for a kill: no wall clock is needed.
-    greedy = TemplateEngine(view, clock, 2.0, pool=pool, owner="agent-a")
-    other = TemplateEngine(view, clock, 0.3, pool=pool, owner="agent-b")
-    stuck = [asyncio.create_task(greedy.render(STUCK, {})) for _ in range(2)]
-    await wait_until(lambda: pool.started >= 1)
-    assert await other.render("{{ 1 + 1 }}", {}) == "2"
-    assert pool.killed == 0
-    assert not any(task.done() for task in stuck)
+    # A greedy render holds its worker until the test kills it.
+    greedy = TemplateEngine(view, clock, 3600, pool=pool, owner="agent-a")
+    other = TemplateEngine(view, clock, HANG_SECONDS, pool=pool, owner="agent-b")
+    stuck = [asyncio.create_task(greedy.render(ENDLESS, {})) for _ in range(2)]
+    try:
+        await wait_until(lambda: pool.started >= 1)
+        async with asyncio.timeout(WAIT_SECONDS):
+            assert await other.render("{{ 1 + 1 }}", {}) == "2"
+        assert pool.killed == 0
+        assert not any(task.done() for task in stuck)
+    finally:
+        # The second greedy render gets its worker when the first one ends.
+        while not all(task.done() for task in stuck):
+            for worker in list(pool._all):
+                worker.proc.kill()
+            await asyncio.sleep(0.01)
     results = await asyncio.gather(*stuck, return_exceptions=True)
     assert all(isinstance(r, TemplateError) for r in results)
 
@@ -263,18 +269,18 @@ async def test_h1_the_worker_ends_an_escaped_render(pool: RenderPool) -> None:
         "{% if states.sensor is sequence %}{% endif %}{% endfor %}{% endfor %}done"
     )
     engine = TemplateEngine(SENSORS, TemplateClock(), 0.2, pool=pool)
-    started = time.monotonic()
+    # Without both limits (of the worker and of the app), the render runs all
+    # 16 million loops and gives a result.
     with pytest.raises(TemplateError, match="took longer"):
         await engine.render(source, {})
-    # Loose bound for a loaded host. A worker that ignores the deadline
-    # runs all 16 million loops, far past 5 s.
-    assert time.monotonic() - started < 5
 
 
 async def test_the_worker_has_a_memory_limit() -> None:
     small = RenderPool(1, memory=32 * 1024 * 1024)
     try:
-        engine = TemplateEngine(ScopedStates(), TemplateClock(), 5, pool=small)
+        engine = TemplateEngine(
+            ScopedStates(), TemplateClock(), HANG_SECONDS, pool=small
+        )
         source = (
             "{% set ns = namespace(l=[]) %}{% for i in range(400) %}"
             "{% set ns.l = ns.l + [('a' * 250000) ~ i] %}{% endfor %}"
@@ -293,7 +299,7 @@ async def test_the_worker_does_not_get_the_app_environment(
 ) -> None:
     monkeypatch.setenv("SUPERVISOR_TOKEN", "not-for-the-worker")
     monkeypatch.setenv("TZ", "Europe/London")
-    engine = TemplateEngine(ScopedStates(), TemplateClock(), pool=pool)
+    engine = TemplateEngine(ScopedStates(), TemplateClock(), HANG_SECONDS, pool=pool)
     assert await engine.render("{{ now().tzname() in ['GMT', 'BST'] }}", {}) == "True"
     (worker,) = pool._idle
     environ, cwd = _process_info(worker.proc.pid)
@@ -307,7 +313,7 @@ def _process_info(pid: int) -> tuple[bytes, Path]:
 
 
 async def test_a_template_error_keeps_the_worker(pool: RenderPool) -> None:
-    engine = TemplateEngine(ScopedStates(), TemplateClock(), pool=pool)
+    engine = TemplateEngine(ScopedStates(), TemplateClock(), HANG_SECONDS, pool=pool)
     with pytest.raises(TemplateError, match="unknown names"):
         await engine.render("{{ nope }}", {})
     with pytest.raises(TemplateError, match="output is longer"):
