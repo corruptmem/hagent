@@ -6296,7 +6296,8 @@ returns `{"deleted": "<id>"}`. A shared skill in use fails with 409
 `skill_in_use`. `details` names the users: `{"agents": [{"id", "name"}],
 "new_agents_of": ["code"]}`. `agents` are the live agents with the skill in
 `skills`, `library_skills` or a handler. `new_agents_of` are the agent types
-with the skill in `library_skills_default`.
+with the skill in `library_skills_default`. A skill that is off
+(`enabled: false`) is also in use.
 
 ### Skill tools
 
