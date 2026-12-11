@@ -12,7 +12,9 @@ channel drops the parsed body. The relay:
    agent must allow it;
 3. reserves the expected cost with ``Meter.call``. The agent pays from its
    own budget and from the budget of its harness. No operator turn skips a
-   budget (``current_operator`` is ``None``);
+   budget (``current_operator`` is ``None``). The reservation counts a cold
+   prompt cache: with cache marks in the request, the whole input at the write
+   rate of their longest lifetime (TASK-210.37);
 4. sends the request to the provider with the key of the app, and writes
    the reply to the channel: JSON, or the SSE events of a stream as they
    come;
@@ -59,7 +61,7 @@ import json
 import logging
 import time
 from collections.abc import AsyncIterator, Callable, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from decimal import Decimal
 from typing import TYPE_CHECKING, Any, Literal, Protocol, cast
 
@@ -94,6 +96,7 @@ from hagent_app.providers.meter import (
 from hagent_app.providers.prices import TokenUsage
 
 if TYPE_CHECKING:
+    from hagent_app.providers.cache import CacheTable
     from hagent_app.providers.catalogue import ModelCatalogue
     from hagent_app.providers.meter import Meter
 
@@ -311,7 +314,14 @@ def anthropic_usage(usage: Mapping[str, Any]) -> TokenUsage:
         cache_read_tokens=read,
         cache_write_tokens=write,
         output_tokens=whole(usage.get("output_tokens")),
+        cache_write_5m_tokens=whole(_short_writes(usage)),
     )
+
+
+def _short_writes(usage: Mapping[str, Any]) -> Any:
+    """The cache writes of 5 minutes in an Anthropic usage object."""
+    split = usage.get("cache_creation")
+    return split.get("ephemeral_5m_input_tokens") if isinstance(split, dict) else None
 
 
 @dataclass(slots=True)
@@ -403,7 +413,9 @@ class _Seen:
         elif kind == "message_delta":
             self.partial = False
         for key, value in usage.items():
-            if isinstance(value, int) and not isinstance(value, bool):
+            # Only the start event has the split of the cache writes.
+            number = isinstance(value, int) and not isinstance(value, bool)
+            if number or (key == "cache_creation" and isinstance(value, dict)):
                 self.anthropic[key] = value
         self.usage = anthropic_usage(self.anthropic)
 
@@ -618,6 +630,7 @@ class ModelRelay:
         client: httpx2.AsyncClient,
         config: Callable[[], ProvidersConfig],
         catalogue: ModelCatalogue,
+        caches: CacheTable,
         allowed: Callable[[str], tuple[str, ...]],
         pins: Callable[[str, str, str], Mapping[str, Any]],
     ) -> None:
@@ -627,6 +640,7 @@ class ModelRelay:
         self._client = client
         self._config = config
         self._catalogue = catalogue
+        self._caches = caches
         self._allowed = allowed
         self._pins = pins
         # Called before the agent gets a 402 for a budget of hagent: the agent,
@@ -711,6 +725,12 @@ class ModelRelay:
             target.model,
             target.provider,
             purpose="machine",
+            cache=self._caches.of_request(
+                target.provider,
+                target.model,
+                mark=fields.cache_mark,
+                named=fields.cache_lifetime,
+            ),
         )
         content = await body.write(self._changes(family, agent_id, target))
         size = len(content.data)
@@ -930,6 +950,10 @@ class ModelRelay:
     def _complete(call: MeteredCall, seen: _Seen) -> None:
         call.upstream = seen.upstream
         if seen.usage is None or seen.partial:
+            if seen.usage is not None:
+                # The start event of an Anthropic stream has the real input, with
+                # its cache reads and writes. Only the output is an estimate.
+                call.estimate = replace(seen.usage, output_tokens=0)
             call.usage_unknown()
             return
         call.complete(seen.usage, seen.cost)

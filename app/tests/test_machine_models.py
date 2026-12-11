@@ -27,6 +27,7 @@ from hagent_app.json_body import InlineBody
 from hagent_app.machine import bodies as bodies_module
 from hagent_app.machine.channel import ChannelServer, ChannelServices
 from hagent_app.providers.meter import OperatorTurn, current_operator
+from hagent_app.providers.prices import PriceTable, TokenUsage, to_pusd
 from hagent_app.providers.relay import RelayRefusal
 from helpers.fake_incus import short_dir
 from helpers.fake_providers import (
@@ -764,6 +765,134 @@ async def test_the_model_problem_names_the_cause_of_a_refusal(
     assert relay.model_problem("*", AGENT) is not None
 
 
+def _cost(*, new: int = 0, read: int = 0, short: int = 0, **other: int) -> int:
+    """The price of a call in pico-USD. Anthropic bills a cache write of 5
+    minutes (``short``) at 1.25 times the input rate, and one of 1 hour
+    (``long``) at 2 times."""
+    rates = PriceTable().cost("anthropic", ANTHROPIC_MODEL, TokenUsage()).rates
+    assert rates is not None
+    assert rates.cache_read_rate < rates.input
+    total = (
+        (new + short * Decimal("1.25") + other.get("long", 0) * 2) * rates.input
+        + read * rates.cache_read_rate
+        + other.get("output", 0) * rates.output
+    )
+    return to_pusd(total / 1_000_000)
+
+
+HOUR = {"type": "ephemeral", "ttl": "1h"}
+SHORT = {"type": "ephemeral", "ttl": "5m"}
+
+
+def _marked(last: dict[str, str] | None, **fields: Any) -> dict[str, Any]:
+    """An Anthropic request with marks, as the default agent sends it."""
+    system: dict[str, Any] = {"type": "text", "text": "You are a machine. " * 200}
+    body: dict[str, Any] = {"system": [system], "model": ANTHROPIC_MODEL}
+    if last is not None:
+        system["cache_control"] = HOUR
+        body["cache_control"] = last
+    return {
+        **body,
+        "max_tokens": 100,
+        "messages": [{"role": "user", "content": [{"type": "text", "text": "Hi"}]}],
+        **fields,
+    }
+
+
+@pytest.mark.parametrize("stream", [False, True])
+async def test_cache_writes_and_reads_have_their_own_prices(
+    make_env: Callable[..., Awaitable[Env]], *, stream: bool
+) -> None:
+    """TASK-210.37: one call can write with two lifetimes."""
+    env = await make_env(anthropic_api_key=KEYS[2], agent_daily_budget_usd=5.0)
+    events = _anthropic_events()
+    message = events[0][1]["message"]
+    split = {"ephemeral_5m_input_tokens": 20, "ephemeral_1h_input_tokens": 30}
+    message["usage"]["cache_creation"] = split
+    if stream:
+        env.upstream.reply = lambda _r: httpx2.Response(
+            200,
+            content=_sse(events).encode(),
+            headers={"content-type": "text/event-stream"},
+        )
+    else:
+        whole = {**message, "usage": {**message["usage"], "output_tokens": 7}}
+        env.upstream.reply = lambda _r: _json(200, whole)
+    body = _marked(SHORT, stream=stream)
+    status, _, _ = await env.call("POST", "/llm/anthropic/v1/messages", body)
+    assert status == 200
+    # The provider gets each mark as the machine set it.
+    assert env.upstream.body() == body
+    [row] = await env.rows()
+    tokens = [row[f"{n}_tokens"] for n in ("input", "cache_read", "cache_write")]
+    assert tokens == [160, 100, 50]
+    assert row["cost_pusd"] == _cost(new=10, read=100, short=20, long=30, output=7)
+    assert (row["cache_lifetime"], row["cache_lifetime_sent"]) == ("1h", 1)
+
+
+@pytest.mark.parametrize(
+    ("last", "lifetime", "writes"),
+    [(HOUR, "1h", "long"), (None, None, "new")],
+)
+async def test_the_reservation_covers_a_cold_cache(
+    make_env: Callable[..., Awaitable[Env]],
+    last: dict[str, str] | None,
+    lifetime: str | None,
+    writes: str,
+) -> None:
+    """TASK-210.37: a write of 1 hour costs 2 times the input rate. With no
+    mark, for example from an older agent, the reservation stays as it was."""
+    env = await make_env(anthropic_api_key=KEYS[2], agent_daily_budget_usd=5.0)
+    body = _marked(last)
+    key = "input_tokens" if last is None else "cache_creation_input_tokens"
+    message = _anthropic_events()[0][1]["message"]
+
+    def reply(request: httpx2.Request) -> httpx2.Response:
+        """The worst reply: each token of the estimate is a write."""
+        usage = {"input_tokens": 0, key: len(request.content) // 3 + 1}
+        return _json(200, {**message, "usage": {**usage, "output_tokens": 100}})
+
+    env.upstream.reply = reply
+    await env.call("POST", "/llm/anthropic/v1/messages", body)
+    [row] = await env.rows()
+    assert row["cache_lifetime"] == lifetime
+    cost = _cost(**{writes: row["input_tokens"]}, output=100)
+    assert row["cost_pusd"] == row["reserved_pusd"] == cost
+
+
+@pytest.mark.parametrize(
+    ("fields", "lifetime", "rate"),
+    [({}, "30m", "1.25"), ({"prompt_cache_options": {"ttl": "12h"}}, "12h", "2.5")],
+)
+async def test_the_reservation_covers_the_cache_writes_of_openai(
+    make_env: Callable[..., Awaitable[Env]],
+    fields: dict[str, Any],
+    lifetime: str,
+    rate: str,
+) -> None:
+    """GPT-5.6 and later cache with no mark, and a write costs more than an
+    uncached token."""
+    env = await make_env()
+    reply = {"id": "resp_1", "object": "response", "output": []}
+    used = {"input_tokens": 9, "output_tokens": 2}
+    details = {"cached_tokens": 3, "cache_write_tokens": 6}
+    used_all = {**used, "input_tokens_details": details}
+    env.upstream.reply = lambda _r: _json(200, {**reply, "usage": used_all})
+    model = "gpt-5.6-luna"
+    body = {"model": f"openai/{model}", "input": "Hi", "max_output_tokens": 10}
+    await env.call("POST", "/llm/openai/v1/responses", {**body, **fields})
+    [row] = await env.rows()
+    rates = PriceTable().cost("openai", model, TokenUsage()).rates
+    assert rates is not None
+    write = rates.input * Decimal(rate)
+    size = len(env.upstream.seen[0].content) // 3 + 1
+    expected = (size * write + 10 * rates.output) / 1_000_000
+    assert row["reserved_pusd"] == to_pusd(expected)
+    expected = (6 * write + 3 * rates.cache_read_rate + 2 * rates.output) / 1_000_000
+    assert row["cost_pusd"] == to_pusd(expected)
+    assert row["cache_lifetime"] == lifetime
+
+
 @pytest.mark.parametrize("cut", ["provider", "no_delta"])
 async def test_an_anthropic_stream_with_only_the_start_usage_is_an_estimate(
     make_env: Callable[..., Awaitable[Env]], cut: str
@@ -795,7 +924,9 @@ async def test_an_anthropic_stream_with_only_the_start_usage_is_an_estimate(
     stats = json.loads(row["stream_stats"])
     assert (stats["events"], stats["parts"]) == (4, {"text": 1})
     assert stats["bytes"] == len(("Blue. " * 40).encode())
-    assert stats["estimate"]["output_tokens"] == 60
+    # The start has the real input: 100 tokens from the cache, 50 written.
+    assert stats["estimate"] == {"input_tokens": 160, "output_tokens": 60}
+    assert row["cost_pusd"] == _cost(new=10, read=100, short=50, output=60)
     assert row["output_tokens"] == 0
     assert 0 < row["cost_pusd"] < row["reserved_pusd"]
 

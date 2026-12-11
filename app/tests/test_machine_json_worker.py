@@ -74,6 +74,44 @@ async def test_the_worker_gives_the_same_as_the_app(
         assert value["provider"] == ("mine" if name == "pins" else {"a": [1]})
 
 
+MARK = {"type": "ephemeral"}
+HOUR = {**MARK, "ttl": "1h"}
+
+
+@pytest.mark.parametrize(
+    ("body", "mark", "lifetime"),
+    [
+        ({"messages": [{"content": "cache_control"}]}, None, None),
+        ({"cache_control": MARK}, "5m", None),
+        ({"tools": [{"cache_control": {**MARK, "ttl": "5m"}}]}, "5m", None),
+        ({"system": [{"cache_control": HOUR}], "cache_control": MARK}, "1h", None),
+        (
+            {"messages": [{"content": [{"content": [{"cache_control": HOUR}]}]}]},
+            "1h",
+            0,
+        ),
+        # The reservation must not be too low for a form that the app does not
+        # know, and a wrong form is no fault.
+        ({"cache_control": {**MARK, "ttl": ["2h"]}}, "1h", None),
+        ({"cache_control": None, "tools": [{"cache_control": 1}]}, None, None),
+        ({"prompt_cache_options": {"ttl": "12h"}}, None, "12h"),
+        ({"prompt_cache_retention": "24h"}, None, "24h"),
+        (
+            {"prompt_cache_options": {"ttl": []}, "prompt_cache_retention": 1},
+            None,
+            None,
+        ),
+    ],
+)
+async def test_the_fields_have_the_longest_cache_lifetime(
+    worker: JsonWorker, body: dict[str, Any], mark: str | None, lifetime: str | None
+) -> None:
+    """TASK-210.37: the reservation uses the write rate of this lifetime."""
+    raw = json.dumps({"model": "x", **body}).encode()
+    for fields in (InlineBody(raw).fields, (await worker.read(raw)).fields):
+        assert (fields.cache_mark, fields.cache_lifetime) == (mark, lifetime or None)
+
+
 @pytest.mark.parametrize(
     ("raw", "text"),
     [

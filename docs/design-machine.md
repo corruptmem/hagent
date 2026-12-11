@@ -329,8 +329,11 @@ Section 18.7 gives the build notes:
 - The tool `shell` runs one command with `bash -lc` as root. The time
   limit is 120 s by default, at most 600 s. Each output stream is cut
   after 16 KiB. The tools `post_message`, `ask_operator` and
-  `request_ha_scope` call the client library. A turn that nobody waits for
-  has `tell_operator` in place of `post_message` (section 18.7).
+  `request_ha_scope` call the client library. Each turn of the chat has the
+  same tools. In a turn that nobody waits for, `post_message` refuses, and
+  `tell_operator` ends the turn with a message (section 18.7).
+- An Anthropic call has cache marks. `HAGENT_AGENT_CACHE` sets the lifetime of
+  the prompt cache (default `1h`, section 18.7).
 
 **Client library (TASK-210.19).** The image holds a small Python library,
 `hagent_machine`, for the agent and for code that the agent writes. It
@@ -697,6 +700,15 @@ and other tools read it to check a key.
   output limit. A request without `max_tokens` (OpenAI) reserves the
   output limit of the model from the price table. The channel does not
   add a field to the request.
+- **Prompt cache (TASK-210.37).** The channel sends the cache marks of a
+  request to the provider with no change. A write into the prompt cache can
+  cost more than uncached input: for Anthropic 1.25 times for 5 minutes, and 2
+  times for 1 hour. So the reservation counts the whole input as a write with
+  the longest lifetime of the marks. A lifetime that the app does not know
+  counts as 1 hour. For OpenAI GPT-5.6 and later, the reservation counts a
+  write too, because these models cache with no mark. The cost counts uncached
+  input, cache reads and cache writes at their own prices. When one Anthropic
+  call writes with both lifetimes, each part has its own price.
 - The reservation counts against the daily budget of the agent and the
   installation budget. A refusal returns `budget_spent` before any byte
   goes to the provider. The text of the refusal starts with "daily budget of".
@@ -707,7 +719,8 @@ and other tools read it to check a key.
 - The meter settles the cost from the usage of the response. OpenRouter
   sends usage with each response, and with the last chunk of a stream.
   A stream that stops with no usage costs an estimate, at most the
-  reservation (design section 18).
+  reservation (design section 18). An Anthropic stream names its input at its
+  start. So after a stop, only the output is an estimate.
 - **No operator turn.** The operator-turn exemption of design section 17
   does not apply. The app cannot tell from inside the machine whether a
   call serves the operator. So every model call of a machine stops at a
@@ -3706,7 +3719,7 @@ option for each one:
     history and sends it back with each call. So the reasoning continues over
     the tool calls of a turn and over the turns. Pydantic AI asks for the
     reasoning of all turns (`reasoning.context`) when the model takes it.
-  - The agent sets no prompt cache key.
+  - The agent sets no prompt cache key and no cache mark.
 - **Reasoning effort (TASK-210.36).** The agent sends `reasoning_effort` of
   `GET /self` with each call of the chat model. A model of
   `HAGENT_AGENT_MODEL` gets none, because the operator chose the effort for the
@@ -3859,9 +3872,11 @@ option for each one:
     changed lines, at most 16,000 characters. The compaction never cuts the
     prompt of the running turn. After the turn, the limit of the history
     applies to this prompt as to each other one.
-- **One message for each quiet turn (TASK-210.34).** A quiet turn does not
-  have the tool `post_message`. `tell_operator` is the only message tool, and
-  it ends the turn. So the tools of a quiet turn post at most one message.
+- **One message for each quiet turn (TASK-210.34).** The tool `post_message`
+  refuses in a quiet turn, and posts nothing. The tool stays in the list, so the
+  prompt cache works ("Prompt cache"). `tell_operator` is the only message tool
+  that works, and it ends the turn. So the tools of a quiet turn post at most
+  one message.
   When one response holds more than one `tell_operator` call, the first call
   counts. On the VM, a model called `post_message` 7 times in one quiet turn,
   with the same content in other words. Three limits stay:
@@ -3869,9 +3884,13 @@ option for each one:
     not end it. The limits are 20 open pins and 10 notices in one hour.
   - A command in the tool `shell` can call `POST /messages`. Programs of the
     agent need this route, so the channel does not refuse it.
-  - The model can call `post_message` although it is not there, because the
-    history names it. It then gets the list of its tools. The third such call
-    fails the run, and the item comes back later ("Failure").
+  - The model can call `post_message` although it refuses. It then gets the
+    reason and the two ends of the turn. The third such call fails the run, and
+    the item comes back later ("Failure").
+- **`tell_operator` in a reply turn (TASK-210.37).** The tool refuses there,
+  and tells the model to write its answer as text. After two refusals, the text
+  of the third call is the answer, with no pin and no notice. A lost answer is
+  worse than an answer with no pin.
 - **What a quiet turn loses (TASK-210.34).** The agent cannot send a message
   before a long piece of work and then go on. The operator sees the steps of
   the turn in that time. The agent cannot send two messages in one turn, for
@@ -3905,15 +3924,59 @@ option for each one:
   does not post it again. The operator has the answer, and `reply` of the
   invocation is `null` (section 7.1). The agent does not find a repeat in
   other words.
-- **Prompt cache (TASK-210.34).** The two kinds of turn differ in one tool:
-  `post_message` or `tell_operator`. A provider caches a prompt from its
-  start, and the tools come before the history. So the first model call after
-  a change of the kind reads the history without the cache. The next calls of
-  the same turn use the cache again. The history is at most about 60,000
-  tokens (`HAGENT_AGENT_HISTORY_TOKENS`). For a model with an input price of
-  0.25 USD for 1 million tokens, one such call costs at most about 0.015 USD.
-  The agent sets no cache marks for Anthropic, so an Anthropic model caches
-  nothing in both cases. The project accepts this cost.
+- **Prompt cache (TASK-210.37).** A provider can keep the start of a prompt
+  for a short time, the **prompt cache**. A later call with the same start
+  reads it at a low price. A **cache write** puts the prompt into the cache.
+  The order of a prompt is: tools, instructions, history. A change in one part
+  ends the cache of all parts after it.
+  - *Marks.* Anthropic caches only a request with marks, at most 4. The agent
+    uses the setting `cache` of Pydantic AI. It sets 3 marks: after the tools,
+    after the instructions and on the last block. So each call reads the prompt
+    of the call before it. The agent does not use the capability `Caching` of
+    Pydantic AI, because it also changes the requests of newer OpenAI models.
+    OpenAI caches with no mark.
+  - *The same start in each kind of turn.* A reply turn and a quiet turn have
+    the same tools in the same order. `post_message` refuses in a quiet turn,
+    and `tell_operator` refuses in a reply turn. The refusal comes before a
+    request to the channel. So no turn gets a right that it did not have. An
+    invocation has no history of the chat, so its prompt is its own.
+  - *What else changes the start.* The brief comes after the starter
+    instructions, and the note on the skills comes after the brief. A change of
+    one of them ends the cache of the history one time. The agent reads the
+    file of the instructions one time for each run, so a change of the file
+    does not end the cache inside a turn. The time, the cause and the data of
+    an item are in the prompt of the turn, after the history. The history
+    keeps each prompt in the form of its first call.
+  - *A smaller history.* The compaction changes the start of the history. It
+    cuts seldom and deep: in 5 simulated chats, 2 to 6 of 90 to 210 calls wrote
+    the history again. This was at most 2.5 percent of all input tokens.
+  - *Lifetime.* Anthropic keeps a prompt for 5 minutes or for 1 hour after its
+    last use. The default is 1 hour. An invocation uses 5 minutes, because no
+    later run reads its prompt. `HAGENT_AGENT_CACHE` changes the lifetime:
+    `1h`, `5m` or `off`. The table shows the calculated cost in USD for Claude
+    Opus 5.5. Each turn has 2 calls, a history of 48,000 tokens, 600 new tokens
+    and 200 output tokens for each call.
+
+    | Use | Off | 5 minutes | 1 hour |
+    |---|---|---|---|
+    | A wake each 10 minutes, for 1 day | 57.14 | 37.96 | 5.67 |
+    | A chat of 20 turns, 2 minutes apart | 7.94 | 0.89 | 1.11 |
+    | The same chat, with 15 minutes before each 4th turn | 7.94 | 1.82 | 1.11 |
+    | A wake each 2 hours, for 1 day | 4.76 | 3.16 | 4.93 |
+
+    The other Claude models have the same order of the costs. An agent that
+    wakes less often than once each hour is cheaper with `5m`.
+  - *A write that no call reads* costs more than no cache: 0.048 USD more with 5
+    minutes and 0.192 USD more with 1 hour, for 48,000 tokens of Claude Opus
+    5.5.
+  - *The budget.* The reservation counts a cold cache (section 5.1). For the
+    history of the table it is about 0.54 USD with 1 hour, 0.37 USD with 5
+    minutes and 0.31 USD with no cache. The default daily budget of an agent is
+    0.50 USD. So an agent with Claude Opus 5.5 and a long history needs a higher
+    budget, `HAGENT_AGENT_CACHE=5m` or a smaller `HAGENT_AGENT_HISTORY_TOKENS`.
+    For Claude Sonnet 5.5 the reservation is about 0.27 USD.
+  - *OpenRouter.* An `openrouter/anthropic/` key uses chat completions, and the
+    agent sets no marks there. Such a model caches nothing.
 - **Calls that count under a turn (TASK-210.34).** In the tool `shell`,
   only curl and `hagent_machine` send the trace context with no work of
   the model (section 5.11.6). Each other HTTP client must send the header

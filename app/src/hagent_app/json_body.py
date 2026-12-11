@@ -29,6 +29,8 @@ MAX_MODEL_CHARS = 1000
 # one: a model fallback list and its route.
 FALLBACKS = ("models", "route")
 _LIMITS = ("max_tokens", "max_completion_tokens", "max_output_tokens")
+# The lifetimes that the cache fields of an OpenAI request can name.
+_OPENAI_LIFETIMES = frozenset({"in_memory", "30m", "12h", "24h"})
 # The characters that the writer encodes at a time.
 _PART = 256 * 1024
 
@@ -45,6 +47,10 @@ class Fields(NamedTuple):
     output_limit: int
     # The names of ``FALLBACKS`` that the body has.
     fallbacks: tuple[str, ...]
+    # The longest lifetime of the cache marks (``cache_mark``), or ``None``.
+    cache_mark: str | None
+    # The cache lifetime that an OpenAI field names, or ``None``.
+    cache_lifetime: str | None
 
 
 class Content(NamedTuple):
@@ -87,6 +93,40 @@ def whole(value: Any) -> int:
     return value if isinstance(value, int) and not isinstance(value, bool) else 0
 
 
+def cache_mark(body: Any) -> str | None:
+    """The longest lifetime of the cache marks in ``body`` (``cache_control``,
+    the form of Anthropic), ``5m`` or ``1h``, or ``None`` with no mark.
+
+    A mark can stand on the body, a tool, a system block, a message block and a
+    block in a tool result. So this looks at each object. A key of this name in
+    the data of a tool call also counts: the reservation is then too high, and
+    never too low. An unknown lifetime counts as the longest one."""
+    found: str | None = None
+    open_values = [body]
+    while open_values:
+        value = open_values.pop()
+        if isinstance(value, dict):
+            mark = value.get("cache_control")
+            if isinstance(mark, dict):
+                ttl = mark.get("ttl")
+                if ttl is not None and ttl != "5m":
+                    return "1h"
+                found = "5m"
+            open_values.extend(v for v in value.values() if isinstance(v, dict | list))
+        else:
+            open_values.extend(v for v in value if isinstance(v, dict | list))
+    return found
+
+
+def _openai_lifetime(body: Mapping[str, Any]) -> str | None:
+    options = body.get("prompt_cache_options")
+    named = options.get("ttl") if isinstance(options, dict) else None
+    for value in (named, body.get("prompt_cache_retention")):
+        if isinstance(value, str) and value in _OPENAI_LIFETIMES:
+            return value
+    return None
+
+
 def parse(raw: json_text.Raw) -> tuple[dict[str, Any], Fields]:
     """The value and the fields of a body. Raise ``BodyRefusedError``."""
     try:
@@ -111,6 +151,8 @@ def parse(raw: json_text.Raw) -> tuple[dict[str, Any], Fields]:
         stream=bool(body.get("stream")),
         output_limit=max(0, *(whole(body.get(name)) for name in _LIMITS)),
         fallbacks=tuple(name for name in FALLBACKS if name in body),
+        cache_mark=cache_mark(body),
+        cache_lifetime=_openai_lifetime(body),
     )
 
 

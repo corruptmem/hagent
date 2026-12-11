@@ -551,6 +551,7 @@ class ProvidersComponent:
             client=self._client,
             config=config,
             catalogue=self.catalogue,
+            caches=self.cache_table,
             allowed=allowed,
             pins=lambda provider, agent_id, model: openrouter_pins(
                 provider, agent_id, model, config()

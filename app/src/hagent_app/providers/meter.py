@@ -72,9 +72,11 @@ The next reservation then sees the higher spend.
   The cost is an estimate: the input tokens of the reservation at the
   uncached input rate, plus the streamed output estimate
   (``estimated_output_tokens`` of the stream statistics), at most the
-  reservation. The stream statistics keep the token counts of the
-  estimate (``estimate``). The token columns stay 0: they hold reported
-  usage only. With no price, the reservation counts (``reserved``).
+  reservation. An Anthropic stream of a machine names its input at its
+  start, so the estimate then uses these tokens, with the cache reads and
+  writes at their own rates (TASK-210.37). The stream statistics keep the
+  token counts of the estimate (``estimate``). The token columns stay 0:
+  they hold reported usage only. With no price, the reservation counts (``reserved``).
 - ``none``: any other failure, for example an HTTP error or a connection
   that never sent the request. Cost 0.
 
@@ -933,8 +935,8 @@ class Meter:
         reserved = call.reservation.amount_pusd
         stats = call.stream if call.stream is not None else {}
         output = stats.get("estimated_output_tokens")
-        tokens = TokenUsage(
-            input_tokens=0 if call.estimate is None else call.estimate.input_tokens,
+        tokens = replace(
+            call.estimate or TokenUsage(),
             output_tokens=output if isinstance(output, int) and output > 0 else 0,
         )
         if call.stream is not None:
@@ -946,8 +948,11 @@ class Meter:
                 },
             }
         try:
-            # No cache: the uncached input rate.
-            priced = self.prices.cost(spec.price_provider, spec.model, tokens, None)
+            # The uncached input rate, but for the cache tokens that the
+            # provider reported before the cut (``relay.ModelRelay._complete``).
+            priced = self.prices.cost(
+                spec.price_provider, spec.model, tokens, spec.cache
+            )
         except PriceUnknownError:
             return reserved, "reserved"
         return min(to_pusd(priced.usd), reserved), "estimated"
