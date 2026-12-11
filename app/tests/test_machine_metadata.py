@@ -17,6 +17,7 @@ import threading
 from collections.abc import AsyncIterator, Sequence
 from dataclasses import replace
 from datetime import datetime
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -314,6 +315,61 @@ async def test_a_detached_skill_goes_away(env: Env) -> None:
     await _update(env, agent, skills=[])
     await wait_until(lambda: not path.exists())
     assert _read(env, agent, "skills.json")["skills"] == []
+
+
+async def test_add_switch_off_and_remove_show_in_the_files(env: Env) -> None:
+    """TASK-210.29 AC #1 and #2. Each step is one definition version, and no
+    step stops the machine. An off skill is in no file of the agent."""
+    git = SkillSource("git", "https://github.com/example/s", "HEAD", "a", "c" * 40)
+    await _skill(env, "notes")
+    await _skill(env, "charts", files={"run.sh": "#!/bin/sh\n"}, source=git)
+    agent = await _machine(env, skills=[{"name": "notes"}])
+    folder = _folder(env, agent)
+    before = len(_state_changes(env))
+    notes = {"name": "notes"}
+    off: dict[str, Any] = {"name": "charts", "version": 1, "enabled": False}
+    steps: list[tuple[list[dict[str, Any]], list[str]]] = [
+        ([{"name": "charts"}, notes], ["charts", "notes"]),
+        ([off, notes], ["notes"]),
+        ([notes], ["notes"]),
+        # Undo: the same state at the same place.
+        ([off, notes], ["notes"]),
+        ([{**off, "enabled": True}, notes], ["charts", "notes"]),
+    ]
+
+    def shows(version: int) -> bool:
+        found = json.loads((folder / "skills.json").read_text())
+        return bool(found["definition_version"] == version)
+
+    for number, (refs, shown) in enumerate(steps, start=2):
+        agent = await _update(env, agent, skills=refs)
+        assert agent.version == number
+        await wait_until(partial(shows, number))
+        index = _read(env, agent, "skills.json")["skills"]
+        assert [s["name"] for s in index] == shown
+        assert sorted(p.name for p in (folder / "skills").iterdir()) == shown
+    entry = next(s for s in index if s["name"] == "charts")
+    # The skill of a stranger: no trust, and no file that can run.
+    assert (entry["source"], entry["trusted"]) == ("git", False)
+    for name in ("SKILL.md", "run.sh"):
+        mode = (folder / "skills" / "charts" / name).stat().st_mode
+        assert mode & 0o777 == 0o644
+    await _idle(env)
+    actions = {r[2]["action"] for r in _state_changes(env)[before:]}
+    assert actions <= {"start"}
+
+
+async def test_a_skill_that_is_off_takes_no_room(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(metadata, "MAX_SKILLS_BYTES", 1000)
+    await _skill(env, "large", "x" * 800)
+    await _skill(env, "notes", "y" * 800)
+    agent = await _machine(
+        env, skills=[{"name": "large", "enabled": False}, {"name": "notes"}]
+    )
+    skills = _read(env, agent, "skills.json")["skills"]
+    assert [(s["name"], s["state"]) for s in skills] == [("notes", "ok")]
 
 
 async def test_the_check_shows_a_change_outside_the_definition(env: Env) -> None:

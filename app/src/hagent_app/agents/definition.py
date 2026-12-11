@@ -517,11 +517,22 @@ class SkillRef(_Model):
 
     ``name`` names a skill that the agent can see: a shared skill, a skill
     of a parent agent or a skill of the agent. ``version`` pins one
-    version. ``None`` loads the current version.
+    version. ``None`` loads the current version. ``enabled`` false keeps
+    the skill in the list, but the agent does not get it (TASK-210.29).
     """
 
     name: SkillName
     version: int | None = Field(default=None, ge=1)
+    enabled: bool = True
+
+    @model_serializer(mode="wrap")
+    def _leave_out_enabled(self, handler: SerializerFunctionWrapHandler) -> Any:
+        """Leave out ``enabled`` when it is true: the data of a definition
+        from before the field stays the same."""
+        data = handler(self)
+        if isinstance(data, dict) and self.enabled:
+            data.pop("enabled", None)
+        return data
 
 
 class KnowledgeAttachment(_Model):

@@ -281,6 +281,42 @@ const SCREENS = [
     `agents/${MACHINE}/chat?view=logs`,
     (page) => page.getByRole("button", { name: "Error" }).click(),
   ],
+  [
+    "machine-panel-skills-empty",
+    `agents/${MACHINE}/chat?view=skills&fault=no-skills`,
+    (page) => page.getByText("This agent has no skills.").waitFor(),
+  ],
+  [
+    "machine-panel-skills-off",
+    `agents/${MACHINE}/chat?view=skills`,
+    async (page) => {
+      const row = page.getByRole("switch", { name: "report-writing on" });
+      await row.click();
+      await page.locator(".machine-skill-off", { hasText: "report" }).waitFor();
+    },
+  ],
+  [
+    "machine-panel-skills-removed",
+    `agents/${MACHINE}/chat?view=skills`,
+    async (page) => {
+      await page.getByRole("button", { name: "Remove door-checks" }).click();
+      await page.getByText("Removed door-checks").waitFor();
+    },
+  ],
+  [
+    "machine-panel-skills-found",
+    `agents/${MACHINE}/chat?view=skills`,
+    (page) => findSkills(page, "pdf"),
+  ],
+  [
+    "machine-panel-skills-preview",
+    `agents/${MACHINE}/chat?view=skills`,
+    async (page) => {
+      await findSkills(page, "pdf");
+      await page.getByRole("button", { name: "Install pdf-forms" }).click();
+      await page.getByRole("dialog").getByText("# PDF forms").waitFor();
+    },
+  ],
   ["report-machine", `agents/${MACHINE}/report`],
   [
     "machine-panel-inbox-ask",
