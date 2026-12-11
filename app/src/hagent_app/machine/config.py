@@ -242,10 +242,12 @@ class MachineConfig:
         """The host path of the volume of ``machine``."""
         return f"{self.pool_dir}/containers/{self._storage_name(machine)}"
 
-    def root_size_bytes(self, *, reserve: bool = False) -> int:
-        """The root disk size: the disk limit, the image and, after a
-        full-disk event, the reserve."""
-        mib = self.disk_gib * 1024 + self.image_size_mib
+    def root_size_bytes(
+        self, *, reserve: bool = False, disk_gib: int | None = None
+    ) -> int:
+        """The root disk size: the disk limit (``disk_gib`` of one agent, else
+        the setting), the image and, after a full-disk event, the reserve."""
+        mib = (disk_gib or self.disk_gib) * 1024 + self.image_size_mib
         if reserve:
             mib += self.disk_reserve_mib
         return mib * 1024 * 1024

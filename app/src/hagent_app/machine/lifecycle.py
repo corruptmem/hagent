@@ -57,6 +57,7 @@ from hagent_app.machine.allowlist import (
 )
 from hagent_app.machine.config import IDMAP_SIZE, MachineConfig
 from hagent_app.machine.incus import IncusClient, IncusError
+from hagent_app.machine.limits import Limits, effective
 from hagent_app.machine.pool import DiskUse, Pool
 from hagent_app.machine.ports import INBOUND_MODES
 from hagent_app.machine.ports import socket_name as port_socket
@@ -241,6 +242,10 @@ class Machines:
         self._egress_checked: set[str] = set()
         # The app calls it when the machine of an agent went off.
         self.stopped: Callable[[str], None] | None = None
+        # The limits of the machine of an agent (TASK-210.30): the definition
+        # field ``machine.limits`` under the settings. The app binds it; the
+        # default gives the settings.
+        self.limits_of: Callable[[str], Limits] = lambda _id: effective(config, None)
 
     @property
     def config(self) -> MachineConfig:
@@ -269,7 +274,8 @@ class Machines:
         machine, root_size = found
         # The root size tells whether the reserve is in use, also after an
         # app restart.
-        if root_size == self._root(machine.paths, reserve=True)["size"]:
+        reserve = self._root(machine.paths, reserve=True, agent_id=agent_id)
+        if root_size == reserve["size"]:
             self.reserve_used.add(agent_id)
         else:
             self.reserve_used.discard(agent_id)
@@ -353,7 +359,7 @@ class Machines:
                     "source": {"type": "image", "alias": paths.image},
                     "profiles": [],
                     "config": self._instance_config(agent_id, base, paths),
-                    "devices": self._devices(paths, reserve=False),
+                    "devices": self._devices(paths, reserve=False, agent_id=agent_id),
                 }
                 await self._incus.create(body, paths)
             _LOG.info("machine %s provisioned for agent %s", paths.machine, agent_id)
@@ -464,7 +470,7 @@ class Machines:
                 paths.machine,
                 self._config.disk_reserve_mib,
             )
-            await _when_idle(lambda: self._grow(paths))
+            await _when_idle(lambda: self._grow(paths, agent_id))
             self.reserve_used.add(agent_id)
             await self._incus.set_state(paths.machine, "start", paths)
             return StartResult(grew=True)
@@ -587,9 +593,10 @@ class Machines:
         self, agent_id: str, base: int, paths: MachinePaths
     ) -> dict[str, str]:
         config = self._config
+        limits = self.limits_of(agent_id)
         return {
-            "limits.memory": f"{config.memory_mib}MiB",
-            "limits.cpu.allowance": f"{config.cpu_percent}ms/100ms",
+            "limits.memory": f"{limits.memory_mib}MiB",
+            "limits.cpu.allowance": f"{limits.cpu_percent}ms/100ms",
             "limits.processes": str(config.processes),
             "security.idmap.isolated": "true",
             "security.idmap.base": str(base),
@@ -601,10 +608,12 @@ class Machines:
         }
 
     def _devices(
-        self, paths: MachinePaths, *, reserve: bool
+        self, paths: MachinePaths, *, reserve: bool, agent_id: str | None = None
     ) -> dict[str, dict[str, str]]:
+        """The devices of a machine. With no ``agent_id``, the root takes the
+        disk limit of the settings."""
         return {
-            ROOT_DEVICE: self._root(paths, reserve=reserve),
+            ROOT_DEVICE: self._root(paths, reserve=reserve, agent_id=agent_id),
             OPT_DEVICE: {
                 "type": "disk",
                 "source": paths.opt_dir,
@@ -750,7 +759,7 @@ class Machines:
                     "machine %s has a full disk; adding the reserve for a version",
                     paths.machine,
                 )
-                await self._grow(paths)
+                await self._grow(paths, agent_id)
                 self.reserve_used.add(agent_id)
                 await self._incus.snapshot_create(paths.machine, snapshot, paths)
                 return True
@@ -792,7 +801,9 @@ class Machines:
                 {
                     "config": self._instance_config(agent_id, base, paths),
                     "devices": {
-                        ROOT_DEVICE: self._root(paths, reserve=False),
+                        ROOT_DEVICE: self._root(
+                            paths, reserve=False, agent_id=agent_id
+                        ),
                         META_DEVICE: meta_device(paths),
                         EGRESS_DEVICE: egress_device(paths),
                     },
@@ -853,18 +864,53 @@ class Machines:
         """The host socket of the port of ``mode``."""
         return f"{self.paths(agent_id).channel_dir}/{port_socket(mode)}"
 
-    def _root(self, paths: MachinePaths, *, reserve: bool) -> dict[str, str]:
+    def _root(
+        self, paths: MachinePaths, *, reserve: bool, agent_id: str | None
+    ) -> dict[str, str]:
         # Set the size, never add to it: a second recovery gives the same
         # size as the first.
-        size = self._config.root_size_bytes(reserve=reserve)
+        disk = None if agent_id is None else self.limits_of(agent_id).disk_gib
+        size = self._config.root_size_bytes(reserve=reserve, disk_gib=disk)
         return {"type": "disk", "path": "/", "pool": paths.pool, "size": f"{size}B"}
 
-    async def _grow(self, paths: MachinePaths) -> None:
+    async def _grow(self, paths: MachinePaths, agent_id: str) -> None:
         await self._incus.patch(
             paths.machine,
-            {"devices": {ROOT_DEVICE: self._root(paths, reserve=True)}},
+            {
+                "devices": {
+                    ROOT_DEVICE: self._root(paths, reserve=True, agent_id=agent_id)
+                }
+            },
             paths,
         )
+
+    async def apply_limits(self, agent_id: str) -> bool:
+        """Set the memory, the CPU time and the root disk of the machine to the
+        limits of the agent when they differ (TASK-210.30). Incus applies them
+        to a machine that runs. The reserve of a full disk stays. Return true
+        when the machine changed."""
+        paths = self.paths(agent_id)
+        limits = self.limits_of(agent_id)
+        async with self._lock(paths.machine):
+            data = await self._incus.instance(paths.machine)
+            config = data.get("config") or {}
+            want = {
+                "limits.memory": f"{limits.memory_mib}MiB",
+                "limits.cpu.allowance": f"{limits.cpu_percent}ms/100ms",
+            }
+            body: dict[str, Any] = {}
+            changed = {k: v for k, v in want.items() if config.get(k) != v}
+            if changed:
+                body["config"] = changed
+            reserve = agent_id in self.reserve_used
+            root = self._root(paths, reserve=reserve, agent_id=agent_id)
+            if ((data.get("devices") or {}).get(ROOT_DEVICE) or {}) != root:
+                body["devices"] = {ROOT_DEVICE: root}
+            if not body:
+                return False
+            await self._incus.patch(paths.machine, body, paths)
+        _LOG.info("machine %s has new limits: %s", paths.machine, limits)
+        return True
 
     async def _free_idmap_base(self) -> int:
         """The lowest free pinned idmap base. Each isolated instance of the

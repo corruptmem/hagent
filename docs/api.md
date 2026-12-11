@@ -217,6 +217,7 @@ every default value.
 | `peers.max_depth` | integer | 3 | 1 to 10. The most messages in one chain (see "Peer tools"). The app uses the lower value of the sender and the receiver. |
 | `peers.max_per_hour` | integer | 12 | 1 to 120. The most messages from one sender to one receiver in one hour. The app uses the lower value of the sender and the receiver. |
 | `machine.egress` | list of text | `[]` | Only for the kind `machine`, else `definition_invalid`; the data of another kind does not have the key. At most 200 entries. The hosts that the machine can reach: `host:port` or `*.domain:port`. `*.domain` covers the names below `domain`, not `domain`. The host is an ASCII name (`xn--...` for an international name), an IPv4 address or an IPv6 address in brackets. A save writes lower case, removes a dot at the end and removes a repeated entry. A private address works only as an IP address on the list. Only a person changes the list: a `manage` tool gets `person_only_field`. Design-machine section 10 has the rules. |
+| `machine.limits` | object | `{}` | Only for the kind `machine`, else `definition_invalid`. The fields `memory_mib` (128 to 1048576), `cpus` (0.1 to 256) and `disk_gib` (1 to 65536); each is null or absent for the machine setting. A save above the machine setting (`memory_mib`, `cpu_percent` / 100, `disk_gib`) gives `definition_invalid` with the error type `limit_above_setting`. The app applies the values to the machine and to its disk at the next converge, with no restart. Only a person changes the limits: a `manage` tool gets `person_only_field`. Design-machine section 19 has the rules. |
 | `skills` | list of skill references | `[]` | At most 20, each name once. A **skill reference** is `{"name": "<skill name>", "version": <integer> | null, "enabled": true | false}`. A `version` of `null` loads the current version. `enabled` is optional, with the default `true`. `false` keeps the skill in the list, but the agent does not get it (TASK-210.29). The app returns `enabled` only when it is `false`. The runtime loads each skill into every turn of the agent, after the instructions (see "Skills"). A save does not check that the skill exists: a reference that the agent cannot see gives a "Not available" line in the prompt. |
 
 TASK-82.1 removed `worker.*` and `capabilities.*` from the definition. A
@@ -3960,6 +3961,112 @@ summary model fails (the history does not change); 503 `not_ready`.
 `trace_invocation_id` is the invocation whose trace shows the start of a
 manual epoch. It is null until the first turn of the epoch starts.
 Errors: 404 `agent_not_found`, 404 `epoch_not_found`.
+
+### New machine agent
+
+The New machine agent page (TASK-210.30, design-machine section 19). A
+machine agent can start from a template repository: a git repository with
+a setup script and the agent code. The app reads the repository on the
+host. It runs no code of the repository on the host. The setup script runs
+only inside the machine. Each route gives 503 `harness_unavailable` while
+the machine harness does not run.
+
+`GET api/machine/new`
+
+```json
+{
+  "limits": {
+    "daily_usd": 0.5, "memory_mib": 1024, "cpus": 1.0, "disk_gib": 10,
+    "max": {"daily_usd": 5.0, "memory_mib": 1024, "cpus": 1.0, "disk_gib": 10}
+  },
+  "skills": [{"name": "<skill>", "description": "<text>", "source": "<source>"}],
+  "base": {"name": "debian-13", "label": "Debian 13"}
+}
+```
+
+`limits` holds the default limits of a new machine agent and their
+ceilings: the daily budget of a machine agent and of the machine type,
+and the memory, CPU and disk settings of the machine. `skills` holds the
+installed skills that the setting `library_skills_default` of the machine
+type names, in its order. A name with no installed skill is not in the
+list.
+
+`POST api/machine/template/check`
+
+```json
+{"url": "https://<host>/<owner>/<repo>.git", "ref": "main", "deploy_key": null}
+```
+
+Reads the template and gives its preview. `url` is `https://`, `ssh://`
+or `user@host:path`; a local path or a `file://` URL gives 422
+`invalid_url`. The host must resolve to public addresses. `ref` is a
+branch or a tag; null takes the default branch. `deploy_key` is an SSH
+private key (OpenSSH or PEM form) for a private repository, only with an
+SSH URL. The app keeps no copy of the key after the check.
+
+```json
+{
+  "url": "<url>", "ref": "main", "ref_kind": "branch",
+  "commit": "<40 hex>", "default_ref": "main",
+  "refs": [{"name": "main", "kind": "branch", "commit": "<40 hex>"}],
+  "manifest": true,
+  "base": {"name": "debian-13", "label": "Debian 13"},
+  "setup": "setup.sh", "agent": "agent/main.py",
+  "ports": [{"name": "chat", "mode": "ui", "port": 8080}],
+  "files": 4, "bytes": 1234, "skipped": []
+}
+```
+
+`manifest` is true when the root holds `hagent-machine.toml`. With no
+manifest, `setup` is `setup.sh` if the root holds it, else null. `skipped`
+lists the entries that the machine does not get (submodules). `refs` holds
+at most 200 branches and tags. Errors: 422 `invalid_url`, `invalid_key`,
+`not_found`, `manifest_invalid`, `base_unknown` or `too_large`; 502
+`git_failed` or `resolve_failed`; 503 `git_missing`; 504 `timeout`.
+
+`POST api/machine/agents`
+
+```json
+{
+  "definition": {"kind": "machine", "name": "<name>", "...": "..."},
+  "template": {"url": "<url>", "ref": "main", "ref_kind": "branch", "commit": "<40 hex>"},
+  "deploy_key": null
+}
+```
+
+Creates a machine agent. `definition` is a definition of the kind
+`machine`. With no `skills` key, the agent gets the skills of `GET
+api/machine/new`. The daily budget must stay at or below the budget of the
+machine type, and `machine.limits` at or below the machine settings, else
+422 `definition_invalid` with the error type `limit_above_setting`.
+`template` is null for the default machine. With a template, the app
+fetches the commit that the check showed, not a newer head of the branch.
+If the repository no longer holds that commit, the route gives 409
+`template_moved` and creates no agent. The app writes the tree of the
+commit into the machine before its first start. The machine extracts it
+to `/srv/agent` and runs the setup script once, as root. A
+`deploy_key` needs an SSH URL. The app stores it in its own table. No
+route gives it back, the export leaves it out, and the delete of the agent
+removes it. The answer is 201 with the agent, as `POST api/agents`.
+The template errors are the errors of the check.
+
+`GET api/agents/{id}/machine/template`
+
+```json
+{"template": {
+  "url": "<url>", "ref": "main", "ref_kind": "branch", "commit": "<40 hex>",
+  "base": "debian-13", "setup": "setup.sh", "agent": "agent/main.py",
+  "ports": [{"name": "chat", "mode": "ui", "port": 8080}],
+  "files": 4, "bytes": 1234, "state": "applied", "error": null,
+  "created_at": "<time>", "applied_at": "<time>", "deploy_key": false
+}}
+```
+
+`template` is null for an agent with no template. `state` is `staged`
+until the app wrote the files into the machine, then `applied`. `error`
+holds the last error of the write. `deploy_key` tells if the agent has a
+key; the key itself never shows. 404 `agent_not_found` for an agent of
+another harness.
 
 ### Views of a machine agent
 

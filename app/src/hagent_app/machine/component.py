@@ -54,6 +54,8 @@ from hagent_app.machine.inbox import Inbox, InboxError, leased, unread_since
 from hagent_app.machine.incus import IncusClient, IncusError
 from hagent_app.machine.journal import MachineLogs
 from hagent_app.machine.lifecycle import Machine, MachineError, Machines
+from hagent_app.machine.limits import Limits as MachineLimits
+from hagent_app.machine.limits import effective, limit_errors
 from hagent_app.machine.messages import MessageError, Messages, PinHooks
 from hagent_app.machine.metadata import Metadata
 from hagent_app.machine.monitor import MachineMonitor
@@ -82,6 +84,10 @@ from hagent_app.machine.states import (
     caused,
 )
 from hagent_app.machine.status_api import StatusApi, StatusParts
+from hagent_app.machine.template import TemplateError, TemplateGit
+from hagent_app.machine.template_api import NewAgentApi, NewAgentParts
+from hagent_app.machine.template_files import FileWrite
+from hagent_app.machine.templates import STAGING_DIR, Templates
 from hagent_app.machine.traces import Traces
 from hagent_app.machine.ui import MachineUi
 from hagent_app.machine.version_api import VersionApi
@@ -94,6 +100,7 @@ from hagent_app.providers.prices import TokenUsage, to_pusd
 
 if TYPE_CHECKING:
     from hagent_app.agents import Agent, AgentDefinition
+    from hagent_app.agents.component import AgentsComponent
     from hagent_app.app import AppContext
     from hagent_app.harness.interface import HarnessRuntimes
     from hagent_app.http.events import ChangeEvents
@@ -218,12 +225,20 @@ class MachineComponent:
         self._config: MachineConfig | None = None
         self._tasks: list[asyncio.Task[None]] = []
         self._harness: MachineHarness | None = None
+        # The template repositories of new machine agents (TASK-210.30), and
+        # the parts that the create route needs. The app binds ``agents``.
+        self.templates: Templates | None = None
+        self.agents: AgentsComponent | None = None
+        self.type_budget: Callable[[], float] = lambda: 0.0
+        self.default_skills: Callable[[], tuple[str, ...]] = tuple
+        # The limits of the machine of each agent at its last converge.
+        self._limits: dict[str, MachineLimits] = {}
         # One lock for each agent: each step of one agent runs from end to
         # end before the next. The locks stay: a lock that goes away while
         # a task waits on it lets a second task run beside the first.
         self._agent_locks: dict[str, asyncio.Lock] = {}
 
-    async def start(self, ctx: AppContext) -> None:
+    async def start(self, ctx: AppContext) -> None:  # noqa: PLR0915 - one wiring
         reason = DESCRIPTORS.unavailable_reason(MACHINE.kind)
         if reason is not None:
             _LOG.info("the machine harness is unavailable: %s", reason)
@@ -235,6 +250,13 @@ class MachineComponent:
         self._metadata = Metadata(ctx.db, self._reader, self._skills, self._daily_usd)
         self._incus = IncusClient(config)
         self.machines = Machines(config, self._incus)
+        self.machines.limits_of = self._limits_of
+        data_dir = Path(ctx.config.data_dir)
+        self.templates = Templates(
+            ctx.db,
+            data_dir / STAGING_DIR,
+            TemplateGit(work_dir=data_dir / f"{STAGING_DIR}-git"),
+        )
         self.ha = HAGateway(
             HAServices(
                 reader=self._reader,
@@ -394,7 +416,48 @@ class MachineComponent:
             *BrowseApi(self._browse_parts).routes(),
             *StatusApi(self._status_parts).routes(),
             web.get("/api/machine/pool", self._pool_route),
+            *NewAgentApi(self._new_agent_parts).routes(),
         ]
+
+    def _new_agent_parts(self) -> NewAgentParts | None:
+        if (
+            self._reader is None
+            or self._config is None
+            or self.templates is None
+            or self.agents is None
+        ):
+            return None
+        agents = self.agents
+
+        async def shared() -> list[dict[str, Any]]:
+            library = self._skills()
+            return [] if library is None else await library.selectable()
+
+        return NewAgentParts(
+            config=self._config,
+            templates=self.templates,
+            reader=self._reader,
+            service=agents.service,
+            agent_json=agents.agent_json,
+            agent_budget=self._default_budget or (lambda: 0.0),
+            type_budget=self.type_budget,
+            default_skills=self.default_skills,
+            shared_skills=shared,
+        )
+
+    def limit_errors(self, definition: AgentDefinition) -> list[dict[str, Any]]:
+        """The errors of ``machine.limits`` against the machine settings
+        (TASK-210.30). While the harness does not run, the app cannot run the
+        machine either, and nothing is checked."""
+        config = self._config
+        return [] if config is None else limit_errors(definition, config)
+
+    def _limits_of(self, agent_id: str) -> MachineLimits:
+        found = self._limits.get(agent_id)
+        if found is not None:
+            return found
+        assert self._config is not None  # noqa: S101 - set at start
+        return effective(self._config, None)
 
     def _version_parts(self) -> tuple[AgentReader, MachineVersions] | None:
         if self._reader is None or self.versions is None:
@@ -802,6 +865,12 @@ class MachineComponent:
                 return
             if not MACHINE.owns(agent.definition):
                 return
+            if self._config is not None:
+                limits = effective(self._config, agent.definition.machine.limits)
+                before = self._limits.get(agent_id)
+                self._limits[agent_id] = limits
+                if before is not None and before != limits:
+                    await self._apply_limits(agent_id)
             await self._version_before_change(agent_id, agent.version, updated)
             held = await self.held(agent_id)
             if held and not agent.enabled and self._db is not None:
@@ -1037,10 +1106,51 @@ class MachineComponent:
             self._moved(agent_id)
             raise
 
+    async def _apply_limits(self, agent_id: str) -> None:
+        """Give an existing machine the new limits of its agent. A fault here
+        does not stop the converge: the next change tries again."""
+        machines = self._machines()
+        try:
+            if await machines.find(agent_id) is not None:
+                await machines.apply_limits(agent_id)
+        except OSError, aiohttp.ClientError, IncusError, MachineError:
+            _LOG.exception("cannot set the limits of the machine of %s", agent_id)
+
+    async def _apply_template(self, agent_id: str) -> None:
+        """Write the template files into the new machine before its first
+        start (TASK-210.30). A machine that runs already gets none: its agent
+        could read the inbox before the setup."""
+        if self.templates is None:
+            return
+        found = await self.templates.record(agent_id)
+        if found is None or found.state == "applied":
+            return
+        machines = self._machines()
+        if await machines.state(agent_id) != "stopped":
+            _LOG.error(
+                "the machine of agent %s runs before its template step; the"
+                " template is not applied",
+                agent_id,
+            )
+            return
+        paths = machines.paths(agent_id)
+        incus = self._incus
+        assert incus is not None  # noqa: S101 - set with machines
+
+        async def write(item: FileWrite) -> None:
+            await incus.write_file(paths.machine, paths, item)
+
+        try:
+            await self.templates.apply(agent_id, write)
+        except TemplateError as err:
+            msg = f"the template step failed: {err.message}"
+            raise MachineError(msg) from err
+
     async def _make_run(self, agent_id: str) -> None:
         machines = self._machines()
         await self._refresh_metadata(agent_id)
         await machines.provision(agent_id)
+        await self._apply_template(agent_id)
         await self._mount_metadata(agent_id)
         await self._open_channel(agent_id)
         await self._add_egress(agent_id)
@@ -1072,6 +1182,9 @@ class MachineComponent:
         machines = self._machines()
         await machines.remove(agent_id)
         self._failed.pop(agent_id, None)
+        self._limits.pop(agent_id, None)
+        if self.templates is not None:
+            await self.templates.forget(agent_id)
         if self._metadata is not None:
             self._metadata.forget(Path(machines.paths(agent_id).meta_dir))
 
@@ -1086,6 +1199,11 @@ class MachineComponent:
         agents = [
             a.id for a in await self._reader.list_agents() if MACHINE.owns(a.definition)
         ]
+        if self.templates is not None:
+            try:
+                await self.templates.sweep(set(agents))
+            except OSError:
+                _LOG.exception("cannot clean the template folder")
         for agent_id in dict.fromkeys([*agents, *managed.values()]):
             try:
                 await self.converge(agent_id)
@@ -1169,7 +1287,7 @@ class MachineComponent:
         disk = disk_problem(
             start_failed=agent.id in self.machines.start_disk_full,
             full=use is not None and use.full,
-            disk_gib=self._config.disk_gib,
+            disk_gib=self.machines.limits_of(agent.id).disk_gib,
         )
         return [*([disk] if disk else []), *found]
 
@@ -1343,6 +1461,7 @@ class MachineComponent:
         daily = self._daily_usd(definition)
         config = self._config
         machines = self._machines()
+        limits = effective(config, definition.machine.limits)
         chat = self._chat_model(agent_id, definition)
         use = await machines.disk_use(agent_id)
         return {
@@ -1354,10 +1473,10 @@ class MachineComponent:
             "chat_model": chat,
             "models": self._models(chat),
             "limits": {
-                "memory_mib": config.memory_mib,
-                "cpu_percent": config.cpu_percent,
+                "memory_mib": limits.memory_mib,
+                "cpu_percent": limits.cpu_percent,
                 "processes": config.processes,
-                "disk_gib": config.disk_gib,
+                "disk_gib": limits.disk_gib,
                 "disk_full": agent_id in machines.reserve_used
                 or (use is not None and use.full),
             },

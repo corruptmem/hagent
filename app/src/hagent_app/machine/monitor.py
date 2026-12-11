@@ -324,7 +324,7 @@ class MachineMonitor:
         else:
             state = "error"
         started = start_time(data.get("last_used_at"))
-        limit = self._machines.config.disk_gib * 1024 * MIB
+        limit = self._machines.limits_of(agent_id).disk_gib * 1024 * MIB
         answer = {
             **_off(state),
             "started_at": started if state == "running" else None,

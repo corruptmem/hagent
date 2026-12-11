@@ -36,6 +36,7 @@ from collections.abc import Callable, Mapping, Sequence
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, Literal
 
+from hagent_app.agents.definition import MachineLimits
 from hagent_app.agents.models import Agent, AgentError
 from hagent_app.agents.store import diff_definitions, flatten_paths, parse_definition
 from hagent_app.common.author import authored
@@ -301,6 +302,19 @@ class ManageWriterComponent:
         return definition
 
     @staticmethod
+    def _keep_limits(before: MachineLimits, after: MachineLimits) -> None:
+        """Only a person sets the limits of a machine (TASK-210.30). A create
+        through the tools takes the settings; a copy keeps the limits that a
+        person set for the source."""
+        if before != after:
+            raise StoreError(
+                "person_only_field",
+                "only a person changes machine.limits, the memory, CPU and disk "
+                "of the machine of an agent: a person changes it in the "
+                "management UI",
+            )
+
+    @staticmethod
     def _keep_egress(before: Sequence[str], after: Sequence[str]) -> None:
         """Only a person changes the hosts that a machine can reach
         (design-machine section 10, TASK-210.39). An agent cannot give a new or
@@ -321,6 +335,7 @@ class ManageWriterComponent:
         )
         definition = self._parse(merge_patch(defaults, patch))
         self._keep_egress((), definition.machine.egress)
+        self._keep_limits(MachineLimits(), definition.machine.limits)
         data = definition.to_data()
         return _plan(
             "agent.create",
@@ -345,6 +360,7 @@ class ManageWriterComponent:
             raise StoreError("version_conflict", msg)
         definition = self._parse(merge_patch(agent.definition.to_data(), patch))
         self._keep_egress(agent.definition.machine.egress, definition.machine.egress)
+        self._keep_limits(agent.definition.machine.limits, definition.machine.limits)
         try:
             await self._service().reader.check_draft(agent_id, definition)
         except AgentError as err:

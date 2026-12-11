@@ -40,6 +40,7 @@ from hagent_app.machine.allowlist import (
 )
 from hagent_app.machine.config import MachineConfig
 from hagent_app.machine.sftp import SftpClient, SftpRefusedError, connect
+from hagent_app.machine.template_files import FileWrite, check_file
 
 # The error texts of a full root disk.
 _DISK_FULL = (
@@ -371,6 +372,44 @@ class IncusClient:
         self._target(name, paths, "patch")
         check_patch(body, paths, self._config)
         await self._request("PATCH", f"/1.0/instances/{quote(name)}", body)
+
+    async def write_file(
+        self, name: str, paths: MachinePaths, write: FileWrite
+    ) -> None:
+        """Write one file, directory or symlink of a template into the
+        machine with the file API of Incus (TASK-210.30). Incus writes into
+        the file system of a stopped machine too. The allowlist of the
+        template files checks the write first (``template_files.check_file``).
+        The owner is root of the machine."""
+        self._target(name, paths, "file write")
+        check_file(write)
+        headers = {
+            "X-Incus-type": write.kind,
+            "X-Incus-uid": "0",
+            "X-Incus-gid": "0",
+            "X-Incus-mode": f"{write.mode:04o}",
+            "X-Incus-write": "overwrite",
+            "Content-Type": "application/octet-stream",
+        }
+        url = self._url(f"/1.0/instances/{quote(name)}/files", {"path": write.path})
+        handle = None
+        try:
+            if write.source is not None:
+                handle = await asyncio.to_thread(write.source.open, "rb")
+                body: Any = handle
+            else:
+                body = write.data
+            async with self._http().post(url, data=body, headers=headers) as response:
+                data = await response.json(content_type=None)
+        finally:
+            if handle is not None:
+                await asyncio.to_thread(handle.close)
+        if not isinstance(data, dict) or data.get("type") == "error":
+            error = data if isinstance(data, dict) else {}
+            raise IncusError(
+                int(error.get("error_code") or response.status),
+                str(error.get("error") or "unknown Incus error"),
+            )
 
     async def set_state(
         self,
