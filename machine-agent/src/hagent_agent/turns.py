@@ -45,10 +45,10 @@ from hagent_agent.models import (
     budget_spent,
     call_refused,
     call_state,
-    effort_settings,
     error_text,
     model_key,
     reasoning_effort,
+    run_settings,
 )
 from hagent_agent.prompts import prompt
 from hagent_agent.settings import Settings
@@ -103,7 +103,7 @@ def cause_of(err: BaseException) -> str:
 
 def build_agent(settings: Settings) -> Agent[Turn, str]:
     target = settings.history_tokens
-    agent: Agent[Turn, str] = Agent(
+    return Agent(
         name="hagent-agent",
         deps_type=Turn,
         tools=TOOLS,
@@ -124,12 +124,6 @@ def build_agent(settings: Settings) -> Agent[Turn, str]:
             EmptyEnd(),
         ],
     )
-
-    @agent.instructions
-    def _starter() -> str:
-        return starter_instructions(settings.instructions)
-
-    return agent
 
 
 @dataclass(frozen=True, slots=True)
@@ -294,7 +288,11 @@ class Turns:
         model = self._models(key)
         effort = reasoning_effort(self._settings, basis.facts)
         skills, note = await asyncio.to_thread(metadata.skills, self._settings.metadata)
-        extra = [f"# Brief of the operator\n\n{basis.brief}"] if basis.brief else []
+        # One text for the whole run. A change of the file applies from the next
+        # turn, so it does not end the prompt cache inside a turn.
+        path = self._settings.instructions
+        extra = [await asyncio.to_thread(starter_instructions, path)]
+        extra += [f"# Brief of the operator\n\n{basis.brief}"] if basis.brief else []
         extra += [f"{SKILLS_HEAD}\n\n{note}"] if note else []
 
         # Only an answer that must come grows in the chat as a draft.
@@ -314,9 +312,11 @@ class Turns:
                 output_type=output,
                 message_history=history,
                 model=model,
-                model_settings=effort_settings(key, model, effort, self._settings),
+                model_settings=run_settings(
+                    key, model, effort, self._settings, alone=turn.answer is None
+                ),
                 deps=turn,
-                instructions=extra or None,
+                instructions=extra,
                 capabilities=skills,
                 usage_limits=UsageLimits(request_limit=self._settings.max_requests),
                 event_stream_handler=None if answer is None else stream,

@@ -297,7 +297,9 @@ class _Chat:
 async def env(providers_env: StartEnv) -> AsyncIterator[Env]:
     upstream = Upstream()
     client = httpx2.AsyncClient(transport=httpx2.MockTransport(upstream.handle))
-    providers = await providers_env(http_client=client)
+    providers = await providers_env(
+        http_client=client, anthropic_api_key="sk-ant-test-traces"
+    )
     db = providers.db
     for agent in (A, B):
         await db.run(partial(_agent_row, agent_id=agent, kind="machine"))

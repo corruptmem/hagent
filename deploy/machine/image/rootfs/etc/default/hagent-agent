@@ -7,8 +7,14 @@
 # HAGENT_AGENT_HISTORY_TOKENS: the size of the chat history that a model
 # call gets, as an estimate in tokens. The agent drops the oldest part
 # past it.
+# HAGENT_AGENT_CACHE: how long Anthropic keeps the prompt of a call in its
+# cache: 1h, 5m or off. A write for 1h costs 2 times the input price, a write
+# for 5m costs 1.25 times, and a read costs at most a tenth. 1h is best for an
+# agent that wakes at least once each hour, 5m for one that wakes less often.
+# The channel reserves the cost of the write from the daily budget.
 #
 # After a change: systemctl restart hagent-agent
 HAGENT_AGENT_MODEL=
 HAGENT_AGENT_MAX_TOKENS=4096
 HAGENT_AGENT_HISTORY_TOKENS=60000
+HAGENT_AGENT_CACHE=1h

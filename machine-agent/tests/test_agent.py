@@ -36,6 +36,7 @@ from pydantic_ai.messages import (
 from pydantic_ai.models.anthropic import AnthropicModel
 from pydantic_ai.models.function import AgentInfo, DeltaToolCall, FunctionModel
 from pydantic_ai.models.openai import OpenAIChatModel, OpenAIResponsesModel
+from pydantic_ai.tools import ToolDefinition
 from pydantic_ai.usage import RequestUsage
 from pydantic_ai_harness.compaction import pin
 
@@ -169,12 +170,21 @@ def _prompts(messages: list[ModelMessage]) -> list[str]:
     return [
         p.content
         if isinstance(p.content, str)
-        else "".join(c.content for c in p.content if isinstance(c, TextContent))
+        else "".join(
+            c.content if isinstance(c, TextContent) else c
+            for c in p.content
+            if isinstance(c, TextContent | str)
+        )
         for m in messages
         if isinstance(m, ModelRequest)
         for p in m.parts
         if isinstance(p, UserPromptPart)
     ]
+
+
+def _quiet(messages: list[ModelMessage]) -> bool:
+    """True in a turn that nobody waits for."""
+    return NOBODY_WAITS in _prompts(messages)[-1]
 
 
 @pytest.fixture(autouse=True)
@@ -823,8 +833,8 @@ async def test_the_items_wait_after_a_call_that_the_provider_refuses(
             fake.facts["chat_model"]["reasoning_effort"] = "low"
         else:
             # For example a new key: the agent does not see this change.
-            model.script = lambda _m, info: (
-                "Hello" if "post_message" in _tools(info) else SILENT
+            model.script = lambda messages, _info: (
+                SILENT if _quiet(messages) else "Hello"
             )
             fake.put("message", {"text": "And now?"})
         await _until(lambda: all(fake.state(i) == "acked" for i in wakes))
@@ -936,11 +946,11 @@ async def test_a_refused_history_gets_smaller_and_the_operator_reads_it_once(
     file = _talk(settings)
     old = file.read_bytes()
 
-    def script(messages: list[ModelMessage], info: AgentInfo) -> Reply:
+    def script(messages: list[ModelMessage], _info: AgentInfo) -> Reply:
         found = _thinks(messages) if bad == "reasoning" else "Old" in str(messages)
         if found:
             return REFUSED_CALL
-        return "Hello." if "post_message" in _tools(info) else SILENT
+        return SILENT if _quiet(messages) else "Hello."
 
     fake = FakeChannel()
     item = fake.put(kind, {"text": "Hi"})
@@ -974,8 +984,8 @@ def _turns(count: int, size: int = 1000) -> list[ModelMessage]:
     ]
 
 
-def _hello(_messages: list[ModelMessage], info: AgentInfo) -> Reply:
-    return "Hello." if "post_message" in _tools(info) else SILENT
+def _hello(messages: list[ModelMessage], _info: AgentInfo) -> Reply:
+    return SILENT if _quiet(messages) else "Hello."
 
 
 async def test_a_history_that_is_too_long_keeps_its_newest_turns(
@@ -1292,8 +1302,8 @@ def test_a_history_never_ends_with_reasoning(tmp_path: Path) -> None:
 async def test_one_bad_item_does_not_stop_the_others(settings: Settings) -> None:
     """The call of one item fails each time, for example for its content."""
 
-    def script(messages: list[ModelMessage], info: AgentInfo) -> Reply:
-        if "post_message" in _tools(info):
+    def script(messages: list[ModelMessage], _info: AgentInfo) -> Reply:
+        if not _quiet(messages):
             return "Hello"
         return REFUSED_CALL if "poison" in _prompts(messages)[-1] else SILENT
 
@@ -1388,7 +1398,6 @@ async def test_a_decision_and_a_new_definition_run_to_the_ack(
     fake.lost_posts = 1
     model = await _do(settings, fake, lambda *_: "It is 4 degrees.", decision)
     assert len(model.seen) == 1
-    assert "tell_operator" not in _tools(model.info[0])
     (message,) = fake.posted()
     assert message["text"] == "It is 4 degrees."
     assert message["in_reply_to"] == message["started_by"] == decision
@@ -1781,23 +1790,36 @@ async def test_an_empty_end_is_a_silent_end_when_nobody_waits(
     assert [m["text"] for m in fake.posted()] == ["Hello."]
 
 
-CHAT_TOOLS = {"shell", "ask_operator", "request_ha_scope", "end_silently"}
+# In the order of a request: each turn of the chat has the same start.
+CHAT_TOOLS = [
+    "shell",
+    "post_message",
+    "ask_operator",
+    "request_ha_scope",
+    "tell_operator",
+    "end_silently",
+]
 
 
 def _tools(info: AgentInfo) -> set[str]:
     return {t.name for t in (*info.function_tools, *info.output_tools)}
 
 
-async def test_only_a_turn_that_somebody_waits_for_has_post_message(
-    settings: Settings,
-) -> None:
+def _tool_list(info: AgentInfo) -> list[ToolDefinition]:
+    return [*info.function_tools, *info.output_tools]
+
+
+async def test_each_turn_of_the_chat_has_the_same_tools(settings: Settings) -> None:
+    """The tools come before the history in a request, so another list ends the
+    prompt cache of the whole history (TASK-210.37)."""
     fake = FakeChannel()
     quiet = fake.put("trigger", {"trigger": {}}, cause="schedule")
     model = await _do(settings, fake, lambda *_: SILENT, quiet)
-    assert _tools(model.info[0]) == CHAT_TOOLS | {"tell_operator"}
+    assert [t.name for t in _tool_list(model.info[0])] == CHAT_TOOLS
+    first = _tool_list(model.info[0])
     reply = fake.put("message", {"text": "Hi"})
     model = await _do(settings, fake, lambda *_: "Hello.", reply)
-    assert _tools(model.info[0]) == CHAT_TOOLS | {"post_message"}
+    assert _tool_list(model.info[0]) == first
     # The result goes to the caller, so this is the only way to the operator.
     asked = _invocation(fake, None)
     model = await _do(settings, fake, lambda *_: "Yes.", asked)
@@ -1834,15 +1856,16 @@ async def test_a_model_that_tells_again_and_again_posts_one_message(
 
 
 async def test_post_message_in_a_quiet_turn_never_posts(settings: Settings) -> None:
-    """The history and the instructions can name the tool, so a model can call
-    it. It learns which tools it has."""
+    """The tool is there in each turn, for the prompt cache. Here it refuses,
+    and no call reaches the channel."""
     fake = FakeChannel()
     item = fake.put("trigger", {"trigger": {}}, cause="schedule")
 
     def script(messages: list[ModelMessage], _info: AgentInfo) -> Reply:
         if len(messages) == 1:
             return {"post_message": {"text": "It is cold."}}
-        assert "tell_operator" in str(messages[-1])
+        assert "nothing was sent" in str(messages[-1])
+        assert not fake.posted()
         return _tell("It is cold.")
 
     model = await _do(settings, fake, script, item)
@@ -1857,6 +1880,35 @@ async def test_post_message_in_a_quiet_turn_never_posts(settings: Settings) -> N
         await _until(lambda: 600 in _leases(fake, second))
     assert len(endless.seen) == 3
     assert len(fake.posted()) == 1
+
+
+async def test_tell_operator_in_a_reply_turn_never_posts(settings: Settings) -> None:
+    """The text is the answer there. A pin or a notice needs ``post_message``."""
+    fake = FakeChannel()
+    item = fake.put("message", {"text": "How cold?"})
+
+    def script(messages: list[ModelMessage], _info: AgentInfo) -> Reply:
+        if len(messages) == 1:
+            return _tell("It is cold.", title="Cold", pin=True)
+        assert "plain text" in str(messages[-1])
+        assert not fake.posted()
+        return "It is 2 degrees."
+
+    model = await _do(settings, fake, script, item)
+    assert len(model.seen) == 2
+    (answer_,) = fake.posted()
+    assert (answer_["text"], answer_["in_reply_to"]) == ("It is 2 degrees.", item)
+    assert not answer_.get("pin")
+
+    # A model that never stops: its last text is the answer, with no pin.
+    second = fake.put("message", {"text": "Again?"})
+    cold = _tell("It is cold.", title="Cold", pin=True, notify="critical")
+    model = await _do(settings, fake, lambda *_: cold, second)
+    assert len(model.seen) == 3
+    answer_ = fake.posted()[-1]
+    assert (answer_["text"], answer_["in_reply_to"]) == ("It is cold.", second)
+    assert not answer_.get("pin")
+    assert not answer_.get("notify")
 
 
 async def test_a_model_that_asks_again_and_again_stops_at_the_pin_limit(
@@ -2207,7 +2259,7 @@ async def test_a_model_call_sends_its_trace_context(
 )
 async def test_no_turn_forces_a_tool_call(settings: Settings, key: str) -> None:
     """Some models refuse a forced tool call. The tools come before the history
-    in a request, so each of the two kinds of turn has its own prompt cache."""
+    in a request, so the two kinds of turn have the same ones."""
     seen: list[dict[str, Any]] = []
 
     def handle(request: httpx2.Request) -> httpx2.Response:
@@ -2228,11 +2280,9 @@ async def test_no_turn_forces_a_tool_call(settings: Settings, key: str) -> None:
         await turns.chat(reply, reply=True)
     choices = [body.get("tool_choice") for body in seen]
     assert choices in (["auto"] * 2, [{"type": "auto"}] * 2)
-    names = [
-        [(tool.get("function") or tool)["name"] for tool in body["tools"]]
-        for body in seen
-    ]
-    assert set(names[0]) ^ set(names[1]) == {"tell_operator", "post_message"}
+    names = [(tool.get("function") or tool)["name"] for tool in seen[0]["tools"]]
+    assert names == CHAT_TOOLS
+    assert seen[0]["tools"] == seen[1]["tools"]
 
 
 # --------------------------------------------------- the brief and the skills
@@ -2458,7 +2508,7 @@ async def test_model_keys_pick_the_api_family() -> None:
         assert base.startswith(settings.anthropic_base_url)
         # The cap keeps the reservation of an Anthropic call below the
         # default budget.
-        assert anthropic.settings == {"max_tokens": 4096}
+        assert anthropic.settings == {"max_tokens": 4096, "cache": "1h"}
         openai = build_model("openrouter/anthropic/claude-sonnet-5.5", settings, http)
         assert isinstance(openai, OpenAIChatModel)
         assert str(openai.client.base_url).rstrip("/") == settings.openai_base_url
@@ -2480,6 +2530,7 @@ def test_settings_from_the_environment() -> None:
             "ANTHROPIC_BASE_URL": "http://a",
             "HAGENT_AGENT_MAX_TOKENS": "1024",
             "HAGENT_AGENT_HISTORY_TOKENS": "9000",
+            "HAGENT_AGENT_CACHE": "5m",
         }
     )
     assert settings.model == "openai/gpt-5.2"
@@ -2487,6 +2538,8 @@ def test_settings_from_the_environment() -> None:
     assert settings.anthropic_base_url == "http://a"
     assert settings.max_tokens == 1024
     assert settings.history_tokens == 9000
+    assert settings.cache == "5m"
+    assert Settings.from_env({"HAGENT_AGENT_CACHE": "2h"}).cache == "1h"
     assert Settings.from_env({}) == Settings()
 
 

@@ -96,6 +96,7 @@ async def _agent(  # noqa: PLR0913 - the parts of one process
             "PYTHONPATH": str(PROJECT / "src"),
             "HAGENT_SOCKET": str(sock),
             "OPENAI_BASE_URL": f"{base}/llm/openai/v1",
+            "ANTHROPIC_BASE_URL": f"{base}/llm/anthropic",
             "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT": f"{base}/otel/v1/traces",
             "OTEL_EXPORTER_OTLP_PROTOCOL": "http/protobuf",
             "OTEL_BSP_SCHEDULE_DELAY": "200",
@@ -282,10 +283,10 @@ async def test_a_decision_gets_an_answer_and_a_quiet_turn_chooses_its_end(
         body = json.loads(request.content)
         assert body["tool_choice"] == "auto"
         names = {t["function"]["name"] for t in body["tools"]}
+        # Each kind of turn has the same tools (TASK-210.37).
+        assert {"tell_operator", "post_message"} <= names
         if "request_decision" in json.dumps(body["messages"][-1]):
-            assert "tell_operator" not in names
             return _sse({"role": "assistant", "content": RESULT}, finish="stop")
-        assert "post_message" not in names
         found = _chat_reply()
         wake = "definition_changed" in json.dumps(body["messages"][-1])
         name = "end_silently" if wake else "tell_operator"

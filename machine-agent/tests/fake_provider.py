@@ -1,7 +1,11 @@
 """A fake model provider behind the channel, in its three API forms.
 
 It is as strict as the real ones about the parts of a history that a change of
-the model can break. Each turn gets a shell call with reasoning, then a text.
+the model can break. Each turn gets a shell call with reasoning, then a text. A
+turn that nobody waits for ends with ``end_silently``.
+
+The Anthropic form has a prompt cache with the rules of the provider
+(``PromptCache``), so a test can read the tokens that a call reads and writes.
 """
 
 from __future__ import annotations
@@ -32,11 +36,96 @@ def _sse(events: list[dict[str, Any]], *, names: bool) -> httpx2.Response:
     )
 
 
+SECONDS = {"5m": 300, "1h": 3600}
+# How many blocks before a mark the provider looks for an older entry.
+LOOKBACK = 20
+
+
+def _tokens(blocks: list[str]) -> int:
+    return sum(len(b) // 4 for b in blocks)
+
+
+def _unmarked(value: dict[str, Any]) -> str:
+    return json.dumps({k: v for k, v in value.items() if k != "cache_control"})
+
+
+@dataclass
+class PromptCache:
+    """The cache of Anthropic. An entry is the start of a prompt up to a mark:
+    the tools, then the system blocks, then the messages. A call reads the
+    longest entry that ends at most ``LOOKBACK`` blocks before one of its marks,
+    and writes the rest up to its last mark. ``now`` is the clock in seconds. A
+    read starts the lifetime of an entry again."""
+
+    now: float = 0
+    entries: dict[tuple[str, ...], tuple[float, str]] = field(default_factory=dict)
+
+    def use(self, body: dict[str, Any]) -> dict[str, Any]:
+        """The usage of a call."""
+        blocks: list[str] = []
+        marks: list[tuple[int, str]] = []
+
+        def add(value: dict[str, Any], *where: str) -> None:
+            blocks.append("".join(where) + _unmarked(value))
+            if mark := value.get("cache_control"):
+                assert mark["type"] == "ephemeral"
+                marks.append((len(blocks), mark.get("ttl", "5m")))
+
+        for tool in body["tools"]:
+            add(tool)
+        for block in body["system"]:
+            add(block)
+        # A change of one of these fields ends the cache of the messages.
+        names = ("tool_choice", "thinking", "output_config")
+        form = json.dumps([body.get(name) for name in names])
+        for message in body["messages"]:
+            for block in message["content"]:
+                add(block, form, message["role"])
+        if top := body.get("cache_control"):
+            marks.append((len(blocks), top.get("ttl", "5m")))
+        assert len(marks) <= 4
+        ages = [SECONDS[ttl] for _, ttl in marks]
+        assert ages == sorted(ages, reverse=True), "a longer lifetime comes first"
+        self.entries = {k: v for k, v in self.entries.items() if v[0] > self.now}
+        read = 0
+        for end, _ in marks:
+            for size in range(end, max(0, end - LOOKBACK), -1):
+                if (found := tuple(blocks[:size])) in self.entries:
+                    _, ttl = self.entries[found]
+                    self.entries[found] = (self.now + SECONDS[ttl], ttl)
+                    read = max(read, size)
+                    break
+        written = {"5m": 0, "1h": 0}
+        done = read
+        for end, ttl in marks:
+            if end > done:
+                written[ttl] += _tokens(blocks[done:end])
+                done = end
+            self.entries[tuple(blocks[:end])] = (self.now + SECONDS[ttl], ttl)
+        return {
+            "input_tokens": _tokens(blocks[done:]),
+            "cache_read_input_tokens": _tokens(blocks[:read]),
+            "cache_creation_input_tokens": sum(written.values()),
+            "cache_creation": {
+                "ephemeral_5m_input_tokens": written["5m"],
+                "ephemeral_1h_input_tokens": written["1h"],
+            },
+        }
+
+
+def _nobody_waits(body: dict[str, Any]) -> bool:
+    """True when the newest prompt of an inbox item says so."""
+    return "[Nobody waits" in json.dumps(body).rpartition("[inbox item ")[2]
+
+
 @dataclass
 class Provider:
-    """``seen`` holds the path, the headers and the body of each request."""
+    """``seen`` holds the path, the headers and the body of each request.
+    ``used`` holds the usage of each Anthropic call."""
 
     seen: list[tuple[str, httpx2.Headers, dict[str, Any]]] = field(default_factory=list)
+    cache: PromptCache = field(default_factory=PromptCache)
+    used: list[dict[str, Any]] = field(default_factory=list)
 
     def bodies(self, path: str) -> list[dict[str, Any]]:
         return [body for p, _, body in self.seen if p == path]
@@ -84,7 +173,7 @@ class Provider:
                 "encrypted_content": f"{SECRET}{number}",
             }
         ]
-        if done:
+        if done and not _nobody_waits(body):
             text = {"type": "output_text", "text": f"Done {number}.", "annotations": []}
             output.append(
                 {
@@ -101,8 +190,8 @@ class Provider:
                     "id": f"fc_{number}",
                     "type": "function_call",
                     "call_id": f"call_{number}",
-                    "name": "shell",
-                    "arguments": json.dumps(COMMAND),
+                    "name": "end_silently" if done else "shell",
+                    "arguments": json.dumps({} if done else COMMAND),
                     "status": "completed",
                 }
             )
@@ -178,21 +267,27 @@ class Provider:
         assert SIGNATURE not in json.dumps(body)
         message: dict[str, Any] = {"role": "assistant", "reasoning": THOUGHT}
         done = body["messages"][-1]["role"] == "tool"
-        if done:
+        text = done and not _nobody_waits(body)
+        if text:
             message["content"] = f"Done {number}."
         else:
             function = {"name": "shell", "arguments": json.dumps(COMMAND)}
+            if done:
+                function = {"name": "end_silently", "arguments": "{}"}
             call = {"index": 0, "id": f"call_{number}", "type": "function"}
             message["tool_calls"] = [{**call, "function": function}]
-        assert body["stream"]
         base = {
             "id": f"chatcmpl-{number}",
             "object": "chat.completion.chunk",
             "created": 1,
             "model": body["model"],
         }
-        finish = "stop" if done else "tool_calls"
+        finish = "stop" if text else "tool_calls"
         usage = {"prompt_tokens": 100, "completion_tokens": 20, "total_tokens": 120}
+        if not body.get("stream"):
+            choice = {"index": 0, "message": message, "finish_reason": finish}
+            answer = {**base, "object": "chat.completion", "choices": [choice]}
+            return httpx2.Response(200, json={**answer, "usage": usage})
         choices = [
             {"index": 0, "delta": message, "finish_reason": None},
             {"index": 0, "delta": {}, "finish_reason": finish},
@@ -217,8 +312,11 @@ class Provider:
             assert all(s.startswith(SIGNATURE) for s in signed)
         assert not open_calls
         assert SECRET not in json.dumps(body)
-        last = body["messages"][-1]["content"]
-        done = any(b["type"] == "tool_result" for b in last)
+        # The result of ``end_silently`` and the next prompt are one message.
+        done = body["messages"][-1]["content"][-1]["type"] == "tool_result"
+        text = done and not _nobody_waits(body)
+        usage = self.cache.use(body)
+        self.used.append(usage)
         thinking = {"type": "thinking", "thinking": "", "signature": ""}
         events: list[dict[str, Any]] = [
             {
@@ -230,7 +328,7 @@ class Provider:
                     "model": body["model"].removeprefix("anthropic/"),
                     "content": [],
                     "stop_reason": None,
-                    "usage": {"input_tokens": 100, "output_tokens": 1},
+                    "usage": {**usage, "output_tokens": 1},
                 },
             },
             {"type": "content_block_start", "index": 0, "content_block": thinking},
@@ -238,14 +336,22 @@ class Provider:
             _delta(0, {"type": "signature_delta", "signature": f"{SIGNATURE}{number}"}),
             {"type": "content_block_stop", "index": 0},
         ]
-        if done:
+        if text:
             block: dict[str, Any] = {"type": "text", "text": ""}
             delta = {"type": "text_delta", "text": f"Done {number}."}
         else:
-            block = {"type": "tool_use", "id": f"toolu_{number}", "name": "shell"}
+            name, args = ("end_silently", {}) if done else ("shell", COMMAND)
+            block = {"type": "tool_use", "id": f"toolu_{number}", "name": name}
             block["input"] = {}
-            delta = {"type": "input_json_delta", "partial_json": json.dumps(COMMAND)}
-        stop = {"stop_reason": "end_turn" if done else "tool_use"}
+            delta = {"type": "input_json_delta", "partial_json": json.dumps(args)}
+        stop = {"stop_reason": "end_turn" if text else "tool_use"}
+        if not body.get("stream"):
+            thought = {"thinking": THOUGHT, "signature": f"{SIGNATURE}{number}"}
+            full = {"text": f"Done {number}."} if text else {"input": args}
+            content = [{**thinking, **thought}, {**block, **full}]
+            answer = {**events[0]["message"], **stop, "content": content}
+            answer["usage"] = {**usage, "output_tokens": 20}
+            return httpx2.Response(200, json=answer)
         events += [
             {"type": "content_block_start", "index": 1, "content_block": block},
             _delta(1, delta),

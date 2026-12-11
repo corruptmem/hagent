@@ -19,6 +19,7 @@ import pytest
 from hagent_app.agents import Agent, AgentDefinition
 from hagent_app.machine.problems import REFUSED
 from hagent_app.providers.errors import provider_refused
+from hagent_app.providers.meter import CallSpec
 from hagent_app.providers.prices import TokenUsage, to_pusd
 from hagent_app.providers.relay import UpstreamError
 from hagent_app.providers.service import ProvidersComponent
@@ -156,6 +157,133 @@ async def test_the_real_agent_works_with_the_responses_api(
     turn = (await env.trace(item.trace_id))["turn"]
     assert turn["model_calls"] == 2
     assert turn["cost_usd"] == pytest.approx(cost * 2 / 10**12)
+
+
+def _cached_anthropic(request: httpx2.Request) -> httpx2.Response:
+    """The first call writes the cache, and the second one reads it."""
+    body = json.loads(request.content)
+    second = len(body["messages"]) > 1
+    read, write = (4000, 100) if second else (0, 4000)
+    split = {"ephemeral_5m_input_tokens": 0, "ephemeral_1h_input_tokens": write}
+    usage = {
+        "input_tokens": 3,
+        "cache_read_input_tokens": read,
+        "cache_creation_input_tokens": write,
+        "cache_creation": split,
+        "output_tokens": 1,
+    }
+    args = json.dumps({"command": "echo 4", "summary": "Read it"})
+    block: dict[str, Any] = {"type": "text", "text": ""}
+    delta = {"type": "text_delta", "text": "It is 4 degrees."}
+    if not second:
+        block = {"type": "tool_use", "id": "toolu_1", "name": "shell", "input": {}}
+        delta = {"type": "input_json_delta", "partial_json": args}
+    message: dict[str, Any] = {
+        "id": "msg_1",
+        "type": "message",
+        "role": "assistant",
+        "model": ANTHROPIC_MODEL,
+        "content": [],
+        "stop_reason": None,
+        "usage": usage,
+    }
+    stop = {"stop_reason": "end_turn" if second else "tool_use"}
+    events: list[dict[str, Any]] = [
+        {"type": "message_start", "message": message},
+        {"type": "content_block_start", "index": 0, "content_block": block},
+        {"type": "content_block_delta", "index": 0, "delta": delta},
+        {"type": "content_block_stop", "index": 0},
+        {"type": "message_delta", "delta": stop, "usage": {"output_tokens": 20}},
+        {"type": "message_stop"},
+    ]
+    text = "".join(f"event: {e['type']}\ndata: {json.dumps(e)}\n\n" for e in events)
+    return httpx2.Response(
+        200, content=text.encode(), headers={"content-type": "text/event-stream"}
+    )
+
+
+async def test_the_records_show_the_prompt_cache_of_an_anthropic_agent(
+    env: TraceEnv,
+    python: Path,
+    tmp_path: Path,
+) -> None:
+    """TASK-210.37: the real agent sets the marks, the channel passes them on,
+    and the records have the cache tokens at their own prices."""
+    env.upstream.reply = _cached_anthropic
+    item = await env.item()
+
+    async def ended() -> bool:
+        sql = "SELECT COUNT(*) FROM machine_inbox WHERE state = 'acked'"
+        return bool(await env.one(sql))
+
+    async with _agent(python, env.folder, tmp_path, f"anthropic/{ANTHROPIC_MODEL}"):
+        await _until(ended)
+    mark = {"type": "ephemeral", "ttl": "1h"}
+    for index in (0, 1):
+        body = env.upstream.body(index)
+        places = (body, body["tools"][-1], body["system"][-1])
+        assert [place["cache_control"] for place in places] == [mark] * 3
+        assert json.dumps(body).count('"cache_control"') == 3
+    rates = env.providers.component.meter.prices.cost(
+        "anthropic", ANTHROPIC_MODEL, TokenUsage()
+    ).rates
+    assert rates is not None
+    rows = await env.providers.calls()
+    tokens = [(0, 4000), (4000, 100)]
+    assert [(r["cache_read_tokens"], r["cache_write_tokens"]) for r in rows] == tokens
+    for row, (read, write) in zip(rows, tokens, strict=True):
+        usd = 3 * rates.input + read * rates.cache_read_rate + 20 * rates.output
+        assert row["cost_pusd"] == to_pusd((usd + write * 2 * rates.input) / 10**6)
+        assert row["cost_pusd"] < row["reserved_pusd"]
+        assert (row["cache_lifetime"], row["status"]) == ("1h", "ok")
+    trace = await env.trace(item.trace_id)
+    assert trace["turn"]["model_calls"] == 2
+    seen = json.dumps(trace)
+    assert '"cache_write_tokens": 4000' in seen
+    assert '"cache_read_tokens": 4000' in seen
+
+
+@pytest.mark.parametrize("app", ["old", "small budget"])
+async def test_the_marks_of_the_agent_work_with_each_app(
+    env: TraceEnv,
+    python: Path,
+    tmp_path: Path,
+    app: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """TASK-210.37. An old app passes the marks on, but its meter does not know
+    them. With a small budget, the new app makes the lifetime shorter. In both
+    cases the turn ends with no more requests than before."""
+    component = env.providers.component
+    if app == "old":
+        monkeypatch.setattr(component.cache_table, "of_request", lambda *_, **__: None)
+    else:
+        real = component.meter.fits
+
+        async def fits(spec: CallSpec, estimate: TokenUsage) -> bool:
+            named = spec.cache.lifetime if spec.cache else None
+            return named != "1h" and await real(spec, estimate)
+
+        monkeypatch.setattr(component.meter, "fits", fits)
+    env.upstream.reply = _cached_anthropic
+    await env.item()
+
+    async def ended() -> bool:
+        sql = "SELECT COUNT(*) FROM machine_inbox WHERE state = 'acked'"
+        return bool(await env.one(sql))
+
+    async with _agent(python, env.folder, tmp_path, f"anthropic/{ANTHROPIC_MODEL}"):
+        await _until(ended)
+    _, raw, _ = await env.call("GET", "/messages")
+    assert json.loads(raw)["messages"][-1]["text"] == "It is 4 degrees."
+    marks = [env.upstream.body(n)["cache_control"] for n in (0, 1)]
+    mark = {"type": "ephemeral"}
+    assert marks == [{**mark, "ttl": "1h"} if app == "old" else mark] * 2
+    rows = await env.providers.calls()
+    assert len(rows) == len(env.upstream.seen) == 2
+    assert [r["cache_write_tokens"] for r in rows] == [4000, 100]
+    lifetime = None if app == "old" else "5m"
+    assert {(r["status"], r["cache_lifetime"]) for r in rows} == {("ok", lifetime)}
 
 
 async def _reserved(env: Env, **fields: Any) -> int:

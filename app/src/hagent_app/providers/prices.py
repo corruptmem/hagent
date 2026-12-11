@@ -32,6 +32,9 @@ cache-write rate of a call with a known lifetime is, in this order:
 2. For a lifetime that the request named: the input rate times the
    multiplier of the lifetime table.
 3. The cache-write rate of the layer.
+
+One Anthropic call can write with two lifetimes. Its cache lifetime is then the
+longer one, and ``TokenUsage.cache_write_5m_tokens`` counts the other writes.
 """
 
 from __future__ import annotations
@@ -45,7 +48,7 @@ from typing import Any
 from genai_prices import Usage, calc_price
 from genai_prices.types import TieredPrices
 
-from hagent_app.providers.cache import CacheUse
+from hagent_app.providers.cache import SHORT_WRITE, CacheUse
 from hagent_app.providers.errors import PriceUnknownError
 
 MILLION = Decimal(1_000_000)
@@ -72,6 +75,9 @@ class TokenUsage:
     output_tokens: int = 0
     # Part of output_tokens. Only a record: no layer prices it again.
     reasoning_tokens: int = 0
+    # Part of cache_write_tokens: the writes with the lifetime of 5 minutes in a
+    # call with a longer cache lifetime. 0 when the split is not known.
+    cache_write_5m_tokens: int = 0
 
     @property
     def uncached_input_tokens(self) -> int:
@@ -317,11 +323,15 @@ class PriceTable:
             return priced
         # Replace the cache-write part of the total. genai-prices gives only
         # the total, so the change is a difference, not a new sum.
+        base = priced.rates.cache_write_rate
+        short = 0
+        if cache.lifetime != SHORT_WRITE.lifetime:
+            short = min(usage.cache_write_5m_tokens, usage.cache_write_tokens)
+        short_rate = priced.rates.for_cache(SHORT_WRITE).cache_write_rate
         delta = (
-            usage.cache_write_tokens
-            * (rates.cache_write_rate - priced.rates.cache_write_rate)
-            / MILLION
-        )
+            (usage.cache_write_tokens - short) * (rates.cache_write_rate - base)
+            + short * (short_rate - base)
+        ) / MILLION
         return replace(priced, usd=priced.usd + delta, rates=rates)
 
     def tier_start(self, price_provider: str, model: str) -> int | None:

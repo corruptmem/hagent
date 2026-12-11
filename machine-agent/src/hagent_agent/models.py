@@ -18,7 +18,7 @@ from pydantic_ai.models.openai import (
 )
 from pydantic_ai.providers.anthropic import AnthropicProvider
 from pydantic_ai.providers.openai import OpenAIProvider
-from pydantic_ai.settings import ModelSettings, ThinkingLevel
+from pydantic_ai.settings import ModelSettings, ThinkingLevel, merge_model_settings
 
 from hagent_agent.settings import Settings
 
@@ -213,6 +213,18 @@ def effort_settings(
     return ModelSettings(thinking=cast("ThinkingLevel", effort))
 
 
+def run_settings(
+    key: str, model: Model, effort: str | None, settings: Settings, *, alone: bool
+) -> ModelSettings | None:
+    """The settings of one run. A run that is ``alone`` (an invocation) has no
+    history, and no later run reads its prompt. So its cache is only for its own
+    calls, and it gets the short lifetime with the cheaper write."""
+    found = effort_settings(key, model, effort, settings)
+    if alone and isinstance(model, AnthropicModel) and settings.cache != "off":
+        return merge_model_settings(found, ModelSettings(cache="5m"))
+    return found
+
+
 def _plain(key: str, prefix: str) -> str:
     """The model ID of ``key`` with no provider prefix. Pydantic AI finds the
     profile of a model by this ID. The channel sends such an ID to the
@@ -231,7 +243,13 @@ def build_model(key: str, settings: Settings, http: httpx2.AsyncClient) -> Model
             provider=AnthropicProvider(
                 base_url=settings.anthropic_base_url, api_key="hagent", http_client=http
             ),
-            settings=ModelSettings(max_tokens=settings.max_tokens),
+            # The marks of the prompt cache: after the tools, after the
+            # instructions and on the last block. An OpenAI model caches with no
+            # mark, and this setting would change its requests.
+            settings=ModelSettings(
+                max_tokens=settings.max_tokens,
+                cache=False if settings.cache == "off" else settings.cache,
+            ),
         )
     provider = OpenAIProvider(
         base_url=settings.openai_base_url, api_key="hagent", http_client=http
