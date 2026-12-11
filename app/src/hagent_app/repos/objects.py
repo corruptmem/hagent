@@ -12,7 +12,12 @@ that the app does itself (TASK-236). Terms:
 
 The reads are only a fast path. Each one returns ``None`` when the files do
 not have the plain form that git writes, and the caller then asks git. So
-git decides about a damaged repository, a packed commit and a packed ref.
+git decides about a damaged object, a packed commit and a packed ref. Each
+file has a size limit, and only a regular file counts: a read never waits,
+as it would for a FIFO.
+
+The reads do not look at the ``config`` file. With a damaged ``config``,
+they still give the commit, and each later git step fails.
 """
 
 from __future__ import annotations
@@ -20,15 +25,48 @@ from __future__ import annotations
 import hashlib
 import os
 import re
+import stat
 import struct
 import zlib
 from collections.abc import Collection
 from pathlib import Path
 
 _SHA = re.compile(r"[0-9a-f]{40}\n?", re.ASCII)
-_COMMIT = re.compile(rb"commit [0-9]+\0tree ([0-9a-f]{40})\n")
+_COMMIT = re.compile(rb"commit ([0-9]+)\0tree ([0-9a-f]{40})\n")
+# The most bytes of ``HEAD`` and of a ref file.
+_REF_BYTES = 4096
+# The most bytes of a commit object, as a file and unpacked. A commit of the
+# app has less than 10 kB.
+_COMMIT_BYTES = 1024 * 1024
 # The type number of a blob in a pack.
 _PACK_BLOB = 3
+
+
+def _read(path: Path, limit: int) -> bytes | None:
+    """The bytes of the regular file ``path``, or ``None`` when it is not a
+    regular file or has more than ``limit`` bytes. A FIFO does not block
+    (``O_NONBLOCK``), and a symbolic link fails (``O_NOFOLLOW``)."""
+    flags = os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW | os.O_CLOEXEC
+    with os.fdopen(os.open(path, flags), "rb") as file:
+        if not stat.S_ISREG(os.fstat(file.fileno()).st_mode):
+            return None
+        data = file.read(limit + 1)
+    return data if len(data) <= limit else None
+
+
+def _unpack(data: bytes, limit: int) -> bytes | None:
+    """The unpacked ``data`` of a loose object, or ``None`` when it has more
+    than ``limit`` bytes, is not complete or has data after its end."""
+    stream = zlib.decompressobj()
+    raw = stream.decompress(data, limit + 1)
+    if len(raw) > limit or not stream.eof or stream.unused_data:
+        return None
+    return raw
+
+
+def _names(git_dir: Path, ref: str) -> bool:
+    """True when ``HEAD`` names ``ref``."""
+    return _read(git_dir / "HEAD", _REF_BYTES) == f"ref: {ref}\n".encode()
 
 
 def loose_commit(git_dir: Path, ref: str) -> tuple[str, str] | None:
@@ -36,21 +74,22 @@ def loose_commit(git_dir: Path, ref: str) -> tuple[str, str] | None:
     ``None`` when only git can tell. ``HEAD`` must name ``ref``, as in each
     repository of the app."""
     try:
-        if (git_dir / "HEAD").read_bytes() != f"ref: {ref}\n".encode():
+        if not _names(git_dir, ref):
             return None
-        text = (git_dir / ref).read_text(encoding="ascii")
+        text = (_read(git_dir / ref, _REF_BYTES) or b"").decode("ascii")
         if _SHA.fullmatch(text) is None:
             return None
         sha = text.strip()
-        raw = zlib.decompress(
-            (git_dir / "objects" / sha[:2] / sha[2:]).read_bytes(),
-        )
+        path = git_dir / "objects" / sha[:2] / sha[2:]
+        raw = _unpack(_read(path, _COMMIT_BYTES) or b"", _COMMIT_BYTES)
     except OSError, ValueError, zlib.error:
         return None
-    found = _COMMIT.match(raw)
-    if found is None or _sha1(raw).hexdigest() != sha:
+    found = _COMMIT.match(raw or b"")
+    if raw is None or found is None or _sha1(raw).hexdigest() != sha:
         return None
-    return sha, found.group(1).decode()
+    if int(found.group(1)) != len(raw) - raw.index(b"\0") - 1:
+        return None
+    return sha, found.group(2).decode()
 
 
 def unborn(git_dir: Path, ref: str) -> bool:
@@ -58,7 +97,7 @@ def unborn(git_dir: Path, ref: str) -> bool:
     no commit yet. False means: ask git."""
     try:
         return (
-            (git_dir / "HEAD").read_bytes() == f"ref: {ref}\n".encode()
+            _names(git_dir, ref)
             and (git_dir / "objects").is_dir()
             and not os.path.lexists(git_dir / ref)
             and not os.path.lexists(git_dir / "packed-refs")
@@ -74,7 +113,11 @@ def only_branch(git_dir: Path, ref: str) -> bool:
     try:
         if os.path.lexists(git_dir / "packed-refs"):
             return False
-        return {entry.name for entry in folder.iterdir()} <= {name}
+        # A folder is the start of other names: ``main/x`` is a branch.
+        return all(
+            entry.name == name and entry.is_file(follow_symlinks=False)
+            for entry in folder.iterdir()
+        )
     except OSError:
         return False
 

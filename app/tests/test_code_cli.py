@@ -372,7 +372,7 @@ async def test_hagent_help_and_logs_in_a_command(real: Real) -> None:
 # keeps its stream until 8 children (the open cap) hold one.
 HOLD_STREAMS = """\
 python - <<'PY'
-import os
+import os, select
 from hagent._call import ToolError, send
 held, hold = os.pipe()
 wait, go = os.pipe()
@@ -394,7 +394,8 @@ for _ in range(12):
     children.append(pid)
 os.close(hold)
 opened = 0
-while opened < 8:
+# 8 children hold a place. Then no other child gets one in 1 s.
+while select.select([held], [], [], 1 if opened >= 8 else 60)[0]:
     got = len(os.read(held, 12))
     if not got:
         break
@@ -410,7 +411,8 @@ PY
 async def test_processes_above_the_open_cap_wait_for_a_place(real: Real) -> None:
     """12 Python processes keep their streams at the same time, 4 more than
     the open cap. The app queues the 4 and serves them when a place is
-    free: each call of each process works."""
+    free: each call of each process works. While the 8 hold their places,
+    no ninth process gets an answer."""
     agent = await _code_agent(real)
     result = await _command(real, agent, HOLD_STREAMS)
     assert result.exit_code == 0, result.stderr

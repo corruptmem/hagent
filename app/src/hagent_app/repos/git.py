@@ -137,6 +137,7 @@ REFUSED_SHORT = ("-O",)
 # ``hagent_app.backup.gate``).
 READ_COMMANDS = frozenset(
     {
+        "check-ignore",
         "rev-parse",
         "rev-list",
         "log",
@@ -154,7 +155,7 @@ READ_COMMANDS = frozenset(
 )
 # The subcommands that read the .gitignore files of the working tree
 # (``ls-files`` only with ``--others``).
-IGNORE_READERS = frozenset({"ls-files", "status", "add"})
+IGNORE_READERS = frozenset({"ls-files", "status", "add", "check-ignore"})
 # The short options whose next argument is a value (a commit message), and
 # the subcommands where it is a value. In ``log``, ``show`` and
 # ``diff-tree``, ``-m`` is a flag with no value.
@@ -190,6 +191,7 @@ INTERNAL_COMMANDS = frozenset(
         "add",
         "hash-object",
         "unpack-objects",
+        "check-ignore",
         "read-tree",
         "update-index",
         "write-tree",
@@ -1198,6 +1200,11 @@ class Git:
 
         Most turns change no code. ``git status`` then shows it, and the
         identity comes from ``main`` with no temporary index (TASK-236).
+
+        ``GitError`` when an ignore rule names one of ``paths`` (for example
+        ``src/``): git then does not show each change, so the caller must
+        take the code as changed. Known gap: a rule for single files below
+        a path (``src/*.py``) hides a new file, and the identity stays.
         """
         head = await self.head()
         if head is not None and await self._clean(paths):
@@ -1223,11 +1230,26 @@ class Git:
 
     async def _clean(self, paths: Sequence[str]) -> bool:
         """True when ``paths`` hold no change that no commit holds: the
-        index and the working tree have the content of ``main``."""
+        index and the working tree have the content of ``main``. False also
+        when ``git status`` cannot tell: it fails (for example on a damaged
+        index), or an ignore rule names one of ``paths``, so that it hides a
+        change. The temporary index then gives the answer."""
         specs = (f":(top,literal){p}" for p in paths)
-        return not await self.run(
-            "status", "--porcelain=v1", "-z", "--untracked-files=all", "--", *specs
-        )
+        try:
+            if await self.run(
+                "status", "--porcelain=v1", "-z", "--untracked-files=all", "--", *specs
+            ):
+                return False
+            # 0: a rule names a path. 1: no rule does. Else: an error.
+            code, _, _ = await self._exec(
+                ("check-ignore", "--no-index", "--", *paths),
+                None,
+                internal=True,
+            )
+        except GitError as err:
+            _LOG.debug("git cannot tell if the code is clean: %s", err)
+            return False
+        return code == 1
 
     async def _identity(self, tree: str, paths: Sequence[str]) -> str:
         """The object ID of each of ``paths`` in ``tree`` (a commit or a

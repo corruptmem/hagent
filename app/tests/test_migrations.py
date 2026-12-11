@@ -136,6 +136,19 @@ def test_migrate_needs_autocommit() -> None:
         migrate(conn)
 
 
+async def test_the_template_database_holds_each_migration() -> None:
+    """The tests open a copy of a migrated template (``conftest.py``). The
+    real runner finds nothing to apply in it."""
+    assert vars(database)["migrate"] is not migrate
+    db = await Database.open(":memory:")
+    try:
+        assert db.applied_migrations == _package_versions()
+        assert await db.run(_versions) == _package_versions()
+        assert await db.run(migrate) == []
+    finally:
+        await db.close()
+
+
 async def test_database_open_runs_migrations(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

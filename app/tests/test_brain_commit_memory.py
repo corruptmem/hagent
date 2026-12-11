@@ -71,16 +71,27 @@ def traced() -> Iterator[Callable[[], None]]:
 
 
 def _read_bytes() -> int:
-    """The traced bytes that the tree read allocated and that are alive."""
+    """The traced bytes that the tree read and the pack of the blobs
+    allocated and that are alive."""
     snapshot = tracemalloc.take_snapshot().filter_traces(
-        [tracemalloc.Filter(inclusive=True, filename_pattern="*/repos/tree.py")]
+        [
+            tracemalloc.Filter(inclusive=True, filename_pattern=f"*/repos/{name}.py")
+            for name in ("tree", "objects")
+        ]
     )
     return sum(stat.size for stat in snapshot.statistics("filename"))
 
 
-async def _history(rig: Rig) -> tuple[str, Path]:
+# A commit of the whole history stores its blobs with one of two commands
+# (``Git._store_blobs``): a small history in one pack, a large one by file.
+BOTH_WAYS = pytest.mark.parametrize(
+    ("size", "command"), [(SIZE, "hash-object"), (20_000, "unpack-objects")]
+)
+
+
+async def _history(rig: Rig, size: int = SIZE) -> tuple[str, Path]:
     """An agent after one turn, with ``RUNS`` runs of ``FILES`` snapshot
-    files of ``SIZE`` bytes each in its history."""
+    files of ``size`` bytes each in its history."""
     agent = await rig.agent()
     await rig.turn(agent)
     history = rig.tree(agent) / brain.HISTORY_DIR
@@ -89,13 +100,13 @@ async def _history(rig: Rig) -> tuple[str, Path]:
         folder.mkdir(parents=True)
         (folder.parent / "run.json").write_text("{}")
         for index in range(FILES):
-            (folder / f"s{index}.json").write_bytes(os.urandom(SIZE))
+            (folder / f"s{index}.json").write_bytes(os.urandom(size))
     return agent.id, history
 
 
-def _change(history: Path) -> Path:
+def _change(history: Path, size: int = SIZE) -> Path:
     path = history / "run-000" / brain.SNAPSHOTS_DIR / "s0.json"
-    path.write_bytes(os.urandom(SIZE))
+    path.write_bytes(os.urandom(size))
     return path
 
 
@@ -317,17 +328,22 @@ def test_a_sha256_repository_finds_the_same_files(tmp_path: Path) -> None:
     assert set(read.found) == {b}
 
 
+@BOTH_WAYS
 async def test_a_cancelled_commit_keeps_no_read_bytes(
-    rig: Rig, traced: Callable[[], None], monkeypatch: pytest.MonkeyPatch
+    rig: Rig,
+    traced: Callable[[], None],
+    monkeypatch: pytest.MonkeyPatch,
+    size: int,
+    command: str,
 ) -> None:
     """A cancel while git stores the blobs frees the read bytes."""
-    agent_id, history = await _history(rig)
+    agent_id, history = await _history(rig, size)
     traced()
     real = Git._internal
     started = asyncio.Event()
 
     async def stuck(self: Git, *args: str, **kwargs: Any) -> str:
-        if args[0] == "hash-object":
+        if args[0] == command:
             started.set()
             await asyncio.Event().wait()
         return await real(self, *args, **kwargs)
@@ -335,26 +351,33 @@ async def test_a_cancelled_commit_keeps_no_read_bytes(
     monkeypatch.setattr(Git, "_internal", stuck)
     for index in range(3):
         started.clear()
-        _change(history)
+        _change(history, size)
         task = asyncio.create_task(rig.repos.commit_brain(agent_id, f"c{index}"))
         await started.wait()
-        assert _read_bytes() >= SIZE
+        assert _read_bytes() >= size
         task.cancel()
         await asyncio.wait([task])
         assert task.cancelled()
         del task
-    assert _read_bytes() < SIZE
+    assert _read_bytes() < size
 
 
+@BOTH_WAYS
 async def test_a_failed_commit_keeps_no_read_bytes(
-    rig: Rig, traced: Callable[[], None], monkeypatch: pytest.MonkeyPatch
+    rig: Rig,
+    traced: Callable[[], None],
+    monkeypatch: pytest.MonkeyPatch,
+    size: int,
+    command: str,
 ) -> None:
     """A git failure in the commit frees the read bytes."""
-    agent_id, history = await _history(rig)
+    agent_id, history = await _history(rig, size)
     traced()
     real = Git._internal
+    ran: list[str] = []
 
     async def late(self: Git, *args: str, **kwargs: Any) -> str:
+        ran.append(args[0])
         if args[0] == "read-tree" and kwargs.get("index") is not None:
             msg = "git read-tree took longer than 60 seconds"
             raise GitError(msg, "git_timeout")
@@ -362,12 +385,13 @@ async def test_a_failed_commit_keeps_no_read_bytes(
 
     monkeypatch.setattr(Git, "_internal", late)
     for index in range(3):
-        _change(history)
+        _change(history, size)
         with pytest.raises(GitError):
             await rig.repos.commit_brain(agent_id, f"c{index}")
-    assert _read_bytes() < SIZE
+    assert command in ran
+    assert _read_bytes() < size
     gc.collect()
-    assert _read_bytes() < SIZE
+    assert _read_bytes() < size
 
 
 # ------------------------------------------------------------ round 3

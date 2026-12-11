@@ -74,8 +74,8 @@ suite of about 6,480 tests.
 | Less work in the app and the tests | 204 s | 150 s to 177 s |
 
 The last row used 690 to 825 s of CPU time. One run with 6 workers left at
-least 4.9 GB of memory free or in caches. Its temporary files used at most
-131 MB.
+least 4.9 GB of memory free or in caches. The temporary files of a run used
+at most 153 MB.
 
 The suite now waits for the CPU, not for the disk. The speed of the CPU
 changes with the load of the physical host: the same loop took 3.8 s and

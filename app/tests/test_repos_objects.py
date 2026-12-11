@@ -6,6 +6,8 @@ reads."""
 
 from __future__ import annotations
 
+import asyncio
+import os
 import subprocess
 from collections.abc import Sequence
 from pathlib import Path
@@ -13,7 +15,7 @@ from typing import Any
 
 import pytest
 from hagent_app.repos import git as git_module
-from hagent_app.repos.git import Git
+from hagent_app.repos.git import BranchRefusedError, Git, GitError
 from hagent_app.repos.objects import blob_pack, loose_commit, only_branch, unborn
 from hagent_app.tools.executor import _json_schema
 from pydantic import BaseModel
@@ -109,12 +111,16 @@ async def test_a_packed_ref_and_a_packed_commit_go_to_git(
 async def test_a_damaged_file_never_gives_a_commit(git: Git) -> None:
     sha = await _commit(git, a="1")
     other = _real(git, "hash-object", "-w", "--stdin", data=b"no commit")
+    second = _real(git, "commit-tree", f"{REF}^{{tree}}", "-m", "other")
     path = git.git_dir / "objects" / sha[:2] / sha[2:]
     good = path.read_bytes()
     path.chmod(0o644)
-    # Cut short, no zlib data, and the bytes of another object.
-    blob = (git.git_dir / "objects" / other[:2] / other[2:]).read_bytes()
-    for bad in (good[:20], b"", b"junk", blob):
+    # Cut short, no zlib data, the bytes of a blob and of another commit, and
+    # data after the object.
+    blob, commit = (
+        (git.git_dir / "objects" / o[:2] / o[2:]).read_bytes() for o in (other, second)
+    )
+    for bad in (good[:20], b"", b"junk", blob, commit, good + b"x"):
         path.write_bytes(bad)
         assert loose_commit(git.git_dir, REF) is None
     path.write_bytes(good)
@@ -129,11 +135,49 @@ async def test_a_damaged_file_never_gives_a_commit(git: Git) -> None:
     assert not unborn(git.git_dir, REF)
 
 
+@pytest.mark.parametrize("name", ["HEAD", REF, "object"])
+async def test_a_fifo_or_a_link_goes_to_git(git: Git, name: str) -> None:
+    """A plain read of a FIFO waits without end."""
+    sha = await _commit(git, a="1")
+    path = git.git_dir / (f"objects/{sha[:2]}/{sha[2:]}" if name == "object" else name)
+    kept = path.rename(git.git_dir / "kept")
+    path.symlink_to(kept)
+    assert loose_commit(git.git_dir, REF) is None
+    path.unlink()
+    os.mkfifo(path)
+    async with asyncio.timeout(10):
+        assert await asyncio.to_thread(loose_commit, git.git_dir, REF) is None
+        assert not await asyncio.to_thread(unborn, git.git_dir, REF)
+
+
+async def test_a_large_commit_goes_to_git(git: Git) -> None:
+    """A small file that unpacks to many bytes: the fast path stops at its
+    limit, and git reads the commit."""
+    await _commit(git, a="1")
+    message = b"x" * (2 * 1024 * 1024)
+    large = _real(git, "commit-tree", f"{REF}^{{tree}}", "-F", "-", data=message)
+    path = git.git_dir / "objects" / large[:2] / large[2:]
+    assert path.stat().st_size < 100_000
+    _real(git, "update-ref", REF, large)
+    assert loose_commit(git.git_dir, REF) is None
+    assert await git.head() == large
+
+
 async def test_only_branch_sees_another_branch(git: Git) -> None:
     sha = await _commit(git, a="1")
     assert only_branch(git.git_dir, REF)
     _real(git, "update-ref", "refs/heads/folder/x", sha)
     assert not only_branch(git.git_dir, REF)
+
+
+async def test_a_branch_below_main_is_another_branch(git: Git) -> None:
+    sha = await _commit(git, a="1")
+    (git.git_dir / REF).unlink()
+    (git.git_dir / REF).mkdir()
+    (git.git_dir / REF / "x").write_text(sha + "\n")
+    assert not only_branch(git.git_dir, REF)
+    with pytest.raises(BranchRefusedError, match="main/x"):
+        await git.require_main()
 
 
 @pytest.mark.parametrize("size", [0, 1, 15, 16, 2047, 2048, 300_000])
@@ -196,7 +240,7 @@ async def test_the_identity_of_clean_code_is_the_one_of_the_index(
     await _commit(git, src__a="1", state__x="1")
     steps.take()
     short = await git.code_identity()
-    assert steps.take() == ["status", "ls-tree"]
+    assert steps.take() == ["status", "check-ignore", "ls-tree"]
 
     async def never(_git: Git, _paths: Sequence[str]) -> bool:
         return False
@@ -217,6 +261,33 @@ async def test_the_identity_of_clean_code_is_the_one_of_the_index(
     (git.tree / "src/a").write_text("1")
     (git.tree / "state/x").write_text("2")
     assert await git.code_identity() == short
+
+
+async def test_a_damaged_index_does_not_stop_the_identity(git: Git) -> None:
+    await _commit(git, src__a="1")
+    want = await git.code_identity()
+    for bad in (b"junk", b""):
+        (git.git_dir / "index").write_bytes(bad)
+        assert await git.code_identity() == want
+
+
+@pytest.mark.parametrize("new", [True, False])
+async def test_an_ignored_code_folder_has_no_identity(git: Git, new: bool) -> None:
+    """``git status`` hides a new file of an ignored folder. The caller then
+    loads the code again."""
+    await _commit(git, src__a="1")
+    (git.tree / ".gitignore").write_text("src/\n")
+    if new:
+        (git.tree / "src/n.py").write_text("1")
+    with pytest.raises(GitError, match="ignored"):
+        await git.code_identity()
+
+
+async def test_an_ignored_path_that_does_not_exist_is_no_problem(git: Git) -> None:
+    await _commit(git, src__a="1")
+    want = await git.code_identity()
+    (git.tree / ".gitignore").write_text("env\n")
+    assert await git.code_identity() == want
 
 
 def test_each_caller_gets_its_own_schema() -> None:
