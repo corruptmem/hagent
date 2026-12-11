@@ -133,7 +133,7 @@ export function ModelSet<T>({
             // The only entry "*" stays: an empty list also means each model.
             const last = list.length === 1 && item.key === ANY_MODEL;
             return (
-              <li key={item.key} className="set-chip">
+              <li key={item.key} className="set-chip set-chip-added">
                 <ChipText item={item} />
                 {last ? null : (
                   <button

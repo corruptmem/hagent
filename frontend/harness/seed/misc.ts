@@ -935,6 +935,7 @@ export const SETTINGS: SettingsResponse = {
       hint: "…3f9a",
       source: "settings",
       default_source: "options",
+      saved_at: "2026-11-27T09:00:00Z",
     },
     openrouter: {
       set: true,

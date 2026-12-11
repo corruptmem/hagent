@@ -6699,11 +6699,12 @@ The app never writes a key to the log.
 {
   "keys": {
     "openai": {"set": true, "hint": "…abcd", "source": "settings",
-               "default_source": "environment"},
+               "default_source": "environment",
+               "saved_at": "2026-12-08T09:30:00+00:00"},
     "openrouter": {"set": false, "hint": null, "source": null,
-                   "default_source": null},
+                   "default_source": null, "saved_at": null},
     "anthropic": {"set": false, "hint": null, "source": null,
-                  "default_source": null}
+                  "default_source": null, "saved_at": null}
   },
   "settings": {
     "low_credit_threshold_usd": null,
@@ -6768,6 +6769,9 @@ or `null` (no key). A key in the settings wins over the other sources.
 `keys.<provider>.default_source` is the source that the app uses when the
 settings hold no key: `environment`, `options` or `null`. A key with
 `source` `settings` is therefore modified.
+`keys.<provider>.saved_at` is the UTC time (ISO 8601) of the last save of
+the key in the settings (TASK-231.8). It is `null` when `source` is not
+`settings`.
 
 ### Settings scopes
 

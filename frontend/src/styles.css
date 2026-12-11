@@ -10113,6 +10113,12 @@ i.theme-window-card {
   background: var(--hg-color-neutral-tint);
 }
 
+/* A chip that the operator added: the indigo tint of the board. */
+.set-chip-added {
+  border-color: var(--hg-color-primary-tint-strong);
+  background: var(--hg-color-primary-tint);
+}
+
 .set-chip-lock {
   display: inline-flex;
   color: var(--hg-color-text-muted);
@@ -10516,9 +10522,48 @@ i.theme-window-card {
   width: 26%;
 }
 
-/* Two lifetimes fit, for example "30m=18.75, 12h=37.5". */
+/* Two lifetimes fit as text, for example "5m 18.75 · 1h 30". */
 .price-table th:nth-child(6) {
-  width: 23.5%;
+  width: 19%;
+}
+
+/* Edit and remove. */
+.setting-table .price-table th:last-child {
+  width: 76px;
+}
+
+/* A read row (TASK-231.8): text, as on the board. */
+.setting-table table.price-table tbody tr:not(.price-open) > td {
+  padding-block: 10px;
+  vertical-align: middle;
+}
+
+.price-table td.num {
+  text-align: right;
+}
+
+.price-rate,
+.price-table td code {
+  font-family: var(--hg-font-family-code);
+  font-size: var(--hg-font-size-s);
+  font-variant-numeric: tabular-nums;
+}
+
+.price-table td code {
+  padding: 0;
+  background: none;
+  overflow-wrap: anywhere;
+}
+
+.price-lifetimes {
+  color: var(--hg-color-text-muted);
+  font-size: var(--hg-font-size-s);
+}
+
+.price-actions {
+  display: inline-flex;
+  gap: 2px;
+  justify-content: flex-end;
 }
 
 .label-table th:nth-child(1) {

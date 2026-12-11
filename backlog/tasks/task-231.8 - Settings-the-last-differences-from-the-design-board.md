@@ -1,9 +1,11 @@
 ---
 id: TASK-231.8
 title: 'Settings: the last differences from the design board'
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - '@builder'
 created_date: '2026-12-11 21:01'
+updated_date: '2026-12-11 21:05'
 labels:
   - frontend
   - settings
@@ -25,3 +27,13 @@ The design audit of 2026-12-11 (part A) found small gaps between Settings.dc.htm
 - [ ] #3 Added model chips have the indigo tint of the board; built-in chips stay grey with the lock
 - [ ] #4 A set key shows the time of its save; the API returns it and docs/api.md says so (test)
 <!-- AC:END -->
+
+## Implementation Plan
+
+<!-- SECTION:PLAN:BEGIN -->
+1. Add short help texts for Credit warning, Models, Repository and Troubleshooting to SETTINGS_SECTIONS in help.ts. Pass them and the existing Database intro to SettingCard. Memory stays without help.
+2. Prices: show each stored row as text (mono numbers, 'By lifetime' as '5m 18.75 · 1h 30.00') with an edit and a remove icon. An edit opens the row in place as inputs. A new row opens in edit mode. The card Save of the board stays.
+3. ModelSet: give the removable chips a modifier class with the primary tint. Built-in chips stay grey with the lock. The allowed-models placeholder gets ', then Enter'.
+4. App: SettingsService keeps the updated_at of each api_key row (the existing column; no migration touches key rows, so the time is the real save time). settings_view returns keys.<provider>.saved_at, null unless the source is settings. docs/api.md defines it. UI shows 'Saved <relative time>'.
+5. Tests: help buttons, read-first price rows, saved_at in the app and the UI. Run touched tests, ruff, mypy, npm run check at the end.
+<!-- SECTION:PLAN:END -->

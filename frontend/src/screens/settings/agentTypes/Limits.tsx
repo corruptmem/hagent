@@ -59,7 +59,10 @@ export function WorkspacesPage({ data }: { data: ScopedSettings }) {
         />
       </SettingCard>
       {hasAny(data, ["repo_git_warning_mb", "commit_reminder_hours"]) ? (
-        <SettingCard title={SECTION.repository.title}>
+        <SettingCard
+          title={SECTION.repository.title}
+          help={SECTION.repository.intro}
+        >
           <PlainNumber
             data={data}
             name="repo_git_warning_mb"
