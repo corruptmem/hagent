@@ -502,6 +502,12 @@ async def test_the_app_logs_the_removed_budget_one_time(
     async with knowledge_env(tmp_path) as k:
         await k.idle()
         assert "no_agent_daily_budget_usd" not in caplog.text
+    # The revert still has the old value after the app ran.
+    old.conn = connect(old.path)
+    old.revert()
+    row = old.conn.execute("SELECT key, value, updated_at FROM app_settings").fetchone()
+    assert tuple(row) == ("no_agent_daily_budget_usd", value, NOW)
+    assert json.loads(old.settings()["embedding_model"]) == MODEL
 
 
 def test_a_backtest_finds_the_past_content_of_a_copied_store(old: Old) -> None:

@@ -279,10 +279,13 @@ def _take_removed_budget(
 ) -> tuple[str, list[str]] | None:
     """The removed value and the types whose vector search the migration
     turned off, the first time only. ``None`` when there was no value."""
+    # The marker is a row of its own: the revert file needs the backup row.
     row = conn.execute(
-        "UPDATE knowledge_store_types_backup SET tbl = 'app_settings_logged' "
+        "INSERT INTO knowledge_store_types_backup (tbl, row_key, old, new) "
+        "SELECT 'notice', row_key, old, 'logged' FROM knowledge_store_types_backup "
         "WHERE tbl = 'app_settings' AND row_key = 'no_agent_daily_budget_usd' "
-        "RETURNING old"
+        "AND NOT EXISTS (SELECT 1 FROM knowledge_store_types_backup "
+        "WHERE tbl = 'notice') RETURNING old"
     ).fetchone()
     if row is None:
         return None

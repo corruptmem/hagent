@@ -33,6 +33,7 @@
 --   row_key is the JSON array of the primary key.
 -- - tbl 'app_settings': a removed setting. new is its updated_at.
 -- - tbl 'knowledge_settings': a vector search that this file turned off.
+-- - tbl 'notice': the app wrote the removed setting to the log.
 --
 -- The cost: each statement reads a table at most once. Only the copies
 -- write passages. The runner applies the file in one transaction.
