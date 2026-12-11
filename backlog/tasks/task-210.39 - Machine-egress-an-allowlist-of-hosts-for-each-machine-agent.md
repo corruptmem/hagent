@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-11 13:45'
-updated_date: '2026-12-11 16:30'
+updated_date: '2026-12-11 18:01'
 labels:
   - machine
   - security
@@ -66,4 +66,6 @@ Built on the branch machine-egress. docs/design-machine.md section 10 has the ru
 2026-12-11 lead: the tests with the real Incus ran on the VM at 5ceb69b2: 45 passed. An independent security review runs.
 
 2026-12-11 lead: the security review found no way past the list or the address check. It found 1 blocker (one header line stops the app for 5 s), 3 important and 8 minor findings about the resources of the app. A fix round runs. A setting for more refused networks is a separate task.
+
+Fix round after the security review: all findings (B1, I1 to I3, M1 to M8) have a fix and a test. docs/design-machine.md section 10.4 has the new limits: the rate of the requests, the connections of all machines, the turns on the event loop and the files. The allowlist stays in memory, and each writer of a definition drops it (test_each_writer_changes_the_list). The tests of test_machine_incus.py must run again on the VM: the proxy reads its connections in a new way, and the check of a used port 3128 reads the text of Incus.
 <!-- SECTION:NOTES:END -->
