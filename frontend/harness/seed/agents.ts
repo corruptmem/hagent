@@ -211,7 +211,10 @@ const seeds: AgentSeed[] = [
     definition: definition({
       name: "House watch",
       kind: "machine",
-      machine: { notify_critical: true },
+      machine: {
+        notify_critical: true,
+        egress: ["api.example.org:443", "github.com:443", "pypi.org:443"],
+      },
       models: { ...DEFAULTS.models, chat: MINI },
       operator_instructions:
         "Watch the doors, the boiler pressure and the humidity. Tell me when something needs me. Never unlock a door.\n",
@@ -226,17 +229,25 @@ const seeds: AgentSeed[] = [
               { name: "door-checks", version: null, enabled: false },
               { name: "old-notes", version: null },
             ],
+      // The /permissions panel (TASK-210.28): Control of the hall light,
+      // Read of the rest, three hosts and two peer agents.
       tools: {
         ...DEFAULTS.tools,
         ha: {
-          level: "read",
-          scope: {
-            ...ALL,
-            all: false,
-            entities: ["sun.sun", "sensor.boiler_pressure"],
-          },
+          level: "control",
+          scope: { ...ALL, all: false, entities: ["light.hall"] },
           services: [],
         },
+      },
+      inputs: {
+        entities: ["sun.sun", "lock.front_door", "sensor.boiler_pressure"],
+        devices: [],
+      },
+      outputs: ["input_boolean.guest_mode"],
+      peers: {
+        ...DEFAULTS.peers,
+        send_to: [HEATING],
+        accept_from: [LIGHTING],
       },
     }),
   },

@@ -845,7 +845,14 @@ export interface Catalog {
     area_id: string | null;
     labels: string[];
   }[];
-  areas: { id: string; name: string; floor_id: string | null }[];
+  areas: {
+    id: string;
+    name: string;
+    floor_id: string | null;
+    /** The labels of the area. A label target also holds the entities of
+     * the area. An older app has no field. */
+    labels?: string[];
+  }[];
   floors: { id: string; name: string }[];
   labels: { id: string; name: string }[];
   domains: string[];

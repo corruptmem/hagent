@@ -279,6 +279,9 @@ def build_catalog(ctx: AppContext, registries: Mapping[str, Any]) -> dict[str, A
                     "id": str(a["area_id"]),
                     "name": a.get("name") or str(a["area_id"]),
                     "floor_id": a.get("floor_id"),
+                    # A label target also holds the entities of an area
+                    # with the label (TASK-210.28).
+                    "labels": sorted(a.get("labels") or []),
                 }
                 for a in _items(registries.get("areas"))
                 if a.get("area_id")

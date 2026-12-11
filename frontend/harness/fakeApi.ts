@@ -23,6 +23,7 @@ import {
 } from "./seed/agents";
 import {
   machineAnswer,
+  machineOutputs,
   machinePins,
   machinePool,
   machineTrace,
@@ -433,7 +434,10 @@ const GET: Route[] = [
   ],
   [
     /^api\/agents\/(\w+)\/outputs$/,
-    (m) => ok({ items: outputsOf(m[1] ?? "") }),
+    (m) =>
+      ok(
+        m[1] === MACHINE ? machineOutputs() : { items: outputsOf(m[1] ?? "") },
+      ),
   ],
   [
     /^api\/agents\/(\w+)\/outputs\/(\w+)\/history$/,

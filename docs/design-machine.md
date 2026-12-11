@@ -1625,7 +1625,7 @@ definition view. `app/tests/test_machine_fields.py` proves each read.
 | `concurrency.*` | The router: the queue of the agent. |
 | `on_failure.*` | The router: the result of an invocation that the machine cannot take (section 7.1). |
 | `machine.notify_critical` | The pin notifier: a critical notice goes out as critical only when it is true (section 5.7.5). TASK-210.16 adds the field. |
-| `machine.egress` | The egress proxy, `GET /self` and `permissions.json` (section 10). The definition view does not show it: the permissions panel edits it (TASK-210.28). |
+| `machine.egress` | The egress proxy, `GET /self` and `permissions.json` (section 10). The definition view does not show it: the permissions panel edits it (TASK-210.28, section 18.14). |
 
 **`instructions` (TASK-210.34).** This field has no meaning for a machine
 agent. For the other harnesses it holds the fallback instructions. A
@@ -4750,6 +4750,132 @@ The old addresses stay valid. `/agents/<id>/code` opens the chat with
 `?view=versions`, and `/agents/<id>/report` opens it with `?view=report`. A
 `?trace=<id>` of an old report address opens the trace page of that
 invocation.
+
+### 18.14 Permissions, subscriptions and outputs panels (TASK-210.28)
+
+#### Permissions
+
+The /permissions panel shows the HA scope, the models, the peer agents and the
+egress allowlist. The operator edits them in the panel (operator decision of
+2026-12-11). This decision overrides the general rule of no edit forms for
+definitions, for this panel only.
+
+- Each edit saves the full definition with `PUT api/agents/{id}` and the
+  version that the panel read (`changeDefinition.ts`). So each saved edit is
+  one version. The operator can revert it in /versions. The app checks each
+  save as any other save. A save that the app refuses makes no version.
+- The agent never takes part. The channel has no route that writes the
+  definition (`test_machine_requests.py`, `test_machine_egress_shell.py`).
+- A scope change reaches the machine as any definition change: the channel
+  applies it at once, `/hagent/permissions.json` shows it, and a
+  `definition_changed` wake follows (section 3.6). A call outside the new
+  scope never reaches HA (`test_machine_permissions.py`).
+- A host change reaches the egress proxy at once. The proxy closes the open
+  connections to a removed host (section 10.6,
+  `test_machine_permissions_egress.py`).
+
+**HA rows.** The definition has one level for the agent, a scope, a
+services list, the inputs and the outputs. The panel shows one row for each
+target of the scope, each input and each output. `haAccess.ts` gives each
+entity row its real access with the rules of `agent_scope`
+(`tools/scope.py`):
+
+| Access | Source |
+|---|---|
+| Control | an output (at each level, with no services list), or the level `control` and a scope target that holds the entity: the entity, its domain, a device, area, floor or label, or `all` |
+| Read | the level `read` or `control`, and the scope, an input or an output holds the entity |
+| none | the level `none`, except the outputs |
+
+A row with Control from another source shows it: "Control (output)" or
+"Control (via lock)". It has no switch, because Read would change nothing.
+A Control row from the scope shows the services list ("Control: lock.lock
+only"). The panel reads the members of a device, an area, a floor and a label
+from the HA catalogue. A label holds the entities, the devices and the areas
+with the label, as in the app. The catalogue has no hidden flag and no entity
+category, so a group can hold more entities in the panel than in the app.
+That gives a refusal or a Control row too many, never a row with too little
+access. The app check stays the final check.
+
+A definition with a device, an area, a floor or a label in the scope, or a
+device in the inputs, needs the catalogue for its rows. While the catalogue
+loads, after it fails, or while it is stale, the panel says so and keeps the
+HA edits off. A definition with no such target does not wait.
+
+A change gives or takes access only for the row that the operator changed.
+The panel refuses each change that cannot keep to that rule, with a reason,
+and saves nothing:
+
+- At the level `read`, Control of one entity needs the level `control`. That
+  level gives Control of each target of the scope. So the panel first moves
+  each other entity and device of the scope to `inputs`, where it keeps
+  Read. When the scope also has a domain, an area, a floor, a label or `all`,
+  the panel refuses the change.
+- `inputs` has no domains. So at the level `control`, a domain can have
+  Read only when it is the only target with Control. The level then goes to
+  `read`.
+- Read of an entity that keeps Control through an output or another target
+  is refused. A bin that would leave Read or Control through another target
+  is refused too. An output that only the field `outputs` holds has no bin.
+- Add of an entity or a domain that the agent already has (for example
+  through `all`) is refused with the source.
+- When the last target of the scope goes, the inputs become the scope at the
+  level `read`. With no input either, the level is `none`.
+- The panel never changes `tools.ha.services`. The list has another meaning
+  at each level (extra read services at `read`, a limit at `control`, no
+  list at `none`). So the panel refuses each change of the level while the
+  list is not empty. The operator changes the list in the definition.
+- At the level `none`, the inputs give no Read, and the panel says "The
+  agent cannot read Home Assistant". The first new row clears
+  `inputs.entities` and `inputs.devices`. Kept inputs would get Read with
+  the new level.
+- A device, an area, a floor and a label have a bin, but no switch.
+
+A test checks each change of each sample definition against a table that
+follows `agent_scope` (outputs, inputs at each level, covering targets and
+the services list), not against `haRows` (`haAccess.test.ts`).
+
+**Models.** A machine agent has no list of allowed models of its own. The
+panel shows `machine.allowed_models` of the type settings with no edit, and
+links to Settings > Machine agents > Models. The chat model of the agent stays
+in the panel, because the model chip of the composer opens /permissions.
+
+**Peer agents.** The panel edits `peers.send_to` and `peers.accept_from`.
+A save applies only the added and the removed IDs to the newest list, so an
+edit in another tab stays. The checklist also shows each ID of the list that
+no live agent has, with "(deleted)", so the operator can remove it. The
+peer check of a message to the machine reads `accept_from` now. `send_to`
+has no effect until TASK-210.6 adds the `/a2a` route (section 5.5).
+
+#### Subscriptions
+
+The /subscriptions panel shows one row for each trigger of the agent: an
+icon, the kind, the text, the last wake, the wakes of the last 24 hours and a
+switch. The routes are in `docs/api.md`, "Subscriptions of a machine agent".
+
+- The switch sets the trigger off in the scheduler. A time trigger then has
+  no job. An event trigger has no HA subscription, so the app gets no HA event
+  for it. The agent gets no wake until the operator turns it on again
+  (`test_machine_subscriptions.py`).
+- The switch makes no definition version. The scheduler holds the state of a
+  trigger. `subscriptions.json` shows the change at most 60 s later.
+- A row says why the agent got no wake from an event trigger, as the Triggers
+  view does (TASK-233): HA refused the event type, the scope does not permit
+  the event, or the app did not know the HA registries. A paused row shows no
+  old reason.
+- Operator messages, peer messages and the wakes of the app need no trigger,
+  so they have no row. The HA WebSocket subscriptions that the agent opens on
+  the channel (section 5.2) have no row either. They live only as long as
+  their connection, so the app has no record to pause.
+- In this version, nothing in the machine can create a trigger (section 5.9).
+  So the panel shows only the triggers that the app has from other paths.
+
+#### Outputs
+
+The /outputs panel shows one card for each managed device of the agent, with
+its entities. The managed outputs with no device follow, then the HA entities
+of the definition field `outputs`. Each row has the name, the entity ID, the
+state and its time. A press on a managed output opens its write history. The
+state of an entity of `outputs` comes from the HA catalogue.
 
 ## 19. New machine agent: template repository, skills and limits (TASK-210.30)
 

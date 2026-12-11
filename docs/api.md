@@ -4433,6 +4433,95 @@ The errors of the five routes:
 | 503 | `harness_unavailable` | The machine harness does not run. |
 | 504 | `timeout` | The machine or Incus did not answer in time. |
 
+### Subscriptions of a machine agent
+
+TASK-210.28. The /subscriptions panel shows each trigger that wakes a machine
+agent. A **wake** is a run of a time trigger that went to the router, or an HA
+event that went to the agent. Only the operator has these routes. The channel
+of the agent has no route that changes a trigger. Operator messages, peer
+messages and the wakes of the app need no trigger, so they are not in the list.
+
+`GET api/agents/{id}/machine/subscriptions` returns the triggers of the agent,
+oldest first:
+
+```json
+{"items": [
+  {"id": "<item ID>", "enabled": true,
+   "trigger": {"id": "<item ID>", "item_id": "<item ID>", "type": "event",
+               "deliver": "code", "entity_ids": ["binary_sensor.front_door"],
+               "debounce_seconds": 5},
+   "last_at": "2026-12-11T07:40:00+00:00", "count_24h": 4,
+   "last_event": {"event_type": "state_changed",
+                  "entity_id": "binary_sensor.front_door", "origin": "external",
+                  "received_at": "2026-12-11T07:40:00+00:00",
+                  "outcome": "delivered", "detail": null,
+                  "invocation_id": "<32 hex>"},
+   "next_due_at": null}]}
+```
+
+- `trigger` is the trigger block of design-machine section 3.6 (the form of
+  `subscriptions.json`).
+- `last_at` is the time of the last wake, or `null`.
+- `count_24h` is the number of wakes in the last 24 hours.
+- `last_event` is the newest HA event of the trigger with its outcome, as
+  `last_event` of `GET api/inspect/triggers`, or `null`. The panel uses it to
+  say why the agent got no wake (TASK-233): HA refused the event type, the
+  scope does not permit the event, or the app did not know the registries.
+- `next_due_at` is the next run of a time trigger that is on, else `null`.
+
+`PUT api/agents/{id}/machine/subscriptions/{item_id}/enabled` pauses a trigger
+or turns it on again. Body: `{"enabled": true | false}`. Response: `{"id",
+"enabled"}`. A paused trigger is off in the scheduler. A time trigger has no
+job. An event trigger has no HA subscription, so the app gets no HA event for
+it. The agent gets no wake until the operator turns the trigger on again. The
+switch makes no definition version. `subscriptions.json` in `/hagent` shows
+the change at most 60 s later.
+
+Errors: 404 `agent_not_found` (no machine agent with this ID), 404
+`not_found` (the agent has no trigger with this ID), 400 `invalid_body`, 409
+`in_the_past` (a one-off trigger whose time has passed cannot go on again),
+503 `harness_unavailable`.
+
+### Permissions of a machine agent
+
+TASK-210.28. The /permissions panel has no route of its own. Each edit reads
+the agent and saves the full definition with `PUT api/agents/{id}` and
+`base_version` (see "Edit an agent"). So each saved edit is one version, and
+the operator can revert it in /versions. The app checks each save as any other
+save. The panel edits these fields:
+
+| Panel part | Fields |
+|---|---|
+| Home Assistant | `tools.ha.level`, `tools.ha.scope`, `tools.ha.services` (a change of the level clears it), `inputs.entities`. A row with Control is in `tools.ha.scope` at the level `control`. A row with Read is in `inputs.entities`, or in the scope at the level `read`. |
+| Peer agents | `peers.send_to`, `peers.accept_from` |
+| Network | `machine.egress` (design-machine section 10). A save reaches the egress proxy at once. |
+
+The panel shows the real access of each entity, with the rules of the scope
+check: an output has Control, and a domain, a device, an area, a floor, a label
+or `all` of the scope covers its entities. The panel reads the members of devices, areas,
+floors and labels from `GET api/ha/catalog`. When the definition names such a
+target, the HA edits stay off while the catalogue loads, fails or is stale. A change gives or takes access
+only for the row that the operator changed. The panel refuses each other
+change with a reason and saves nothing. Examples:
+
+- At the level `read`, Control of one entity needs the level `control`. That
+  level gives Control of each target of the scope. So the panel first moves
+  each other entity and device of the scope to `inputs`. It refuses the change
+  when the scope also has a domain, an area, a floor, a label or `all`.
+- Read of an entity that keeps Control through an output or another target
+  changes nothing, so the panel refuses it.
+- The panel never changes `tools.ha.services`. It refuses a change of the
+  level while the list is not empty. A Control row shows the list
+  ("Control: lock.lock only").
+- At the level `none`, the inputs give no Read. The first new row clears
+  `inputs.entities` and `inputs.devices`, so that the new level gives Read
+  to the new row only.
+- At the level `admin`, the panel changes nothing.
+
+A peer edit applies only the added and the removed agents to the newest
+list. The allowed models are a setting of the machine type
+(`machine.allowed_models`). The panel shows them with no edit.
+
 ## Pipeline
 
 The **pipeline** is the configuration that the agent owns (ADR
@@ -5803,7 +5892,8 @@ This endpoint is not an agent tool. Only the UI uses it.
     {"id": "<device ID>", "name": "<name>", "area_id": "<area ID>",
      "labels": []}
   ],
-  "areas": [{"id": "<area ID>", "name": "<name>", "floor_id": "<floor ID>"}],
+  "areas": [{"id": "<area ID>", "name": "<name>", "floor_id": "<floor ID>",
+             "labels": ["<label ID>"]}],
   "floors": [{"id": "<floor ID>", "name": "<name>"}],
   "labels": [{"id": "<label ID>", "name": "<name>"}],
   "domains": ["light"],
@@ -5817,6 +5907,9 @@ This endpoint is not an agent tool. Only the UI uses it.
 - `name` is the registry name, then the `friendly_name` attribute, then the
   original name, then the entity ID.
 - `area_id` is the area of the entity, or else the area of its device.
+- `labels` of an area are its HA labels. A label target holds the entities,
+  the devices and the areas with the label. The /permissions panel of a
+  machine agent uses them to show Control through a label (TASK-210.28).
 - `stale` is true when the state cache may not match HA, or when a registry
   command failed. When HA is offline, the app returns the last data that it
   has. A list is empty if the app never received it.

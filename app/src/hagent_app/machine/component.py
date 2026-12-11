@@ -426,6 +426,12 @@ class MachineComponent:
             web.get("/api/machine/pool", self._pool_route),
         ]
 
+    def db_parts(self) -> tuple[Database, AgentReader] | None:
+        """The database and the agent reader, while the harness runs."""
+        if self._db is None or self._reader is None:
+            return None
+        return self._db, self._reader
+
     def new_agent_routes(self, agents: AgentsComponent) -> list[web.RouteDef]:
         """The routes of the New machine agent page (TASK-210.30). Only the
         routes hold ``agents``: the machine component is in the tool env of

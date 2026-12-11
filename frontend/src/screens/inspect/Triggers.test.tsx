@@ -80,9 +80,10 @@ describe("triggers", () => {
     expect(rows[1]).toHaveTextContent("no");
   });
 
-  // One view for each harness: the chat view of a code or a pipeline agent,
-  // and the panel of a machine agent.
-  it.each(["code", "pipeline", "machine"])(
+  // One view for each harness: the chat view of a code or a pipeline agent.
+  // The /subscriptions panel of a machine agent says it too
+  // (machinePermissionPanels.test.tsx, TASK-210.28).
+  it.each(["code", "pipeline"])(
     "says why a trigger of a %s agent got no event, and what to do",
     async (kind) => {
       const event = (id: string, detail: string | null, entity?: string) => ({
