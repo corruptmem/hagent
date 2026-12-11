@@ -51,7 +51,10 @@ TEXTS: Mapping[str, str] = {
     "POST /messages/<id>/pin": "Pin a message.",
     "DELETE /messages/<id>/question": "Withdraw an open question.",
     "GET /messages/options": "The options of the message box that you declared.",
-    "PUT /messages/options": "Declare options of the message box.",
+    "PUT /messages/options": (
+        "Declare options of the message box: {options}. A choice: {value,"
+        " label, hint}; the hint is optional."
+    ),
     "GET /pins": "The pinned messages.",
     "DELETE /pins/<id>": "Unpin a message.",
     "POST /files": "Upload a file. Query: name. The body is the file.",

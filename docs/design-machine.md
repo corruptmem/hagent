@@ -1439,8 +1439,10 @@ Declaration:
 ```json
 {"options": [
   {"key": "model", "type": "choice", "label": "Model", "default": "fast",
-   "choices": [{"value": "fast", "label": "Fast"},
-               {"value": "thorough", "label": "Thorough"}]},
+   "choices": [{"value": "fast", "label": "Fast",
+                "hint": "Quick answers, low cost"},
+               {"value": "thorough", "label": "Thorough",
+                "hint": "Bigger model, more steps"}]},
   {"key": "plan_only", "type": "toggle", "label": "Plan only", "default": false}
  ],
  "version": 3, "updated_at": "2026-12-10T10:00:00Z"}
@@ -1453,7 +1455,8 @@ Declaration:
 | `type` | `choice` or `toggle`. Other control types are a change of this document. |
 | `label` | 1 to 40 characters, one line. Model text. |
 | `default` | `choice`: the `value` of one of its choices. `toggle`: true or false. |
-| `choices` | Only for `choice`: 2 to 8 items, each `{"value": "<1 to 32 of [a-z0-9_-]>", "label": "<1 to 40 characters>"}`, with unique values. |
+| `choices` | Only for `choice`: 2 to 8 items, each `{"value": "<1 to 32 of [a-z0-9_-]>", "label": "<1 to 40 characters>", "hint": "<1 to 80 characters>"}`, with unique values. `hint` is optional. |
+| `hint` | A short line under the choice in the option menu, for example "Quick answers, low cost". Plain text from the machine: one line, no control characters. The app strips the spaces at the two ends. The UI shows it as text, never as Markdown or HTML (TASK-210.41). |
 | `version` | Set by the app. It grows by 1 at each change. |
 
 | Request | Body | Response |
@@ -1477,7 +1480,10 @@ Values:
   declaration, `options` is `{}`.
 - The chat shows each value that is not the default as a small chip on
   the operator message, with the label of the option and of the choice.
-- The composer draws the controls from the declaration and remembers the
+- The composer draws the controls from the declaration. A choice is a
+  menu button with the label and the value of the option ("Model  Fast").
+  The menu lists the choices, each with its hint under it. A toggle is a
+  switch button. The composer remembers the
   last values for each agent in the browser. A remembered value that the
   current declaration does not permit falls back to the default.
 - The declaration changes no limit. The agent must still pick a model
@@ -3321,6 +3327,10 @@ where a point says otherwise:
   composer draws the declared controls, and none when the agent declared
   none. It remembers the last values for each agent. Each value that is
   not the default shows as a chip on the operator message.
+- **Step trace link.** Each step line has the link "Open the trace of
+  this step". It shows on hover and on keyboard focus, and always on a
+  touch screen. It opens the trace view at the turn of the step
+  (TASK-210.41).
 
 The trace view (TASK-210.18) shows the span tree of one trace. Each span
 shows its name, its type and its time. Model spans show the model, the

@@ -354,7 +354,7 @@ describe("/budget (TASK-210.23)", () => {
     expect(meter).toHaveAttribute("aria-valuetext", "0.08 of 0.25 USD");
     // The number at the composer is the same.
     expect(
-      await screen.findByLabelText("Budget: $0.08 of $0.25 today"),
+      await screen.findByLabelText("Budget: 32% used, 0.08 of 0.25 USD today"),
     ).toBeInTheDocument();
     expect(panel.getByText(/^0.02 USD of it is held/)).toBeVisible();
     const days = within(

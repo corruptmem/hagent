@@ -179,7 +179,7 @@ const ENTRIES: NoCursor<MachineEntry>[] = [
     expires_at: ago(-2 * DAY - HOUR),
   }),
   operator(2, 4 * HOUR, "Is the hall damp? Compare it with the outside air.", {
-    chips: [{ key: "depth", label: "Depth", value_label: "Thorough" }],
+    chips: [{ key: "depth", label: "Model", value_label: "Thorough" }],
     attachments: [
       {
         id: `file-${hexId(0xd401, 1)}`,
@@ -366,11 +366,15 @@ const OPTIONS: MachineOption[] = [
   {
     key: "depth",
     type: "choice",
-    label: "Depth",
+    label: "Model",
     default: "fast",
     choices: [
-      { value: "fast", label: "Fast" },
-      { value: "thorough", label: "Thorough" },
+      { value: "fast", label: "Fast", hint: "Quick answers, low cost" },
+      {
+        value: "thorough",
+        label: "Thorough",
+        hint: "Bigger model, more steps",
+      },
     ],
   },
   { key: "plan", type: "toggle", label: "Plan only", default: false },

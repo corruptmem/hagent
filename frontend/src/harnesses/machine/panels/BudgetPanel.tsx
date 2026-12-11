@@ -25,13 +25,13 @@ import { Toggletip } from "../../../components/Explain";
 import { nameText } from "../../../components/plainText";
 import { Icon, Loading } from "../../../components/ui";
 import { MACHINE_BUDGET_TEXT } from "../../../help";
-import { formatCount, formatUsd } from "../../../screens/inspect/format";
+import { formatCount } from "../../../screens/inspect/format";
+import { formatAmount, formatLimit } from "../amounts";
 import { useFieldDraft } from "../fieldDraft";
 import { axisTop } from "../spendAxis";
 import type { PanelProps } from "./registry";
 
-/** An amount as at the composer, with the unit in the text around it. */
-const amount = (value: number) => formatUsd(value).replace("$", "");
+const amount = formatAmount;
 
 /** An amount in a list, with 4 places, so that small costs compare. */
 function cost(value: number): string {
@@ -40,9 +40,7 @@ function cost(value: number): string {
   return value < 0.0001 ? "<0.0001" : value.toFixed(4);
 }
 
-/** A budget: "0.25", "0.5", "50" or "0.00001", with no exponent. */
-const limit = (value: number) =>
-  value.toFixed(value < 0.001 ? 12 : 4).replace(/\.?0+$/, "");
+const limit = formatLimit;
 
 export default function BudgetPanel({ agentId }: PanelProps) {
   const today = useQuery(usageTodayQuery(agentId));

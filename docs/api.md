@@ -3738,13 +3738,16 @@ Returns the controls that the agent declared for the composer:
 ```json
 {"options": [
    {"key": "depth", "type": "choice", "label": "Depth", "default": "quick",
-    "choices": [{"value": "quick", "label": "Quick"},
+    "choices": [{"value": "quick", "label": "Quick",
+                 "hint": "Short answers, low cost"},
                 {"value": "deep", "label": "Deep"}]},
    {"key": "dry", "type": "toggle", "label": "Dry run", "default": false}],
  "version": 3, "updated_at": "..."}
 ```
 
-An agent with no declaration has `{"options": [], "version": 0}`.
+An agent with no declaration has `{"options": [], "version": 0}`. The
+`hint` of a choice is optional: one line of plain text, 1 to 80
+characters (`docs/design-machine.md` section 5.7.7). It is machine text.
 
 ##### Attachments
 

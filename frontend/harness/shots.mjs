@@ -216,6 +216,22 @@ const SCREENS = [
     `agents/${MACHINE}/chat`,
     (page) => page.getByRole("button", { name: "Commands" }).click(),
   ],
+  // TASK-210.41: the option menu with its hints, and the trace link of a
+  // step on hover.
+  [
+    "machine-option-menu",
+    `agents/${MACHINE}/chat`,
+    (page) => page.locator(".machine-option-menu").first().click(),
+  ],
+  [
+    "machine-step-trace",
+    `agents/${MACHINE}/chat`,
+    async (page) => {
+      const step = page.locator(".machine-step").last();
+      await step.scrollIntoViewIfNeeded();
+      await step.hover();
+    },
+  ],
   ...[
     "files",
     "versions",

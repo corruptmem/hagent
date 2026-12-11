@@ -858,8 +858,23 @@ machine agent has one (`src/harnesses/machine/`, TASK-210.22).
   Code, a path, the label of a link and an unknown word stay text. The
   Markdown component makes the links only inside `MarkdownCommands`.
 - The options of the harness (`ComposerTools.tsx`) stand in the tool row of
-  the message box. At phone width they have their own row above the tools,
-  and that row scrolls sideways.
+  the message box. A choice is a menu button with the label and the value
+  ("Model Fast"). Its menu (`role="menu"`, one `menuitemradio` for each
+  choice) shows the hint of each choice under its label. The hint is
+  machine text: it shows as plain text. The menu is in a portal on the
+  body, so the scroll box of the options does not cut it. The arrow keys,
+  Home and End move the focus; Escape closes the menu and gives the focus
+  back to the button (TASK-210.41).
+- At phone width all composer controls stay on one row. A choice shows only
+  its value. The model chip and the options give way first; the options
+  then scroll sideways in their part of the row, and a fade at the right
+  edge shows that more follow.
+- The budget meter shows the used part of the daily budget as a percent
+  ("<1%" below 1 %). Its tooltip has the amount: "0.0014 of 0.25 USD
+  today". At phone width the bar hides and the percent stays.
+- Each step line has the link "Open the trace of this step". It shows on
+  hover and on focus, and always on a touch screen. It opens `/trace` at
+  the turn of the step.
 - The pins button is the top bar part of the harness (`topBar` in the
   registry). It is red when an open pin is `critical`.
 - `entries.ts` groups the entries into rows. The time and the cost of a turn
