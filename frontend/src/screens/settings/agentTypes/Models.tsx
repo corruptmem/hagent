@@ -32,7 +32,7 @@ export function ModelsPage({ data }: { data: ScopedSettings }) {
   return (
     <>
       {hasAny(data, ["allowed_models", "refusal_fallback_model"]) ? (
-        <SettingCard title={SECTION.models.title}>
+        <SettingCard title={SECTION.models.title} help={SECTION.models.intro}>
           {has(data, "allowed_models") ? <AllowedModels data={data} /> : null}
           {has(data, "refusal_fallback_model") ? (
             <RefusalFallback data={data} />

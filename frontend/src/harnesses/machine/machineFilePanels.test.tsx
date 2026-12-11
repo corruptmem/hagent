@@ -377,6 +377,10 @@ describe("/budget (TASK-210.23)", () => {
     ]);
   });
 
+  /** The result line of a save. The toggletips have status regions too. */
+  const saveStatus = () =>
+    document.querySelector(".machine-limit-said") as HTMLElement;
+
   it("saves a budget below the spend and tells the result", async () => {
     const { now } = app(
       usage({ spent_usd: 0.06, reserved_usd: 0, budget_usd: 0.25 }),
@@ -389,7 +393,7 @@ describe("/budget (TASK-210.23)", () => {
     expect(panel.getByText(/empty field is the default/)).toBeVisible();
     await userEvent.type(input, "0.05");
     expect(panel.getByText(/gets no new model call before/)).toBeVisible();
-    expect(panel.getByRole("status")).toBeEmptyDOMElement();
+    expect(saveStatus()).toBeEmptyDOMElement();
     await userEvent.click(panel.getByRole("button", { name: "Save" }));
     await waitFor(() => {
       expect(now.agent.definition.budget.daily_usd).toBe(0.05);
@@ -398,7 +402,7 @@ describe("/budget (TASK-210.23)", () => {
     expect(await panel.findByText("Saved")).toHaveAttribute("role", "status");
     await userEvent.tab();
     expect(input).not.toHaveFocus();
-    expect(panel.getByRole("status")).toHaveTextContent("Saved");
+    expect(saveStatus()).toHaveTextContent("Saved");
     expect(panel.queryByRole("button", { name: "Revert" })).toBeNull();
   });
 
@@ -410,7 +414,13 @@ describe("/budget (TASK-210.23)", () => {
     const { panel } = await open("budget", "Budget");
     const input = await field(panel);
     expect(input).toHaveValue(0.5);
-    expect(panel.getByText(/^This is the default budget/)).toBeVisible();
+    // TASK-231.9: no help line on the screen; a screen reader reads it.
+    expect(panel.getByText(/^This is the default budget/)).toHaveClass(
+      "visually-hidden",
+    );
+    expect(
+      panel.getByRole("button", { name: "About Daily budget" }),
+    ).toBeVisible();
     await userEvent.clear(input);
     await userEvent.type(input, "2");
     elsewhere(own(1));
@@ -450,13 +460,22 @@ describe("/budget (TASK-210.23)", () => {
       if (allBudget === 5) expect(note).not.toHaveTextContent(help);
       expect(await panel.findByText("Last 7 days")).toBeVisible();
       expect(panel.queryByText(/with its sub-agents/)).toBeNull();
+      expect(
+        panel.queryByRole("button", { name: "About Last 7 days" }),
+      ).toBeNull();
     },
   );
 
   it("tells that the numbers hold the sub-agents", async () => {
     app(usage({ spent_usd: 0.06, reserved_usd: 0, budget_usd: 0.25 }));
     const { panel } = await open("budget", "Budget");
-    expect(await panel.findByText(/with its sub-agents/)).toBeVisible();
+    // TASK-231.9: a toggletip, not a line under the spend.
+    const about = await panel.findByRole("button", {
+      name: "About Last 7 days",
+    });
+    expect(panel.queryByText(/with its sub-agents/)).toBeNull();
+    await userEvent.click(about);
+    expect(await screen.findByText(/with its sub-agents/)).toBeVisible();
   });
 
   it.each([true, false])(

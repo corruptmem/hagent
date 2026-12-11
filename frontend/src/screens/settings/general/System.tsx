@@ -23,7 +23,10 @@ export function System({ data }: { data: ScopedSettings }) {
         </SettingCard>
       ) : null}
       {has(data, "database_warning_mb") ? (
-        <SettingCard title={SECTION.database.title}>
+        <SettingCard
+          title={SECTION.database.title}
+          help={SECTION.database.intro}
+        >
           <PlainNumber data={data} name="database_warning_mb" min={0} />
         </SettingCard>
       ) : null}

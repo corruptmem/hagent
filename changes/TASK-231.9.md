@@ -1,0 +1,1 @@
+- System health: the page column is 1000 px wide, as on the design board. Machine /budget: the help lines under the spend and the daily budget field are now "?" toggletips. Machine /trace: the span colours are the board colours (Tool call is orange) (TASK-231.9).

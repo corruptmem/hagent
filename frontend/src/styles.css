@@ -7481,6 +7481,11 @@ button.status-button[aria-expanded="true"] {
   display: flex;
   flex-direction: column;
   gap: var(--hg-space-4);
+  /* The column of the board (TASK-231.9): 1000 px, in the middle of the
+   * page column. */
+  width: 100%;
+  max-width: 1000px;
+  margin-inline: auto;
 }
 
 .health .page-header {
@@ -8657,15 +8662,15 @@ button.machine-bin {
 }
 
 .machine-trace [data-category="model"] {
-  --category: var(--hg-color-info);
+  --category: var(--hg-trace-model);
 }
 
 .machine-trace [data-category="tool"] {
-  --category: var(--hg-color-warning);
+  --category: var(--hg-trace-tool);
 }
 
 .machine-trace [data-category="channel"] {
-  --category: var(--hg-color-success);
+  --category: var(--hg-trace-channel);
 }
 
 .machine-spans {
@@ -8882,8 +8887,15 @@ button.machine-bin {
   font-weight: var(--hg-font-weight-semibold);
 }
 
-.machine-budget-panel .machine-previous {
+.machine-budget-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
   margin: 22px 0 6px;
+}
+
+.machine-budget-panel .machine-previous {
+  margin: 0;
 }
 
 /* A chart of text and boxes: its words keep their size on a phone. */
@@ -8970,9 +8982,14 @@ button.machine-bin {
   margin-top: 22px;
 }
 
-.machine-limit > label {
-  display: block;
+.machine-limit-label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
   margin-bottom: 8px;
+}
+
+.machine-limit-label > label {
   font-size: 13px;
   font-weight: var(--hg-font-weight-semibold);
 }
@@ -10113,6 +10130,12 @@ i.theme-window-card {
   background: var(--hg-color-neutral-tint);
 }
 
+/* A chip that the operator added: the indigo tint of the board. */
+.set-chip-added {
+  border-color: var(--hg-color-primary-tint-strong);
+  background: var(--hg-color-primary-tint);
+}
+
 .set-chip-lock {
   display: inline-flex;
   color: var(--hg-color-text-muted);
@@ -10516,9 +10539,48 @@ i.theme-window-card {
   width: 26%;
 }
 
-/* Two lifetimes fit, for example "30m=18.75, 12h=37.5". */
+/* Two lifetimes fit as text, for example "5m 18.75 · 1h 30". */
 .price-table th:nth-child(6) {
-  width: 23.5%;
+  width: 19%;
+}
+
+/* Edit and remove. */
+.setting-table .price-table th:last-child {
+  width: 76px;
+}
+
+/* A read row (TASK-231.8): text, as on the board. */
+.setting-table table.price-table tbody tr:not(.price-open) > td {
+  padding-block: 10px;
+  vertical-align: middle;
+}
+
+.price-table td.num {
+  text-align: right;
+}
+
+.price-rate,
+.price-table td code {
+  font-family: var(--hg-font-family-code);
+  font-size: var(--hg-font-size-s);
+  font-variant-numeric: tabular-nums;
+}
+
+.price-table td code {
+  padding: 0;
+  background: none;
+  overflow-wrap: anywhere;
+}
+
+.price-lifetimes {
+  color: var(--hg-color-text-muted);
+  font-size: var(--hg-font-size-s);
+}
+
+.price-actions {
+  display: inline-flex;
+  gap: 2px;
+  justify-content: flex-end;
 }
 
 .label-table th:nth-child(1) {

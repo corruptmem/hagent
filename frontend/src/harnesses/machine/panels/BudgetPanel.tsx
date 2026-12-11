@@ -21,8 +21,10 @@ import { BudgetBar } from "../../../components/BudgetBar";
 import { used } from "../../../components/budget";
 import { formatDate } from "../../../components/dateTime";
 import { ErrorMessage } from "../../../components/ErrorMessage";
+import { Toggletip } from "../../../components/Explain";
 import { nameText } from "../../../components/plainText";
 import { Icon, Loading } from "../../../components/ui";
+import { MACHINE_BUDGET_TEXT } from "../../../help";
 import { formatCount, formatUsd } from "../../../screens/inspect/format";
 import { useFieldDraft } from "../fieldDraft";
 import { axisTop } from "../spendAxis";
@@ -98,12 +100,13 @@ function Week({ data }: { data: UsageWeek }) {
   const top = axisTop(Math.max(...data.days.map((d) => d.cost_usd)));
   return (
     <>
-      <h3 className="machine-previous">Last 7 days</h3>
-      {data.sub_agents ? (
-        <p className="meta">
-          The agent with its sub-agents. The Report tab shows the agent alone.
-        </p>
-      ) : null}
+      <div className="machine-budget-head">
+        <h3 className="machine-previous">Last 7 days</h3>
+        {/* TASK-231.9: no help line under the spend, as on the board. */}
+        {data.sub_agents ? (
+          <Toggletip name="Last 7 days">{MACHINE_BUDGET_TEXT.week}</Toggletip>
+        ) : null}
+      </div>
       <div className="spend-days">
         <div className="spend-axis" aria-hidden="true">
           <span>{limit(top)}</span>
@@ -210,7 +213,10 @@ function Limit({
         field.save(field.text, field.changed);
       }}
     >
-      <label htmlFor="machine-daily-budget">Daily budget</label>
+      <div className="machine-limit-label">
+        <label htmlFor="machine-daily-budget">Daily budget</label>
+        <Toggletip name="Daily budget">{MACHINE_BUDGET_TEXT.daily}</Toggletip>
+      </div>
       <div className="machine-limit-row">
         <span className="machine-limit-box">
           <input
@@ -269,12 +275,16 @@ function Limit({
       </p>
       <div id="machine-daily-budget-note" className="meta">
         {note ? <p>{note}</p> : null}
+        {/* TASK-231.9: the board has no help line under the field. Only a
+         * screen reader reads that the field shows the default. */}
         {next === null ? (
-          <p>
-            {field.dirty
-              ? "An empty field is the default budget of the settings."
-              : "This is the default budget of the settings."}
-          </p>
+          field.dirty ? (
+            <p>An empty field is the default budget of the settings.</p>
+          ) : (
+            <p className="visually-hidden">
+              This is the default budget of the settings.
+            </p>
+          )
         ) : null}
       </div>
       <ErrorMessage error={field.error} />

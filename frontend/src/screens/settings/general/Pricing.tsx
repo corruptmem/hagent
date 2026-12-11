@@ -23,6 +23,8 @@ interface PriceRow {
   cache_write: string;
   /** "12h=5, 30m=2.5": cache-write rates for single lifetimes. */
   cache_write_lifetimes: string;
+  /** The row shows its inputs. A stored row shows text until Edit. */
+  open: boolean;
 }
 
 const RATE_FIELDS = [
@@ -91,6 +93,7 @@ function toRows(overrides: Record<string, PriceOverride> | null): PriceRow[] {
     cache_read: p.cache_read == null ? "" : String(p.cache_read),
     cache_write: p.cache_write == null ? "" : String(p.cache_write),
     cache_write_lifetimes: lifetimeRatesText(p.cache_write_lifetimes),
+    open: false,
   }));
 }
 
@@ -109,6 +112,25 @@ function fromRows(rows: PriceRow[]): Record<string, PriceOverride> | null {
     result[row.key.trim()] = price;
   }
   return Object.keys(result).length > 0 ? result : null;
+}
+
+/** The read form of the lifetime rates: "5m 18.75 · 1h 30". */
+function lifetimesView(value: string): string {
+  return value
+    .split(",")
+    .map((part) => part.trim())
+    .filter(Boolean)
+    .map((part) => part.replace(/\s*=\s*/, " "))
+    .join(" · ");
+}
+
+/** True when the row holds no text. */
+function emptyRow(row: PriceRow): boolean {
+  return (
+    !row.key.trim() &&
+    RATE_FIELDS.every(([field]) => !row[field]) &&
+    !row.cache_write_lifetimes.trim()
+  );
 }
 
 /** General > Pricing: the price overrides and the model labels. */
@@ -151,6 +173,19 @@ function Prices({ data }: { data: ScopedSettings }) {
   const help = text("price_overrides");
   const autoText = text("genai_prices_auto_update");
   const describedBy = helpId("price_overrides");
+  const removeButton = (row: PriceRow, index: number) => (
+    <button
+      type="button"
+      className="icon-button"
+      aria-label={`Remove the override for ${row.key || `row ${index + 1}`}`}
+      title="Remove"
+      onClick={() => {
+        setRows(rows.filter((r) => r.id !== row.id));
+      }}
+    >
+      <Icon name="trash" size={15} />
+    </button>
+  );
   return (
     <SettingCard
       title={SECTION.prices.title}
@@ -196,61 +231,110 @@ function Prices({ data }: { data: ScopedSettings }) {
                 </td>
               </tr>
             ) : null}
-            {rows.map((row, index) => (
-              <tr key={row.id}>
-                <td className="col-model" data-label="Model">
-                  <input
-                    aria-label={`Model ${index + 1}`}
-                    aria-describedby={describedBy}
-                    placeholder="openai:gpt-6"
-                    className="mono"
-                    value={row.key}
-                    onChange={(e) => {
-                      update(row.id, { key: e.target.value });
-                    }}
-                  />
-                </td>
-                {RATE_FIELDS.map(([field, label]) => (
-                  <td key={field} className="num" data-label={label}>
+            {rows.map((row, index) =>
+              row.open ? (
+                <tr key={row.id} className="price-open">
+                  <td className="col-model" data-label="Model">
                     <input
-                      type="number"
-                      min={0}
-                      step="any"
-                      aria-label={`${label} ${index + 1}`}
+                      aria-label={`Model ${index + 1}`}
                       aria-describedby={describedBy}
-                      value={row[field]}
+                      placeholder="openai:gpt-6"
+                      className="mono"
+                      autoFocus
+                      value={row.key}
                       onChange={(e) => {
-                        update(row.id, { [field]: e.target.value });
+                        update(row.id, { key: e.target.value });
                       }}
                     />
                   </td>
-                ))}
-                <td data-label="By lifetime">
-                  <input
-                    aria-label={`By lifetime ${index + 1}`}
-                    aria-describedby={describedBy}
-                    placeholder="12h=5"
-                    value={row.cache_write_lifetimes}
-                    onChange={(e) => {
-                      update(row.id, { cache_write_lifetimes: e.target.value });
-                    }}
-                  />
-                </td>
-                <td className="col-remove">
-                  <button
-                    type="button"
-                    className="icon-button"
-                    aria-label={`Remove the override for ${row.key || `row ${index + 1}`}`}
-                    title="Remove"
-                    onClick={() => {
-                      setRows(rows.filter((r) => r.id !== row.id));
-                    }}
-                  >
-                    <Icon name="trash" size={15} />
-                  </button>
-                </td>
-              </tr>
-            ))}
+                  {RATE_FIELDS.map(([field, label]) => (
+                    <td key={field} className="num" data-label={label}>
+                      <input
+                        type="number"
+                        min={0}
+                        step="any"
+                        aria-label={`${label} ${index + 1}`}
+                        aria-describedby={describedBy}
+                        value={row[field]}
+                        onChange={(e) => {
+                          update(row.id, { [field]: e.target.value });
+                        }}
+                      />
+                    </td>
+                  ))}
+                  <td data-label="By lifetime">
+                    <input
+                      aria-label={`By lifetime ${index + 1}`}
+                      aria-describedby={describedBy}
+                      placeholder="12h=5"
+                      value={row.cache_write_lifetimes}
+                      onChange={(e) => {
+                        update(row.id, {
+                          cache_write_lifetimes: e.target.value,
+                        });
+                      }}
+                    />
+                  </td>
+                  <td className="col-remove">
+                    <span className="price-actions">
+                      <button
+                        type="button"
+                        className="icon-button"
+                        aria-label={`Close the override for ${row.key || `row ${index + 1}`}`}
+                        title="Done"
+                        onClick={() => {
+                          if (emptyRow(row))
+                            setRows(rows.filter((r) => r.id !== row.id));
+                          else update(row.id, { open: false });
+                        }}
+                      >
+                        <Icon name="check" size={15} />
+                      </button>
+                      {removeButton(row, index)}
+                    </span>
+                  </td>
+                </tr>
+              ) : (
+                <tr key={row.id}>
+                  <td className="col-model" data-label="Model">
+                    <code>{row.key}</code>
+                  </td>
+                  {RATE_FIELDS.map(([field, label]) => (
+                    <td key={field} className="num" data-label={label}>
+                      {row[field] ? (
+                        <span className="price-rate">{row[field]}</span>
+                      ) : (
+                        <span className="muted">–</span>
+                      )}
+                    </td>
+                  ))}
+                  <td className="price-lifetimes" data-label="By lifetime">
+                    {row.cache_write_lifetimes.trim() ? (
+                      lifetimesView(row.cache_write_lifetimes)
+                    ) : (
+                      <span className="muted">–</span>
+                    )}
+                  </td>
+                  <td className="col-remove">
+                    <span className="price-actions">
+                      <button
+                        type="button"
+                        className="icon-button"
+                        aria-label={`Change the override for ${row.key}`}
+                        aria-describedby={describedBy}
+                        title="Change"
+                        onClick={() => {
+                          update(row.id, { open: true });
+                        }}
+                      >
+                        <Icon name="edit" size={15} />
+                      </button>
+                      {removeButton(row, index)}
+                    </span>
+                  </td>
+                </tr>
+              ),
+            )}
           </tbody>
         </table>
         <div className="setting-table-foot">
@@ -268,6 +352,7 @@ function Prices({ data }: { data: ScopedSettings }) {
                   cache_read: "",
                   cache_write: "",
                   cache_write_lifetimes: "",
+                  open: true,
                 },
               ]);
             }}
