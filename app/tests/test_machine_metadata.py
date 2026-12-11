@@ -791,12 +791,17 @@ async def test_the_mount_gets_one_check_for_each_app_run_and_each_restore(
     before = _reads(env, agent)
     assert not await machines.mount_metadata(agent.id)
     assert _reads(env, agent) == before
+    # A version without the device: the start of the revert makes the check.
+    assert env.fake is not None
+    instance = env.fake.instances[f"hagent-{agent.id}"]
+    device = instance["devices"].pop(META_DEVICE)
     saved = await versions.save(agent.id, "agent", "one")
+    instance["devices"][META_DEVICE] = device
     await versions.revert(agent.id, saved.id, mount_broken=False)
-    for extra in (1, 0):
-        before = _reads(env, agent)
-        assert not await machines.mount_metadata(agent.id)
-        assert _reads(env, agent) == before + extra
+    assert env.fake.instances[f"hagent-{agent.id}"]["devices"][META_DEVICE] == device
+    before = _reads(env, agent)
+    assert not await machines.mount_metadata(agent.id)
+    assert _reads(env, agent) == before
 
 
 async def test_a_blocked_hot_add_is_logged_once_and_the_machine_runs(
