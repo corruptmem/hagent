@@ -4,14 +4,14 @@ title: 'Machine /permissions, /subscriptions and /outputs panels'
 status: To Do
 assignee: []
 created_date: '2026-12-10 02:50'
+updated_date: '2026-12-11 13:45'
 labels:
   - machine
   - frontend
   - security
 dependencies:
-  - TASK-210.22
   - TASK-210.6
-  - TASK-210.21
+  - TASK-210.39
 parent_task_id: TASK-210
 ordinal: 309000
 ---
