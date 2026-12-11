@@ -83,7 +83,11 @@ function finderApi(
 async function search(text: string) {
   renderApp("/settings/code/skills");
   const box = await screen.findByRole("searchbox", { name: "Find a skill" });
-  await userEvent.type(box, `${text}{Enter}`);
+  // The whole word in one step: the timer of the finder cannot run between
+  // two keys on a slow host.
+  box.focus();
+  fireEvent.change(box, { target: { value: text } });
+  fireEvent.keyDown(box, { key: "Enter" });
 }
 
 const finds = (calls: Call[]) =>

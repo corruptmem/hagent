@@ -304,6 +304,7 @@ async def test_a_large_folder_is_refused_before_a_download(github: FakeGitHub) -
     [
         {f"s/{i}.md": "x" for i in range(MAX_FILES + 1)},
         {f"s/{i}.md": b"x" * 250_000 for i in range(5)},
+        {"s/SKILL.md": skill_text("s", body="x" * 70_000)},
     ],
 )
 async def test_a_skill_over_the_format_is_refused_before_a_download(

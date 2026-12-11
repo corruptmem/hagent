@@ -873,6 +873,10 @@ def _skill_entries(tree: _Tree, path: str) -> tuple[list[_File], list[str]]:
         msg = f"the folder {path or '/'} has no {SKILL_FILE} file"
         raise FetchError(msg, "no_skill")
     # The limits of the skill format, before the first download.
+    main = next(f for f in plain if f.path == SKILL_FILE)
+    if main.size > MAX_SKILL_MD_BYTES:
+        msg = f"{SKILL_FILE} is larger than {MAX_SKILL_MD_BYTES} bytes"
+        raise FetchError(msg, "too_large")
     if len(plain) > MAX_FILES + 1:
         msg = f"a skill has at most {MAX_FILES} extra files"
         raise FetchError(msg, "too_large")
