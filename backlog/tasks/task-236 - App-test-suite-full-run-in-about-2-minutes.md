@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-11 01:33'
-updated_date: '2026-12-11 08:04'
+updated_date: '2026-12-11 10:39'
 labels:
   - tests
 dependencies: []
@@ -76,4 +76,6 @@ Tests that failed under load: test_the_old_vectors_stay_while_an_agent_has_no_bu
 A later import of anthropic is not in the branch: the model catalogue loads it at each start of the app. The report is build-236b-report.md.
 
 Correction: the model catalogue does not load anthropic at the start of the app. A test with a real app process showed this. A later import would make the start of the app about 1.1 s shorter. It is still not in the branch: only 3 processes of the suite start the whole app, so the check gains less than 5 s of CPU time, and six modules need a change.
+
+2026-12-11 builder, step 3 (branch steady-tests): tests that could fail only because the host is slow now hold a gate, use the jump clock, wait for the end state or count the work. 63 app test files, 2 frontend files, the integration and the machine agent changed. The app did not change. No test was removed. Each changed app test passed on a simulated slow host (late threads, late process starts, an event loop with no CPU). 25 faults in a copy of the app: each one made a rewritten test fail. One fault first survived: a limit of 60 s hid a stop that waits for an open stream, because the heartbeat ends the connection after 45 s. The limit is now 25 s. The full suite did not run. The report is build-236c-report.md.
 <!-- SECTION:NOTES:END -->
