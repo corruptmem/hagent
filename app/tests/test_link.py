@@ -951,8 +951,8 @@ async def test_chat_events_send_a_snapshot_only_for_a_new_status(env: Env) -> No
 
     async def event(action: str) -> None:
         env.events.publish("machine_chat", action, agent.id, {"agent_id": agent.id})
-        # The link looks at each event before the next one comes.
-        await wait_until(lambda: not env.link._check)
+        # The link takes each event before the next one comes.
+        await wait_until(lambda: not env.link._wake.is_set())
 
     env.link.status = source
     ws = await env.connect()

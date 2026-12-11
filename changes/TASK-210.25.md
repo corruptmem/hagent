@@ -4,3 +4,8 @@
 - The operator can stop, start and restart a machine in the `/status` panel. A
   stopped machine stays off, also after a restart of the app, until the operator
   starts it. Its messages wait in the inbox (TASK-210.25).
+- After a stop that failed, the `/status` panel says that the machine still runs.
+  The status sensor says the same (TASK-210.25).
+- A revert tells the agent about the new version also when its machine is off.
+  The agent reads the message at its next start, and the app forwards its ports
+  again (TASK-210.25).
