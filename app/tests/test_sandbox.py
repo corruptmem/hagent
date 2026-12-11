@@ -1571,29 +1571,35 @@ async def test_runs_of_one_agent_take_turns(
     # TASK-187: two rule runs of one agent share one outer UID, so the
     # second waits and says so. A run of another agent does not wait. A
     # rule run has its own outer UID (review S4), so it never waits for a
-    # workspace run of its agent (design section 10.8).
+    # workspace run of its agent (design section 10.8). The test holds the
+    # locks itself: a run that ends in that time did not wait for them, also
+    # on a slow host.
     sandbox = await sandbox_for(runtime, tmp_path / "data", db)
     rule = rule_uid_key(AGENT_A)
-    long_run = asyncio.ensure_future(
-        sandbox.run(workspaces.get(AGENT_A), limits(), "bash", "sleep 2.5")
-    )
-    await asyncio.sleep(0.3)
-    started = time.monotonic()
-    slow = asyncio.ensure_future(
-        sandbox.run_scratch(AGENT_A, limits(), "bash", "sleep 2.5", uid_key=rule)
-    )
-    other = await sandbox.run_scratch(AGENT_B, limits(), "bash", "true")
-    assert time.monotonic() - started < 2
-    assert not any("waited" in n for n in other["notes"])
-    same = await sandbox.run_scratch(AGENT_A, limits(), "bash", "true", uid_key=rule)
-    assert slow.done()
-    [note] = [n for n in same["notes"] if "waited" in n]
-    assert note.startswith("this run waited ")
-    assert "share one task limit" in note
-    slow_data = await slow
-    assert slow_data["exit_code"] == 0
-    assert not any("waited" in n for n in slow_data["notes"])
-    assert (await long_run)["exit_code"] == 0
+    async with sandbox.uid_lock(AGENT_A):
+        free = await sandbox.run_scratch(
+            AGENT_A, limits(), "bash", "true", uid_key=rule
+        )
+        async with sandbox.uid_lock(rule):
+            other = await sandbox.run_scratch(AGENT_B, limits(), "bash", "true")
+            same = [
+                asyncio.ensure_future(
+                    sandbox.run_scratch(AGENT_A, limits(), "bash", "true", uid_key=rule)
+                ),
+                asyncio.ensure_future(
+                    sandbox.run(workspaces.get(AGENT_A), limits(), "bash", "true")
+                ),
+            ]
+            await asyncio.sleep(1.2)
+            assert not any(run.done() for run in same)
+    for data in (free, other):
+        assert data["exit_code"] == 0
+        assert not any("waited" in n for n in data["notes"])
+    for data in await asyncio.gather(*same):
+        assert data["exit_code"] == 0
+        [note] = [n for n in data["notes"] if "waited" in n]
+        assert note.startswith("this run waited ")
+        assert "share one task limit" in note
     assert sandbox._uid_locks == {}
 
 
