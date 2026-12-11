@@ -16,7 +16,9 @@ import type {
   TraceRecord,
   TraceSpan,
 } from "../../src/api/machineTrace";
+import type { MachineDirEntry, MachineView } from "../../src/api/machineFiles";
 import type { Pin } from "../../src/api/pins";
+import type { UsageWeek } from "../../src/api/usage";
 import type { MachineVersions } from "../../src/harnesses/machine/MachineScreen";
 import { MACHINE } from "./agents";
 import { DAY, HOUR, MINUTE, ago, hexId } from "./util";
@@ -632,6 +634,121 @@ const VERSIONS: MachineVersions = {
   ],
 };
 
+/** The spend of the last 7 days and the sources of today (TASK-210.23). */
+export function machineWeek(agentId: string): UsageWeek {
+  const costs = [0.012, 0.031, 0.008, 0.019, 0.044, 0.021, 0.0049];
+  const days = costs.map((cost_usd, i) => ({
+    day: ago((costs.length - 1 - i) * 24 * HOUR).slice(0, 10),
+    calls: 4 + i,
+    cost_usd,
+  }));
+  return {
+    agent_id: agentId,
+    day: days.at(-1)?.day ?? "",
+    days,
+    sources: [
+      {
+        kind: "model",
+        name: "openai/gpt-5-mini",
+        calls: 6,
+        cost_usd: 0.0041,
+      },
+      { kind: "sub_agents", name: null, calls: 2, cost_usd: 0.0007 },
+      { kind: "embeddings", name: null, calls: 3, cost_usd: 0.0001 },
+      { kind: "home_assistant", name: null, calls: 14, cost_usd: 0 },
+    ],
+    sub_agents: true,
+  };
+}
+
+/** The files of the machine (TASK-210.14): a text is the content, a number
+ * is the size of a binary file. */
+const DISK: Record<string, string | number> = {
+  "/etc/hostname": "machine\n",
+  "/srv/agent/AGENTS.md":
+    "# Notes\n\n- The boiler sensor reports each 30 s.\n- Ask before a change of a schedule.\n",
+  "/srv/agent/data/history.db": 2_400_000,
+  "/srv/agent/main.py": `"""Watch the boiler pressure."""
+from hagent import channel
+
+LOW = 1.0
+
+
+def on_state(event):
+    value = float(event["state"])
+    if value < LOW:
+        channel.notify(f"Boiler pressure is {value} bar", critical=True)
+`,
+  "/srv/agent/package.json": `{"name":"agent","dependencies":{${'"a":"1.0",'.repeat(400)}"z":"1"}}`,
+  "/srv/agent/pyproject.toml": '[project]\nname = "agent"\nversion = "0.1.0"\n',
+  "/srv/agent/skills/boiler/SKILL.md": "# Boiler\n",
+  "/srv/agent/very long name of a report of the week before the last one.csv":
+    "time,bar\n",
+};
+
+function disk(path: string): MachineView | undefined {
+  const parts = path.split("/").filter(Boolean);
+  const place = {
+    name: parts.at(-1) ?? "/",
+    path,
+    parents: parts.map((_, i) => ({
+      name: parts[i - 1] ?? "/",
+      path: `/${parts.slice(0, i).join("/")}`,
+    })),
+  };
+  const found = DISK[path];
+  if (found !== undefined) {
+    const file = {
+      ...place,
+      type: "file" as const,
+      modified_at: ago(HOUR),
+      download: true,
+    };
+    if (typeof found === "number")
+      return { ...file, size: found, kind: "binary", label: "SQLite database" };
+    const whole = found.replace(/\n$/, "").split("\n");
+    const lines = whole.length;
+    const text = whole
+      .map((l) => (l.length > 2000 ? `${l.slice(0, 2000)}…` : l))
+      .join("\n");
+    return {
+      ...file,
+      size: found.length,
+      kind: "text",
+      label: "Text file",
+      text,
+      lines,
+      shown_lines: lines,
+      cut_lines: whole.filter((l) => l.length > 2000).length,
+    };
+  }
+  const base = path === "/" ? "/" : `${path}/`;
+  const below = Object.entries(DISK).filter(([p]) => p.startsWith(base));
+  if (below.length === 0) return undefined;
+  const names = new Map<string, MachineDirEntry>();
+  for (const [p, content] of below) {
+    const [name = "", ...rest] = p.slice(base.length).split("/");
+    names.set(name, {
+      name,
+      type: rest.length > 0 ? "directory" : "file",
+      size:
+        rest.length > 0
+          ? null
+          : typeof content === "number"
+            ? content
+            : content.length,
+    });
+  }
+  const entries = [...names.values()].sort((a, b) =>
+    a.type === b.type
+      ? a.name.localeCompare(b.name)
+      : a.type === "directory"
+        ? -1
+        : 1,
+  );
+  return { ...place, type: "directory", entries, more: false };
+}
+
 /** The body of a GET below `api/agents/{id}/machine/`, or undefined. */
 export function machineAnswer(
   route: string,
@@ -659,6 +776,8 @@ export function machineAnswer(
       return { agent_id: MACHINE, ...turns(query) };
     case "versions":
       return VERSIONS;
+    case "fs":
+      return disk(query.get("path") ?? "/srv/agent");
     default:
       return route.startsWith("turns/")
         ? TURNS.find((t) => route === `turns/${t.trace_id}`)

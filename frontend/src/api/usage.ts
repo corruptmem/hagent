@@ -43,6 +43,37 @@ export const usageTodayQuery = (agentId: string) =>
     refetchInterval: USAGE_POLL_MS,
   });
 
+// The spend of an agent this week (TASK-210.23, docs/api.md "Spend of an
+// agent this week"): the same calls and the same days as the budget.
+
+export interface SpendSource {
+  kind: "model" | "sub_agents" | "embeddings" | "home_assistant";
+  /** The provider and the model of a `model` row, else null. */
+  name: string | null;
+  calls: number;
+  cost_usd: number;
+}
+
+export interface UsageWeek {
+  agent_id: string;
+  /** Today, the last entry of `days`. */
+  day: string;
+  /** 7 budget days, the oldest first. A day with no call has the cost 0. */
+  days: { day: string; calls: number; cost_usd: number }[];
+  /** What made the spend of today. */
+  sources: SpendSource[];
+  /** The agent has a sub-agent, or a deleted one has spend in the numbers. */
+  sub_agents: boolean;
+}
+
+export const usageWeekQuery = (agentId: string) =>
+  queryOptions({
+    queryKey: ["inspect", "usage-week", agentId] as const,
+    queryFn: () =>
+      request<UsageWeek>("GET", `api/agents/${agentId}/usage/week`),
+    refetchInterval: USAGE_POLL_MS,
+  });
+
 // The budget of each agent today (TASK-182, docs/api.md "Budgets of all
 // agents today"): the agent list shows a bar for each agent.
 

@@ -13,7 +13,8 @@ from __future__ import annotations
 import http.client
 import json
 import socket
-from collections.abc import Mapping
+from collections.abc import AsyncIterator, Mapping
+from contextlib import asynccontextmanager
 from http import HTTPStatus
 from typing import Any
 from urllib.parse import quote, urlencode
@@ -32,6 +33,7 @@ from hagent_app.machine.allowlist import (
     check_patch,
 )
 from hagent_app.machine.config import MachineConfig
+from hagent_app.machine.sftp import SftpClient, SftpRefusedError, connect
 
 # The error texts of a full root disk.
 _DISK_FULL = (
@@ -185,6 +187,21 @@ class IncusClient:
         result = await self._request("GET", f"/1.0/instances/{quote(name)}/state")
         return dict(result)
 
+    @asynccontextmanager
+    async def files(self, name: str, paths: MachinePaths) -> AsyncIterator[SftpClient]:
+        """The files of the machine of ``paths``, to read only (``sftp.py``).
+        The caller checks first that the machine runs: Incus mounts the disk
+        of a stopped instance for this call. The caller sets the time limit."""
+        self._target(name, paths, "file read")
+        target = self._url(f"/1.0/instances/{quote(name)}/sftp")
+        try:
+            async with connect(
+                self._config.incus_socket, target.removeprefix("http://incus")
+            ) as client:
+                yield client
+        except SftpRefusedError as err:
+            raise IncusError(err.status, err.message) from err
+
     # ----------------------------------------------------------- writes
 
     async def create(self, body: Mapping[str, Any], paths: MachinePaths) -> None:
@@ -193,8 +210,9 @@ class IncusClient:
         await self._request("POST", "/1.0/instances", body)
 
     def _target(self, name: str, paths: MachinePaths, what: str) -> None:
-        """Each write goes to the machine of ``paths`` only. The app holds
-        the admin socket, so a wrong name could reach any instance."""
+        """Each write and each file read goes to the machine of ``paths``
+        only. The app holds the admin socket, so a wrong name could reach any
+        instance."""
         if name != paths.machine or not name.startswith(self._config.name_prefix):
             msg = f"the {what} target is not the machine"
             raise ValueError(msg)

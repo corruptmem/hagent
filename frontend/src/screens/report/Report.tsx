@@ -1,6 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 import { costQuery, invocationSummaryQuery } from "../../api/queries";
+import { usageWeekQuery } from "../../api/usage";
 import { ErrorMessage } from "../../components/ErrorMessage";
 import { formatUsd } from "../inspect/format";
 import { Invocations } from "../inspect/Invocations";
@@ -25,6 +26,7 @@ export function Report({
     invocationSummaryQuery({ agent_id: agentId, bucket: "hour" }, DAY_MS),
   );
   const cost = useQuery(costQuery(days, agentId));
+  const week = useQuery(usageWeekQuery(agentId));
   const total = day.data?.total;
   const problems = total ? problemCount(total.by_status) : 0;
   const turns = total
@@ -36,6 +38,12 @@ export function Report({
     <section className="report">
       <h1 className="visually-hidden">Report</h1>
       <ErrorMessage error={day.error ?? cost.error} />
+      {week.data?.sub_agents ? (
+        <p className="meta">
+          Without the sub-agents. The budget of the agent also counts their
+          cost.
+        </p>
+      ) : null}
       <div className="report-tiles" aria-label="Last 24 hours">
         <Tile
           label="Cost, 24 h"

@@ -164,6 +164,10 @@ class UsageApi:
     the installation, and the calls and tokens of the agent today
     (TASK-162, ``docs/api.md`` "Use of an agent today").
 
+    ``GET api/agents/{id}/usage/week``: the spend of the last 7 days and the
+    sources of the spend of today (TASK-210.23, ``docs/api.md`` "Spend of an
+    agent this week").
+
     ``GET api/usage/today``: the budget of each agent today, for the agent
     list (TASK-182, ``docs/api.md`` "Budgets of all agents today")."""
 
@@ -174,6 +178,7 @@ class UsageApi:
         """The route table."""
         return [
             web.get("/api/agents/{agent_id:[a-f0-9]{32}}/usage/today", self.today),
+            web.get("/api/agents/{agent_id:[a-f0-9]{32}}/usage/week", self.week),
             web.get("/api/usage/today", self.all_today),
         ]
 
@@ -181,6 +186,14 @@ class UsageApi:
         """GET: the budgets and the use of today."""
         agent_id = request.match_info["agent_id"]
         data = await self._providers.meter.usage_today(agent_id)
+        if data is None:
+            raise ApiError(404, "agent_not_found", f"no agent with ID {agent_id!r}")
+        return json_response(data)
+
+    async def week(self, request: web.Request) -> web.Response:
+        """GET: the spend of each of the last days, and its sources today."""
+        agent_id = request.match_info["agent_id"]
+        data = await self._providers.meter.usage_week(agent_id)
         if data is None:
             raise ApiError(404, "agent_not_found", f"no agent with ID {agent_id!r}")
         return json_response(data)

@@ -232,8 +232,29 @@ class Machines:
 
     # ------------------------------------------------------------ reads
 
+    async def find(self, agent_id: str) -> Machine | None:
+        """The machine of ``agent_id``, or ``None``. It changes no state, so
+        the caller needs no lock."""
+        found = await self._find(agent_id)
+        return None if found is None else found[0]
+
     async def get(self, agent_id: str) -> Machine | None:
-        """The machine of ``agent_id``, or ``None``."""
+        """The machine of ``agent_id``, or ``None``. It also sets
+        ``reserve_used``."""
+        found = await self._find(agent_id)
+        if found is None:
+            return None
+        machine, root_size = found
+        # The root size tells whether the reserve is in use, also after an
+        # app restart.
+        if root_size == self._root(machine.paths, reserve=True)["size"]:
+            self.reserve_used.add(agent_id)
+        else:
+            self.reserve_used.discard(agent_id)
+        return machine
+
+    async def _find(self, agent_id: str) -> tuple[Machine, str | None] | None:
+        """The machine of ``agent_id`` and the size of its root disk."""
         paths = self.paths(agent_id)
         try:
             data = await self._incus.instance(paths.machine)
@@ -245,16 +266,11 @@ class Machines:
         if config.get(MANAGED_KEY) != "true" or config.get(AGENT_KEY) != agent_id:
             msg = f"the instance {paths.machine} is not the machine of {agent_id}"
             raise MachineError(msg)
-        # The root size tells whether the reserve is in use, also after an
-        # app restart.
         root = (data.get("devices") or {}).get(ROOT_DEVICE) or {}
-        if root.get("size") == self._root(paths, reserve=True)["size"]:
-            self.reserve_used.add(agent_id)
-        else:
-            self.reserve_used.discard(agent_id)
-        return Machine(
+        machine = Machine(
             paths.machine, agent_id, int(config["security.idmap.base"]), paths
         )
+        return machine, root.get("size")
 
     async def state(self, agent_id: str) -> MachineState:
         """The state of the machine of ``agent_id``."""

@@ -98,7 +98,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequenc
 from contextlib import asynccontextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, replace
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -501,6 +501,59 @@ class Meter:
             "harness": {"kind": kind, **_budget_data(harness)},
             "usage": usage,
         }
+
+    async def usage_week(self, agent_id: str) -> dict[str, Any] | None:
+        """The spend of one agent on the last ``WEEK`` budget days and the
+        sources of the spend of today (TASK-210.23), or ``None`` for an
+        unknown or deleted agent.
+
+        The days and the sources sum the same calls as ``budget_state``: the
+        agent with its sub-agents, by budget day. One read gives all of them,
+        so the sources always add up to the spend of today.
+        """
+        now = self._clock()
+        today = now.date()
+        days = [(today - timedelta(days=n)).isoformat() for n in range(WEEK)][::-1]
+        noon = now.replace(hour=12, minute=0, second=0, microsecond=0)
+        start = next_budget_day(noon - timedelta(days=1)).astimezone(UTC)
+
+        def run(conn: sqlite3.Connection) -> dict[str, Any] | None:
+            live = conn.execute(
+                "SELECT 1 FROM agents WHERE id = ? AND deleted_at IS NULL",
+                (agent_id,),
+            ).fetchone()
+            if live is None:
+                return None
+            by_day = {
+                str(r[0]): (int(r[1]), int(r[2]))
+                for r in conn.execute(
+                    "SELECT budget_day, COUNT(*), SUM(cost_pusd) FROM provider_calls"  # noqa: S608 - fixed clauses
+                    f" WHERE budget_day BETWEEN ? AND ? AND {_SUBTREE}"
+                    " GROUP BY budget_day",
+                    (days[0], days[-1], agent_id),
+                )
+            }
+            return {
+                "agent_id": agent_id,
+                "day": days[-1],
+                "days": [
+                    {"day": d, "calls": calls, "cost_usd": float(from_pusd(cost))}
+                    for d in days
+                    for calls, cost in (by_day.get(d, (0, 0)),)
+                ],
+                "sources": _sources(conn, agent_id, days[-1], start.isoformat()),
+                # A deleted one counts while its spend is in the numbers.
+                "sub_agents": conn.execute(
+                    "SELECT 1 FROM agents WHERE parent_agent_id = ?"  # noqa: S608 - fixed clauses
+                    " AND deleted_at IS NULL UNION ALL"
+                    " SELECT 1 FROM provider_calls WHERE budget_day BETWEEN ? AND ?"
+                    f" AND agent_id != ? AND {_SUBTREE} LIMIT 1",
+                    (agent_id, days[0], days[-1], agent_id, agent_id),
+                ).fetchone()
+                is not None,
+            }
+
+        return await self._db.run(run)
 
     async def budgets_today(self) -> dict[str, Any]:
         """Today's budget of each live agent and of the installation
@@ -1158,6 +1211,53 @@ _SUBTREE = (
 
 # The token columns of the use of today (TASK-162).
 _USE_TOKENS = ("input_tokens", "cache_read_tokens", "output_tokens", "reasoning_tokens")
+
+
+# The budget days of ``usage_week``, with today.
+WEEK = 7
+
+
+def _sources(
+    conn: sqlite3.Connection, agent_id: str, day: str, start: str
+) -> list[dict[str, Any]]:
+    """What made the spend of ``day`` (TASK-210.23), the highest cost first:
+
+    - ``model``: one row for each model that the agent itself called.
+    - ``sub_agents``: each call of a sub-agent.
+    - ``embeddings``: the embeddings of the agent itself.
+    - ``home_assistant``: the HA calls since ``start``, the start of the day.
+      HA costs nothing, so its cost is always 0.
+
+    Each provider call is in exactly one row. A kind with no call has no row.
+    """
+    rows = [
+        {
+            "kind": str(r["kind"]),
+            "name": r["name"],
+            "calls": int(r["calls"]),
+            "cost_usd": float(from_pusd(int(r["cost"]))),
+        }
+        for r in conn.execute(
+            "SELECT CASE WHEN agent_id != ? THEN 'sub_agents'"  # noqa: S608 - fixed clauses
+            " WHEN call_type = 'embedding' THEN 'embeddings' ELSE 'model' END AS kind,"
+            " CASE WHEN agent_id = ? AND call_type != 'embedding'"
+            " THEN provider || '/' || model END AS name,"
+            " COUNT(*) AS calls, SUM(cost_pusd) AS cost FROM provider_calls"
+            f" WHERE budget_day = ? AND {_SUBTREE}"
+            " GROUP BY 1, 2 ORDER BY cost DESC, calls DESC, name",
+            (agent_id, agent_id, day, agent_id),
+        )
+    ]
+    ha = conn.execute(
+        "SELECT COUNT(*) FROM tool_audit"
+        " WHERE agent_id = ? AND created_at >= ? AND tool LIKE 'ha.%'",
+        (agent_id, start),
+    ).fetchone()[0]
+    if ha:
+        rows.append(
+            {"kind": "home_assistant", "name": None, "calls": int(ha), "cost_usd": 0.0}
+        )
+    return rows
 
 
 def _budget_data(state: BudgetState) -> dict[str, float]:

@@ -516,7 +516,7 @@ changed:
 
 | Change | When the files show it |
 |---|---|
-| A new definition version: the brief, the skills, the scope, the peers, the outputs or the budget. This includes an approved harness request (section 5.10). | After the app saved the machine version (section 11.1), and before the `definition_changed` wake goes into the inbox. At most 60 s after the change. An approved request has no wake: its item can come before the files (below). |
+| A new definition version: the brief, the skills, the scope, the peers, the outputs or the budget. This includes an approved harness request (section 5.10). | After the app saved the machine version, if the change makes one (section 11.1), and before the `definition_changed` wake goes into the inbox. At most 60 s after the change. An approved request has no wake: its item can come before the files (below). |
 | A new version of a skill with no pinned version, a trigger, a managed output, the name of a peer, the default budget | At most 60 s after the change |
 | The machine starts, also after a revert | Before the start |
 
@@ -1578,10 +1578,11 @@ The definition view and the creation screen do not show it. No route of
 the channel gives it. A change of it wakes nobody (section 11.1).
 
 **Fields that wake the agent (TASK-210.34).** A change of a field of the
-table puts a `definition_changed` wake into the inbox, with three
-exceptions: `concurrency`, `on_failure` and `machine`. Only the app uses
-them. No route and no file of the machine shows their values, so the agent can do
-nothing with the wake. The harness also reads `result.type`. Each
+table puts a `definition_changed` wake into the inbox, with four
+exceptions: `concurrency`, `on_failure`, `machine` and `budget`. Only the app
+uses the first three. No route and no file of the machine shows their values, so
+the agent can do nothing with the wake. Section 11.1 tells why the budget wakes
+nobody. The harness also reads `result.type`. Each
 `invocation` item carries it as `result_type`, so a change of it needs no
 wake.
 
@@ -2403,7 +2404,8 @@ add to them:
 
 - **Saves.** The outer shell saves a version (an Incus snapshot):
   - when the agent asks (`POST /versions`);
-  - before each change of the definition that the operator saves;
+  - before each change of the definition that the operator saves, but not for a
+    change of the budget alone (section 11.1);
   - on a schedule, by default once a day (`snapshots.schedule`).
 - **Retention.** Defaults, as machine harness settings: keep 14
   scheduled versions, the 20 newest agent versions and each
@@ -2521,6 +2523,26 @@ add to them:
   (TASK-210.34). An approved or
   partially approved harness request gives a `request_decision` item in
   its place (section 5.10).
+- **Change of the budget alone (TASK-210.23).** It makes no version of the
+  machine and puts no wake. A version protects the files of the machine from a
+  change of the work, and a budget changes no work. A wake costs a model call,
+  also when the new budget is lower. The meter uses the new budget at once.
+  `GET /self` gives it at once, and `/hagent/budget.json` in at most 60 s.
+  - The app compares each definition version since the last one that has a
+    version of the machine. So a new brief and then a new budget in a short time
+    still make one version and one wake. The wake names only the brief.
+  - The app deletes the record of an old version after some time. When no
+    record is left, the app compares from the mark of the wake (below).
+  - **An agent that stopped for its budget goes on.** Its items wait in the
+    agent or in the inbox. The default agent reads `GET /self` every 30 s. When
+    `daily_usd` is another value, the waiting items run. They need no wake, and
+    no work is lost. An agent that the operator or the agent itself wrote must
+    read `GET /self` in the same way.
+  - **Open point: the budget of all machine agents.** `GET /self` does not give
+    it. When this budget stopped the agent and the operator raises it, the
+    default agent sees no change. Its waiting items run when the next budget day
+    starts, when the own budget or the chat model changes, or after a restart of
+    the agent. A new message of the operator gets its answer at once.
 - **Mark of the wake (TASK-210.34).** The table `machine_wake_marks` holds
   the last definition version that the app compared for each agent. The
   app compares each version after the mark with the version before it. So
@@ -4070,3 +4092,106 @@ span row, and its longest call was 243 ms.
 - **Case of letters.** The search ignores the case of ASCII letters only: `über`
   does not find `ÜBER`. SQLite has no other rule, and a function for each row
   costs too much.
+
+### 18.10 Brief, budget and files panels (TASK-210.23, TASK-210.14)
+
+#### Files
+
+The machine is hostile, and the app has the administrator socket of Incus. So
+one rule holds: no path of the machine ever becomes a path of the host.
+
+- **Transport.** The app uses the SFTP call of the Incus API
+  (`GET /1.0/instances/<name>/sftp`). SFTP is the file protocol of SSH. The
+  server of this call runs inside the mount namespace of the machine: it has
+  the file tree of the machine and no other. A link to `/` is the root of the
+  machine. The name check of each other Incus call also applies here.
+- **Why not the file call of Incus.** The call `/files` gives no type for a
+  device or a named pipe, and it opens them. It also has no limit for a
+  directory.
+- **Why not the pool directory.** The export of a version reads the disk of
+  the host. A link in that tree could lead to the host.
+- **Links.** The app follows each link itself, one part at a time, with at
+  most 40 links. So the screen shows the real place, and the app knows the
+  type of the target before it opens it.
+- **Kernel files.** The app refuses `/proc` and `/sys`. Their files have no
+  size, and a read of some of them waits or has an effect. SFTP gives no type of
+  a file system. So the app does not know a kernel file system that root in the
+  machine mounted at another place. Its files are those of the machine, and the
+  limits end each read. A file that has content and gives the size 0 has no
+  download: the app cannot know its end.
+- **Names.** The file system of Linux has names of at most 255 bytes. A longer
+  name is a fault of the protocol. The answer has the path of a directory one
+  time, not in each entry.
+- **Check, open, check.** The app reads the type, opens the file and reads the
+  type of the open file again. The machine can exchange the file between the
+  two. The second check then refuses a device. A named pipe blocks the open, and
+  the time limit ends the request.
+- **Limits.** 10 seconds for a view, 512 KiB of text, 2,000 entries, 256 KiB
+  of names, and 256 MiB for a download. Each agent has 3 places for views and 3
+  for downloads. All agents together have 8 and 8. So a long download stops no
+  view. A request above the number fails at once. It does not wait for a hostile
+  one.
+- **Browser that goes away.** The HTTP server does not stop a request then. The
+  app looks at the connection each 0.25 seconds and ends the read. A download
+  also ends when the browser takes no byte for 30 seconds.
+- **No lock.** A read takes no lock of the agent or of the machine. A step of
+  the outer shell can stop the machine during a read. The read then fails.
+- **No start.** The app reads the state first. Incus mounts the disk of a
+  machine that is off, so the app sends no file call for it.
+- **Errors.** An error text of the SFTP server can have a file name. The app
+  gives its own texts and logs none of them.
+
+One risk stays. Incus 6.0 starts one process for the files of a machine. Old
+versions of it open a named pipe with no time limit. When the machine
+exchanges a file for a named pipe in the short time before the open, one thread
+of that process stays until somebody writes to the pipe or the machine stops.
+The thread belongs to the files of this one machine.
+
+In the panel, nothing changes by itself. A change event reloads no file. The
+operator picks a file or uses "Read again".
+
+#### Brief
+
+The brief is `operator_instructions` of the definition. A save makes a new
+version of the definition.
+
+- **Text that is not saved.** It stays in the memory of the page, outside the
+  panel. A live update and a closed panel keep it. A reload of the page loses
+  it.
+- **Two tabs.** The draft holds the saved brief that the operator started from.
+  A save sends the version check of the API. When the version is old, the
+  panel reads the definition again and compares the brief. The same brief: it
+  saves again over the new version, and the other change stays. Another brief:
+  it asks. The operator sees the saved brief, then replaces it or discards the
+  own text.
+
+#### Budget
+
+- **The number at the top** is the number at the composer: the spend and the
+  reservations of the calls that run now. A line tells the reserved part.
+- **The days and the sources** are the spend only, by the budget day of the
+  meter. One read of the cost records gives all of them.
+- **Sub-agents.** The numbers include the sub-agents, because their spend counts
+  for the budget of the agent. The Report tab shows the agent alone. For an
+  agent that has a sub-agent, or a deleted one with a call in the last 7 days,
+  the panel and the Report tab each have one line about this.
+- **Sources.** One row for each model of the agent itself. The other cost
+  records are the sub-agents and the embeddings, and each has a row. So no row
+  "other" is necessary, and the rows add up to the spend. The HA calls have a
+  row with their number and no cost.
+- **A budget below the spend** is permitted. A call that runs now ends, and the
+  app records its cost. The app refuses each new model call until the next
+  budget day or a higher budget. The panel says so before and after the save.
+  This is also true for a turn that the operator started: the relay knows only
+  the machine, so each call counts (`providers/relay.py`).
+- **What stops the agent.** The meter refuses a call when the spend, the
+  reservations and the estimate of the call are above the budget. The panel does
+  not know the estimate. So its note shows when nothing is left after the spend
+  and the reservations, also for the default budget. The budget of all machine
+  agents together can stop the agent too. A higher budget of this one agent does
+  not help then, so the note names that budget.
+- **A save makes no version of the machine and no wake** (section 11.1).
+- **An empty field** removes the own budget. The default of the settings then
+  applies.
+- **Two tabs.** The check is the one of the brief. The panel tells the new
+  value, and the next Save replaces it.

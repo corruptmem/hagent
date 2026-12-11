@@ -369,6 +369,26 @@ async def test_the_api_refuses_a_sandbox_origin(env: Env) -> None:
     assert env.agent.mcp_requests[-1]["method"] == "resources/read"
 
 
+@pytest.mark.parametrize("route", ["fs", "fs/download?path=/etc/passwd"])
+async def test_only_the_operator_reaches_the_files_of_a_machine(
+    env: Env, route: str
+) -> None:
+    """TASK-210.14, AC #4: not a page on the origin of a machine, not the
+    agent on its channel."""
+    agent = await env.machine_agent()
+    view = await env.view(agent.id)
+    path = f"/api/agents/{agent.id}/machine/{route}"
+    response = await env.api.get(path, headers={"Origin": view["origin"]})
+    assert response.status == 403
+    assert (await response.json())["error"]["code"] == "foreign_origin"
+    for address in (path, f"/{route}", f"/machine/{route}"):
+        status, _ = await env.channel(agent.id, "GET", address)
+        assert status == 404
+    # The route itself exists: the fake Incus has no SFTP, so this is a 502.
+    response = await env.api.get(path)
+    assert response.status == 502
+
+
 def test_the_view_csp_matches_the_page_policy() -> None:
     page = proxy_page("http://hagent.lan")
     assert re.search(r"const CSP = \"default-src 'none'", page)

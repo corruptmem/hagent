@@ -8717,13 +8717,433 @@ button.machine-bin {
   }
 }
 
-.machine-budget-panel .meter-bar {
+/* The panels of the brief, the budget and the files (TASK-210.23, .14). */
+.machine-brief {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  /* The height of the panel without its head and its padding. */
+  min-height: calc(100dvh - var(--hg-topbar-height) - 112px);
+}
+
+.machine-brief textarea {
+  flex: 1;
   width: 100%;
-  margin-bottom: 16px;
+  min-height: 360px;
+  padding: 14px;
+  border-radius: 10px;
+  font-size: 14px;
+  line-height: 1.6;
+  resize: vertical;
+}
+
+.machine-brief-bar,
+.machine-brief-answers,
+.machine-limit-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.machine-brief-bar > .meta {
+  flex: 1;
+  min-width: 0;
+}
+
+.machine-brief-changed {
+  padding: 12px 14px;
+  border: 1px solid var(--hg-card-ask-edge);
+  border-radius: 10px;
+  background: var(--hg-color-warning-tint);
+  font-size: 13px;
+}
+
+.machine-brief-changed p {
+  margin: 0 0 8px;
+}
+
+.machine-brief-changed pre {
+  max-height: 240px;
+  margin: 0 0 8px;
+  overflow: auto;
+  font: inherit;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.machine-brief-answers {
+  flex-wrap: wrap;
+  margin-top: 8px;
+}
+
+.machine-budget-panel .meter-bar {
+  display: block;
+  width: 100%;
+}
+
+.machine-budget-spent {
+  margin: 0 0 8px;
+  color: var(--hg-color-text-muted);
+  font-size: 13px;
 }
 
 .machine-budget-spent strong {
+  color: var(--hg-color-text);
   font-size: 26px;
+  font-variant-numeric: tabular-nums;
+  font-weight: var(--hg-font-weight-semibold);
+}
+
+.machine-budget-panel .machine-previous {
+  margin: 22px 0 6px;
+}
+
+/* A chart of text and boxes: its words keep their size on a phone. */
+.spend-days {
+  display: flex;
+  gap: 8px;
+  color: var(--hg-color-text-muted);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+.spend-axis {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  height: 116px;
+  line-height: 12px;
+}
+
+.spend-days ol {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.spend-days li {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  text-align: center;
+}
+
+/* Lines at the top, the middle and the foot, at the words of the axis. */
+.spend-bar {
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  height: 104px;
+  margin: 6px 0 8px;
+  border-bottom: 1px solid var(--hg-color-border);
+  background:
+    linear-gradient(var(--hg-color-divider), var(--hg-color-divider)) top / 100%
+      1px no-repeat,
+    linear-gradient(var(--hg-color-divider), var(--hg-color-divider)) center /
+      100% 1px no-repeat;
+}
+
+.spend-bar > span {
+  width: min(38px, 64%);
+  min-height: 2px;
+  border-radius: 4px 4px 0 0;
+  background: var(--hg-color-info);
+}
+
+.spend-days li:hover .spend-bar > span {
+  filter: brightness(1.15);
+}
+
+.spend-day {
+  white-space: nowrap;
+}
+
+.machine-rows.spend-sources li {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+}
+
+.spend-name {
+  flex: 1;
+  min-width: 0;
+}
+
+.spend-cost {
+  flex: 0 0 64px;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+
+.machine-limit {
+  margin-top: 22px;
+}
+
+.machine-limit > label {
+  display: block;
+  margin-bottom: 8px;
+  font-size: 13px;
+  font-weight: var(--hg-font-weight-semibold);
+}
+
+.machine-limit-row button {
+  flex: none;
+  min-height: 38px;
+}
+
+.machine-limit-box {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+}
+
+.machine-limit-box input {
+  width: 100%;
+  height: 38px;
+  padding-right: 52px;
+  font-size: 15px;
+}
+
+.machine-limit-box > span {
+  position: absolute;
+  z-index: 1;
+  top: 0;
+  right: 12px;
+  color: var(--hg-color-text-muted);
+  font-size: 14px;
+  line-height: 38px;
+  pointer-events: none;
+}
+
+#machine-daily-budget-note p,
+.machine-limit-said:not(:empty) {
+  margin: 8px 0 0;
+}
+
+.machine-limit-said:empty {
+  margin: 0;
+}
+
+/* The files take the whole width of the panel. */
+.machine-fs {
+  display: flex;
+  flex-direction: column;
+  min-height: calc(100dvh - var(--hg-topbar-height) - 112px);
+  margin: -16px -18px -28px;
+}
+
+.machine-fs > :is(.error-box, .loading, .empty-state) {
+  margin: 12px 18px;
+}
+
+.machine-fs-again {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 0 18px;
+}
+
+.machine-fs:focus {
+  outline: none;
+}
+
+.machine-fs-path {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px 6px 14px;
+  border-bottom: 1px solid var(--hg-color-divider);
+}
+
+.machine-fs-path nav {
+  flex: 1;
+  min-width: 0;
+  font-family: var(--hg-font-family-code);
+  font-size: 12px;
+}
+
+.machine-fs-path nav > span > span {
+  color: var(--hg-color-text-muted);
+}
+
+.machine-fs-path nav button.link {
+  padding: 2px 3px;
+  color: var(--hg-color-primary-text);
+  overflow-wrap: anywhere;
+}
+
+.machine-fs-path nav button.link[aria-current] {
+  color: var(--hg-color-text);
+}
+
+.machine-fs > ul {
+  flex: none;
+  max-height: 236px;
+  margin: 0;
+  padding: 6px 8px;
+  overflow: auto;
+  border-bottom: 1px solid var(--hg-color-divider);
+  list-style: none;
+}
+
+button.machine-fs-row {
+  justify-content: flex-start;
+  gap: 9px;
+  width: 100%;
+  min-height: 30px;
+  padding: 0 8px;
+  border-radius: 6px;
+  color: var(--hg-color-text);
+  font-size: 13px;
+  font-weight: 400;
+  text-align: left;
+}
+
+button.machine-fs-row[aria-current],
+button.machine-fs-row[aria-current]:hover:not(:disabled) {
+  background: var(--hg-color-primary-tint-strong);
+}
+
+.machine-fs-row .icon {
+  flex: none;
+  color: var(--hg-color-text-muted);
+}
+
+.machine-fs-row[data-type="directory"] .icon {
+  color: var(--hg-color-primary-text);
+  fill: var(--hg-color-primary-tint-strong);
+}
+
+.machine-fs-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.machine-fs-size {
+  color: var(--hg-color-text-muted);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+.machine-fs-note {
+  margin: 0;
+  padding: 8px 14px;
+  color: var(--hg-color-text-muted);
+  font-size: 12px;
+}
+
+.machine-fs-none {
+  margin: auto;
+  padding: 36px;
+  color: var(--hg-color-text-muted);
+  font-size: 13px;
+}
+
+.machine-fs-file {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+  background: color-mix(in srgb, var(--hg-color-surface-code) 60%, transparent);
+}
+
+.machine-fs-file > header {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 46px;
+  padding: 4px 8px 4px 14px;
+  border-bottom: 1px solid var(--hg-color-divider);
+  font-size: 13px;
+}
+
+.machine-fs-file > header strong {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.machine-fs-file > header .meta {
+  flex: 1 0 auto;
+  font-size: 11px;
+}
+
+.machine-fs-file > header a {
+  display: inline-grid;
+  flex: none;
+  width: 32px;
+  height: 32px;
+  border-radius: 6px;
+  color: var(--hg-color-text-muted);
+  place-items: center;
+}
+
+.machine-fs-file > header a:hover {
+  background: var(--hg-color-hover);
+}
+
+/* A long line scrolls in this box, not in the page. */
+.machine-fs-text {
+  flex: 1;
+  overflow-x: auto;
+}
+
+.machine-fs-text ol {
+  width: max-content;
+  min-width: 100%;
+  margin: 0;
+  padding: 10px 14px 18px 0;
+  font-family: var(--hg-font-family-code);
+  font-size: 12px;
+  line-height: 1.65;
+  list-style: none;
+}
+
+.machine-fs-text li {
+  display: flex;
+}
+
+.machine-fs-text li > span {
+  flex: none;
+  min-width: 40px;
+  padding: 0 12px 0 8px;
+  color: var(--hg-color-text-disabled);
+  text-align: right;
+  user-select: none;
+}
+
+.machine-fs-text code {
+  padding: 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  tab-size: 4;
+  white-space: pre;
+}
+
+.machine-fs-binary {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 36px 24px;
+  color: var(--hg-color-text-muted);
+  font-size: 13px;
+  text-align: center;
+}
+
+.machine-fs-binary p {
+  max-width: 300px;
+  margin: 0;
 }
 
 @media (max-width: 720px) {
@@ -8775,6 +9195,12 @@ button.machine-bin {
     height: 44px;
   }
 
+  .machine-fs-again button,
+  .machine-brief button,
+  .machine-brief-changed summary,
+  .machine-limit-row button,
+  .machine-limit-box input,
+  button.machine-fs-row,
   .machine-trace-find :is(input, select),
   :is(.machine-turns, .machine-spans) button,
   button.machine-older,
@@ -8786,8 +9212,28 @@ button.machine-bin {
     min-height: 44px;
   }
 
+  .machine-brief-changed summary,
+  .machine-limit-box > span,
   .machine-span-detail summary {
     line-height: 44px;
+  }
+
+  /* The panel covers the top bar. */
+  .machine-brief,
+  .machine-fs {
+    min-height: calc(100dvh - 118px);
+  }
+
+  .machine-fs-path nav button.link {
+    min-width: 44px;
+    min-height: 44px;
+    text-align: center;
+  }
+
+  .machine-fs-path button.icon-only,
+  .machine-fs-file > header a {
+    width: 44px;
+    height: 44px;
   }
 
   button.machine-bin {

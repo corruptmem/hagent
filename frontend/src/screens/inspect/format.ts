@@ -23,6 +23,8 @@ export function useHaUserNames(): (id: string | null) => string {
 /** A US dollar amount as text. Small amounts keep their precision. */
 export function formatUsd(value: number): string {
   if (value === 0) return "$0";
+  // No exponent: "1.0e-7" is not an amount for a reader.
+  if (value > 0 && value < 0.000001) return "<$0.000001";
   if (Math.abs(value) < 0.01) return `$${value.toPrecision(2)}`;
   return `$${value.toFixed(2)}`;
 }
