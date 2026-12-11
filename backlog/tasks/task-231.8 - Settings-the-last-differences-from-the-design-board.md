@@ -1,11 +1,11 @@
 ---
 id: TASK-231.8
 title: 'Settings: the last differences from the design board'
-status: In Progress
+status: Done
 assignee:
   - '@builder'
 created_date: '2026-12-11 21:01'
-updated_date: '2026-12-11 21:23'
+updated_date: '2026-12-11 23:49'
 labels:
   - frontend
   - settings
@@ -22,10 +22,10 @@ The design audit of 2026-12-11 (part A) found small gaps between Settings.dc.htm
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Each card of the Settings pages has the '?' button of the board, except Memory (recorded decision)
-- [ ] #2 Prices rows show as text and open in place for edit, as the job models table does (test)
-- [ ] #3 Added model chips have the indigo tint of the board; built-in chips stay grey with the lock
-- [ ] #4 A set key shows the time of its save; the API returns it and docs/api.md says so (test)
+- [x] #1 Each card of the Settings pages has the '?' button of the board, except Memory (recorded decision)
+- [x] #2 Prices rows show as text and open in place for edit, as the job models table does (test)
+- [x] #3 Added model chips have the indigo tint of the board; built-in chips stay grey with the lock
+- [x] #4 A set key shows the time of its save; the API returns it and docs/api.md says so (test)
 <!-- AC:END -->
 
 ## Implementation Plan
@@ -51,3 +51,9 @@ Built in commit 40c1d890.
 
 2026-12-11 lead: merged into main (local, not pushed). Accepted the builder's choice: old keys show the real save time from app_settings.updated_at (no migration writes api_key rows).
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Settings match the board: '?' buttons on the remaining cards, read-first price rows that edit in place, tinted added model chips, and the save time of each key (saved_at from app_settings.updated_at). Released to the VM on 2026-12-11 (bbbf4e35, full check green: 7551 app tests, 1027 frontend, integration, machine agent).
+<!-- SECTION:FINAL_SUMMARY:END -->

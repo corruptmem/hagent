@@ -1,11 +1,11 @@
 ---
 id: TASK-210.30
 title: 'New machine agent page: template repository, skills and limits'
-status: In Progress
+status: Done
 assignee:
   - '@claude'
 created_date: '2026-12-10 02:51'
-updated_date: '2026-12-11 23:25'
+updated_date: '2026-12-11 23:50'
 labels:
   - machine
   - frontend
@@ -24,10 +24,10 @@ Rebuild the New machine agent page to the design. The base is the default machin
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 A machine agent from a template repository builds from that commit and runs its setup script inside the machine only (test with a local repository)
-- [ ] #2 The page shows what the template contains before Create
-- [ ] #3 Limits set at creation apply to the machine (test)
-- [ ] #4 Attached skills show in /hagent/skills of the new machine
+- [x] #1 A machine agent from a template repository builds from that commit and runs its setup script inside the machine only (test with a local repository)
+- [x] #2 The page shows what the template contains before Create
+- [x] #3 Limits set at creation apply to the machine (test)
+- [x] #4 Attached skills show in /hagent/skills of the new machine
 <!-- AC:END -->
 
 ## Implementation Plan
@@ -84,3 +84,9 @@ Fix round 2 (2026-12-11), commit 79d38d3f: the real Incus test on the VM failed 
 
 2026-12-11 lead: real Incus tests on the VM: 45 passed plus the template test after a test fix (ae081b8b: the host mark touch made the setup fail inside the machine; the app was right). Merged into main (local, not pushed).
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+New machine agent page: default machine or a template repository (host-side git with no code execution, pinned commit, limits on time, size and memory, known hosts, home networks refused), default skills, limits checked at each save, deploy key never returned. Two security review rounds; the git memory limit moved from preexec_fn to a shell after a crash on the VM; the full check found the machine component reached the agent service and the lead fixed it (bbbf4e35). Real Incus tests 46 passed. Live on the VM: the page renders and a public repository check returns its refs and commit. Released to the VM on 2026-12-11 (bbbf4e35, full check green: 7551 app tests, 1027 frontend, integration, machine agent).
+<!-- SECTION:FINAL_SUMMARY:END -->

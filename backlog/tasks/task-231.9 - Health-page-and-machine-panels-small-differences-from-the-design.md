@@ -1,11 +1,11 @@
 ---
 id: TASK-231.9
 title: 'Health page and machine panels: small differences from the design'
-status: In Progress
+status: Done
 assignee:
   - '@builder'
 created_date: '2026-12-11 21:01'
-updated_date: '2026-12-11 21:23'
+updated_date: '2026-12-11 23:49'
 labels:
   - frontend
 dependencies: []
@@ -21,10 +21,10 @@ The design audit of 2026-12-11 (part B) found small gaps. Health: the page colum
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 The Health column has the width of the board at 1440 px
-- [ ] #2 The harness fake API serves api/machine/pool and the Machine disks card shows in the harness
-- [ ] #3 /budget has no help lines under the spend and the field (short toggletips are allowed)
-- [ ] #4 /trace colours match the board legend
+- [x] #1 The Health column has the width of the board at 1440 px
+- [x] #2 The harness fake API serves api/machine/pool and the Machine disks card shows in the harness
+- [x] #3 /budget has no help lines under the spend and the field (short toggletips are allowed)
+- [x] #4 /trace colours match the board legend
 <!-- AC:END -->
 
 ## Implementation Plan
@@ -51,3 +51,9 @@ Built in commit b8d521b9.
 
 2026-12-11 lead: merged into main (local, not pushed).
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Health column at 1000 px, the harness serves api/machine/pool, /budget help lines moved to toggletips, /trace colours from the board legend. Released to the VM on 2026-12-11 (bbbf4e35, full check green: 7551 app tests, 1027 frontend, integration, machine agent).
+<!-- SECTION:FINAL_SUMMARY:END -->

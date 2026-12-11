@@ -1,11 +1,11 @@
 ---
 id: TASK-210.39
 title: 'Machine egress: an allowlist of hosts for each machine agent'
-status: In Progress
+status: Done
 assignee:
   - '@claude'
 created_date: '2026-12-11 13:45'
-updated_date: '2026-12-11 18:01'
+updated_date: '2026-12-11 23:49'
 labels:
   - machine
   - security
@@ -23,11 +23,11 @@ Split from TASK-210.6. The machine has no network interface. An Incus proxy devi
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 A machine reaches only the hosts of its allowlist, and has no other route out and no DNS (test, and a test with the real Incus)
-- [ ] #2 The proxy refuses private, loopback, link-local and host addresses unless the list names them as IP literals, also after a DNS change (test)
-- [ ] #3 A change of the list applies to new connections without a restart of the machine, and the app closes the open connections to a removed host (test)
-- [ ] #4 The app records each request with host, result and bytes, and the operator can see them
-- [ ] #5 An agent cannot change its own list or use the socket of another machine (test)
+- [x] #1 A machine reaches only the hosts of its allowlist, and has no other route out and no DNS (test, and a test with the real Incus)
+- [x] #2 The proxy refuses private, loopback, link-local and host addresses unless the list names them as IP literals, also after a DNS change (test)
+- [x] #3 A change of the list applies to new connections without a restart of the machine, and the app closes the open connections to a removed host (test)
+- [x] #4 The app records each request with host, result and bytes, and the operator can see them
+- [x] #5 An agent cannot change its own list or use the socket of another machine (test)
 <!-- AC:END -->
 
 ## Implementation Plan
@@ -69,3 +69,9 @@ Built on the branch machine-egress. docs/design-machine.md section 10 has the ru
 
 Fix round after the security review: all findings (B1, I1 to I3, M1 to M8) have a fix and a test. docs/design-machine.md section 10.4 has the new limits: the rate of the requests, the connections of all machines, the turns on the event loop and the files. The allowlist stays in memory, and each writer of a definition drops it (test_each_writer_changes_the_list). The tests of test_machine_incus.py must run again on the VM: the proxy reads its connections in a new way, and the check of a used port 3128 reads the text of Incus.
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Each machine agent has an egress allowlist enforced by a host-side proxy; no other route out and no DNS. Security review found event-loop stalls (regex backtracking, tiny chunks, large DNS answers); fixed and measured (5.2 s to 18 ms). Real Incus tests 45 passed. Live on the VM: a listed host (pypi.org:443) works, an unlisted host gets refused, the requests show in the Report. Released to the VM on 2026-12-11 (bbbf4e35, full check green: 7551 app tests, 1027 frontend, integration, machine agent).
+<!-- SECTION:FINAL_SUMMARY:END -->

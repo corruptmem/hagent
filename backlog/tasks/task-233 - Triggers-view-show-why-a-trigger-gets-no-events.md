@@ -1,11 +1,11 @@
 ---
 id: TASK-233
 title: 'Triggers view: show why a trigger gets no events'
-status: In Progress
+status: Done
 assignee:
   - '@claude'
 created_date: '2026-12-10 18:23'
-updated_date: '2026-12-11 17:00'
+updated_date: '2026-12-11 23:49'
 labels:
   - ui
 dependencies: []
@@ -21,8 +21,8 @@ When HA refuses the event type of a trigger (TASK-210.31), the last event of the
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 The Triggers view shows in plain words that Home Assistant refuses the event type, with the reason
-- [ ] #2 A scope denial has a different text (front-end test for both)
+- [x] #1 The Triggers view shows in plain words that Home Assistant refuses the event type, with the reason
+- [x] #2 A scope denial has a different text (front-end test for both)
 <!-- AC:END -->
 
 ## Implementation Plan
@@ -44,3 +44,9 @@ The shared Triggers component shows a denied event in three lines: what happened
 The reason, the event type and the entity ID go through visible().
 The test covers each text for the three kinds. The screenshot harness has both cases.
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+The Triggers view says why a trigger got no event: HA refused the event type (with its reason) or the scope denied it, each with its own text and next step. Front-end tests for each case. Released to the VM on 2026-12-11 (bbbf4e35, full check green: 7551 app tests, 1027 frontend, integration, machine agent).
+<!-- SECTION:FINAL_SUMMARY:END -->

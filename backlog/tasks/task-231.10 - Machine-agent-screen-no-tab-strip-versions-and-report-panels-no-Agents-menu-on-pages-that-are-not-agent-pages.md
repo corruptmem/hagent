@@ -3,11 +3,11 @@ id: TASK-231.10
 title: >-
   Machine agent screen: no tab strip; /versions and /report panels; no Agents
   menu on pages that are not agent pages
-status: In Progress
+status: Done
 assignee:
   - '@claude'
 created_date: '2026-12-11 21:09'
-updated_date: '2026-12-11 22:03'
+updated_date: '2026-12-11 23:49'
 labels:
   - frontend
   - machine
@@ -24,10 +24,10 @@ Operator decisions of 2026-12-11 after the design audit (part B). The machine ag
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 The machine agent screen has no tab strip; /versions and /report open as side panels from the slash menu (test)
-- [ ] #2 Each action of the old Code and Report tabs works from the panels: revert, export, delete of a version, chat model (test)
-- [ ] #3 Pages that are not agent pages show no Agents menu in the top bar (test)
-- [ ] #4 Screenshots at 1440 and 390 px show no overflow
+- [x] #1 The machine agent screen has no tab strip; /versions and /report open as side panels from the slash menu (test)
+- [x] #2 Each action of the old Code and Report tabs works from the panels: revert, export, delete of a version, chat model (test)
+- [x] #3 Pages that are not agent pages show no Agents menu in the top bar (test)
+- [x] #4 Screenshots at 1440 and 390 px show no overflow
 <!-- AC:END -->
 
 ## Implementation Plan
@@ -56,3 +56,9 @@ Build (commits 98cc78b9, ed063c29 on branch machine-panels):
 
 2026-12-11 lead: merged into main (local, not pushed).
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Machine agent screen has no tab strip; /versions and /report side panels carry the old Code and Report content; old URLs land on the panels; non-agent pages show only the logo. Checked on the VM at 1440 and 390 px. Released to the VM on 2026-12-11 (bbbf4e35, full check green: 7551 app tests, 1027 frontend, integration, machine agent).
+<!-- SECTION:FINAL_SUMMARY:END -->

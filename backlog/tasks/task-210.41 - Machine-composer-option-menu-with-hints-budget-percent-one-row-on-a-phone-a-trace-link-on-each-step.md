@@ -3,11 +3,11 @@ id: TASK-210.41
 title: >-
   Machine composer: option menu with hints, budget percent, one row on a phone,
   a trace link on each step
-status: In Progress
+status: Done
 assignee:
   - '@builder'
 created_date: '2026-12-11 21:01'
-updated_date: '2026-12-11 22:26'
+updated_date: '2026-12-11 23:49'
 labels:
   - machine
   - frontend
@@ -24,11 +24,11 @@ The design audit of 2026-12-11 (part B), board MachineAgentChat. A composer opti
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 A harness option choice can carry a hint; the protocol doc, the app check and the UI support it (test)
-- [ ] #2 The option control is a menu button with label and value, and the menu shows the hints (test)
-- [ ] #3 The budget meter shows a percent; the tooltip has the amount
-- [ ] #4 At 390 px the composer controls fit on one row with no overflow (screenshot)
-- [ ] #5 Each step has a hover link that opens the trace at its turn (test)
+- [x] #1 A harness option choice can carry a hint; the protocol doc, the app check and the UI support it (test)
+- [x] #2 The option control is a menu button with label and value, and the menu shows the hints (test)
+- [x] #3 The budget meter shows a percent; the tooltip has the amount
+- [x] #4 At 390 px the composer controls fit on one row with no overflow (screenshot)
+- [x] #5 Each step has a hover link that opens the trace at its turn (test)
 <!-- AC:END -->
 
 ## Implementation Plan
@@ -57,3 +57,9 @@ Build (commit d258e550):
 
 2026-12-11 lead: merged into main (local, not pushed). No image change.
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Harness option choices carry an optional hint (protocol, app check, UI); the option is a menu button with hints; budget meter in percent; composer on one row at 390 px; a trace link on each step. Released to the VM on 2026-12-11 (bbbf4e35, full check green: 7551 app tests, 1027 frontend, integration, machine agent).
+<!-- SECTION:FINAL_SUMMARY:END -->

@@ -1,11 +1,11 @@
 ---
 id: TASK-235
 title: 'Knowledge embedding queue: small gaps from the review of TASK-231.6'
-status: In Progress
+status: Done
 assignee:
   - '@claude'
 created_date: '2026-12-10 23:45'
-updated_date: '2026-12-11 17:27'
+updated_date: '2026-12-11 23:49'
 labels:
   - knowledge
 dependencies:
@@ -22,9 +22,9 @@ Three nits of the review on 2026-12-10. N1: when the type budget refuses the tex
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 A refused text of an agent does not hold its whole type for longer than the normal check time
-- [ ] #2 The confirmation of a model change names the amount that the operator saw, and a higher amount needs a new confirmation
-- [ ] #3 The query cache is shared for one model, or the notes say why not
+- [x] #1 A refused text of an agent does not hold its whole type for longer than the normal check time
+- [x] #2 The confirmation of a model change names the amount that the operator saw, and a higher amount needs a new confirmation
+- [x] #3 The query cache is shared for one model, or the notes say why not
 <!-- AC:END -->
 
 ## Implementation Plan
@@ -50,3 +50,9 @@ N7:
 
 N8: not shared, for this reason. The cache of a type holds the last 256 queries. A hit makes no request to the provider, so it is much faster than a miss. A code agent runs its own Python and can measure the time of knowledge.search. With a shared cache, an agent could test a text and find out that an agent of the other type asked it. A hit also adds no call record and no cost, and the prompt of a code agent shows its spend of today. To hide a hit, the app must wait and charge as for a miss, and then the cache saves nothing. The cost of an equal query is one short text. The agents of one type share their cache already; this task did not change that.
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Refused embedding queue calls store no budget hold; a refused payer no longer blocks the others. A model or store change confirms the exact estimate the operator saw (confirm_estimate); a higher cost asks again; old clients get 400. Query cache stays per agent type: a shared cache leaks a timing signal (reason in docs/design.md). Released to the VM on 2026-12-11 (bbbf4e35, full check green: 7551 app tests, 1027 frontend, integration, machine agent).
+<!-- SECTION:FINAL_SUMMARY:END -->
