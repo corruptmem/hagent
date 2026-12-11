@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-11 01:33'
-updated_date: '2026-12-11 11:05'
+updated_date: '2026-12-11 12:24'
 labels:
   - tests
 dependencies: []
@@ -82,4 +82,6 @@ Correction: the model catalogue does not load anthropic at the start of the app.
 2026-12-11 builder, step 3 (branch steady-tests): tests that could fail only because the host is slow now hold a gate, use the jump clock, wait for the end state or count the work. 63 app test files, 2 frontend files, the integration and the machine agent changed. The app did not change. No test was removed. Each changed app test passed on a simulated slow host (late threads, late process starts, an event loop with no CPU). 25 faults in a copy of the app: each one made a rewritten test fail. One fault first survived: a limit of 60 s hid a stop that waits for an open stream, because the heartbeat ends the connection after 45 s. The limit is now 25 s. The full suite did not run. The report is build-236c-report.md.
 
 2026-12-11 lead: step 3 merged (fdf94051). The first full check found a test with a gap between the item and the start of the machine (b5b968c6). The second found that the jump clock also counted real time, so a host that gave the process no CPU for 5 s ended a limit of 5 s (27134170: the clock now stands still while the loop works). The third full check passed. The tests that need root and belong to this step passed in a container of the app image on the VM.
+
+2026-12-11 lead: found the cause of the failures of test_first_chunk_after_the_read_timeout_completes. The jump clock took 20 ms with no event as idle, but a busy kernel can bring data to 127.0.0.1 later. A network delay of 15 ms (netem, own network namespace on the VM) made the test fail each time. The clock now reads /proc/net/tcp and does not jump while data is on its way (d0087a64). With the fix the test passes at a delay of 150 ms, and 388 tests of 7 files pass at 30 ms. The one failure there comes from an old copy of the link fixture on the VM.
 <!-- SECTION:NOTES:END -->

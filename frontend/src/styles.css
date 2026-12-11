@@ -9110,10 +9110,24 @@ table.machine-processes {
 
 .machine-log {
   display: flex;
+  flex: 1;
   flex-direction: column;
-  height: calc(100dvh - var(--hg-topbar-height) - 64px);
-  min-height: 260px;
-  margin: -16px -18px -28px;
+  min-width: 0;
+  min-height: 0;
+}
+
+/* The log fills the panel, and only its lines scroll. */
+.machine-panel:has(.machine-log) {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.machine-panel-body:has(> .machine-log) {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  padding: 0;
 }
 
 .machine-log > :is(.meta, .error-box) {
@@ -9568,10 +9582,6 @@ button.machine-fs-row[aria-current]:hover:not(:disabled) {
   }
 
   /* The panel covers the top bar. */
-  .machine-log {
-    height: calc(100dvh - 73px);
-  }
-
   .machine-brief,
   .machine-fs {
     min-height: calc(100dvh - 118px);
