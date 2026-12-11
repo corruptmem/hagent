@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-11 01:33'
-updated_date: '2026-12-11 04:53'
+updated_date: '2026-12-11 07:05'
 labels:
   - tests
 dependencies: []
@@ -30,12 +30,14 @@ The operator asked on 2026-12-11 for a full test suite of about 2 minutes. The a
 ## Implementation Plan
 
 <!-- SECTION:PLAN:BEGIN -->
-1. Count the git processes, the JSON schemas and the waits of the common path. Split the time of each test into setup, call and teardown.
-2. App: make the JSON schema of each tool one time. Use fewer git processes in each turn: code_identity, brain_held, the parts of the sync, the blobs of a commit. Run the repository and brain tests after each step.
-3. Tests: fix the fixed waits and the setup that each test repeats. Share only data that no test changes.
-4. Fix the single slow tests that the brief names. Use an event or a fake clock, not a shorter real limit.
-5. Measure after each step. Keep the step or drop it.
-6. Run the suite three times with 4 workers and one time with 6 workers. Record the memory and the disk use. Run mise run check one time. Update docs/tooling.md and write the report.
+Step 2 (branch fast-tests-2, base f7d3a329).
+1. Measure the CPU time and the wall time of each part of the check, and the queue for the lock of scripts/heavy. Measure the CPU time of each test and of its child processes.
+2. Order of the parts: the four pytest runs wait for one lock and run in series. Run them at the same time under one lock. Run eslint, prettier, tsc and vitest as separate tasks.
+3. Frontend: compare the pools and the environments of vitest by CPU time. Keep the isolation of each file. Give tsc an incremental cache and prettier a content cache. No cache for eslint: its rules read types of other files.
+4. App tests: fix the largest costs of the setup and of the test process. Share only data that no test changes. The app does not change, apart from its imports.
+5. Imports: find out if pydantic_ai or its harness loads anthropic and openai in any case. Measure the start of the app. Keep a later import only if it is worth its cost and does not block the event loop.
+6. Fix the tests that fail under load: hold the gate in the test.
+7. Break the app for each test that does less work. Measure the full check again, next to the base. State what 6, 8 and 12 CPUs give. Update docs/tooling.md and write the report.
 <!-- SECTION:PLAN:END -->
 
 ## Implementation Notes
@@ -58,4 +60,12 @@ What stays: about 690 to 825 s of CPU time on 6 CPUs, spread over many tests. Th
 2026-12-11 fix round after the review: S1 to S4 and N1 to N6 are fixed. code_identity runs one more git process (check-ignore) for each clean turn, because git status hides a change in an ignored code folder. test_migrations.py now proves that the template database of the tests holds each migration. Each new test fails on the old code or on a broken copy of it. The full suite did not run after this round.
 
 2026-12-11 lead: one independent review (no blocker, 4 findings) and one fix round. Merged (93da365d) and pushed at 2d74d7b7 after a full check with PASS. Times of the lead with 6 workers and one builder on the same host: app tests 236 s (6577 passed), full check 301 s. Before: about 810 s and 870 s. The target of 120 s is not met. The first full check failed on test_runs_of_one_agent_take_turns: it had a limit of 2 s and the run took 3.0 s. The time alone did not show if the run waited for the lock or if the host was slow. The test now holds the locks itself, and it fails when all agents share one lock. Next: later imports of the provider packages (import of the app 3.4 s, anthropic 1.1 s of it), and the CPU cost of the code agent turns in the tests.
+
+2026-12-11 builder, step 2 (branch fast-tests-2, base f7d3a329): the target of 120 s is not met. The full check took 271 s and 229 s on the branch, and 340 s and 336 s on the base, in alternating runs with 6 workers. Each run passed (6577 app tests, 852 frontend tests). CPU time: 1,186 s against 1,364 s. The lowest available memory fell from 3.2 GB to 2.0 GB.
+
+What changed: one lock for all the tests of the check, so that the four pytest suites run at the same time. vitest uses the pool vmForks. tsc and prettier use a cache. The app tests use short reference documents, one old database for the store migration tests, and fewer searches for garbage.
+
+Tests that failed under load: test_the_old_vectors_stay_while_an_agent_has_no_budget set the budget after the component started. test_the_step_budget_bounds_the_turn_result_check had a limit of 5 s and took 5.4 s. Both are fixed. No test was removed.
+
+A later import of anthropic is not in the branch: the model catalogue loads it at each start of the app. The report is build-236b-report.md.
 <!-- SECTION:NOTES:END -->
