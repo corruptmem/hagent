@@ -2215,8 +2215,10 @@ async def test_a_program_on_the_egress_port_does_not_stop_the_machine(
             " sleep 0.1; done; exit 1",
         )
         assert code == 0, err
-        with pytest.raises(IncusError):
+        with pytest.raises(IncusError) as caught:
             await live.machines.add_egress(AGENT)
+        # The app tries again after another error, and not after this one.
+        assert caught.value.port_used, caught.value.message
         assert await live.machines.state(AGENT) == "running"
         await live.machines.stop(AGENT)
         assert await live.machines.add_egress(AGENT)

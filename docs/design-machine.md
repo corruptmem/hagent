@@ -2165,7 +2165,7 @@ shell reads the state after a stop error.
 | Stored spans | 256 MiB for each agent, 2 GiB for the install (spans and message stores together), 7 days | trace service | the oldest traces go first, then the model messages that no kept span refers to |
 | A2A sends | `peers.max_per_hour` for each pair | peer service | `peer_rate_limit` |
 | Attached skills in `/hagent` | 8 MiB for each agent | metadata directory | `skills.json` shows the skill as `too_large` (section 3.6) |
-| Egress | 1 GiB in a budget day, 128 open connections; the other limits are in section 10.4 | egress proxy | `egress_denied` with HTTP 429 |
+| Egress | 1 GiB in a budget day, 128 open connections; the other limits are in section 10.4 | egress proxy | `egress_denied` with HTTP 429; requests above the rate wait |
 
 Root in the machine cannot change a limit (spike, section 5). The
 settings view shows the limits. A hit of a limit goes into the record of
@@ -2417,7 +2417,8 @@ TASK-210.39 built this section (`app/src/hagent_app/machine/egress.py`).
   machine does not stop for it. The image does not change: it has the proxy
   variables already (section 3.3). When a program in the machine listens on port
   3128, Incus refuses the device. The app logs the error, and the machine runs
-  without the web until its next start by the app.
+  without the web until its next start by the app. After another error of Incus,
+  the app tries again at the next invocation or change of the agent.
 
 ### 10.1 The allowlist
 
@@ -2441,7 +2442,7 @@ An entry is `host:port` or `*.domain:port`. A save writes each entry in one form
 | International names | The entry must have the ASCII form, for example `xn--bcher-kva.example`. Another form is an error. So two characters that look the same cannot hide a host. |
 | `*.domain` | It covers each name below `domain`, at each depth. It does not cover `domain`. `domain` needs two parts or more. `*` at another place is an error. |
 | IPv4 literal | Four decimal numbers. Other forms, for example `127.1` or `0x7f.0.0.1`, are an error, also in a request. |
-| IPv6 literal | In brackets: `[2001:db8::1]:443`. No zone, and no IPv4 address in IPv6 form. |
+| IPv6 literal | In brackets: `[2001:db8::1]:443`. No zone, and no IPv6 form of an IPv4 address (the list is in section 10.2), also in a request. |
 | Impossible addresses | Unspecified, multicast, reserved and IPv6 link-local addresses are an error. |
 | Number of entries | 200. |
 
@@ -2453,20 +2454,24 @@ The proxy makes these steps for each request. It stops at the first refusal.
    HTTP, the target is the full `http://` address of the **request line**. The
    `Host` header must be there one time, and it must name the same host and port.
    Another `Host` is an error.
-2. It reads the list of the saved definition. An agent that is off has no list.
+2. It looks at the list of the saved definition. An agent that is off has no list.
+   When the app cannot read the list, it is empty.
    A host that is not on the list gets a refusal before any DNS request, because
    a DNS request can carry data out.
 3. It checks the daily limit.
 4. It resolves the name one time, with no search domain of the host.
-5. It checks each address. One address that is not permitted refuses the name.
+5. It checks each address. One address that is not permitted refuses the name. An
+   answer with more than 32 addresses refuses the name too: the owner of the domain
+   decides the size of the answer.
 6. It connects to a checked address, and never to the name. So a later change of
    the DNS answer has no effect.
 
 An address is permitted when it is a public address of the internet and not in a
 network of the sandbox host. These are not public: private, loopback, link-local,
 shared (`100.64.0.0/10`), multicast, reserved, documentation and unspecified
-addresses, and each IPv6 form of an IPv4 address (IPv4-mapped, IPv4-compatible,
-NAT64, 6to4, Teredo). An IP literal on the list opens exactly that address with
+addresses, the special ranges of the IETF (`192.0.0.0/24`, `2001::/23`, AS112 and
+AMT), and each IPv6 form of an IPv4 address (IPv4-mapped, IPv4-compatible,
+IPv4-translated, NAT64 with a standard prefix, 6to4, Teredo). An IP literal on the list opens exactly that address with
 that port, also for a name that resolves to it.
 
 **The networks of the sandbox host.** The standalone app runs in a container with
@@ -2486,6 +2491,9 @@ put a `*.domain` entry on the list.
   can reach the ports that the router forwards.
 - A home can have more than one IPv6 network. The app knows only those of the
   interfaces of the host. The addresses of the others count as public.
+- A home network can translate IPv6 to IPv4 with a prefix of its own (NAT64), and
+  not with `64:ff9b::/96`. The app does not know this prefix. An address with it
+  counts as public, and it can lead to an IPv4 address of the home.
 - The owner of `domain` decides the addresses of the names below it, and sees each
   name that the machine asks for. So the machine can send data to that owner in
   the names. Do not list a domain where anybody can make a name, for example a
@@ -2508,25 +2516,46 @@ put a `*.domain` entry on the list.
 | Status | Body | Meaning |
 |---|---|---|
 | 400 | `egress_bad_request: <reason>` | The proxy cannot read the request, or it has two meanings. |
-| 403 | `egress_denied: <host>` | The host is not on the list, or its address is not permitted. |
+| 403 | `egress_denied: <host>` | The host is not on the list, its address is not permitted, or its name has too many addresses. |
 | 429 | `egress_denied: <reason>` | The daily limit or the limit of the open connections. |
 | 502, 504 | `egress_failed: <reason>` | No address, no connection, no valid answer, or no answer in time. |
 | 503 | `egress_failed: <reason>` | The app does not know the networks of its host yet. |
 
 ### 10.4 Limits
 
-`EgressLimits` holds the limits. The number of headers is a constant of the
-parser (`egress_http.py`). They stop only a runaway. Each one is for one
-agent.
+`EgressLimits` holds the limits. The numbers of headers, chunks and bytes of a
+line are constants of the parser (`egress_http.py`). They stop only a runaway.
+Each one is for one agent, if the text does not say more.
 
 | Limit | Value |
 |---|---|
-| Bytes in a budget day, both directions together | 1 GiB (`egress_day_gib` in the machine settings). It also stops an open connection. A restart of the app keeps the count. |
+| Bytes in a budget day, both directions together | 1 GiB (`egress_day_gib` in the machine settings). The bytes of a body count as they come in, with the chunk sizes, the chunk extensions and the trailers. The limit also stops an open connection. A restart of the app keeps the count. |
 | Open connections | 128. The next ones get 429. After 256, the proxy closes a connection with no answer. |
+| Open connections of all agents together | 256. An agent with less than 16 connections always gets one, so a few agents in a loop cannot take all. |
+| Connections and requests | 3000 at once, then 50 in a second. The next ones wait, and they get no error. Each connection and each request counts. |
 | Head of a message | 32 KiB and 100 headers, in 30 s |
-| DNS | 10 s, 4 lookups at the same time |
+| Line of a chunk or of a trailer | 4 KiB |
+| DNS | 10 s, 4 lookups at the same time, 32 addresses in an answer |
 | Connect | 10 s for each address, at most 4 addresses |
 | A connection with no byte | 10 minutes |
+
+**The event loop.** All agents, the UI and the link to HA share one event loop, so
+one machine must not hold it.
+
+- The cost of each message grows linearly with its length. A test checks each
+  pattern of the parser.
+- A **step** is the work between two waits: one head, at most 500 chunks, or one
+  part of 32 KiB. All connections of one machine together make one step in each
+  turn of the loop.
+- The proxy joins small chunks. It does not hold a part back to wait for the next
+  chunk.
+- A DNS lookup runs in a thread. Python does not wait for this thread when the app
+  stops.
+
+**Memory and files.** A connection that stands still can hold about 0.5 MB in the
+app, so all connections together hold about 130 MB. A connection needs 2 open files,
+and one that waits for its refusal needs 1. The unit of the standalone app permits
+65536 open files.
 
 ### 10.5 Records
 
@@ -2542,8 +2571,10 @@ could not read has no host.
 | `closed` | The app closed it: the operator removed the host, or the machine went off. |
 | `failed` | The name or the connection gave an error. |
 | `not_listed`, `address` | The host is not on the list, or its address is not permitted. |
+| `many_addresses` | The name has more than 32 addresses. |
 | `limit`, `busy` | The daily limit, or too many open connections. |
 | `bad_request` | The proxy could not read the request. |
+| `slowed` | The machine sends too many requests, so they wait. One record tells it for the whole time. It is no request and no refusal. A new record can come when the machine was below the rate for a minute. |
 
 A loop in the machine cannot fill the disk. In a minute, the first 60 refused
 requests get a record each. The others of that minute get one record for each
@@ -2557,6 +2588,9 @@ The operator sees the records in the Report tab (`GET
 
 ### 10.6 Changes
 
+- The app keeps the list in memory, and each change of the definition, of the
+  enabled state and a delete drops it. A test checks each writer. The app also
+  reads the list again after 60 s, for a change that it did not see.
 - A change of the list applies to the next request. The machine does not start
   again. The app also compares each open connection with the new list: the host,
   the port and the address, not the text of the entries. It closes those that the

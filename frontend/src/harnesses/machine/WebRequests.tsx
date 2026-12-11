@@ -8,6 +8,7 @@ import { useState } from "react";
 import {
   machineEgressQuery,
   type MachineWebRequest,
+  type WebRequestFilter,
 } from "../../api/machineState";
 import { formatDate } from "../../components/dateTime";
 import { ErrorMessage } from "../../components/ErrorMessage";
@@ -23,37 +24,46 @@ const RESULT: Record<MachineWebRequest["result"], [string, string]> = {
   failed: ["No connection", "off"],
   not_listed: ["Not on the list", "bad"],
   address: ["Refused: the address is not public", "bad"],
+  many_addresses: ["Refused: the name has too many addresses", "bad"],
   limit: ["Refused: the limit of the day is used up", "bad"],
   busy: ["Refused: too many open connections", "bad"],
   bad_request: ["Refused: not a valid request", "bad"],
+  slowed: ["Too many requests, so they wait", "bad"],
 };
+
+const FILTERS: [WebRequestFilter, string, string][] = [
+  ["all", "All", "No web request yet."],
+  ["allowed", "Allowed", "No allowed request yet."],
+  ["refused", "Refused", "No refused request yet."],
+];
 
 function target(r: MachineWebRequest): string {
   if (r.host !== null) return `${nameText(r.host)}:${String(r.port)}`;
+  if (r.result === "slowed") return "All hosts";
   return r.result === "bad_request" || r.result === "busy"
     ? "Unknown host"
     : "Other hosts";
 }
 
 export function WebRequests({ agentId }: { agentId: string }) {
-  const [refused, setRefused] = useState(false);
-  const found = useQuery(machineEgressQuery(agentId, refused));
+  const [show, setShow] = useState<WebRequestFilter>("all");
+  const found = useQuery(machineEgressQuery(agentId, show));
   const data = found.data;
   return (
     <section className="report-card" aria-labelledby="report-web">
       <header className="report-card-head">
         <h2 id="report-web">Web requests</h2>
         <div className="segmented" role="group" aria-label="Web requests shown">
-          {([false, true] as const).map((only) => (
+          {FILTERS.map(([filter, label]) => (
             <button
-              key={String(only)}
+              key={filter}
               type="button"
-              aria-pressed={refused === only}
+              aria-pressed={show === filter}
               onClick={() => {
-                setRefused(only);
+                setShow(filter);
               }}
             >
-              {only ? "Refused" : "All"}
+              {label}
             </button>
           ))}
         </div>
@@ -68,7 +78,7 @@ export function WebRequests({ agentId }: { agentId: string }) {
       ) : null}
       {data?.items.length === 0 ? (
         <p className="meta">
-          {refused ? "No refused request yet." : "No web request yet."}
+          {FILTERS.find(([filter]) => filter === show)?.[2]}
         </p>
       ) : null}
       {data && data.items.length > 0 ? (

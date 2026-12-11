@@ -32,9 +32,12 @@ from hagent_app.storage.database import transaction
 # - failed: the name or the connection gave an error.
 # - not_listed: no entry of the allowlist covers the host and the port.
 # - address: the name gave an address that is not public.
+# - many_addresses: the name gave more addresses than the proxy checks.
 # - limit: the bytes of the day are used up.
 # - busy: too many open connections.
 # - bad_request: the proxy could not read the request.
+# - slowed: the machine sends too many requests, so they wait. One row stands for
+#   the whole time, and it is no request.
 type Result = Literal[
     "allowed",
     "open",
@@ -42,12 +45,14 @@ type Result = Literal[
     "failed",
     "not_listed",
     "address",
+    "many_addresses",
     "limit",
     "busy",
     "bad_request",
+    "slowed",
 ]
 REFUSED: frozenset[Result] = frozenset(
-    {"not_listed", "address", "limit", "busy", "bad_request"}
+    {"not_listed", "address", "many_addresses", "limit", "busy", "bad_request"}
 )
 WINDOW_SECONDS = 60.0
 

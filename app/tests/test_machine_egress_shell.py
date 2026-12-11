@@ -10,18 +10,24 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
+import sqlite3
 import stat
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager, suppress
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
 import aiohttp
+import hagent_app
 import pytest
-from hagent_app.agents import Agent, AgentDefinition
+from hagent_app.agents import Agent, AgentDefinition, AgentService, AgentSwitch
+from hagent_app.agents.models import Amendment, ResetKeep
 from hagent_app.http.server import HttpServer
 from hagent_app.machine.allowlist import EGRESS_DEVICE
-from helpers.wait import wait_until
+from helpers.agents import definition
+from helpers.wait import WAIT_SECONDS, wait_until
 from test_machine_harness import Env, _get, _self, _status, env
 
 __all__ = ["env"]
@@ -165,6 +171,102 @@ async def test_a_change_works_with_no_restart(env: Env) -> None:
         assert env.fake.starts == starts
 
 
+type Change = Callable[[Env, Agent], Awaitable[object]]
+
+
+async def _update(env: Env, agent: Agent) -> None:
+    await _allow(env, agent)
+
+
+async def _amend(env: Env, agent: Agent) -> None:
+    """As the approval of a harness request. That one keeps the list."""
+
+    def change(_: sqlite3.Connection, now: Agent) -> Amendment:
+        data = now.definition.to_data()
+        data["machine"]["egress"] = []
+        return Amendment(AgentDefinition.from_json(json.dumps(data)), "note", None)
+
+    await env.h.agents.amend(agent.id, change, lambda _conn, _version: None)
+
+
+async def _switch_off(env: Env, agent: Agent) -> None:
+    """The switch entity in HA."""
+    await AgentSwitch(env.h.db, env.h.agents._events).set_enabled(agent.id, False)
+
+
+# Each method of the service that can take a host or the agent away.
+WRITERS: dict[str, Change] = {
+    "update": _update,
+    "amend": _amend,
+    "restore": lambda env, agent: env.h.agents.restore(agent.id, 1),
+    "reset": lambda env, agent: env.h.agents.reset(
+        agent.id, definition(kind="machine"), ResetKeep(name=True, knowledge=True)
+    ),
+    "set_enabled": lambda env, agent: env.h.agents.set_enabled(agent.id, False),
+    "switch": _switch_off,
+    "delete": lambda env, agent: env.h.agents.delete(agent.id, "delete"),
+}
+
+
+@pytest.mark.parametrize("name", WRITERS)
+async def test_each_writer_changes_the_list(env: Env, name: str) -> None:
+    """The proxy keeps the list in memory. So each change of the list, of the
+    enabled state and of the deleted state must drop it."""
+    egress = env.machine.egress
+    assert egress is not None
+    # The list has no end in this test: only the change can drop it.
+    egress.limits = replace(egress.limits, entries_seconds=float("inf"))
+    async with _echo() as target:
+        # Version 1 has no host: ``restore`` goes back to it.
+        agent = await _machine(env)
+        await _allow(env, agent, target)
+        await wait_until(lambda: _has(env, agent, target))
+        _, stream = await _connect(env, agent, target)
+        await WRITERS[name](env, agent)
+        async with asyncio.timeout(WAIT_SECONDS):
+            assert await _closed(stream)
+        if name == "delete":
+            await wait_until(lambda: agent.id not in egress._sites)
+        else:
+            assert egress._sites[agent.id].entries == ()
+
+
+def _has(env: Env, agent: Agent, target: str) -> bool:
+    assert env.machine.egress is not None
+    site = env.machine.egress._sites[agent.id]
+    return [str(e) for e in site.entries or ()] == [target]
+
+
+def test_the_writers_of_a_definition_are_known() -> None:
+    """A new method of the service, or a new place that writes the tables, needs
+    an entry in ``WRITERS``, or a reason here why it takes nothing away."""
+    methods = {
+        name
+        for name, value in vars(AgentService).items()
+        if not name.startswith("_") and callable(value)
+    }
+    reads = {
+        "check",
+        "diff",
+        "get",
+        "list_agents",
+        "reset_target",
+        "version",
+        "versions",
+    }
+    # They make an agent: it has no connection yet.
+    new = {"create", "copy"}
+    assert methods - reads - new == set(WRITERS) - {"switch"}
+    write = re.compile(r"(UPDATE|INTO|DELETE FROM)\s+agent(s|_versions)\b")
+    root = Path(hagent_app.__file__).parent
+    places = {
+        str(path.relative_to(root))
+        for path in root.rglob("*.py")
+        if write.search(path.read_text())
+    }
+    assert places == {"agents/store.py"}
+
+
 async def test_a_stop_and_a_delete_close_the_connections(env: Env) -> None:
     async with _echo() as target:
         agent = await _machine(env, target)
@@ -234,6 +336,11 @@ async def test_a_program_on_the_port_does_not_stop_the_machine(
     devices = _instance(env, agent)["devices"]
     del devices[EGRESS_DEVICE]
     env.fake.blocked_devices.add(EGRESS_DEVICE)
+    # The text of Incus and the kernel.
+    env.fake.blocked_reason = (
+        "Error: Failed to listen on 127.0.0.1:3128: listen tcp 127.0.0.1:3128: "
+        "bind: address already in use"
+    )
     await env.restart_machine()
     text = "cannot add the egress proxy"
     await wait_until(lambda: text in caplog.text)
@@ -245,6 +352,34 @@ async def test_a_program_on_the_port_does_not_stop_the_machine(
     env.fake.blocked_devices.clear()
     await env.machine.ensure(agent.id)
     assert EGRESS_DEVICE in _instance(env, agent)["devices"]
+
+
+async def test_another_error_gets_a_new_try(
+    env: Env, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Incus had a fault for a moment. The machine does not wait for its next
+    stop."""
+    agent = await _machine(env)
+    await _idle(env)
+    assert env.fake is not None
+    del _instance(env, agent)["devices"][EGRESS_DEVICE]
+    env.fake.blocked_devices.add(EGRESS_DEVICE)
+    await env.restart_machine()
+    await wait_until(lambda: "cannot add the egress proxy" in caplog.text)
+    await _idle(env)
+    env.fake.blocked_devices.clear()
+    await env.machine.ensure(agent.id)
+    assert EGRESS_DEVICE in _instance(env, agent)["devices"]
+
+
+async def test_a_restore_puts_the_device_back(env: Env) -> None:
+    """The restore does it itself, before any start of the machine."""
+    agent = await _machine(env)
+    await _idle(env)
+    devices = _instance(env, agent)["devices"]
+    device = devices.pop(EGRESS_DEVICE)
+    await env.machine._machines().reset_after_restore(agent.id)
+    assert _instance(env, agent)["devices"][EGRESS_DEVICE] == device
 
 
 @asynccontextmanager

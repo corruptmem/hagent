@@ -81,6 +81,8 @@ class FakeIncus:
     # The devices that the root file system blocks, for example with a file
     # at the mount path: a start with one fails, and a hot-add fails.
     blocked_devices: set[str] = field(default_factory=set)
+    # The reason that a hot-add of such a device gives.
+    blocked_reason: str = "the mount path is a file"
     # The number of writes that Incus refuses after a failed start, while its
     # own "stop" operation cleans up (seen on the VM, TASK-210.21).
     busy_after_failed_start: int = 0
@@ -337,7 +339,9 @@ def _app(fake: FakeIncus) -> web.Application:  # noqa: PLR0915 - one fake API
         body = request[BODY]
         blocked = fake.blocked_devices & set(body.get("devices", {}))
         if blocked and found["status"] == "Running":
-            return _error(400, f"Failed to add device {min(blocked)!r}")
+            return _error(
+                400, f"Failed to add device {min(blocked)!r}: {fake.blocked_reason}"
+            )
         found["config"].update(body.get("config", {}))
         found["devices"].update(copy.deepcopy(body.get("devices", {})))
         for device in body.get("devices", {}).values():

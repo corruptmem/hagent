@@ -87,6 +87,16 @@ const RECORDS = [
 
 const WEB = [
   {
+    id: 4,
+    at: "2026-12-11T08:01:00+00:00",
+    result: "slowed",
+    host: null,
+    port: null,
+    sent: 0,
+    received: 0,
+    count: 1,
+  },
+  {
     id: 3,
     at: "2026-12-11T08:00:00+00:00",
     result: "not_listed",
@@ -158,9 +168,11 @@ function app(logs: (query: URLSearchParams) => Reply = () => ok(page([]))) {
         return ok({ items: RECORDS });
       case `${BASE}/machine/egress`:
         return ok({
-          items: new URLSearchParams(query).has("refused")
-            ? WEB.filter((r) => r.result !== "allowed")
-            : WEB,
+          items: WEB.filter((r) => {
+            const refused = new URLSearchParams(query).get("refused");
+            const isRefused = !["allowed", "slowed"].includes(r.result);
+            return refused === null || refused === String(isRefused);
+          }),
           used_bytes: 5_500,
           limit_bytes: 1024 ** 3,
         });
@@ -450,6 +462,7 @@ describe("the web requests (TASK-210.39)", () => {
         .map((row) => row.textContent);
     await screen.findByRole("list", { name: "Web requests" });
     expect(rows()).toEqual([
+      expect.stringMatching(/^All hostsToo many requests, so they wait/),
       expect.stringMatching(/^b\.example:443Not on the list\D/),
       expect.stringMatching(/^Other hostsNot on the list · 977 requests/),
       expect.stringMatching(
@@ -460,6 +473,14 @@ describe("the web requests (TASK-210.39)", () => {
     await userEvent.click(screen.getByRole("button", { name: "Refused" }));
     await waitFor(() => {
       expect(rows()).toHaveLength(2);
+    });
+    // A loop of refused requests does not hide the others.
+    await userEvent.click(screen.getByRole("button", { name: "Allowed" }));
+    await waitFor(() => {
+      expect(rows()).toEqual([
+        expect.stringMatching(/^All hosts/),
+        expect.stringMatching(/^a\.example:80Allowed/),
+      ]);
     });
   });
 });

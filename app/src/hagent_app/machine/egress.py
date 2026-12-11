@@ -8,7 +8,8 @@ one for each machine.
 Safety. The program in the machine is hostile:
 
 - The socket names the agent. No header, name or address does.
-- The allowlist comes from the saved definition, for each request again.
+- The allowlist comes from the saved definition. The proxy keeps it in memory and
+  drops it at each change (``apply``).
 - The proxy looks at the allowlist before it resolves a name. It resolves the
   name one time, checks each address, and connects to a checked address, never
   to the name. So a later change of the DNS answer has no effect.
@@ -16,6 +17,9 @@ Safety. The program in the machine is hostile:
 - One connection to a host carries one request or one tunnel. The proxy writes
   each request again from its checked parts (``egress_http.py``).
 - No log and no record has a path, a query or a header.
+- All agents share the event loop. So the steps of one machine run one after the
+  other, with a turn of the loop between them (``Pace``), and the requests of a
+  machine in a loop wait (``Bucket``).
 
 Terms: a **flow** is one request or one tunnel, with its connection to a host. A
 **generation** is the number of the changes of an allowlist that the proxy saw.
@@ -29,9 +33,9 @@ import json
 import logging
 import socket
 import sqlite3
+import threading
 import time
 from collections.abc import Awaitable, Callable, Collection, Iterable
-from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from ipaddress import IPv6Address, ip_address
@@ -52,14 +56,15 @@ from hagent_app.common.egress_hosts import (
 from hagent_app.machine import egress_log
 from hagent_app.machine.egress_http import (
     LAST_CHUNK,
+    PART,
     MessageError,
     Request,
     Response,
+    Wire,
     packed,
     parse_request,
     parse_response,
     read_body,
-    read_head,
     request_head,
     response_head,
     wants_continue,
@@ -74,6 +79,8 @@ if TYPE_CHECKING:
 _LOG = logging.getLogger(__name__)
 
 type Stream = tuple[asyncio.StreamReader, asyncio.StreamWriter]
+# One side of a flow, as the proxy reads and writes it.
+type Side = tuple[Wire, asyncio.StreamWriter]
 type Lookup = Callable[[str], Collection[IPAddress]]
 type Connect = Callable[[IPAddress, int, int], Awaitable[Stream]]
 type Networks = Callable[[], Awaitable[Collection[IPNetwork] | None]]
@@ -102,12 +109,28 @@ class EgressLimits:
     # For each address. The proxy tries at most ``addresses`` of a name.
     connect_seconds: float = 10.0
     addresses: int = 4
+    # The addresses of one DNS answer. The proxy checks each one, and the owner
+    # of the domain decides their number.
+    answer_addresses: int = 32
     # The time with no byte in either direction.
     idle_seconds: float = 600.0
     # After its answer, the proxy reads and drops the rest for this time.
     linger_seconds: float = 2.0
-    # The open connections of one agent.
+    # The open connections of one agent, and of all agents together. A
+    # connection can hold about 0.5 MB and 2 file descriptors. Below
+    # ``reserved`` connections, an agent always gets one: a few agents in a loop
+    # cannot take all.
     connections: int = 128
+    all_connections: int = 256
+    reserved: int = 16
+    # The connections and requests of one agent: this number at once, then this
+    # number in a second. The next ones wait. An update of 1000 packages stays
+    # far below.
+    requests: int = 3000
+    requests_second: float = 50.0
+    # An allowlist in memory is read again after this time. A change drops it
+    # at once; this limit is for a change that the app did not see.
+    entries_seconds: float = 60.0
     # The threads of one agent for the DNS calls. A slow name server of one
     # agent does not stop another agent or the app.
     resolvers: int = 4
@@ -134,6 +157,49 @@ class _EndError(Exception):
         self.status = status
         self.result = result
         self.text = text
+
+
+class Pace:
+    """One step for each turn of the event loop. The connections of one machine
+    share it: so 128 connections with much to do hold the loop as long as one."""
+
+    def __init__(self) -> None:
+        self._lock = asyncio.Lock()
+
+    async def __call__(self) -> None:
+        """Wait for the turn. The step is the code up to the next wait."""
+        async with self._lock:
+            await asyncio.sleep(0)
+
+
+class Bucket:
+    """The rate of the requests of one agent: ``size`` at once, then ``rate`` in a
+    second."""
+
+    def __init__(
+        self, size: int, rate: float, clock: Callable[[], float] = time.monotonic
+    ) -> None:
+        self._size = size
+        self._rate = rate
+        self._clock = clock
+        self._left = float(size)
+        self._at = clock()
+        # The requests waited, and the bucket was not full again since then.
+        self._slow = False
+
+    def take(self) -> tuple[float, bool]:
+        """Count one request. Return the seconds that it must wait, and if it is
+        the first one that waits."""
+        now = self._clock()
+        self._left = min(self._size, self._left + (now - self._at) * self._rate)
+        self._at = now
+        if self._left >= self._size:
+            self._slow = False
+        self._left -= 1
+        if self._left >= 0:
+            return 0.0, False
+        first, self._slow = not self._slow, True
+        return -self._left / self._rate, first
 
 
 @dataclass(eq=False)
@@ -182,14 +248,24 @@ class _Site:
 
     agent_id: str
     path: Path
-    pool: ThreadPoolExecutor
     recorder: Recorder
+    bucket: Bucket
+    # The DNS calls that can start now.
+    lookups: asyncio.Semaphore
     day: str
     used: int
     server: asyncio.Server | None = None
+    pace: Pace = field(default_factory=Pace)
+    # The connections that the proxy serves. ``tasks`` also has the others, up to
+    # the end of their answer.
+    served: int = 0
     tasks: set[asyncio.Task[None]] = field(default_factory=set)
     flows: set[_Flow] = field(default_factory=set)
     generation: int = 0
+    # The allowlist in memory, and the time of its read. One read runs at a time.
+    entries: tuple[Entry, ...] | None = None
+    entries_at: float = 0.0
+    entries_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     # The bytes that the database does not have yet: (sent, received) by day.
     pending: dict[str, tuple[int, int]] = field(default_factory=dict)
 
@@ -310,8 +386,9 @@ class Egress:
             site = _Site(
                 agent_id,
                 path,
-                ThreadPoolExecutor(limits.resolvers, "egress-dns"),
                 Recorder(limits.rows_minute, limits.hosts_minute),
+                Bucket(limits.requests, limits.requests_second),
+                asyncio.Semaphore(limits.resolvers),
                 day,
                 used,
             )
@@ -344,7 +421,6 @@ class Egress:
             site.server.close()
         tasks = self._cut(site)
         await asyncio.gather(*tasks, return_exceptions=True)
-        site.pool.shutdown(wait=False, cancel_futures=True)
         await self._flush(site, end=True)
         site.path.unlink(missing_ok=True)
 
@@ -374,19 +450,38 @@ class Egress:
 
         No connection escapes: a flow is in ``site.flows`` before it reads the
         list, and after its connect it reads the list again when the generation
-        is another one."""
+        is another one. Each writer of a definition must lead to this call: the
+        list in memory stays else (``test_each_writer_changes_the_list``)."""
         site = self._sites.get(agent_id)
         if site is None:
             return
         site.generation += 1
-        entries: tuple[Entry, ...] = ()
-        try:
-            entries = await self._db.run(lambda c: read_entries(c, agent_id))
-        except Exception:
-            _LOG.exception("cannot read the egress list of %s: it is empty", agent_id)
+        site.entries = None
+        entries = await self._entries(site)
         for flow in list(site.flows):
             if not flow.permitted(entries):
                 flow.close()
+
+    async def _entries(self, site: _Site) -> tuple[Entry, ...]:
+        """The allowlist of the agent. A read that fails gives an empty list, and
+        the next request reads again."""
+        async with site.entries_lock:
+            while True:
+                fresh = time.monotonic() - site.entries_at < self.limits.entries_seconds
+                if site.entries is not None and fresh:
+                    return site.entries
+                generation = site.generation
+                try:
+                    found = await self._db.run(lambda c: read_entries(c, site.agent_id))
+                except Exception:
+                    _LOG.exception(
+                        "cannot read the egress list of %s: it is empty", site.agent_id
+                    )
+                    return ()
+                # A change during the read: the result can be the old list.
+                if generation == site.generation:
+                    site.entries, site.entries_at = found, time.monotonic()
+                    return found
 
     # ------------------------------------------------------------ records
 
@@ -451,22 +546,34 @@ class Egress:
 
     # -------------------------------------------------------- connections
 
+    def _has_room(self, site: _Site) -> bool:
+        limits = self.limits
+        if site.served >= limits.connections:
+            return False
+        every = sum(s.served for s in self._sites.values())
+        return every < limits.all_connections or site.served < limits.reserved
+
     async def _connection(
         self, site: _Site, reader: asyncio.StreamReader, writer: asyncio.StreamWriter
     ) -> None:
         # ``drain`` then waits until the kernel has all bytes, so the end of the
         # connection loses none, and a slow reader holds no memory of the app.
         writer.transport.set_write_buffer_limits(0)
+        wire = Wire(reader, self.limits.head_bytes, site.pace)
         try:
-            if len(site.tasks) > self.limits.connections:
+            if self._has_room(site):
+                site.served += 1
+                try:
+                    while await self._request(site, wire, writer):
+                        pass
+                finally:
+                    site.served -= 1
+            else:
                 site.recorder.add(_unread("busy"))
                 await self._answer(
                     writer, 429, "egress_denied: too many open connections"
                 )
-            else:
-                while await self._request(site, reader, writer):
-                    pass
-            await self._linger(reader, writer)
+            await self._linger(wire, writer)
         except OSError:
             # The client went away, or it did not read in time.
             pass
@@ -480,17 +587,15 @@ class Egress:
         finally:
             writer.transport.abort()
 
-    async def _linger(
-        self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter
-    ) -> None:
+    async def _linger(self, wire: Wire, writer: asyncio.StreamWriter) -> None:
         """End the answer, then read and drop what still comes. A close with
         unread bytes can take the answer away from the client."""
         with contextlib.suppress(TimeoutError):
             async with asyncio.timeout(self.limits.linger_seconds):
                 if writer.can_write_eof():
                     writer.write_eof()
-                while await reader.read(self.limits.head_bytes):
-                    pass
+                while await wire.read(PART):
+                    await wire.pace()
 
     async def _answer(
         self, writer: asyncio.StreamWriter, status: int, text: str
@@ -506,12 +611,18 @@ class Egress:
             await writer.drain()
 
     async def _request(
-        self, site: _Site, reader: asyncio.StreamReader, writer: asyncio.StreamWriter
+        self, site: _Site, wire: Wire, writer: asyncio.StreamWriter
     ) -> bool:
         """Serve one request. True when the connection can carry another one."""
+        # Before the head: a connection with no request costs time too.
+        wait, first = site.bucket.take()
+        if first:
+            site.recorder.add(_unread("slowed"))
+        if wait:
+            await asyncio.sleep(wait)
         try:
             async with asyncio.timeout(self.limits.head_seconds):
-                head = await read_head(reader)
+                head = await wire.head()
             if head is None:
                 return False
             request = parse_request(head)
@@ -535,10 +646,15 @@ class Egress:
         try:
             target = await self._reach(site, flow)
             flow.result = "allowed"
+            host = Wire(target[0], self.limits.head_bytes, site.pace)
+            # Each byte that comes in counts, with the framing of the chunks.
+            wire.count = lambda n: self._count(site, flow, sent=n)
+            host.count = lambda n: self._count(site, flow, received=n)
+            client, server = (wire, writer), (host, target[1])
             if request.path is None:
-                await self._tunnel(site, flow, (reader, writer), target)
+                await self._tunnel(client, server, flow)
                 return False
-            return await self._exchange(site, flow, request, (reader, writer), target)
+            return await self._exchange(site, flow, request, client, server)
         except _EndError as err:
             # A fault of the host after the connect stays "allowed".
             if err.result in REFUSED or flow.result != "allowed":
@@ -550,6 +666,7 @@ class Egress:
                 await self._answer(writer, err.status, err.text)
             return False
         finally:
+            wire.count = lambda _: None
             site.flows.discard(flow)
             if target is not None:
                 target[1].transport.abort()
@@ -560,7 +677,7 @@ class Egress:
     async def _reach(self, site: _Site, flow: _Flow) -> Stream:
         """Check the target and connect to it. Raise ``_EndError``."""
         generation = site.generation
-        entries = await self._db.run(lambda c: read_entries(c, site.agent_id))
+        entries = await self._entries(site)
         if not covers(entries, flow.host, flow.port):
             raise self._denied(flow, "not_listed")
         self._roll_day(site)
@@ -579,7 +696,7 @@ class Egress:
         ``generation``."""
         while generation != site.generation:
             generation = site.generation
-            entries = await self._db.run(lambda c: read_entries(c, site.agent_id))
+            entries = await self._entries(site)
             if not flow.permitted(entries):
                 raise self._denied(flow, "not_listed")
 
@@ -600,17 +717,51 @@ class Egress:
             raise _EndError(
                 503, "failed", "egress_failed: the app does not know its host yet"
             )
-        loop = asyncio.get_running_loop()
         try:
             async with asyncio.timeout(self.limits.resolve_seconds):
-                found = await loop.run_in_executor(site.pool, self._lookup, host)
+                found = await self._resolve(site, host)
         except OSError, ValueError:
             found = ()
         if not found:
             raise _EndError(502, "failed", "egress_failed: the name has no address")
+        if len(found) > self.limits.answer_addresses:
+            raise self._denied(flow, "many_addresses", " (it has too many addresses)")
         if not all(may_connect(a, port, entries, networks) for a in found):
             raise self._denied(flow, "address", " (its address is not public)")
         return list(found)
+
+    async def _resolve(self, site: _Site, name: str) -> Collection[IPAddress]:
+        """Look the name up in a thread. Python cannot end a lookup that runs, and
+        it waits for a normal thread when the app stops. So the thread is a
+        daemon. Its place is free only when the lookup ends, also when nobody
+        waits for it any more."""
+        loop = asyncio.get_running_loop()
+        answer: asyncio.Future[Collection[IPAddress]] = loop.create_future()
+
+        def end(found: Collection[IPAddress] | None) -> None:
+            site.lookups.release()
+            if answer.done():
+                return
+            if found is None:
+                answer.set_exception(OSError("the lookup failed"))
+            else:
+                answer.set_result(found)
+
+        def work() -> None:
+            found = None
+            # The caller gives one answer for each fault.
+            with contextlib.suppress(Exception):
+                found = self._lookup(name)
+            # The app can be gone.
+            with contextlib.suppress(RuntimeError):
+                loop.call_soon_threadsafe(end, found)
+
+        await site.lookups.acquire()
+        try:
+            threading.Thread(target=work, name="egress-dns", daemon=True).start()
+        except RuntimeError:
+            end(None)
+        return await answer
 
     async def _dial(self, flow: _Flow, addresses: Iterable[IPAddress]) -> Stream:
         for address in list(addresses)[: self.limits.addresses]:
@@ -628,22 +779,16 @@ class Egress:
 
     # ----------------------------------------------------------- the bytes
 
-    async def _tunnel(
-        self, site: _Site, flow: _Flow, client: Stream, target: Stream
-    ) -> None:
+    async def _tunnel(self, client: Side, target: Side, flow: _Flow) -> None:
         """Copy the bytes of a ``CONNECT`` in both directions."""
         client[1].write(b"HTTP/1.1 200 Connection established\r\n\r\n")
         flow.answered = True
         idle = self.limits.idle_seconds
         loop = asyncio.get_running_loop()
 
-        async def copy(
-            reader: asyncio.StreamReader,
-            writer: asyncio.StreamWriter,
-            count: Callable[[int], None],
-        ) -> None:
-            while data := await reader.read(self.limits.head_bytes):
-                count(len(data))
+        async def copy(wire: Wire, writer: asyncio.StreamWriter) -> None:
+            while data := await wire.read(PART):
+                await wire.pace()
                 clock.reschedule(loop.time() + idle)
                 writer.write(data)
                 await writer.drain()
@@ -653,20 +798,8 @@ class Egress:
         ended = False
         try:
             async with asyncio.timeout(idle) as clock, asyncio.TaskGroup() as group:
-                group.create_task(
-                    copy(
-                        client[0],
-                        target[1],
-                        lambda n: self._count(site, flow, sent=n),
-                    )
-                )
-                group.create_task(
-                    copy(
-                        target[0],
-                        client[1],
-                        lambda n: self._count(site, flow, received=n),
-                    )
-                )
+                group.create_task(copy(client[0], target[1]))
+                group.create_task(copy(target[0], client[1]))
         except* _EndError:
             ended = True
         except* OSError:
@@ -679,8 +812,8 @@ class Egress:
         site: _Site,
         flow: _Flow,
         request: Request,
-        client: Stream,
-        target: Stream,
+        client: Side,
+        target: Side,
     ) -> bool:
         """Send one plain request and its answer. True when the connection of
         the client can carry another request."""
@@ -702,9 +835,7 @@ class Egress:
                 sender = group.create_task(
                     self._send(site, flow, request, (client[0], target[1]), alive)
                 )
-                keep = await self._receive(
-                    site, flow, request, (target[0], client[1]), alive
-                )
+                keep = await self._receive(flow, request, (target[0], client[1]), alive)
                 # A rest of the body is no request: the connection ends then.
                 keep = keep and sender.done() and not sender.cancelled()
                 sender.cancel()
@@ -727,7 +858,7 @@ class Egress:
         site: _Site,
         flow: _Flow,
         request: Request,
-        streams: Stream,
+        streams: Side,
         alive: Callable[[], None],
     ) -> bool:
         """Send the request. False when the host stopped to read: its answer can
@@ -740,7 +871,6 @@ class Egress:
             writer.write(head)
             await writer.drain()
             async for part in read_body(reader, request.framing):
-                self._count(site, flow, sent=len(part))
                 alive()
                 writer.write(packed(part, chunked=chunked))
                 await writer.drain()
@@ -755,23 +885,21 @@ class Egress:
 
     async def _receive(
         self,
-        site: _Site,
         flow: _Flow,
         request: Request,
-        streams: Stream,
+        streams: Side,
         alive: Callable[[], None],
     ) -> bool:
         """Send the answer to the client."""
         reader, writer = streams
         try:
-            response = await self._answer_head(site, flow, request, reader)
+            response = await self._answer_head(request, reader)
             # With chunks, the client sees an answer that ends too early.
             chunked = request.modern and response.framing in {"chunked", "end"}
             writer.write(response_head(response, chunked=chunked, keep=request.keep))
             flow.answered = True
             await writer.drain()
             async for part in read_body(reader, response.framing):
-                self._count(site, flow, received=len(part))
                 alive()
                 writer.write(packed(part, chunked=chunked))
                 await writer.drain()
@@ -782,16 +910,14 @@ class Egress:
             raise _EndError(502, "failed", f"egress_failed: {err}") from None
         return request.keep
 
-    async def _answer_head(
-        self, site: _Site, flow: _Flow, request: Request, reader: asyncio.StreamReader
-    ) -> Response:
+    @staticmethod
+    async def _answer_head(request: Request, wire: Wire) -> Response:
         """The head of the real answer. The answers before it (1xx) stay here."""
         while True:
-            head = await read_head(reader)
+            head = await wire.head()
             if head is None:
                 msg = "the host sent no answer"
                 raise MessageError(msg)
-            self._count(site, flow, received=len(head))
             response = parse_response(head, request.method)
             if response.status == _SWITCH:
                 msg = "the host changed the protocol"

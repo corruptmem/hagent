@@ -38,14 +38,37 @@ _LABEL = re.compile(r"[a-z0-9_](?:[a-z0-9_-]{0,61}[a-z0-9_])?", re.ASCII)
 _NUMBER = re.compile(r"[0-9]+|0x[0-9a-f]*", re.ASCII)
 _PORT = re.compile(r"[1-9][0-9]{0,4}", re.ASCII)
 
-# IPv6 addresses are public only in the range of global unicast addresses. This
-# leaves out ::ffff:0:0/96 and ::/96 (IPv4 in IPv6) and 64:ff9b::/96 and
-# 64:ff9b:1::/48 (NAT64).
+# IPv6 addresses are public only in the range of global unicast addresses.
 _GLOBAL_V6 = IPv6Network("2000::/3")
-# The other forms with an IPv4 address in them: Teredo and 6to4.
-_IPV4_IN_V6 = (IPv6Network("2001::/32"), IPv6Network("2002::/16"))
-# The old 6to4 relays. Python counts them as global.
-_RELAY_V4 = IPv4Network("192.88.99.0/24")
+# The IPv6 forms of an IPv4 address: compatible, mapped, translated, NAT64 (two
+# ranges), Teredo and 6to4. ``::1`` is not one of them.
+_IPV4_IN_V6 = tuple(
+    IPv6Network(n)
+    for n in (
+        "::/96",
+        "::ffff:0:0/96",
+        "::ffff:0:0:0/96",
+        "64:ff9b::/96",
+        "64:ff9b:1::/48",
+        "2001::/32",
+        "2002::/16",
+    )
+)
+_LOOPBACK_V6 = IPv6Address("::1")
+# Ranges for protocols and not for hosts. Python counts them, or a part of them,
+# as global: IETF protocols, AS112 (2 times), AMT, the old 6to4 relays.
+_SPECIAL_V4 = tuple(
+    IPv4Network(n)
+    for n in (
+        "192.0.0.0/24",
+        "192.31.196.0/24",
+        "192.52.193.0/24",
+        "192.88.99.0/24",
+        "192.175.48.0/24",
+    )
+)
+# IETF protocols and AS112.
+_SPECIAL_V6 = (IPv6Network("2001::/23"), IPv6Network("2620:4f:8000::/48"))
 
 
 class HostError(ValueError):
@@ -82,10 +105,14 @@ def _parse_v6(text: str) -> IPv6Address:
         found = IPv6Address(text[1:-1])
     except ValueError:
         raise HostError(msg) from None
-    if found.ipv4_mapped is not None:
+    if _holds_ipv4(found):
         msg = "write the IPv4 address, not its IPv6 form"
         raise HostError(msg)
     return found
+
+
+def _holds_ipv4(address: IPv6Address) -> bool:
+    return address != _LOOPBACK_V6 and any(address in n for n in _IPV4_IN_V6)
 
 
 def parse_authority(text: str, default_port: int | None = None) -> tuple[Host, int]:
@@ -157,13 +184,17 @@ def covers(entries: Iterable[Entry], host: Host, port: int) -> bool:
 
 def is_public(address: IPAddress) -> bool:
     """A normal address of the internet: not private, shared, loopback,
-    link-local, multicast, reserved or unspecified, and no IPv6 form of an
-    IPv4 address."""
+    link-local, multicast, reserved, special or unspecified, and no IPv6 form
+    of an IPv4 address."""
     if address.is_multicast or not address.is_global:
         return False
     if isinstance(address, IPv4Address):
-        return not address.is_reserved and address not in _RELAY_V4
-    return address in _GLOBAL_V6 and not any(address in n for n in _IPV4_IN_V6)
+        return not address.is_reserved and not any(address in n for n in _SPECIAL_V4)
+    return (
+        address in _GLOBAL_V6
+        and not _holds_ipv4(address)
+        and not any(address in n for n in _SPECIAL_V6)
+    )
 
 
 def may_connect(
@@ -175,6 +206,6 @@ def may_connect(
     """The proxy may connect to this address: an entry names it as an IP
     literal with this port, or it is public and not in a ``refused`` network
     (the networks of the sandbox host)."""
-    if any(e.host == address and e.port == port for e in entries):
+    if any(e.port == port and e.host == address for e in entries):
         return True
     return is_public(address) and not any(address in n for n in refused)

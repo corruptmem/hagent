@@ -142,9 +142,11 @@ export interface MachineWebRequest {
     | "failed"
     | "not_listed"
     | "address"
+    | "many_addresses"
     | "limit"
     | "busy"
-    | "bad_request";
+    | "bad_request"
+    | "slowed";
   host: string | null;
   port: number | null;
   sent: number;
@@ -160,13 +162,23 @@ export interface MachineEgress {
   limit_bytes: number;
 }
 
-export const machineEgressQuery = (agentId: string, refused: boolean) =>
+/** The records to show. The app keeps the refused ones apart, so a loop of
+ * refused requests hides no other one. */
+export type WebRequestFilter = "all" | "allowed" | "refused";
+
+const EGRESS_FILTER: Record<WebRequestFilter, string> = {
+  all: "",
+  allowed: "&refused=false",
+  refused: "&refused=true",
+};
+
+export const machineEgressQuery = (agentId: string, show: WebRequestFilter) =>
   queryOptions({
-    queryKey: ["machine-egress", agentId, refused] as const,
+    queryKey: ["machine-egress", agentId, show] as const,
     queryFn: ({ signal }) =>
       request<MachineEgress>(
         "GET",
-        `${base(agentId)}/egress?limit=50${refused ? "&refused=true" : ""}`,
+        `${base(agentId)}/egress?limit=50${EGRESS_FILTER[show]}`,
         undefined,
         signal,
       ),

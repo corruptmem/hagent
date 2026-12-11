@@ -4283,11 +4283,13 @@ the newest first. It works while the machine is off.
 - `result` is `allowed`, `open` (the connection is open for more than a minute; a
   second record comes at its end), `closed` (the app closed it after a change of
   the list or a stop), `failed`, `not_listed`, `address` (the address is not
-  permitted), `limit` (the limit of the day), `busy` (too many open connections)
-  or `bad_request`.
-- `refused=true` gives only `not_listed`, `address`, `limit`, `busy` and
-  `bad_request`. `refused=false` gives only the others.
-- `sent` is the number of bytes from the machine, `received` the number to it.
+  permitted), `many_addresses` (the name has too many addresses), `limit` (the
+  limit of the day), `busy` (too many open connections), `bad_request` or `slowed`
+  (too many requests, so they wait: one record for the whole time, with no host).
+- `refused=true` gives only `not_listed`, `address`, `many_addresses`, `limit`,
+  `busy` and `bad_request`. `refused=false` gives only the others.
+- `sent` is the number of bytes from the machine, `received` the number to it. Both
+  have the framing of a chunked body.
 - `count` is the number of requests in the record. In a busy minute, the app puts
   the same requests into one record. `host` and `port` are `null` for a request
   that the app could not read, and for the rest of the hosts of such a minute.

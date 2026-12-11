@@ -662,22 +662,28 @@ class Machines:
         Return true when it was added.
 
         Incus gets one check for each start of the machine by the app, not one
-        for each invocation. An error ends the check too: a program in the
-        machine that listens on port 3128 causes it. The next stop starts a new
-        check, and a machine that is off has no such program."""
+        for each invocation. A program in the machine that listens on port 3128
+        ends the check too: the next stop starts a new one, and a machine that
+        is off has no such program. After another error, the next call tries
+        again."""
         paths = self.paths(agent_id)
         if paths.machine in self._egress_checked:
             return False
         device = egress_device(paths)
         async with self._lock(paths.machine):
             data = await self._incus.instance(paths.machine)
+            missing = (data.get("devices") or {}).get(EGRESS_DEVICE) != device
+            if missing:
+                try:
+                    await self._incus.patch(
+                        paths.machine, {"devices": {EGRESS_DEVICE: device}}, paths
+                    )
+                except IncusError as err:
+                    if err.port_used:
+                        self._egress_checked.add(paths.machine)
+                    raise
             self._egress_checked.add(paths.machine)
-            if (data.get("devices") or {}).get(EGRESS_DEVICE) == device:
-                return False
-            await self._incus.patch(
-                paths.machine, {"devices": {EGRESS_DEVICE: device}}, paths
-            )
-        return True
+        return missing
 
     async def forward_port(self, agent_id: str, mode: str, port: int) -> str:
         """Add or replace the proxy device of the port of ``mode``

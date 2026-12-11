@@ -55,7 +55,8 @@ host:
 `MemTotal` in `/proc/meminfo` is the memory that Linux reports. It is less than
 the memory of the hardware or the VM, so the default of a host is a little
 lower than its nominal size gives. The app can use about 400 MiB more than `held_mib` for a
-short time. On a host with 2 GiB, run one machine and set `memory_mib` to 512.
+short time. The egress proxy can use about 130 MB more, when all its connections
+stand still. On a host with 2 GiB, run one machine and set `memory_mib` to 512.
 
 ## 1. Install Incus
 

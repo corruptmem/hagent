@@ -84,6 +84,12 @@ def test_an_entry_has_one_form(text: str, form: str) -> None:
         "::1:80",
         "[fe80::1%eth0]:80",
         "[::ffff:127.0.0.1]:80",
+        "[64:ff9b::a00:1]:80",
+        "[64:ff9b:1::a00:1]:80",
+        "[2002:a00:1::]:80",
+        "[::10.0.0.1]:80",
+        "[::ffff:0:a00:1]:80",
+        "[2001:0:808:808::1]:80",
         "[::1:80",
         "[::1]",
         # No connection to such an address is possible.
@@ -154,6 +160,16 @@ NOT_PUBLIC = [
     "64:ff9b::808:808",
     "64:ff9b:1::1",
     "2001::1",
+    "::10.0.0.1",
+    "::ffff:0:a00:1",
+    "192.0.0.9",
+    "192.31.196.1",
+    "192.52.193.1",
+    "192.175.48.1",
+    "2001:1::1",
+    "2001:20::1",
+    "2001:1ff::1",
+    "2620:4f:8000::1",
     "2001:db8::1",
     "2002:7f00:1::1",
     "2002:808:808::1",
@@ -177,6 +193,11 @@ def test_an_address_that_is_not_public(text: str) -> None:
 @pytest.mark.parametrize("text", ["8.8.8.8", "2600::1", "2a00:1450::1"])
 def test_a_public_address(text: str) -> None:
     assert is_public(ip_address(text))
+
+
+@pytest.mark.parametrize("text", ["[::1]:80", "[fd00::1]:80", "[2600::1]:80"])
+def test_an_ipv6_entry_for_a_local_service(text: str) -> None:
+    assert str(parse_entry(text)) == text
 
 
 def test_the_networks_of_the_host_are_refused() -> None:

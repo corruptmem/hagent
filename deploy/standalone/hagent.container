@@ -37,6 +37,10 @@ PodmanArgs=--security-opt=apparmor=hagent
 # The seccomp profile of the app: the Podman default, but bwrap may set the
 # host name of its own UTS namespace (make-seccomp.py in this folder).
 PodmanArgs=--security-opt=seccomp=/etc/hagent/seccomp.json
+# The open files of the app. The egress proxy of the machine agents can use
+# about 600, and 130 more for each machine in a loop (docs/design-machine.md,
+# section 10.4). The default depends on the host and on the Podman version.
+PodmanArgs=--ulimit=nofile=65536:65536
 # The app stops in 20 s after SIGTERM. The s6 finish script can take 15 s
 # more. The same bound as "timeout" in hagent/config.yaml.
 StopTimeout=40

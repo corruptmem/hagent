@@ -63,6 +63,12 @@ class IncusError(RuntimeError):
         return self.status == HTTPStatus.NOT_FOUND
 
     @property
+    def port_used(self) -> bool:
+        """True when a program in the machine listens on the port of a proxy
+        device. The text comes from the kernel (``EADDRINUSE``)."""
+        return "address already in use" in self.message
+
+    @property
     def disk_full(self) -> bool:
         """True when the error is a full root disk (spike: Incus writes
         ``backup.yaml`` into the volume on start and snapshot). On a full
