@@ -268,11 +268,12 @@ export interface MachineChatPage {
   next_cursor: string | null;
 }
 
-/** A cause that stops the model calls of the agent (TASK-210.36). */
+/** A cause that stops the work of the agent (TASK-210.33, TASK-210.36,
+ * TASK-210.38). */
 export interface MachineProblem {
   code: string;
   message: string;
-  /** The time of the last refused call. */
+  /** The time of the last refused call, or of the last read of the inbox. */
   since: string | null;
   /** The time at which the problem ends with no action. */
   until: string | null;
@@ -282,6 +283,8 @@ export interface MachineProblems {
   problems: MachineProblem[];
   /** The inbox items that the agent did not end. */
   waiting: number;
+  /** The last read of the inbox since the start of the app. */
+  last_read: string | null;
 }
 
 const base = (id: string) => `api/agents/${encodeURIComponent(id)}`;

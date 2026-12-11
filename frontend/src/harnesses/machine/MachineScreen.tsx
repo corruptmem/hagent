@@ -68,7 +68,7 @@ const machineVersionsKey = (agentId: string) => ["machine-versions", agentId];
 export default function MachineScreen({ agentId }: HarnessScreenProps) {
   return (
     <div className="machine-screen">
-      <MachineProblems agentId={agentId} />
+      <MachineProblems agentId={agentId} place="code" />
       <MachineChatModel agentId={agentId} />
       <MachineVersionsView agentId={agentId} />
     </div>

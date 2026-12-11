@@ -12,7 +12,8 @@ const BASE = `/api/agents/${AGENT_ID}/machine`;
 const CAUSE =
   "The provider refused the call of openai/gpt-5.6-luna (HTTP 400): use /v1/responses";
 
-function machineApp(problems: MachineProblems) {
+function machineApp(found: Omit<MachineProblems, "last_read">) {
+  const problems: MachineProblems = { last_read: null, ...found };
   const agent = makeAgent();
   const bodies: Record<string, unknown> = {
     [`/api/agents/${AGENT_ID}`]: {
@@ -71,6 +72,57 @@ describe("the problems of a machine agent (TASK-210.36)", () => {
     expect(
       within(title.parentElement as HTMLElement).getByText(message),
     ).toBeVisible();
+  });
+
+  it.each([
+    ["2026-12-10T10:00:00+00:00", /^Last read: /],
+    [null, "No read since the app started"],
+  ])("names an inbox that nobody reads (TASK-210.33)", async (since, line) => {
+    const message = `The program can hang. ${"x".repeat(300)}`;
+    machineApp({
+      problems: [{ code: "inbox_not_read", message, since, until: null }],
+      waiting: 2,
+    });
+    renderApp(`/agents/${AGENT_ID}/chat`);
+    const title = await screen.findByText(
+      "The agent does not read its messages",
+    );
+    const box = within(title.parentElement as HTMLElement);
+    expect(box.getByText(message)).not.toHaveClass("machine-problem-cause");
+    expect(box.getByText(line)).toBeVisible();
+    expect(box.getByText("2 inbox items wait.")).toBeVisible();
+  });
+
+  it.each([
+    ["chat", true],
+    ["code", false],
+  ])("gives a next step that works in the %s tab", async (tab, commands) => {
+    const problem = { code: "inbox_not_read", message: "It can hang." };
+    machineApp({
+      problems: [{ ...problem, since: null, until: null }],
+      waiting: 1,
+    });
+    renderApp(`/agents/${AGENT_ID}/${tab}`);
+    const step = await screen.findByText(/^Next step: look at /);
+    const text = step.textContent;
+    expect(text.includes("/logs")).toBe(commands);
+    expect(text.includes("/status")).toBe(commands);
+    expect(text.indexOf("logs")).toBeLessThan(text.indexOf("restart"));
+  });
+
+  it("has one title for two kinds of problems", async () => {
+    const codes = ["inbox_not_read", "model_not_callable"];
+    machineApp({
+      problems: codes.map((code) => ({
+        code,
+        message: code,
+        since: null,
+        until: null,
+      })),
+      waiting: 1,
+    });
+    renderApp(`/agents/${AGENT_ID}/chat`);
+    expect(await screen.findByText("The agent cannot work")).toBeVisible();
   });
 
   it("shows nothing when the model calls work", async () => {

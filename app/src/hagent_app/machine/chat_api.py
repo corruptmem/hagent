@@ -507,14 +507,22 @@ class MachineChatApi:
         return self._json(item.for_operator())
 
     async def problems(self, request: web.Request) -> web.Response:
-        """GET: what stops the model calls now (section 18.8)."""
+        """GET: what stops the work of the agent now (section 18.8), and the
+        last read of its inbox."""
         agent = await self._machine_agent(request)
         waiting = await self._chat.db().run(
             lambda c: inbox_rows.waiting_count(c, agent.id)
         )
-        found = await self._parts().problems(agent, waiting=waiting > 0)
+        machine = self._parts()
+        found = await machine.problems(agent, waiting=waiting > 0)
+        assert machine.inbox is not None  # noqa: S101 - _parts checks it
+        last_read = machine.inbox.last_read(agent.id)
         return self._json(
-            {"problems": [p.to_json() for p in found], "waiting": waiting}
+            {
+                "problems": [p.to_json() for p in found],
+                "waiting": waiting,
+                "last_read": None if last_read is None else last_read.isoformat(),
+            }
         )
 
     async def options(self, request: web.Request) -> web.Response:

@@ -1,9 +1,11 @@
 ---
 id: TASK-238
 title: 'Machine agents: a higher budget of all machine agents lets waiting work go on'
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - '@claude'
 created_date: '2026-12-11 08:04'
+updated_date: '2026-12-11 13:15'
 labels:
   - machine
 dependencies: []
@@ -21,3 +23,20 @@ GET /self gives the daily budget of the agent, but not the state of the budget o
 <!-- AC:BEGIN -->
 - [ ] #1 After the operator raises the budget of all machine agents, the default agent goes on with its waiting items in less than a minute (test)
 <!-- AC:END -->
+
+## Implementation Plan
+
+<!-- SECTION:PLAN:BEGIN -->
+1. GET /self: add budget.spent. It is true while a budget that the agent pays from stops its model calls. It is one boolean and gives no cost of another agent.
+2. Default agent: after a refusal for a budget, the waiting items go on when budget.spent is false, or when the state changes as before. The agent reads GET /self each 30 seconds already.
+3. An old app gives no such field: the agent then waits for a change of the state, as before. An old agent ignores the field.
+4. Tests: the default agent with the fake channel (the field changes alone, a raise before the first check, no field), and GET /self with the real meter. Docs: design-machine 5.4, 11.1 and 18.7. Fragment.
+<!-- SECTION:PLAN:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Built on the branch stuck-agents. GET /self has the new field budget.spent. The default agent reads it every 30 seconds and goes on when it is false. IMAGE_VERSION is 5, because update-agent.sh skips a machine with the same version. Finding, not changed: the text of the HTTP 402 for the budget of all machine agents holds the spend of that budget, so the agent can read it there.
+
+Fix round after the review. Work that paid for model calls and then met a spent budget starts again at most 2 times for a free budget. Then it waits for a new budget day or for a change of the own budget or the chat model, and the agent posts one message. A test runs the real agent with the real relay and meter.
+<!-- SECTION:NOTES:END -->

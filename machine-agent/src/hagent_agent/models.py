@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, cast
 
 import httpx2
@@ -51,32 +51,42 @@ class BlockedError(Exception):
     a new try is useless until ``state`` changes. ``refused`` is true when the
     provider or the channel refused the first call of the run
     (``call_refused``), with the HTTP status ``status``. The operator can
-    repair that outside ``state``, for example with a new key."""
+    repair that outside ``state``, for example with a new key. ``budget`` is
+    true when the app refused the call for a spent budget of hagent, and
+    ``paid`` when an earlier call of the run worked."""
 
-    def __init__(
+    def __init__(  # noqa: PLR0913 - the facts of one refusal
         self,
         cause: str,
         state: CallState,
         *,
         refused: bool = False,
+        budget: bool = False,
+        paid: bool = False,
         status: int | None = None,
     ) -> None:
         super().__init__(cause)
         self.state = state
         self.refused = refused
+        self.budget = budget
+        self.paid = paid
         self.status = status
 
 
 @dataclass(frozen=True, slots=True)
 class CallState:
     """What decides if a model call can work. ``day_ends`` changes when a new
-    budget day starts."""
+    budget day starts. ``spent`` is true while a budget stops the calls: the one
+    of the agent, or the one of all machine agents. An older app does not tell
+    it (``None``). It is no part of the comparison: the state before a refused
+    call still says that the budget is free."""
 
     model: str
     effort: str | None
     problem: str | None
     daily_usd: float | None
     day_ends: str | None
+    spent: bool | None = field(default=None, compare=False)
 
 
 def call_state(settings: Settings, facts: Mapping[str, Any]) -> CallState:
@@ -94,6 +104,7 @@ def call_state(settings: Settings, facts: Mapping[str, Any]) -> CallState:
         problem,
         budget.get("daily_usd"),
         budget.get("day_ends"),
+        budget.get("spent"),
     )
 
 

@@ -3406,28 +3406,40 @@ Errors: 404 `not_found`; 409 `not_removable` (the agent needs this item); 409
 
 `GET api/agents/{id}/machine/problems`
 
-Returns what stops the work of the agent now (TASK-210.36, TASK-210.38,
-`design-machine.md` section 18.8): a full disk, or a cause of no model call.
+Returns what stops the work of the agent now (TASK-210.33, TASK-210.36,
+TASK-210.38, `design-machine.md` section 18.8): a full disk, an inbox that the
+agent does not read, or a cause of no model call.
 The list is empty when the agent can work.
 
 ```json
 {"problems": [{"code": "model_call_refused",
                "message": "The provider refused the call of openai/gpt-5.2 (HTTP 400): ...",
                "since": "2026-12-10T10:00:00+00:00", "until": null}],
- "waiting": 10}
+ "waiting": 10, "last_read": "2026-12-10T10:05:00+00:00"}
 ```
 
-- `code` is `disk_start_failed`, `disk_full`, `model_not_callable`,
-  `budget_spent` or `model_call_refused`. A problem of the disk comes first.
+- `code` is `disk_start_failed`, `disk_full`, `inbox_not_read`,
+  `model_not_callable`, `budget_spent` or `model_call_refused`. A problem of the
+  disk comes first, then `inbox_not_read`.
+- `inbox_not_read`: the machine runs, an item waits, and the agent did not read
+  its inbox for 5 minutes. It does not come with `budget_spent`. `message` names
+  the time with no read and the possible causes. It holds no next step: the UI
+  adds it.
+- `budget_spent`: the budget has no rest, or it refused a call of this agent in
+  the last 30 minutes. A refused call of another agent does not count.
 - `message` is text for a person, at most 500 characters for a refused call.
   It can hold a text of the provider.
-- `since` is the time of the last refused call, else `null`.
+- `since` is the time of the last refused call. For `inbox_not_read` it is
+  `last_read`. Else it is `null`.
 - With `waiting` above 0, `model_call_refused` is a refusal of the last 30
   minutes. With `waiting` 0, it is the last model call of the agent, and the
   cause can be gone.
 - A switched-off agent has no `model_call_refused`.
 - `until` is the start of the next budget day for `budget_spent`, else `null`.
 - `waiting` counts the inbox items that are `queued` or `leased`.
+- `last_read` is the time of the last read of the inbox by the agent. It is the
+  time of now while a long poll is open, and `null` when no read came since the
+  app started.
 
 An agent of another harness gives 404 `not_found`.
 

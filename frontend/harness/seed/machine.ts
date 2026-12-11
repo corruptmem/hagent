@@ -375,7 +375,26 @@ const OPTIONS: MachineOption[] = [
   { key: "plan", type: "toggle", label: "Plan only", default: false },
 ];
 
-const PROBLEMS: MachineProblems = { problems: [], waiting: 1 };
+/** `?fault=inbox`: the agent does not read its inbox (TASK-210.33). */
+function problems(): MachineProblems {
+  const fault = new URLSearchParams(location.search).get("fault");
+  if (fault !== "inbox")
+    return { problems: [], waiting: 1, last_read: ago(20_000) };
+  const since = ago(26 * MINUTE);
+  return {
+    problems: [
+      {
+        code: "inbox_not_read",
+        message:
+          "The machine runs, but the agent program in it did not read its inbox for 26 minutes. The program can be busy with long work, can hang, can have stopped, or can be too old for this app.",
+        since,
+        until: null,
+      },
+    ],
+    waiting: 3,
+    last_read: since,
+  };
+}
 
 const inbox = (
   n: number,
@@ -927,7 +946,7 @@ export function machineAnswer(
     case "options":
       return { options: OPTIONS, version: 1 };
     case "problems":
-      return PROBLEMS;
+      return problems();
     case "inbox":
       return {
         items: INBOX.filter(

@@ -314,6 +314,25 @@ def leased(conn: sqlite3.Connection, agent_id: str, now: datetime) -> bool:
     return row is not None
 
 
+def unread_since(
+    conn: sqlite3.Connection, agent_id: str, now: datetime
+) -> datetime | None:
+    """The time since which an item waits and no lease of the agent runs: since
+    the oldest item came, or since the last lease ended. ``None`` when no item
+    waits, or when the agent works on an item now (a lease runs): an agent can
+    finish its work before it reads again. An item after its deadline does not
+    count: a read does not give it."""
+    oldest, lease = conn.execute(
+        "SELECT MIN(created_at), MAX(CASE state WHEN 'leased' THEN lease_until END)"
+        " FROM machine_inbox WHERE agent_id = ? AND state IN ('queued', 'leased')"
+        " AND (deadline IS NULL OR deadline > ?)",
+        (agent_id, iso(now)),
+    ).fetchone()
+    if oldest is None or (lease is not None and lease > iso(now)):
+        return None
+    return datetime.fromisoformat(max(oldest, lease or oldest))
+
+
 def _drop_count(conn: sqlite3.Connection, agent_id: str, since: str) -> int:
     row = conn.execute(
         "SELECT COUNT(*) FROM machine_inbox_drops WHERE agent_id = ?"
@@ -467,10 +486,40 @@ class Inbox:
         # long polls of that agent.
         self._signals: dict[str, asyncio.Event] = {}
         self._polls: dict[str, int] = {}
+        # The last read of each agent, and the time at which its channel
+        # opened. Only in memory: a write for each read costs too much, and a
+        # new start of the app gives each agent time to come back.
+        self._read_at: dict[str, datetime] = {}
+        self._opened_at: dict[str, datetime] = {}
+        # The last end or renewal of an item by the agent. An agent can work
+        # for a long time, and it reads again only after the end.
+        self._worked_at: dict[str, datetime] = {}
         # The invocations that wait for the end of an item.
         self._waiters: dict[int, list[asyncio.Future[Ended]]] = {}
 
     # ------------------------------------------------------------ signals
+
+    def opened(self, agent_id: str) -> None:
+        """The channel of the agent opened: it can read from now on."""
+        self._opened_at[agent_id] = self.now()
+
+    def last_read(self, agent_id: str) -> datetime | None:
+        """The time of the last read since the start of the app. An open long
+        poll is a read that goes on, so it gives the time of now."""
+        return self.now() if agent_id in self._polls else self._read_at.get(agent_id)
+
+    def quiet_since(self, agent_id: str) -> datetime | None:
+        """The time since which the agent could read and did not, or ``None``
+        when its channel is not open yet. The agent has no time to read before
+        it ends its item."""
+        opened = self._opened_at.get(agent_id)
+        if opened is None:
+            return None
+        return max(
+            opened,
+            self.last_read(agent_id) or opened,
+            self._worked_at.get(agent_id, opened),
+        )
 
     def _signal(self, agent_id: str) -> None:
         event = self._signals.pop(agent_id, None)
@@ -584,6 +633,7 @@ class Inbox:
         loop = asyncio.get_running_loop()
         end = loop.time() + wait
         polling = wait > 0
+        self._read_at[agent_id] = self.now()
         if polling:
             if self._polls.get(agent_id, 0) >= MAX_LONG_POLLS:
                 msg = f"more than {MAX_LONG_POLLS} waiting inbox reads"
@@ -616,6 +666,7 @@ class Inbox:
                         await asyncio.wait_for(event.wait(), min(left, ALIVE_SECONDS))
                         break
         finally:
+            self._read_at[agent_id] = self.now()
             if polling:
                 self._polls[agent_id] -= 1
                 if not self._polls[agent_id]:
@@ -719,6 +770,7 @@ class Inbox:
 
         found, changed = await self._db.run(run)
         if changed:
+            self._worked_at[agent_id] = self.now()
             self._ended(changed)
             self._changed(agent_id, "acked")
         return found
@@ -746,7 +798,9 @@ class Inbox:
                 assert after is not None  # noqa: S101 - updated above
                 return after
 
-        return await self._db.run(run)
+        item = await self._db.run(run)
+        self._worked_at[agent_id] = self.now()
+        return item
 
     async def result(
         self,
@@ -791,6 +845,7 @@ class Inbox:
                 return after
 
         item = await self._db.run(run)
+        self._worked_at[agent_id] = self.now()
         self._ended([item])
         self._changed(agent_id, "acked")
         return item

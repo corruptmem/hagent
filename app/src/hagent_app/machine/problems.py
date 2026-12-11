@@ -1,13 +1,14 @@
-"""The problems that stop the work of a machine agent (TASK-210.36,
-TASK-210.38, design-machine section 18.8).
+"""The problems that stop the work of a machine agent (TASK-210.33,
+TASK-210.36, TASK-210.38, design-machine section 18.8).
 
 A **problem** is a cause that stays until the operator or a new budget day
 ends it. The items of the inbox then wait, and the agent posts nothing about
 it. The operator sees the problem in the UI.
 
 Each problem comes from the records of the app: the checks of the relay, the
-budgets and the model calls of the meter. No value comes from the agent, so the
-problem also shows for an agent of its own and for an agent that stopped.
+budgets, the model calls of the meter and the reads of the inbox. No value comes
+from the agent, so the problem also shows for an agent of its own and for an
+agent that stopped.
 """
 
 from __future__ import annotations
@@ -40,6 +41,11 @@ DAYS = 7
 # refusal that still stops it is not older than this.
 WAITING_AGE = timedelta(minutes=30)
 MAX_MESSAGE = 500
+# The default agent always has a long poll open, and it waits at most 30 s
+# after an error. The start of a machine and of its agent takes less than this.
+UNREAD_AGE = timedelta(minutes=5)
+# A longer time shows in hours.
+MAX_MINUTES = 120
 # The error of a refused call in ``provider_calls`` (``relay.UpstreamError``).
 _ERROR = re.compile(
     r"UpstreamError: the provider returned HTTP (\d{3})(?: in the stream)?: (.*)", re.S
@@ -52,7 +58,8 @@ _RAW = re.compile(r'"raw"' + _TEXT)
 
 @dataclass(frozen=True, slots=True)
 class Problem:
-    """``since`` is the time of the last refused call. ``until`` is the time
+    """``since`` is the time of the last refused call, or of the last read of
+    the inbox (``None``: no read since the start of the app). ``until`` is the time
     at which the problem ends with no action."""
 
     code: str
@@ -99,6 +106,35 @@ def disk_problem(*, start_failed: bool, full: bool, disk_gib: int) -> Problem | 
             " does not need, or revert the machine to an older version",
         )
     return None
+
+
+def inbox_problem(
+    waits: datetime | None,
+    ready: Sequence[datetime],
+    last_read: datetime | None,
+    now: datetime,
+) -> Problem | None:
+    """The problem of an agent that runs and does not read its inbox
+    (TASK-210.33). ``waits`` is the time since which an item waits for a read
+    (``inbox.unread_since``). ``ready`` holds the times from which the agent can
+    read: the app gives it ``UNREAD_AGE`` after each one.
+
+    The agent can be a program of the operator, so the text names no part of
+    the default agent. A healthy program can work for a long time before its next
+    read, so the text gives no cause as a fact. The UI adds the next step: it
+    depends on the place of the box."""
+    if waits is None or now - (start := max(waits, *ready)) < UNREAD_AGE:
+        return None
+    # With no read since the start of the app, only this time is sure.
+    minutes = int((now - (last_read or start)).total_seconds() // 60)
+    time = f"{minutes} minutes" if minutes < MAX_MINUTES else f"{minutes // 60} hours"
+    return Problem(
+        "inbox_not_read",
+        "The machine runs, but the agent program in it did not read its inbox for"
+        f" {time}. The program can be busy with long work, can hang, can have"
+        " stopped, or can be too old for this app.",
+        since=None if last_read is None else last_read.isoformat(),
+    )
 
 
 def refused_call(  # noqa: PLR0913, PLR0917 - what decides if a call counts

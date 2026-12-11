@@ -27,12 +27,18 @@ from test_machine_chat import Env as ChatEnv
 
 # These names are fixtures.
 from test_machine_chat import env as chat_env  # noqa: F401
-from test_machine_default_agent import _agent, _until, python  # noqa: F401
+from test_machine_default_agent import (  # noqa: F401
+    CHAT_MODEL,
+    _agent,
+    _until,
+    python,
+)
 from test_machine_models import (  # noqa: F401
     ANTHROPIC_MODEL,
     KEYS,
     Env,
     Upstream,
+    _chat_reply,
     _json,
     make_env,
 )
@@ -296,7 +302,8 @@ async def test_a_refused_model_call_shows_its_cause_until_a_call_works(
     agent = await env.machine_agent()
     chat = agent.definition.models.chat
     key = f"{chat.provider}/{chat.model}"
-    assert await _problems(env, agent.id) == {"problems": [], "waiting": 0}
+    nothing = {"problems": [], "waiting": 0, "last_read": None}
+    assert await _problems(env, agent.id) == nothing
 
     cause = 'Function tools are not "supported"; use /v1/responses'
     upstream.reply = _error(400, cause)
@@ -729,3 +736,90 @@ async def test_only_a_machine_agent_has_the_route(calls: Calls) -> None:
     other = await env.h.agent()
     response = await env.api.get(f"/api/agents/{other.id}/machine/problems")
     assert response.status == 404
+
+
+async def test_paid_work_stops_after_two_free_budgets(
+    calls: Calls,
+    python: Path,
+    tmp_path: Path,
+) -> None:
+    """TASK-238 with the real agent, channel, relay and meter: a raise of the
+    budget of all machine agents lets the work go on. Work that paid and met the
+    spent budget again starts only two more times."""
+    chat, upstream, providers = calls
+    agent = await chat.machine_agent()
+    meter, inbox = providers.meter, chat.machine.inbox
+    assert inbox is not None
+    budget, runs, done = 50.0, 0, False
+    meter.harness_budget = lambda _kind: budget
+
+    def provider(request: httpx2.Request) -> httpx2.Response:
+        nonlocal budget, runs
+        if done:
+            arguments: dict[str, Any] = {}
+            name = "end_silently"
+        else:
+            runs += 1
+            # The second call of the run does not fit.
+            budget = 0.0000001
+            arguments = {"command": "true", "summary": "Work"}
+            name = "shell"
+        function = {"name": name, "arguments": json.dumps(arguments)}
+        call = {"id": f"c{runs}", "type": "function", "function": function}
+        reply = _chat_reply()
+        reply["choices"][0] = {
+            "index": 0,
+            "message": {"role": "assistant", "content": None, "tool_calls": [call]},
+            "finish_reason": "tool_calls",
+        }
+        return _json(200, reply)
+
+    upstream.reply = provider
+    await inbox.put(agent.id, "peer", "peer", "Peer", {"text": "Work"})
+
+    async def spent() -> bool:
+        _, facts = await chat.call(agent.id, "GET", "/self")
+        return bool(facts["budget"]["spent"])
+
+    async def refused() -> bool:
+        return bool(chat.machine._refusals)
+
+    async def told() -> bool:
+        _, found = await chat.call(agent.id, "GET", "/messages")
+        return any("waits for budget" in m["text"] for m in found["messages"])
+
+    async def acked() -> bool:
+        sql = "SELECT state FROM machine_inbox WHERE kind = 'peer'"
+        row = await chat.ctx.db.run(lambda c: c.execute(sql).fetchone())
+        return bool(row[0] == "acked")
+
+    async with _agent(
+        python,
+        tmp_path,
+        tmp_path,
+        CHAT_MODEL,
+        sock=chat.sock(agent.id),
+        setup="from hagent_agent import worker\nworker.RENEW_SECONDS = 0.05",
+    ):
+        for number in (1, 2, 3):
+            await _until(refused)
+            assert runs == number
+            assert await spent()
+            # The message comes after the third run.
+            assert number == 3 or not await told()
+            chat.machine._refusals.clear()
+            budget = 50.0
+        await _until(told)
+        # The budget of all machine agents is free, and the item still waits.
+        assert not await spent()
+        assert (runs, await acked()) == (3, False)
+
+        # The operator changes the budget of the agent.
+        done = True
+        definition = agent.definition
+        changed = definition.model_copy(
+            update={"budget": definition.budget.model_copy(update={"daily_usd": 9.0})}
+        )
+        await chat.h.agents.update(agent.id, changed)
+        await _until(acked)
+    assert runs == 3
