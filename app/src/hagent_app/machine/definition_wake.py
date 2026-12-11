@@ -44,6 +44,14 @@ WAKE_FIELDS = (
 )
 
 
+def compared_version(conn: sqlite3.Connection, agent_id: str) -> int:
+    """The mark of the agent. Without a mark: the first version."""
+    row = conn.execute(
+        "SELECT version FROM machine_wake_marks WHERE agent_id = ?", (agent_id,)
+    ).fetchone()
+    return 1 if row is None else int(row["version"])
+
+
 def changed_fields(
     conn: sqlite3.Connection,
     agent_id: str,
@@ -84,10 +92,7 @@ def put_wake(
     full inbox raises ``InboxError`` and keeps the mark: the next call tries
     again."""
     with transaction(conn):
-        row = conn.execute(
-            "SELECT version FROM machine_wake_marks WHERE agent_id = ?", (agent_id,)
-        ).fetchone()
-        mark = 1 if row is None else int(row["version"])
+        mark = compared_version(conn, agent_id)
         if version <= mark:
             return False
         changed = changed_fields(conn, agent_id, mark, version, requests=False)

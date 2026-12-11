@@ -2531,6 +2531,8 @@ add to them:
   - The app compares each definition version since the last one that has a
     version of the machine. So a new brief and then a new budget in a short time
     still make one version and one wake. The wake names only the brief.
+  - The app deletes the record of an old version after some time. When no
+    record is left, the app compares from the mark of the wake (below).
   - **An agent that stopped for its budget goes on.** Its items wait in the
     agent or in the inbox. The default agent reads `GET /self` every 30 s. When
     `daily_usd` is another value, the waiting items run. They need no wake, and
@@ -4171,8 +4173,8 @@ version of the definition.
   meter. One read of the cost records gives all of them.
 - **Sub-agents.** The numbers include the sub-agents, because their spend counts
   for the budget of the agent. The Report tab shows the agent alone. For an
-  agent that has or had sub-agents, the panel and the Report tab each have one
-  line about this.
+  agent that has a sub-agent, or a deleted one with a call in the last 7 days,
+  the panel and the Report tab each have one line about this.
 - **Sources.** One row for each model of the agent itself. The other cost
   records are the sub-agents and the embeddings, and each has a row. So no row
   "other" is necessary, and the rows add up to the spend. The HA calls have a

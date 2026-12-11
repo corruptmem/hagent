@@ -1101,7 +1101,13 @@ async def test_a_change_of_the_budget_alone_makes_no_version_and_no_wake(
     assert len(_snaps(env, agent.id)) == 1
     assert await _wakes(env, agent.id) == [(4, ["operator_instructions"])]
     assert budget() == 4.0
-    # The version of the brief is there: the next budget makes none.
+    # The version of the brief is there: the next budget makes none. Nor does
+    # it without the record, which goes away some time after the version.
+    await env.h.db.run(
+        lambda c: c.execute(
+            "DELETE FROM machine_versions WHERE agent_id = ?", (agent.id,)
+        )
+    )
     data["budget"]["daily_usd"] = 5.0
     await env.h.agents.update(agent.id, AgentDefinition.from_json(json.dumps(data)))
     await _settled(env, agent, 5)

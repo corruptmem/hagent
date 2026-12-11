@@ -42,7 +42,11 @@ from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any, Literal
 
 from hagent_app.machine.allowlist import SNAPSHOT_NAME
-from hagent_app.machine.definition_wake import BUDGET, changed_fields
+from hagent_app.machine.definition_wake import (
+    BUDGET,
+    changed_fields,
+    compared_version,
+)
 from hagent_app.storage.database import transaction
 
 if TYPE_CHECKING:
@@ -604,7 +608,12 @@ class MachineVersions:
         def due(conn: sqlite3.Connection) -> bool:
             # Each version since the last save counts: a brief and then a
             # budget in a short time still give a version of the machine.
-            last = _last_definition(conn, agent_id) or 1
+            last = _last_definition(conn, agent_id)
+            if last is None:
+                # No save yet, or the record of an old one is gone. The mark of
+                # the wake can already be at this version.
+                mark = compared_version(conn, agent_id)
+                last = max(1, min(mark, definition_version - 1))
             return definition_version > last and (
                 changed_fields(conn, agent_id, last, definition_version) != {BUDGET}
             )

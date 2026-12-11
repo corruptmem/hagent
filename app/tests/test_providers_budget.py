@@ -771,6 +771,32 @@ async def test_the_sources_add_up_to_the_spend_and_to_the_report(
         assert [d["day"] for d in report["by_day"]] == [data["day"]]
 
 
+async def test_a_deleted_sub_agent_counts_while_the_week_has_its_spend(
+    providers_env: StartEnv,
+) -> None:
+    clock = Clock()
+    env = await providers_env(clock=clock, agent_daily_budget_usd=5.0)
+    parent, gone = "a" * 32, "b" * 32
+
+    def agents(conn: sqlite3.Connection) -> None:
+        _agent_row(conn, parent, None)
+        _agent_row(conn, gone, parent)
+
+    def delete(conn: sqlite3.Connection) -> None:
+        with conn:
+            conn.execute(
+                "UPDATE agents SET deleted_at = '2026-01-01' WHERE id = ?", (gone,)
+            )
+
+    await env.db.run(agents)
+    assert (await _week(env, parent))["sub_agents"] is True
+    await _call(env.component.meter, _spec(gone), 1_000_000)
+    await env.db.run(delete)
+    assert (await _week(env, parent))["sub_agents"] is True
+    clock.now += timedelta(days=7)
+    assert (await _week(env, parent))["sub_agents"] is False
+
+
 async def test_the_days_of_the_week_have_the_border_of_the_budget(
     providers_env: StartEnv,
 ) -> None:

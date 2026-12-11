@@ -8148,7 +8148,8 @@ panel of a machine agent shows them.
 - A source with no call has no entry.
 - The cost report ("Cost") counts the calls of one agent without its
   sub-agents. So both agree for an agent with no sub-agent.
-- `sub_agents` is true when the agent has or had a sub-agent. The panel and the
+- `sub_agents` is true when the agent has a sub-agent, or when a deleted one
+  made a call on one of these days. The panel and the
   Report tab then tell which of them counts the sub-agents.
 - An unknown or deleted agent gives 404 `agent_not_found`.
 

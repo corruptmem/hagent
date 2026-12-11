@@ -62,7 +62,7 @@ export interface UsageWeek {
   days: { day: string; calls: number; cost_usd: number }[];
   /** What made the spend of today. */
   sources: SpendSource[];
-  /** The agent has or had sub-agents. The numbers hold their spend. */
+  /** The agent has a sub-agent, or a deleted one has spend in the numbers. */
   sub_agents: boolean;
 }
 

@@ -542,10 +542,13 @@ class Meter:
                     for calls, cost in (by_day.get(d, (0, 0)),)
                 ],
                 "sources": _sources(conn, agent_id, days[-1], start.isoformat()),
-                # A deleted one counts: its spend is in the numbers.
+                # A deleted one counts while its spend is in the numbers.
                 "sub_agents": conn.execute(
-                    "SELECT 1 FROM agents WHERE parent_agent_id = ? LIMIT 1",
-                    (agent_id,),
+                    "SELECT 1 FROM agents WHERE parent_agent_id = ?"  # noqa: S608 - fixed clauses
+                    " AND deleted_at IS NULL UNION ALL"
+                    " SELECT 1 FROM provider_calls WHERE budget_day BETWEEN ? AND ?"
+                    f" AND agent_id != ? AND {_SUBTREE} LIMIT 1",
+                    (agent_id, days[0], days[-1], agent_id, agent_id),
                 ).fetchone()
                 is not None,
             }
