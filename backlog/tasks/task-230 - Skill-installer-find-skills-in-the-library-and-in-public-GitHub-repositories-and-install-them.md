@@ -3,11 +3,11 @@ id: TASK-230
 title: >-
   Skill installer: find skills in the library and in public GitHub repositories,
   and install them
-status: In Progress
+status: Done
 assignee:
   - '@claude'
 created_date: '2026-12-10 02:50'
-updated_date: '2026-12-11 13:59'
+updated_date: '2026-12-11 14:22'
 labels:
   - app
   - frontend
@@ -63,4 +63,12 @@ Fix round after the independent review. The branch has main.
 - An agent can copy an installed skill into its private skills. The design and the decision record name this limit.
 
 2026-12-11 lead: one independent security review: no blocker, 4 important and 14 minor findings. One fix round (c8310b37, 84222fd5) fixed them. Decision on M8: a private skill can hold any text, also a copy of an installed skill; the decision record says this.
+
+Live test on the VM with the real GitHub: 6 results for 'pdf' in 2 s, the URL of the Raw button finds its skill, and the preview shows the commit, the size and the files. No skill was installed there.
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Settings, Code, Skills has a finder for the skills of the library and of public GitHub repositories. The operator reads the text of a skill before the install, and the app installs the commit of the preview. One independent security review and one fix round. Full check PASS (b026f6c9). Released on the VM on 2026-12-11.
+<!-- SECTION:FINAL_SUMMARY:END -->
