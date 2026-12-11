@@ -180,6 +180,24 @@ describe("top bar", () => {
     ).toBeInTheDocument();
   });
 
+  it.each([
+    ["/agents", "Home"],
+    ["/health", "Health"],
+    ["/agents/new", "New agent"],
+    ["/settings/general/appearance", "Settings"],
+  ])("shows only the logo at the left on %s (TASK-231.10)", async (path) => {
+    chatApi();
+    renderApp(path);
+    const logo = await screen.findByRole("link", {
+      name: "hagent: all agents",
+    });
+    const bar = logo.closest<HTMLElement>(".topbar");
+    if (!bar) throw new Error("no top bar");
+    expect(within(bar).queryByRole("button", { name: /Agents/ })).toBeNull();
+    expect(bar.querySelector(".agent-menu")).toBeNull();
+    expect(within(bar).queryByRole("navigation", { name: "Agent" })).toBeNull();
+  });
+
   it("opens the chat for the agent root and redirects removed tabs", async () => {
     chatApi();
     const { router } = renderApp(`/agents/${AGENT_ID}/goal`);

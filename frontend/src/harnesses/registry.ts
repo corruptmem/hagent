@@ -48,6 +48,12 @@ type ScreenLoader = () => Promise<{
   default: ComponentType<HarnessScreenProps>;
 }>;
 
+/** The panel of each tab of the top bar (`tabPanels`). */
+export interface TabPanels {
+  code: string;
+  report: string;
+}
+
 /** The UI parts that a harness gives. */
 export interface HarnessUi {
   /**
@@ -71,6 +77,12 @@ export interface HarnessUi {
   topBar?: ScreenLoader;
   /** The import of a card of the Report tab (TASK-210.9). */
   report?: ScreenLoader;
+  /**
+   * The chat panels that take the place of the Code and Report tabs
+   * (TASK-231.10), by the `?view=` name. A harness with this field shows
+   * no tab strip. The routes of the tabs open the chat with the panel.
+   */
+  tabPanels?: TabPanels;
   /** The import of the card of the harness on the System health page
    * (TASK-210.32). It shows nothing while the harness does not run. */
   health?: () => Promise<{ default: ComponentType }>;
@@ -141,6 +153,13 @@ export function topBarPart(
   kind: AgentKind | undefined,
 ): LazyExoticComponent<ComponentType<HarnessScreenProps>> | undefined {
   return kind === undefined ? undefined : entries.get(kind)?.topBar;
+}
+
+/** The chat panels that replace the tabs of `kind`, or undefined. */
+export function tabPanelsOf(
+  kind: AgentKind | undefined,
+): TabPanels | undefined {
+  return kind === undefined ? undefined : entries.get(kind)?.ui.tabPanels;
 }
 
 /** The card of the harness of `kind` in the Report tab, or undefined. */

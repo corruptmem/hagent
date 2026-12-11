@@ -26,7 +26,7 @@ import type {
 } from "../../src/api/machineState";
 import type { Pin } from "../../src/api/pins";
 import type { UsageWeek } from "../../src/api/usage";
-import type { MachineVersions } from "../../src/harnesses/machine/MachineScreen";
+import type { MachineVersions } from "../../src/harnesses/machine/MachineVersions";
 import { MACHINE } from "./agents";
 import { DAY, HOUR, MINUTE, ago, hexId } from "./util";
 
@@ -965,6 +965,40 @@ export function machineAnswer(
       return machineState();
     case "states":
       return { items: STATES.slice(0, Number(query.get("limit") ?? 50)) };
+    case "egress":
+      // The web requests of the /report panel (TASK-231.10).
+      return {
+        items: [
+          {
+            id: 2,
+            at: "2026-11-30T10:20:00+00:00",
+            result: "allowed",
+            host: "api.example.org",
+            port: 443,
+            sent: 2048,
+            received: 18_432,
+            count: 3,
+          },
+          {
+            id: 1,
+            at: "2026-11-30T09:10:00+00:00",
+            result: "not_listed",
+            host: "tracker.example.net",
+            port: 443,
+            sent: 0,
+            received: 0,
+            count: 1,
+          },
+        ].filter((r) =>
+          query.get("refused") === "true"
+            ? r.result !== "allowed"
+            : query.get("refused") === "false"
+              ? r.result === "allowed"
+              : true,
+        ),
+        used_bytes: 20_480,
+        limit_bytes: 50_000_000,
+      };
     case "logs":
       return machineLog(query);
     case "fs":

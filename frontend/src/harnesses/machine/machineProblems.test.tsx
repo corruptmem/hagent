@@ -93,20 +93,18 @@ describe("the problems of a machine agent (TASK-210.36)", () => {
     expect(box.getByText("2 inbox items wait.")).toBeVisible();
   });
 
-  it.each([
-    ["chat", true],
-    ["code", false],
-  ])("gives a next step that works in the %s tab", async (tab, commands) => {
+  it("gives a next step with the commands of the chat", async () => {
     const problem = { code: "inbox_not_read", message: "It can hang." };
     machineApp({
       problems: [{ ...problem, since: null, until: null }],
       waiting: 1,
     });
-    renderApp(`/agents/${AGENT_ID}/${tab}`);
+    renderApp(`/agents/${AGENT_ID}/chat`);
     const step = await screen.findByText(/^Next step: look at /);
     const text = step.textContent;
-    expect(text.includes("/logs")).toBe(commands);
-    expect(text.includes("/status")).toBe(commands);
+    expect(text).toContain("/logs");
+    expect(text).toContain("/status");
+    expect(text).toContain("/versions");
     expect(text.indexOf("logs")).toBeLessThan(text.indexOf("restart"));
   });
 

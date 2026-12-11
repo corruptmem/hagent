@@ -1735,7 +1735,7 @@ export const BUDGET_TEXT = {
 
 /** The toggletips of the /budget panel of a machine agent (TASK-231.9). */
 export const MACHINE_BUDGET_TEXT = {
-  week: "The agent with its sub-agents. The Report tab shows the agent alone.",
+  week: "The agent with its sub-agents. /report shows the agent alone.",
   daily:
     "The budget of this agent for each local day, in USD. An empty field gives the default budget of the settings.",
 } as const;

@@ -702,6 +702,11 @@ main.main-chat {
     grid-row: 1;
   }
 
+  /* The place of the tabs on a page with no tabs: no second row. */
+  .topbar > span:empty {
+    display: none;
+  }
+
   .agent-tabs {
     grid-column: 1 / -1;
     grid-row: 2;
@@ -4748,6 +4753,12 @@ a.agent-name:hover {
     row-gap: var(--hg-space-3);
   }
 
+  /* A short chip ("All", "ok") is also a touch target. */
+  .filter-chips .filter-chip {
+    min-width: 44px;
+    justify-content: center;
+  }
+
   .chip button {
     min-height: 44px;
   }
@@ -5031,9 +5042,43 @@ main.main-chat .chat-thread {
 .machine-screen {
   display: grid;
   /* minmax(0, 1fr): the column does not grow to the min-content width of
-   * the versions table, so the table scrolls inside its .table-wrap. */
+   * its content. */
   grid-template-columns: minmax(0, 1fr);
   gap: var(--hg-space-4);
+}
+
+/* The versions of the machine (TASK-231.10): one row for each version. On a
+ * narrow panel the actions wrap below the text. */
+.machine-version-list {
+  margin: var(--hg-space-3) 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.machine-version {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--hg-space-2) var(--hg-space-3);
+  padding: var(--hg-space-3) 0;
+  border-top: var(--hg-card-border);
+}
+
+.machine-version-main {
+  display: flex;
+  flex: 1 1 220px;
+  flex-direction: column;
+  gap: var(--hg-space-1);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.machine-version-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--hg-space-2);
 }
 
 .machine-model .model-list {
@@ -5321,6 +5366,12 @@ main.main-chat .chat-thread {
   .chip-toggle,
   .menu-item.small {
     min-height: 44px;
+  }
+
+  /* A short choice ("All") is also 44 px wide. */
+  .segmented button {
+    min-width: 44px;
+    justify-content: center;
   }
 
   .agent-tabs {

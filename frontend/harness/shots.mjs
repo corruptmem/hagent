@@ -216,9 +216,9 @@ const SCREENS = [
     `agents/${MACHINE}/chat`,
     (page) => page.getByRole("button", { name: "Commands" }).click(),
   ],
-  ["machine-code", `agents/${MACHINE}/code`],
   ...[
     "files",
+    "versions",
     "status",
     "trace",
     "skills",
@@ -227,6 +227,7 @@ const SCREENS = [
     "outputs",
     "brief",
     "budget",
+    "report",
     "logs",
     "inbox",
     "pins",
@@ -256,7 +257,12 @@ const SCREENS = [
     "machine-panel-budget-all",
     `agents/${MACHINE}/chat?view=budget&fault=budget`,
   ],
-  ["report-sub-agents", `agents/${MACHINE}/report`],
+  [
+    "machine-panel-report-runs",
+    `agents/${MACHINE}/chat?view=report`,
+    (page) => page.locator("#report-runs").scrollIntoViewIfNeeded(),
+  ],
+  ["report-sub-agents", `agents/${MACHINE}/chat?view=report`],
   [
     "machine-panel-budget-low",
     `agents/${MACHINE}/chat?view=budget`,

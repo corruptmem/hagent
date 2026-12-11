@@ -1,0 +1,3 @@
+- UI: the machine agent screen has no "Chat · Code · Report" tab strip. The new `/versions` panel shows the chat model and the versions of the machine with Revert, Export and Delete. The new `/report` panel shows the report of the agent; a run there opens its full trace page. The old addresses of the Code and Report tabs open these panels (TASK-231.10).
+- UI: a page that is not an agent page (Home, Health, New agent, Settings) shows only the logo at the left of the top bar, with no "Agents" menu (TASK-231.10).
+- UI: at phone width a short filter chip or segmented choice ("All", "ok") is at least 44 px wide (TASK-231.10).

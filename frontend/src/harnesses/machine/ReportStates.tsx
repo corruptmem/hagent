@@ -1,4 +1,4 @@
-/** The machine part of the Report tab (TASK-210.9, TASK-210.39). */
+/** The machine part of the /report panel (TASK-210.9, TASK-210.39). */
 import type { HarnessScreenProps } from "../registry";
 import { StateRecords } from "./StateRecords";
 import { WebRequests } from "./WebRequests";

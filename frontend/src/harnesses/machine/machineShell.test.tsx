@@ -140,6 +140,7 @@ const composer = () => screen.findByRole("textbox", { name: "Message" });
 
 const NAMES = [
   "files",
+  "versions",
   "status",
   "trace",
   "skills",
@@ -148,6 +149,7 @@ const NAMES = [
   "outputs",
   "brief",
   "budget",
+  "report",
   "logs",
   "inbox",
   "pins",
@@ -183,7 +185,7 @@ describe("the slash list (TASK-210.22)", () => {
     app();
     renderApp(`/agents/${AGENT_ID}/chat`);
     const box = await composer();
-    await userEvent.type(box, "/{ArrowDown}{ArrowDown}{Enter}");
+    await userEvent.type(box, "/{ArrowDown}{ArrowDown}{ArrowDown}{Enter}");
     expect(
       await screen.findByRole("complementary", { name: "Trace" }),
     ).toBeVisible();
