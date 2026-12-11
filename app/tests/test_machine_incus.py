@@ -1501,6 +1501,13 @@ async def test_a_stop_during_a_download_ends_both(live: Live) -> None:
                     pass
         assert files.places() == 0
         assert await live.machines.state(AGENT) == "stopped"
+        # Incus still holds the machine: its first start fails. The app starts
+        # it again, and not without ``/hagent``.
+        result = await live.machines.start(AGENT)
+        await _wait_running(live)
+        assert result.started
+        devices = (await live.incus.instance(live.machine.name))["devices"]
+        assert META_DEVICE in devices
     finally:
         await live.machines.start(AGENT)
         await _wait_running(live)

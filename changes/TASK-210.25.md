@@ -9,3 +9,5 @@
 - A revert tells the agent about the new version also when its machine is off.
   The agent reads the message at its next start, and the app forwards its ports
   again (TASK-210.25).
+- A machine starts again directly after a stop that cut a file download. It also
+  keeps its `/hagent` folder: before, it could start without it (TASK-210.25).

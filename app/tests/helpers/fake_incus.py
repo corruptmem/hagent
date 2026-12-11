@@ -81,6 +81,13 @@ class FakeIncus:
     # own "stop" operation cleans up (seen on the VM, TASK-210.21).
     busy_after_failed_start: int = 0
     _busy: int = 0
+    # The number of starts that fail for a short time, as after a stop that cut
+    # an SFTP session. After each one, Incus says for ``false_running`` starts
+    # that the machine runs, and it has no state (seen on the VM, TASK-210.25).
+    failing_starts: int = 0
+    false_running: int = 0
+    _false_running: int = 0
+    start_requests: int = 0
     # The number of restores that fail with "In use".
     restores_in_use: int = 0
     # TASK-210.9, TASK-210.24, TASK-210.25. Incus sends its own events for the
@@ -400,12 +407,12 @@ def _app(fake: FakeIncus) -> web.Application:  # noqa: PLR0915 - one fake API
         found = find(request)
         if found is None:
             return _error(404, "Instance not found")
-        if fake.invalid_pid:
+        if fake.invalid_pid or fake._false_running > 0:
             return _error(500, "Invalid PID '-1'")
         live = fake.live.get(request.match_info["name"], {})
         return _sync({**live, "status": found["status"]})
 
-    async def put_state(  # noqa: PLR0911 - one return for each fault
+    async def put_state(  # noqa: PLR0911, PLR0912 - one return for each fault
         request: web.Request,
     ) -> web.Response:
         found = find(request)
@@ -417,6 +424,14 @@ def _app(fake: FakeIncus) -> web.Application:  # noqa: PLR0915 - one fake API
                 return busy
             if found["status"] == "Running":
                 return op(ok=False, err="The instance is already running")
+            fake.start_requests += 1
+            if fake._false_running > 0:
+                fake._false_running -= 1
+                return op(ok=False, err="The instance is already running")
+            if fake.failing_starts > 0:
+                fake.failing_starts -= 1
+                fake._false_running = fake.false_running
+                return op(ok=False, err="Failed to run: forkstart: exit status 1")
             if fake.blocked_devices & set(found["devices"]):
                 fake._busy = fake.busy_after_failed_start
                 return op(ok=False, err="Failed to run: forkstart: exit status 1")

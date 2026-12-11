@@ -484,7 +484,12 @@ skills and the trigger data are text that the agent gets in any case.
   not stop the machine:
   - When Incus refuses to add the device to a machine that runs, the app
     logs the error. The machine runs on without `/hagent`.
-  - When a start with the device fails, the app removes the device and
+  - When a start with the device fails, the app waits 1 s and starts the
+    machine again. A stop that cuts a file read leaves the machine busy in
+    Incus for a moment. The next start then fails, and it works after this
+    wait. Until then, Incus can say that the machine runs although it is
+    off. So the app reads the state before it believes this answer.
+  - When the second start fails too, the app removes the device and
     starts the machine once more. When this start works, the app logs an
     error that names `/hagent` and the cause. When it fails too, the app
     adds the device again and gives the first error.

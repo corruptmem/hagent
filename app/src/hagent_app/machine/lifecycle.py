@@ -383,9 +383,13 @@ class Machines:
         Incus can refuse the start: the root disk then gets the reserve, and
         the start runs once more. That fails when root in the machine filled
         the reserve too, or when less than 16 KiB are free
-        (``start_disk_full``). A start that fails for another reason runs
-        once more without ``/hagent``: root in the machine can put a file
-        there that the mount cannot use."""
+        (``start_disk_full``).
+
+        A start that fails for another reason runs once more when Incus is
+        idle: after a stop that cut an SFTP session, Incus still holds the
+        machine and the first start fails (seen on the VM). When it fails again,
+        it runs without ``/hagent``: root in the machine can put a file there
+        that the mount cannot use."""
         paths = self.paths(agent_id)
         async with self._lock(paths.machine):
             # A disk device with no source stops the start.
@@ -401,17 +405,50 @@ class Machines:
                 timeout = err.status == HTTPStatus.GATEWAY_TIMEOUT
                 if err.not_found or err.disk_full or timeout:
                     raise
+                _LOG.warning(
+                    "machine %s did not start: %s; trying again", paths.machine, err
+                )
+                try:
+                    return await self._start_when_idle(agent_id, paths)
+                except IncusError as again:
+                    if again.disk_full:
+                        self.start_disk_full.add(agent_id)
+                        raise
+                    if again.status == HTTPStatus.GATEWAY_TIMEOUT:
+                        raise
+                    if again.busy:
+                        raise err from again
                 result = await self._start_without_metadata(agent_id, paths, err)
                 if result is None:
                     raise
                 return result
+
+    async def _start_when_idle(self, agent_id: str, paths: MachinePaths) -> StartResult:
+        """Start again after a failed start. Incus first cleans up for about
+        1 s, and its answers in that time are not reliable."""
+        await asyncio.sleep(2 * BUSY_WAIT_SECONDS)
+        return await _when_idle(lambda: self._start(agent_id, paths))
+
+    async def _runs(self, name: str) -> bool:
+        try:
+            state = await self._incus.state(name)
+        except IncusError:
+            return False
+        return state.get("status") in {"Running", "Frozen"}
 
     async def _start(self, agent_id: str, paths: MachinePaths) -> StartResult:
         try:
             await self._incus.set_state(paths.machine, "start", paths)
         except IncusError as err:
             if _already(err, "running"):
-                return StartResult(started=False)
+                if await self._runs(paths.machine):
+                    return StartResult(started=False)
+                # Directly after a failed start, Incus says this about a machine
+                # that is off.
+                raise IncusError(
+                    HTTPStatus.CONFLICT,
+                    "Instance is busy: Incus says that it runs, but it has no state",
+                ) from err
             if not err.disk_full:
                 raise
             _LOG.warning(
