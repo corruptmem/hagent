@@ -9,6 +9,8 @@ registerHarnessUi("machine", {
   chatView: () => import("./MachineChat"),
   // The count of the open pins (TASK-210.22).
   topBar: () => import("./PinsButton"),
+  // The quota state of the machine pool (TASK-210.32).
+  health: () => import("./PoolHealth"),
   // The versions, the revert and /mnt/broken (TASK-210.7).
   screens: { machine: () => import("./MachineScreen") },
 });

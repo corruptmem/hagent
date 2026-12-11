@@ -1,5 +1,5 @@
-"""The problems that stop the model calls of a machine agent (TASK-210.36,
-design-machine section 18.8).
+"""The problems that stop the work of a machine agent (TASK-210.36,
+TASK-210.38, design-machine section 18.8).
 
 A **problem** is a cause that stays until the operator or a new budget day
 ends it. The items of the inbox then wait, and the agent posts nothing about
@@ -21,6 +21,7 @@ from dataclasses import asdict, dataclass
 from datetime import date, datetime, timedelta
 from typing import Any
 
+from hagent_app.machine.pool import SERVICE
 from hagent_app.providers.errors import IN_FLIGHT_REASON, QUOTA_CODES
 from hagent_app.providers.meter import SpentBudget
 
@@ -77,6 +78,27 @@ def budget_problems(spent: Sequence[SpentBudget]) -> list[Problem]:
 
 
 _OWNER = {"installation": "all machine agents"}
+
+
+def disk_problem(*, start_failed: bool, full: bool, disk_gib: int) -> Problem | None:
+    """The problem of a machine with a full disk. ``start_failed``: the last
+    start failed for it. The app could not repair the machine then. ``full``:
+    the machine has no free space now."""
+    if start_failed:
+        return Problem(
+            "disk_start_failed",
+            f"The machine does not start: its disk of {disk_gib} GiB is full, and"
+            " Incus cannot write its own files there. Next step: start"
+            f" {SERVICE} on the host, then send a message to the agent",
+        )
+    if full:
+        return Problem(
+            "disk_full",
+            f"The disk of the machine is full (limit {disk_gib} GiB), so the agent"
+            " cannot save files. Next step: tell the agent to remove files that it"
+            " does not need, or revert the machine to an older version",
+        )
+    return None
 
 
 def refused_call(  # noqa: PLR0913, PLR0917 - what decides if a call counts

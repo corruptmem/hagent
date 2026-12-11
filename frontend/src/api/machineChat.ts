@@ -338,7 +338,18 @@ export const machineChatApi = {
     ),
 };
 
+/** `GET api/machine/pool` (TASK-210.32). */
+export interface MachinePool {
+  /** False while the machine harness does not run. */
+  available: boolean;
+  problems: { code: string; message: string }[];
+}
+
+export const getMachinePool = () =>
+  request<MachinePool>("GET", "api/machine/pool");
+
 export const machineChatKeys = {
+  pool: ["machine-pool"] as const,
   all: ["machine-chat"] as const,
   agent: (agentId: string) => ["machine-chat", agentId] as const,
   /** Below the key of the agent: a `machine_chat` event reloads them. */
