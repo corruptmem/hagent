@@ -103,9 +103,11 @@ run = "spikes/task-21/smoke.sh"
 # One lock of scripts/heavy covers all the tests of the check, so that the
 # four test suites run at the same time. With a lock for each suite they
 # would run one after the other, and the small ones use one CPU only
-# (TASK-236, docs/tooling.md). The type checks take their own lock.
+# (TASK-236, docs/tooling.md). The type checks take their own lock. With
+# `raw`, a failed check returns only when its other parts have stopped.
 [tasks.check]
 description = "Run every check that CI and pre-commit run"
+raw = true
 run = "{{config_root}}/scripts/heavy mise run check-parts"
 
 [tasks.check-parts]

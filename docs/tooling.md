@@ -133,10 +133,19 @@ Caches and isolation:
 
 The import of the app takes 3.3 s of CPU time, and `anthropic` takes 1.1 s of
 it. `pydantic_ai` and `pydantic_ai_harness` do not load `anthropic` or
-`openai`; only the app does. A later import does not help: the start of the
-providers component builds the model catalogue, and the catalogue loads
-`anthropic`. The helper processes of the app (for example the template
-worker) load neither package.
+`openai`; only the app does. So a later import is possible, and it would make
+the start of the app about 1.1 s shorter. The import in a thread stops the
+event loop for at most 54 ms at a time.
+
+The app keeps the import at its start, for these reasons:
+
+- The check gains almost nothing. Only 4 processes of the suite import the
+  whole app for a process test, so the gain is below 10 s of 1,186 s. With an import in a thread
+  at each start, these processes do the same work, and the gain is 0.
+- The first model call or the first view of the model catalogue would wait
+  for the import, or the app needs the thread and code that waits for it.
+- Six modules of `providers/` and `pipeline/` use the classes of these
+  packages as base classes or in their signatures.
 
 ## How to find a slow test
 

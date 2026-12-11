@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-11 01:33'
-updated_date: '2026-12-11 07:05'
+updated_date: '2026-12-11 07:18'
 labels:
   - tests
 dependencies: []
@@ -68,4 +68,6 @@ What changed: one lock for all the tests of the check, so that the four pytest s
 Tests that failed under load: test_the_old_vectors_stay_while_an_agent_has_no_budget set the budget after the component started. test_the_step_budget_bounds_the_turn_result_check had a limit of 5 s and took 5.4 s. Both are fixed. No test was removed.
 
 A later import of anthropic is not in the branch: the model catalogue loads it at each start of the app. The report is build-236b-report.md.
+
+Correction: the model catalogue does not load anthropic at the start of the app. A test with a real app process showed this. A later import would make the start of the app about 1.1 s shorter. It is still not in the branch: only 3 processes of the suite start the whole app, so the check gains less than 5 s of CPU time, and six modules need a change.
 <!-- SECTION:NOTES:END -->
