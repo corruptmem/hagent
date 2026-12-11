@@ -171,7 +171,6 @@ async def box(tmp_path: Path) -> AsyncIterator[Box]:
         try:
             yield found
         finally:
-            await found.versions.close()
             await found.machines._incus.close()
             await db.close()
 
@@ -329,7 +328,6 @@ async def test_retention_keeps_the_newest_and_drops_old_versions(
             await b.versions.tick([AGENT])
             assert mounted not in b.snaps()
         finally:
-            await b.versions.close()
             await b.machines._incus.close()
             await db.close()
 
@@ -371,7 +369,6 @@ async def test_the_cap_drops_scheduled_versions_then_agent_versions(
             broken = await b.versions.save(AGENT, "before_revert")
             assert broken.id in b.snaps()
         finally:
-            await b.versions.close()
             await b.machines._incus.close()
             await db.close()
 
@@ -468,8 +465,8 @@ async def test_a_revert_of_an_agent_that_is_off_does_not_start_it(
     result = await box.versions.revert(AGENT, target.id, mount_broken=False)
     assert not result.started
     assert box.fake.instances[box.name]["status"] == "Stopped"
-    await asyncio.sleep(0.05)
-    assert box.wakes == []
+    # The item is there at the revert: the agent finds it at its next start.
+    assert [e["version"] for _, e in box.wakes] == [target.id]
 
 
 async def test_a_revert_to_an_unknown_version_changes_nothing(box: Box) -> None:
@@ -860,7 +857,6 @@ async def test_the_cap_never_removes_the_newest_scheduled_or_agent_version(
             assert {s_new, a_new} <= left
             assert left.isdisjoint({s_old, a_old})
         finally:
-            await b.versions.close()
             await b.machines._incus.close()
             await db.close()
 

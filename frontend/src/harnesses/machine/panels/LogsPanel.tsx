@@ -170,7 +170,7 @@ export default function LogsPanel({ agentId }: PanelProps) {
     <div className="machine-log">
       <div className="machine-log-bar">
         <div role="group" aria-label="Source" className="machine-log-sources">
-          {[null, "agent", ...sources, "system"].map((s) => (
+          {[null, "agent", "system", ...sources].map((s) => (
             <button
               key={s ?? ""}
               type="button"

@@ -4019,10 +4019,12 @@ deletes versions.
 The body is optional (default `false`). The app saves the current state
 as the broken version, stops the machine, restores the version (newer
 versions stay), mounts the broken version read-only at `/mnt/broken`
-when `mount_broken` is true, and starts the machine when the agent is
-on. Then it puts a `wake` item with the cause `revert` and the
-`reverted` event into the inbox of the agent (TASK-210.16,
-`design-machine.md` section 11.1). The answer:
+when `mount_broken` is true, and puts a `wake` item with the cause
+`revert` and the `reverted` event into the inbox of the agent
+(TASK-210.16, `design-machine.md` section 11.1). Then it starts the
+machine, when the agent is on and the operator did not stop the machine.
+Else `started` is false, and the agent finds the item at its next start.
+The answer:
 
 ```json
 {"version": "agent-20261209t120000z-a1b2c3",
@@ -4169,7 +4171,7 @@ good for 1.5 seconds.
  "processes": {"items": [{"pid": 212, "command": "python -m hagent_agent",
                           "cpu": 0.08, "memory": 148897792}],
                "count": 1, "more": false},
- "enabled": true, "held": false, "failed": null,
+ "enabled": true, "fault": false, "held": false, "failed": null,
  "ports": [{"name": "views", "mode": "mcp", "port": 8811, "listening": true}],
  "sub_agents": [{"id": "…", "name": "Log reader", "enabled": true,
                  "cost_today_usd": 0.0012}]}
@@ -4188,8 +4190,14 @@ good for 1.5 seconds.
   process is in brackets.
 - `listening` of a port tells that a program listens there on 127.0.0.1. It is
   `null` when the app does not know.
-- `held` is true when the operator stopped the machine. `failed` is the last
-  step of the operator that failed: `stop`, `start`, `restart` or `null`.
+- `held` is true when the operator stopped the machine. It stays true when the
+  stop failed or when a program on the host starts the machine, so `state` can be
+  `running`.
+- `failed` is the last step that failed: `stop`, `start`, `restart` or `null`. A
+  start of the app counts too. It is `null` again when the machine reaches the
+  state of that step.
+- `fault` is true when the machine is off after a crash or after a start that
+  failed. The status sensor then shows `error`.
 
 `POST api/agents/{id}/machine/state` with `{"action": "stop"}`, `"start"` or
 `"restart"` starts the step and returns 202 with the action. The step goes on
@@ -4199,7 +4207,8 @@ after the answer. `state` shows it, and a `machine_chat` event with the action
 - A stop holds the machine: the app does not start it again, also after a
   restart of the app. The inbox items wait. A start or a restart ends the hold.
 - 409 `busy`: a version, a revert, an update or another step of this machine
-  runs, and it did not end in 5 seconds. 409 `agent_off`: the agent is off.
+  runs, and it did not end in 5 seconds. A second request gets it at once while
+  the first one runs or waits. 409 `agent_off`: the agent is off.
 
 `GET api/agents/{id}/machine/states?limit=<1 to 200>&before=<id>` returns the
 state records, the newest first:

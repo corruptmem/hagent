@@ -581,7 +581,7 @@ time `large` changes. The first read after a start always sends a
 | Type | When | Fields |
 |---|---|---|
 | `hello` | Once, after the upgrade. | See above. |
-| `agent` | An agent is created or changed, an invocation starts or ends, a managed output or a declared input of the agent changes, or the periodic refresh runs (every 300 seconds by default). Revision 10: one more message can follow the end of an invocation, at most 10 seconds later, with fresh durations (see below). | `agent`: the agent snapshot. |
+| `agent` | An agent is created or changed, an invocation starts or ends, a managed output or a declared input of the agent changes, the status of a machine agent gets a new value (a chat event alone sends nothing), or the periodic refresh runs (every 300 seconds by default). Revision 10: one more message can follow the end of an invocation, at most 10 seconds later, with fresh durations (see below). | `agent`: the agent snapshot. |
 | `agent_removed` | The user deleted the agent. | `agent_id`. |
 | `approval_delivery` | Revision 7. The approval delivery problems changed. | `problems`: the list of problems (see "Approval delivery"). |
 | `credit` | Revision 12. The low state of the credit balance changed. | `credit`: the credit object (see "Credit balance"). |

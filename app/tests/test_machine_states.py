@@ -16,15 +16,19 @@ from hagent_app.machine import component as component_module
 from hagent_app.machine import states
 from hagent_app.machine.incus import IncusError
 from hagent_app.machine.lifecycle import machine_name
+from hagent_app.machine.ports import Port, save
 from hagent_app.machine.states import (
+    Mark,
     Record,
     StateRecords,
     caused,
-    last_change,
     oom_counts,
     records,
     start_time,
+    status_of,
 )
+from hagent_app.pipeline.retention import prune_machine_ended_batch
+from hagent_app.storage.database import transaction
 from helpers.tools import Harness, harness
 from helpers.wait import wait_until
 from test_machine_harness import Env, _env
@@ -55,6 +59,7 @@ class Host:
     started: datetime | None = None
     metrics: str = ""
     fault: Exception | None = None
+    between: bool = False
     changed: list[list[Record]] = field(default_factory=list)
 
     async def listing(self) -> Mapping[str, Mapping[str, Any]]:
@@ -63,7 +68,9 @@ class Host:
         return {
             self.agent_id: {
                 "name": "box",
-                "status": "Running" if self.running else "Stopped",
+                "status": "Error"
+                if self.between
+                else ("Running" if self.running else "Stopped"),
                 "last_used_at": "1970-01-01T00:00:00Z"
                 if self.started is None
                 else self.started.isoformat(),
@@ -264,6 +271,141 @@ async def test_a_stop_after_the_time_limit_of_the_app_keeps_its_cause(
     app.note(host.event("instance-stopped", asked=True))
     await app.look()
     assert (await host.found())[1:] == [("stop", "operator")]
+
+
+@pytest.mark.parametrize("asked", [True, False])
+async def test_a_stop_keeps_its_cause_after_a_start_that_nobody_saw(
+    host: Host, asked: bool
+) -> None:
+    """Review I1: one look finds a start that it cannot explain and the stop of
+    the operator. It waits, and the stop keeps its cause."""
+    app = host.app(events=True)
+    await app.look()
+    host.later(seconds=5)
+    host.start()
+    host.later(seconds=1)
+    with (
+        caused("operator", "The operator stopped it"),
+        app.step(host.agent_id, "stop"),
+    ):
+        host.running = False
+        await app.done(host.agent_id, "stop")
+    assert await host.found() == []
+    if asked:
+        app.note(host.event("instance-stopped", asked=True))
+    await app.look()
+    assert await host.found() == [("start", "unknown"), ("stop", "operator")]
+
+
+async def test_a_start_keeps_its_cause_after_a_stop_that_nobody_saw(
+    host: Host,
+) -> None:
+    await _running(host)
+    app = host.app(events=True)
+    await app.look()
+    host.later(seconds=5)
+    host.running = False
+    host.later(seconds=1)
+    with caused("app", "The agent has work"), app.step(host.agent_id, "start"):
+        host.start()
+        await app.done(host.agent_id, "start")
+    app.note(host.event("instance-started", asked=True))
+    await app.look()
+    assert (await host.found())[1:] == [("stop", "unknown"), ("start", "app")]
+
+
+async def test_the_range_of_a_record_starts_at_the_last_look_before_the_change(
+    host: Host,
+) -> None:
+    """Review minor 1: a look that waits for an event is no look at the old
+    state, and a look at a machine between two states is none."""
+    await _running(host)
+    app = host.app(events=True)
+    await app.look()
+    last = host.now
+    host.later(seconds=10)
+    host.running = False
+    host.between = True
+    await app.look()
+    host.between = False
+    host.later(seconds=10)
+    await app.look()
+    host.later(seconds=1)
+    await app.look()
+    record = await host.newest()
+    assert (record.kind, record.cause) == ("stop", "unknown")
+    assert (record.after, record.at) == (states.iso(last), states.iso(host.now))
+
+
+async def test_a_machine_from_before_the_records_gets_a_mark_and_no_record(
+    host: Host,
+) -> None:
+    """Review minor 7: the first look after the migration."""
+    host.start()
+    host.later(days=20)
+    host.metrics = _oom(4)
+    app = host.app(events=True)
+    await app.look()
+    await app.look(metrics=True)
+    assert await host.found() == []
+    mark = await host.h.db.run(lambda c: states.read_mark(c, host.agent_id))
+    assert mark is not None
+    assert (mark.running, mark.oom_kills) == (True, 4)
+    # From then on, each change has its record.
+    host.metrics = _oom(5)
+    await app.look(metrics=True)
+    assert (await host.newest()).count == 1
+    host.running = False
+    app.note(host.event("instance-shutdown"))
+    await app.look()
+    assert await host.found() == [("oom", "machine"), ("crash", "machine")]
+
+
+async def test_a_stop_of_the_app_in_a_step_keeps_the_cause(host: Host) -> None:
+    """Review minor 11: the next run of the app knows the step from the
+    database."""
+    app = await _running(host)
+    await host.h.db.run(
+        lambda c: states.begin_step(c, host.agent_id, "restart", host.now)
+    )
+    with (
+        pytest.raises(asyncio.CancelledError),
+        caused("operator", "The operator restarted it"),
+        app.step(host.agent_id, "stop"),
+    ):
+        raise asyncio.CancelledError
+    host.running = False
+    host.later(hours=3)
+    app = host.app()
+    await app.look()
+    assert (await host.found())[1:] == [("stop", "operator")]
+    # The step is used up: it explains no change of a later run.
+    host.start()
+    await host.app().look()
+    assert (await host.found())[2:] == [("start", "unknown")]
+
+
+def test_the_status_comes_from_the_real_state() -> None:
+    """Review I2: the hold and a failure never hide that the machine runs."""
+    on = Mark(True, "x", 0, "x")
+    off, crashed = Mark(False, "x", 0, "x"), Mark(False, "x", 0, "x", crashed=True)
+    cases: list[tuple[Any, Any, bool, str, Any]] = [
+        (on, None, False, "up", None),
+        (on, None, True, "up", None),
+        (on, "stop", True, "up", "stop"),
+        (on, "start", False, "up", None),
+        (off, None, False, "stopped", None),
+        (off, "stop", True, "stopped", None),
+        (off, "start", False, "error", "start"),
+        (off, "restart", False, "error", "restart"),
+        (crashed, None, False, "error", None),
+        (crashed, None, True, "stopped", None),
+        (None, None, False, "up", None),
+        (None, "start", False, "error", "start"),
+    ]
+    for mark, failed, held, value, left in cases:
+        found = status_of(mark, failed, held=held)
+        assert (found.value, found.held, found.failed) == (value, held, left)
 
 
 async def test_a_fault_of_incus_loses_no_record(host: Host) -> None:
@@ -484,12 +626,231 @@ async def test_a_failed_start_shows_and_gives_the_status_error(env: Env) -> None
     await _step(env, agent, "stop")
     env.fake.blocked_devices = {"root"}
     await _step(env, agent, "start")
-    assert env.machine.failed_step(agent.id) == "start"
+    assert (await env.machine.status(agent.id)).failed == "start"
     assert await env.machine.sensor_status(agent) == "error"
     env.fake.blocked_devices = set()
     await _step(env, agent, "start")
-    assert env.machine.failed_step(agent.id) is None
+    assert (await env.machine.status(agent.id)).failed is None
     assert await env.machine.sensor_status(agent) == "idle"
+
+
+async def _outside(env: Env, agent: Agent, *, start: bool) -> None:
+    """A program on the host starts or stops the machine, and the app looks."""
+    assert env.fake is not None and env.machine.records is not None
+    name = _name(env, agent)
+    if start:
+        env.fake.started(name)
+    else:
+        env.fake.instances[name]["status"] = "Stopped"
+    await env.fake.lifecycle(
+        name, "instance-started" if start else "instance-stopped", asked=True
+    )
+    for _ in range(2):
+        assert await env.machine.records.look()
+
+
+async def test_a_failed_stop_says_that_the_machine_runs(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Review I2 and minor 4: the sensor and the panel have one source. The hold
+    stays, and the failure ends when the machine is off."""
+    agent = await _agent(env)
+    incus = env.machine._machines()._incus
+    real = incus.set_state
+
+    async def refuse(name: str, action: str, paths: Any, **rest: Any) -> None:
+        if action == "stop":
+            raise IncusError(500, "Failed shutting down instance")
+        await real(name, action, paths, **rest)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(incus, "set_state", refuse)
+        await _step(env, agent, "stop")
+    status = await env.machine.status(agent.id)
+    assert (status.value, status.held, status.failed) == ("up", True, "stop")
+    assert await env.machine.sensor_status(agent) == "idle"
+    await _outside(env, agent, start=False)
+    status = await env.machine.status(agent.id)
+    assert (status.value, status.held, status.failed) == ("stopped", True, None)
+    assert await env.machine.sensor_status(agent) == "stopped"
+    # The failure does not come back with the next start.
+    await _outside(env, agent, start=True)
+    status = await env.machine.status(agent.id)
+    assert (status.value, status.held, status.failed) == ("up", True, None)
+    assert await env.machine.sensor_status(agent) == "idle"
+
+
+@pytest.mark.parametrize("action", ["start", "restart"])
+async def test_a_failed_start_ends_when_another_program_starts_the_machine(
+    env: Env, action: str
+) -> None:
+    """Review minor 3."""
+    assert env.fake is not None
+    agent = await _agent(env)
+    if action == "start":
+        await _step(env, agent, "stop")
+    env.fake.blocked_devices = {"root"}
+    await _step(env, agent, action)
+    assert await env.machine.sensor_status(agent) == "error"
+    env.fake.blocked_devices = set()
+    await _outside(env, agent, start=True)
+    status = await env.machine.status(agent.id)
+    assert (status.value, status.failed) == ("up", None)
+    assert await env.machine.sensor_status(agent) == "idle"
+
+
+async def test_the_status_needs_no_record(env: Env) -> None:
+    """Review minor 2: the retention deletes the record of an old crash."""
+    assert env.fake is not None and env.machine.records is not None
+    agent = await _agent(env)
+    name = _name(env, agent)
+    env.fake.instances[name]["status"] = "Stopped"
+    await env.fake.lifecycle(name, "instance-shutdown")
+    for _ in range(2):
+        assert await env.machine.records.look()
+    assert (await _records(env, agent))[-1] == ("crash", "machine")
+    after = states.iso(datetime.now(UTC) + timedelta(days=31))
+    await env.h.db.run(
+        lambda c: prune_machine_ended_batch(
+            c, before=after, drops_before=after, limit=100
+        )
+    )
+    assert await _records(env, agent) == []
+    assert await env.machine.sensor_status(agent) == "error"
+
+
+async def test_two_restart_requests_give_one_restart(env: Env) -> None:
+    """Review minor 5: both requests wait for the lock of another step."""
+    agent = await _agent(env)
+    async with env.machine._agent_lock(agent.id):
+        asks = [
+            asyncio.create_task(env.machine.step(agent.id, "restart")) for _ in range(2)
+        ]
+        await wait_until(lambda: any(a.done() for a in asks))
+    found = await asyncio.gather(*asks, return_exceptions=True)
+    await _settled(env, agent)
+    (refused,) = [f for f in found if f is not None]
+    assert isinstance(refused, ApiError)
+    assert refused.code == "busy"
+    assert await _records(env, agent) == [
+        ("start", "app"),
+        ("stop", "operator"),
+        ("start", "operator"),
+    ]
+
+
+async def test_a_stop_of_the_app_ends_the_steps(env: Env) -> None:
+    """Review minors 11 and 12 (3): no step goes on after the app stopped, and
+    the next run of the app knows its cause."""
+    assert env.fake is not None
+    agent = await _agent(env)
+    fake = env.fake
+    fake.stop_gate = asyncio.Event()
+    await env.machine.step(agent.id, "restart")
+    task = env.machine._steps[agent.id]
+    name = _name(env, agent)
+    await wait_until(
+        lambda: any(
+            r[0] == "PUT" and name in r[1] and (r[2] or {}).get("action") == "stop"
+            for r in fake.requests
+        )
+    )
+    old = env.machine
+    await old.stop()
+    assert task.cancelled()
+    # Incus ends the stop while the app is off.
+    fake.stop_gate.set()
+    await wait_until(lambda: fake.instances[name]["status"] == "Stopped")
+    await env.restart_machine()
+    await env.machine.converge(agent.id)
+    assert env.fake.instances[name]["status"] == "Running"
+    assert await _records(env, agent) == [
+        ("start", "app"),
+        ("stop", "operator"),
+        ("start", "app"),
+    ]
+
+
+# ------------------------------------------- a revert of a machine that is off
+
+
+async def _declare_port(env: Env, agent: Agent) -> None:
+    def run(conn: Any) -> None:
+        with transaction(conn):
+            save(conn, agent.id, Port("views", "mcp", 8811, None, "/"))
+
+    await env.h.db.run(run)
+
+
+def _forwarded(env: Env, agent: Agent) -> str | None:
+    assert env.fake is not None
+    device = env.fake.instances[_name(env, agent)]["devices"].get("hagent-port-mcp")
+    return None if device is None else str(device["connect"])
+
+
+async def _wakes(env: Env, agent: Agent) -> list[str]:
+    assert env.machine.inbox is not None
+    read = await env.machine.inbox.read(agent.id, wait=0, limit=10, lease=600)
+    return [
+        i.cause_text for i in read.items if i.kind == "wake" and i.cause == "revert"
+    ]
+
+
+async def _revert(env: Env, agent: Agent) -> str:
+    """Revert to a version from before the port."""
+    assert env.machine.versions is not None
+    version = await env.machine.versions.save(agent.id, "agent", "ok")
+    await _declare_port(env, agent)
+    result = await env.machine.versions.revert(agent.id, version.id, mount_broken=False)
+    assert not result.started
+    return version.id
+
+
+@pytest.mark.parametrize("who", ["operator", "host"])
+async def test_a_revert_of_a_held_machine_wakes_the_agent_at_its_start(
+    env: Env, who: str
+) -> None:
+    """Review I3 and minor 12 (1): the machine stays off, the inbox has the
+    item, and the next start forwards the ports, whoever starts it."""
+    assert env.fake is not None
+    agent = await _agent(env)
+    await _step(env, agent, "stop")
+    version = await _revert(env, agent)
+    assert env.fake.instances[_name(env, agent)]["status"] == "Stopped"
+    assert await _wakes(env, agent) == [f"Reverted to version {version}"]
+    assert _forwarded(env, agent) is None
+    if who == "operator":
+        await _step(env, agent, "start")
+    else:
+        await _outside(env, agent, start=True)
+    await wait_until(lambda: _forwarded(env, agent) == "tcp:127.0.0.1:8811")
+
+
+async def test_a_revert_of_an_agent_that_is_off_wakes_it_at_its_start(
+    env: Env,
+) -> None:
+    assert env.fake is not None
+    agent = await _agent(env)
+    await env.h.agents.set_enabled(agent.id, False)
+    await env.machine.converge(agent.id)
+    version = await _revert(env, agent)
+    assert env.fake.instances[_name(env, agent)]["status"] == "Stopped"
+    assert await _wakes(env, agent) == [f"Reverted to version {version}"]
+    await env.h.agents.set_enabled(agent.id, True)
+    await env.machine.converge(agent.id)
+    assert _forwarded(env, agent) == "tcp:127.0.0.1:8811"
+
+
+async def test_a_start_keeps_a_port_that_is_there(env: Env) -> None:
+    """A new device would cut the open connections of the port."""
+    assert env.fake is not None
+    agent = await _agent(env)
+    await _declare_port(env, agent)
+    await env.machine.ensure(agent.id)
+    assert _forwarded(env, agent) == "tcp:127.0.0.1:8811"
+    before = len(env.fake.writes())
+    await env.machine.ensure(agent.id)
+    assert not [w for w in env.fake.writes()[before:] if w[0] == "PATCH"]
 
 
 async def test_the_sensor_status_follows_the_machine(env: Env) -> None:
@@ -512,8 +873,7 @@ async def test_the_sensor_status_follows_the_machine(env: Env) -> None:
     await fake.lifecycle(name, "instance-shutdown")
 
     async def crashed() -> bool:
-        last = await env.h.db.run(lambda c: last_change(c, agent.id))
-        return last is not None and last.kind == "crash"
+        return (await env.machine.status(agent.id)).value == "error"
 
     async with asyncio.timeout(20):
         while not await crashed():  # noqa: ASYNC110 - polls the database

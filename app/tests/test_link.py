@@ -941,6 +941,55 @@ async def test_a_change_of_the_machine_sends_a_snapshot(env: Env) -> None:
         message = await receive_type(ws, "agent")
 
 
+async def test_chat_events_send_a_snapshot_only_for_a_new_status(env: Env) -> None:
+    """Review I5: each draft and each trace of a machine agent gives an event."""
+    agent = await env.agent(name="Box")
+    now = ["idle"]
+
+    async def source(_agent: Agent) -> str:
+        return now[0]
+
+    async def event(action: str) -> None:
+        env.events.publish("machine_chat", action, agent.id, {"agent_id": agent.id})
+        # The link looks at each event before the next one comes.
+        await wait_until(lambda: not env.link._check)
+
+    env.link.status = source
+    ws = await env.connect()
+    await receive_type(ws, "hello")
+    now[0] = "running"
+    await event("leased")
+    while (await receive_type(ws, "agent"))["agent"]["status"] != "running":
+        pass
+    for _ in range(100):
+        await event("draft")
+        await event("traced")
+    now[0] = "stopped"
+    await event("state")
+    # The next snapshot is the one of the change: the events before it gave none.
+    message = await receive_type(ws, "agent")
+    assert message["agent"]["status"] == "stopped"
+
+
+async def test_a_second_connection_does_not_hide_a_new_status(env: Env) -> None:
+    """The second hello has the new status. The first connection must get it
+    too, although the next event finds nothing new."""
+    agent = await env.agent(name="Box")
+    now = ["idle"]
+
+    async def source(_agent: Agent) -> str:
+        return now[0]
+
+    env.link.status = source
+    first = await env.connect()
+    await receive_type(first, "hello")
+    now[0] = "stopped"
+    await receive_type(await env.connect(), "hello")
+    env.events.publish("machine_chat", "state", agent.id, {"agent_id": agent.id})
+    while (await receive_type(first, "agent"))["agent"]["status"] != "stopped":
+        pass
+
+
 # ------------------------------------------- managed outputs (task-64)
 
 ROOM_SPEC = {"key": "room", "name": "Room", "platform": "sensor"}

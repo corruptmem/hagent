@@ -590,7 +590,6 @@ async def live(host_script: None) -> AsyncIterator[Live]:
                 await _wait_running(live)
                 yield live
             finally:
-                await versions.close()
                 await channel.close_all()
                 await machines.remove(AGENT)
                 await incus.close()
@@ -1600,6 +1599,21 @@ async def test_the_operator_reads_the_journal(live: Live) -> None:
     ]
     warnings = await logs.read(AGENT, "warn", source="h210web")
     assert [e["text"] for e in warnings["lines"]] == ["first bad", "a warning"]
+    # A healthy agent with no work writes no line. So its service gets one more
+    # command that writes a line before each start. The restart returns after that
+    # line, and ``--sync`` returns when the journal has it.
+    folder = "/run/systemd/system/hagent-agent.service.d"
+    code, _, err = await sh(
+        live,
+        f"mkdir -p {folder} && printf '[Service]\\nExecStartPre=/bin/sh -c"
+        f' "echo h210-agent-line"\\n\' > {folder}/h210.conf'
+        " && systemctl daemon-reload && systemctl restart hagent-agent.service"
+        " && journalctl --sync",
+    )
+    assert code == 0, err
+    own = await logs.read(AGENT, source="agent")
+    assert "h210-agent-line" in [e["text"] for e in own["lines"]]
+    assert {e["source"] for e in own["lines"]} == {"agent"}
     everything = await logs.read(AGENT)
     assert {"agent", "system"} <= {e["source"] for e in everything["lines"]}
 

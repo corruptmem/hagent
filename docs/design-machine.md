@@ -2421,10 +2421,11 @@ add to them:
   2. stops the machine;
   3. restores the chosen version (newer versions stay);
   4. as an option, mounts the broken version read-only at `/mnt/broken`;
-  5. starts the machine;
-  6. puts a `wake` item with the cause `revert` and the event
+  5. puts a `wake` item with the cause `revert` and the event
      `reverted` into the inbox (section 5.7.6): the version, the broken
-     version and whether `/mnt/broken` is mounted.
+     version and whether `/mnt/broken` is mounted;
+  6. starts the machine, when the agent is on and the operator did not stop
+     the machine. Else the item waits in the inbox until the next start.
 - **`/mnt/broken`.** Root in the machine cannot write or remount it.
   The operator removes it from the UI. A restart keeps it. File owners
   in it depend on decision D1.
@@ -2505,7 +2506,8 @@ add to them:
   - The `/mnt/broken` device fails: the revert goes on without it. The
     answer and the wake item have `broken_mounted: false`.
   - A restore brings back the port devices of the version. The outer
-    shell forwards the declared ports again. A port device that the
+    shell forwards the missing declared ports after each start of the
+    machine, whoever started it. A port device that the
     agent no longer declares stays, as after `DELETE /ports/<name>`. The
     allowlist accepts it, and nothing connects to it.
 - **Wake item (TASK-210.16).** The `reverted` event is a `wake` item:
@@ -2657,8 +2659,8 @@ of the host endpoint.
 off`, `error` (the machine crashed or does not start) and `unavailable`
 (section 14). TASK-210.9 built it: the sensor has the new option `stopped`, and
 it is unavailable when the machine harness does not run (`docs/link.md`,
-revision 16). The order is: turned off, unavailable, error, stopped, budget
-spent, running, idle.
+revision 16). The order is: turned off, unavailable, `stopped` or `error` (the
+machine is off, section 18.11), budget spent, running, idle.
 
 **Open pins sensor (TASK-210.16).** The link snapshot field `pins`
 (`docs/link.md`, revision 11) is for code agents only now. TASK-210.16
@@ -4215,11 +4217,15 @@ machine used all of its memory.)
 - **When the app looks:** after each lifecycle event of Incus, after each step
   of the app, and each 30 seconds.
 - **The time.** The record has the time of the event. With no event, it has the
-  range between the last look and this look.
+  range between the last look that saw the old state and this look. A look that
+  waits for an event does not count.
 - **The cause** is the operator, the app, a program on the host, the machine or
   unknown. The app knows its own steps. For another change, the event of Incus
   tells if somebody asked for it. A change while the app was off has the cause
-  unknown.
+  unknown. The app writes a step of the operator to the database before it runs.
+  So a stop of the app during the step does not lose the cause.
+- **The first look.** A machine that ran before the app had state records gets a
+  mark and no record.
 - **Crash.** A stop that nobody asked for is a crash. Incus gives the same event
   for a power-off inside the machine and for a fault of its first process. The
   app cannot tell them apart, so the text of the record names both.
@@ -4229,6 +4235,25 @@ machine used all of its memory.)
 - **Retention.** The records go after 30 days, as the inbox items, and with a
   deleted agent.
 
+#### The status of a machine
+
+One function gives the status, and the status sensor and the panel both use it.
+It reads three facts, in this order:
+
+1. The mark says that the machine runs: the sensor shows `running` or `idle`.
+   This is so also with a hold.
+2. The machine is off and has a hold: `stopped`.
+3. The machine is off after a crash, or its last start failed: `error`. The mark
+   keeps the crash, so the status does not need the record of it.
+
+A **failure** is the last step that failed. It ends when the machine reaches the
+state of that step, whoever caused it. A failed stop ends when the machine is
+off. A failed start or restart ends at the next start.
+
+The link sends the status to Home Assistant only when its value changed. The
+chat of a machine gives an event for each draft and each trace, and the link
+sends nothing for them.
+
 #### Stop, start and restart
 
 - **The hold.** A stop by the operator writes a hold to the database before the
@@ -4236,6 +4261,11 @@ machine used all of its memory.)
   at the start of the app, not after an update. A start or a restart by the
   operator ends the hold. When the operator turns the agent off, the hold ends
   too, so the switch of the agent starts the machine again.
+- **A machine that runs with a hold.** A stop can fail, and a program on the host
+  can start the machine. The hold stays. The panel says that the machine runs,
+  and that it stays off after it stops.
+- **Two requests.** While one request of the operator runs or waits for the lock,
+  a second one gets `busy`. So two requests never give two restarts.
 - **The inbox** keeps its items, and they wait. An item that the agent works on
   comes back after its lease ends. An invocation that waits for an answer ends
   at its own time limit.
@@ -4294,10 +4324,16 @@ machine, also of the agent.
   nobody checked. The limits are 500 lines, 1 MiB, 4,000 characters for a line,
   10 seconds, and 3 reads for each agent (8 for all). At a limit, the app closes
   the connection, and Incus ends the program. The app takes only the fields that
-  it knows.
+  it knows. Each field has one type and one range, and the app drops a line with
+  another value. So a bad line never hides the others.
 - **Levels.** The agent writes the level before each line (`<4>` is a warning),
-  and the journal keeps it. An image from before TASK-210.24 does not. Its
-  agent lines all have the level info.
+  and the journal keeps it.
+- **The need of a new image.** The agent is a part of the machine image, so the
+  levels need an image that the operator built after TASK-210.24. `IMAGE_VERSION`
+  did not change for it. With an older image, the panel works, but each agent
+  line has the level info.
+- **A quiet agent.** A healthy agent with no work writes no line. So the source
+  `agent` can be empty.
 - **Follow.** The panel asks each 2.5 seconds for the lines after the last one.
   When the operator scrolls up, it stops asking, so no line moves. When the
   machine writes faster than the panel reads, the panel shows the newest lines

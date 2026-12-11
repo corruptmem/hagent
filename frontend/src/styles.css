@@ -9139,14 +9139,22 @@ table.machine-processes {
   font-size: 12px;
 }
 
+/* One row that scrolls: the machine names the sources, and 12 long names must
+   not take the place of the lines. */
 .machine-log-sources {
   display: flex;
-  flex-wrap: wrap;
+  flex: 1 1 240px;
+  flex-wrap: nowrap;
   gap: 4px;
   min-width: 0;
+  padding: 3px;
+  overflow: auto hidden;
+  overscroll-behavior-x: contain;
+  scrollbar-width: thin;
 }
 
 .machine-log-sources button {
+  flex: none;
   min-height: 26px;
   max-width: 200px;
   padding: 0 10px;

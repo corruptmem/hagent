@@ -10,7 +10,7 @@
  */
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
-import { useRef, useState, type ReactNode } from "react";
+import { useRef, useState, type MouseEvent, type ReactNode } from "react";
 import {
   machineStateKey,
   machineStateQuery,
@@ -44,10 +44,11 @@ const STATE: Record<MachineRunState, { text: string; tone: string }> = {
   missing: { text: "No machine yet", tone: "off" },
   error: { text: "Fault", tone: "bad" },
 };
+const FAULT = { text: "Stopped after a fault", tone: "bad" };
 const BUSY = new Set<MachineRunState>(["starting", "stopping", "restarting"]);
 
 const FAILED: Record<MachineAction, string> = {
-  stop: "The machine did not stop.",
+  stop: "The machine did not stop. It still runs.",
   start: "The machine did not start.",
   restart: "The restart failed.",
 };
@@ -62,6 +63,17 @@ const ASK = {
     yes: "Restart now",
   },
 } as const;
+
+/** What the stop of the operator means now. A stop that failed, or a program on
+ * the host, can leave the machine on. */
+function heldText({ state, failed }: MachineState): string {
+  if (state !== "running" && state !== "error")
+    return "You stopped it. It stays off until you start it. New messages wait.";
+  const after = "When it stops, it stays off until you start it.";
+  return failed === "stop"
+    ? after
+    : `You stopped it, but it runs again. The app did not start it. ${after}`;
+}
 
 /** The last changes in the panel. The Report tab has more. */
 const CHANGES = 5;
@@ -123,7 +135,8 @@ function Machine({
   now: number;
   late: boolean;
 }) {
-  const { text, tone } = STATE[data.state];
+  const { text, tone } =
+    data.fault && data.state === "stopped" ? FAULT : STATE[data.state];
   return (
     <>
       <Steps agentId={agentId} data={data}>
@@ -149,9 +162,7 @@ function Machine({
           The agent is off. Turn it on below to start its machine.
         </p>
       ) : data.held ? (
-        <p className="meta">
-          You stopped it. It stays off until you start it. New messages wait.
-        </p>
+        <p className="meta">{heldText(data)}</p>
       ) : null}
       <MachineProblems agentId={agentId} />
       <Gauges data={data} />
@@ -214,7 +225,11 @@ function Steps({
   children: ReactNode;
 }) {
   const client = useQueryClient();
-  const [ask, setAsk] = useState<"stop" | "restart" | null>(null);
+  // The question is about one run of the machine.
+  const [ask, setAsk] = useState<{
+    action: "stop" | "restart";
+    run: string | null;
+  } | null>(null);
   const pressed = useRef<HTMLButtonElement>(null);
   const step = useMutation({
     mutationFn: (action: MachineAction) => stepMachine(agentId, action),
@@ -226,11 +241,14 @@ function Steps({
   const wait = step.isPending || BUSY.has(data.state);
   // aria-disabled keeps the focus on the button while the step runs.
   const blocked = wait || !data.enabled;
-  const open = wait || off || !data.enabled ? null : ask;
-  const press = (action: MachineAction) => () => {
+  // Another page, the app or a crash can end that run: the question ends too.
+  if (ask && (off || blocked || ask.run !== data.started_at)) setAsk(null);
+  const open = ask?.action ?? null;
+  const press = (action: MachineAction, e: MouseEvent<HTMLButtonElement>) => {
     if (blocked) return;
+    pressed.current = e.currentTarget;
     if (action === "start") step.mutate("start");
-    else setAsk(action);
+    else setAsk({ action, run: data.started_at });
   };
   const close = () => {
     setAsk(null);
@@ -246,17 +264,20 @@ function Steps({
               type="button"
               aria-disabled={blocked}
               aria-expanded={open === "restart"}
-              onClick={press("restart")}
+              onClick={(e) => {
+                press("restart", e);
+              }}
             >
               Restart
             </button>
           )}
           <button
             type="button"
-            ref={pressed}
             aria-disabled={blocked}
             {...(off ? {} : { "aria-expanded": open === "stop" })}
-            onClick={press(off ? "start" : "stop")}
+            onClick={(e) => {
+              press(off ? "start" : "stop", e);
+            }}
           >
             {off ? "Start" : "Stop"}
           </button>

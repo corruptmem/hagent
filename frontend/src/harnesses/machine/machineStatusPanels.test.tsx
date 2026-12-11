@@ -10,6 +10,8 @@ import {
   within,
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type {
   LogLine,
@@ -19,6 +21,7 @@ import type {
 } from "../../api/machineState";
 import { AGENT_ID, fakeApi, makeAgent } from "../../test/fakeApi";
 import { renderApp } from "../../test/render";
+import { MAX_LINES } from "./panels/LogsPanel";
 import { formatCpus, formatPercent, formatSince, formatSize } from "./amounts";
 
 const BASE = `/api/agents/${AGENT_ID}`;
@@ -48,6 +51,7 @@ const STATE: MachineState = {
     more: false,
   },
   enabled: true,
+  fault: false,
   held: false,
   failed: null,
   ports: [
@@ -272,6 +276,77 @@ describe("/status (TASK-210.25)", () => {
     expect(await panel.findByText(/fault busy/)).toBeVisible();
   });
 
+  it("says one thing about a machine that runs after its stop", async () => {
+    const { now } = app();
+    now.state = ok({ ...STATE, held: true, failed: "stop" });
+    const first = await open("status", "Status");
+    expect(await first.panel.findByText("Running")).toBeVisible();
+    expect(first.panel.getByRole("alert")).toHaveTextContent(
+      "The machine did not stop. It still runs.",
+    );
+    expect(
+      first.panel.getByText("When it stops, it stays off until you start it."),
+    ).toBeVisible();
+    expect(first.panel.queryByText(/^You stopped it/)).toBeNull();
+    first.unmount();
+    // A program on the host started it.
+    now.state = ok({ ...STATE, held: true });
+    const { panel } = await open("status", "Status");
+    expect(await panel.findByText(/but it runs again/)).toBeVisible();
+    expect(panel.queryByText(/^You stopped it\. It stays off/)).toBeNull();
+  });
+
+  it("shows the fault that the status sensor shows", async () => {
+    const { now } = app();
+    now.state = ok({
+      ...STATE,
+      state: "stopped",
+      started_at: null,
+      fault: true,
+    });
+    const { panel } = await open("status", "Status");
+    expect(await panel.findByText("Stopped after a fault")).toBeVisible();
+  });
+
+  it("drops a question when its run of the machine ends", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const { now, steps } = app();
+    const { panel } = await open("status", "Status");
+    const asks = () => panel.queryByRole("button", { name: "Restart now" });
+    fireEvent.click(await panel.findByRole("button", { name: "Restart" }));
+    expect(asks()).toBeVisible();
+    // Another page stops the machine and starts it again.
+    now.state = ok({ ...STATE, state: "stopped", started_at: null });
+    await act(() => vi.advanceTimersByTimeAsync(2100));
+    await waitFor(() => {
+      expect(asks()).toBeNull();
+    });
+    now.state = ok(STATE);
+    await act(() => vi.advanceTimersByTimeAsync(2100));
+    expect(await panel.findByText("Running")).toBeVisible();
+    expect(asks()).toBeNull();
+    // Both steps can come between two reads: only the start time tells.
+    fireEvent.click(panel.getByRole("button", { name: "Restart" }));
+    expect(asks()).toBeVisible();
+    now.state = ok({ ...STATE, started_at: new Date().toISOString() });
+    await act(() => vi.advanceTimersByTimeAsync(2100));
+    await waitFor(() => {
+      expect(asks()).toBeNull();
+    });
+    expect(steps()).toEqual([]);
+  });
+
+  it("gives the focus back to the button that asked", async () => {
+    app();
+    const { panel } = await open("status", "Status");
+    for (const name of ["Restart", "Stop"]) {
+      const button = await panel.findByRole("button", { name });
+      await userEvent.click(button);
+      await userEvent.click(panel.getByRole("button", { name: "Cancel" }));
+      expect(button).toHaveFocus();
+    }
+  });
+
   it("says when a limit is not set, and when it has no value", async () => {
     const { now } = app();
     now.state = ok({
@@ -494,6 +569,96 @@ describe("/logs (TASK-210.24)", () => {
     await act(() => vi.advanceTimersByTimeAsync(5100));
     expect(texts(box)).toEqual(["line 1"]);
     expect(panel.queryByText(/The machine is off/)).toBeNull();
+  });
+
+  it("reads nothing while the page is hidden", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const { reads } = app(() => ok(page([line(1)])));
+    const { box } = await open("logs", "Logs");
+    await waitFor(() => {
+      expect(texts(box).length).toBeGreaterThan(0);
+    });
+    const hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(true);
+    const before = reads("logs").length;
+    await act(() => vi.advanceTimersByTimeAsync(20_000));
+    expect(reads("logs").length).toBe(before);
+    hidden.mockReturnValue(false);
+    await act(() => vi.advanceTimersByTimeAsync(2600));
+    expect(reads("logs").length).toBe(before + 1);
+  });
+
+  it("ends the read that runs when it closes", async () => {
+    app(() => ok(page([line(1)])));
+    const real = globalThis.fetch;
+    const signals: (AbortSignal | null | undefined)[] = [];
+    vi.stubGlobal("fetch", (url: URL | string, init?: RequestInit) => {
+      if (!String(url).includes("/machine/logs")) return real(url, init);
+      signals.push(init?.signal);
+      // The machine gives no answer.
+      return new Promise<Response>(() => undefined);
+    });
+    const { panel } = await open("logs", "Logs");
+    await waitFor(() => {
+      expect(signals).toHaveLength(1);
+    });
+    expect(signals[0]?.aborted).toBe(false);
+    await userEvent.click(panel.getByRole("button", { name: "Close panel" }));
+    await waitFor(() => {
+      expect(signals[0]?.aborted).toBe(true);
+    });
+  });
+
+  it("keeps the newest 2,000 lines", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const many = (from: number, count: number) =>
+      Array.from({ length: count }, (_, i) => line(from + i));
+    app((q) =>
+      ok(
+        q.get("after") === null
+          ? page(many(1, MAX_LINES))
+          : q.get("after") === `s=1;i=${String(MAX_LINES)}`
+            ? page(many(MAX_LINES + 1, 5))
+            : { lines: [], next: q.get("after"), more: false },
+      ),
+    );
+    const { panel, box } = await open("logs", "Logs");
+    await waitFor(() => {
+      expect(texts(box)).toHaveLength(2000);
+    });
+    await act(() => vi.advanceTimersByTimeAsync(2600));
+    await waitFor(() => {
+      expect(texts(box).at(-1)).toBe("line 2005");
+    });
+    expect(texts(box)).toHaveLength(2000);
+    expect(texts(box)[0]).toBe("line 6");
+    expect(panel.getByText("Newest 2,000 lines")).toBeVisible();
+  });
+
+  it("keeps the sources in one row that scrolls", async () => {
+    app(() =>
+      ok(
+        page(
+          Array.from({ length: 14 }, (_, n) =>
+            line(n, { source: `a-long-service-name-${String(n)}` }),
+          ),
+        ),
+      ),
+    );
+    const { panel } = await open("logs", "Logs");
+    await panel.findByRole("button", { name: "a-long-service-name-0" });
+    const row = within(panel.getByRole("group", { name: "Source" }));
+    const names = row.getAllByRole("button").map((b) => b.textContent);
+    // The fixed names come first: they need no scroll.
+    expect(names.slice(0, 3)).toEqual(["All", "agent", "system"]);
+    expect(names).toHaveLength(3 + 12);
+    // jsdom has no layout, so the test reads the rule.
+    const css = readFileSync(
+      join(import.meta.dirname, "../../styles.css"),
+      "utf8",
+    );
+    const rule = /\.machine-log-sources\s*\{([^}]*)\}/.exec(css)?.[1] ?? "";
+    expect(rule).toMatch(/flex-wrap:\s*nowrap/);
+    expect(rule).toMatch(/overflow:\s*auto hidden/);
   });
 
   it("starts again when the journal lost the place", async () => {

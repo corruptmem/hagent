@@ -36,6 +36,7 @@ from hagent_app.machine.monitor import (
     listening_ports,
     parse_stat,
 )
+from hagent_app.machine.states import MachineStatus
 from hagent_app.machine.status_api import StatusApi, StatusParts
 from helpers.fake_incus import FakeIncus, fake_incus, short_dir
 from helpers.wait import wait_until
@@ -67,6 +68,10 @@ class Values:
     steps: list[str] = field(default_factory=list)
     refuse: ApiError | None = None
     ports: list[dict[str, Any]] = field(default_factory=list)
+    found: MachineStatus = field(
+        default_factory=lambda: MachineStatus("up", held=False, failed=None)
+    )
+    live: list[str] = field(default_factory=list)
 
     async def open_ports(self, _agent: str) -> list[dict[str, Any]]:
         return self.ports
@@ -74,11 +79,9 @@ class Values:
     async def sub_agents(self, _agent: str) -> list[dict[str, Any]]:
         return []
 
-    async def held(self, _agent: str) -> bool:
-        return False
-
-    def failed_step(self, _agent: str) -> str | None:
-        return None
+    async def status(self, _agent: str, live: str) -> MachineStatus:
+        self.live.append(live)
+        return self.found
 
     async def step(self, _agent: str, action: str) -> None:
         if self.refuse is not None:
@@ -303,6 +306,55 @@ async def test_the_state_shows_the_step_that_runs(
     assert body["state"] == state
 
 
+@pytest.mark.parametrize(
+    ("now", "found", "fault"),
+    [
+        ("Running", MachineStatus("up", held=True, failed="stop"), False),
+        ("Stopped", MachineStatus("error", held=False, failed="start"), True),
+        ("Stopped", MachineStatus("stopped", held=True, failed=None), False),
+        # The last look is older than this read.
+        ("Running", MachineStatus("error", held=False, failed=None), False),
+    ],
+)
+async def test_the_panel_has_the_status_of_the_sensor(
+    env: Env, now: str, found: MachineStatus, fault: bool
+) -> None:
+    """Review I2: the route gives the result of the one status function."""
+    env.fake.instances[env.name]["status"] = now
+    env.values.found = found
+    _, body = await env.get("state")
+    assert (body["fault"], body["held"], body["failed"]) == (
+        fault,
+        found.held,
+        found.failed,
+    )
+    assert env.values.live == [now.lower()]
+
+
+async def test_a_step_during_a_read_makes_its_value_old(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Review minor 6: the read began before the step, so the next panel reads
+    again."""
+    real, gate, inside = env.monitor._inside, asyncio.Event(), asyncio.Event()
+
+    async def slow(machine: Machine) -> Any:
+        inside.set()
+        await gate.wait()
+        return await real(machine)
+
+    env.set_live(1, 1)
+    monkeypatch.setattr(env.monitor, "_inside", slow)
+    first = asyncio.create_task(env.get("state"))
+    await inside.wait()
+    env.fake.instances[env.name]["status"] = "Stopped"
+    env.monitor.forget(AGENT)
+    gate.set()
+    await first
+    assert (await env.get("state"))[1]["state"] == "stopped"
+    assert not env.monitor._tasks
+
+
 async def test_a_missing_machine_is_a_state(env: Env) -> None:
     del env.fake.instances[env.name]
     status, body = await env.get("state")
@@ -371,6 +423,29 @@ async def test_a_proc_that_hangs_leaves_the_other_values(env: Env) -> None:
     assert body["memory"]["used"] == 5 * MIB
     assert body["processes"] is None
     await wait_until(lambda: env.disk.live == 0)
+
+
+async def test_only_some_reads_of_proc_run_at_the_same_time(env: Env) -> None:
+    """Review minor 12 (2): the limit is for all machines together."""
+    env.disk.add(b"/proc/7/stat", FIFO)
+    machine = await env.machines.get(AGENT)
+    assert machine is not None
+    limits = MonitorLimits(seconds=60, reads=2)
+    monitor = MachineMonitor(
+        env.incus, env.machines, lambda _a: None, limits, env.clock
+    )
+    running = [asyncio.create_task(monitor._inside(machine)) for _ in range(2)]
+    await wait_until(lambda: monitor._reads == 2)
+    # The third read gives up at once: it does not wait for a place.
+    third = asyncio.create_task(monitor._inside(machine))
+    done, _ = await asyncio.wait({third}, timeout=10)
+    assert done == {third}
+    assert third.result() is None
+    assert monitor._reads == 2
+    for task in running:
+        task.cancel()
+    await asyncio.gather(*running, return_exceptions=True)
+    assert monitor._reads == 0
 
 
 async def test_an_endless_proc_file_has_a_limit(env: Env) -> None:
@@ -652,6 +727,9 @@ async def test_a_closed_browser_ends_the_log_read(
         entry("x", __REALTIME_TIMESTAMP="1e99"),
         entry("x", __REALTIME_TIMESTAMP="9" * 30),
         entry("x", __REALTIME_TIMESTAMP="-1"),
+        entry("x", __REALTIME_TIMESTAMP=1765440000000000),
+        entry("x", __REALTIME_TIMESTAMP=float("inf")),
+        entry("x", __REALTIME_TIMESTAMP=[1]),
     ],
 )
 def test_text_that_is_no_journal_entry_is_dropped(line: bytes) -> None:
@@ -665,6 +743,11 @@ def test_text_that_is_no_journal_entry_is_dropped(line: bytes) -> None:
         (["a", "b"], "a\nb", False),
         (None, "", True),
         ([1, 999], "", True),
+        ([-1], "", True),
+        ([float("inf")], "", True),
+        ([10**40], "", True),
+        ([True], "", True),
+        ({"a": 1}, "", True),
         ("\ud800", "?", False),
         ("<b>x</b>", "<b>x</b>", False),
         ("y" * 51, "y" * 50, True),
@@ -692,6 +775,36 @@ def test_a_message_is_always_text(message: Any, text: str, cut: bool) -> None:
 )
 def test_the_source_of_a_line(unit: Any, source: str) -> None:
     assert source_of(unit) == source
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        {"PRIORITY": float("inf")},
+        {"PRIORITY": float("nan")},
+        {"PRIORITY": 10**400},
+        {"PRIORITY": {"a": 1}},
+        {"PRIORITY": "-1"},
+        {"__REALTIME_TIMESTAMP": float("inf")},
+        {"__REALTIME_TIMESTAMP": "9" * 500},
+        {"MESSAGE": [float("inf")]},
+        {"_SYSTEMD_UNIT": float("inf")},
+        {"__CURSOR": float("inf")},
+    ],
+)
+async def test_a_bad_line_never_hides_the_others(
+    env: Env, caplog: pytest.LogCaptureFixture, bad: dict[str, Any]
+) -> None:
+    """Review I4. ``json`` reads ``1e999`` and ``Infinity`` as a number."""
+    raw = json.dumps({**json.loads(entry("bad")), **bad}) + "\n"
+    for text in (raw, raw.replace("Infinity", "1e999")):
+        env.says(entry("first"), text.encode(), entry("last"))
+        status, body = await env.get("logs")
+        assert status == 200
+        texts = [e["text"] for e in body["lines"]]
+        # The command gives the newest line first.
+        assert (texts[0], texts[-1]) == ("last", "first")
+    assert not [r for r in caplog.records if r.exc_info or r.levelname == "ERROR"]
 
 
 async def test_a_lost_place_tells_the_panel_to_start_again(env: Env) -> None:

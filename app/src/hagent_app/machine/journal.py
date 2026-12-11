@@ -21,6 +21,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
+import re
 from collections import Counter
 from collections.abc import Awaitable, Callable, Iterator
 from dataclasses import dataclass
@@ -47,7 +48,8 @@ JOURNAL = (
     "--output=json",
     "--output-fields=MESSAGE,PRIORITY,_SYSTEMD_UNIT",
 )
-_ERR, _WARNING = 3, 4
+_ERR, _WARNING, _INFO = 3, 4, 6
+_BYTE = 255
 AGENT_UNIT = "hagent-agent.service"
 # The services of the system itself. The panel shows them as one source.
 _SYSTEM = ("systemd-", "dbus", "getty@", "console-getty", "container-getty@", "user@")
@@ -110,28 +112,37 @@ def _text(value: Any) -> str | None:
     if isinstance(value, list):
         if value and all(isinstance(v, str) for v in value):
             return "\n".join(value)
-        with contextlib.suppress(ValueError, TypeError):
+        if all(type(v) is int and 0 <= v <= _BYTE for v in value):
             return bytes(value).decode("utf-8", "replace")
     return None
 
 
+def _digits(value: Any, length: int) -> int | None:
+    """A number of the journal: a text of digits, and no other type."""
+    if isinstance(value, str) and re.fullmatch(rf"[0-9]{{1,{length}}}", value):
+        return int(value)
+    return None
+
+
 def parse_line(line: bytes, chars: int) -> dict[str, Any] | None:
-    """One line of the answer, or ``None`` for text that is no journal
-    entry."""
+    """One line of the answer, or ``None`` for text that is no journal entry.
+    The machine can write each value. So each field has one type and one range,
+    and a bad line never hides the others."""
     try:
         data = json.loads(line)
-        stamp = int(data["__REALTIME_TIMESTAMP"])
-        cursor = data["__CURSOR"]
-    except ValueError, TypeError, KeyError, RecursionError:
+    except ValueError, RecursionError:
         return None
+    if not isinstance(data, dict):
+        return None
+    cursor = data.get("__CURSOR")
     if not isinstance(cursor, str) or not CURSOR.fullmatch(cursor):
         return None
-    if not _FIRST <= stamp <= _LAST:
+    stamp = _digits(data.get("__REALTIME_TIMESTAMP"), 16)
+    if stamp is None or not _FIRST <= stamp <= _LAST:
         return None
-    try:
-        priority = int(data.get("PRIORITY") or 6)
-    except ValueError, TypeError:
-        priority = 6
+    priority = _digits(data.get("PRIORITY"), 1)
+    if priority is None:
+        priority = _INFO
     text = _text(data.get("MESSAGE"))
     return {
         "cursor": cursor,

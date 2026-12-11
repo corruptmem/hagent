@@ -141,6 +141,7 @@ MACHINE_TABLES = (
     "machine_states",
     "machine_state_marks",
     "machine_holds",
+    "machine_steps",
 )
 # The trace tables of an agent (TASK-210.18), deleted with the agent. The
 # references of a span go with it.

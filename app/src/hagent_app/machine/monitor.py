@@ -251,6 +251,8 @@ class MachineMonitor:
         self._limits = limits or MonitorLimits()
         self._clock = clock
         self._entries: dict[str, _Entry] = {}
+        # Also the reads of the entries that ``forget`` replaced.
+        self._tasks: set[asyncio.Task[dict[str, Any]]] = set()
         self._reads = 0
 
     async def read(self, agent_id: str) -> dict[str, Any]:
@@ -269,6 +271,7 @@ class MachineMonitor:
                 entry.task = asyncio.create_task(
                     self._read(agent_id, entry), name=f"machine-monitor-{agent_id}"
                 )
+                self._tasks.add(entry.task)
                 entry.task.add_done_callback(lambda task: self._done(entry, task))
             # A panel that closes does not end the read of the others.
             entry.value = await asyncio.shield(entry.task)
@@ -281,18 +284,22 @@ class MachineMonitor:
         return {**entry.value, "state": moving}
 
     def forget(self, agent_id: str) -> None:
-        """The state changed: the next read asks Incus."""
-        if (entry := self._entries.get(agent_id)) is not None:
-            entry.value = None
+        """The state changed: the next read asks Incus. A read that runs now can
+        have the old state. It goes on for its own callers only."""
+        if (old := self._entries.get(agent_id)) is not None:
+            self._entries[agent_id] = _Entry(
+                at=self._clock(), cpu=old.cpu, inside=old.inside
+            )
 
     def _done(self, entry: _Entry, task: asyncio.Task[dict[str, Any]]) -> None:
+        self._tasks.discard(task)
         entry.task = None
         entry.at = self._clock()
         if not task.cancelled():
             task.exception()  # each caller has it
 
     async def close(self) -> None:
-        tasks = [e.task for e in self._entries.values() if e.task is not None]
+        tasks = list(self._tasks)
         for task in tasks:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)

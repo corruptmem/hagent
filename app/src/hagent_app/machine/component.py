@@ -37,7 +37,6 @@ from hagent_app.harness.descriptor import DESCRIPTORS
 from hagent_app.harness.kinds import MACHINE
 from hagent_app.http.errors import ApiError, json_response
 from hagent_app.machine import states
-from hagent_app.machine.allowlist import PORT_MODES
 from hagent_app.machine.bodies import Total
 from hagent_app.machine.browse import BrowseError, MachineFiles
 from hagent_app.machine.browse_api import BrowseApi
@@ -72,8 +71,15 @@ from hagent_app.machine.problems import (
     refused_call,
 )
 from hagent_app.machine.requests import Requests
-from hagent_app.machine.states import Record, StateRecords, caused
-from hagent_app.machine.status_api import Action, StatusApi, StatusParts
+from hagent_app.machine.states import (
+    OPERATOR,
+    Action,
+    MachineStatus,
+    Record,
+    StateRecords,
+    caused,
+)
+from hagent_app.machine.status_api import StatusApi, StatusParts
 from hagent_app.machine.traces import Traces
 from hagent_app.machine.ui import MachineUi
 from hagent_app.machine.version_api import VersionApi
@@ -120,12 +126,6 @@ CHAT_TOPIC = "machine_chat"
 # The wait of Stop, Start and Restart for another step of the same machine (a
 # version, a revert or a start). After it, the operator gets ``busy``.
 STEP_WAIT_SECONDS = 5.0
-# The reasons of the state records.
-OPERATOR = {
-    "stop": "The operator stopped it",
-    "start": "The operator started it",
-    "restart": "The operator restarted it",
-}
 
 
 class MachineComponent:
@@ -170,10 +170,13 @@ class MachineComponent:
         # restarting, and the tasks of the steps of the operator.
         self._moves: dict[str, str] = {}
         self._steps: dict[str, asyncio.Task[None]] = {}
-        # The last step of the operator that failed, by agent ID, and the
-        # agents whose last start failed.
+        # The agents with a step of the operator that waits for the lock.
+        self._asked: set[str] = set()
+        # The last step that failed, by agent ID: a step of the operator, or a
+        # start of the app. It ends when the machine reaches the state.
         self._failed: dict[str, Action] = {}
-        self._start_failed: set[str] = set()
+        # The work after a start that the app did not make.
+        self._after: set[asyncio.Task[None]] = set()
         # The harness requests of the agents (TASK-210.17). Their decisions
         # are in ``decisions.py``, which only the management API holds.
         self.requests: Requests | None = None
@@ -270,8 +273,7 @@ class MachineComponent:
             self._agent_lock,
             agent_on=self._may_run,
             wake=self._wake_reverted,
-            reforward=self._reforward,
-            refresh=self._refresh_metadata,
+            start=self._run_machine,
         )
         self.channel = ChannelServer(
             self._facts,
@@ -331,7 +333,7 @@ class MachineComponent:
 
     async def stop(self) -> None:
         self._harnesses.unbind(MACHINE.kind)
-        tasks = [*self._tasks, *self._steps.values()]
+        tasks = [*self._tasks, *self._steps.values(), *self._after]
         for task in tasks:
             task.cancel()
         for task in tasks:
@@ -343,8 +345,6 @@ class MachineComponent:
         if self._harness is not None:
             await self._harness.close()
             self._harness = None
-        if self.versions is not None:
-            await self.versions.close()
         if self.channel is not None:
             await self.channel.close_all()
         if self.origins is not None:
@@ -503,11 +503,6 @@ class MachineComponent:
             return False
         return await self._db.run(lambda c: states.held(c, agent_id))
 
-    async def _hold(self, agent_id: str, *, on: bool) -> None:
-        if self._db is not None:
-            now = datetime.now(UTC) if on else None
-            await self._db.run(lambda c: states.set_hold(c, agent_id, now))
-
     async def step(self, agent_id: str, action: Action) -> None:
         """Start a step of the operator: stop, start or restart. It returns
         when the step runs, not when it is done: a machine that does not stop
@@ -516,9 +511,12 @@ class MachineComponent:
         The step holds the lock of the agent. So it never runs at the same
         time as a version, a revert or an update of this machine. After
         ``STEP_WAIT_SECONDS`` the operator gets ``busy``."""
-        if agent_id in self._steps:
+        if agent_id in self._steps or agent_id in self._asked:
             raise ApiError(409, "busy", "another step of this machine runs now")
         lock = self._agent_lock(agent_id)
+        # A second request that waits for the same lock would run the step again
+        # after the first one.
+        self._asked.add(agent_id)
         try:
             async with asyncio.timeout(STEP_WAIT_SECONDS):
                 await lock.acquire()
@@ -526,12 +524,17 @@ class MachineComponent:
             raise ApiError(
                 409, "busy", "another step of this machine runs now"
             ) from None
+        finally:
+            self._asked.discard(agent_id)
         try:
             on = await self._agent_on(agent_id)
             # The database keeps the word of the operator before the step: a
             # stop of the app in the step does not lose it.
-            if on:
-                await self._hold(agent_id, on=action == "stop")
+            if on and self._db is not None:
+                now = datetime.now(UTC)
+                await self._db.run(
+                    lambda c: states.begin_step(c, agent_id, action, now)
+                )
         except BaseException:
             lock.release()
             raise
@@ -567,6 +570,13 @@ class MachineComponent:
         except Exception:
             _LOG.exception("%s of the machine of agent %s failed", action, agent_id)
             self._failed[agent_id] = action
+            if self.records is not None:
+                # The status comes from the last look.
+                self.records.poke()
+        # A stop of the app cancels this task, so the step stays in the database.
+        # The next run of the app then knows who caused the change.
+        if self._db is not None:
+            await self._db.run(lambda c: states.end_step(c, agent_id))
 
     @contextlib.contextmanager
     def _moving(self, agent_id: str, move: str) -> Iterator[None]:
@@ -588,15 +598,56 @@ class MachineComponent:
             self.monitor.forget(agent_id)
         self._publish(agent_id, "state")
 
-    def _state_changed(self, agent_id: str, _found: list[Record]) -> None:
+    def _state_changed(self, agent_id: str, found: list[Record]) -> None:
+        for record in found:
+            if record.kind == "start":
+                self._ended(agent_id, running=True)
+                if record.cause not in {"operator", "app"}:
+                    task = asyncio.create_task(
+                        self._started_outside(agent_id),
+                        name=f"machine-after-{agent_id}",
+                    )
+                    self._after.add(task)
+                    task.add_done_callback(self._after.discard)
+            elif record.kind in {"stop", "crash"}:
+                self._ended(agent_id, running=False)
         self._moved(agent_id)
+
+    def _ended(self, agent_id: str, *, running: bool) -> None:
+        """The machine reached a state: the failure that is about it ends."""
+        failed = self._failed.get(agent_id)
+        if failed is not None and (failed != "stop") == running:
+            del self._failed[agent_id]
+
+    async def _started_outside(self, agent_id: str) -> None:
+        """A program on the host started the machine: do the work after a start."""
+        async with self._agent_lock(agent_id):
+            await self._after_start(agent_id)
 
     async def _stop_machine(self, agent_id: str) -> None:
         with self._moving(agent_id, "stopping"):
             await self._machines().stop(agent_id)
+        self._ended(agent_id, running=False)
 
-    def failed_step(self, agent_id: str) -> Action | None:
-        return self._failed.get(agent_id)
+    async def status(self, agent_id: str, live: str | None = None) -> MachineStatus:
+        """The status of a machine, for the status sensor and for the panel
+        (``states.status_of``). ``live`` is the state that a panel read now: when
+        the last look saw another one, the app looks soon."""
+        if self._db is None:
+            return MachineStatus("up", held=False, failed=None)
+
+        def read(conn: sqlite3.Connection) -> tuple[states.Mark | None, bool]:
+            return states.read_mark(conn, agent_id), states.held(conn, agent_id)
+
+        mark, held = await self._db.run(read)
+        runs = mark is not None and mark.running
+        if (
+            live in {"running", "stopped"}
+            and runs != (live == "running")
+            and self.records is not None
+        ):
+            self.records.poke()
+        return states.status_of(mark, self._failed.get(agent_id), held=held)
 
     async def state_records(
         self, agent_id: str, limit: int, before: int | None
@@ -637,20 +688,11 @@ class MachineComponent:
         if self._db is None or self.machines is None:
             return "unavailable"
 
-        def read(conn: sqlite3.Connection) -> tuple[bool, Record | None, bool]:
-            return (
-                states.held(conn, agent.id),
-                states.last_change(conn, agent.id),
-                leased(conn, agent.id, datetime.now(UTC)),
-            )
-
-        held, last, busy = await self._db.run(read)
-        if held:
-            return "stopped"
-        if agent.id in self._start_failed or (last and last.kind == "crash"):
-            return "error"
-        if last is not None and last.kind == "stop":
-            return "stopped"
+        status = await self.status(agent.id)
+        if status.value != "up":
+            return status.value
+        now = datetime.now(UTC)
+        busy = await self._db.run(lambda c: leased(c, agent.id, now))
         return "running" if busy else "idle"
 
     async def _running_machine(self, agent_id: str) -> Machine:
@@ -699,8 +741,8 @@ class MachineComponent:
                 return
             await self._version_before_change(agent_id, agent.version, updated)
             held = await self.held(agent_id)
-            if held and not agent.enabled:
-                await self._hold(agent_id, on=False)
+            if held and not agent.enabled and self._db is not None:
+                await self._db.run(lambda c: states.end_hold(c, agent_id))
             if agent.enabled and not held:
                 with caused("app", "The agent is on"):
                     await self._run_machine(agent_id)
@@ -748,16 +790,24 @@ class MachineComponent:
         lock = self._agent_locks.get(agent_id)
         return lock is not None and lock.locked() and await self._may_run(agent_id)
 
-    async def _reforward(self, agent_id: str) -> None:
-        """Forward the declared ports again: a restore brings back the
-        port devices of the version."""
+    async def _after_start(self, agent_id: str) -> None:
+        """The work after each start, whoever started the machine. The caller
+        holds the lock of the agent. A restore brings back the port devices of
+        the version, so the declared ports can be missing. A fault here does not
+        make the start a failure: the next start tries again."""
         if self.ui is None:
             return
-        for port in await self.ui.ports(agent_id):
-            if port.get("mode") in PORT_MODES:
-                await self._machines().forward_port(
-                    agent_id, str(port["mode"]), int(port["port"])
-                )
+        try:
+            modes = await self.ui.restore_ports(
+                agent_id, self._machines().forward_missing
+            )
+        except Exception:
+            _LOG.exception("cannot forward the ports of agent %s again", agent_id)
+            return
+        if modes:
+            _LOG.info(
+                "forwarded the ports of agent %s again: %s", agent_id, ", ".join(modes)
+            )
 
     async def _wake_reverted(self, agent_id: str, event: dict[str, Any]) -> None:
         """The ``wake`` item with the ``reverted`` event (section 11). The
@@ -910,7 +960,7 @@ class MachineComponent:
             with self._moving(agent_id, "starting"):
                 await self._make_run(agent_id)
         except OSError, aiohttp.ClientError, IncusError, MachineError, TimeoutError:
-            self._start_failed.add(agent_id)
+            self._failed[agent_id] = "start"
             raise
 
     async def _make_run(self, agent_id: str) -> None:
@@ -927,7 +977,8 @@ class MachineComponent:
                 ", ".join(retired),
             )
         result = await machines.start(agent_id)
-        self._start_failed.discard(agent_id)
+        self._ended(agent_id, running=True)
+        await self._after_start(agent_id)
         if result.grew:
             _LOG.warning(
                 "the disk of the machine of agent %s is full; the reserve is in use",
@@ -943,7 +994,6 @@ class MachineComponent:
             await self.origins.close(agent_id)
         machines = self._machines()
         await machines.remove(agent_id)
-        self._start_failed.discard(agent_id)
         self._failed.pop(agent_id, None)
         if self._metadata is not None:
             self._metadata.forget(Path(machines.paths(agent_id).meta_dir))

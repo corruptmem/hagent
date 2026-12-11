@@ -29,7 +29,7 @@ import logging
 import os
 import re
 import shutil
-from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Mapping
 from dataclasses import dataclass
 from http import HTTPStatus
 from pathlib import Path
@@ -200,6 +200,15 @@ def foreign_overlaps(
     ]
 
 
+def _port_device(paths: MachinePaths, mode: str, port: int) -> dict[str, str]:
+    return {
+        "type": "proxy",
+        "bind": "host",
+        "listen": f"unix:{paths.channel_dir}/{port_socket(mode)}",
+        "connect": f"tcp:127.0.0.1:{port}",
+    }
+
+
 class Machines:
     """The lifecycle of the machines of one install."""
 
@@ -357,8 +366,8 @@ class Machines:
                 raise
 
     async def _look(self, agent_id: str, change: Change) -> None:
-        if self.records is not None and not await self.records.look():
-            self.records.late(agent_id, change)
+        if self.records is not None:
+            await self.records.done(agent_id, change)
 
     async def start(self, agent_id: str) -> StartResult:
         """Start the machine and write its record. See ``_start_machine``."""
@@ -602,18 +611,32 @@ class Machines:
         (design-machine section 7.3). Return the host socket path that the
         app connects to. The allowlist checks the device first."""
         paths = self.paths(agent_id)
-        sock = f"{paths.channel_dir}/{port_socket(mode)}"
-        device = {
-            "type": "proxy",
-            "bind": "host",
-            "listen": f"unix:{sock}",
-            "connect": f"tcp:127.0.0.1:{port}",
-        }
+        device = _port_device(paths, mode, port)
         async with self._lock(paths.machine):
             await self._incus.patch(
                 paths.machine, {"devices": {f"hagent-port-{mode}": device}}, paths
             )
-        return sock
+        return device["listen"].removeprefix("unix:")
+
+    async def forward_missing(
+        self, agent_id: str, ports: Iterable[tuple[str, int]]
+    ) -> list[str]:
+        """Forward each port of ``ports`` (mode, port) that the machine does not
+        forward now: a restore brings back the devices of the version. A port
+        that is there keeps its connections. Return the modes."""
+        wanted = list(ports)
+        if not wanted:
+            return []
+        paths = self.paths(agent_id)
+        devices = (await self._incus.instance(paths.machine)).get("devices") or {}
+        missing = [
+            (mode, port)
+            for mode, port in wanted
+            if devices.get(f"hagent-port-{mode}") != _port_device(paths, mode, port)
+        ]
+        for mode, port in missing:
+            await self.forward_port(agent_id, mode, port)
+        return [mode for mode, _ in missing]
 
     async def drop_retired_ports(self, agent_id: str) -> list[str]:
         """Remove the proxy devices of removed port modes (``agui``,

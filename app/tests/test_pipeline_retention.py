@@ -368,10 +368,13 @@ async def test_the_machine_rows_of_a_deleted_agent_go(db: Database) -> None:
         conn.execute("INSERT INTO machine_wake_marks VALUES (?, 2)", (agent_id,))
         add_state(conn, agent_id, at(1))
         conn.execute(
-            "INSERT INTO machine_state_marks VALUES (?, 1, NULL, 0, ?)",
+            "INSERT INTO machine_state_marks VALUES (?, 1, NULL, 0, 0, ?)",
             (agent_id, at(1)),
         )
         conn.execute("INSERT INTO machine_holds VALUES (?, ?)", (agent_id, at(1)))
+        conn.execute(
+            "INSERT INTO machine_steps VALUES (?, 'stop', ?)", (agent_id, at(1))
+        )
 
     for agent_id in (gone, live):
         await db.run(partial(seed, agent_id=agent_id))
@@ -404,6 +407,7 @@ async def test_the_machine_rows_of_a_deleted_agent_go(db: Database) -> None:
         "SELECT agent_id FROM machine_states",
         "SELECT agent_id FROM machine_state_marks",
         "SELECT agent_id FROM machine_holds",
+        "SELECT agent_id FROM machine_steps",
     ):
         rows = await db.run(partial(_rows, query=query))
         assert rows == [live], query
@@ -418,7 +422,7 @@ async def test_state_records_go_after_30_days(db: Database) -> None:
         for days in (31, 29, 1):
             add_state(conn, agent, at(days))
         conn.execute(
-            "INSERT INTO machine_state_marks VALUES (?, 0, NULL, 0, ?)",
+            "INSERT INTO machine_state_marks VALUES (?, 0, NULL, 0, 0, ?)",
             (agent, at(90)),
         )
         conn.execute("INSERT INTO machine_holds VALUES (?, ?)", (agent, at(90)))

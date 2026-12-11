@@ -40,9 +40,12 @@ export interface MachineState {
   processes: { items: MachineProcess[]; count: number; more: boolean } | null;
   /** The agent is on. */
   enabled: boolean;
-  /** The operator stopped the machine: it stays off. */
+  /** The machine is off after a crash or after a start that failed. */
+  fault: boolean;
+  /** The operator stopped the machine: it stays off. It can still run, when the
+   * stop failed or when a program on the host started it. */
   held: boolean;
-  /** The last step of the operator that failed. */
+  /** The last step that failed, until the machine reaches its state. */
   failed: MachineAction | null;
   ports: {
     name: string;

@@ -759,13 +759,15 @@ const GIB = 1024 ** 3;
 const MIB = 1024 ** 2;
 
 /** The state of the machine (TASK-210.25). `?fault=machine-off`: the operator
- * stopped it. */
+ * stopped it. `stop-failed`: the stop of the operator failed. `host-start`: the
+ * host started it after the stop. `machine-crash`: it stopped by itself. */
 function machineState(): MachineState {
   const off = new URLSearchParams(location.search).get("fault");
   const base = {
     image: { name: "Debian trixie", fingerprint: "8f4d45a0c1d2" },
     enabled: true,
-    failed: null,
+    fault: off === "machine-crash",
+    failed: off === "stop-failed" ? ("stop" as const) : null,
     ports: [
       { name: "views", mode: "mcp", port: 8811, listening: true },
       { name: "reports", mode: "mcp", port: 8080, listening: false },
@@ -779,7 +781,7 @@ function machineState(): MachineState {
       },
     ],
   };
-  if (off === "machine-off")
+  if (off === "machine-off" || off === "machine-crash")
     return {
       ...base,
       state: "stopped",
@@ -788,7 +790,7 @@ function machineState(): MachineState {
       memory: { used: null, limit: GIB },
       disk: { used: 2.1 * GIB, limit: 8 * GIB },
       processes: null,
-      held: true,
+      held: off === "machine-off",
       ports: base.ports.map((p) => ({ ...p, listening: null })),
     };
   const process = (
@@ -825,7 +827,7 @@ function machineState(): MachineState {
       count: 23,
       more: false,
     },
-    held: false,
+    held: off === "stop-failed" || off === "host-start",
   };
 }
 
@@ -882,7 +884,16 @@ function machineLog(query: URLSearchParams): LogPage {
   const order: LogLevel[] = ["info", "warn", "error"];
   const lowest = order.indexOf((query.get("level") ?? "info") as LogLevel);
   const source = query.get("source");
-  const all = [...LOG, ...LOG].map(([from, level, text], n) => ({
+  // `?fault=log-names`: the most names, and each one is long.
+  const names: typeof LOG =
+    new URLSearchParams(location.search).get("fault") === "log-names"
+      ? Array.from({ length: 12 }, (_, n) => [
+          `collector-for-room-sensors-${String(n + 1)}`,
+          "info",
+          "read 24 values",
+        ])
+      : [];
+  const all = [...names, ...LOG, ...LOG].map(([from, level, text], n) => ({
     cursor: `s=1;i=${n.toString(16)}`,
     time: ago((24 - n) * 47_000),
     source: from,

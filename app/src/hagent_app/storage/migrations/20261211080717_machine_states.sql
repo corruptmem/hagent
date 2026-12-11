@@ -12,11 +12,16 @@
 -- Incus with it, so an event that comes two times gives one record.
 --   started_at  the start time from Incus
 --   oom_kills   the OOM count of this run of the machine
+--   crashed     the machine is off because it stopped by itself
 --
 -- machine_holds holds one row for each machine that the operator stopped. The
 -- app does not start such a machine.
 --
--- Cost: three new tables. No row of another table changes.
+-- machine_steps holds the step of the operator that runs now. A row that stays
+-- is a step that a stop of the app cut: the next run of the app still knows who
+-- caused the change.
+--
+-- Cost: four new tables. No row of another table changes.
 
 CREATE TABLE machine_states (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -39,10 +44,17 @@ CREATE TABLE machine_state_marks (
     running INTEGER NOT NULL,
     started_at TEXT,
     oom_kills INTEGER NOT NULL DEFAULT 0,
+    crashed INTEGER NOT NULL DEFAULT 0,
     seen_at TEXT NOT NULL
 ) STRICT;
 
 CREATE TABLE machine_holds (
     agent_id TEXT PRIMARY KEY,
+    created_at TEXT NOT NULL
+) STRICT;
+
+CREATE TABLE machine_steps (
+    agent_id TEXT PRIMARY KEY,
+    action TEXT NOT NULL CHECK (action IN ('stop', 'start', 'restart')),
     created_at TEXT NOT NULL
 ) STRICT;

@@ -50,6 +50,7 @@ _LOG = logging.getLogger(__name__)
 
 type Kind = Literal["start", "stop", "crash", "oom"]
 type Change = Literal["start", "stop"]
+type Action = Literal["stop", "start", "restart"]
 type CauseName = Literal["operator", "app", "host", "machine", "unknown"]
 
 # The check with no event: it finds an OOM kill and each change whose event
@@ -61,6 +62,9 @@ SETTLE_SECONDS = 0.5
 READ_SECONDS = 15.0
 # An event explains a change that the app sees in this time.
 EVENT_AGE = timedelta(minutes=5)
+# The OOM count of a mark whose machine ran before the records: the next count is
+# the base, and it gives no record.
+UNCOUNTED = -1
 # Incus keeps its metrics for 8 s. So a count directly after a start can be
 # the one of the last run.
 OOM_AGE = timedelta(seconds=20)
@@ -130,6 +134,8 @@ class Mark:
     started_at: str | None
     oom_kills: int
     seen_at: str
+    # The machine is off because it stopped by itself.
+    crashed: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -187,13 +193,43 @@ def oom_counts(metrics: str, project: str) -> dict[str, int]:
 
 # How the app explains a change: the cause, the time if it is known, and true
 # for a stop that nobody asked for.
+# The steps of the operator, with their reason and the changes that they make.
+OPERATOR: dict[Action, str] = {
+    "stop": "The operator stopped it",
+    "start": "The operator started it",
+    "restart": "The operator restarted it",
+}
+_CHANGES: dict[Action, tuple[Change, ...]] = {
+    "stop": ("stop",),
+    "start": ("start",),
+    "restart": ("stop", "start"),
+}
+
 type Explain = Callable[[Change], tuple[Cause, datetime | None, bool]]
 
 
+def _older(mark: Mark | None, seen: Seen, begun: str | None) -> bool:
+    """A machine that the app sees for the first time, and that ran before this
+    run of the app: its start is older than the records."""
+    return (
+        mark is None
+        and seen.running
+        and begun is not None
+        and seen.started_at is not None
+        and seen.started_at < begun
+    )
+
+
 def compare(
-    mark: Mark | None, seen: Seen, explain: Explain, now: datetime
+    mark: Mark | None,
+    seen: Seen,
+    explain: Explain,
+    now: datetime,
+    begun: str | None = None,
 ) -> list[Record]:
-    """The records between ``mark`` and ``seen``, oldest first."""
+    """The records between ``mark`` and ``seen``, oldest first. ``begun`` is the
+    start of this run of the app. A machine with no mark that ran before it has
+    no record: its start is older than the records."""
     found: list[Record] = []
     was = mark is not None and mark.running
     again = (
@@ -221,10 +257,11 @@ def compare(
         when = seen.started_at or iso(at or now)
         found.append(Record("start", cause.name, cause.reason, when))
 
+    old = _older(mark, seen, begun)
     if seen.running:
         if was and again:
             stop(seen.started_at or iso(now))
-        if not was or again:
+        if (not was or again) and not old:
             start()
     elif was:
         stop(iso(now))
@@ -232,9 +269,9 @@ def compare(
         # It ran and stopped between two looks.
         start()
         stop(iso(now))
-    if seen.running and seen.oom_kills is not None:
+    if seen.running and seen.oom_kills is not None and not old:
         base = mark.oom_kills if mark is not None and was and not again else 0
-        if seen.oom_kills > base:
+        if base != UNCOUNTED and seen.oom_kills > base:
             count = seen.oom_kills - base
             found.append(
                 Record(
@@ -253,13 +290,15 @@ def compare(
 # ------------------------------------------------------------------ store
 
 
-def _mark(conn: sqlite3.Connection, agent_id: str) -> Mark | None:
+def read_mark(conn: sqlite3.Connection, agent_id: str) -> Mark | None:
     row = conn.execute(
-        "SELECT running, started_at, oom_kills, seen_at FROM machine_state_marks"
-        " WHERE agent_id = ?",
+        "SELECT running, started_at, oom_kills, seen_at, crashed"
+        " FROM machine_state_marks WHERE agent_id = ?",
         (agent_id,),
     ).fetchone()
-    return None if row is None else Mark(bool(row[0]), row[1], row[2], row[3])
+    if row is None:
+        return None
+    return Mark(bool(row[0]), row[1], row[2], row[3], bool(row[4]))
 
 
 def running_marks(conn: sqlite3.Connection) -> list[str]:
@@ -277,22 +316,23 @@ def apply(  # noqa: PLR0913, PLR0917 - the facts of one look
     last_look: str | None = None,
     *,
     wait: bool = False,
+    begun: str | None = None,
 ) -> list[Record] | None:
     """Write the records of the changes since the mark, and the new mark. A
-    deleted agent gets none. ``last_look`` is the time of the last look of this
-    run of the app: the mark in the database can be older. With ``wait``, a
-    change that the app cannot explain changes nothing and gives ``None``: its
-    event can come a moment later."""
+    deleted agent gets none. ``last_look`` is the time of the last good look at
+    this machine in this run of the app: the mark in the database can be older.
+    With ``wait``, a change that the app cannot explain changes nothing and
+    gives ``None``: its event can come a moment later."""
     with transaction(conn):
         live = conn.execute(
             "SELECT 1 FROM agents WHERE id = ? AND deleted_at IS NULL", (agent_id,)
         ).fetchone()
         if live is None:
             return []
-        stored = mark = _mark(conn, agent_id)
+        stored = mark = read_mark(conn, agent_id)
         if mark is not None and last_look is not None and last_look > mark.seen_at:
             mark = Mark(mark.running, mark.started_at, mark.oom_kills, last_look)
-        found = compare(mark, seen, explain, now)
+        found = compare(mark, seen, explain, now, begun)
         if wait and any(UNKNOWN.reason == r.reason for r in found):
             return None
         conn.executemany(
@@ -306,29 +346,37 @@ def apply(  # noqa: PLR0913, PLR0917 - the facts of one look
         same_run = stored is not None and (
             seen.started_at is None or seen.started_at == stored.started_at
         )
-        kept = stored.oom_kills if stored is not None and same_run else 0
+        if stored is not None and same_run:
+            kept = stored.oom_kills
+        else:
+            kept = UNCOUNTED if _older(stored, seen, begun) else 0
+        ends = [r.kind for r in found if r.kind in {"stop", "crash"}]
+        crashed = ends[-1] == "crash" if ends else stored is not None and stored.crashed
         new = Mark(
             seen.running,
             seen.started_at or (None if stored is None else stored.started_at),
             kept if seen.oom_kills is None else seen.oom_kills,
             iso(now),
+            crashed and not seen.running,
         )
         if (
             stored is None
             or found
-            or (stored.running, stored.started_at, stored.oom_kills)
-            != (new.running, new.started_at, new.oom_kills)
+            or (stored.running, stored.started_at, stored.oom_kills, stored.crashed)
+            != (new.running, new.started_at, new.oom_kills, new.crashed)
             or new.seen_at >= iso(datetime.fromisoformat(stored.seen_at) + SEEN_AGE)
         ):
             conn.execute(
                 "INSERT OR REPLACE INTO machine_state_marks (agent_id, running,"
-                " started_at, oom_kills, seen_at) VALUES (?, ?, ?, ?, ?)",
+                " started_at, oom_kills, seen_at, crashed)"
+                " VALUES (?, ?, ?, ?, ?, ?)",
                 (
                     agent_id,
                     int(new.running),
                     new.started_at,
                     new.oom_kills,
                     new.seen_at,
+                    int(new.crashed),
                 ),
             )
     return found
@@ -346,16 +394,6 @@ def records(
     return [Record(*r) for r in rows]
 
 
-def last_change(conn: sqlite3.Connection, agent_id: str) -> Record | None:
-    """The last start, stop or crash."""
-    row = conn.execute(
-        "SELECT kind, cause, reason, at, after, count, id FROM machine_states"
-        " WHERE agent_id = ? AND kind != 'oom' ORDER BY id DESC LIMIT 1",
-        (agent_id,),
-    ).fetchone()
-    return None if row is None else Record(*row)
-
-
 def held(conn: sqlite3.Connection, agent_id: str) -> bool:
     """The operator stopped the machine, and it stays off."""
     row = conn.execute(
@@ -364,16 +402,71 @@ def held(conn: sqlite3.Connection, agent_id: str) -> bool:
     return row is not None
 
 
-def set_hold(conn: sqlite3.Connection, agent_id: str, now: datetime | None) -> None:
-    """Set the hold, or end it with ``now`` as ``None``."""
+def end_hold(conn: sqlite3.Connection, agent_id: str) -> None:
     with transaction(conn):
-        if now is None:
-            conn.execute("DELETE FROM machine_holds WHERE agent_id = ?", (agent_id,))
-        else:
+        conn.execute("DELETE FROM machine_holds WHERE agent_id = ?", (agent_id,))
+
+
+def begin_step(
+    conn: sqlite3.Connection, agent_id: str, action: Action, now: datetime
+) -> None:
+    """The operator asked for ``action``. The database knows it before the step
+    runs, so a stop of the app in the step loses neither the hold nor the
+    cause."""
+    with transaction(conn):
+        if action == "stop":
             conn.execute(
                 "INSERT OR IGNORE INTO machine_holds VALUES (?, ?)",
                 (agent_id, iso(now)),
             )
+        else:
+            conn.execute("DELETE FROM machine_holds WHERE agent_id = ?", (agent_id,))
+        conn.execute(
+            "INSERT OR REPLACE INTO machine_steps VALUES (?, ?, ?)",
+            (agent_id, action, iso(now)),
+        )
+
+
+def end_step(conn: sqlite3.Connection, agent_id: str) -> None:
+    with transaction(conn):
+        conn.execute("DELETE FROM machine_steps WHERE agent_id = ?", (agent_id,))
+
+
+def _cut_steps(conn: sqlite3.Connection) -> list[tuple[str, Action]]:
+    """Take the steps that the last run of the app did not end."""
+    with transaction(conn):
+        rows = conn.execute("SELECT agent_id, action FROM machine_steps").fetchall()
+        conn.execute("DELETE FROM machine_steps")
+    return [(r[0], r[1]) for r in rows]
+
+
+# ----------------------------------------------------------------- status
+
+
+@dataclass(frozen=True, slots=True)
+class MachineStatus:
+    """``value`` is ``up`` (the machine runs, or the agent has none yet),
+    ``stopped`` or ``error``: it is off after a fault. ``failed`` is the last
+    step that failed and whose state did not come yet."""
+
+    value: Literal["up", "stopped", "error"]
+    held: bool
+    failed: Action | None
+
+
+def status_of(mark: Mark | None, failed: Action | None, *, held: bool) -> MachineStatus:
+    """The status of a machine, for the sensor and for the panel. The real state
+    comes first: a hold is a wish of the operator, and not a state."""
+    running = mark is not None and mark.running
+    if failed == ("start" if running else "stop"):
+        failed = None
+    if running:
+        return MachineStatus("up", held, failed)
+    if held:
+        return MachineStatus("stopped", held, failed)
+    if failed is not None or (mark is not None and mark.crashed):
+        return MachineStatus("error", held, failed)
+    return MachineStatus("up" if mark is None else "stopped", held, failed)
 
 
 def _event_cause(change: Change, event: Event) -> tuple[Cause, datetime, bool]:
@@ -434,10 +527,14 @@ class StateRecords:
         self._late: dict[str, dict[Change, tuple[Cause, datetime]]] = {}
         # The agents with a change that waits for its event.
         self._waits: set[str] = set()
+        # The time of the last good look at each machine in this run. A look that
+        # waits for an event, or that meets a machine between two states, is none.
+        self._looked: dict[str, str] = {}
+        self._begun = iso(clock())
+        self._cut_read = False
         # The last record of each change by machine name: an event from before it
         # is about a change that has its record.
         self._recorded: dict[str, dict[Change, datetime]] = {}
-        self._last_look: str | None = None
         self._poke = asyncio.Event()
 
     # ------------------------------------------------------------- steps
@@ -465,6 +562,28 @@ class StateRecords:
     def late(self, agent_id: str, change: Change) -> None:
         """Keep the cause of a step of the app: its change can come later."""
         self._late.setdefault(agent_id, {})[change] = (_STEP_CAUSE.get(), self._clock())
+
+    async def done(self, agent_id: str, change: Change) -> None:
+        """The app made ``change``: look now. The change can get its record
+        later, when the look fails or waits for the event of an older change. Its
+        cause then stays."""
+        if not await self.look() or agent_id in self._waits:
+            self.late(agent_id, change)
+
+    async def _read_cut_steps(self) -> None:
+        """The steps of the operator that a stop of the app cut. Incus can have
+        made the change at each time since then, so their age counts from now."""
+        now = self._clock()
+        for agent_id, action in await self._db.run(_cut_steps):
+            cause = Cause("operator", OPERATOR[action])
+            mine = self._late.setdefault(agent_id, {})
+            for change in _CHANGES[action]:
+                mine.setdefault(change, (cause, now))
+        self._cut_read = True
+
+    def poke(self) -> None:
+        """Look soon."""
+        self._poke.set()
 
     # ------------------------------------------------------------ events
 
@@ -498,7 +617,7 @@ class StateRecords:
         steps = dict(self._steps.get(agent_id, {}))
         events = dict(self._events.get(machine, {}))
         late = dict(self._late.get(agent_id, {}))
-        first = self._last_look is None
+        first = agent_id not in self._looked
 
         def explain(change: Change) -> tuple[Cause, datetime | None, bool]:
             if (cause := steps.get(change)) is not None:
@@ -537,6 +656,8 @@ class StateRecords:
         return False
 
     async def _look(self, *, metrics: bool) -> None:
+        if not self._cut_read:
+            await self._read_cut_steps()
         async with asyncio.timeout(READ_SECONDS):
             found = await self._listing()
         counts: dict[str, int] = {}
@@ -568,7 +689,6 @@ class StateRecords:
             for agent_id in await self._db.run(running_marks)
             if agent_id not in found
         )
-        last = self._last_look
         changed: dict[str, list[Record]] = {}
         for agent_id, name, seen in looks:
             # A change can be there a moment before its event: look once more.
@@ -580,8 +700,9 @@ class StateRecords:
                     seen=seen,
                     explain=self._explain(agent_id, name, now),
                     now=now,
-                    last_look=last,
+                    last_look=self._looked.get(agent_id),
                     wait=wait,
+                    begun=self._begun,
                 )
             )
             if new is None:
@@ -589,6 +710,7 @@ class StateRecords:
                 self._poke.set()
                 continue
             self._waits.discard(agent_id)
+            self._looked[agent_id] = iso(now)
             if new:
                 changed[agent_id] = new
                 for record in new:
@@ -597,7 +719,6 @@ class StateRecords:
                         self._events.get(name, {}).pop(used, None)
                         self._late.get(agent_id, {}).pop(used, None)
                         self._recorded.setdefault(name, {})[used] = now
-        self._last_look = iso(now)
         names = {str(item.get("name")) for item in found.values()}
         # The events of the other instances of the host, and the old ones.
         self._events = {

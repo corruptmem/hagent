@@ -17,7 +17,7 @@ from __future__ import annotations
 import contextlib
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, Literal, cast
+from typing import TYPE_CHECKING, Any, cast
 
 from aiohttp import ClientError, web
 
@@ -27,15 +27,13 @@ from hagent_app.machine.browse import BrowseError
 from hagent_app.machine.browse_api import HEADERS, STATUS, watched
 from hagent_app.machine.incus import IncusError
 from hagent_app.machine.lifecycle import MachineError
-from hagent_app.machine.states import MAX_RECORDS
+from hagent_app.machine.states import MAX_RECORDS, Action
 
 if TYPE_CHECKING:
     from hagent_app.agents import Agent, AgentReader
     from hagent_app.machine.component import MachineComponent
     from hagent_app.machine.journal import MachineLogs
     from hagent_app.machine.monitor import MachineMonitor
-
-type Action = Literal["stop", "start", "restart"]
 
 ACTIONS = ("stop", "start", "restart")
 BASE = "/api/agents/{agent_id:[A-Za-z0-9_-]{1,64}}/machine"
@@ -93,11 +91,15 @@ class StatusApi:
             }
             for p in await parts.machine.open_ports(agent.id)
         ]
+        status = await parts.machine.status(agent.id, found["state"])
         data = {
             **found,
             "enabled": agent.enabled,
-            "held": await parts.machine.held(agent.id),
-            "failed": parts.machine.failed_step(agent.id),
+            # The sensor shows "error": the machine is off after a crash or a
+            # start that failed.
+            "fault": status.value == "error" and found["state"] != "running",
+            "held": status.held,
+            "failed": status.failed,
             "ports": ports,
             "sub_agents": await parts.machine.sub_agents(agent.id),
         }
