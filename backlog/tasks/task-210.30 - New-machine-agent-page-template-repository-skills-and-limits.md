@@ -4,6 +4,7 @@ title: 'New machine agent page: template repository, skills and limits'
 status: To Do
 assignee: []
 created_date: '2026-12-10 02:51'
+updated_date: '2026-12-11 21:01'
 labels:
   - machine
   - frontend
@@ -27,3 +28,9 @@ Rebuild the New machine agent page to the design. The base is the default machin
 - [ ] #3 Limits set at creation apply to the machine (test)
 - [ ] #4 Attached skills show in /hagent/skills of the new machine
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Design audit 2026-12-11 (part B): also build these board elements. Description of two sentences ('An agent that builds and runs its own harness. It has full control of its own Linux machine: ...'). Field 'Brief' with placeholder and the 'What makes a good brief' guide beside the card (as the code page). 'Machine base' as two radio cards (Default machine, Template repository) with one line each. A branch picker inside the repository field. A check line under it: commit, base image, setup script, agent entry, ports. 'Customise skills' check box; off shows the default skills as chips. 'Customise limits' check box; off shows the default limits in one line. Button 'Create machine agent'.
+<!-- SECTION:NOTES:END -->
