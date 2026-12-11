@@ -18,6 +18,12 @@ export default defineConfig({
   test: {
     environment: "jsdom",
     globals: true,
+    // Each test file gets its own VM context: a new window, new globals and
+    // new modules. The process stays, so it loads jsdom and the packages one
+    // time, not one time for each file. This halves the CPU time (TASK-236).
+    // Only `process.env` and the objects of the Node modules are shared: a
+    // test that changes them must restore them.
+    pool: "vmForks",
     setupFiles: ["./src/test/setup.ts"],
     // The default (5 s) is too short while parallel test runs share the
     // CPU. The limit only stops a test that hangs.

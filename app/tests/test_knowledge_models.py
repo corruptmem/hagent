@@ -576,8 +576,7 @@ async def test_the_old_vectors_stay_while_an_agent_has_no_budget(
         assert await _models(k) == {MODEL.key, OTHER.key}
         _, body = await k.request("GET", "/api/knowledge/status?kind=pipeline")
         assert body["budget_skipped_texts"] == [{"agent_id": agent, "texts": 1}]
-    async with knowledge_env(tmp_path) as k:
-        k.embeddings.over_budget = {agent}
+    async with knowledge_env(tmp_path, over_budget={agent}) as k:
         await k.idle()
         assert MODEL.key in await _models(k)
         # No question about a cost: each text still has its old vector.

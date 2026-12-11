@@ -7,7 +7,7 @@ import hashlib
 import json
 import math
 import re
-from collections.abc import AsyncIterator, Mapping, Sequence
+from collections.abc import AsyncIterator, Iterable, Mapping, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from decimal import Decimal
@@ -209,20 +209,25 @@ class KnowledgeEnv:
 
 
 @asynccontextmanager
-async def knowledge_env(
+async def knowledge_env(  # noqa: PLR0913 - one option for each part
     tmp_path: Path,
     *,
     options: Mapping[str, Any] | None = None,
     model: EmbeddingModel | None = None,
     history: Any = None,
     providers: Mapping[str, Any] | None = None,
+    over_budget: Iterable[str] = (),
 ) -> AsyncIterator[KnowledgeEnv]:
-    """Start the knowledge component on the tool harness database."""
+    """Start the knowledge component on the tool harness database.
+
+    The agents of ``over_budget`` have no budget from the start: the embedder
+    can ask for a text before this function returns."""
     async with harness(tmp_path) as h:
         events = ChangeEvents()
         seen: list[ChangeEvent] = []
         events.subscribe(seen.append)
         fake = FakeEmbeddings()
+        fake.over_budget = set(over_budget)
         costs = FakeCosts()
         component = KnowledgeComponent(
             events,

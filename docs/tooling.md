@@ -82,6 +82,71 @@ changes with the load of the physical host: the same loop took 3.8 s and
 6.5 s in one hour. Two times are comparable only when one run follows the
 other. Compare a change with its base in this way.
 
+## The time of the full check
+
+Measured on 2026-12-11 with 6 test workers (`HAGENT_TEST_WORKERS=6`). The
+runs alternated: branch, base, branch, base. "Base" is commit `f7d3a329`.
+
+| State | Wall time | CPU time | Lowest available memory |
+| --- | --- | --- | --- |
+| Base | 340 s, 336 s | 1,385 s, 1,344 s | 3.2 GB |
+| One lock, less work | 271 s, 229 s | 1,189 s, 1,183 s | 2.0 GB, 2.7 GB |
+
+The target is 120 s. The check does not meet it.
+
+`mise run check` takes one lock of `scripts/heavy` for all its tests, and
+then runs its parts at the same time (task `check-parts`). Before, each test
+suite took the lock for itself. The app tests, the two integration suites and
+the tests of the machine agent then ran one after the other, and the small
+suites used one CPU each. The type checks still take their own lock.
+
+The CPU time of each part alone, with a warm cache where a cache exists:
+
+| Part | CPU time |
+| --- | --- |
+| App tests, 6 workers | 740 s to 760 s (base: 780 s to 930 s) |
+| vitest | 105 s (base: 200 s to 250 s) |
+| eslint | 70 s to 85 s |
+| Tests of the machine agent | 32 s |
+| Integration tests, two suites | 30 s |
+| tsc | 4.5 s (no cache: 19 s) |
+| prettier | 2 s (no cache: 13 s to 20 s) |
+| mypy, three projects | 3 s (no cache: 112 s) |
+| ruff | 2 s |
+
+**Two CPU times are comparable only at the same load.** The virtual machine
+shares the 6 cores (12 threads) of its host with other guests. One fixed loop
+needs 2.7 s of CPU time when 1 to 3 processes run, and 3.8 s to 4.7 s when 6
+run. The 6 CPUs thus do the work of about 4.
+
+Caches and isolation:
+
+- vitest uses the pool `vmForks`. Each test file gets a new window, new
+  globals and new modules, but not a new process. `process.env` and the
+  objects of the Node modules are shared between files.
+- tsc and prettier keep a cache in `frontend/node_modules/.cache`. The cache
+  of prettier compares the content of a file.
+- eslint has no cache. Its rules read the types of other files, and its cache
+  looks only at the file itself.
+
+## Why the app loads the provider packages at its start
+
+The import of the app takes 3.3 s of CPU time, and `anthropic` takes 1.1 s of
+it. `pydantic_ai` and `pydantic_ai_harness` do not load `anthropic` or
+`openai`; only the app does. So a later import is possible, and it would make
+the start of the app about 1.1 s shorter. The import in a thread stops the
+event loop for at most 54 ms at a time.
+
+The app keeps the import at its start, for these reasons:
+
+- The check gains almost nothing. Only 4 processes of the suite import the
+  whole app for a process test, so the gain is below 10 s of 1,186 s. With an import in a thread
+  at each start, these processes do the same work, and the gain is 0.
+- The first model call or the first view of the model catalogue would wait
+  for the import, or the app needs the thread and code that waits for it.
+- Six modules of `providers/` and `pipeline/` use the classes of these
+  packages as base classes or in their signatures.
+
 ## How to find a slow test
 
 1. Run the suite with a report:
@@ -106,6 +171,14 @@ Rules for a fast test:
   value in the test.
 - Share only data that no test changes. `app/tests/conftest.py` shares the
   migrated database, the model catalogue and the tool schemas.
+- Do not limit a step to a few seconds of wall time. Check the bound itself
+  (`check_step_budget` of `app/tests/helpers/wait.py`), or use a limit that
+  is far from both the good and the broken case (`HANG_SECONDS`).
+- The reference store of the app holds short documents in the tests. A test
+  that needs the full text adds its module to `_FULL_REFERENCE` in
+  `app/tests/conftest.py`.
+- Run an experiment with a memory limit:
+  `systemd-run --user --scope -p MemoryMax=2G -p MemorySwapMax=0 <command>`.
 - To check the app source, use `trees_with` of
   `app/tests/helpers/source.py`. It parses only the files that hold the
   word.

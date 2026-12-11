@@ -44,6 +44,11 @@ def file_item(store_id: str, path: str = 'notes/é "a".md') -> StoreFileItem:
     return StoreFileItem(type="store_file", name="f", store_id=store_id, path=path)
 
 
+# An empty database of the release before the migration, made by its own
+# migrations. They take about 100 ms, so each test copies this database.
+_TEMPLATE: list[sqlite3.Connection] = []
+
+
 class Old:
     """A database of the release before the migration."""
 
@@ -56,7 +61,11 @@ class Old:
         self.early = early
         self.path = tmp_path / name
         self.conn = connect(self.path)
-        migrate(self.conn, early)
+        if not _TEMPLATE:
+            template = connect(":memory:")
+            migrate(template, early)
+            _TEMPLATE.append(template)
+        _TEMPLATE[0].backup(self.conn)
 
     def agent(self, name: str, *stores: str, kind: str = "pipeline") -> str:
         data = definition(name=name, kind=kind)
