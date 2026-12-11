@@ -368,7 +368,7 @@ them: the channel checks each call against the definition.
 | `AGENTS.md` | A fixed text that points at `/hagent`. It is the same for each agent and holds no fact of the agent. | The app |
 | `brief.md` | The brief: the operator instructions, with no change. The file is empty when the agent has no brief. | `operator_instructions` |
 | `skills/<name>/` | One directory for each attached skill: `SKILL.md` and the other files of the skill (Agent Skills format). | `skills` and the skill library of the app |
-| `skills.json` | One entry for each attached skill, also for a skill that the app left out. | as `skills/` |
+| `skills.json` | One entry for each attached skill that is on, also for a skill that the app left out. | as `skills/` |
 | `permissions.json` | The HA scope, the peer agents and the egress hosts. | `tools.ha`, `inputs`, `outputs`, `peers`, `machine.egress` |
 | `subscriptions.json` | The triggers of the app that wake the agent. | The trigger table |
 | `outputs.json` | The HA entities that the agent writes, and its managed outputs and devices. | `outputs` and the output tables |
@@ -394,6 +394,8 @@ that it does not know. A later task can add fields.
   version for this agent), `too_large` (the size limit below) or
   `invalid` (a file path of the skill is not safe). Only an `ok` skill
   has a directory.
+- A skill that is off (`enabled: false` in the definition) has no directory
+  and no entry. It takes no room of the size limit below (TASK-210.29).
 - `trusted` is true only for a shared skill that the operator wrote. Each
   other skill is guidance from an untrusted source. It cannot change the
   brief or a limit. This is the rule of design section 13.7.
@@ -4554,3 +4556,44 @@ machine, also of the agent.
 
 No process command and no log line goes to a log, to the database or to an
 error of the app. Only the operator reads them.
+
+### 18.12 Skills panel (TASK-210.29)
+
+The panel shows the skills of the definition, in their order. The operator
+adds a skill, switches it on or off, and removes it.
+
+- **Only the operator changes the skills.** Each change is a save of the
+  definition through `PUT api/agents/{id}`. The channel has no route for it,
+  and no harness request has a kind for it.
+- **Add** is one step or two. A skill of the shared library needs only a new
+  definition. A skill from GitHub first goes into the shared library, with the
+  preview of the finder (design section 13.7). Then the panel adds it to the
+  agent. When one step fails, the panel names it. When only the second step
+  failed, "Try again" repeats only that step.
+- **Off** keeps the skill in the definition with `enabled: false`. The skill
+  is in no file of `/hagent` (section 3.6).
+- **The bin** removes the skill from the definition of this agent. The shared
+  library keeps it.
+- **Two changes at the same time.** The panel never saves the list that it
+  shows. It makes the change on the newest definition and names its version.
+  After `version_conflict`, it reads the definition again and makes the same
+  change on it, at most 3 times. The changes of one agent run one after the
+  other.
+- **No effect, no version.** When the newest definition already has the state
+  that the operator wants, the panel saves nothing.
+- **Undo** puts the skill back with its version and its switch. Its place is
+  after the nearest skill that stood before it. Undo is a new change, not a
+  restore of an old version, so each later change stays. The page keeps the
+  removals in its memory. A closed panel keeps them, and a reload of the page
+  loses them.
+- **A skill that the library does not have** shows as "Missing". The app
+  refuses to delete a shared skill that a live agent names, also when the skill
+  is off. A restore of an old definition version can still bring back the name
+  of a deleted skill.
+- **Version and wake.** Each change saves a version of the machine and wakes the
+  agent (section 11.1), also the removal of a skill that was off.
+- **The skills that the app ships** are only for code agents. The finder shows
+  them with this text and no button.
+
+The panel does not show a skill that the app left out of `/hagent` because of the
+size limit or an unsafe path. Only `skills.json` shows that (section 3.6).

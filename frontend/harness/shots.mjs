@@ -34,6 +34,12 @@ const SKILL = hexId(0x5c01, 1);
 const RULE = hexId(0xe001, 2);
 const NOW = Date.parse("2026-11-30T12:00:00Z");
 
+/** Search in the finder of skills, and wait for the list. */
+async function findSkills(page, text) {
+  await page.getByRole("searchbox", { name: "Find a skill" }).fill(text);
+  await page.getByRole("list", { name: "Skills found" }).waitFor();
+}
+
 /** [name, path, before] of each screen. A function path reads IDs in the
  * page. `before` (optional) acts on the page before the screenshot. */
 const SCREENS = [
@@ -112,6 +118,23 @@ const SCREENS = [
     "settings/code/models",
     (page) =>
       page.getByRole("button", { name: "Change the Advisor model" }).click(),
+  ],
+  ...[
+    ["found", "pdf"],
+    ["limit", "limit"],
+  ].map(([name, text]) => [
+    `settings-code-skills-${name}`,
+    "settings/code/skills",
+    (page) => findSkills(page, text),
+  ]),
+  [
+    "settings-code-skills-install",
+    "settings/code/skills",
+    async (page) => {
+      await findSkills(page, "pdf");
+      await page.getByRole("button", { name: "Install pdf-forms" }).click();
+      await page.getByRole("dialog").getByText("# PDF forms").waitFor();
+    },
   ],
   ["code-chat", `agents/${HEATING}/chat`],
   ["code-folder", `agents/${HEATING}/code?path=src%2Fheating`],
@@ -257,6 +280,42 @@ const SCREENS = [
     "machine-panel-logs-error",
     `agents/${MACHINE}/chat?view=logs`,
     (page) => page.getByRole("button", { name: "Error" }).click(),
+  ],
+  [
+    "machine-panel-skills-empty",
+    `agents/${MACHINE}/chat?view=skills&fault=no-skills`,
+    (page) => page.getByText("This agent has no skills.").waitFor(),
+  ],
+  [
+    "machine-panel-skills-off",
+    `agents/${MACHINE}/chat?view=skills`,
+    async (page) => {
+      const row = page.getByRole("switch", { name: "report-writing on" });
+      await row.click();
+      await page.locator(".machine-skill-off", { hasText: "report" }).waitFor();
+    },
+  ],
+  [
+    "machine-panel-skills-removed",
+    `agents/${MACHINE}/chat?view=skills`,
+    async (page) => {
+      await page.getByRole("button", { name: "Remove door-checks" }).click();
+      await page.getByText("Removed door-checks").waitFor();
+    },
+  ],
+  [
+    "machine-panel-skills-found",
+    `agents/${MACHINE}/chat?view=skills`,
+    (page) => findSkills(page, "pdf"),
+  ],
+  [
+    "machine-panel-skills-preview",
+    `agents/${MACHINE}/chat?view=skills`,
+    async (page) => {
+      await findSkills(page, "pdf");
+      await page.getByRole("button", { name: "Install pdf-forms" }).click();
+      await page.getByRole("dialog").getByText("# PDF forms").waitFor();
+    },
   ],
   ["report-machine", `agents/${MACHINE}/report`],
   [

@@ -19,7 +19,7 @@ window.fetch = (input: RequestInfo | URL, init?: RequestInit) => {
   );
   if (!url.pathname.includes("/api/")) return realFetch(input, init);
   const base = url.pathname.slice(0, url.pathname.indexOf("/api/") + 1);
-  const reply = answer(init?.method ?? "GET", url, base);
+  const reply = answer(init?.method ?? "GET", url, base, init?.body);
   const response = () =>
     new Response(JSON.stringify(reply.body), {
       status: reply.status,

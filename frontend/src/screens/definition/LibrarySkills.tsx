@@ -4,13 +4,14 @@ import { ApiError, api } from "../../api/client";
 import { keys, librarySkillsQuery } from "../../api/queries";
 import type { Agent } from "../../api/types";
 import { ErrorMessage } from "../../components/ErrorMessage";
+import { visible } from "../../components/plainText";
 import { Loading } from "../../components/ui";
 import { issuePath } from "../../definition";
 import { DEFINITION_FIELDS, NOTES } from "../../help";
 
 /**
  * The library skills of a code agent (TASK-115): one checkbox for each
- * skill of the read-only skill library, with its description. The skills
+ * skill of the library and each installed skill (TASK-230). The skills
  * stay read-only; only the selection changes. A save sends the current
  * definition with only `library_skills` changed. A version conflict keeps
  * the draft and loads the current definition.
@@ -95,7 +96,7 @@ export function LibrarySkills({
                 />
                 <span>
                   <code>{skill.name}</code>
-                  <span className="muted">{skill.description}</span>
+                  <span className="muted">{visible(skill.description)}</span>
                 </span>
               </label>
             </li>
@@ -112,7 +113,7 @@ export function LibrarySkills({
                 />
                 <span>
                   <code>{name}</code>
-                  <span className="muted">Not in the library.</span>
+                  <span className="muted">Not installed.</span>
                 </span>
               </label>
             </li>

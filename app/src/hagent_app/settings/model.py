@@ -46,7 +46,6 @@ from hagent_app.providers.allowed_models import (
 )
 from hagent_app.providers.cache import CacheLifetime, RequestForm, entry_from_data
 from hagent_app.providers.reasoning import ReasoningEffort
-from hagent_app.skills_library import unknown_names
 
 USER_ID = re.compile(r"[0-9a-f]{32}")
 # A notify service of HA, without the ``notify.`` domain (TASK-158).
@@ -692,12 +691,8 @@ class HarnessPatch(_Strict):
         if len(set(names)) != len(names):
             msg = "library_skills_default: a skill is named twice"
             raise ValueError(msg)
-        unknown = unknown_names(names)
-        if unknown:
-            msg = (
-                f"library_skills_default: the skill library has no skill {unknown[0]!r}"
-            )
-            raise ValueError(msg)
+        # ``settings.api.check_skill_names`` checks that each skill exists:
+        # the shared library (TASK-230) is not known here.
         return self
 
 

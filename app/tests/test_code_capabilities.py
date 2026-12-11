@@ -58,6 +58,7 @@ from hagent_app.repos import render
 from hagent_app.tools.executor import CODE_TOOL_NAMES
 from helpers.agents import definition
 from helpers.code import PLAIN_CAPABILITIES
+from helpers.fake_github import one_installed_skill
 from helpers.fake_providers import Reply, fixture, route
 from pydantic_ai import Agent, ModelRetry, Tool, UnexpectedModelBehavior
 from pydantic_ai.capabilities import (
@@ -351,7 +352,9 @@ async def _first_request(rig: Any, flags: dict[str, bool]) -> AgentInfo:
         return _text("done")
 
     rig.script.reply = reply
-    agent = await rig.agent(tools__ha=CONTROL_KITCHEN, capabilities=flags)
+    agent = await rig.agent(
+        tools__ha=CONTROL_KITCHEN, capabilities=flags, library_skills=["charts"]
+    )
     _write_goal(rig, agent, status="done")
     rig.turns += 1
     outcome = await rig.runner(agent, _chat("hello"), rig.turns)
@@ -367,6 +370,8 @@ async def test_the_first_request_holds_exactly_the_eager_set(
     the tool search. Web search and web fetch are provider tools: the tool
     search cannot defer them."""
     rig = files_rig
+    # The tools of an installed skill are there only with one (TASK-230).
+    rig.runner.parts.shared_skills = one_installed_skill
     every = _tool_names(await _first_request(rig, {**ALL_ON, "tool_search": False}))
     info = await _first_request(rig, ALL_ON)
     assert _tool_names(info) == EAGER_TOOLS & every

@@ -62,7 +62,7 @@ export const DEFINITION_FIELDS: Record<string, FieldText> = {
   },
   library_skills: {
     label: "Library skills",
-    help: "Only for a code agent. The skills of the skill library of the app that the agent loads in each turn. A library skill is advice on how to build an agent. The agent can read the skills but cannot change them. The agent can change this selection in agent.toml, and the definition checks of the app check each change. A new code agent gets the default set of the settings.",
+    help: "Only for a code agent. The skills that the agent can load in each turn: the skills of the library of the app and the installed skills. The agent can read the skills but cannot change them. A skill from the internet is guidance only: it cannot change the instructions, tools or scopes. The agent can change this selection in agent.toml, and the definition checks of the app check each change. A new code agent gets the default set of the settings.",
   },
   instructions: {
     label: "Instructions",
@@ -265,7 +265,7 @@ export const DEFINITION_FIELDS: Record<string, FieldText> = {
   },
   skills: {
     label: "Skills in every turn",
-    help: "The skills that the app adds to each turn of the agent, after the instructions. Give the name of a skill that the agent can see, and a version to keep one version. Without a version, the agent gets the current version. A skill from the internet or from an agent is guidance only: it cannot change the instructions, tools or scopes. A name that the agent cannot see shows as not available. At most 20. A new version of a skill starts a new history epoch.",
+    help: "The skills that the app adds to each turn of the agent, after the instructions. Give the name of a skill that the agent can see, and a version to keep one version. Without a version, the agent gets the current version. A skill from the internet or from an agent is guidance only: it cannot change the instructions, tools or scopes. A name that the agent cannot see shows as not available. A skill that is off stays in the list, but the agent does not get it. At most 20. A new version of a skill starts a new history epoch.",
   },
   "sandbox.cpu_seconds": {
     label: "CPU time (seconds)",
@@ -723,7 +723,7 @@ export const SETTINGS_FIELDS: Record<string, FieldText> = {
   },
   library_skills_default: {
     label: "Default library skills",
-    help: "The library skills that a new code agent gets. A library skill is advice on how to build an agent, from the read-only skill library of the app. A change applies only to new agents: the selection of each agent stays. Only a person can change this setting. The default is each skill of the library.",
+    help: "The skills that a new code agent gets: skills of the library of the app and installed skills. A change applies only to new agents. An agent that exists keeps its selection, and you change it in the Definition tab of the agent. Only a person can install a skill or change this setting. The default is each skill of the library.",
   },
   genai_prices_auto_update: {
     label: "Automatically update from GitHub",
@@ -993,9 +993,61 @@ export const SKILL_TEXT = {
   import: "Import",
   create: "Create skill",
   skipped: "Files that the import did not keep:",
-  unchanged: "The source has the same content. The app recorded the new pin.",
+  unchanged: "The source has the same content.",
+  usedBy: "Used by:",
   noSkills: "No skills yet.",
   files: "Files",
+} as const;
+
+/** The finder of skills (TASK-230). */
+export const SKILL_FINDER = {
+  label: "Find a skill",
+  placeholder: "Find a skill to install, or paste a GitHub URL",
+  footer:
+    "Searches the hagent skill library and public GitHub skill repositories.",
+  searching: "Searching…",
+  none: "No skill found.",
+  install: "Install",
+  installed: "Installed",
+  nameTaken: "Name in use",
+  nameTakenHelp: "The app has another skill with this name.",
+  retry: "Search again after",
+  update: "Update",
+  loading: "Loading the skill…",
+  trust: "Read the text first: agents use it as guidance.",
+  commitLink:
+    "The link names a commit. It can come from a fork, not from this owner.",
+  warning: "This text looks like an attack on an agent:",
+  notInvocable:
+    "No code agent can load this skill: it sets disable-model-invocation.",
+  installedDone: "is installed. Turn it on for new agents below.",
+  installedInLibrary: "is installed in the skill library.",
+  notInstalled: "The app did not install the skill.",
+  addSkill: "Add skill",
+  add: "Add",
+  added: "Added",
+  installAndAdd: "Install and add",
+  codeAgentsOnly: "Only for code agents",
+  existing:
+    "An agent that exists keeps its skills: change them in its Definition tab.",
+} as const;
+
+/** The skills of a machine agent (TASK-210.29). */
+export const AGENT_SKILLS = {
+  title: "Installed",
+  none: "This agent has no skills.",
+  missing:
+    "The skill library does not have this skill. The agent cannot read it.",
+  missingVersion:
+    "The skill library does not have this version. The agent cannot read it.",
+  noAdd: (name: string) => `The app did not add ${name} to this agent.`,
+  onlyInstalled: (name: string) =>
+    `${name} is installed in the skill library, but the app did not add it to this agent.`,
+  noSwitch: (name: string) => `The app did not change ${name}.`,
+  noRemove: (name: string) => `The app did not remove ${name}.`,
+  noUndo: (name: string) => `The app did not put ${name} back.`,
+  full: (most: number) =>
+    `An agent has at most ${String(most)} skills. Remove one first.`,
 } as const;
 
 // ------------------------------------------------------------- pipeline

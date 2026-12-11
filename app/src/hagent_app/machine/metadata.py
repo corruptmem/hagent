@@ -311,7 +311,8 @@ class Metadata:
         return library
 
     async def _resolve(self, agent: Agent) -> list[_Ref]:
-        refs = agent.definition.skills
+        # A skill that is off is in no file (TASK-210.29).
+        refs = [r for r in agent.definition.skills if r.enabled]
         if not refs:
             return []
         library = self._library()

@@ -31,11 +31,15 @@ export const LIBRARY_SKILLS: LibrarySkill[] = [
     name: "agent-notes",
     description: "Keep AGENTS.md short.",
     license: null,
+    id: null,
+    source: null,
   },
   {
     name: "systematic-debugging",
     description: "Find the root cause first.",
     license: "MIT. LICENSE.txt has the full terms.",
+    id: null,
+    source: null,
   },
 ];
 export const AGENT_ID = "a".repeat(32);

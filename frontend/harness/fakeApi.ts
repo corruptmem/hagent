@@ -3,10 +3,16 @@
 // logs each route that it does not know, so that a new screen shows up
 // as "[harness] no route" in the browser console.
 
-import { CACHE_LIFETIMES, LIBRARY_SKILLS } from "./seed/cache";
+import {
+  CACHE_LIFETIMES,
+  LIBRARY_SKILLS,
+  SKILL_PREVIEW,
+  SKILL_SEARCH,
+  SKILL_SEARCH_LIMITED,
+} from "./seed/cache";
 import defaults from "../src/test/fixtures/defaults.json";
 import harnessFixture from "../src/test/fixtures/harnesses.json";
-import type { EmbeddingEstimate } from "../src/api/types";
+import type { Agent, EmbeddingEstimate } from "../src/api/types";
 import {
   AGENTS,
   AGENT_SUMMARIES,
@@ -492,9 +498,17 @@ const GET: Route[] = [
     (_m, q) =>
       ok({
         skills: SKILLS.filter(
-          (s) => !q.get("owner") || s.owner_agent_id === q.get("owner"),
+          (s) =>
+            !q.get("owner") ||
+            (q.get("owner") === "shared"
+              ? s.shared
+              : s.owner_agent_id === q.get("owner")),
         ),
       }),
+  ],
+  [
+    /^api\/skills\/find$/,
+    (_m, q) => ok(q.get("q") === "limit" ? SKILL_SEARCH_LIMITED : SKILL_SEARCH),
   ],
   [
     /^api\/skills\/(\w+)$/,
@@ -562,11 +576,28 @@ const REINDEX_CONFIRM: Reply = {
 };
 
 /** The reply of the fake API to one request. */
-export function answer(method: string, url: URL, base: string): Reply {
+export function answer(
+  method: string,
+  url: URL,
+  base: string,
+  body?: unknown,
+): Reply {
   const path = url.pathname.slice(base.length).replace(/^\/+/, "");
+  // The skills of the machine agent change on the page (TASK-210.29).
+  const agent = AGENTS[MACHINE];
+  if (method === "PUT" && path === `api/agents/${MACHINE}` && agent) {
+    const { definition } = JSON.parse(String(body)) as Pick<
+      Agent,
+      "definition"
+    >;
+    AGENTS[MACHINE] = { ...agent, definition, version: agent.version + 1 };
+    return ok(AGENTS[MACHINE]);
+  }
   // A new embedding model asks for a confirmation of its cost.
   if (method === "PUT" && path.startsWith("api/knowledge/settings/"))
     return REINDEX_CONFIRM;
+  if (method === "POST" && path === "api/skills/import")
+    return ok(SKILL_PREVIEW);
   if (method !== "GET") {
     // Writes do nothing. The harness only takes screenshots.
     return ok({});

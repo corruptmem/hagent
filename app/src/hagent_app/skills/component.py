@@ -17,8 +17,10 @@ from aiohttp import web
 from hagent_app.http.errors import ApiError, json_response, read_json
 from hagent_app.http.events import ChangeEvents
 from hagent_app.skills.fetch import GitFetcher, HttpFetcher
-from hagent_app.skills.service import Lineage, SkillLibrary, VisibleSkill
-from hagent_app.skills.store import Skill, SkillError, SkillVersion
+from hagent_app.skills.github import GitHubClient
+from hagent_app.skills.service import Expected, Lineage, SkillLibrary, VisibleSkill
+from hagent_app.skills.store import Skill, SkillError, SkillInUseError, SkillVersion
+from hagent_app.skills.workspace import SharedSkill
 from hagent_app.tools.base import ToolUnavailableError
 
 if TYPE_CHECKING:
@@ -42,11 +44,13 @@ class SkillsComponent:
         *,
         http: HttpFetcher | None = None,
         git: GitFetcher | None = None,
+        github: GitHubClient | None = None,
         lineage: Lineage | None = None,
     ) -> None:
         self._events = events
         self._http = http
         self._git = git
+        self._github = github
         self.lineage = lineage
         self._library: SkillLibrary | None = None
         self.access = _Access(self)
@@ -61,12 +65,31 @@ class SkillsComponent:
         """The running library, or ``None``."""
         return self._library
 
+    def shared_names(self) -> frozenset[str] | None:
+        """The names of the shared skills, or ``None`` before the start."""
+        return None if self._library is None else self._library.shared_names()
+
+    async def selectable(self) -> list[dict[str, Any]]:
+        """The shared skills that a code agent can select (TASK-230)."""
+        return [] if self._library is None else await self._library.selectable()
+
+    async def shared_files(self, names: Sequence[str]) -> Sequence[SharedSkill]:
+        """The files of the named shared skills, for a turn."""
+        return () if self._library is None else await self._library.shared_files(names)
+
     async def start(self, ctx: AppContext) -> None:
         """Create the library."""
         git = self._git or GitFetcher(work_dir=ctx.config.data_dir / _IMPORTS_DIR)
-        self._library = SkillLibrary(
-            ctx.db, events=self._events, http=self._http, git=git, lineage=self.lineage
+        library = SkillLibrary(
+            ctx.db,
+            events=self._events,
+            http=self._http,
+            git=git,
+            github=self._github,
+            lineage=self.lineage,
         )
+        await library.refresh_shared()
+        self._library = library
 
     async def stop(self) -> None:
         """Drop the library."""
@@ -78,6 +101,7 @@ class SkillsComponent:
         return [
             web.get(_BASE, h(self._list)),
             web.post(_BASE, h(self._create)),
+            web.get(_BASE + "/find", h(self._find)),
             web.post(_BASE + "/import", h(self._import)),
             web.get(_SKILL, h(self._get)),
             web.put(_SKILL, h(self._edit)),
@@ -94,6 +118,10 @@ class SkillsComponent:
         skills = await self.library().list_skills(owner)
         return json_response({"skills": [s.to_data() for s in skills]})
 
+    async def _find(self, request: web.Request) -> web.Response:
+        """Search the library and GitHub. It saves nothing."""
+        return json_response(await self.library().find(request.query.get("q", "")))
+
     async def _create(self, request: web.Request) -> web.Response:
         body = _object(await read_json(request))
         skill = await self.library().create(
@@ -109,21 +137,8 @@ class SkillsComponent:
         path = _opt_str(body, "path") or ""
         library = self.library()
         if body.get("dry_run") is True:
-            imported, source = await library.fetch(kind, url, ref, path)
-            doc = imported.doc
-            return json_response(
-                {
-                    "dry_run": True,
-                    "name": doc.name,
-                    "description": doc.description,
-                    "text": doc.text,
-                    "files": sorted(doc.files),
-                    "size": doc.size,
-                    "skipped": list(imported.skipped),
-                    "source": source.to_data(),
-                }
-            )
-        result = await library.import_skill(kind, url, ref, path)
+            return json_response(await library.preview(kind, url, ref, path))
+        result = await library.import_skill(kind, url, ref, path, _expected(body))
         return json_response(result.to_data(), status=201)
 
     async def _get(self, request: web.Request) -> web.Response:
@@ -160,9 +175,10 @@ class SkillsComponent:
     async def _update(self, request: web.Request) -> web.Response:
         raw = await request.read()
         body = _object(await read_json(request)) if raw.strip() else {}
-        result = await self.library().update(
-            request.match_info["skill_id"], _opt_str(body, "ref")
-        )
+        skill_id, ref = request.match_info["skill_id"], _opt_str(body, "ref")
+        if body.get("dry_run") is True:
+            return json_response(await self.library().preview_update(skill_id, ref))
+        result = await self.library().update(skill_id, ref, _expected(body))
         return json_response(result.to_data())
 
     async def _promote(self, request: web.Request) -> web.Response:
@@ -184,7 +200,8 @@ def _wrap(handler: Handler) -> Handler:
         try:
             return await handler(request)
         except SkillError as err:
-            raise ApiError(err.status, err.code, err.message) from err
+            details = err.users.to_data() if isinstance(err, SkillInUseError) else None
+            raise ApiError(err.status, err.code, err.message, details) from err
 
     return wrapped
 
@@ -209,6 +226,12 @@ def _text(body: Mapping[str, Any], key: str) -> str:
     if not value:
         raise ApiError(400, "invalid_body", f"the body needs {key}")
     return value
+
+
+def _expected(body: Mapping[str, Any]) -> Expected | None:
+    """The content of the preview that the operator accepted."""
+    commit, sha256 = _opt_str(body, "commit"), _opt_str(body, "sha256")
+    return Expected(commit, sha256) if commit and sha256 else None
 
 
 def _files(body: Mapping[str, Any]) -> dict[str, str] | None:

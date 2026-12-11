@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+import yaml
 from hagent_app.agents.definition import AgentDefinition, SkillRef
 from hagent_app.pipeline.turns.config import TurnsConfig
 from hagent_app.pipeline.turns.prompt import PromptBuilder, dumps, sha256
@@ -448,6 +449,27 @@ def test_archive_with_two_skills_needs_a_folder() -> None:
     assert skill_from_download(_zip(files), folder="b").doc.name == "b"
 
 
+def test_deep_brackets_are_refused_at_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    """8 KiB of brackets cost PyYAML seconds. The check reads only the first
+    ones, and the parser never sees the text."""
+    tokens = 0
+    real = yaml.scan
+
+    def scan(*args: Any, **kwargs: Any) -> Any:
+        nonlocal tokens
+        for token in real(*args, **kwargs):
+            tokens += 1
+            yield token
+
+    monkeypatch.setattr(yaml, "scan", scan)
+    for value in ("[" * 8000, "[" * 4000 + "]" * 4000, "{a: " * 2000):
+        tokens = 0
+        with pytest.raises(SkillFormatError, match="levels"):
+            parse_skill(f"---\nname: a\ndescription: A.\nx: {value}\n---\nx\n")
+        assert tokens < 150
+    parse_skill("---\nname: a\ndescription: A.\nx: [[1], [2], {a: [b]}]\n---\nx\n")
+
+
 def test_files_without_skill_md_fail() -> None:
     with pytest.raises(SkillFormatError, match=r"no SKILL\.md"):
         skill_from_files({"README.md": b"x"})
@@ -469,6 +491,18 @@ def test_definition_skill_refs() -> None:
     )
     assert definition.skills == (SkillRef(name="guide", version=2), SkillRef(name="b"))
     assert definition.tools.skill is False
+    # TASK-210.29: the data from before the switch stays the same.
+    assert definition.to_data()["skills"] == [
+        {"name": "guide", "version": 2},
+        {"name": "b", "version": None},
+    ]
+    off = AgentDefinition.from_json(
+        json.dumps({**base, "skills": [{"name": "guide", "enabled": False}]})
+    )
+    assert off.to_data()["skills"] == [
+        {"name": "guide", "version": None, "enabled": False}
+    ]
+    assert AgentDefinition.from_json(off.to_json()) == off
     for bad in (
         [{"name": "guide"}, {"name": "guide", "version": 1}],
         [{"name": "Bad"}],
@@ -572,6 +606,11 @@ async def test_skill_context_without_library_marks_skills_missing() -> None:
     assert "Not available to this agent." in context.text
     assert context.identity == ("missing:ops",)
     assert (await build_skill_context(None, "a" * 32, [])).text == ""
+    # A skill that is off gives no text (TASK-210.29).
+    off = SkillRef(name="off", enabled=False)
+    assert (await build_skill_context(None, "a" * 32, [off])).text == ""
+    both = await build_skill_context(None, "a" * 32, [off, SkillRef(name="ops")])
+    assert both == context
 
 
 # ------------------------------------------- security review (task-51.2)

@@ -30,6 +30,16 @@ class SkillError(StoreError):
         self.status = status
 
 
+class SkillInUseError(SkillError):
+    """A removal of a shared skill that an agent or a default names."""
+
+    def __init__(self, name: str, users: SkillUsers) -> None:
+        super().__init__(
+            "skill_in_use", f"the skill {name!r} is in use: turn it off first", 409
+        )
+        self.users = users
+
+
 def _now() -> str:
     return datetime.now(UTC).isoformat(timespec="seconds")
 
@@ -415,9 +425,71 @@ def promote_skill(conn: sqlite3.Connection, skill_id: str) -> Skill:
     return promoted
 
 
+@dataclass(frozen=True, slots=True)
+class SkillUsers:
+    """Who names a shared skill: the live agents (ID and name), and the agent
+    types with the skill on for new agents."""
+
+    agents: tuple[tuple[str, str], ...] = ()
+    kinds: tuple[str, ...] = ()
+
+    def __bool__(self) -> bool:
+        return bool(self.agents or self.kinds)
+
+    def to_data(self) -> dict[str, Any]:
+        """The JSON form for the details of an error."""
+        return {
+            "agents": [{"id": i, "name": n} for i, n in self.agents],
+            "new_agents_of": list(self.kinds),
+        }
+
+
+_DEFAULT_SETTING = ".library_skills_default"
+
+
+def skill_users(conn: sqlite3.Connection, name: str) -> SkillUsers:
+    """Who names the shared skill ``name``: the definition of a live agent
+    (``skills`` and ``library_skills``), a model-call handler, and the
+    setting ``library_skills_default`` of an agent type."""
+    agents = conn.execute(
+        "SELECT a.id, json_extract(v.definition, '$.name') AS name FROM agents a "
+        "JOIN agent_versions v ON v.agent_id = a.id AND v.version = a.current_version "
+        "WHERE a.deleted_at IS NULL AND ("
+        "EXISTS (SELECT 1 FROM json_each(v.definition, '$.library_skills') j "
+        "WHERE j.value = :name) "
+        "OR EXISTS (SELECT 1 FROM json_each(v.definition, '$.skills') j "
+        "WHERE json_extract(j.value, '$.name') = :name) "
+        "OR EXISTS (SELECT 1 FROM rules r JOIN rule_versions rv "
+        "ON rv.rule_id = r.id AND rv.version IN (r.current_version, r.latest_version), "
+        "json_each(rv.spec, '$.action.skills') j "
+        "WHERE r.agent_id = a.id AND r.deleted_at IS NULL "
+        "AND json_extract(j.value, '$.name') = :name)) "
+        "ORDER BY name, a.id",
+        {"name": name},
+    ).fetchall()
+    defaults = conn.execute(
+        "SELECT key, value FROM app_settings WHERE key LIKE '%' || ? ORDER BY key",
+        (_DEFAULT_SETTING,),
+    ).fetchall()
+    kinds = []
+    for row in defaults:
+        names = json.loads(row["value"])
+        if isinstance(names, list) and name in names:
+            kinds.append(str(row["key"]).removesuffix(_DEFAULT_SETTING))
+    return SkillUsers(
+        tuple((r["id"], str(r["name"] or r["id"])) for r in agents), tuple(kinds)
+    )
+
+
 def delete_skill(conn: sqlite3.Connection, skill_id: str) -> None:
-    """Delete a skill and its versions."""
+    """Delete a skill and its versions. A shared skill that an agent or a
+    default names stays: raise ``SkillInUseError``."""
     with transaction(conn):
+        skill = get_skill(conn, skill_id)
+        if skill is not None and skill.shared:
+            users = skill_users(conn, skill.name)
+            if users:
+                raise SkillInUseError(skill.name, users)
         cursor = conn.execute("DELETE FROM skills WHERE id = ?", (skill_id,))
         if cursor.rowcount == 0:
             msg = f"no skill with ID {skill_id}"

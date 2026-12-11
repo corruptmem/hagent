@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING, Any
 
 from aiohttp import web
 
-from hagent_app.agents.api import AgentsApi
+from hagent_app.agents.api import AgentsApi, InstalledSkills
 from hagent_app.agents.definition import AgentDefinition
 from hagent_app.agents.models import Agent
 from hagent_app.agents.prompts import PromptSettings
@@ -17,7 +17,7 @@ from hagent_app.http.errors import ApiError
 from hagent_app.http.events import ChangeEvents
 from hagent_app.providers.allowed_models import definition_errors, unknown_errors
 from hagent_app.providers.cache import CacheTable, cache_lifetime_errors
-from hagent_app.skills_library import check_library, unknown_names
+from hagent_app.skills_library import SharedNames, check_library, unknown_names
 
 if TYPE_CHECKING:
     from hagent_app.app import AppContext
@@ -32,7 +32,7 @@ class DefinitionChecker:
     N1).
     """
 
-    __slots__ = ("_allowed", "_known", "_table")
+    __slots__ = ("_allowed", "_known", "_table", "shared_skills")
 
     def __init__(
         self,
@@ -43,6 +43,8 @@ class DefinitionChecker:
         self._table = table
         self._allowed = allowed_models
         self._known = model_known
+        # The names of the shared skills (the skills component, TASK-230).
+        self.shared_skills: SharedNames | None = None
 
     def __call__(self, definition: AgentDefinition) -> list[dict[str, Any]]:
         """The errors of the checks, or an empty list. ``allowed_models``
@@ -50,14 +52,14 @@ class DefinitionChecker:
         TASK-208.4).
         ``model_known`` refuses a model that the app does not know
         (``model_unknown``, TASK-157). Each library skill must be in the
-        skill library (TASK-115)."""
+        skill library (TASK-115) or a shared skill (TASK-230)."""
         errors: list[dict[str, Any]] = []
         names = definition.library_skills or ()
-        unknown = set(unknown_names(names))
+        unknown = set(unknown_names(names, self.shared_skills))
         errors += [
             {
                 "loc": ["library_skills", index],
-                "msg": f"the skill library has no skill {name!r}",
+                "msg": f"no skill of the library and no installed skill is {name!r}",
                 "type": "unknown_library_skill",
             }
             for index, name in enumerate(names)
@@ -131,6 +133,11 @@ class AgentsComponent:
         # settings of an agent with it.
         self.kinds = AgentKinds()
 
+    def use_shared_skills(self, names: SharedNames, listed: InstalledSkills) -> None:
+        """Let a code agent select the shared skills (TASK-230)."""
+        self.definition_check.shared_skills = names
+        self._api.installed_skills = listed
+
     def service(self) -> AgentService:
         """The running service. Raise ``ApiError`` 503 before start."""
         if self._service is None:
@@ -160,6 +167,7 @@ class AgentsComponent:
             self._events,
             self.definition_check,
             library_default=self._library_default,
+            shared_skills=self.definition_check.shared_skills,
             kinds=self.kinds,
         )
         await self.kinds.load(ctx.db)

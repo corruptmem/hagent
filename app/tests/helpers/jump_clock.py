@@ -90,7 +90,9 @@ def jump_clock(monkeypatch: pytest.MonkeyPatch) -> Iterator[Callable[[], float]]
 
     The value is a function: the seconds that the clock jumped up to now. This
     is the time that the app waited. The time that it worked is not in it, so
-    it does not depend on the speed of the host."""
+    it does not depend on the speed of the host. The wait for a thread is not in
+    it either, but a limit counts it. So compare a limit with the difference of
+    two values of ``time.monotonic()`` in the block."""
     loop: Any = asyncio.get_running_loop()
     select = loop._selector.select
     submit = loop.run_in_executor

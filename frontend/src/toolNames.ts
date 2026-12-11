@@ -149,6 +149,10 @@ export const TOOL_NAMES: Record<string, ToolName> = {
   smart_search: { label: "Smart search", group: "search" },
   tool_search: { label: "Find tools", group: "tools" },
   load_capability: { label: "Load capability", group: "tools" },
+  // The installed skills of a code agent (TASK-230).
+  list_skills: { label: "List skills", group: "skill" },
+  load_skill: { label: "Load skill", group: "skill" },
+  read_skill_file: { label: "Read skill file", group: "skill" },
   // Home Assistant.
   ha__get_state: { label: "Get state", group: "ha_read" },
   ha__find_entities: { label: "Find entities", group: "ha_read" },

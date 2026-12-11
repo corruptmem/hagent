@@ -3979,7 +3979,9 @@ later.
 
 **As built (TASK-115): the skill library.** The decision record
 `decisions/2026-12-02-ship-the-skill-library-with-the-app.md` replaces the
-shared repository of the operator. The rules:
+shared repository of the operator. The decision record
+`decisions/2026-12-11-let-code-agents-select-installed-skills.md` adds the
+skills that the operator installs. The rules:
 
 - The **skill library** is the folder `skills-library/` of the
   repository. The image copies it next to `app/`. A release changes it.
@@ -3988,7 +3990,7 @@ shared repository of the operator. The rules:
 - The definition field `library_skills` is the **selection** of a code
   agent: the names of the library skills that its turns load. It is in
   `[core]` of `agent.toml`, so the guard checks each change of the agent.
-  The definition check refuses a name that the library does not have. A
+  The definition check refuses a name that the app does not have. A
   removed library skill sets no flag that blocks the change: the operator
   sees the change in the Code tab.
   The operator changes the selection in the Definition tab.
@@ -4009,6 +4011,39 @@ shared repository of the operator. The rules:
 - A create or a reset leaves out a name of the default set that the
   library does not have. The image build and the app start check the
   built-in default set (`skills_library.check_library`).
+
+**As built (TASK-230): the installed skills.** The operator installs a skill
+from GitHub, or writes one, into the shared library of the app
+(`design.md`, section 13.7). A code agent selects it by name in
+`library_skills`, as a skill of the skill library. The rules:
+
+- A save refuses a name that is no library skill and no shared skill. The
+  skill store starts after the agents. Until then, a save refuses no name.
+- The default set (`library_skills_default`) can name a shared skill. The
+  switch "On for new agents" changes only this set. An agent that exists
+  keeps its selection. The panel says this.
+- Each turn reads the current version of the selected shared skills from
+  the database. The `Skills` capability gets them from memory
+  (`skills/workspace.py`), not from a folder. So no command of the sandbox
+  can run a file of a skill. The agent can copy the text into its own tree:
+  the sandbox then limits it, as it limits each other text.
+- **Authority** is the level of trust that Pydantic AI gives to a file. A
+  shared skill that the operator wrote has the authority `operator`. Each
+  other shared skill has the authority `none`. Its name, description and
+  text are not in the instructions. The model reads them as the output of
+  `list_skills`, `load_skill` and `read_skill_file`. These three tools are
+  in the eager set, because the prompt asks for them at the start of a task.
+- This rule has a limit. An agent writes its own private skills. It can copy
+  the text of an installed skill into `.agents/skills/`, also under the same
+  name. The private skill then wins, and its name and description are in the
+  instructions. The guard does not refuse the name of an installed skill,
+  because that gives no protection: the agent can write the same text under
+  another name. So the authority `none` stops the text of a stranger at the
+  first read. It does not stop an agent that decides to keep the text.
+- The order of the sources is: private skills, app skills, library skills,
+  shared skills. The first one with a name wins.
+- An error in the read of the shared skills leaves them out. It never stops
+  a turn.
 
 ## 16. Shadow mode
 

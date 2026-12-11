@@ -8345,6 +8345,80 @@ button.machine-older {
   padding-right: 44px;
 }
 
+/* The skills of the agent (TASK-210.29): the rows have no box of their own,
+ * so they start at the edge of the panel. */
+.machine-skills > .skill-list > li {
+  gap: 10px;
+  padding: 9px 0;
+  font-size: 13px;
+}
+
+/* Without this, the line box of the label moves the switch up. */
+.machine-skills > .skill-list .switch {
+  display: inline-flex;
+  align-items: center;
+}
+
+.machine-skills > .skill-list .skill-help,
+.machine-skills > .skill-list .skill-place {
+  overflow-wrap: anywhere;
+  font-size: 12px;
+}
+
+.machine-skill-off .skill-name code {
+  color: var(--hg-color-text-muted);
+}
+
+.skill-source.machine-skill-missing {
+  background: var(--hg-color-warning-tint);
+  color: var(--hg-color-warning-text);
+}
+
+button.ghost.machine-skill-bin {
+  flex: none;
+  width: 28px;
+  min-height: 28px;
+  color: var(--hg-color-text-muted);
+}
+
+.machine-skills-removed,
+.machine-skills-failure {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 10px 0 0;
+  padding: 8px 12px;
+  border-radius: var(--hg-radius-m);
+  background: var(--hg-color-neutral-tint);
+  color: var(--hg-color-text-muted);
+  font-size: 12px;
+}
+
+.machine-skills-removed > span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.machine-skills-removed button.link {
+  margin-left: auto;
+  color: var(--hg-color-primary-text);
+  font-size: 12px;
+}
+
+.machine-skills > .machine-previous {
+  margin-top: 22px;
+}
+
+.machine-skills-failure {
+  flex-direction: column;
+  align-items: flex-start;
+  color: var(--hg-color-text);
+}
+
+.machine-skills-failure > * {
+  margin: 0;
+}
+
 button.machine-bin {
   position: absolute;
   top: 8px;
@@ -9533,7 +9607,12 @@ button.machine-fs-row[aria-current]:hover:not(:disabled) {
     display: none;
   }
 
-  button.machine-panel-close {
+  .machine-skills-removed {
+    padding-block: 0;
+  }
+
+  button.machine-panel-close,
+  button.ghost.machine-skill-bin {
     width: 44px;
     height: 44px;
   }
@@ -9554,6 +9633,7 @@ button.machine-fs-row[aria-current]:hover:not(:disabled) {
   :is(.machine-turns, .machine-spans) button,
   button.machine-older,
   .machine-ask button,
+  .machine-skills button,
   .machine-span-detail summary,
   .machine-span-detail button.link,
   .machine-pins > .agent-card > .agent-card-actions button {
@@ -10198,6 +10278,150 @@ i.theme-window-card {
   margin: 0;
 }
 
+.skill-source-github {
+  background: var(--hg-color-success-tint);
+  color: var(--hg-color-success-text);
+}
+
+.skill-note {
+  margin: 0;
+  padding: 8px 14px;
+  border-top: 1px solid var(--hg-color-divider);
+  color: var(--hg-color-text-muted);
+  font-size: var(--hg-font-size-s);
+}
+
+/* The finder of skills (TASK-230): the search box and its list. */
+.skill-finder-bar {
+  display: flex;
+  gap: var(--hg-space-2);
+}
+
+.skill-finder-bar > .skill-finder-box {
+  flex: 1;
+  min-width: 0;
+}
+
+.skill-finder-bar > button {
+  flex: none;
+}
+
+.skill-finder-box {
+  display: flex;
+  align-items: center;
+  gap: var(--hg-space-2);
+  padding: 0 12px;
+  border: 1px solid var(--hg-color-border-control);
+  border-radius: var(--hg-radius-m);
+  background: var(--hg-color-surface-sunken);
+  color: var(--hg-color-text-muted);
+}
+
+.skill-finder-box:focus-within {
+  outline: 2px solid var(--hg-color-focus);
+  outline-offset: 1px;
+}
+
+.skill-finder-box input {
+  flex: 1;
+  min-width: 0;
+  height: 40px;
+  padding: 0;
+  border: none;
+  outline: none;
+  background: none;
+  box-shadow: none;
+}
+
+.skill-found {
+  margin-top: 6px;
+  border: 1px solid var(--hg-color-divider);
+  border-radius: var(--hg-radius-card);
+  background: var(--hg-color-surface-raised);
+  overflow: hidden;
+}
+
+.skill-found .skill-help,
+.skill-place {
+  overflow-wrap: anywhere;
+}
+
+.skill-found .skill-help {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+
+.skill-place {
+  color: var(--hg-color-text-muted);
+  font-size: var(--hg-font-size-s);
+}
+
+.skill-found :is(button, .skill-state) {
+  flex: none;
+}
+
+.skill-state {
+  color: var(--hg-color-text-muted);
+  font-size: var(--hg-font-size-s);
+}
+
+.skill-state-installed {
+  color: var(--hg-color-success-text);
+}
+
+.skill-review {
+  display: flex;
+  flex-direction: column;
+  gap: var(--hg-space-3);
+}
+
+.skill-review > * {
+  margin: 0;
+}
+
+.action-error > .error-box {
+  margin: var(--hg-space-4) 0;
+}
+
+/* A stranger chooses the names of a skill and of its files: a long one
+ * breaks, so that it makes no box wider. */
+.skill-review,
+.skill-note,
+.skill-name code,
+.dialog-title,
+.error-box {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.skill-review dl {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: var(--hg-space-1) var(--hg-space-4);
+}
+
+.skill-review dt {
+  color: var(--hg-color-text-muted);
+}
+
+.skill-review dd {
+  margin: 0;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.skill-review pre {
+  max-height: 260px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.skill-review summary {
+  overflow-wrap: anywhere;
+}
+
 /* Knowledge: the state of the search in three tiles. */
 .stat-tiles {
   display: grid;
@@ -10516,6 +10740,16 @@ i.theme-window-card {
   .settings-content button.icon-button {
     width: 44px;
     min-height: 44px;
+  }
+
+  .skill-list .skill-name a {
+    display: inline-flex;
+    align-items: center;
+    min-height: 44px;
+  }
+
+  .skill-finder-box input {
+    height: 44px;
   }
 
   /* Each row of a table of inputs is a block with its labels. */

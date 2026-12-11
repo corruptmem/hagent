@@ -20,23 +20,29 @@ export function useModalFocus(
   enabled = true,
 ): (e: KeyboardEvent) => void {
   const close = useRef(onClose);
+  // The element that gets the focus back. A ref, because React runs an
+  // effect two times in its strict mode: at the second run, the focus is in
+  // the box already.
+  const opener = useRef<Element | null>(null);
   useEffect(() => {
     close.current = onClose;
   });
 
   useEffect(() => {
     if (!enabled) return;
-    const previous = document.activeElement;
+    const active = document.activeElement;
     const box = ref.current;
     // A box that turns modal while the focus is in it (a resize) keeps
     // that focus, so the next key does not press the first control.
-    if (!box?.contains(previous)) {
+    if (!box?.contains(active)) {
+      opener.current = active;
       const first = box?.querySelector<HTMLElement>(FOCUSABLE);
       (first ?? box)?.focus();
     }
     return () => {
       // A box that stays mounted but stops being modal keeps the focus.
       if (box?.isConnected && box.contains(document.activeElement)) return;
+      const previous = opener.current;
       if (previous instanceof HTMLElement && previous.isConnected) {
         previous.focus();
       }

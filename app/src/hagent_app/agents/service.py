@@ -30,7 +30,7 @@ from hagent_app.agents.models import (
 from hagent_app.harness.descriptor import takes
 from hagent_app.harness.kinds import DEFAULT_KIND
 from hagent_app.http.events import ChangeEvents
-from hagent_app.skills_library import known_names
+from hagent_app.skills_library import SharedNames, known_names
 from hagent_app.storage import Database, transaction
 
 if TYPE_CHECKING:
@@ -174,13 +174,14 @@ class AgentKinds:
 class AgentService:
     """Create, change and delete agents. For the management API only."""
 
-    def __init__(
+    def __init__(  # noqa: PLR0913 - keyword-only options
         self,
         db: Database,
         events: ChangeEvents,
         check: DefinitionCheck | None = None,
         *,
         library_default: Callable[[str], tuple[str, ...]] | None = None,
+        shared_skills: SharedNames | None = None,
         kinds: AgentKinds | None = None,
     ) -> None:
         self._db = db
@@ -188,6 +189,7 @@ class AgentService:
         self._kinds = kinds
         self._check = check
         self._library_default = library_default
+        self._shared_skills = shared_skills
         self.reader = AgentReader(db)
 
     def check(self, definition: AgentDefinition) -> None:
@@ -243,7 +245,9 @@ class AgentService:
         # A stored default set can name a skill that a later release
         # removed: leave it out, so the create does not fail on a field
         # that the operator did not set.
-        return definition.model_copy(update={"library_skills": known_names(names)})
+        return definition.model_copy(
+            update={"library_skills": known_names(names, self._shared_skills)}
+        )
 
     async def update(
         self,

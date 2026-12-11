@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-11 13:45'
-updated_date: '2026-12-11 14:34'
+updated_date: '2026-12-11 15:05'
 labels:
   - machine
   - security
@@ -62,4 +62,6 @@ Built on the branch machine-egress. docs/design-machine.md section 10 has the ru
 - There is no reason code egress_down: each machine has its own socket, and no part of the proxy starts before the machines.
 - IMAGE_VERSION stays the same: the image has the proxy variables already.
 - The tests with fakes pass. The tests of test_machine_incus.py for this task did not run yet: they need the VM. AC #1 waits for them.
+
+2026-12-11 lead: the tests with the real Incus ran on the VM at 5ceb69b2: 45 passed. An independent security review runs.
 <!-- SECTION:NOTES:END -->

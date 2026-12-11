@@ -699,7 +699,35 @@ export function outputsOf(id: string): OutputState[] {
 
 // ---------------------------------------------------------- skills
 
-export const SKILLS: Skill[] = [
+/** Two skills from GitHub, for the machine agent (TASK-210.29). */
+const GITHUB_SKILLS: Skill[] = [
+  [
+    "appliance-scheduling",
+    "Plan appliance runs around the price of energy and the comfort of the home.",
+  ],
+  ["door-checks", "Check each door and window before the night."],
+].map(([name = "", description = ""], n) => ({
+  id: hexId(0x5c02, n + 1),
+  name,
+  owner_agent_id: null,
+  shared: true,
+  source: {
+    kind: "git",
+    url: "https://github.com/example/home-skills",
+    ref: "HEAD",
+    path: `skills/${name}`,
+    pin: "9f2c1e0",
+  },
+  promoted_from: null,
+  version: 1,
+  description,
+  size: 3100,
+  sha256: "ab".repeat(32),
+  created_at: ago(4 * DAY),
+  updated_at: ago(4 * DAY),
+}));
+
+const OWN_SKILLS: Skill[] = [
   [
     "report-writing",
     "Write a short daily report with one table and one key figure.",
@@ -738,6 +766,8 @@ export const SKILLS: Skill[] = [
   created_at: ago((30 - n * 5) * DAY),
   updated_at: ago((n + 1) * DAY),
 }));
+
+export const SKILLS: Skill[] = [...OWN_SKILLS, ...GITHUB_SKILLS];
 
 export function skillDetail(id: string): SkillDetail | undefined {
   const s = SKILLS.find((x) => x.id === id);

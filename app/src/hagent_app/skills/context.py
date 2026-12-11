@@ -91,10 +91,11 @@ async def build_skill_context(
 ) -> SkillContext:
     """Load and render the skills that the definition names.
 
-    ``refs`` are ``SkillRef`` values (``name`` and ``version``).
+    ``refs`` are ``SkillRef`` values. A skill that is off gives no text.
     ``can_load`` is True if the agent has the ``skill`` tool group, so it
     can read the extra files with ``skill.load``.
     """
+    refs = [ref for ref in refs if ref.enabled]
     if not refs:
         return SkillContext()
     sections = ["# Skills", "", SKILLS_NOTE]

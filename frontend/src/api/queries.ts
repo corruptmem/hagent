@@ -37,6 +37,7 @@ export const keys = {
   notifyServices: ["ha", "notify-services"] as const,
   knowledge: ["knowledge"] as const,
   skills: ["skills"] as const,
+  skillFind: (query: string) => ["skills", "find", query] as const,
   skillList: (owner: string) => ["skills", "list", owner] as const,
   skill: (id: string) => ["skills", id] as const,
   skillVersion: (id: string, version: number) =>
@@ -222,8 +223,9 @@ export const defaultsQuery = () =>
     staleTime: Infinity,
   });
 
-/** The skill library of the app (TASK-115). It changes only with a new
- * release. */
+/** The skills that a code agent can select: the library of the app
+ * (TASK-115) and the installed skills (TASK-230). An event of the topic
+ * `skills` loads them again. */
 export const librarySkillsQuery = () =>
   queryOptions({
     queryKey: keys.librarySkills,
@@ -249,6 +251,16 @@ export const skillsQuery = (owner = "") =>
   queryOptions({
     queryKey: keys.skillList(owner),
     queryFn: () => api.listSkills(owner || undefined),
+  });
+
+/** A search for skills (TASK-230). The app caches the answers of GitHub, so
+ * a new search with the same words is cheap. */
+export const skillFindQuery = (query: string) =>
+  queryOptions({
+    queryKey: keys.skillFind(query),
+    queryFn: ({ signal }) => api.findSkills(query, signal),
+    retry: false,
+    refetchOnWindowFocus: false,
   });
 
 export const skillQuery = (id: string) =>
