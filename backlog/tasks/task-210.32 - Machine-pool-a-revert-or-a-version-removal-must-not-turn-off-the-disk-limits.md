@@ -1,11 +1,11 @@
 ---
 id: TASK-210.32
 title: 'Machine pool: a revert or a version removal must not turn off the disk limits'
-status: In Progress
+status: Done
 assignee:
   - '@claude'
 created_date: '2026-12-10 13:56'
-updated_date: '2026-12-11 02:08'
+updated_date: '2026-12-11 02:22'
 labels:
   - machine
   - safety
@@ -59,4 +59,12 @@ Criterion 2 is NOT met for the first revert of a machine. The limit does not hol
 Open question: why the qgroup of the dropped volume keeps a number that is not zero. Only a prevention of this state can meet criterion 2. The setting drop_subtree_threshold (3) is not the cause: the kernel writes the warning only while the flag is still clear, and the threshold sets the flag itself.
 
 2026-12-11 lead: changed the criterion for the revert. The kernel sets the flag when it drops the old volume, and a rescan takes 4 to 8 s, so a window of 5.7 to 7.1 s stays. A machine that wrote all the time ended at most 1.4 GiB above its limit and then could not write more. Accepted: only the operator starts a revert, and before the window was up to one hour. Merged. Open: the full check and the service on the VM.
+
+2026-12-11 lead: full check green (6441 app, 843 frontend). VM release 2026-12-11 02:21 UTC (3db767d7): the quota service replaced the timer, quota_override is 1, the qgroups are consistent, GET api/machine/pool has no problem, and the app reads the disk use of both machines from its container.
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+A host service watches the quota state of the machine pool and repairs it some seconds after the kernel marks it inconsistent. System health shows each fault. Verified by 10 runs of the real Incus tests (28 passed each), the full check, and on the VM. A window of about 7 seconds after the first revert of a machine stays, and is accepted.
+<!-- SECTION:FINAL_SUMMARY:END -->

@@ -3,11 +3,11 @@ id: TASK-210.38
 title: >-
   Machine with a full disk: the reserve sometimes fails, and the machine then
   stays broken
-status: In Progress
+status: Done
 assignee:
   - '@claude'
 created_date: '2026-12-10 22:43'
-updated_date: '2026-12-11 02:07'
+updated_date: '2026-12-11 02:22'
 labels:
   - machine
 dependencies: []
@@ -69,4 +69,12 @@ Measured: in one run the volume was 8 KiB above its limit after a restart (files
 Criterion 2 names the reserve. The machine starts without it, so the test proves the start and not the reserve. The fallback with the reserve has only tests with a fake Incus.
 
 Criterion 3: the problem box shows disk_start_failed or disk_full with the cause and the next step. System health shows the switch when it is off.
+
+2026-12-11 lead: full check green (6441 app, 843 frontend). VM release 2026-12-11 02:21 UTC (3db767d7): the quota service replaced the timer, quota_override is 1, the qgroups are consistent, GET api/machine/pool has no problem, and the app reads the disk use of both machines from its container.
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+A machine with a full disk always starts: the host service turns on quota_override, so Incus can write its own files and root in the machine cannot pass the limit. The operator sees a full disk and the next step. The timer failure was a test fault (AccuracySec). Verified by 10 runs of the real Incus tests (28 passed each), the full check, and on the VM.
+<!-- SECTION:FINAL_SUMMARY:END -->
