@@ -164,8 +164,11 @@ async def test_an_agent_that_renews_its_lease_is_healthy(chat_env: Env) -> None:
         path = f"/inbox/{item['id']}/lease"
         status, _body = await env.call(agent.id, "POST", path, {"seconds": 600})
         assert status == 200
-    env.clock.shift += timedelta(minutes=11)
-    # The lease ended, and the second item waits for a long time.
+    # It ends the item. The second one waits for a long time, and the agent gets
+    # some minutes to read it.
+    await env.ack(agent.id, item["id"])
+    assert not await _warns(env, agent.id)
+    env.clock.shift += LATER
     assert await _warns(env, agent.id)
 
 
@@ -173,7 +176,8 @@ async def test_an_item_waits_from_the_end_of_its_lease(chat_env: Env) -> None:
     env = chat_env
     agent = await _agent(env)
     await _put(env, agent.id)
-    await env.read(agent.id, lease=600)
+    await _put(env, agent.id)
+    await env.read(agent.id, limit=1, lease=600)
     env.clock.shift += timedelta(minutes=11)
     assert not await _warns(env, agent.id)
     env.clock.shift += LATER

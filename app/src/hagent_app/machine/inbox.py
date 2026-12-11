@@ -317,17 +317,18 @@ def leased(conn: sqlite3.Connection, agent_id: str, now: datetime) -> bool:
 def unread_since(
     conn: sqlite3.Connection, agent_id: str, now: datetime
 ) -> datetime | None:
-    """The time since which an item waits for a read: since it came, or since
-    its lease ended. ``None`` when no item waits, or when the agent works on an
-    item now (a lease runs): an agent can finish its work before it reads
-    again."""
-    oldest, works = conn.execute(
-        "SELECT MIN(CASE state WHEN 'queued' THEN created_at ELSE lease_until END),"
-        " MAX(state = 'leased' AND lease_until > ?) FROM machine_inbox"
-        " WHERE agent_id = ? AND state IN ('queued', 'leased')",
-        (iso(now), agent_id),
+    """The time since which an item waits and no lease of the agent runs: since
+    the oldest item came, or since the last lease ended. ``None`` when no item
+    waits, or when the agent works on an item now (a lease runs): an agent can
+    finish its work before it reads again."""
+    oldest, lease = conn.execute(
+        "SELECT MIN(created_at), MAX(CASE state WHEN 'leased' THEN lease_until END)"
+        " FROM machine_inbox WHERE agent_id = ? AND state IN ('queued', 'leased')",
+        (agent_id,),
     ).fetchone()
-    return None if oldest is None or works else datetime.fromisoformat(oldest)
+    if oldest is None or (lease is not None and lease > iso(now)):
+        return None
+    return datetime.fromisoformat(max(oldest, lease or oldest))
 
 
 def _drop_count(conn: sqlite3.Connection, agent_id: str, since: str) -> int:
@@ -488,6 +489,9 @@ class Inbox:
         # new start of the app gives each agent time to come back.
         self._read_at: dict[str, datetime] = {}
         self._opened_at: dict[str, datetime] = {}
+        # The last end or renewal of an item by the agent. An agent can work
+        # for a long time, and it reads again only after the end.
+        self._worked_at: dict[str, datetime] = {}
         # The invocations that wait for the end of an item.
         self._waiters: dict[int, list[asyncio.Future[Ended]]] = {}
 
@@ -504,11 +508,16 @@ class Inbox:
 
     def quiet_since(self, agent_id: str) -> datetime | None:
         """The time since which the agent could read and did not, or ``None``
-        when its channel is not open yet."""
+        when its channel is not open yet. The agent has no time to read before
+        it ends its item."""
         opened = self._opened_at.get(agent_id)
         if opened is None:
             return None
-        return max(opened, self.last_read(agent_id) or opened)
+        return max(
+            opened,
+            self.last_read(agent_id) or opened,
+            self._worked_at.get(agent_id, opened),
+        )
 
     def _signal(self, agent_id: str) -> None:
         event = self._signals.pop(agent_id, None)
@@ -759,6 +768,7 @@ class Inbox:
 
         found, changed = await self._db.run(run)
         if changed:
+            self._worked_at[agent_id] = self.now()
             self._ended(changed)
             self._changed(agent_id, "acked")
         return found
@@ -786,7 +796,9 @@ class Inbox:
                 assert after is not None  # noqa: S101 - updated above
                 return after
 
-        return await self._db.run(run)
+        item = await self._db.run(run)
+        self._worked_at[agent_id] = self.now()
+        return item
 
     async def result(
         self,
@@ -831,6 +843,7 @@ class Inbox:
                 return after
 
         item = await self._db.run(run)
+        self._worked_at[agent_id] = self.now()
         self._ended([item])
         self._changed(agent_id, "acked")
         return item

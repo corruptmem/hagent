@@ -3927,10 +3927,9 @@ option for each one:
 - **Stop of the app.** An agent always has a long poll open. Before this
   task, the stop of a channel waited up to 60 s for it. Section 5.7.6 gives
   the new rule.
-- **Image version.** The image version was 2. TASK-210.34 raised it to 3,
-  because the update script skips a machine with the same version. A
-  machine keeps the root disk
-  of its create, so a new image does not change a machine that exists.
+- **Image version.** Each change of the default agent needs a higher image
+  version, because the update script skips a machine with the same version. A
+  machine keeps the root disk of its create, so a new image does not change a machine that exists.
   `deploy/machine/update-agent.sh` puts the new agent into such a machine.
   Without the update, the old agent reads no inbox, so the operator gets no
   answer and no error. `deploy/machine/README.md`, section 9, gives the
@@ -4003,10 +4002,10 @@ the machine screen. It shows each cause and the number of the items that wait.
     long poll is a read that goes on. The app keeps the time in memory, and a
     read writes nothing to the database.
   - **The 5 minutes** count from the latest of these times: the last read, the
-    open of the channel after a start of the app, the start of the machine, the
-    time since which the item waits, and the last time that the app saw a spent
-    budget of the agent. An item waits from its creation, or from the end of its
-    lease.
+    last ack, result or renewal by the agent, the end of its last lease, the
+    creation of the oldest item that waits, the open of the channel after a start
+    of the app, the start of the machine, and the last time that the app saw a
+    spent budget of the agent.
   - **A lease that runs** gives no warning, also when other items wait. An agent
     can finish one item before it reads the next one. An agent whose work takes
     longer must renew its lease (section 5.7.6). An agent that stops with a long
