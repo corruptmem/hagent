@@ -1,11 +1,11 @@
 ---
 id: TASK-210.34
 title: 'Machine default agent: findings from the first real-model run on the VM'
-status: In Progress
+status: Done
 assignee:
   - '@claude'
 created_date: '2026-12-10 16:16'
-updated_date: '2026-12-10 19:53'
+updated_date: '2026-12-11 00:14'
 labels:
   - machine
 dependencies: []
@@ -89,4 +89,12 @@ Fix round after a VM test with gpt-5-mini (branch machine-quiet-end): a request_
 2026-12-10 lead, test of machine-quiet-end on the VM before the merge (agent code in place on the test agent, gpt-5-mini): a changed timer time 3 of 3 done, each with one message; an approval gave the answer; a denial gave a short explanation; 8 changes that need no work gave 5 silent ends and 3 messages of one line. The code permits at most one message. The rest is the choice of the model. Merged into main.
 
 2026-12-10 lead: with gpt-5.6-luna (through a trial of the Responses API, TASK-210.36) 6 of 6 changes that need no work ended in silence, and a changed timer time was done with one message. With gpt-5-mini 5 of 8. So the rest of the noise comes from the model. AC 2 is met. Open: the release of image 4 or later on the VM.
+
+2026-12-11 lead: the denial case with gpt-5.6-luna on the VM: 2 of 2 denials gave one short message, and no new request.
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+A background turn posts at most one message, and posts nothing when it has nothing to tell. A decision of the operator always gets an answer. Verified by tests (full check green) and on the VM with gpt-5-mini (3 of 3 timer changes, 5 of 8 changes with no work silent) and gpt-5.6-luna (3 of 3, 6 of 6 silent, approval and 2 of 2 denials answered).
+<!-- SECTION:FINAL_SUMMARY:END -->

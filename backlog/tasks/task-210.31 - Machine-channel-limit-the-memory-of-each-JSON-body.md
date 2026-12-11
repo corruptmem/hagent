@@ -1,11 +1,11 @@
 ---
 id: TASK-210.31
 title: 'Machine channel: limit the memory of each JSON body'
-status: In Progress
+status: Done
 assignee:
   - '@claude'
 created_date: '2026-12-10 12:43'
-updated_date: '2026-12-10 18:57'
+updated_date: '2026-12-11 00:13'
 labels:
   - machine
   - security
@@ -30,11 +30,11 @@ The re-review of TASK-210.18 found four more cases:
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Each JSON body and each WebSocket command of the channel has a limit for its values and its depth before the parse (test with a hostile body for each path)
-- [ ] #2 The unparsed bodies of one agent have a limit in bytes, and a test proves it
-- [ ] #3 A refusal has the error shape of its path
-- [ ] #4 The parsed bodies of the open model calls of one agent have a limit in memory, and a test with 16 open calls proves it
-- [ ] #5 JSON from the MCP port of the machine (endpoint.py, sse.py) has the same value and depth limit (test)
+- [x] #1 Each JSON body and each WebSocket command of the channel has a limit for its values and its depth before the parse (test with a hostile body for each path)
+- [x] #2 The unparsed bodies of one agent have a limit in bytes, and a test proves it
+- [x] #3 A refusal has the error shape of its path
+- [x] #4 The parsed bodies of the open model calls of one agent have a limit in memory, and a test with 16 open calls proves it
+- [x] #5 JSON from the MCP port of the machine (endpoint.py, sse.py) has the same value and depth limit (test)
 <!-- AC:END -->
 
 ## Implementation Plan
@@ -89,3 +89,9 @@ Correction (lead, 2026-12-10): the stop of up to 0.68 s for one string of 31 MiB
 
 2026-12-10: released on the VM (main 847a07c7). The full check passed. The app started with no error, and both agents answer.
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Each JSON body and WebSocket command of a machine has a limit for its size, values and depth before the parse, and each agent and the app have a limit of held bytes. Verified by the named tests in app/tests/test_machine_bodies.py (full check of main green) and by the VM release of 2026-12-10. The long stop for one large string went to TASK-210.35.
+<!-- SECTION:FINAL_SUMMARY:END -->

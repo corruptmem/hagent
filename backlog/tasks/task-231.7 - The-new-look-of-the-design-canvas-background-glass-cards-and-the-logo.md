@@ -1,11 +1,11 @@
 ---
 id: TASK-231.7
 title: 'The new look of the design canvas: background, glass cards and the logo'
-status: In Progress
+status: Done
 assignee:
   - '@claude'
 created_date: '2026-12-10 22:10'
-updated_date: '2026-12-10 23:46'
+updated_date: '2026-12-11 00:14'
 labels:
   - frontend
 dependencies: []
@@ -55,4 +55,12 @@ npm run check passes. The six structure tests pass.
 Correction of the two measurements above. Paint: the background layer has at most 1 paint with 0, 60 and 240 scroll steps, on four screens. The start of the recorder causes that paint, not the scroll. In the chat, the layer of the transcript paints during a scroll, not the background. Contrast: the script measured 36 views. It skips disabled controls and takes the 4th percentile of the pixels. It could not hide two texts, and a separate measurement gives these values: Reply 7.2 dark and 7.5 light, the moving text of a running step 6.2 dark and 5.5 light at its dimmest colour.
 
 2026-12-10 lead: compared the pairs of board and app (Main, Settings, Health, MachineAgentChat, the home page at 390 px) and the light Agents page. They match. Merged. Open: the full check, and the VM.
+
+2026-12-11 lead: Released on the VM on 2026-12-11 (main f6cd1ddf, app 0.6.0). Full check of 6b07826d: all passed except one test with a random request ID that had the last four characters of a fake key. f6cd1ddf changes the fake keys; the 28 test files that use them pass (781).
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+The dark theme has the background, the glass cards, the menus and the icons of the design canvas, and hagent has the new logo. Verified by side-by-side images with the boards, by measured contrast, paint and scroll, by the frontend tests (839), and in a browser on the VM.
+<!-- SECTION:FINAL_SUMMARY:END -->

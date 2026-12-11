@@ -1,11 +1,11 @@
 ---
 id: TASK-210.22
 title: 'Machine agent screen: chat and side panel shell of the new design'
-status: In Progress
+status: Done
 assignee:
   - '@claude'
 created_date: '2026-12-10 02:50'
-updated_date: '2026-12-10 23:25'
+updated_date: '2026-12-11 00:14'
 labels:
   - machine
   - frontend
@@ -63,4 +63,12 @@ A critical message shows red only when the definition has `machine.notify_critic
 2026-12-10 lead: looked at the screenshots, merged into main. For the look task (TASK-231.7): the Reply button of a critical card is amber and not red; the controls of the message box wrap on a phone.
 
 2026-12-10 lead: full check of main f34c38d0 green (6426 app, 804 frontend, 132 + 21 integration, 211 agent tests). Pushed. Not on the VM yet: it goes there with the new look (TASK-231.7).
+
+2026-12-11 lead: Released on the VM on 2026-12-11 (main f6cd1ddf, app 0.6.0). Opened the chat of a real machine agent at 1440 and 390 px: no console error and no overflow.
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+New chat, cards, pins button and 12 side panels of a machine agent. Verified by machineShell.test.tsx and test_machine_chat.py (full check green), by the screenshots of 17 screens, and in a browser on the VM. /logs has no data source yet.
+<!-- SECTION:FINAL_SUMMARY:END -->

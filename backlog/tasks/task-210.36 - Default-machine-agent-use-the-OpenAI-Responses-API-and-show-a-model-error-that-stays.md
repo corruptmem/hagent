@@ -3,11 +3,11 @@ id: TASK-210.36
 title: >-
   Default machine agent: use the OpenAI Responses API, and show a model error
   that stays
-status: In Progress
+status: Done
 assignee:
   - '@claude'
 created_date: '2026-12-10 19:53'
-updated_date: '2026-12-10 22:43'
+updated_date: '2026-12-11 00:14'
 labels:
   - machine
 dependencies: []
@@ -81,3 +81,9 @@ No test used a real provider. One real turn with an OpenAI model on the VM is st
 
 2026-12-10 lead: merged (c133ceb3), full check green (6424 app, 743 frontend, 211 agent tests). VM release of main 3b8f507a with image 4 (fingerprint b5709d98dcdb, alias moved, image 3 kept as hagent-default-v3, data copy /var/lib/hagent.bak-20261210-pre21036, app tag rollback-pre21036). gpt-5-mini answers through the Responses API. The real Incus tests needed a fake of this API. Open on the VM: the denial case with luna.
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+The default machine agent calls OpenAI models through the Responses API, keeps its history over a change of model, and shows a model problem until it is gone. Verified by tests (full check green), by the real Incus tests of the default agent, and on the VM with gpt-5-mini and gpt-5.6-luna, with the denial case on 2026-12-11.
+<!-- SECTION:FINAL_SUMMARY:END -->

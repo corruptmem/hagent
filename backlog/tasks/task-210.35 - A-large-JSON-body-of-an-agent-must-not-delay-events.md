@@ -1,11 +1,11 @@
 ---
 id: TASK-210.35
 title: A large JSON body of an agent must not delay events
-status: In Progress
+status: Done
 assignee:
   - '@claude'
 created_date: '2026-12-10 17:48'
-updated_date: '2026-12-10 22:43'
+updated_date: '2026-12-11 00:14'
 labels:
   - machine
 dependencies: []
@@ -79,3 +79,9 @@ No test started the worker in the full app image.
 
 2026-12-10 lead: VM release. The worker thread runs in the app container with its AppArmor profile in enforce mode and no denial. A request of 96 KB with accents, an emoji and control characters reached gpt-5-mini and came back correct.
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Large JSON bodies of a machine go to a second interpreter in its own thread, so they do not stop the events of other agents. Verified by the probe on the development host, by tests (full check green), and on the VM with a real request of 96 KB under AppArmor.
+<!-- SECTION:FINAL_SUMMARY:END -->
