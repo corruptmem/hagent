@@ -444,6 +444,30 @@ async def test_no_change_tool_opens_a_host_for_a_machine(running: Running) -> No
     assert now.definition.machine.egress == ("a.example:443",)
 
 
+async def test_no_change_tool_sets_the_limits_of_a_machine(running: Running) -> None:
+    """TASK-210.30 review I7 (M4, M14): ``machine.limits`` belongs to a
+    person. An agent with the manage group cannot set them on a new agent
+    and cannot change them in another agent."""
+    admin = await running.admin()
+    limits = {"limits": {"memory_mib": 512}}
+    other = await running.agent(name="Other", kind="machine")
+    update = {"agent_id": other.id, "base_version": other.version}
+    calls: list[tuple[str, dict[str, Any]]] = [
+        (
+            "manage.create_agent",
+            {"definition": {"name": "New", "kind": "machine", "machine": limits}},
+        ),
+        ("manage.update_agent", {**update, "changes": {"machine": limits}}),
+    ]
+    for tool, args in calls:
+        result = await running.call(admin, tool, args)
+        assert result.error_code == "person_only_field", (tool, args, result)
+        assert "machine.limits" in (result.error or "")
+    assert (await running.agents.get(other.id)).version == other.version
+    assert len(await running.agents.list_agents()) == 2
+    assert await running.changes() == []
+
+
 @pytest.mark.parametrize(
     ("changes", "field"),
     [

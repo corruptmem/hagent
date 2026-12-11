@@ -46,7 +46,7 @@ from hagent_app.envs import EnvsComponent
 from hagent_app.ha import HAClient, StateCache, StatesConfig
 from hagent_app.ha_catalog import CatalogComponent
 from hagent_app.harness.descriptor import DESCRIPTORS
-from hagent_app.harness.kinds import CODE, PIPELINE
+from hagent_app.harness.kinds import CODE, MACHINE, PIPELINE
 from hagent_app.http import HttpServer
 from hagent_app.ingress import IngressGuard, UiComponent
 from hagent_app.ingress.origin import OriginGuard
@@ -475,6 +475,14 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
     )
     # The MCP Apps views of a machine agent (TASK-210.5).
     http.add_routes(machine.routes())
+    # The New machine agent page (TASK-210.30): the create route, the limits of
+    # the machine settings in each save, and the default skills.
+    http.add_routes(machine.new_agent_routes(agents))
+    machine.type_budget = machine_settings.daily_budget_usd
+    machine.default_skills = machine_settings.library_skills_default
+    # The check holds the settings only, not the machine component: the
+    # checker is in the tool env (test_tools_no_writer.py).
+    agents.definition_check.kind_checks[MACHINE.kind] = machine.limit_check
     rules.forks = pipeline_harness.forks
     sub_agents.peers.use_router(router)
     sub_agents.service.history = turns.history

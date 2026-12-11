@@ -38,7 +38,6 @@ from __future__ import annotations
 import contextlib
 import json
 import os
-import re
 import shlex
 import shutil
 import tempfile
@@ -47,6 +46,16 @@ from dataclasses import asdict, dataclass, field, fields, replace
 from pathlib import Path
 from typing import Any, Literal
 from urllib.parse import urlsplit
+
+# The URL forms are shared with the template repositories of machine
+# agents (TASK-210.30); the names stay here for the code of this package.
+from hagent_app.common.git_remote import (
+    _SCP,
+    RemoteUrlError,
+    check_url,
+    is_ssh,
+    redact_lines,
+)
 
 # The state of the push of one repository, in the git directory.
 PUSH_FILE = "hagent-push.json"
@@ -62,66 +71,29 @@ case "$1" in
   *) printf '%s\\n' "$HAGENT_PUSH_TOKEN" ;;
 esac
 """
-# ``user@host:path`` (the scp form of an SSH URL).
-_SCP = re.compile(
-    r"^(?P<user>[A-Za-z0-9._-]+)@(?P<host>[A-Za-z0-9.-]+):(?P<path>[^:].*)$"
-)
-_HOST = re.compile(r"^[A-Za-z0-9.-]+$")
-MAX_URL_CHARS = 2048
-# As ``code/redaction.py`` (not imported: that package loads the runtime).
-REDACTED = "[redacted]"
-MIN_SECRET_CHARS = 8
 # The SSH options of each remote step: no prompt, no user configuration and
 # only the known hosts file of the app.
 _SSH_OPTIONS = ("-F", "/dev/null", "-o", "BatchMode=yes", "-o", "IdentitiesOnly=yes")
 
+__all__ = [
+    "PUSH_FILE",
+    "TOKEN_USER",
+    "Credential",
+    "PushSecret",
+    "PushState",
+    "RemoteConfig",
+    "RemoteUrlError",
+    "anonymous_url",
+    "check_url",
+    "credential",
+    "is_ssh",
+    "load_state",
+    "redact",
+    "ssh_command",
+    "store_state",
+]
+
 Visibility = Literal["public", "private"]
-
-
-class RemoteUrlError(ValueError):
-    """A remote URL that the app refuses."""
-
-
-def check_url(url: str, *, local: bool = False) -> str:
-    """Return ``url`` when it is an allowed remote URL. Raise
-    ``RemoteUrlError`` with the reason. ``local`` also allows a
-    ``file:///`` URL: the test transport only."""
-    if not url or len(url) > MAX_URL_CHARS:
-        msg = f"the remote URL must have 1 to {MAX_URL_CHARS} characters"
-        raise RemoteUrlError(msg)
-    if url != url.strip() or any(c.isspace() or not c.isprintable() for c in url):
-        msg = "the remote URL must not hold a space or a control character"
-        raise RemoteUrlError(msg)
-    if url.startswith("-"):
-        msg = "the remote URL must not start with '-'"
-        raise RemoteUrlError(msg)
-    scp = _SCP.match(url)
-    if scp is not None and "/" not in scp["user"]:
-        return url
-    parts = urlsplit(url)
-    if local and parts.scheme == "file" and not parts.netloc and parts.path:
-        return url
-    if parts.scheme not in {"https", "ssh"}:
-        msg = "the remote URL must be https://, ssh:// or user@host:path"
-        raise RemoteUrlError(msg)
-    if not parts.hostname or not _HOST.fullmatch(parts.hostname):
-        msg = "the remote URL has no valid host"
-        raise RemoteUrlError(msg)
-    if parts.password is not None or (parts.scheme == "https" and parts.username):
-        msg = (
-            "the remote URL must not hold a user name, a password or a token; "
-            "the secret goes in the secret store"
-        )
-        raise RemoteUrlError(msg)
-    if parts.query or parts.fragment or parts.path in {"", "/"}:
-        msg = "the remote URL must name a repository path, with no query"
-        raise RemoteUrlError(msg)
-    return url
-
-
-def is_ssh(url: str) -> bool:
-    """True for an SSH remote URL."""
-    return url.startswith("ssh://") or _SCP.match(url) is not None
 
 
 def anonymous_url(url: str) -> str:
@@ -165,13 +137,7 @@ class PushSecret:
 
 def redact(text: str, secret: PushSecret | None) -> str:
     """``text`` with each line of the secret replaced."""
-    if secret is None:
-        return text
-    for line in (secret.value, *secret.value.splitlines()):
-        part = line.strip()
-        if len(part) >= MIN_SECRET_CHARS and part in text:
-            text = text.replace(part, REDACTED)
-    return text
+    return redact_lines(text, None if secret is None else secret.value)
 
 
 @dataclass(frozen=True, slots=True)

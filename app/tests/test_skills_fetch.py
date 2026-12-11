@@ -266,6 +266,7 @@ def test_git_command_and_environment() -> None:
         "GIT_ASKPASS",
         "SSH_ASKPASS",
         "GIT_PROTOCOL_FROM_USER",
+        "MALLOC_ARENA_MAX",
     }
 
 

@@ -214,6 +214,7 @@ MACHINE = HarnessDescriptor(
             "on_failure",
             "machine.egress",
             "machine.notify_critical",
+            "machine.limits",
         }
     ),
     # The definition view shows only the fields that the machine path reads
@@ -227,7 +228,11 @@ MACHINE = HarnessDescriptor(
     # models that the channel model API allows, and the limits of the stored
     # spans (TASK-210.18). The other machine limits stay in the ``machine``
     # options section (TASK-210.3).
-    settings=("allowed_models", "trace_limits"),
+    # TASK-210.30: the skills of a new machine agent. A machine agent loads
+    # only installed skills (``machine/metadata.py``), so the default set of
+    # the library skills of code agents does not apply: the default is none.
+    settings=("allowed_models", "library_skills_default", "trace_limits"),
+    setting_defaults={"library_skills_default": ()},
     # The Code tab of a machine agent shows its machine: the versions,
     # the revert and /mnt/broken (TASK-210.7).
     tabs=("machine",),

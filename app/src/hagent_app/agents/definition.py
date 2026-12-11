@@ -1062,6 +1062,29 @@ def _no_repeats(items: tuple[str, ...]) -> tuple[str, ...]:
     return tuple(dict.fromkeys(items))
 
 
+class MachineLimits(_Model):
+    """The limits of the machine of one agent (TASK-210.30). ``None`` takes
+    the value of the machine settings (design-machine section 6).
+
+    - ``memory_mib``: the memory of the machine (``limits.memory``).
+    - ``cpus``: the CPU time, in CPUs (``limits.cpu.allowance``; 0.5 is half
+      of one CPU).
+    - ``disk_gib``: the root disk, without the image.
+
+    The model holds only the outer bounds. A save also checks each value
+    against the machine settings: a value above the setting fails
+    (``machine/limits.py``)."""
+
+    memory_mib: Annotated[int, Field(ge=128, le=1_048_576)] | None = None
+    cpus: Annotated[float, Field(ge=0.1, le=256)] | None = None
+    disk_gib: Annotated[int, Field(ge=1, le=65_536)] | None = None
+
+    @property
+    def custom(self) -> bool:
+        """True when a value differs from the settings."""
+        return any(v is not None for v in (self.memory_mib, self.cpus, self.disk_gib))
+
+
 class MachineFields(_Model):
     """The fields of a machine agent (design-machine section 5.9).
 
@@ -1081,6 +1104,8 @@ class MachineFields(_Model):
         AfterValidator(_no_repeats),
     ] = ()
     notify_critical: bool = False
+    # TASK-210.30: the limits of the machine. Only a person sets them.
+    limits: MachineLimits = MachineLimits()
 
 
 # The modes of a code agent (design-code-first section 16). ``live`` carries
@@ -1242,6 +1267,8 @@ class AgentDefinition(_Model):
         machine = data.get("machine")
         if isinstance(machine, dict) and not DESCRIPTORS.takes(self, "machine.egress"):
             machine.pop("egress", None)
+        if isinstance(machine, dict) and not DESCRIPTORS.takes(self, "machine.limits"):
+            machine.pop("limits", None)
         for path in RUNTIME_FIELDS:
             if DESCRIPTORS.takes(self, path):
                 continue
@@ -1294,6 +1321,9 @@ class AgentDefinition(_Model):
             raise ValueError(msg)
         if self.machine.egress and not DESCRIPTORS.takes(self, "machine.egress"):
             msg = _not_a_field("machine.egress", self.kind)
+            raise ValueError(msg)
+        if self.machine.limits.custom and not DESCRIPTORS.takes(self, "machine.limits"):
+            msg = _not_a_field("machine.limits", self.kind)
             raise ValueError(msg)
         if self.mode == "shadow" and not DESCRIPTORS.has(self, Feature.SHADOW_MODE):
             msg = (

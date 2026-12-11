@@ -12,6 +12,7 @@ import {
 } from "./seed/cache";
 import defaults from "../src/test/fixtures/defaults.json";
 import harnessFixture from "../src/test/fixtures/harnesses.json";
+import { MACHINE_NEW, templatePreview } from "./seed/machineNew";
 import type { Agent, EmbeddingEstimate } from "../src/api/types";
 import {
   AGENTS,
@@ -522,6 +523,7 @@ const GET: Route[] = [
       return s ? ok(s) : notFound("The skill");
     },
   ],
+  [/^api\/machine\/new$/, () => ok(MACHINE_NEW)],
   [/^api\/settings$/, () => ok(SETTINGS)],
   [/^api\/harnesses$/, () => ok(harnesses)],
   [/^api\/sandbox$/, () => ok(SANDBOX)],
@@ -604,6 +606,11 @@ export function answer(
     return REINDEX_CONFIRM;
   if (method === "POST" && path === "api/skills/import")
     return ok(SKILL_PREVIEW);
+  // The New machine agent page (TASK-210.30): any URL is a template.
+  if (method === "POST" && path === "api/machine/template/check")
+    return ok(templatePreview(body));
+  if (method === "POST" && path === "api/machine/agents" && agent)
+    return ok(agent);
   if (method !== "GET") {
     // Writes do nothing. The harness only takes screenshots.
     return ok({});
