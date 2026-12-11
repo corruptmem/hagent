@@ -25,25 +25,36 @@ EVENT = "definition_changed"
 # The app reads these fields for a machine agent, but no route and no file of
 # the machine shows them. The agent can do nothing with such a change.
 _UNSEEN = frozenset({"concurrency", "on_failure", "machine"})
+# The daily budget. A change of it alone wakes nobody and makes no version of
+# the machine: the files and ``GET /self`` give the new value, and an agent that
+# waits for a budget reads ``GET /self`` (design-machine section 11.1).
+BUDGET = "budget"
 # The top-level fields that wake the agent: the rows of the definition view
-# and the fields of the harness, without ``_UNSEEN`` (design-machine section
-# 5.9). ``instructions`` is not a field of the machine path. The harness also
-# reads ``result``, but each invocation item carries the result type, so a
-# change of it needs no wake.
+# and the fields of the harness, without ``_UNSEEN`` and the budget
+# (design-machine section 5.9). ``instructions`` is not a field of the machine
+# path. The harness also reads ``result``, but each invocation item carries the
+# result type, so a change of it needs no wake.
 WAKE_FIELDS = (
     frozenset(
         path.partition(".")[0]
         for path in (*(MACHINE.shown_fields or ()), *MACHINE.definition_fields)
     )
     - _UNSEEN
+    - {BUDGET}
 )
 
 
-def _changed_fields(
-    conn: sqlite3.Connection, agent_id: str, mark: int, version: int
-) -> list[str]:
-    """The fields of ``WAKE_FIELDS`` that a version after ``mark`` changed,
-    up to ``version``."""
+def changed_fields(
+    conn: sqlite3.Connection,
+    agent_id: str,
+    mark: int,
+    version: int,
+    *,
+    requests: bool = True,
+) -> set[str]:
+    """The top-level fields that a version after ``mark`` changed, up to
+    ``version``. With ``requests`` false, the versions of approved harness
+    requests do not count."""
     rows = conn.execute(
         "SELECT definition, request_id FROM agent_versions WHERE agent_id = ?"
         " AND version BETWEEN ? AND ? ORDER BY version",
@@ -57,9 +68,11 @@ def _changed_fields(
     ]
     found: set[str] = set()
     for (before, after), row in zip(pairwise(data), rows[1:], strict=True):
-        if row["request_id"] is None:
-            found |= {k for k in WAKE_FIELDS if before.get(k) != after.get(k)}
-    return sorted(found)
+        if requests or row["request_id"] is None:
+            found |= {
+                k for k in before.keys() | after.keys() if before.get(k) != after.get(k)
+            }
+    return found
 
 
 def put_wake(
@@ -77,7 +90,8 @@ def put_wake(
         mark = 1 if row is None else int(row["version"])
         if version <= mark:
             return False
-        fields = _changed_fields(conn, agent_id, mark, version)
+        changed = changed_fields(conn, agent_id, mark, version, requests=False)
+        fields = sorted(changed & WAKE_FIELDS)
         if fields:
             event = {"event": EVENT, "version": version, "fields": fields}
             insert_item(

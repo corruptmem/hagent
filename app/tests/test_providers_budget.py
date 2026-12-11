@@ -8,6 +8,7 @@ import sqlite3
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
+from functools import partial
 from types import SimpleNamespace
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -702,20 +703,27 @@ async def test_the_sources_add_up_to_the_spend_and_to_the_report(
     providers_env: StartEnv,
 ) -> None:
     """docs/api.md "Spend of an agent this week": the budget, the days and the
-    sources are sums of the same calls. The Report tab reads the calls of the
-    agent alone, so it agrees for an agent with no sub-agent."""
+    sources are sums of the same calls. A deleted sub-agent counts in all of
+    them. The Report tab reads the calls of the agent alone, so it has the
+    spend without the source "sub-agents"."""
     env = await providers_env(
         clock=Clock(), agent_daily_budget_usd=5.0, installation_daily_budget_usd=9.0
     )
     parent, child, alone = "a" * 32, "b" * 32, "c" * 32
+    gone = "d" * 32
 
     def agents(conn: sqlite3.Connection) -> None:
-        for agent_id, up in ((parent, None), (child, parent), (alone, None)):
+        for agent_id, up in (
+            (parent, None),
+            (child, parent),
+            (gone, child),
+            (alone, None),
+        ):
             _agent_row(conn, agent_id, up)
 
     await env.db.run(agents)
     meter = env.component.meter
-    for agent_id in (parent, child, alone):
+    for agent_id in (parent, child, gone, alone):
         await _call(meter, _spec(agent_id), 1_000_000)
         await _call(meter, _spec(agent_id), 333_333)
         await _call(meter, _spec(agent_id, "gpt-4o"), 100_000)
@@ -723,6 +731,14 @@ async def test_the_sources_add_up_to_the_spend_and_to_the_report(
             agent_id, "openai", "embedding", "text-embedding-3-small", "openai"
         )
         await _call(meter, embedding, 1_000_000)
+
+    def delete(conn: sqlite3.Connection) -> None:
+        with conn:
+            conn.execute(
+                "UPDATE agents SET deleted_at = '2026-01-01' WHERE id = ?", (gone,)
+            )
+
+    await env.db.run(delete)
     for agent_id in (parent, alone):
         data = await _week(env, agent_id)
         spent = float((await meter.budget_state(agent_id)).spent_usd)
@@ -735,7 +751,7 @@ async def test_the_sources_add_up_to_the_spend_and_to_the_report(
         assert sum(s["cost_usd"] for s in data["sources"]) == pytest.approx(spent)
         kinds = {(s["kind"], s["name"]): s["calls"] for s in data["sources"]}
         below: dict[tuple[str, str | None], int] = (
-            {("sub_agents", None): 4} if agent_id == parent else {}
+            {("sub_agents", None): 8} if agent_id == parent else {}
         )
         assert kinds == {
             ("model", "openai/gpt-4o-mini"): 2,
@@ -743,11 +759,16 @@ async def test_the_sources_add_up_to_the_spend_and_to_the_report(
             ("embeddings", None): 1,
             **below,
         }
-    report = await env.db.run(lambda c: cost(c, data["days"][0]["day"], alone))
-    assert report["total"]["cost_usd"] == data["days"][-1]["cost_usd"]
-    assert [(d["day"], d["cost_usd"]) for d in report["by_day"]] == [
-        (data["day"], data["days"][-1]["cost_usd"])
-    ]
+        assert data["sub_agents"] is (agent_id == parent)
+        report = await env.db.run(
+            partial(cost, since_day=data["days"][0]["day"], agent_id=agent_id)
+        )
+        below_usd = sum(
+            s["cost_usd"] for s in data["sources"] if s["kind"] == "sub_agents"
+        )
+        assert (below_usd > 0) is (agent_id == parent)
+        assert report["total"]["cost_usd"] == pytest.approx(spent - below_usd)
+        assert [d["day"] for d in report["by_day"]] == [data["day"]]
 
 
 async def test_the_days_of_the_week_have_the_border_of_the_budget(

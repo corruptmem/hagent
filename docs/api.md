@@ -3984,8 +3984,8 @@ past a limit (8 MiB, 100,000 JSON values, 100 levels, 10,000 SSE events).
 A version is a snapshot of the root file system of the machine of a
 machine agent (TASK-210.7, design-machine section 11). The agent saves
 versions through its channel (`POST /versions`). The app saves one each
-day while the machine runs, one before each definition change and one
-before each revert (the broken version). Only the operator reverts or
+day while the machine runs, one before each definition change that changes
+more than the budget, and one before each revert (the broken version). Only the operator reverts or
 removes a version. Each route gives 404 `not_found` for an agent of
 another harness, and 503 `harness_unavailable` while the machine harness
 does not run. A refused Incus request gives 502 `incus_error`.
@@ -4065,11 +4065,21 @@ them: the channel of the agent has no such route, and a page on the origin of
 a machine gets 403. The app writes no name and no content to a log, to the
 database or to the agent.
 
-A **path token** is the bytes of an absolute path with percent codes. A name
-of Linux can have bytes that are no UTF-8, so the JSON has two forms: `name`
-for the screen and `path` for the next request. Send a token back as it is,
-with its own codes for the query. `name` can have control characters. The UI
-must show them as codes.
+A **path token** is an absolute path as text. A name of Linux can have bytes
+that are no UTF-8. In a token, each such byte is `%XX`, and `%` is `%25`. So
+the JSON has two forms: `name` for the screen and `path` for the next request.
+Send a token back as it is, with the usual codes of a query. `name` can have
+control characters. The UI must show them as codes.
+
+An entry of a directory has no path. Its path is `path` of the directory, `/`
+and the `token` of the entry. An entry has a `token` only when it differs from
+`name`. Else use `name`.
+
+The HTTP server takes 8,190 bytes in the first line of a request. Above this
+limit, it gives 400 with a plain text, not the JSON error of the API. The
+query uses 3 bytes for each byte of a character that is not ASCII. So a path
+of 800 such characters of 3 bytes is near the limit. The UI does not send a
+longer request. It tells the operator that the path is too long.
 
 `GET api/agents/{id}/machine/fs?path=<token>` returns a directory or a file.
 With no `path` it returns `/srv/agent`, or `/` when that directory does not
@@ -4080,18 +4090,18 @@ has the path of the real place.
 {"type": "directory", "name": "agent", "path": "/srv/agent",
  "parents": [{"name": "/", "path": "/"}, {"name": "srv", "path": "/srv"}],
  "entries": [
-   {"name": "skills", "path": "/srv/agent/skills", "type": "directory",
-    "size": null},
-   {"name": "main.py", "path": "/srv/agent/main.py", "type": "file",
-    "size": 1200}],
+   {"name": "skills", "type": "directory", "size": null},
+   {"name": "50%", "token": "50%25", "type": "file", "size": 4},
+   {"name": "main.py", "type": "file", "size": 1200}],
  "more": false}
 ```
 
 - `type` of an entry is `directory`, `file`, `link` or `special` (a device, a
   named pipe or a socket). Directories come first, then the order of the
   bytes of the names.
-- `more` is true when the directory has more than 2,000 entries. The answer
-  has the first 2,000 that the machine gave.
+- `more` is true when the directory has more than 2,000 entries, or names of
+  more than 256 KiB together. The answer has the first entries that the
+  machine gave.
 
 ```json
 {"type": "file", "name": "main.py", "path": "/srv/agent/main.py",
@@ -4099,21 +4109,24 @@ has the path of the real place.
              {"name": "agent", "path": "/srv/agent"}],
  "size": 1200, "modified_at": "2026-12-11T09:00:00+00:00",
  "download": true, "kind": "text", "label": "Text file",
- "text": "from hagent import channel", "lines": 1, "shown_lines": 1}
+ "text": "from hagent import channel", "lines": 1, "shown_lines": 1,
+ "cut_lines": 0}
 ```
 
 - `kind` is `text`, `binary`, `large` (a text above 512 KiB) or `special`.
-  Only `text` has `text`, `lines` and `shown_lines`. `label` names the type,
-  for example `SQLite database`.
+  Only `text` has `text`, `lines`, `shown_lines` and `cut_lines`. `label`
+  names the type, for example `SQLite database`.
 - `text` has at most 5,000 lines. A line has at most 2,000 characters, then
-  `…`.
-- `download` is false for a special file and above 256 MiB.
+  `…`. `cut_lines` is the number of the shown lines that the app cut.
+- `download` is false for a special file, above 256 MiB, and for a file that
+  has content and gives the size 0 (a file of the kernel).
 
 `GET api/agents/{id}/machine/fs/download?path=<token>` returns the bytes of a
 file as `application/octet-stream` with `Content-Disposition: attachment`, a
 safe name and `Content-Security-Policy: sandbox`. When the file becomes
-shorter during the download, the app breaks the connection. So a part of a
-file never looks complete.
+shorter during the download, the app breaks the connection. It does the same
+when the browser takes no byte for 30 seconds. So a part of a file never looks
+complete.
 
 Both routes send `Cache-Control: no-store`, `X-Content-Type-Options: nosniff`
 and `Cross-Origin-Resource-Policy: same-origin`. Their errors:
@@ -4122,13 +4135,14 @@ and `Cross-Origin-Resource-Policy: same-origin`. Their errors:
 |---|---|---|
 | 400 | `bad_request` | The path is not absolute, has a part `..` or is too long. |
 | 403 | `no_access` | The machine refused the read. |
-| 403 | `kernel_files` | The path leads to `/proc` or `/sys`. |
+| 403 | `kernel_files` | The path leads to `/proc` or `/sys`. The app does not know a kernel file system at another place. |
 | 404 | `not_found` | Nothing is at this path, or the path has more than 40 links. |
 | 404 | `agent_not_found` | No machine agent has this ID. |
 | 409 | `machine_not_running` | `details.state` is `missing`, `stopped`, `starting` or `error`. The app never starts the machine for a read. |
 | 409 | `not_a_file` | A download of a directory or a special file. |
+| 409 | `no_size` | A download of a file that has content and gives the size 0. |
 | 413 | `too_large` | A download above 256 MiB. |
-| 429 | `busy` | 3 requests of this agent or 8 of all agents run now. |
+| 429 | `busy` | 3 views of this agent or 8 of all agents run now. Downloads have the same numbers of their own. |
 | 502 | `read_failed`, `incus_error` | The machine or Incus gave no usable answer. |
 | 503 | `harness_unavailable` | The machine harness does not run. |
 | 504 | `timeout` | A view took more than 10 seconds, or one read of a download did. |
@@ -8116,7 +8130,8 @@ panel of a machine agent shows them.
     "cost_usd": 0.0041},
    {"kind": "sub_agents", "name": null, "calls": 2, "cost_usd": 0.0007},
    {"kind": "embeddings", "name": null, "calls": 3, "cost_usd": 0.0001},
-   {"kind": "home_assistant", "name": null, "calls": 14, "cost_usd": 0.0}]}
+   {"kind": "home_assistant", "name": null, "calls": 14, "cost_usd": 0.0}],
+ "sub_agents": true}
 ```
 
 - `days` always has 7 entries, the oldest first (the example shows 2). A day
@@ -8133,6 +8148,8 @@ panel of a machine agent shows them.
 - A source with no call has no entry.
 - The cost report ("Cost") counts the calls of one agent without its
   sub-agents. So both agree for an agent with no sub-agent.
+- `sub_agents` is true when the agent has or had a sub-agent. The panel and the
+  Report tab then tell which of them counts the sub-agents.
 - An unknown or deleted agent gives 404 `agent_not_found`.
 
 ### Budgets of all agents today

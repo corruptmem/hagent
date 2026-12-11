@@ -11,8 +11,10 @@ Only the management API has these routes: the channel of the agent has none.
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
-from collections.abc import Callable, Iterator
+from collections.abc import AsyncIterator, Callable, Iterator
+from contextlib import asynccontextmanager
 from typing import TYPE_CHECKING
 
 from aiohttp import web
@@ -27,6 +29,8 @@ if TYPE_CHECKING:
     from hagent_app.agents import AgentReader
     from hagent_app.machine.browse import MachineFiles
 
+# How often the app looks if the browser of a request is still there.
+WATCH_SECONDS = 0.25
 BASE = "/api/agents/{agent_id:[A-Za-z0-9_-]{1,64}}/machine/fs"
 STATUS = {
     "bad_request": 400,
@@ -35,6 +39,7 @@ STATUS = {
     "not_found": 404,
     "machine_not_running": 409,
     "not_a_file": 409,
+    "no_size": 409,
     "too_large": 413,
     "busy": 429,
     "read_failed": 502,
@@ -78,8 +83,12 @@ class BrowseApi:
 
     async def _view(self, request: web.Request) -> web.Response:
         agent_id, files = await self._agent(request)
-        with _errors():
-            found = await files.view(agent_id, request.query.get("path"))
+        try:
+            async with _watched(request):
+                with _errors():
+                    found = await files.view(agent_id, request.query.get("path"))
+        except TimeoutError as err:
+            raise ApiError(504, "timeout", "the browser went away") from err
         return json_response(found, headers=HEADERS)
 
     async def _download(self, request: web.Request) -> web.StreamResponse:
@@ -88,31 +97,76 @@ class BrowseApi:
         if token is None:
             raise ApiError(400, "bad_request", "path is missing")
         response: web.StreamResponse | None = None
-        try:
-            with _errors():
-                async with files.download(agent_id, token) as found:
-                    response = web.StreamResponse(
-                        headers={
-                            **HEADERS,
-                            "Content-Type": "application/octet-stream",
-                            "Content-Disposition": content_disposition(found.path),
-                            "Content-Security-Policy": "sandbox",
-                        }
-                    )
-                    response.content_length = found.size
-                    await response.prepare(request)
-                    async for chunk in found.chunks:
-                        await response.write(chunk)
-        except ApiError:
+
+        def sent() -> int:
             if response is None or not response.prepared:
-                raise
+                return 0
+            return response.body_length
+
+        try:
+            async with _watched(request, files.stall_seconds, sent):
+                with _errors():
+                    async with files.download(agent_id, token) as found:
+                        response = web.StreamResponse(
+                            headers={
+                                **HEADERS,
+                                "Content-Type": "application/octet-stream",
+                                "Content-Disposition": content_disposition(found.path),
+                                "Content-Security-Policy": "sandbox",
+                            }
+                        )
+                        response.content_length = found.size
+                        await response.prepare(request)
+                        async for chunk in found.chunks:
+                            await response.write(chunk)
+                await response.write_eof()
+        except (ApiError, TimeoutError, ConnectionError) as err:
+            if response is None or not response.prepared:
+                if isinstance(err, ApiError):
+                    raise
+                raise ApiError(504, "timeout", "the browser went away") from err
             # The head of the answer is out. A closed connection before the
             # full length shows the browser that the download failed.
             if request.transport is not None:
                 request.transport.abort()
-            return response
-        await response.write_eof()
         return response
+
+
+@asynccontextmanager
+async def _watched(
+    request: web.Request,
+    stall: float | None = None,
+    sent: Callable[[], int] = lambda: 0,
+) -> AsyncIterator[None]:
+    """End the block when the browser goes away: the server does not cancel
+    the request then. With ``stall``, also end it when the browser takes no
+    byte for this time. ``sent`` is the number of bytes that the app wrote."""
+    loop = asyncio.get_running_loop()
+    last, since = (-1, -1), loop.time()
+    timer: asyncio.TimerHandle | None = None
+
+    def look() -> None:
+        nonlocal last, since, timer
+        transport, now = request.transport, loop.time()
+        if transport is None or transport.is_closing():
+            scope.reschedule(now)
+            return
+        # A slow browser takes a part of the buffer between two writes.
+        state = (sent(), transport.get_write_buffer_size())
+        if state != last:
+            last, since = state, now
+        elif stall is not None and now - since >= stall:
+            scope.reschedule(now)
+            return
+        timer = loop.call_later(WATCH_SECONDS, look)
+
+    async with asyncio.timeout(None) as scope:
+        look()
+        try:
+            yield
+        finally:
+            if timer is not None:
+                timer.cancel()
 
 
 @contextlib.contextmanager

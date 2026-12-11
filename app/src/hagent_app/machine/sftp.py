@@ -31,6 +31,8 @@ from typing import Any
 MAX_PACKET = 512 * 1024
 # The longest read of one call. The server can give less.
 READ_BYTES = 32 * 1024
+# The longest file name of Linux.
+MAX_NAME = 255
 _MAX_ERROR_BODY = 64 * 1024
 
 _INIT, _VERSION = 1, 2
@@ -200,7 +202,8 @@ class SftpClient:
     async def entries(self, path: bytes) -> AsyncGenerator[tuple[bytes, Attrs]]:
         """The entries of a directory in the order of the server, without
         ``.`` and ``..``. The server reads the directory in steps, so a
-        caller that stops early does not pay for the rest."""
+        caller that stops early does not pay for the rest. A name above
+        ``MAX_NAME`` is a protocol error: no file system has one."""
         handle = (await self._call(_OPENDIR, _text(path), _HANDLE)).text()
         while True:
             try:
@@ -216,6 +219,9 @@ class SftpClient:
                 name = fields.text()
                 fields.text()  # the line of "ls -l"
                 attrs = fields.attrs()
+                if len(name) > MAX_NAME:
+                    msg = "a file name is too long"
+                    raise SftpProtocolError(msg)
                 if name not in {b"", b".", b".."} and b"/" not in name:
                     yield name, attrs
 

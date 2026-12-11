@@ -8939,6 +8939,17 @@ button.machine-bin {
   margin: 12px 18px;
 }
 
+.machine-fs-again {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 0 18px;
+}
+
+.machine-fs:focus {
+  outline: none;
+}
+
 .machine-fs-path {
   display: flex;
   align-items: center;
@@ -9184,6 +9195,7 @@ button.machine-fs-row[aria-current]:hover:not(:disabled) {
     height: 44px;
   }
 
+  .machine-fs-again button,
   .machine-brief button,
   .machine-brief-changed summary,
   .machine-limit-row button,

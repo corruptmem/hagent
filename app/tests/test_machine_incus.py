@@ -51,13 +51,15 @@ It covers:
   call of Incus. Links to ``/``, to ``/proc``, to a device and to a path of
   the host stay inside the machine, also while the machine changes them. A
   FIFO, a sparse file of 1 TB and a directory with 100,000 entries end
-  inside the limits.
+  inside the limits. A stop of the machine ends a view and a download, and a
+  view never holds the disk of a machine that stops.
 """
 
 from __future__ import annotations
 
 import asyncio
 import base64
+import contextlib
 import io
 import json
 import os
@@ -1345,7 +1347,7 @@ async def test_the_operator_reads_hostile_files_inside_the_machine(
         code, _, err = await sh(live, script)
         assert code == 0, err
         listing = await files.view(AGENT, "/srv/h")
-        types = {e["path"].rsplit("/", 1)[1]: e["type"] for e in listing["entries"]}
+        types = {e.get("token", e["name"]): e["type"] for e in listing["entries"]}
         assert types == {
             "many": "directory",
             "plain.txt": "file",
@@ -1356,7 +1358,7 @@ async def test_the_operator_reads_hostile_files_inside_the_machine(
             "host": "link",
             "pipe": "special",
             "sparse": "file",
-            "a%0Ab": "file",
+            "a\nb": "file",
             "%FF%FE": "file",
         }
         assert (await files.view(AGENT, "/srv/h/plain.txt"))["text"] == "one\ntwo"
@@ -1381,11 +1383,30 @@ async def test_the_operator_reads_hostile_files_inside_the_machine(
         await sh(live, "rm -rf /srv/h")
 
 
+async def _file_threads(live: Live) -> int:
+    """The threads of the process that Incus runs on the host for the files of
+    the machine. The last argument of the process is the PID of the machine."""
+    pid = str((await live.incus.state(live.machine.name)).get("pid"))
+
+    def count() -> int:
+        found = 0
+        for process in Path("/proc").glob("[0-9]*"):
+            with contextlib.suppress(OSError):
+                args = (process / "cmdline").read_bytes().split(b"\0")
+                if b"forkfile" in args and pid.encode() in args:
+                    found += len(list((process / "task").iterdir()))
+        return found
+
+    return await asyncio.to_thread(count)
+
+
 async def test_a_file_that_changes_during_the_read_stays_in_the_machine(
     live: Live,
 ) -> None:
     """The machine changes one path in a loop: a file, a link to a path of the
-    host, a link to ``/``, and a FIFO."""
+    host, a link to ``/``, and a FIFO. The machine then stops during a read.
+    Incus 6.0 can keep one thread for each open of the FIFO. They go away with
+    the machine."""
     host = Path(live.config.root_dir) / "host-only.txt"
     host.write_text(CANARY)
     loop = f"""
@@ -1397,7 +1418,20 @@ async def test_a_file_that_changes_during_the_read_stays_in_the_machine(
     """
     files = _browser(live, Limits(seconds=2.0, agent_requests=1))
     seen: set[str] = set()
+    timeouts = 0
+
+    async def views() -> None:
+        while True:
+            try:
+                await files.view(AGENT, "/srv/r/x")
+            except BrowseError as err:
+                if err.code == "machine_not_running":
+                    return
+
     try:
+        await files.view(AGENT, "/")
+        before = await _file_threads(live)
+        assert before > 0
         code, _, err = await sh(live, loop)
         assert code == 0, err
         end = asyncio.get_running_loop().time() + 20
@@ -1406,6 +1440,7 @@ async def test_a_file_that_changes_during_the_read_stays_in_the_machine(
                 found = await files.view(AGENT, "/srv/r/x")
             except BrowseError as err:
                 seen.add(err.code)
+                timeouts += err.code == "timeout"
                 assert CANARY not in str(err)
             else:
                 seen.add(str(found["type"]))
@@ -1413,16 +1448,106 @@ async def test_a_file_that_changes_during_the_read_stays_in_the_machine(
                 if found["type"] == "directory":
                     assert found["path"] == "/"
         assert "file" in seen
+        after = await _file_threads(live)
+        # The text shows in the result of ``pytest -rP``.
+        print(f"file threads: {before} before, {after} after, {timeouts} timeouts")
+        # One for each open that did not end, and some of the Go runtime.
+        assert after <= before + timeouts + 10
+        # The machine still answers, and the outer shell can still stop it.
+        assert (await files.view(AGENT, "/"))["type"] == "directory"
+        async with asyncio.timeout(90), asyncio.TaskGroup() as group:
+            group.create_task(views())
+            await asyncio.sleep(1)
+            await live.machines.stop(AGENT)
+        assert await _refusal(files, b"/") == "machine_not_running"
+        assert await live.machines.state(AGENT) == "stopped"
+        assert files.places() == 0
     finally:
         host.unlink()
+        await live.machines.start(AGENT)
+        await _wait_running(live)
         await sh(live, "rm -rf /srv/r")
-    # The machine still answers, and the outer shell can still stop it.
-    assert (await files.view(AGENT, "/"))["type"] == "directory"
-    await live.machines.stop(AGENT)
-    assert await _refusal(files, b"/") == "machine_not_running"
-    assert await live.machines.state(AGENT) == "stopped"
-    await live.machines.start(AGENT)
-    await _wait_running(live)
+
+
+async def test_a_stop_during_a_download_ends_both(live: Live) -> None:
+    files = _browser(live)
+    try:
+        code, _, err = await sh(
+            live, "mkdir -p /srv/d && head -c 200M /dev/urandom > /srv/d/big"
+        )
+        assert code == 0, err
+        with pytest.raises(BrowseError):
+            async with files.download(AGENT, "/srv/d/big") as found:
+                await anext(found.chunks)
+                async with asyncio.timeout(60):
+                    await live.machines.stop(AGENT)
+                async for _ in found.chunks:
+                    pass
+        assert files.places() == 0
+        assert await live.machines.state(AGENT) == "stopped"
+    finally:
+        await live.machines.start(AGENT)
+        await _wait_running(live)
+        await sh(live, "rm -rf /srv/d")
+
+
+async def test_views_during_stop_and_start_never_hold_the_disk(live: Live) -> None:
+    """Between the state check and the SFTP call the machine can stop. Incus
+    then mounts the disk of a stopped machine. Each next start must work."""
+    files, done = _browser(live), asyncio.Event()
+    good = 0
+
+    async def views() -> None:
+        nonlocal good
+        while not done.is_set():
+            with contextlib.suppress(BrowseError, IncusError):
+                await files.view(AGENT, "/")
+                good += 1
+            await asyncio.sleep(0)
+
+    task = asyncio.create_task(views())
+    try:
+        for _ in range(8):
+            seen = good
+            async with asyncio.timeout(60):
+                await live.machines.stop(AGENT)
+            assert await live.machines.state(AGENT) == "stopped"
+            await live.machines.start(AGENT)
+            await _wait_running(live)
+            assert good > seen
+    finally:
+        done.set()
+        await task
+        # A failed step must not stop the next test of the module.
+        await live.machines.start(AGENT)
+        await _wait_running(live)
+    assert files.places() == 0
+
+
+async def test_a_second_procfs_stays_inside_the_limits(live: Live) -> None:
+    """SFTP gives no type of a file system, so the app does not know a procfs
+    at another place than ``/proc``. The files are those of the machine, and
+    each read ends."""
+    code, _, err = await sh(live, "mkdir -p /srv/p && mount -t proc proc /srv/p")
+    if code != 0:
+        await sh(live, "rmdir /srv/p")
+        pytest.skip(f"the machine cannot mount a second procfs: {err.strip()}")
+    files = _browser(live, Limits(seconds=3.0))
+    try:
+        for name in ("1/environ", "1/mem", "kmsg", "kcore", "self/mountinfo"):
+            async with asyncio.timeout(10):
+                try:
+                    found = await files.view(AGENT, f"/srv/p/{name}")
+                except BrowseError as err:
+                    assert err.code in {"no_access", "read_failed", "timeout"}
+                else:
+                    assert CANARY not in json.dumps(found)
+                    assert not (found.get("text") and found["download"])
+        assert files.places() == 0
+        assert (await files.view(AGENT, "/"))["type"] == "directory"
+    finally:
+        # A read that hangs can hold the mount.
+        await sh(live, "umount -l /srv/p; rmdir /srv/p")
 
 
 async def test_no_app_secret_is_visible(live: Live) -> None:

@@ -11,13 +11,17 @@ The machine is hostile: root in it makes each file, name and link. So:
 - The app opens only a regular file. It checks the type before the open (a
   FIFO blocks the open) and again on the open file.
 - It does not read below ``/proc`` and ``/sys``. A file there is a call to
-  the kernel: it can have no end, and it gives no size.
+  the kernel: it can have no end, and it gives no size. SFTP gives no type of
+  a file system, so the app does not know a kernel file system that root in
+  the machine mounted at another place. The limits stop such a read.
 - Each request has a limit for bytes, entries, lines, time and parallel
-  requests. No request takes the lock of the agent or of the machine.
+  requests. Views and downloads have their own places, so a long download
+  stops no view. No request takes the lock of the agent or of the machine.
 - A machine that does not run gives its state. The app does not start it.
 
-A **path token** is a path as text: each byte that is not a plain character
-is ``%XX``. A file name of Linux has no character set, and JSON has no bytes.
+A **path token** is a path as text: each byte that is not UTF-8 is ``%XX``,
+and ``%`` is ``%25``. A file name of Linux has no character set, and JSON has
+no bytes.
 
 A file can hold a key. No log, no table and no message of an error gets the
 content or the name of a file.
@@ -60,14 +64,19 @@ class Limits:
 
     view_bytes: int = 512 * KIB
     entries: int = 2000
+    # The bytes of all names of a list.
+    list_bytes: int = 256 * KIB
     lines: int = 5000
     line_chars: int = 2000
     seconds: float = 10.0
     download_bytes: int = 256 * KIB * KIB
     download_seconds: float = 600.0
+    # A download ends after this time in which the browser takes no byte.
+    stall_seconds: float = 30.0
     links: int = 40
     # The parts of a path with the parts of each link on the way.
     parts: int = 256
+    # The parallel views, and the parallel downloads, of one agent and of all.
     agent_requests: int = 3
     all_requests: int = 8
 
@@ -84,7 +93,10 @@ class BrowseError(Exception):
 
 def parse_path(token: str) -> bytes:
     """The path of a path token, with no empty part and no ``.``."""
-    raw = unquote_to_bytes(token)
+    try:
+        raw = unquote_to_bytes(token)
+    except UnicodeEncodeError as err:
+        raise BrowseError("bad_request", "path is not a path token") from err
     if not raw.startswith(b"/") or b"\0" in raw or len(raw) > MAX_PATH:
         raise BrowseError("bad_request", "path must be an absolute path")
     parts = [p for p in raw.split(b"/") if p not in {b"", b"."}]
@@ -94,7 +106,11 @@ def parse_path(token: str) -> bytes:
 
 
 def path_token(path: bytes) -> str:
-    return quote(path, safe="/")
+    """``path`` as text. ``parse_path`` gives the same bytes back."""
+    text = path.decode("utf-8", "surrogateescape").replace("%", "%25")
+    return "".join(
+        f"%{ord(c) - 0xDC00:02X}" if "\udc80" <= c <= "\udcff" else c for c in text
+    )
 
 
 def shown(name: bytes) -> str:
@@ -105,13 +121,14 @@ def shown(name: bytes) -> str:
 
 def download_name(path: bytes) -> str:
     """A file name for the browser: no control character, no character that
-    hides or turns text, no separator, at most 200 characters."""
+    hides or turns text, no separator, no dot at the end, at most 200
+    characters."""
     name = shown(path.rsplit(b"/", 1)[-1])
     safe = "".join(
         "_" if (unicodedata.category(c)[0] in "CZ" and c != " ") or c in '/\\:"' else c
         for c in name
     )
-    return safe[-200:].strip(" .") or "file"
+    return safe[-200:].lstrip(" ").rstrip(" .") or "file"
 
 
 def content_disposition(path: bytes) -> str:
@@ -197,7 +214,12 @@ class MachineFiles:
         self._machines = machines
         self._starting = starting
         self._limits = limits or Limits()
-        self._open: Counter[str] = Counter()
+        self._views: Counter[str] = Counter()
+        self._downloads: Counter[str] = Counter()
+
+    @property
+    def stall_seconds(self) -> float:
+        return self._limits.stall_seconds
 
     # --------------------------------------------------------- requests
 
@@ -206,7 +228,7 @@ class MachineFiles:
         path: ``HOME``, else ``/``."""
         path = HOME if token is None else parse_path(token)
         limits = self._limits
-        with self._slot(agent_id), _errors():
+        with self._slot(self._views, agent_id), _errors():
             async with (
                 asyncio.timeout(limits.seconds),
                 self._connect(agent_id) as sftp,
@@ -228,7 +250,7 @@ class MachineFiles:
         """Open a file for a download."""
         path = parse_path(token)
         limits = self._limits
-        with self._slot(agent_id), _errors():
+        with self._slot(self._downloads, agent_id), _errors():
             async with (
                 asyncio.timeout(limits.download_seconds),
                 _connected(self._connect(agent_id), limits.seconds) as sftp,
@@ -246,33 +268,47 @@ class MachineFiles:
                         "the file is above the limit of a download "
                         f"({limits.download_bytes // KIB**2} MiB)",
                     )
+                if not attrs.size and await self._has_bytes(sftp, handle):
+                    raise BrowseError(
+                        "no_size",
+                        "the machine gives no size for this file, so a download"
+                        " cannot show that it is complete",
+                    )
                 yield Download(
                     found, attrs.size, self._chunks(sftp, handle, attrs.size)
                 )
 
     # ------------------------------------------------------------ steps
 
+    def places(self) -> int:
+        """The number of the requests that run now."""
+        return self._views.total() + self._downloads.total()
+
     @contextlib.contextmanager
-    def _slot(self, agent_id: str) -> Iterator[None]:
-        """One of the parallel requests. A hostile file can hold a request
+    def _slot(self, places: Counter[str], agent_id: str) -> Iterator[None]:
+        """One of the parallel ``places``. A hostile file can hold a request
         until its time limit, so a request never waits for another one."""
         if (
-            self._open[agent_id] >= self._limits.agent_requests
-            or self._open.total() >= self._limits.all_requests
+            places[agent_id] >= self._limits.agent_requests
+            or places.total() >= self._limits.all_requests
         ):
             raise BrowseError("busy", "too many file requests run now; try again")
-        self._open[agent_id] += 1
+        places[agent_id] += 1
         try:
             yield
         finally:
-            self._open[agent_id] -= 1
-            if not self._open[agent_id]:
-                del self._open[agent_id]
+            places[agent_id] -= 1
+            if not places[agent_id]:
+                del places[agent_id]
+
+    async def _has_bytes(self, sftp: SftpClient, handle: bytes) -> bool:
+        async with asyncio.timeout(self._limits.seconds):
+            return bool(await sftp.read(handle, 0, 1))
 
     @asynccontextmanager
     async def _connect(self, agent_id: str) -> AsyncIterator[SftpClient]:
         """Connect to the machine of the agent if it runs."""
-        machine = await self._machines.get(agent_id)
+        machine = await self._machines.find(agent_id)
         state: str = (
             "missing" if machine is None else await self._machines.state(agent_id)
         )
@@ -326,23 +362,25 @@ class MachineFiles:
         return b"/" + b"/".join(done), attrs
 
     async def _directory(self, sftp: SftpClient, path: bytes) -> dict[str, Any]:
+        """The entries. The client makes the path of an entry: the path of
+        the directory, ``/`` and the token of the name. ``token`` stands only
+        where it differs from the name. So a long path is not in each entry."""
         found: list[tuple[bytes, Attrs]] = []
-        more = False
+        more, size = False, 0
         async with contextlib.aclosing(sftp.entries(path)) as entries:
             async for entry in entries:
-                if len(found) >= self._limits.entries:
+                size += len(entry[0])
+                if len(found) >= self._limits.entries or size > self._limits.list_bytes:
                     more = True
                     break
                 found.append(entry)
         found.sort(key=lambda e: (not e[1].is_dir, e[0]))
-        base = path.rstrip(b"/")
         return {
             "type": "directory",
             **_place(path),
             "entries": [
                 {
-                    "name": shown(name),
-                    "path": path_token(base + b"/" + name),
+                    **_names(name),
                     "type": _entry_type(attrs),
                     "size": attrs.size if attrs.is_file else None,
                 }
@@ -378,15 +416,19 @@ class MachineFiles:
                 break
             data += part
         large = large or len(data) > limits.view_bytes
+        if data and not attrs.size:
+            # A file of the kernel: a download cannot know its end.
+            answer["download"] = False
         text = _as_text(data, whole=not large)
         if text is None:
             return {**answer, "kind": "binary", "label": _binary_type(data)}
         if large:
             return {**answer, "kind": "large", "label": "Text file"}
         lines = text.removesuffix("\n").split("\n") if text else []
+        first = [x.removesuffix("\r") for x in lines[: limits.lines]]
         cut = [
             f"{line[: limits.line_chars]}…" if len(line) > limits.line_chars else line
-            for line in (x.removesuffix("\r") for x in lines[: limits.lines])
+            for line in first
         ]
         return {
             **answer,
@@ -396,6 +438,7 @@ class MachineFiles:
             "text": "\n".join(cut),
             "lines": len(lines),
             "shown_lines": len(cut),
+            "cut_lines": sum(len(line) > limits.line_chars for line in first),
         }
 
     async def _chunks(
@@ -415,6 +458,12 @@ class MachineFiles:
 
 # The bytes of a large file that show its type.
 READ_HEAD = 4 * KIB
+
+
+def _names(name: bytes) -> dict[str, str]:
+    """The name of an entry, and its token if that is another text."""
+    text, token = shown(name), path_token(name)
+    return {"name": text} if token == text else {"name": text, "token": token}
 
 
 def _place(path: bytes) -> dict[str, Any]:

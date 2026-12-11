@@ -1001,6 +1001,7 @@ async def test_a_definition_change_puts_one_wake_item(env: Env) -> None:
     await wait_until(lambda: len(_snaps(env, agent.id)) == 2)
     data["instructions"] = "Another fallback text."
     data["budget"]["daily_usd"] = 3.0
+    data["peers"]["max_per_hour"] = 5
     await env.h.agents.update(agent.id, AgentDefinition.from_json(json.dumps(data)))
     found.clear()
     for _ in range(100):
@@ -1008,7 +1009,7 @@ async def test_a_definition_change_puts_one_wake_item(env: Env) -> None:
             break
         await asyncio.sleep(0.05)
     (wake,) = found
-    assert (wake["data"]["version"], wake["data"]["fields"]) == (4, ["budget"])
+    assert (wake["data"]["version"], wake["data"]["fields"]) == (4, ["peers"])
 
 
 # ------------------------------------------- the definition wake (TASK-210.34)
@@ -1062,15 +1063,50 @@ async def test_two_edits_with_no_pause_give_one_wake_with_each_field(
 
     # A change back is a change too: the agent can have read the version
     # between the two.
-    data["budget"] = {**data["budget"], "daily_usd": 3.0}
     async with env.machine._agent_lock(agent.id):
-        for budget in (3.0, None):
-            data["budget"]["daily_usd"] = budget
+        for text in ("Keep the logs long.", "Keep the logs short."):
+            data["operator_instructions"] = text
             await env.h.agents.update(
                 agent.id, AgentDefinition.from_json(json.dumps(data))
             )
     await _settled(env, agent, 5)
-    assert (await _wakes(env, agent.id))[1:] == [(5, ["budget"])]
+    assert (await _wakes(env, agent.id))[1:] == [(5, ["operator_instructions"])]
+
+
+async def test_a_change_of_the_budget_alone_makes_no_version_and_no_wake(
+    env: Env,
+) -> None:
+    """TASK-210.23: the files of ``/hagent`` still get the new budget."""
+    agent = await env.machine_agent()
+    folder = env.machine._machines().prepare_metadata(agent.id)
+
+    def budget() -> Any:
+        return json.loads((folder / "budget.json").read_text())["daily_usd"]
+
+    definition = _with(agent, budget={"daily_usd": 3.0})
+    await env.h.agents.update(agent.id, definition)
+    await _settled(env, agent, 2)
+    assert (_snaps(env, agent.id), await _wakes(env, agent.id)) == ([], [])
+    assert budget() == 3.0
+    # A brief and then a budget before the app looks: the brief counts.
+    async with env.machine._agent_lock(agent.id):
+        for usd in (3.0, 4.0):
+            data = json.loads(definition.to_json())
+            data["operator_instructions"] = "Keep the logs short."
+            data["budget"]["daily_usd"] = usd
+            await env.h.agents.update(
+                agent.id, AgentDefinition.from_json(json.dumps(data))
+            )
+    await _settled(env, agent, 4)
+    assert len(_snaps(env, agent.id)) == 1
+    assert await _wakes(env, agent.id) == [(4, ["operator_instructions"])]
+    assert budget() == 4.0
+    # The version of the brief is there: the next budget makes none.
+    data["budget"]["daily_usd"] = 5.0
+    await env.h.agents.update(agent.id, AgentDefinition.from_json(json.dumps(data)))
+    await _settled(env, agent, 5)
+    assert len(_snaps(env, agent.id)) == 1
+    assert len(await _wakes(env, agent.id)) == 1
 
 
 async def test_a_change_just_before_a_stop_wakes_the_agent_after_the_start(

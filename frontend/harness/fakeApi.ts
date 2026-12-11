@@ -162,6 +162,10 @@ type Route = [RegExp, (m: RegExpMatchArray, q: URLSearchParams) => Reply];
 
 const dec = (s: string | undefined) => decodeURIComponent(s ?? "");
 
+/** `?fault=files` on the first page load: the first read of the files of a
+ * machine fails. `?fault=budget`: the machine agents spent their budget. */
+const FAULT = new URLSearchParams(location.search).get("fault");
+
 /** `?empty=1` on the first page load (TASK-231.2): the agents list is
  * empty, for the empty state. */
 const EMPTY =
@@ -226,6 +230,11 @@ const GET: Route[] = [
   [
     /^api\/agents\/(\w+)\/machine\/(.+)$/,
     (m, q) => {
+      if (FAULT === "files" && m[2] === "fs" && !q.has("path"))
+        return {
+          status: 504,
+          body: { error: { code: "timeout", message: "no answer in time" } },
+        };
       const body = m[1] === MACHINE ? machineAnswer(m[2] ?? "", q) : undefined;
       return body === undefined ? notFound("The route") : ok(body);
     },
@@ -266,8 +275,8 @@ const GET: Route[] = [
             ? { spent_usd: 0.0049, reserved_usd: 0, budget_usd: 0.25 }
             : { spent_usd: 26.5, reserved_usd: 0.2, budget_usd: 50 },
         harness: {
-          kind: "code",
-          spent_usd: 53.21,
+          kind: m[1] === MACHINE ? "machine" : "code",
+          spent_usd: FAULT === "budget" ? 120 : 53.21,
           reserved_usd: 0,
           budget_usd: 120,
         },

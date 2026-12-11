@@ -29,6 +29,8 @@ const fault = (status: number, code: string, details?: unknown): Reply => ({
 function app(
   routes: Record<string, (query: URLSearchParams) => Reply | undefined> = {},
   change: Partial<AgentDefinition> = {},
+  /** The answer to a save waits for this. A reply replaces the save. */
+  hold?: () => Promise<Reply | undefined>,
 ) {
   const made = makeAgent();
   const now: { agent: Agent } = {
@@ -91,6 +93,14 @@ function app(
         return undefined;
     }
   });
+  if (hold) {
+    const answer = window.fetch.bind(window);
+    vi.stubGlobal("fetch", async (url: URL, init?: RequestInit) => {
+      const held = init?.method === "PUT" ? await hold() : undefined;
+      if (!held) return answer(url, init);
+      return new Response(JSON.stringify(held.body), { status: held.status });
+    });
+  }
   const saves = () =>
     calls
       .filter((c) => c.method === "PUT" && c.path === BASE)
@@ -219,13 +229,89 @@ describe("/brief (TASK-210.23)", () => {
   });
 });
 
+describe("a save and the text of the operator (TASK-210.23)", () => {
+  const box = (panel: Panel) => panel.findByRole("textbox", { name: "Brief" });
+  const button = (panel: Panel, name: string) =>
+    panel.getByRole("button", { name });
+
+  it("has no draft when the text is the saved text again", async () => {
+    const { elsewhere } = app();
+    const { panel, queryClient } = await open("brief", "Brief");
+    await userEvent.type(await box(panel), "x{Backspace}");
+    elsewhere({ operator_instructions: "Theirs." });
+    await act(() =>
+      queryClient.invalidateQueries({ queryKey: keys.agent(AGENT_ID) }),
+    );
+    await waitFor(async () => {
+      expect(await box(panel)).toHaveValue("Theirs.");
+    });
+    expect(panel.queryByText(/changed in another place/)).toBeNull();
+    // The next text starts from the new brief.
+    await userEvent.type(await box(panel), " Mine.");
+    expect(panel.getByText("Not saved")).toBeVisible();
+  });
+
+  it("keeps the save that runs while the operator types on", async () => {
+    let answer: (reply?: Reply) => void = () => undefined;
+    const { saves, now } = app(
+      {},
+      {},
+      () => new Promise((done) => (answer = done)),
+    );
+    const { panel } = await open("brief", "Brief");
+    const text = await box(panel);
+    await userEvent.type(text, " One.");
+    await userEvent.click(button(panel, "Save"));
+    await userEvent.type(text, " Two.");
+    expect(panel.getByText("Saving…")).toBeVisible();
+    expect(button(panel, "Save")).toBeDisabled();
+    expect(button(panel, "Revert")).toBeDisabled();
+    act(() => {
+      answer();
+    });
+    expect(await panel.findByText("Not saved")).toBeVisible();
+    expect(text).toHaveValue("Watch the boiler. One. Two.");
+    await userEvent.click(button(panel, "Save"));
+    act(() => {
+      answer();
+    });
+    expect(await panel.findByText(/version 4$/)).toBeVisible();
+    expect(panel.queryByText(/changed in another place/)).toBeNull();
+    expect(saves()).toHaveLength(2);
+    expect(now.agent.definition.operator_instructions).toBe(
+      "Watch the boiler. One. Two.",
+    );
+  });
+
+  it("shows the fault of a save after the operator typed on", async () => {
+    let answer: (reply?: Reply) => void = () => undefined;
+    app({}, {}, () => new Promise((done) => (answer = done)));
+    const { panel } = await open("brief", "Brief");
+    const text = await box(panel);
+    await userEvent.type(text, " One.");
+    await userEvent.click(button(panel, "Save"));
+    await userEvent.type(text, " Two.");
+    act(() => {
+      answer(fault(500, "broken"));
+    });
+    expect(await panel.findByText(/fault broken/)).toBeVisible();
+    await userEvent.type(text, " Three.");
+    expect(panel.getByText(/fault broken/)).toBeVisible();
+    expect(button(panel, "Save")).toBeEnabled();
+  });
+});
+
 describe("/budget (TASK-210.23)", () => {
   const DAYS = [0, 0.031, 0, 0, 0.044, 0, 0.06].map((cost_usd, i) => ({
     day: `2026-12-0${String(i + 3)}`,
     calls: 1,
     cost_usd,
   }));
-  const usage = (agent: Record<string, number>) => ({
+  const usage = (
+    agent: Record<string, number>,
+    harness: Record<string, number> = { ...agent, budget_usd: 50 },
+    sub_agents = true,
+  ) => ({
     [`${BASE}/usage/today`]: () => ({
       status: 200,
       body: {
@@ -233,7 +319,7 @@ describe("/budget (TASK-210.23)", () => {
         day: "2026-12-09",
         resets_at: "2026-12-10T00:00:00",
         agent,
-        harness: { kind: "machine", ...agent },
+        harness: { kind: "machine", ...harness },
         usage: {},
       },
     }),
@@ -243,6 +329,7 @@ describe("/budget (TASK-210.23)", () => {
         agent_id: AGENT_ID,
         day: "2026-12-09",
         days: DAYS,
+        sub_agents,
         sources: [
           { kind: "model", name: "p/m‮", calls: 1200, cost_usd: 0.0599 },
           { kind: "sub_agents", name: null, calls: 1, cost_usd: 0.00001 },
@@ -309,6 +396,9 @@ describe("/budget (TASK-210.23)", () => {
     });
     expect(input).toHaveFocus();
     expect(await panel.findByText("Saved")).toHaveAttribute("role", "status");
+    await userEvent.tab();
+    expect(input).not.toHaveFocus();
+    expect(panel.getByRole("status")).toHaveTextContent("Saved");
     expect(panel.queryByRole("button", { name: "Revert" })).toBeNull();
   });
 
@@ -333,6 +423,72 @@ describe("/budget (TASK-210.23)", () => {
     });
   });
 
+  it.each([
+    // The spend, what is held, the own budget, the spend and the budget of all.
+    ["spent", 0.5, 0, 0.5, 0.5, 50, /not more than the spend of today/],
+    ["spent by default", 0.5, 0, null, 0.5, 50, /not more than the spend/],
+    ["held", 0.3, 0.2, 0.5, 0.5, 50, /calls that run now hold the rest/],
+    ["all spent", 0.1, 0, 0.5, 5, 5, /budget of all machine agents, 5 USD/],
+    ["nothing", 0.49, 0, 0.5, 0.49, 50, null],
+  ])(
+    "tells what stops the agent: %s",
+    async (_name, spent, held, daily, all, allBudget, text) => {
+      app(
+        usage(
+          { spent_usd: spent, reserved_usd: held, budget_usd: 0.5 },
+          { spent_usd: all, reserved_usd: 0, budget_usd: allBudget },
+          false,
+        ),
+        own(daily),
+      );
+      const { panel } = await open("budget", "Budget");
+      await field(panel);
+      const note = document.getElementById("machine-daily-budget-note");
+      if (text) expect(note).toHaveTextContent(text);
+      else expect(note).toBeEmptyDOMElement();
+      const help = /a higher budget/;
+      if (allBudget === 5) expect(note).not.toHaveTextContent(help);
+      expect(await panel.findByText("Last 7 days")).toBeVisible();
+      expect(panel.queryByText(/with its sub-agents/)).toBeNull();
+    },
+  );
+
+  it("tells that the numbers hold the sub-agents", async () => {
+    app(usage({ spent_usd: 0.06, reserved_usd: 0, budget_usd: 0.25 }));
+    const { panel } = await open("budget", "Budget");
+    expect(await panel.findByText(/with its sub-agents/)).toBeVisible();
+  });
+
+  it.each([true, false])(
+    "tells in the Report tab that sub-agents are not in it: %s",
+    async (has) => {
+      const none = { spent_usd: 0, reserved_usd: 0, budget_usd: 1 };
+      const { calls } = app(usage(none, none, has));
+      renderApp(`/agents/${AGENT_ID}/report`);
+      await screen.findByRole("heading", { name: "Cost by day" });
+      await waitFor(() => {
+        expect(calls.map((c) => c.path)).toContain(`${BASE}/usage/week`);
+      });
+      if (has)
+        expect(
+          await screen.findByText(/^Without the sub-agents/),
+        ).toBeVisible();
+      else expect(screen.queryByText(/^Without the sub-agents/)).toBeNull();
+    },
+  );
+
+  it("shows a very small budget and spend as plain numbers", async () => {
+    app(
+      usage({ spent_usd: 0.0000001, reserved_usd: 0, budget_usd: 0.00001 }),
+      own(0.00001),
+    );
+    const { panel } = await open("budget", "Budget");
+    expect(await panel.findByRole("meter")).toHaveAttribute(
+      "aria-valuetext",
+      "<0.000001 of 0.00001 USD",
+    );
+  });
+
   it("has a short number at the top of the axis", () => {
     expect([0, 0.044, 0.05, 0.3, 7, 26.5].map(axisTop)).toEqual([
       0.01, 0.05, 0.05, 0.5, 10, 50,
@@ -345,7 +501,7 @@ describe("/files (TASK-210.14)", () => {
   const parents = [{ name: "/", path: "/" }];
   const dir = (
     path: string,
-    entries: [name: string, type: string, path?: string][],
+    entries: [name: string, type: string, token?: string][],
     more = false,
   ) => ({
     type: "directory",
@@ -353,10 +509,10 @@ describe("/files (TASK-210.14)", () => {
     path,
     parents,
     more,
-    entries: entries.map(([name, type, at]) => ({
+    entries: entries.map(([name, type, token]) => ({
       name,
       type,
-      path: at ?? `${path}/${name}`,
+      ...(token === undefined ? {} : { token }),
       size: type === "file" ? 1200 : null,
     })),
   });
@@ -388,7 +544,7 @@ describe("/files (TASK-210.14)", () => {
   const HOME = dir("/srv", [
     ["data", "directory"],
     ["main.py", "file"],
-    ["a\n‮b", "file", "/srv/a%0A%E2%80%AEb"],
+    ["a\n‮b", "file", "a%25%FF"],
     ["to-etc", "link"],
     ["pipe", "special"],
   ]);
@@ -402,7 +558,7 @@ describe("/files (TASK-210.14)", () => {
         shown_lines: 2,
       }),
       "/srv/to-etc": dir("/etc", []),
-      "/srv/a%0A%E2%80%AEb": file("/srv/a%0A%E2%80%AEb", {
+      "/srv/a%25%FF": file("/srv/a%25%FF", {
         name: "a\n\u202eb",
         kind: "binary",
         label: "SQLite database",
@@ -435,7 +591,7 @@ describe("/files (TASK-210.14)", () => {
     expect(await panel.findByText(/^SQLite database, 2.4 MB/)).toBeVisible();
     const link = panel.getByRole("link", { name: "Download a ⟨U+202E⟩b" });
     expect(new URL(link.getAttribute("href") ?? "").search).toBe(
-      "?path=%2Fsrv%2Fa%250A%25E2%2580%25AEb",
+      "?path=%2Fsrv%2Fa%2525%25FF",
     );
     await userEvent.click(row(/^pipe/));
     expect(await panel.findByText(/^Named pipe\. The app/)).toBeVisible();
@@ -490,6 +646,108 @@ describe("/files (TASK-210.14)", () => {
     expect(panel.queryByRole("alert")).toBeNull();
   });
 
+  it.each(["timeout", "busy", "read_failed"])(
+    "has a way on when the first read fails with %s",
+    async (code) => {
+      const { now } = disk({ start: fault(504, code), "/": dir("", []) });
+      const { panel } = await open("files", "Files");
+      expect(await panel.findByRole("alert")).toBeVisible();
+      await userEvent.click(
+        panel.getByRole("button", { name: "Open the root directory" }),
+      );
+      expect(await panel.findByText("The directory is empty.")).toBeVisible();
+      expect(panel.getByRole("list", { name: "Directory" })).toHaveFocus();
+      expect(panel.queryByRole("alert")).toBeNull();
+
+      await userEvent.click(panel.getByRole("button", { name: /Close/ }));
+      const again = (await open("files", "Files")).panel;
+      expect(await again.findByRole("alert")).toBeVisible();
+      now.disk = { start: HOME };
+      await userEvent.click(again.getByRole("button", { name: "Read again" }));
+      expect(await again.findByRole("button", { name: /^main/ })).toBeVisible();
+      // The pressed button is gone.
+      expect(again.getByRole("list", { name: "Directory" })).toHaveFocus();
+    },
+  );
+
+  it("says each read, also when the result is the same", async () => {
+    disk({ start: HOME, "/srv": HOME });
+    const { panel } = await open("files", "Files");
+    const again = await panel.findByRole("button", { name: "Read again" });
+    const heard: string[] = [];
+    const status = panel.getByRole("status");
+    const watch = new MutationObserver((all) => {
+      for (const m of all)
+        for (const n of m.addedNodes) heard.push(n.textContent ?? "");
+    });
+    watch.observe(status, { childList: true, subtree: true });
+    for (const n of [1, 2]) {
+      await userEvent.click(again);
+      await waitFor(() => {
+        expect(heard).toHaveLength(n);
+      });
+    }
+    watch.disconnect();
+    expect(heard[1]).toMatch(/^Read again: srv, 5 entries/);
+  });
+
+  it("has one tab stop for the list, and the arrow keys move in it", async () => {
+    disk({ start: HOME, "/srv/data": dir("/srv/data", [["x", "file"]]) });
+    const { panel } = await open("files", "Files");
+    await panel.findByRole("button", { name: /^main/ });
+    const list = panel.getByRole("list", { name: "Directory" });
+    const rows = within(list).getAllByRole("button");
+    const stops = () => rows.filter((r) => r.tabIndex === 0);
+    expect(rows).toHaveLength(6);
+    expect(stops()).toEqual([rows[0]]);
+    panel.getByRole("button", { name: "Read again" }).focus();
+    await userEvent.tab();
+    expect(rows[0]).toHaveFocus();
+    await userEvent.keyboard("{ArrowDown}{ArrowDown}");
+    expect(rows[2]).toHaveFocus();
+    expect(stops()).toEqual([rows[2]]);
+    await userEvent.keyboard("{End}{ArrowDown}");
+    expect(rows[5]).toHaveFocus();
+    await userEvent.keyboard("{Home}{ArrowUp}");
+    expect(rows[0]).toHaveFocus();
+    await userEvent.keyboard("{ArrowDown}{Enter}");
+    expect(await panel.findByRole("button", { name: /^x/ })).toBeVisible();
+    // The list has the focus now: an arrow goes to its first row.
+    await userEvent.keyboard("{ArrowDown}");
+    expect(panel.getByRole("button", { name: /^\.\./ })).toHaveFocus();
+  });
+
+  it("tells that long lines are cut", async () => {
+    disk({
+      start: HOME,
+      "/srv/main.py": file("/srv/main.py", {
+        text: "aaa…",
+        lines: 1,
+        shown_lines: 1,
+        cut_lines: 1,
+      }),
+    });
+    const { panel } = await open("files", "Files");
+    await userEvent.click(await panel.findByRole("button", { name: /^main/ }));
+    expect(
+      await panel.findByText(
+        "Long lines are cut. Download the file for all of it.",
+      ),
+    ).toBeVisible();
+  });
+
+  it("tells that a path is too long before it asks the app", async () => {
+    const { reads } = disk({
+      start: dir("/srv", [["東".repeat(1000), "file"]]),
+    });
+    const { panel } = await open("files", "Files");
+    await userEvent.click(await panel.findByRole("button", { name: /^東/ }));
+    expect(await panel.findByRole("alert")).toHaveTextContent(
+      "This path is too long for the app.",
+    );
+    expect(reads()).toHaveLength(1);
+  });
+
   it.each([
     ["missing", /no machine yet/],
     ["stopped", /The machine is off/],
@@ -507,10 +765,18 @@ describe("/files (TASK-210.14)", () => {
       // The machine stops while the panel is open.
       now.disk = { start: off, "/srv/main.py": off };
       act(() => {
+        main.focus();
         main.click();
       });
       expect(await panel.findAllByText(text)).not.toHaveLength(0);
       expect(panel.queryByRole("button", { name: /^main/ })).toBeNull();
+      // The row with the focus is gone: the focus stays in the panel.
+      expect(document.body).not.toHaveFocus();
+      expect(
+        screen
+          .getByRole("dialog", { name: "Files" })
+          .contains(document.activeElement),
+      ).toBe(true);
       expect(calls.filter((c) => c.method !== "GET")).toEqual([]);
     } finally {
       vi.useRealTimers();

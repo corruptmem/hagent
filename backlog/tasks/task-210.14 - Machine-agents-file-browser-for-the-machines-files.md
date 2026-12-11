@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-10 00:44'
-updated_date: '2026-12-11 05:51'
+updated_date: '2026-12-11 07:10'
 labels:
   - machine
   - frontend
@@ -49,4 +49,6 @@ The operator has no way to see the files of a machine agent (its code, its harne
 2026-12-10 operator decision (design canvas): no version history in the machine agent UI. No /versions command, no versions panel, no revert dialog on the chat page. The slash commands are /files and /monitor. The files panel has no source picker (live machine only) and no read-only label. The app keeps taking versions in the background; revert/export stay API-only until the operator asks for a UI.
 
 Built on branch machine-panels-2. The app reads the files with the SFTP call of the Incus API (app/src/hagent_app/machine/sftp.py, browse.py, browse_api.py). docs/design-machine.md section 18.10 gives the design and the one risk that stays (a named pipe at the moment of the open, with Incus 6.0). The fakes prove the hostile cases. The two new tests in app/tests/test_machine_incus.py did not run: they need the VM. The versions of the machine are no longer in the /files panel; they stay on the Code page.
+
+Review fixes. Views and downloads have their own places (3 for each agent, 8 for all). A download ends when the browser takes no byte for 30 s. A read ends when the browser goes away. A list has a limit of 256 KiB for its names, and a name above 255 bytes is a protocol fault. An entry has a token only where it differs from the name. The panel has a way on after a failed first read. The lead must run the new tests of app/tests/test_machine_incus.py on the VM.
 <!-- SECTION:NOTES:END -->

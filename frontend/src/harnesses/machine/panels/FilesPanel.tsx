@@ -6,12 +6,22 @@
  *   it. The app follows a link inside the machine and gives the real place.
  * - Nothing here changes by itself: the operator picks, or reads again.
  * - The content stays in this panel. It goes to no cache.
+ * - A directory can have 2,000 rows. So the list is one tab stop, and the
+ *   arrow keys move in it.
  */
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useEffect, useRef, useState } from "react";
+import {
+  memo,
+  useEffect,
+  useRef,
+  useState,
+  type KeyboardEvent,
+  type MouseEvent,
+} from "react";
 import { ApiError } from "../../../api/client";
 import {
   machineDownloadUrl,
+  machineEntryPath,
   machineOff,
   machineStartKey,
   machineStartQuery,
@@ -44,6 +54,7 @@ const ERRORS: Record<string, string> = {
   kernel_files: "These are files of the kernel. The app does not read them.",
   timeout: "The machine did not answer in time.",
   busy: "Too many reads run now. Try again in some seconds.",
+  path_too_long: "This path is too long for the app.",
 };
 
 const FOLDER =
@@ -60,6 +71,7 @@ const count = (n: number, one: string, many: string) =>
 /** What the operator asked for: a path, or the same paths again. */
 interface Ask {
   path: string;
+  again?: boolean;
   /** Read this file again too. */
   file?: string;
 }
@@ -71,10 +83,25 @@ export default function FilesPanel({ agentId }: PanelProps) {
   const [file, setFile] = useState<MachineFileView | null>(null);
   // The row of the file: a link has another path than its file.
   const [picked, setPicked] = useState<string | null>(null);
-  const [said, setSaid] = useState("");
+  // The number makes each answer new for a screen reader, also when its text
+  // is the same.
+  const [said, setSaid] = useState({ n: 0, text: "" });
+  // The row with the tab stop.
+  const [stop, setStop] = useState(0);
+  const box = useRef<HTMLDivElement>(null);
   const list = useRef<HTMLUListElement>(null);
+  const focus = useRef({ inside: false, moved: false });
   const reading = useRef<AbortController | null>(null);
   useEffect(() => () => reading.current?.abort(), []);
+  // The element with the focus can go away: the row of the press, a button next
+  // to an error, or the whole list when the machine stops. The browser then
+  // gives the focus to the page.
+  useEffect(() => {
+    const { inside, moved } = focus.current;
+    focus.current.moved = false;
+    if (moved || (inside && document.activeElement === document.body))
+      (list.current ?? box.current)?.focus();
+  });
 
   const open = useMutation({
     mutationFn: async ({ path, file: again }: Ask) => {
@@ -106,29 +133,78 @@ export default function FilesPanel({ agentId }: PanelProps) {
     });
   };
   const show = (view: MachineView, ask: Ask) => {
+    const say = (text: string) => {
+      setSaid(({ n }) => ({
+        n: n + 1,
+        text: `${ask.again ? "Read again: " : ""}${nameText(view.name)}, ${text}`,
+      }));
+    };
     if (view.type === "file") {
       setFile(view);
       setPicked(ask.path);
-      setSaid(`${nameText(view.name)}, ${factsOf(view)}`);
+      say(factsOf(view));
       return;
     }
     setMoved(view);
-    setSaid(
-      `${nameText(view.name)}, ${count(view.entries.length, "entry", "entries")}`,
-    );
-    // The row of the press is gone.
-    if (ask.file === undefined && view.path !== dir?.path)
-      list.current?.focus();
+    say(count(view.entries.length, "entry", "entries"));
+    if (view.path === dir?.path) return;
+    setStop(0);
+    focus.current.moved = true;
   };
 
   const first = start.data?.type === "directory" ? start.data : null;
   const dir = moved ?? first;
   const off = machineOff(start.error);
   const above = dir?.parents.at(-1);
+  const rows = dir
+    ? [
+        ...(above ? [{ entry: UP, path: above.path }] : []),
+        ...dir.entries.map((entry) => ({
+          entry,
+          path: machineEntryPath(dir.path, entry),
+        })),
+      ]
+    : [];
+  const tabStop = Math.min(stop, rows.length - 1);
+  const onKey = (e: KeyboardEvent<HTMLUListElement>) => {
+    const to = {
+      // The list itself can have the focus. An arrow then goes to a row.
+      ArrowDown: e.target === e.currentTarget ? tabStop : tabStop + 1,
+      ArrowUp: tabStop - 1,
+      Home: 0,
+      End: rows.length - 1,
+    }[e.key];
+    if (to === undefined) return;
+    e.preventDefault();
+    const next = Math.max(0, Math.min(to, rows.length - 1));
+    setStop(next);
+    [...e.currentTarget.querySelectorAll("button")][next]?.focus();
+  };
+  const onPress = (e: MouseEvent<HTMLUListElement>) => {
+    const button = (e.target as Element).closest("button");
+    const at = [...e.currentTarget.querySelectorAll("button")].findIndex(
+      (b) => b === button,
+    );
+    const row = rows[at];
+    if (!row) return;
+    setStop(at);
+    go({ path: row.path });
+  };
   return (
-    <div className="machine-fs" aria-busy={open.isPending}>
+    <div
+      ref={box}
+      tabIndex={-1}
+      className="machine-fs"
+      aria-busy={open.isPending || start.isFetching}
+      onFocus={() => {
+        focus.current.inside = true;
+      }}
+      onBlur={() => {
+        focus.current.inside = false;
+      }}
+    >
       <p className="visually-hidden" role="status">
-        {off ? OFF[off] : said}
+        {off ? OFF[off] : <span key={said.n}>{said.text}</span>}
       </p>
       {off ? (
         <EmptyState>{OFF[off]}</EmptyState>
@@ -161,31 +237,30 @@ export default function FilesPanel({ agentId }: PanelProps) {
               aria-label="Read again"
               title="Read again"
               onClick={() => {
-                go({ path: dir.path, ...(file ? { file: file.path } : {}) });
+                go({
+                  path: dir.path,
+                  again: true,
+                  ...(file ? { file: file.path } : {}),
+                });
               }}
             >
               <Icon name="refresh" size={14} />
             </button>
           </div>
           <Failure error={open.error} />
-          <ul ref={list} tabIndex={-1} aria-label="Directory">
-            {above ? (
+          <ul
+            ref={list}
+            tabIndex={-1}
+            aria-label="Directory"
+            onKeyDown={onKey}
+            onClick={onPress}
+          >
+            {rows.map(({ entry, path }, i) => (
               <Row
-                entry={{
-                  name: "..",
-                  path: above.path,
-                  type: "directory",
-                  size: null,
-                }}
-                onOpen={go}
-              />
-            ) : null}
-            {dir.entries.map((e) => (
-              <Row
-                key={e.path}
-                entry={e}
-                picked={file !== null && e.path === picked}
-                onOpen={go}
+                key={path}
+                entry={entry}
+                picked={file !== null && entry !== UP && path === picked}
+                stop={i === tabStop}
               />
             ))}
           </ul>
@@ -205,7 +280,30 @@ export default function FilesPanel({ agentId }: PanelProps) {
           )}
         </>
       ) : start.error ? (
-        <Failure error={start.error} />
+        <>
+          <Failure error={open.error ?? start.error} />
+          <div className="machine-fs-again">
+            <button
+              type="button"
+              disabled={start.isFetching || open.isPending}
+              onClick={() => {
+                open.reset();
+                void start.refetch();
+              }}
+            >
+              Read again
+            </button>
+            <button
+              type="button"
+              disabled={start.isFetching || open.isPending}
+              onClick={() => {
+                go({ path: "/" });
+              }}
+            >
+              Open the root directory
+            </button>
+          </div>
+        </>
       ) : (
         <Loading />
       )}
@@ -226,20 +324,25 @@ function Failure({ error }: { error: unknown }) {
   );
 }
 
+/** The row of the directory above. */
+const UP: MachineDirEntry = { name: "..", type: "directory", size: null };
+
 const TYPES: Partial<Record<MachineDirEntry["type"], string>> = {
   directory: "directory",
   link: "link",
   special: "no file",
 };
 
-function Row({
+/** The list has the handlers: so a step of an arrow key renders 2 rows, not
+ * each row of the list. */
+const Row = memo(function Row({
   entry,
-  picked = false,
-  onOpen,
+  picked,
+  stop,
 }: {
   entry: MachineDirEntry;
-  picked?: boolean;
-  onOpen: (ask: Ask) => void;
+  picked: boolean;
+  stop: boolean;
 }) {
   const { type } = entry;
   return (
@@ -248,10 +351,8 @@ function Row({
         type="button"
         className="ghost machine-fs-row"
         data-type={type}
+        tabIndex={stop ? 0 : -1}
         aria-current={picked ? "true" : undefined}
-        onClick={() => {
-          onOpen({ path: entry.path });
-        }}
       >
         <PathIcon
           path={type === "directory" ? FOLDER : type === "link" ? LINK : FILE}
@@ -267,7 +368,7 @@ function Row({
       </button>
     </li>
   );
-}
+});
 
 function factsOf(file: MachineFileView): string {
   if (file.kind === "special") return file.label.toLowerCase();
@@ -287,13 +388,34 @@ function noteOf(file: MachineFileView): string {
       ? "It is too large to show here."
       : "Binary files are not shown here.";
   return `${what} ${why} ${
-    file.download ? "Download it." : "It is also too large for a download."
+    file.download
+      ? "Download it."
+      : file.size === 0
+        ? "It gives no size, so the app cannot send it."
+        : "It is also too large for a download."
   }`;
+}
+
+/** What of the text does not show, or null. */
+function cutOf(file: MachineFileView, shown: number): string | null {
+  const less = (file.shown_lines ?? shown) < (file.lines ?? 0);
+  const cut = (file.cut_lines ?? 0) > 0;
+  if (!less && !cut) return null;
+  const first = `Only the first ${formatCount(shown)} lines show`;
+  const what = !less
+    ? "Long lines are cut."
+    : cut
+      ? `${first}, and long lines are cut.`
+      : `${first}.`;
+  return file.download
+    ? `${what} Download the file for all of it.`
+    : `${what} The app cannot send the whole file.`;
 }
 
 function File({ agentId, file }: { agentId: string; file: MachineFileView }) {
   const name = nameText(file.name);
   const lines = file.text === undefined ? [] : file.text.split("\n");
+  const cut = cutOf(file, lines.length);
   return (
     <section className="machine-fs-file" aria-label={name}>
       <header>
@@ -335,12 +457,7 @@ function File({ agentId, file }: { agentId: string; file: MachineFileView }) {
               ))}
             </ol>
           </div>
-          {(file.shown_lines ?? lines.length) < (file.lines ?? 0) ? (
-            <p className="machine-fs-note">
-              Only the first {formatCount(lines.length)} lines show. Download
-              the file for all of it.
-            </p>
-          ) : null}
+          {cut ? <p className="machine-fs-note">{cut}</p> : null}
         </>
       )}
     </section>

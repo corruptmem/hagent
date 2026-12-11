@@ -62,6 +62,8 @@ export interface UsageWeek {
   days: { day: string; calls: number; cost_usd: number }[];
   /** What made the spend of today. */
   sources: SpendSource[];
+  /** The agent has or had sub-agents. The numbers hold their spend. */
+  sub_agents: boolean;
 }
 
 export const usageWeekQuery = (agentId: string) =>

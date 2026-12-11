@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-10 02:50'
-updated_date: '2026-12-11 05:52'
+updated_date: '2026-12-11 07:10'
 labels:
   - machine
   - frontend
@@ -44,4 +44,6 @@ Build the /brief, /budget and /files panels of the machine agent screen. /brief 
 
 <!-- SECTION:NOTES:BEGIN -->
 Built on branch machine-panels-2. The new route GET api/agents/{id}/usage/week gives the days and the sources. No row "other" is necessary: sub-agents and embeddings each have a row, and the rows add up to the spend of today. frontend/src/harnesses/machine/fieldDraft.ts keeps text that is not saved and stops a save over a change of another tab.
+
+Review fixes. A change of the budget alone makes no version of the machine and no wake (docs/design-machine.md section 11.1). The default agent reads GET /self every 30 s and goes on with the new budget. Open point: GET /self does not give the budget of all machine agents, so a higher value of that budget does not release the waiting items before the next budget day. The limit for the number of definition-change versions is another task.
 <!-- SECTION:NOTES:END -->

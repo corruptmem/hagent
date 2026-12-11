@@ -190,6 +190,7 @@ const SCREENS = [
   ...[
     ["file", /^main\.py/],
     ["binary", /^data/, /^history\.db/],
+    ["cut", /^package\.json/],
   ].map(([name, ...rows]) => [
     `machine-panel-files-${name}`,
     `agents/${MACHINE}/chat?view=files`,
@@ -200,6 +201,15 @@ const SCREENS = [
       await page.getByRole("link", { name: /^Download/ }).waitFor();
     },
   ]),
+  [
+    "machine-panel-files-fault",
+    `agents/${MACHINE}/chat?view=files&fault=files`,
+  ],
+  [
+    "machine-panel-budget-all",
+    `agents/${MACHINE}/chat?view=budget&fault=budget`,
+  ],
+  ["report-sub-agents", `agents/${MACHINE}/report`],
   [
     "machine-panel-budget-low",
     `agents/${MACHINE}/chat?view=budget`,

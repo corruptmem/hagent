@@ -8,9 +8,9 @@ works also for a snapshot without a record. The table
 definition-change version and the time of each agent save.
 
 - Saves: at agent request (``POST /versions``), before each definition
-  change that the operator saves, on a schedule (an app task, not
-  ``snapshots.schedule``: the cap rule of section 5.8 applies before each
-  save) and as the broken version before a revert.
+  change that the operator saves (not for the budget alone), on a schedule
+  (an app task, not ``snapshots.schedule``: the cap rule of section 5.8
+  applies before each save) and as the broken version before a revert.
 - Retention: the newest scheduled and agent versions stay; a
   definition-change version and a broken version stay for a number of
   days. Past the disk cap, the oldest scheduled version goes first, then
@@ -42,6 +42,7 @@ from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any, Literal
 
 from hagent_app.machine.allowlist import SNAPSHOT_NAME
+from hagent_app.machine.definition_wake import BUDGET, changed_fields
 from hagent_app.storage.database import transaction
 
 if TYPE_CHECKING:
@@ -597,9 +598,18 @@ class MachineVersions:
     async def definition_changed(self, agent_id: str, definition_version: int) -> None:
         """Save a version before a definition change takes effect. The
         caller holds the lock of the agent. A change that keeps the
-        definition version (on, off) saves nothing."""
-        last = await self._db.run(lambda c: _last_definition(c, agent_id))
-        if last is not None and definition_version <= last:
+        definition version (on, off) and a change of the budget alone save
+        nothing."""
+
+        def due(conn: sqlite3.Connection) -> bool:
+            # Each version since the last save counts: a brief and then a
+            # budget in a short time still give a version of the machine.
+            last = _last_definition(conn, agent_id) or 1
+            return definition_version > last and (
+                changed_fields(conn, agent_id, last, definition_version) != {BUDGET}
+            )
+
+        if not await self._db.run(due):
             return
         if await self._machines.get(agent_id) is None:
             return

@@ -4,14 +4,15 @@ import { ApiError, request } from "./client";
 
 // The files on the disk of a machine (TASK-210.14, docs/api.md "Files of a
 // machine"). The names and the texts are from the machine: nobody checked
-// them. A path is a token: the bytes of the path with percent codes. Send it
-// back as it is, and show the name.
+// them. A path is a token: the text of the path, with a percent code for each
+// byte that is not text. Send it back as it is, and show the name.
 
 export type MachineEntryType = "directory" | "file" | "link" | "special";
 
 export interface MachineDirEntry {
   name: string;
-  path: string;
+  /** The name in a path, where it is not the name itself. */
+  token?: string;
   type: MachineEntryType;
   size: number | null;
 }
@@ -42,13 +43,22 @@ export interface MachineFileView extends MachinePlace {
   text?: string;
   lines?: number;
   shown_lines?: number;
+  /** The number of the shown lines that are not whole. */
+  cut_lines?: number;
 }
 
 const fsPath = (agentId: string) =>
   `api/agents/${encodeURIComponent(agentId)}/machine/fs`;
 
-/** The address of a download. The token has percent codes, and the query
- * needs its own codes around them. */
+/** The path of an entry of the directory `dir`. */
+export const machineEntryPath = (dir: string, entry: MachineDirEntry) =>
+  `${dir === "/" ? "" : dir}/${entry.token ?? entry.name}`;
+
+/** The app and the Ingress proxy take 8,190 bytes in the first line of a
+ * request. Above it, their answer is no answer of the API. */
+const MAX_URL = 8000;
+
+/** The address of a download. */
 export const machineDownloadUrl = (agentId: string, path: string) =>
   appUrl(`${fsPath(agentId)}/download?path=${encodeURIComponent(path)}`);
 
@@ -68,12 +78,16 @@ export const OFF_POLL_MS = 5000;
 export type MachineView = MachineDirectory | MachineFileView;
 
 /** Read one path of the machine; null is the first directory. */
-export const readMachinePath = (
+export async function readMachinePath(
   agentId: string,
   path: string | null,
   signal?: AbortSignal,
-) =>
-  request<MachineView>(
+): Promise<MachineView> {
+  // The address of the download is the longer one.
+  const url = machineDownloadUrl(agentId, path ?? "");
+  if (url.pathname.length + url.search.length > MAX_URL)
+    throw new ApiError(414, "path_too_long", "the path is too long");
+  return request<MachineView>(
     "GET",
     path === null
       ? fsPath(agentId)
@@ -81,6 +95,7 @@ export const readMachinePath = (
     undefined,
     signal,
   );
+}
 
 export const machineStartKey = (agentId: string) =>
   ["machine-fs", agentId] as const;

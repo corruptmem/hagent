@@ -657,6 +657,7 @@ export function machineWeek(agentId: string): UsageWeek {
       { kind: "embeddings", name: null, calls: 3, cost_usd: 0.0001 },
       { kind: "home_assistant", name: null, calls: 14, cost_usd: 0 },
     ],
+    sub_agents: true,
   };
 }
 
@@ -678,6 +679,7 @@ def on_state(event):
     if value < LOW:
         channel.notify(f"Boiler pressure is {value} bar", critical=True)
 `,
+  "/srv/agent/package.json": `{"name":"agent","dependencies":{${'"a":"1.0",'.repeat(400)}"z":"1"}}`,
   "/srv/agent/pyproject.toml": '[project]\nname = "agent"\nversion = "0.1.0"\n',
   "/srv/agent/skills/boiler/SKILL.md": "# Boiler\n",
   "/srv/agent/very long name of a report of the week before the last one.csv":
@@ -704,8 +706,11 @@ function disk(path: string): MachineView | undefined {
     };
     if (typeof found === "number")
       return { ...file, size: found, kind: "binary", label: "SQLite database" };
-    const text = found.replace(/\n$/, "");
-    const lines = text.split("\n").length;
+    const whole = found.replace(/\n$/, "").split("\n");
+    const lines = whole.length;
+    const text = whole
+      .map((l) => (l.length > 2000 ? `${l.slice(0, 2000)}…` : l))
+      .join("\n");
     return {
       ...file,
       size: found.length,
@@ -714,6 +719,7 @@ function disk(path: string): MachineView | undefined {
       text,
       lines,
       shown_lines: lines,
+      cut_lines: whole.filter((l) => l.length > 2000).length,
     };
   }
   const base = path === "/" ? "/" : `${path}/`;
@@ -724,7 +730,6 @@ function disk(path: string): MachineView | undefined {
     const [name = "", ...rest] = p.slice(base.length).split("/");
     names.set(name, {
       name,
-      path: base + name,
       type: rest.length > 0 ? "directory" : "file",
       size:
         rest.length > 0

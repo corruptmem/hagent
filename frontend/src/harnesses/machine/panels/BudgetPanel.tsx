@@ -38,8 +38,9 @@ function cost(value: number): string {
   return value < 0.0001 ? "<0.0001" : value.toFixed(4);
 }
 
-/** A budget: "0.25", "0.5" or "50". */
-const limit = (value: number) => String(Number(value.toFixed(4)));
+/** A budget: "0.25", "0.5", "50" or "0.00001", with no exponent. */
+const limit = (value: number) =>
+  value.toFixed(value < 0.001 ? 12 : 4).replace(/\.?0+$/, "");
 
 export default function BudgetPanel({ agentId }: PanelProps) {
   const today = useQuery(usageTodayQuery(agentId));
@@ -77,7 +78,12 @@ export default function BudgetPanel({ agentId }: PanelProps) {
         <Loading />
       )}
       {agent.data ? (
-        <Limit agent={agent.data} use={b} resets={today.data.resets_at} />
+        <Limit
+          agent={agent.data}
+          use={b}
+          all={today.data.harness}
+          resets={today.data.resets_at}
+        />
       ) : (
         <ErrorMessage error={agent.error} />
       )}
@@ -93,6 +99,11 @@ function Week({ data }: { data: UsageWeek }) {
   return (
     <>
       <h3 className="machine-previous">Last 7 days</h3>
+      {data.sub_agents ? (
+        <p className="meta">
+          The agent with its sub-agents. The Report tab shows the agent alone.
+        </p>
+      ) : null}
       <div className="spend-days">
         <div className="spend-axis" aria-hidden="true">
           <span>{limit(top)}</span>
@@ -153,10 +164,13 @@ const sourceName = (s: SpendSource) =>
 function Limit({
   agent,
   use,
+  all,
   resets,
 }: {
   agent: Agent;
   use: BudgetUse;
+  /** The budget of all machine agents together. */
+  all: BudgetUse;
   resets: string;
 }) {
   const box = useRef<HTMLInputElement>(null);
@@ -175,7 +189,15 @@ function Limit({
   );
   const value = field.typed || field.saved ? field.text : limit(use.budget_usd);
   const next = field.text.trim() ? Number(field.text) : null;
-  const low = next !== null && next <= use.spent_usd;
+  // The app does not tell the amount of the default before a save.
+  const budget = next ?? (field.dirty ? null : use.budget_usd);
+  const note = stopNote(
+    use,
+    budget,
+    all,
+    field.dirty ? "This" : "The budget",
+    resetText(resets),
+  );
   return (
     <form
       className="machine-limit"
@@ -206,7 +228,7 @@ function Limit({
             }}
             onBlur={() => {
               // An empty field is the default: show its amount again.
-              if (!field.dirty && !field.pending) field.revert();
+              field.leave();
             }}
           />
           <span aria-hidden="true">USD</span>
@@ -246,15 +268,7 @@ function Limit({
               : ""}
       </p>
       <div id="machine-daily-budget-note" className="meta">
-        {low ? (
-          <p>
-            {field.dirty
-              ? "This is not more than"
-              : "The budget is not more than"}{" "}
-            the spend of today. A call that runs now ends. The agent gets no new
-            model call before {resetText(resets)} or a higher budget.
-          </p>
-        ) : null}
+        {note ? <p>{note}</p> : null}
         {next === null ? (
           <p>
             {field.dirty
@@ -266,6 +280,40 @@ function Limit({
       <ErrorMessage error={field.error} />
     </form>
   );
+}
+
+/** What the meter refuses: the spend and the held amounts are the budget. The
+ * panel does not know the amount of the next call. */
+function stopOf(use: BudgetUse, budget: number | null) {
+  if (budget === null || used(use) < budget) return null;
+  return use.spent_usd < budget ? "held" : "spent";
+}
+
+/** Why the agent gets no new model call, or null. The budget of all machine
+ * agents comes first: a higher budget of this agent does not help then. */
+function stopNote(
+  use: BudgetUse,
+  budget: number | null,
+  all: BudgetUse,
+  subject: string,
+  reset: string,
+): string | null {
+  const together = `The budget of all machine agents, ${limit(all.budget_usd)} USD,`;
+  const held = "The agent gets no new model call before one of them ends.";
+  switch (stopOf(all, all.budget_usd)) {
+    case "spent":
+      return `${together} is spent. No machine agent gets a new model call before ${reset}, or before that budget is higher in the settings.`;
+    case "held":
+      return `The calls that run now hold the rest of the budget of all machine agents. ${held}`;
+  }
+  switch (stopOf(use, budget)) {
+    case "spent":
+      return `${subject} is not more than the spend of today. A call that runs now ends. The agent gets no new model call before ${reset} or a higher budget.`;
+    case "held":
+      return `The calls that run now hold the rest of ${subject === "This" ? "this" : "the budget"}. ${held}`;
+    default:
+      return null;
+  }
 }
 
 const resetText = (at: string) =>

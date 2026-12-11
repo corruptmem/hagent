@@ -542,6 +542,12 @@ class Meter:
                     for calls, cost in (by_day.get(d, (0, 0)),)
                 ],
                 "sources": _sources(conn, agent_id, days[-1], start.isoformat()),
+                # A deleted one counts: its spend is in the numbers.
+                "sub_agents": conn.execute(
+                    "SELECT 1 FROM agents WHERE parent_agent_id = ? LIMIT 1",
+                    (agent_id,),
+                ).fetchone()
+                is not None,
             }
 
         return await self._db.run(run)

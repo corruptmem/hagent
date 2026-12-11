@@ -9,8 +9,11 @@
  *   the definition changed.
  * - The field changed in another tab or by another person: the save stops,
  *   and the panel asks.
+ *
+ * The save lives outside the panel too. So the panel knows the save that runs,
+ * also when the operator types on or opens the panel again.
  */
-import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { useQueryClient } from "@tanstack/react-query";
 import { useSyncExternalStore } from "react";
 import { ApiError, api } from "../../api/client";
 import { agentQuery, keys } from "../../api/queries";
@@ -22,12 +25,19 @@ interface Draft {
   base: string;
 }
 
-const drafts = new Map<string, Draft>();
+interface Field {
+  draft: Draft | null;
+  /** The last save of this field. */
+  save: "none" | "runs" | "done" | "failed";
+  error: unknown;
+}
+
+const NONE: Field = { draft: null, save: "none", error: null };
+const fields = new Map<string, Field>();
 const listeners = new Set<() => void>();
 
-function put(key: string, draft: Draft | null) {
-  if (draft) drafts.set(key, draft);
-  else drafts.delete(key);
+function put(key: string, change: Partial<Field>) {
+  fields.set(key, { ...(fields.get(key) ?? NONE), ...change });
   for (const tell of listeners) tell();
 }
 
@@ -40,7 +50,15 @@ const subscribe = (tell: () => void) => {
 
 /** For the tests: each test starts with no draft. */
 export function clearDrafts() {
-  for (const key of [...drafts.keys()]) put(key, null);
+  fields.clear();
+  for (const tell of listeners) tell();
+}
+
+/** The draft of a field. A draft with the text that it started from holds no
+ * text of the operator, so a newer saved text ends it. */
+function draftOf(key: string, saved: string): Draft | null {
+  const draft = fields.get(key)?.draft ?? null;
+  return draft?.text === draft?.base && draft?.base !== saved ? null : draft;
 }
 
 /** The field has a newer saved text than the one that the draft is from. */
@@ -57,63 +75,84 @@ export function useFieldDraft(
 ) {
   const client = useQueryClient();
   const key = `${agent.id} ${name}`;
-  const draft = useSyncExternalStore(subscribe, () => drafts.get(key));
+  const field = useSyncExternalStore(subscribe, () => fields.get(key) ?? NONE);
   const saved = read(agent.definition);
-  const dirty = draft !== undefined && draft.text !== saved;
-  const save = useMutation({
-    mutationFn: async ({ text, base }: Draft) => {
-      const query = agentQuery(agent.id);
-      let newest = client.getQueryData(query.queryKey) ?? agent;
-      for (let n = 1; ; n += 1) {
-        if (read(newest.definition) !== base) throw new FieldChangedError();
-        try {
-          return await api.updateAgent(
-            agent.id,
-            write(newest.definition, text),
-            newest.version,
-          );
-        } catch (err) {
-          const old =
-            err instanceof ApiError && err.code === "version_conflict";
-          if (!old || n === TRIES) throw err;
-          newest = await client.query({ ...query, staleTime: 0 });
-        }
+  const draft = draftOf(key, saved);
+  const dirty = draft !== null && draft.text !== saved;
+  const pending = field.save === "runs";
+
+  const send = async ({ text, base }: Draft) => {
+    const query = agentQuery(agent.id);
+    let newest = client.getQueryData(query.queryKey) ?? agent;
+    for (let n = 1; ; n += 1) {
+      if (read(newest.definition) !== base) throw new FieldChangedError();
+      try {
+        return await api.updateAgent(
+          agent.id,
+          write(newest.definition, text),
+          newest.version,
+        );
+      } catch (err) {
+        const old = err instanceof ApiError && err.code === "version_conflict";
+        if (!old || n === TRIES) throw err;
+        newest = await client.query({ ...query, staleTime: 0 });
       }
-    },
-    onSuccess: async (result, sent) => {
+    }
+  };
+  const run = async (sent: Draft) => {
+    try {
+      const result = await send(sent);
       const base = read(result.definition);
-      const now = drafts.get(key);
+      const now = fields.get(key)?.draft;
       // The operator can type on while the save runs.
-      put(key, now && now.text !== sent.text ? { text: now.text, base } : null);
+      const more = now && now.text !== sent.text;
       client.setQueryData(keys.agent(agent.id), result);
+      put(key, {
+        draft: more ? { text: now.text, base } : null,
+        save: more ? "none" : "done",
+      });
       await client.invalidateQueries({ queryKey: keys.agents });
-    },
-  });
+    } catch (err) {
+      put(key, {
+        save: "failed",
+        // The panel asks about a field that changed.
+        error: err instanceof FieldChangedError ? null : err,
+      });
+    }
+  };
   return {
     saved,
     text: draft?.text ?? saved,
     /** The operator typed, also when the text is the saved one again. */
-    typed: draft !== undefined,
+    typed: draft !== null,
     dirty,
-    /** The saved text changed after the operator started to edit. */
-    changed: dirty && draft.base !== saved,
-    pending: save.isPending,
-    done: save.isSuccess,
-    error: save.error instanceof FieldChangedError ? null : save.error,
+    /** The saved text changed after the operator started to edit. A save that
+     * runs can be the change. */
+    changed: dirty && !pending && draft.base !== saved,
+    pending,
+    done: field.save === "done",
+    error: field.error,
+    /** The save that runs goes on, and the fault of the last one stays. */
     edit: (text: string) => {
-      save.reset();
-      put(key, { text, base: drafts.get(key)?.base ?? saved });
+      const base = text === saved ? saved : (draft?.base ?? saved);
+      const save = field.save === "done" ? "none" : field.save;
+      put(key, { draft: { text, base }, save });
     },
     /** Save the draft. `replace` is the answer of the operator to the
      * question: write over the saved text that the panel shows. */
     save: (text: string, replace = false) => {
-      const base = replace ? saved : (drafts.get(key)?.base ?? saved);
-      put(key, { text: drafts.get(key)?.text ?? text, base });
-      save.mutate({ text, base });
+      if (pending) return;
+      const sent = { text, base: replace ? saved : (draft?.base ?? saved) };
+      put(key, { draft: sent, save: "runs", error: null });
+      void run(sent);
     },
+    /** Forget the text of the operator. */
     revert: () => {
-      save.reset();
-      put(key, null);
+      put(key, NONE);
+    },
+    /** The operator left the field. The result of the save stays. */
+    leave: () => {
+      if (!dirty) put(key, { draft: null });
     },
   };
 }
