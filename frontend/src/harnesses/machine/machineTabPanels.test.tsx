@@ -93,6 +93,15 @@ describe("the machine agent screen with no tabs (TASK-231.10)", () => {
     expect(await within(panel).findByText("No versions yet.")).toBeVisible();
   });
 
+  it("opens /versions from the versions address", async () => {
+    app();
+    const { router } = renderApp(`/agents/${AGENT_ID}/versions`);
+    await waitFor(() => {
+      expect(router.state.location.search).toEqual({ view: "versions" });
+    });
+    expect(router.state.location.pathname).toBe(`/agents/${AGENT_ID}/chat`);
+  });
+
   it("opens /report from the old Report tab address", async () => {
     wide();
     app();

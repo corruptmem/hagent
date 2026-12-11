@@ -771,7 +771,7 @@ edits it. The **pipeline** is the part that the agent owns (ADR
 ### Agent view navigation
 
 An agent has three tabs in the top bar: Chat, Code and Report
-(TASK-161). The slash commands of the chat replace the other tabs (see
+(TASK-161). A harness with `tabPanels` has none (TASK-231.10). The slash commands of the chat replace the other tabs (see
 "Slash commands").
 
 - The Code tab of a pipeline agent shows its pipeline.

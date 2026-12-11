@@ -143,6 +143,18 @@ const agentVersionsRoute = createRoute({
   path: "/versions",
   component: function AgentVersionsPage() {
     const { agentId } = agentVersionsRoute.useParams();
+    // A harness with no tabs keeps its versions in its Code panel
+    // (TASK-231.10).
+    const panels = tabPanelsOf(useAgentHarness(agentId).kind);
+    if (panels)
+      return (
+        <Navigate
+          to="/agents/$agentId/chat"
+          params={{ agentId }}
+          search={{ view: panels.code }}
+          replace
+        />
+      );
     return (
       <HarnessTab tab="versions">
         <Versions agentId={agentId} />
