@@ -70,7 +70,7 @@ from helpers.agents import definition
 from helpers.fake_ha import FakeHA
 from helpers.fixed import apply_fixed, pop_fixed
 from helpers.home import populate
-from helpers.wait import wait_until
+from helpers.wait import HANG_SECONDS, wait_until
 from pydantic_ai.messages import (
     ModelMessage,
     ModelRequest,
@@ -691,7 +691,7 @@ async def test_the_step_budget_bounds_the_handler_result_check(env: Env) -> None
     result = await env.invoke(agent)
     # Loose bound for a loaded host. Without the step budget the chain runs
     # for hours.
-    assert time.perf_counter() - start < 5
+    assert time.perf_counter() - start < HANG_SECONDS
     [step] = list(result.handler_chain)
     assert step["outcome"] == "failed"
     assert step["reason"].startswith("check_too_large:"), step

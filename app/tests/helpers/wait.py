@@ -15,3 +15,8 @@ async def wait_until(check: Callable[[], bool], limit: float = 10.0) -> None:
     async with asyncio.timeout(limit):
         while not check():  # noqa: ASYNC110 - polls test state, not one event
             await asyncio.sleep(0.005)
+
+
+# The limit of a check that takes less than 1 s, and minutes or hours when the
+# app is broken. It is far from both: a loaded host took more than 5 s.
+HANG_SECONDS = 60

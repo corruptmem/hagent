@@ -38,6 +38,7 @@ from hagent_app.providers.meter import current_purpose
 from helpers.providers_env import ProvidersEnv
 from helpers.router import with_pipeline_tools
 from helpers.tools import Harness, harness
+from helpers.wait import HANG_SECONDS
 from pydantic_ai.messages import (
     CachePoint,
     ModelMessage,
@@ -1063,8 +1064,8 @@ async def test_the_step_budget_bounds_the_turn_result_check(h: Harness) -> None:
             agent, TurnInput("ai_task", result_schema=_chain(levels))
         )
         # The whole turn runs here, not only the check. Without the step
-        # budget the chain runs for hours; 5 s leaves room for a loaded host.
-        assert time.perf_counter() - start < 5, levels
+        # budget the chain runs for hours.
+        assert time.perf_counter() - start < HANG_SECONDS, levels
         assert result.status == "failed", levels
         if reason is not None:
             assert result.stop_reason == reason
@@ -1081,7 +1082,7 @@ async def test_the_step_budget_bounds_the_turn_result_check(h: Harness) -> None:
     )
     assert result.ok, result.error
     # Loose bound for a loaded host. A pairwise check takes about 200 s.
-    assert time.perf_counter() - start < 5
+    assert time.perf_counter() - start < HANG_SECONDS
 
 
 async def test_result_type_none_returns_no_result(h: Harness) -> None:
