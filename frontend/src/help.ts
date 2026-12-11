@@ -1669,6 +1669,8 @@ export const NOTES = {
     "A review runs the wake-up note now. A compaction starts a new history epoch: the summary model replaces the history with a summary, and keeps the latest conversation messages in full. Both count against the budget of the agent.",
   embeddingReset:
     "The search of this agent type then uses keywords only. The app keeps the vectors, so you can turn it on again.",
+  embeddingCostChanged: (seen: string) =>
+    `The estimate changed after you confirmed ${seen}. Check the new amount.`,
   embeddingSends: (provider: string) =>
     `This model sends store texts, the agent history and HA entity names to ${provider}, at a cost.`,
   dimensionsInvalid: "Dimensions must be a whole number of 1 or more.",
@@ -1838,6 +1840,32 @@ export const TURN_TEXT = {
     noReading: "No reading yet",
     help: "The context of the newest turn, and the spend of today against the daily budgets. The day is the local day of HA.",
   },
+} as const;
+
+/**
+ * The last event of a trigger that the app did not deliver (TASK-233,
+ * docs/api.md "Triggers"): what happened, and what the operator can do.
+ */
+export const DENIED_EVENT_TEXT = {
+  refused: (type: string) =>
+    `Home Assistant refused the event type ${type}. The trigger gets no events until Home Assistant accepts it.`,
+  refusedNext:
+    "Ask the agent to use another event type. The app tries again at each connect to Home Assistant.",
+  scope: (event: string) =>
+    `The scope of the agent does not permit this event (${event}), so the app did not deliver it.`,
+  scopeNext:
+    "Give the agent more Home Assistant scope, or ask it to change the trigger.",
+  noRegistry: (event: string) =>
+    `The app could not check the scope for this event (${event}), so it did not deliver it.`,
+  noRegistryNext:
+    "Check the connection to Home Assistant. The app checks each new event again.",
+  reason: (text: string) => `Reason: ${text}`,
+  /** The plain words of a denial code. Another code shows as it is. */
+  codes: {
+    out_of_scope: "an entity is outside the scope",
+    level: "the agent has no read access to Home Assistant",
+    event_not_permitted: "the agent cannot use this event type",
+  } as Record<string, string>,
 } as const;
 
 /** The agents list and the Create agent menu (TASK-231.2). */

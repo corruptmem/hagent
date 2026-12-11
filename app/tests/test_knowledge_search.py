@@ -12,7 +12,7 @@ from hagent_app.knowledge import HistoryIndex, build_turn_context, vectors
 from hagent_app.knowledge.embedder import EmbeddingModel
 from hagent_app.knowledge.entities import entity_texts
 from hagent_app.knowledge.index import Scope
-from helpers.knowledge import MODEL, KnowledgeEnv, knowledge_env
+from helpers.knowledge import ANY_COST, MODEL, KnowledgeEnv, knowledge_env
 from helpers.wait import wait_until
 
 MODEL_2 = EmbeddingModel("openrouter", "openai/text-embedding-3-large", 32)
@@ -302,7 +302,7 @@ async def test_embeddings_are_queued_deduplicated_and_charged(tmp_path: Path) ->
         status, body = await k.request(
             "PUT",
             "/api/knowledge/settings/pipeline",
-            {"embedding": MODEL_2.to_data(), "confirm": True},
+            {"embedding": MODEL_2.to_data(), "confirm_estimate": ANY_COST},
         )
         assert status == 200 and body["embedding"]["provider"] == "openrouter"
         await k.idle()

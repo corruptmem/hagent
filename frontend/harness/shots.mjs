@@ -113,6 +113,20 @@ const SCREENS = [
       await page.getByRole("dialog").waitFor();
     },
   ],
+  // The fake API refuses each confirmation, as after a higher cost (TASK-235).
+  [
+    "settings-code-knowledge-estimate-changed",
+    "settings/code/knowledge",
+    async (page) => {
+      await page
+        .getByLabel("Embedding model")
+        .last()
+        .fill("text-embedding-3-large");
+      await page.getByRole("button", { name: /^Save\W+Knowledge/ }).click();
+      await page.getByRole("button", { name: "Make the vectors" }).click();
+      await page.getByText("The estimate changed").waitFor();
+    },
+  ],
   [
     "settings-code-job-edit",
     "settings/code/models",
@@ -180,6 +194,16 @@ const SCREENS = [
   ["pipeline-rules", `agents/${ENERGY}/rules`],
   ["pipeline-rule", `agents/${ENERGY}/rules/${RULE}`],
   ["pipeline-versions", `agents/${ENERGY}/versions`],
+  // The end of the list: the events that the app did not deliver (TASK-233).
+  ...[
+    ["code", HEATING],
+    ["pipeline", ENERGY],
+    ["machine", MACHINE],
+  ].map(([name, id]) => [
+    `${name}-triggers-denied`,
+    `agents/${id}/chat?view=triggers`,
+    (page) => page.locator(".trigger-denied").last().scrollIntoViewIfNeeded(),
+  ]),
   ["pipeline-definition", `agents/${ENERGY}/chat?view=definition`],
   ["pipeline-report", `agents/${ENERGY}/report`],
   ["assist-chat", `agents/${ASSIST}/chat`],

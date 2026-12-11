@@ -2,7 +2,7 @@ import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import { keys } from "../../api/queries";
-import type { SettingsResponse } from "../../api/types";
+import type { ConfirmedEstimate, SettingsResponse } from "../../api/types";
 import { fakeApi, type Call } from "../../test/fakeApi";
 import { renderApp } from "../../test/render";
 import { settingsBody, SETTINGS_WITHOUT_UI } from "../../test/settings";
@@ -44,6 +44,11 @@ function makeSettings(
     settings: change.settings,
     defaults: { ...BASE_DEFAULTS, ...change.defaults },
   });
+}
+
+/** The body of a change of an embedding model. */
+interface Confirmation {
+  confirm_estimate?: ConfirmedEstimate & { cost_usd: number };
 }
 
 const ok = (body: unknown) => ({ status: 200, body });
@@ -171,7 +176,6 @@ describe("settings", () => {
         method: "PUT",
         path: "/api/knowledge/settings/code",
         body: {
-          confirm: false,
           embedding: {
             provider: "openrouter",
             model: "openai/text-embedding-3-small",
@@ -185,8 +189,10 @@ describe("settings", () => {
     const value = { provider: "openai", model: "text-embedding-3-large" };
     const api = settingsApi((call) => {
       if (call.method !== "PUT") return undefined;
-      const body = call.body as { confirm: boolean };
-      return body.confirm
+      const seen = (call.body as Confirmation).confirm_estimate;
+      // The cost goes up while the dialog is open.
+      const cost = seen ? 7.123456789 : 6;
+      return seen && seen.cost_usd >= cost
         ? ok({ embedding: value })
         : {
             status: 409,
@@ -196,9 +202,9 @@ describe("settings", () => {
                 message: "confirm the cost",
                 details: {
                   embedding: value,
-                  texts: 1200,
+                  texts: seen ? 1300 : 1200,
                   tokens: 400_000,
-                  cost_usd: 6,
+                  cost_usd: cost,
                   payers: [
                     { agent_id: null, texts: 1000, tokens: 1, cost_usd: 5 },
                     {
@@ -219,7 +225,7 @@ describe("settings", () => {
     const puts = () =>
       api.calls
         .filter((c) => c.method === "PUT")
-        .map((c) => [c.path, (c.body as { confirm: boolean }).confirm]);
+        .map((c) => [c.path, (c.body as Confirmation).confirm_estimate]);
     await openSettings("pipeline", "knowledge");
     await userEvent.type(
       screen.getByLabelText("Embedding model"),
@@ -246,16 +252,28 @@ describe("settings", () => {
     );
     expect(screen.queryByRole("dialog")).toBeNull();
     const path = "/api/knowledge/settings/pipeline";
-    expect(puts()).toEqual([[path, false]]);
+    expect(puts()).toEqual([[path, undefined]]);
     await userEvent.click(save);
-    await userEvent.click(
-      await screen.findByRole("button", { name: "Make the vectors" }),
+    const confirm = async () => {
+      await userEvent.click(
+        await screen.findByRole("button", { name: "Make the vectors" }),
+      );
+    };
+    await confirm();
+    // The app asks again, and the operator sees why (TASK-235).
+    const again = await screen.findByText(
+      "The estimate changed after you confirmed $6 for 1,200 texts. Check the new amount.",
     );
+    expect(again).toBeVisible();
+    expect(screen.getByRole("dialog")).toHaveTextContent("1,300");
+    await confirm();
     await waitFor(() => {
       expect(puts()).toEqual([
-        [path, false],
-        [path, false],
-        [path, true],
+        [path, undefined],
+        [path, undefined],
+        [path, { texts: 1200, cost_usd: 6 }],
+        // The exact cost, not the rounded one of the dialog.
+        [path, { texts: 1300, cost_usd: 7.123456789 }],
       ]);
     });
     await waitFor(() => {
@@ -387,7 +405,6 @@ describe("settings", () => {
       expect(api.calls.filter((c) => c.method === "PUT")).toEqual([
         expect.objectContaining({
           body: {
-            confirm: false,
             embedding: {
               provider: "openai",
               model: "text-embedding-3-small",

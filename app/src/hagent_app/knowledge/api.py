@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import contextlib
+import math
 import re
 from collections.abc import Awaitable, Callable
 from typing import TYPE_CHECKING, Any
@@ -20,6 +22,7 @@ from hagent_app.knowledge.service import (
     KnowledgeService,
 )
 from hagent_app.knowledge.text import ExtractError, media_type_of, safe_name
+from hagent_app.knowledge.type_models import Confirm, SeenEstimate
 
 if TYPE_CHECKING:
     from hagent_app.knowledge.component import KnowledgeComponent
@@ -398,11 +401,36 @@ class KnowledgeApi:
         return json_response(await self._component.type_models().estimate(kind, model))
 
 
-def _confirm(body: dict[str, Any]) -> bool:
-    value = body.get("confirm", False)
-    if not isinstance(value, bool):
-        raise ApiError(400, "invalid_body", "confirm must be true or false")
-    return value
+def _confirm(body: dict[str, Any]) -> Confirm:
+    """What the request confirms: ``confirm_estimate``, else the old field
+    ``confirm``, which names no amount."""
+    seen = body.get("confirm_estimate")
+    if seen is None:
+        value = body.get("confirm", False)
+        if not isinstance(value, bool):
+            raise ApiError(400, "invalid_body", "confirm must be true or false")
+        return value
+    seen = _object(seen)
+    texts = _opt_int(seen, "texts")
+    if texts is None or texts < 0 or "cost_usd" not in seen:
+        raise ApiError(
+            400,
+            "invalid_body",
+            "confirm_estimate needs the texts and the cost_usd of the estimate",
+        )
+    return SeenEstimate(texts, _cost(seen["cost_usd"]))
+
+
+def _cost(value: object) -> float | None:
+    """The ``cost_usd`` of an estimate. ``None`` is an unknown price."""
+    if value is None:
+        return None
+    if isinstance(value, int | float) and not isinstance(value, bool):
+        with contextlib.suppress(OverflowError):
+            cost = float(value)
+            if math.isfinite(cost) and cost >= 0:
+                return cost
+    raise ApiError(400, "invalid_body", "cost_usd must be null or a number from 0")
 
 
 def _model(provider: str | None, name: str | None, dims: int | None) -> EmbeddingModel:

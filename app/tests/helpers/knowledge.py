@@ -67,6 +67,10 @@ class FakeEmbeddings:
     over_budget: set[str] = field(default_factory=set)
     # Agents whose budget other calls hold with open reservations.
     reserved: set[str] = field(default_factory=set)
+    # Payers whose texts the budget of the type refuses. None is the type.
+    type_refuses: set[str | None] = field(default_factory=set)
+    # The payer of each call that the budget of the type refused.
+    refusals: list[str | None] = field(default_factory=list)
     # Models whose calls fail, with the error. None is each model.
     errors: dict[str | None, Exception] = field(default_factory=dict)
     # The purpose of each call, in call order.
@@ -91,6 +95,10 @@ class FakeEmbeddings:
         error = self.errors.get(model) or self.errors.get(None)
         if error is not None:
             raise error
+        if agent_id in self.type_refuses:
+            self.refusals.append(agent_id)
+            msg = "the type budget is spent"
+            raise BudgetExceededError(msg, "installation")
         if agent_id in self.reserved:
             msg = "the agent budget is reserved"
             raise BudgetExceededError(msg, "agent", reserved=True)
@@ -273,3 +281,5 @@ async def knowledge_env(  # noqa: PLR0913 - one option for each part
 
 
 MODEL = EmbeddingModel("openai", "text-embedding-3-small", 32)
+# A confirmation that covers each cost in the tests (``confirm_estimate``).
+ANY_COST = {"texts": 10**6, "cost_usd": 1000.0}

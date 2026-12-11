@@ -2753,7 +2753,9 @@ every turn. Rules never use recall.
   OpenRouter. With no model, the search uses keywords only. A machine agent
   has no model: the app indexes its history for keyword search only.
 - A change of the model needs a vector of each text of the type. The app
-  shows the cost first and asks for a confirmation. The search uses the old
+  shows the cost first and asks for a confirmation. The confirmation is for
+  the amount that the user saw: a higher cost needs a new one. The search uses
+  the old
   model until each text has a new vector. A text whose agent has no budget
   does not stop the change: it gets its vector later. The app names these
   agents before the change and after it. When each text has a new vector,
@@ -2765,8 +2767,14 @@ every turn. Rules never use recall.
   search that works end the wait.
 - Two types with the same model share the vector of an equal text. The text
   costs one time.
+- Each type has its own cache of query vectors, also when two types use one
+  model. A hit makes no request to the provider. So with a shared cache, an
+  agent could see from the time of a search that the other type asked the
+  same.
 - A spent budget, a missing key or a provider error of one type does not stop
   the queue of the other type.
+- When a budget refuses the texts of one payer, the queue continues with the
+  texts of the others. It tries the refused texts again after the retry time.
 - The runtime creates embeddings when it writes a record, in batches, from a
   background queue. It does not create an embedding again for text that has
   the same content hash.
@@ -4299,7 +4307,9 @@ keys to HA and never writes them to logs.
   agent, for example the embedding of a document, names the harness that
   pays (TASK-231.6). It counts in the budget of that harness. The meter
   refuses a call with no agent and no harness. A refused call of no agent
-  does not hold the budget, so a large upload does not stop the agents.
+  does not hold the budget, so a large upload does not stop the agents. The
+  same applies to a refused call of the embedding queue for the text of an
+  agent (TASK-235).
 - Each agent turn has a maximum number of tool calls and tokens.
 - Before each model call, the runtime reserves the expected cost against the
   budget, so that parallel turns cannot spend more than the budget. The

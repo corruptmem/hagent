@@ -25,6 +25,9 @@ from hagent_app.providers.prices import TokenUsage
 
 # A conservative estimate of characters per token, for the reservation.
 CHARS_PER_TOKEN = 3
+# The purpose of the calls of the embedding queue. A refused call of the queue
+# stores no hold (``meter.py``).
+QUEUE_PURPOSE = "embedding"
 
 
 @dataclass(frozen=True, slots=True)
@@ -49,7 +52,7 @@ class EmbeddingClient(Protocol):
         agent_id: str | None,
         harness: str | None = None,
         dimensions: int | None = None,
-        purpose: str = "embedding",
+        purpose: str = QUEUE_PURPOSE,
     ) -> EmbeddingResult:
         """Embed ``texts``. Charge the cost to ``agent_id``, or with
         ``None`` to the agent type ``harness`` (TASK-231.6).
@@ -107,7 +110,7 @@ class EmbeddingAdapter:
         agent_id: str | None,
         harness: str | None = None,
         dimensions: int | None = None,
-        purpose: str = "embedding",
+        purpose: str = QUEUE_PURPOSE,
     ) -> EmbeddingResult:
         if not texts:
             return EmbeddingResult(model, [], TokenUsage())
@@ -130,7 +133,9 @@ class EmbeddingAdapter:
         chars = sum(len(t) for t in texts)
         estimate = TokenUsage(input_tokens=chars // CHARS_PER_TOKEN + len(texts))
         url = f"{self._http.base_url(provider)}/embeddings"
-        async with self._meter.call(spec, estimate) as call:
+        # The queue tries a refused text again each minute: no hold (TASK-235).
+        hold = purpose != QUEUE_PURPOSE
+        async with self._meter.call(spec, estimate, hold=hold) as call:
             response = await self._http.post(provider, url, body)
             if not isinstance(response, Mapping):
                 msg = "embeddings response is not a JSON object"

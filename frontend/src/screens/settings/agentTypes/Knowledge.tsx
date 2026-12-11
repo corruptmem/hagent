@@ -8,6 +8,7 @@ import {
 } from "../../../api/queries";
 import {
   DECISION_PROVIDERS,
+  type ConfirmedEstimate,
   type EmbeddingModel,
   type KnowledgeStatus,
   type Provider,
@@ -17,7 +18,7 @@ import {
   AgentsWithoutBudget,
   EstimateDialog,
 } from "../../../components/EmbeddingEstimate";
-import { estimateOf } from "../../../components/estimate";
+import { confirmedOf, estimateOf } from "../../../components/estimate";
 import { ErrorMessage } from "../../../components/ErrorMessage";
 import { Toggletip } from "../../../components/Explain";
 import { helpContent, helpId } from "../../../components/helpProps";
@@ -146,11 +147,11 @@ function EmbeddingCard({
   const save = useMutation({
     mutationFn: ({
       value,
-      confirm,
+      confirmed,
     }: {
       value: EmbeddingModel | null;
-      confirm: boolean;
-    }) => api.setEmbedding(kind, value, confirm),
+      confirmed: ConfirmedEstimate | null;
+    }) => api.setEmbedding(kind, value, confirmed),
     onSuccess: async () => {
       await client.invalidateQueries({ queryKey: keys.knowledge });
     },
@@ -166,7 +167,7 @@ function EmbeddingCard({
         busy: save.isPending,
         error: estimate ? null : save.error,
         onSave: () => {
-          save.mutate({ value: draft, confirm: false });
+          save.mutate({ value: draft, confirmed: null });
         },
         extra: current ? (
           <button
@@ -235,11 +236,15 @@ function EmbeddingCard({
       {estimate ? (
         <EstimateDialog
           estimate={estimate}
+          confirmed={save.variables?.confirmed ?? null}
           onClose={() => {
             save.reset();
           }}
           onConfirm={() => {
-            save.mutate({ value: estimate.embedding, confirm: true });
+            save.mutate({
+              value: estimate.embedding,
+              confirmed: confirmedOf(estimate),
+            });
           }}
         />
       ) : null}
@@ -264,7 +269,7 @@ function EmbeddingCard({
                 className="primary"
                 onClick={() => {
                   setTurnOff(false);
-                  save.mutate({ value: null, confirm: false });
+                  save.mutate({ value: null, confirmed: null });
                 }}
               >
                 Turn off

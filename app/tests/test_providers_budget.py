@@ -1031,6 +1031,59 @@ async def test_a_refused_call_of_no_agent_does_not_hold_the_budget_of_its_type(
     assert [b.harness for b in await meter.installation_spent()] == ["code"]
 
 
+async def _refused_text(env: ProvidersEnv, purpose: str = "embedding") -> None:
+    """A text of the agent "a1" that costs more than the rest of a budget."""
+    with pytest.raises(BudgetExceededError):
+        await env.component.embeddings.embed(
+            "openai",
+            "text-embedding-3-small",
+            ["x" * 9_000_000],
+            agent_id="a1",
+            harness="pipeline",
+            purpose=purpose,
+        )
+
+
+@pytest.mark.parametrize(("agent", "kind"), [(5.0, 0.05), (0.05, 5.0)])
+async def test_a_refused_text_of_the_queue_holds_no_budget(
+    providers_env: StartEnv, agent: float, kind: float
+) -> None:
+    """TASK-235: the text of one agent does not fit the budget of its type, or
+    its own budget. The turns of the agents can still start."""
+    env = await providers_env(
+        agent_daily_budget_usd=agent, installation_daily_budget_usd=kind
+    )
+    meter = env.component.meter
+    await _refused_text(env)
+    assert await env.calls() == []
+    for other in ("a1", "a2"):
+        assert await meter.spent_budgets(other) == []
+    # A search query is a part of a turn, so its refusal holds the budget.
+    await _refused_text(env, "recall")
+    assert await meter.spent_budgets("a1") != []
+
+
+async def test_the_tries_of_the_queue_do_not_delay_the_check_of_a_hold(
+    providers_env: StartEnv,
+) -> None:
+    """TASK-235: the queue tries a refused text again each minute. The check of
+    a hold still comes after ``HOLD_CHECK_INTERVAL``."""
+    clock = Clock()
+    env = await providers_env(
+        agent_daily_budget_usd=5.0, installation_daily_budget_usd=0.05, clock=clock
+    )
+    meter = env.component.meter
+    with pytest.raises(BudgetExceededError):
+        await meter.reserve(_spec("a2"), 60_000_000_000, priced=True)
+    for _ in range(int(HOLD_CHECK_INTERVAL.total_seconds() // 60)):
+        clock.now += timedelta(minutes=1)
+        await _refused_text(env)
+    [hold] = await meter.due_holds()
+    assert hold.payer == "harness:pipeline"
+    assert await meter.settle_hold(hold, None)
+    assert await meter.spent_budgets("a2") == []
+
+
 async def test_a_call_of_an_agent_records_no_type(providers_env: StartEnv) -> None:
     """The type of an agent follows from the agent, so a wrong argument
     cannot move its cost to another type."""
