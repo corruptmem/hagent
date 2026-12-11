@@ -1119,7 +1119,8 @@ async def test_a_failed_start_build_after_a_restore_tries_again_on_demand(
         assert record is not None
         assert record.failed_digest == template().digest
         fake.fail = False
-        start = time.monotonic()
+        # The time of the failed build: the clock of the host goes on since.
+        start = service._failed_at[agent["id"]]
         now = [start + RETRY_MISSING_SECONDS - 1]
 
         def clock(now: list[float] = now) -> float:

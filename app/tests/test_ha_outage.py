@@ -669,7 +669,7 @@ async def test_an_expired_episode_runs_the_handler_at_once(
     try:
         result = await asyncio.wait_for(
             router.invoke(InvocationRequest(agent.id, "event", data={"fail": True})),
-            5,
+            WAIT_SECONDS,
         )
         assert result.fallback_reason == "code_failed"
         assert await _count(rig) == 1

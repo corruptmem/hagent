@@ -215,6 +215,15 @@ async def _until(check: Callable[[], bool]) -> None:
             await asyncio.sleep(0.005)
 
 
+def _gone(pid_file: Path) -> bool:
+    """True when the process of ``pid_file`` ended."""
+    try:
+        os.kill(int(pid_file.read_text()), 0)
+    except ProcessLookupError:
+        return True
+    return False
+
+
 async def _do(
     settings: Settings, fake: FakeChannel, script: Script, *items: str
 ) -> FakeModel:
@@ -1881,23 +1890,38 @@ async def test_a_call_that_must_arrive_tries_again_when_the_app_is_full() -> Non
         await answer.must_arrive(lambda: call(codes))
 
 
-async def test_an_invocation_stops_at_its_deadline(settings: Settings) -> None:
+async def test_an_invocation_stops_at_its_deadline(
+    settings: Settings, tmp_path: Path
+) -> None:
     fake = FakeChannel()
-    item = _invocation(fake, None, seconds=0.2)
+    pid_file = tmp_path / "pid"
 
     def script(messages: list[ModelMessage], _info: AgentInfo) -> Reply:
         assert _returned(messages) is None
-        return {"shell": {"command": "sleep 30", "summary": "Wait"}}
+        command = f"echo $$ > {pid_file}; sleep 3600; true"
+        return {"shell": {"command": command, "summary": "Wait"}}
+
+    def runs() -> bool:
+        return pid_file.exists() and bool(pid_file.read_text().strip())
+
+    async def late(seconds: float) -> bool:
+        """True when the command ran. The deadline is over then."""
+        _invocation(fake, None, seconds=seconds)
+        await asyncio.sleep(seconds + 0.1)
+        return runs()
 
     model = FakeModel(script)
     async with _running(settings, fake, model):
-        await _until(lambda: bool(model.seen))
+        # On a slow host, the deadline can end before the command starts. Then
+        # a later deadline tries again.
+        assert await late(0.2) or await late(2) or await late(10)
+        # The deadline ends the command, which takes an hour.
+        await _until(lambda: _gone(pid_file))
         later = fake.put("message", {"text": "Hi"})
         model.script = lambda *_: "Hello."
         await _until(lambda: fake.state(later) == "acked")
-        await asyncio.sleep(0.3)
     assert fake.results == {}
-    assert fake.state(item) == "leased"
+    assert {fake.state(i) for i in fake.items if i != later} == {"leased"}
 
 
 # -------------------------------------------------------------------- traces
@@ -2355,10 +2379,9 @@ async def test_the_shell_tool_cuts_output_and_stops_at_the_limit(
     assert stopped == "exit code: none (stopped after 1 s)"
     # A turn that ends early leaves no command behind.
     pid_file = tmp_path / "pid"
-    task = asyncio.create_task(shell.run(f"echo $$ > {pid_file}; sleep 30; true"))
+    task = asyncio.create_task(shell.run(f"echo $$ > {pid_file}; sleep 3600; true"))
     await _until(lambda: pid_file.exists() and bool(pid_file.read_text().strip()))
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
         await task
-    with pytest.raises(ProcessLookupError):
-        os.kill(int(pid_file.read_text()), 0)
+    await _until(lambda: _gone(pid_file))

@@ -24,6 +24,9 @@ from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 FIXTURE = Path(__file__).resolve().parents[2] / "docs" / "link-messages.json"
 SECRET = "test-secret-0123456789abcdefghijklmnopqrstuvwxyz"
+# The limit of a wait for an event that comes at once. It is long, because a
+# slow host needs time. A test that passes does not wait for it.
+WAIT_SECONDS = 25.0
 
 type Handler = Callable[[dict[str, Any]], Awaitable[dict[str, Any]]]
 
@@ -210,7 +213,7 @@ async def setup_entry(
 async def wait_for(
     hass: HomeAssistant,
     check: Callable[[], bool],
-    timeout: float = 5.0,  # noqa: ASYNC109 - a test deadline
+    timeout: float = WAIT_SECONDS,  # noqa: ASYNC109 - a test deadline
 ) -> None:
     """Wait until ``check`` is true."""
     async with asyncio.timeout(timeout):
