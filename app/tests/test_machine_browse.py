@@ -1082,4 +1082,7 @@ def test_the_channel_of_the_agent_has_no_file_route() -> None:
         "journal.py",
         "monitor.py",
         "status_api.py",
+        # The management route of the subscriptions (TASK-210.28): it takes
+        # only the HEADERS of browse_api, and the channel does not serve it.
+        "subscriptions_api.py",
     }
