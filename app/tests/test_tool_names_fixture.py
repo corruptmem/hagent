@@ -32,6 +32,7 @@ from hagent_app.code.conversation import model_tool_name
 from hagent_app.code.fixed import Capabilities
 from hagent_app.pipeline.tools import ALL_TOOLS
 from hagent_app.tools.executor import CODE_TOOL_NAMES
+from helpers.fake_github import one_installed_skill
 from pydantic_ai.messages import ModelMessage, ModelResponse
 from pydantic_ai.models.function import AgentInfo
 from test_code_conversation import CONTROL_KITCHEN, _chat, _text, _write_goal
@@ -62,7 +63,11 @@ async def _offered(rig: Rig, flags: dict[str, bool], spill_root: Path) -> set[st
     # A turn with a spill store offers read_tool_result and grep_tool_result
     # (TASK-173), as the app does.
     rig.runner.parts.spill_root = spill_root
-    agent = await rig.agent(tools__ha=CONTROL_KITCHEN, capabilities=flags)
+    # An installed skill adds three tools (TASK-230).
+    rig.runner.parts.shared_skills = one_installed_skill
+    agent = await rig.agent(
+        tools__ha=CONTROL_KITCHEN, capabilities=flags, library_skills=["charts"]
+    )
     # A met goal: the verifier accepts the first answer (TASK-118).
     _write_goal(rig, agent, status="done")
     rig.turns += 1

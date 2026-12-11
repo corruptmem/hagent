@@ -38,3 +38,4 @@ An Architecture Decision Record (ADR) captures an important architecture decisio
 - [Keep the app brain commits off the agent branch](2026-12-09-keep-app-brain-commits-off-the-agent-branch.md) (2026-12-09)
 - [Split the machine channel into messages, harness requests and traces](2026-12-10-split-the-machine-channel-into-messages-harness-requests-and-traces.md) (2026-12-10)
 - [Give each agent type its own knowledge stores](2026-12-10-give-each-agent-type-its-own-knowledge-stores.md) (2026-12-10)
+- [Let code agents select installed skills](2026-12-11-let-code-agents-select-installed-skills.md) (2026-12-11)

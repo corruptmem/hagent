@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+import yaml
 from hagent_app.agents.definition import AgentDefinition, SkillRef
 from hagent_app.pipeline.turns.config import TurnsConfig
 from hagent_app.pipeline.turns.prompt import PromptBuilder, dumps, sha256
@@ -446,6 +447,27 @@ def test_archive_with_two_skills_needs_a_folder() -> None:
         skill_from_download(_zip(files))
     assert err.value.code == "ambiguous"
     assert skill_from_download(_zip(files), folder="b").doc.name == "b"
+
+
+def test_deep_brackets_are_refused_at_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    """8 KiB of brackets cost PyYAML seconds. The check reads only the first
+    ones, and the parser never sees the text."""
+    tokens = 0
+    real = yaml.scan
+
+    def scan(*args: Any, **kwargs: Any) -> Any:
+        nonlocal tokens
+        for token in real(*args, **kwargs):
+            tokens += 1
+            yield token
+
+    monkeypatch.setattr(yaml, "scan", scan)
+    for value in ("[" * 8000, "[" * 4000 + "]" * 4000, "{a: " * 2000):
+        tokens = 0
+        with pytest.raises(SkillFormatError, match="levels"):
+            parse_skill(f"---\nname: a\ndescription: A.\nx: {value}\n---\nx\n")
+        assert tokens < 150
+    parse_skill("---\nname: a\ndescription: A.\nx: [[1], [2], {a: [b]}]\n---\nx\n")
 
 
 def test_files_without_skill_md_fail() -> None:

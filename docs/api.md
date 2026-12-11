@@ -136,7 +136,7 @@ every default value.
 | `mode` | `live` or `shadow` | `live` | `shadow` only for the kind `code`, else `definition_invalid`. In `live` mode the app carries out each write of the code. In `shadow` mode the code runs on real invocations, and the app records each write but carries out none (see "Shadow mode"). A definition from before this field loads with `live`, and a save of it adds no version. The mode is an operator record of the app database only (TASK-147). It is not in `[core]` of `agent.toml`, so no file of the agent repository holds it, and a change of the mode makes no commit in the repository. A core request or an accepted `[core]` cannot change it. |
 | `instructions` | text | (needed) | 1 to 100,000 characters. The fallback instructions. For a code agent, the first text of `AGENTS.md` in its repository. A machine agent does not read it: use `operator_instructions`. |
 | `operator_instructions` | text or `null` | `null` | 1 to 100,000 characters, not blank. Only for the kind `code`, else `definition_invalid`. The text of the operator section of `AGENTS.md` (see "Code agents"). |
-| `library_skills` | list of skill names or `null` | `null` | TASK-115. Only for the kind `code`, else `definition_invalid`. The **library skills** of the agent: names of skills in the skill library of the app (see "Library skills"). At most 50, each name once. A save refuses a name that the library does not have, with the error type `unknown_library_skill` at `["library_skills", <index>]`. `null` at a create or a reset: the app sets the installation setting `library_skills_default`. `null` after that, or `[]`: no library skill. A restore of a version from before migration `20261202120832` gives `null`. A save of an older definition without the field adds no version. The field is in `[core]` of `agent.toml`, so the agent can change it, and the guard checks each change (see "List the guarded changes"). |
+| `library_skills` | list of skill names or `null` | `null` | TASK-115. Only for the kind `code`, else `definition_invalid`. The **library skills** of the agent: names of skills in the skill library of the app and of shared skills (see "Library skills"). At most 50, each name once. A save refuses a name that the app does not have, with the error type `unknown_library_skill` at `["library_skills", <index>]`. `null` at a create or a reset: the app sets the installation setting `library_skills_default`. `null` after that, or `[]`: no library skill. A restore of a version from before migration `20261202120832` gives `null`. A save of an older definition without the field adds no version. The field is in `[core]` of `agent.toml`, so the agent can change it, and the guard checks each change (see "List the guarded changes"). |
 | `models.chat` | model | (needed) | The **fallback model**: the model of each agent turn. |
 | `models.summary` | model or `null` | `null` | Only for the kind `pipeline`: a code agent with a summary model fails with `definition_invalid`. `null` means: use `models.chat`, with its `reasoning_effort`. Migration `20261204124430` sets it to `null` in each stored version of each code agent (TASK-143). |
 | `models.cache_lifetime` | cache lifetime or `null` | `null` | The prompt cache lifetime of the chat model. `null` uses `default_cache_lifetime` of the settings where the model supports it, else the provider default. A save refuses a lifetime that the lifetime table does not list for `models.chat` (see "Cache lifetimes"). |
@@ -2856,21 +2856,29 @@ turn loads the selected skills after the private skills and the app
 skills. A private skill of the same name wins. The skills are read-only:
 they are outside the repository of the agent.
 
-`GET api/agents/library-skills` returns each skill of the library, sorted
-by name:
+A code agent can also select a shared skill (see "Skills"): one that the
+operator installed or wrote (TASK-230).
+
+`GET api/agents/library-skills` returns each skill of the library and each
+shared skill, sorted by name:
 
 ```json
 {
   "skills": [
     {"name": "agent-notes",
      "description": "Keep AGENTS.md short ...",
-     "license": null},
-    {"name": "systematic-debugging",
-     "description": "Find the root cause before you fix anything. ...",
-     "license": "MIT. LICENSE.txt has the full terms."}
+     "license": null, "id": null, "source": null},
+    {"name": "charts",
+     "description": "Draw charts.",
+     "license": null, "id": "<32 hex>",
+     "source": {"kind": "git", "url": "https://github.com/example/skills",
+                "ref": "HEAD", "path": "skills/charts", "pin": "<commit>"}}
   ]
 }
 ```
+
+- `id` and `source`: the ID and the source of a shared skill (see "Skill
+  object"). `null` for a skill of the library.
 
 - `description` is the `description` field of the frontmatter.
 - `license` is the `license` field of the frontmatter, or `null` for a
@@ -6135,7 +6143,8 @@ optional front matter fields).
 
 Limits: `SKILL.md` at most 64 KiB, at most 50 other files of at most
 256 KiB, at most 1 MiB in total. A file path uses letters, digits, `_`,
-`-`, `.` and `/`, with no empty, `.` or `..` parts.
+`-`, `.` and `/`, with no empty, `.` or `..` parts, and has at most 10
+parts.
 
 ### List skills
 
@@ -6150,7 +6159,51 @@ skills of one agent.
 and `note` are optional. It returns 201 with the skill detail (see "Read a
 skill"). A shared skill with the same name fails with 409 `name_taken`. An
 invalid skill fails with 422 `invalid_skill` or `invalid_path`, or 413
-`too_large`.
+`too_large`. The name of a skill that the app ships fails with 409
+`name_taken` too.
+
+### Find a skill
+
+`GET api/skills/find?q=<text>` searches the skill library, the shared skills
+and GitHub (TASK-230). `q` is search words, or the URL of a public GitHub
+repository or of a folder in it. The route saves nothing.
+
+```json
+{
+  "results": [
+    {"name": "charts", "description": "Draw charts.", "source": "github",
+     "state": "available", "skill_id": null,
+     "url": "https://github.com/example/skills", "ref": "HEAD",
+     "path": "skills/charts"}
+  ],
+  "notice": null
+}
+```
+
+- `source`: `library` (a skill that the app ships), `installed` (a shared
+  skill) or `github`.
+- `state`: `available`, `installed`, or `name_taken` (another skill of the
+  app has the name, so an install fails).
+- `skill_id`: the ID of the shared skill with this name, or `null`.
+- `url`, `ref`, `path`: the body of the import. `path` is `null` for the
+  top folder.
+- `notice`: `null`, or `{"code", "message", "retry_at"}`. A problem of
+  GitHub does not fail the request: the answer is 200 with the skills that
+  the app found. The codes are `rate_limited` (`retry_at` gives the time
+  when GitHub answers again), `more_skills` (the place has more skills than
+  the list), `timeout` (a part of GitHub did not answer in time, so skills
+  can be missing), `too_large` (GitHub gives only a part of the file list of
+  the repository), `invalid_url`, `invalid_ref`, `invalid_path`, `no_skill`,
+  `source_not_found` and the fetch errors below.
+
+These URL forms work: `github.com/<owner>/<repository>`, the same with
+`/tree/<ref>/<folder>`, `/blob/<ref>/<folder>/SKILL.md` or
+`/raw/<ref>/<folder>/SKILL.md`, and the address
+`raw.githubusercontent.com/<owner>/<repository>/<ref>/<folder>/SKILL.md`. The
+ref is a name, `refs/heads/<name>` or `refs/tags/<name>`. The name is one
+path part: a branch with a `/` in its name does not work. The app sends no request to GitHub for words that are all
+shorter than 3 characters. `q` with more than 500 characters fails with 422
+`invalid_query`.
 
 ### Import a skill
 
@@ -6158,17 +6211,36 @@ invalid skill fails with 422 `invalid_skill` or `invalid_path`, or 413
 
 | Field | Content |
 |---|---|
-| `kind` | `url` or `git`. |
-| `url` | An HTTPS URL. For `url`: a `SKILL.md` file, a zip archive or a gzip-compressed tar archive. For `git`: the repository. |
-| `ref` | `git` only, needed: a branch, a tag or a commit. |
-| `path` | Optional. The folder of the skill in the archive or the repository. Empty: the folder of the only `SKILL.md`. |
+| `kind` | `github`, `url` or `git`. |
+| `url` | An HTTPS URL. For `github`: the repository. For `url`: a `SKILL.md` file, a zip archive or a gzip-compressed tar archive. For `git`: the repository. |
+| `ref` | A branch, a tag or a commit. Needed for `git`. Optional for `github`: the default branch. |
+| `path` | Optional. The folder of the skill in the archive or the repository. Empty for `url` and `git`: the folder of the only `SKILL.md`. Empty for `github`: the top folder. |
 | `dry_run` | Optional. `true` fetches and checks the skill and saves nothing. |
+| `commit`, `sha256` | `source.pin` and `sha256` of the dry run. Needed for `github`, else 422 `preview_needed`. The import then saves this content only, or it fails with 409 `content_changed`. |
 
 It returns 201 with `{"skill": skill, "changed": true, "skipped": [path,
 ...]}`. `skipped` lists the files that the import did not keep: links,
 unsafe paths, files that are not UTF-8 text and files over the file limit.
 A dry run returns 200 with `{"dry_run": true, "name", "description",
-"text", "files", "size", "skipped", "source"}`.
+"text", "files", "file_text", "size", "sha256", "skipped", "source",
+"commit_link", "model_invocable", "warnings", "changed"}`.
+
+- `file_text`: the text of each file by path. `sha256`: the hash of the
+  whole skill.
+- `commit_link`: true when `ref` is a commit. GitHub shows a commit of a
+  fork under the address of the first repository.
+- `model_invocable`: false when the skill sets `disable-model-invocation`. No
+  code agent can load it. An install works.
+- `warnings`: `[{"file", "threats"}]`, the files with text that looks like
+  an attack on an agent.
+- `changed`: false when an update has the content of the current version.
+
+A skill from GitHub gets `source.kind` `git`. The app sends its requests to
+`api.github.com` and `raw.githubusercontent.com` only.
+`source.ref` is a label: the app stores the ref of the request and does not
+check that it named the commit. `source.pin` is the commit of the content.
+A preview or an install that takes more than 45 seconds fails with 502
+`timeout`.
 
 The fetch refuses a host that is not a public address, a host name with
 characters other than ASCII letters, digits, hyphens and dots (use the
@@ -6178,7 +6250,8 @@ than HTTPS. Errors: 422
 `invalid_kind`, `ambiguous` (more than one `SKILL.md`: name the folder),
 `invalid_archive`; 413 `too_large` or `archive_limit`; 502 `fetch_failed`,
 `http_error`, `timeout`, `too_many_redirects` or `git_failed`; 503
-`git_missing`; 409 `name_taken`.
+`git_missing`; 409 `name_taken`. For `github` also: 422 `no_skill`, 404
+`source_not_found`, 409 `content_changed`, 429 `rate_limited`.
 
 ### Read a skill
 
@@ -6202,20 +6275,28 @@ version. The response is the skill detail with `changed`.
 `POST api/skills/{skill_id}/update` with an optional `{"ref": "v2"}`
 fetches the source of an imported skill again. `ref` changes the ref of a
 Git import. New content adds a version. The same content only records the
-new pin. It returns `{"skill": skill, "changed": true | false, "skipped":
+new pin. With `{"dry_run": true}` it returns the preview of the import and
+saves nothing. `commit` and `sha256` have the same meaning as for an import.
+An install of the kind `github` needs them. An update takes the way of the
+import: an import of the kind `git` keeps the Git command, also for a URL of
+GitHub. It returns `{"skill": skill, "changed": true | false, "skipped":
 [...]}`. A skill without an import source fails with 409 `no_source`.
 
 ### Promote a skill
 
 `POST api/skills/{skill_id}/promote` moves an agent skill to the shared
 library, with its history. `promoted_from` records the agent. A shared skill
-with the same name fails with 409 `name_taken`. A shared skill fails with
-409 `already_shared`.
+with the same name, or a skill of the app with it, fails with 409
+`name_taken`. A shared skill fails with 409 `already_shared`.
 
 ### Delete a skill
 
 `DELETE api/skills/{skill_id}` deletes the skill and every version. It
-returns `{"deleted": "<id>"}`.
+returns `{"deleted": "<id>"}`. A shared skill in use fails with 409
+`skill_in_use`. `details` names the users: `{"agents": [{"id", "name"}],
+"new_agents_of": ["code"]}`. `agents` are the live agents with the skill in
+`skills`, `library_skills` or a handler. `new_agents_of` are the agent types
+with the skill in `library_skills_default`.
 
 ### Skill tools
 
@@ -6710,7 +6791,7 @@ The settings (the plain names):
 | `stall_threshold_ms` | General setting (TASK-231.1). The stall threshold of the stall watch in ms, 500 to 60,000, default 500. A pause of the event loop above it is a stall: the app log gets its stack (see "Diagnostics"). The app applies a change at once. Only the operator changes it, so that an agent cannot hide the stalls that it causes. |
 | `database_warning_mb` | General setting (TASK-219). The used size of the database in MiB above which HA shows the repair issue `database_size`, 0 to 10,000,000. 0 turns the warning off. The default is 4,096. Only the operator changes it. See "Read the database size" and `docs/link.md`, "Database size". |
 | `model_labels` | General setting (TASK-223). The operator label of each model: an object keyed by `<provider>:<model>` (the provider `openai`, `openrouter` or `anthropic`), at most 500 entries. Each label has `tier` (`light`, `standard` or `heavy`, or `null`) and `note` (1 to 200 characters, or `null`); one of them at least. The **tier** is the weight class of the model in the judgement of the operator. A twin (the same model through another provider) does not share the label. The catalogue, `self.list_models` and `llm.list_models` return `tier` and `note` for each model, and the model menu of `delegate_task` shows the tier. The default is `{}`. `model_label_suggestions` of the settings object gives labels for the job model defaults (TASK-168); they are suggestions, not stored values. Only the operator changes it, so that an agent cannot rate the models that it chooses from. A change applies at the next listing or turn. |
-| `library_skills_default` | The library skills of a new code agent (TASK-115): a list of at most 50 skill names of the skill library (see "Library skills"), each once. A create of a code agent with `library_skills` `null` gets this list. A change applies only to new agents. `[]`: no library skill. A name that the library does not have, or a name twice, fails with `settings_invalid`. Only the operator changes it. The default is each skill of the library at TASK-115. |
+| `library_skills_default` | The library skills of a new code agent (TASK-115): a list of at most 50 names of library skills and of shared skills (see "Library skills"), each once. A create of a code agent with `library_skills` `null` gets this list. A change applies only to new agents. `[]`: no library skill. A name that the app does not have, or a name twice, fails with `settings_invalid`. Only the operator changes it. The default is each skill of the library at TASK-115. |
 
 A change takes effect for the next call. It needs no restart.
 

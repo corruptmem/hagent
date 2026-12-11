@@ -331,6 +331,8 @@ from hagent_app.providers.meter import current_invocation, current_purpose
 from hagent_app.providers.reasoning import effort_applies
 from hagent_app.providers.retry import agent_model, retrying_like
 from hagent_app.repos import brain
+from hagent_app.skills.workspace import ROOT as SHARED_ROOT
+from hagent_app.skills.workspace import SharedSkill, SharedSkills, shared_sources
 from hagent_app.skills_library import APP_SKILLS, library_source
 from hagent_app.tools.base import ToolContext, ToolResult, ToolUnavailableError
 from hagent_app.tools.conversation_tools import SERVICES, TURN_TOOLS, TurnServices
@@ -531,13 +533,20 @@ COMMIT_REMINDER = (
 
 
 def turn_skills(
-    accepted: Path | None = None, library: tuple[str, ...] | None = None
+    accepted: Path | None = None,
+    library: tuple[str, ...] | None = None,
+    shared: Sequence[SharedSkill] = (),
 ) -> Skills[None]:
     """The skills of a turn: the private skills first, then the app skills,
     then the selected library skills (``library``, TASK-115). The app and
     library skills come from folders of the app, not from the tree, so the
     agent cannot change them. A private skill with the name of an app or
     library skill wins (``keep_first``).
+
+    ``shared``: the selected skills of the shared library (TASK-230). They
+    come last and from memory. A skill that the operator did not write has
+    no operator authority: the model gets it as tool output only
+    (``skills/workspace.py``).
 
     ``accepted``: the folder of the accepted private skills (TASK-109,
     ``GuardChecker.publish_skills``). The private skills then come from it,
@@ -562,6 +571,7 @@ def turn_skills(
     selected = library_source(library)
     if selected is not None:
         sources.append(selected)
+    sources += shared_sources(shared)
     return cast("Skills[None]", Skills[None].combine(sources))
 
 
@@ -1475,6 +1485,8 @@ class ConversationParts:
       menu of ``delegate_task`` (TASK-222): a call before the turn gives a
       lookup (provider, model) to the note text (``menu_fact``), or
       ``None``. The menu then has no facts.
+    - ``shared_skills``: the selected skills of the shared library
+      (TASK-230), or ``None`` without one.
     """
 
     db: Database
@@ -1512,6 +1524,7 @@ class ConversationParts:
     # turn (TASK-192, ``common/heap.py``).
     release_memory: Callable[[], Awaitable[None]] = HEAP_TRIM
     menu_facts: Callable[[], Awaitable[Callable[[str, str], str | None]]] | None = None
+    shared_skills: SharedSkills | None = None
 
 
 async def _snapshot_saved(store: StepStore, rid: str) -> bool:
@@ -2375,7 +2388,10 @@ class ConversationRunner:
             # A new conversation since the plan: nothing to compact.
             return "skipped"
         tree = repos.paths(agent.id).tree
-        skills = turn_skills(library=agent.definition.library_skills)
+        skills = turn_skills(
+            library=agent.definition.library_skills,
+            shared=await self._shared_skills(agent),
+        )
         await self._agent_files(agent.id, tree, skills)
         # The compaction run archives nothing: it writes no plan.
         plan_store = await self._load_plan(agent, tree)
@@ -2475,6 +2491,7 @@ class ConversationRunner:
         skills = turn_skills(
             await self._accepted_parts(agent.id, guard),
             library=agent.definition.library_skills,
+            shared=await self._shared_skills(agent),
         )
         files = await self._agent_files(agent.id, tree, skills)
         hidden = await self._hidden(agent.id)
@@ -3085,6 +3102,18 @@ class ConversationRunner:
             _LOG.warning("cannot read the code identity of code agent %s", agent_id)
             return None
 
+    async def _shared_skills(self, agent: Agent) -> Sequence[SharedSkill]:
+        """The selected skills of the shared library. An error leaves them
+        out: a skill never stops a turn."""
+        names = agent.definition.library_skills
+        if not names or self.parts.shared_skills is None:
+            return ()
+        try:
+            return await self.parts.shared_skills(names)
+        except Exception:
+            _LOG.warning("cannot read the shared skills of %s", agent.id, exc_info=True)
+            return ()
+
     async def _agent_files(
         self, agent_id: str, tree: Path, skills: Skills[None]
     ) -> AgentFiles:
@@ -3097,7 +3126,8 @@ class ConversationRunner:
             skipped = tuple(
                 item.message
                 for item in catalog.skipped
-                if not item.path.startswith(f"{APP_SKILLS}/")
+                # A shared skill is not a file of the agent either.
+                if not item.path.startswith((f"{APP_SKILLS}/", f"{SHARED_ROOT}/"))
             )
         except Exception as err:
             skipped = (f"the app cannot read the skills: {err}",)

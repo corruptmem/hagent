@@ -105,6 +105,7 @@ if TYPE_CHECKING:
     from hagent_app.repos.component import ReposComponent
     from hagent_app.router.models import InvocationRequest
     from hagent_app.sandbox.component import SandboxHandle
+    from hagent_app.skills.workspace import SharedSkills
     from hagent_app.tools.base import StateView
     from hagent_app.tools.component import ToolsComponent
     from hagent_app.tools.executor import ToolExecutor
@@ -191,6 +192,9 @@ class CodeComponent:
         # ``agents/job_models.py``). The default: no default, so each unset
         # job uses the chat model.
         self.job_default: Callable[[DefaultJob], ModelRef | None] = lambda _job: None
+        # The selected skills of the shared library (TASK-230,
+        # ``ConversationParts.shared_skills``).
+        self.shared_skills: SharedSkills | None = None
         # The facts of the menu notes of delegate_task (TASK-222,
         # ``ConversationParts.menu_facts``).
         self.menu_facts: (
@@ -699,6 +703,7 @@ class CodeComponent:
                 model_usable=self.model_usable,
                 model_efforts=self.model_efforts,
                 menu_facts=self.menu_facts,
+                shared_skills=self.shared_skills,
                 spill_root=ctx.config.data_dir / SPILL_FOLDER,
             )
         )

@@ -16,6 +16,9 @@ The rules:
   (``PublicResolver`` for HTTP, ``http.curloptResolve`` for Git).
 - An HTTP redirect goes through the same checks. At most
   ``MAX_REDIRECTS`` redirects.
+- ``HttpFetcher`` can take a list of hosts. It then sends a request to
+  these hosts only, also after a redirect (``skills/github.py``).
+- A request names no person and no install: the user agent is ``hagent``.
 - Each fetch has a byte limit and a time limit.
 - Git runs with no system or user configuration, no credential prompts,
   no hooks, no submodules, no redirects, and the ``https`` protocol only.
@@ -34,7 +37,7 @@ import re
 import shutil
 import socket
 import tempfile
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -52,6 +55,9 @@ MAX_REPO_BYTES = 50 * 1024 * 1024
 MAX_READ_BYTES = 20 * 1024 * 1024
 MAX_REDIRECTS = 5
 FETCH_SECONDS = 30.0
+# The user agent of each request. It is generic on purpose: no version, no
+# name and no address of the operator.
+USER_AGENT = "hagent"
 GIT_SECONDS = 90.0
 _REF = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/\-]{0,199}$")
 _GIT_OUTPUT_MAX = 4000
@@ -66,6 +72,16 @@ class FetchError(Exception):
         super().__init__(message)
         self.code = code
         self.message = message
+
+
+class HttpStatusError(FetchError):
+    """The server answered with another status than 200. ``headers`` holds
+    the headers of the answer with names in lower case."""
+
+    def __init__(self, status: int, headers: Mapping[str, str]) -> None:
+        super().__init__(f"the server answered with HTTP {status}", "http_error")
+        self.status = status
+        self.headers = {k.lower(): v for k, v in headers.items()}
 
 
 def check_address(address: str, *, allow_private: bool = False) -> None:
@@ -238,7 +254,11 @@ class Download:
 
 
 class HttpFetcher:
-    """Fetch one URL with the SSRF checks, a byte limit and a time limit."""
+    """Fetch one URL with the SSRF checks, a byte limit and a time limit.
+
+    ``hosts`` limits the requests to these ``host:port`` values. ``None``
+    allows each public host.
+    """
 
     def __init__(
         self,
@@ -247,22 +267,44 @@ class HttpFetcher:
         timeout: float = FETCH_SECONDS,
         allow_private: bool = False,
         schemes: tuple[str, ...] = ("https",),
+        hosts: frozenset[str] | None = None,
     ) -> None:
         self.max_bytes = max_bytes
+        self.hosts = hosts
         self._timeout = timeout
         self._allow_private = allow_private
         self._schemes = schemes
 
-    async def get(self, url: str) -> Download:
-        """Fetch ``url``. Follow at most ``MAX_REDIRECTS`` redirects."""
+    async def get(
+        self,
+        url: str,
+        *,
+        headers: Mapping[str, str] | None = None,
+        max_bytes: int | None = None,
+    ) -> Download:
+        """Fetch ``url``. Follow at most ``MAX_REDIRECTS`` redirects.
+        ``max_bytes`` makes the byte limit of this fetch lower."""
+        limit = self.max_bytes if max_bytes is None else min(max_bytes, self.max_bytes)
         try:
             async with asyncio.timeout(self._timeout):
-                return await self._get(url)
+                return await self._get(url, headers or {}, limit)
         except TimeoutError as err:
             msg = f"the fetch took longer than {self._timeout:.0f} seconds"
             raise FetchError(msg, "timeout") from err
 
-    async def _get(self, url: str) -> Download:
+    def _check(self, url: str) -> CheckedUrl:
+        """The checks of one request: the URL itself and each redirect."""
+        checked = check_url(
+            url, schemes=self._schemes, allow_private=self._allow_private
+        )
+        if self.hosts is not None and f"{checked.host}:{checked.port}" not in (
+            self.hosts
+        ):
+            msg = f"the app does not send this request to {checked.host}"
+            raise FetchError(msg, "host_refused")
+        return checked
+
+    async def _get(self, url: str, headers: Mapping[str, str], limit: int) -> Download:
         connector = aiohttp.TCPConnector(
             resolver=PublicResolver(allow_private=self._allow_private),
             use_dns_cache=False,
@@ -273,14 +315,16 @@ class HttpFetcher:
         ) as session:
             current = url
             for _ in range(MAX_REDIRECTS + 1):
-                checked = check_url(
-                    current, schemes=self._schemes, allow_private=self._allow_private
-                )
+                checked = self._check(current)
                 try:
                     async with session.get(
                         checked.url,
                         allow_redirects=False,
-                        headers={"Accept": "*/*", "User-Agent": "hagent-skill-import"},
+                        headers={
+                            "Accept": "*/*",
+                            "User-Agent": USER_AGENT,
+                            **headers,
+                        },
                     ) as response:
                         if response.status in {301, 302, 303, 307, 308}:
                             location = response.headers.get("Location")
@@ -290,26 +334,25 @@ class HttpFetcher:
                             current = urljoin(checked.url, location)
                             continue
                         if response.status != 200:  # noqa: PLR2004
-                            msg = f"the server answered with HTTP {response.status}"
-                            raise FetchError(msg, "http_error")
-                        return Download(checked.url, await self._read(response))
+                            raise HttpStatusError(response.status, response.headers)
+                        return Download(checked.url, await self._read(response, limit))
                 except aiohttp.ClientError as err:
                     msg = f"the fetch failed: {err}"
                     raise FetchError(msg) from err
             msg = f"more than {MAX_REDIRECTS} redirects"
             raise FetchError(msg, "too_many_redirects")
 
-    async def _read(self, response: aiohttp.ClientResponse) -> bytes:
+    async def _read(self, response: aiohttp.ClientResponse, limit: int) -> bytes:
         length = response.content_length
-        if length is not None and length > self.max_bytes:
-            msg = f"the download is larger than {self.max_bytes} bytes"
+        if length is not None and length > limit:
+            msg = f"the download is larger than {limit} bytes"
             raise FetchError(msg, "too_large")
         chunks: list[bytes] = []
         total = 0
         async for chunk in response.content.iter_chunked(64 * 1024):
             total += len(chunk)
-            if total > self.max_bytes:
-                msg = f"the download is larger than {self.max_bytes} bytes"
+            if total > limit:
+                msg = f"the download is larger than {limit} bytes"
                 raise FetchError(msg, "too_large")
             chunks.append(chunk)
         return b"".join(chunks)

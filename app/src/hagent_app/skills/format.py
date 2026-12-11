@@ -39,10 +39,38 @@ MAX_FILE_BYTES = 256 * 1024
 MAX_FILES = 50
 MAX_TOTAL_BYTES = 1024 * 1024
 MAX_PATH = 200
+# The most parts of the path of a skill file: folders and the file name.
+MAX_DEPTH = 10
 
 _NAME = re.compile(r"^[a-z0-9]+(-[a-z0-9]+)*$")
 _PATH_PART = re.compile(r"^[A-Za-z0-9_.\-]+$")
 _OPTIONAL_TEXT = ("license", "compatibility", "allowed-tools")
+
+
+# What PyYAML raises for a bad value next to ``YAMLError``: a plain
+# ``ValueError`` for a date with month 13, an ``IndexError`` for an empty
+# ``!!int``, and more. A front matter can come from a stranger, so each of
+# them is an error of the text and not of the app.
+_YAML_FAULTS = (
+    yaml.YAMLError,
+    RecursionError,
+    ValueError,
+    ArithmeticError,
+    LookupError,
+    AttributeError,
+    TypeError,
+)
+
+
+# The most levels of lists and maps in a front matter.
+MAX_NESTING = 20
+_OPENING = (
+    yaml.BlockSequenceStartToken,
+    yaml.BlockMappingStartToken,
+    yaml.FlowSequenceStartToken,
+    yaml.FlowMappingStartToken,
+)
+_CLOSING = (yaml.BlockEndToken, yaml.FlowSequenceEndToken, yaml.FlowMappingEndToken)
 
 
 class SkillFormatError(ValueError):
@@ -84,7 +112,13 @@ class SkillDoc:
 
 
 def _bytes(text: str) -> int:
-    return len(text.encode())
+    """The size in UTF-8. Half of a surrogate pair has no UTF-8 form, and
+    neither the database nor a JSON answer can hold it: refuse it."""
+    try:
+        return len(text.encode())
+    except UnicodeEncodeError as err:
+        msg = "the skill holds text that is not valid Unicode"
+        raise SkillFormatError(msg) from err
 
 
 def check_name(name: object) -> str:
@@ -111,6 +145,7 @@ def check_description(description: object) -> str:
     if len(text) > MAX_DESCRIPTION:
         msg = f"the skill description has more than {MAX_DESCRIPTION} characters"
         raise SkillFormatError(msg)
+    _bytes(text)
     return text
 
 
@@ -126,22 +161,38 @@ def check_path(path: object) -> str:
             "'_', '-', '.' and '/', with no empty, '.' or '..' parts"
         )
         raise SkillFormatError(msg, "invalid_path")
+    if len(parts) > MAX_DEPTH:
+        msg = f"a skill file path has at most {MAX_DEPTH} parts"
+        raise SkillFormatError(msg, "invalid_path")
     if path == SKILL_FILE:
         msg = f"{SKILL_FILE} is the main file, not an extra file"
         raise SkillFormatError(msg, "invalid_path")
     return path
 
 
-def _no_aliases(front: str) -> None:
-    """Refuse YAML anchors and aliases: an alias can make a huge value."""
+def _check_tokens(front: str) -> None:
+    """Refuse YAML that costs much: an anchor or an alias can make a huge
+    value, and deep brackets keep PyYAML busy for seconds."""
+    problem = ""
+    depth = 0
     try:
         for token in yaml.scan(front, Loader=yaml.SafeLoader):
             if isinstance(token, yaml.AliasToken | yaml.AnchorToken):
-                msg = "the front matter must not use YAML anchors or aliases"
-                raise SkillFormatError(msg)
-    except (yaml.YAMLError, RecursionError) as err:
+                problem = "must not use YAML anchors or aliases"
+            elif isinstance(token, _OPENING):
+                depth += 1
+                if depth > MAX_NESTING:
+                    problem = f"has more than {MAX_NESTING} levels"
+            elif isinstance(token, _CLOSING):
+                depth -= 1
+            if problem:
+                break
+    except _YAML_FAULTS as err:
         msg = f"the front matter is not valid YAML: {err}"
         raise SkillFormatError(msg) from err
+    if problem:
+        msg = f"the front matter {problem}"
+        raise SkillFormatError(msg)
 
 
 def _split(text: str) -> tuple[str, str]:
@@ -180,6 +231,7 @@ def _extra(data: Mapping[str, Any]) -> dict[str, Any]:
             str(k)[:MAX_NAME]: str(v)[:MAX_DESCRIPTION]
             for k, v in list(metadata.items())[:50]
         }
+    _bytes(json.dumps(extra, ensure_ascii=False))
     return extra
 
 
@@ -199,22 +251,25 @@ def parse_skill(text: object, files: Mapping[str, object] | None = None) -> Skil
     if _bytes(front) > MAX_FRONT_MATTER_BYTES:
         msg = f"the front matter is larger than {MAX_FRONT_MATTER_BYTES} bytes"
         raise SkillFormatError(msg, "too_large")
-    _no_aliases(front)
+    _check_tokens(front)
     try:
         data = yaml.safe_load(front)
-    except (yaml.YAMLError, RecursionError) as err:
+        if not isinstance(data, Mapping):
+            msg = "the front matter must be a YAML map"
+            raise SkillFormatError(msg)  # noqa: TRY301 - one place for the faults
+        extra = _extra(data)
+    except SkillFormatError:
+        raise
+    except _YAML_FAULTS as err:
         msg = f"the front matter is not valid YAML: {err}"
         raise SkillFormatError(msg) from err
-    if not isinstance(data, Mapping):
-        msg = "the front matter must be a YAML map"
-        raise SkillFormatError(msg)
     name = check_name(data.get("name"))
     description = check_description(data.get("description"))
     if not body.strip():
         msg = f"{SKILL_FILE} has no instructions after the front matter"
         raise SkillFormatError(msg)
     checked = check_files(files or {}, base=_bytes(text))
-    return SkillDoc(name, description, body.strip("\n"), text, checked, _extra(data))
+    return SkillDoc(name, description, body.strip("\n"), text, checked, extra)
 
 
 def check_files(files: Mapping[str, object], *, base: int = 0) -> dict[str, str]:

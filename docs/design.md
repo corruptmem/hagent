@@ -3518,7 +3518,7 @@ Terms:
 **Format and limits.** The app keeps each skill in the Agent Skills format.
 It keeps text files only. `SKILL.md` has at most 64 KiB, and its front
 matter at most 8 KiB. A skill has at most 50 other files of at most
-256 KiB each, and at most 1 MiB in total. A front matter with YAML anchors
+256 KiB each, and at most 1 MiB in total. A path has at most 10 parts. A front matter with YAML anchors
 or aliases fails, because an alias can expand to a very large value. The
 app keeps `allowed-tools` as text and never uses it.
 
@@ -3545,7 +3545,7 @@ its sub-agents.
 |---|---|
 | `operator` | The operator wrote the text in the management UI or the API. |
 | `url` | An import from a URL: a `SKILL.md` file, a zip archive or a gzip-compressed tar archive. The pin is the SHA-256 hash of the download. |
-| `git` | An import from a Git repository: a URL, a ref (branch, tag or commit) and the folder of the skill. The pin is the commit SHA. |
+| `git` | An import from a Git repository, also from GitHub: a URL, a ref (branch, tag or commit) and the folder of the skill. The pin is the commit SHA. |
 | `agent` | An agent wrote it with `skill.write`. |
 
 **Imports.** Only the operator imports, into the shared library. An import
@@ -3590,6 +3590,93 @@ Core):
   and reads at most 20 MiB of file data into memory.
 - The import makes the temporary clone folder and removes it in a worker
   thread, not on the event loop (TASK-220).
+
+**The finder (TASK-230).** The operator finds a skill in Settings › Code ›
+Skills, reads it and installs it. The finder is one component of the UI
+(`SkillFinder`), so that another screen can use it. It installs into the
+shared library. There is no second store. The finder searches three places:
+
+- the library that the app ships (section 15 of `design-code-first.md`);
+- the shared skills;
+- GitHub. The app reads the repositories that set the topic
+  `agent-skills`: the 3 best ones for the words and the 5 with the most
+  stars. It looks for the words in the folder name of each skill. A pasted
+  GitHub URL names one repository, one ref and one folder.
+
+A skill from GitHub is hostile input. These rules apply:
+
+- A request goes only to `api.github.com` and `raw.githubusercontent.com`,
+  with HTTPS, also after a redirect. The other checks of an import apply
+  too. The app never fetches the pasted URL. It reads the owner, the
+  repository, the ref and the folder from it, and builds its own URL.
+- A request holds no token, no cookie and no data of the install. The user
+  agent is `hagent`. A search sends only the search words.
+- The app uses no Git process and no archive for GitHub. It reads the list
+  of the files of the commit, then each file. The list gives the type and
+  the size of each file, so the app checks the limits before a download:
+  at most 200 files in the folder, and the limits of the format for the
+  files that it keeps. It skips and reports a symbolic link, a submodule, an
+  unsafe path, a file above the limit and a binary file. A download stops at
+  the size that the list gives. Each file must have the blob ID (the Git
+  hash of the content) that the list gives.
+- A front matter can hold a value that the YAML parser cannot read, text
+  that is not valid Unicode, or thousands of brackets that keep the parser
+  busy. Each of them is an error of the skill (`invalid_skill`), never an
+  error of the app. A front matter has at most 20 levels.
+- A search has 20 seconds and a preview has 45 seconds. A slow or a broken
+  repository costs only its own skills: the finder shows the other ones and
+  a message.
+- GitHub gives only a part of the file list of a very large repository. The
+  app refuses such a repository, because a file of the skill can be missing.
+- The files are text in the database. The app writes no file of a skill to
+  its disk for an install, and runs none.
+- The operator sees the repository, the folder, the commit, the text of
+  `SKILL.md` and the text of each file before Install. The UI shows them as
+  plain text, and each character with no visible form as its code. Two
+  characters stay as they are: a space of another width, and the selector
+  of the colour form after a symbol. The harness
+  `ArtifactScanner` marks a file that looks like an attack on an agent. A
+  file with no mark is not safe for that reason.
+- A skill can set `disable-model-invocation`. No code agent can load it. The
+  preview says this, and an install is still possible.
+- GitHub shows a commit of a fork under the address of the first
+  repository. So the preview says when the URL names a commit: the owner
+  did not need to accept it.
+- An install names the commit and the content hash of the preview. The app
+  fetches this commit. Other content fails with `content_changed`. An
+  update works in the same way: first the preview of the new commit, then
+  the decision of the operator. The app never updates a skill by itself.
+  When the content is the same, the app has nothing to show: it saves the
+  new ref and the new commit.
+- The stored ref is a label: the text that the operator gave. The stored
+  commit is the fact. The app does not check that the ref named this commit.
+- A skill updates in the way of its import. An import of the kind `git` keeps
+  the Git command, also for a URL of GitHub. So an older import with an
+  empty path still finds the only `SKILL.md` in a subfolder. The note of the
+  first version holds the kind.
+- GitHub allows 10 searches each minute and 60 other API calls each hour
+  without an account. The app keeps the answers in memory: one hour for a
+  search, one minute for the commit of a branch. After a limit it sends no
+  request until the reset time. The finder shows the limit as a message
+  next to the skills that it found.
+
+**Names.** One name is one skill in the shared library. A second install of
+a name fails with `name_taken`, also from another repository. The operator
+deletes the first one or updates it. A shared skill cannot take the name of
+a skill that the app ships. This rule also holds for a new skill, an import
+and a promotion. When a later release ships a skill with the name of a
+shared skill, the shipped skill wins in a code agent.
+
+**Removal.** The app refuses to delete a shared skill that is in use
+(`skill_in_use`), and names the users. A user is a live agent with the skill
+in `skills`, in `library_skills` or in a handler, or an agent type that has
+the skill on for new agents. A delete with a force flag does not exist: it
+would change the behaviour of an agent with no version of its definition.
+
+**Only the operator installs.** The routes are part of the management API.
+No tool of an agent, no path of the machine channel and no page of a
+machine reaches them. An agent can select a skill that the operator
+installed. This is no install.
 
 **Tools.** The `skill` tool group (section 8) has `skill.list`,
 `skill.load` and `skill.write`. It is off by default. The scope is the

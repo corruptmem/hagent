@@ -660,6 +660,8 @@ describe("settings", () => {
       name,
       description: `About ${name}. Use it often.`,
       license: null,
+      id: null,
+      source: null,
     });
     const api = settingsApi((call) => {
       if (call.path === "/api/agents/library-skills")
@@ -681,8 +683,8 @@ describe("settings", () => {
     expect(notes).toBeChecked();
     expect(plans).not.toBeChecked();
     expect(screen.getByText("About writing-plans.")).toBeVisible();
-    // The finder is TASK-230: no search box yet.
-    expect(screen.queryByRole("searchbox")).toBeNull();
+    // Existing agents do not change, and the page says it (TASK-230).
+    expect(screen.getByText(/keeps its skills/)).toBeVisible();
     await userEvent.click(notes);
     await userEvent.click(plans);
     await userEvent.click(screen.getByRole("button", { name: "Save: Skills" }));

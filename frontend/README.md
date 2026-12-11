@@ -410,8 +410,11 @@ The pages of an agent type (TASK-231.5):
   has a lock and no remove button.
 - `JobModels.tsx` shows the job models as a table. The edit button opens
   the row in its place. Each row saves itself.
-- `Skills.tsx` shows the skills of the library with a switch for new
-  agents. The finder of TASK-230 goes above the list, in the same card.
+- `Skills.tsx` shows the finder of skills, then the skills of the library
+  and the installed skills with a switch for new agents. The finder is
+  `SkillFinder` (`src/components/skills/`), for each screen that installs
+  skills. It shows a skill with `SkillReview` before Install. The text of a
+  skill is hostile: show it with `visible` or `nameText`, never as Markdown.
 - `Knowledge.tsx` shows the search mode, the embedding model in use and the
   number of texts that wait for a vector, for one agent type
   (`GET api/knowledge/status?kind=<kind>`). Each agent type has its own

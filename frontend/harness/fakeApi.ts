@@ -3,7 +3,13 @@
 // logs each route that it does not know, so that a new screen shows up
 // as "[harness] no route" in the browser console.
 
-import { CACHE_LIFETIMES, LIBRARY_SKILLS } from "./seed/cache";
+import {
+  CACHE_LIFETIMES,
+  LIBRARY_SKILLS,
+  SKILL_PREVIEW,
+  SKILL_SEARCH,
+  SKILL_SEARCH_LIMITED,
+} from "./seed/cache";
 import defaults from "../src/test/fixtures/defaults.json";
 import harnessFixture from "../src/test/fixtures/harnesses.json";
 import type { EmbeddingEstimate } from "../src/api/types";
@@ -497,6 +503,10 @@ const GET: Route[] = [
       }),
   ],
   [
+    /^api\/skills\/find$/,
+    (_m, q) => ok(q.get("q") === "limit" ? SKILL_SEARCH_LIMITED : SKILL_SEARCH),
+  ],
+  [
     /^api\/skills\/(\w+)$/,
     (m) => {
       const s = skillDetail(m[1] ?? "");
@@ -567,6 +577,8 @@ export function answer(method: string, url: URL, base: string): Reply {
   // A new embedding model asks for a confirmation of its cost.
   if (method === "PUT" && path.startsWith("api/knowledge/settings/"))
     return REINDEX_CONFIRM;
+  if (method === "POST" && path === "api/skills/import")
+    return ok(SKILL_PREVIEW);
   if (method !== "GET") {
     // Writes do nothing. The harness only takes screenshots.
     return ok({});
