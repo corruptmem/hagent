@@ -329,12 +329,15 @@ export const machineChatApi = {
     state: "waiting" | "ended",
     limit: number,
     before?: string,
+    signal?: AbortSignal,
   ) =>
     request<MachineInboxPage>(
       "GET",
       `${base(agentId)}/machine/inbox?state=${state}&limit=${String(limit)}${
         before ? `&before=${encodeURIComponent(before)}` : ""
       }`,
+      undefined,
+      signal,
     ),
   /** Remove a waiting item: the agent never gets it. */
   removeItem: (agentId: string, itemId: string) =>
@@ -347,6 +350,7 @@ export const machineChatApi = {
     filters: TurnFilters,
     limit: number,
     before?: string,
+    signal?: AbortSignal,
   ) => {
     const query = new URLSearchParams({ limit: String(limit) });
     for (const [key, value] of Object.entries({ ...filters, before }))
@@ -354,8 +358,17 @@ export const machineChatApi = {
     return request<MachineTurnPage>(
       "GET",
       `${base(agentId)}/machine/turns?${query.toString()}`,
+      undefined,
+      signal,
     );
   },
+  turn: (agentId: string, traceId: string, signal?: AbortSignal) =>
+    request<MachineTurnRow>(
+      "GET",
+      `${base(agentId)}/machine/turns/${encodeURIComponent(traceId)}`,
+      undefined,
+      signal,
+    ),
   answer: (agentId: string, messageId: string, choice: string) =>
     request<MachineMessageEntry>(
       "POST",
@@ -414,6 +427,8 @@ export const machineChatKeys = {
     ["machine-chat", agentId, "inbox", state] as const,
   turns: (agentId: string, filters: TurnFilters) =>
     ["machine-chat", agentId, "turns", filters] as const,
+  turn: (agentId: string, traceId: string) =>
+    ["machine-chat", agentId, "turn", traceId] as const,
   grant: (agentId: string, requestId: string, subset: string) =>
     ["machine-chat", agentId, "grant", requestId, subset] as const,
 };

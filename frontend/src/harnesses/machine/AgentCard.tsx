@@ -37,6 +37,7 @@ export function AgentCard({
   critical = false,
   aside,
   name,
+  row,
   children,
 }: {
   kind: keyof typeof KINDS;
@@ -47,6 +48,8 @@ export function AgentCard({
   aside?: ReactNode;
   /** The accessible name, for a list of cards. The kind by default. */
   name?: string;
+  /** The ID of the row, for a list of cards (`rowFocus.ts`). */
+  row?: string;
   children: ReactNode;
 }) {
   const { label, icon, tone } = KINDS[kind];
@@ -56,6 +59,8 @@ export function AgentCard({
     <section
       className={`agent-card ${red ? "critical" : tone}`}
       aria-label={name ?? label}
+      data-row={row}
+      tabIndex={row === undefined ? undefined : -1}
       // In the pins panel the operator looks at it already.
       role={red && pinned && !inPins ? "alert" : undefined}
     >

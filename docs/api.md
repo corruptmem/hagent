@@ -3387,6 +3387,11 @@ user, or null). The row stays as the record.
 
 - Only a `queued` item of the kind `message`, `trigger`, `peer` or
   `invocation` can go. `design-machine.md` section 18.9 gives the reason.
+- Before its first lease, the agent cannot read the item on any route of the
+  channel. After it, the item cannot go.
+- A `message` that closed a question cannot go. Its `data` has
+  `answers_question`, the ID of the question. A pin reply with `"unpin": true`
+  on an open question makes such a message.
 - The invocation of a `message`, `trigger` or `peer` ends as `cancelled` with
   the error code `inbox_removed`. An `invocation` ends with the fallback result
   of its definition.
@@ -3394,7 +3399,7 @@ user, or null). The row stays as the record.
 
 Only the management API has this route. The channel of the agent has none.
 
-Errors: 404 `not_found`; 409 `not_removable` (the agent needs this kind); 409
+Errors: 404 `not_found`; 409 `not_removable` (the agent needs this item); 409
 `conflict` (the agent has the item already, or the item ended).
 
 ##### Problems of a machine agent
@@ -3571,7 +3576,8 @@ Returns one page of the turns, newest first.
   `trigger` (triggers and invocations with another cause than a
   schedule), `schedule`, or `error` (the item failed or expired, or a
   model call, an HA call or a span has an error). Without it: each turn.
-- `q`: at most 200 characters. It finds the trace ID, or a part of one of
+- `q`: at most 200 characters and no control character (else 400
+  `invalid_query`). The case of ASCII letters does not matter. It finds the trace ID, or a part of one of
   these texts: the cause, the item text and the trigger data, the agent
   messages, the HA calls (tool, request, reason and error), the model calls
   (model and error), and the spans (the name, and the status message of a span

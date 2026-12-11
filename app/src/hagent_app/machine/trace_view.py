@@ -227,30 +227,48 @@ _TYPES = {
 # status text of the spans with an error. Not the attributes of the spans: they
 # can hold 256 MiB.
 _SEARCHED = (
-    "i.cause_text LIKE ? ESCAPE '\\'",
-    "json_extract(i.data, '$.text') LIKE ? ESCAPE '\\'",
-    "json_extract(i.data, '$.choice.label') LIKE ? ESCAPE '\\'",
-    "json_extract(i.data, '$.trigger') LIKE ? ESCAPE '\\'",
-    "json_extract(i.data, '$.data') LIKE ? ESCAPE '\\'",
+    "i.cause_text LIKE :text ESCAPE '\\'",
+    "json_extract(i.data, '$.text') LIKE :text ESCAPE '\\'",
+    "json_extract(i.data, '$.choice.label') LIKE :text ESCAPE '\\'",
+    "json_extract(i.data, '$.trigger') LIKE :json ESCAPE '\\'",
+    "json_extract(i.data, '$.data') LIKE :json ESCAPE '\\'",
     "EXISTS (SELECT 1 FROM machine_messages m JOIN code_chat_posts c"
     " ON c.id = m.id WHERE m.agent_id = t.agent_id AND m.trace_id = t.trace_id"
-    " AND (c.text LIKE ? ESCAPE '\\' OR m.title LIKE ? ESCAPE '\\'))",
+    " AND (c.text LIKE :text ESCAPE '\\' OR m.title LIKE :text ESCAPE '\\'))",
     # The index of the spans holds the name. A status text is for an error, so
     # the search reads only the rows of those spans: a span row is large.
     "EXISTS (SELECT 1 FROM machine_spans s INDEXED BY machine_spans_search"
-    " WHERE s.trace = t.id AND s.name LIKE ? ESCAPE '\\')",
+    " WHERE s.trace = t.id AND s.name LIKE :text ESCAPE '\\')",
     "EXISTS (SELECT 1 FROM machine_spans s WHERE s.trace = t.id"
-    " AND s.status = 'error' AND s.status_message LIKE ? ESCAPE '\\')",
+    " AND s.status = 'error' AND s.status_message LIKE :text ESCAPE '\\')",
     "EXISTS (SELECT 1 FROM tool_audit a WHERE a.agent_id = t.agent_id"
-    " AND a.trace_id = t.trace_id AND (a.tool LIKE ? ESCAPE '\\'"
-    " OR a.request LIKE ? ESCAPE '\\' OR a.reason LIKE ? ESCAPE '\\'"
-    " OR a.error LIKE ? ESCAPE '\\'))",
+    " AND a.trace_id = t.trace_id AND (a.tool LIKE :text ESCAPE '\\'"
+    " OR a.request LIKE :ascii ESCAPE '\\' OR a.reason LIKE :text ESCAPE '\\'"
+    " OR a.error LIKE :text ESCAPE '\\'))",
     "EXISTS (SELECT 1 FROM provider_calls p WHERE p.agent_id = t.agent_id"
-    " AND p.trace_id = t.trace_id AND (p.model LIKE ? ESCAPE '\\'"
-    " OR p.error LIKE ? ESCAPE '\\'))",
+    " AND p.trace_id = t.trace_id AND (p.model LIKE :text ESCAPE '\\'"
+    " OR p.error LIKE :text ESCAPE '\\'))",
 )
-_SEARCH = f"(t.trace_id = ? OR {' OR '.join(_SEARCHED)})"
-_SEARCH_TEXTS = _SEARCH.count("LIKE ?")
+_SEARCH = f"(t.trace_id = :trace OR {' OR '.join(_SEARCHED)})"
+
+
+def _pattern(text: str) -> str:
+    """The ``LIKE`` pattern of a text: each character stands for itself."""
+    for char in "\\%_":
+        text = text.replace(char, f"\\{char}")
+    return f"%{text}%"
+
+
+def _search_values(query: str) -> dict[str, str]:
+    """The values of ``_SEARCH``. A column of JSON text holds ``"`` as
+    ``\\"``, and the audit log also holds ``ö`` as ``\\u00f6``: the search
+    writes the query in the same way."""
+    return {
+        "trace": query.lower(),
+        "text": _pattern(query),
+        "json": _pattern(json.dumps(query, ensure_ascii=False)[1:-1]),
+        "ascii": _pattern(json.dumps(query)[1:-1]),
+    }
 
 
 @dataclass(frozen=True, slots=True)
@@ -264,44 +282,44 @@ class TurnFilter:
     until: str | None = None
     before: tuple[str, int] | None = None
     limit: int = 50
+    # The turns that one call reads, at most ``SCAN_TURNS``.
+    scan: int | None = None
 
 
 def list_turns(
     conn: sqlite3.Connection, agent_id: str, filters: TurnFilter
 ) -> dict[str, Any]:
     """One page of the turns of the agent, newest first. One call reads at
-    most ``SCAN_TURNS`` turns: a search with few matches would hold the
+    most ``filters.scan`` turns: a search with few matches would hold the
     database thread for long. ``next_cursor`` is then the last turn that the
     call read, and the page is not full. A caller goes on from it."""
-    scope, values = ["agent_id = ?"], [agent_id]
-    bounds: list[Any] = [*values]
+    scope = ["agent_id = :agent"]
+    values: dict[str, Any] = {"agent": agent_id, "scan": filters.scan or SCAN_TURNS}
     if filters.since is not None:
-        scope.append("first_at >= ?")
-        bounds.append(filters.since)
+        scope.append("first_at >= :since")
+        values["since"] = filters.since
     if filters.until is not None:
-        scope.append("first_at < ?")
-        bounds.append(filters.until)
+        scope.append("first_at < :until")
+        values["until"] = filters.until
     if filters.before is not None:
-        scope.append("(first_at, id) < (?, ?)")
-        bounds += filters.before
+        scope.append("(first_at, id) < (:at, :row)")
+        values["at"], values["row"] = filters.before
     read = (
         f"FROM machine_traces WHERE {' AND '.join(scope)}"
-        " ORDER BY first_at DESC, id DESC LIMIT ?"
+        " ORDER BY first_at DESC, id DESC LIMIT"
     )
-    where, args = ["1 = 1"], list[Any]()
+    where = ["1 = 1"]
     if filters.type is not None:
         where.append(_TYPES[filters.type])
     if filters.query:
-        text = filters.query
-        for char in "\\%_":
-            text = text.replace(char, f"\\{char}")
         where.append(_SEARCH)
-        args += [filters.query.lower(), *([f"%{text}%"] * _SEARCH_TEXTS)]
+        values |= _search_values(filters.query)
     rows = conn.execute(
-        f"SELECT t.* FROM (SELECT * {read}) t LEFT JOIN machine_inbox i"  # noqa: S608 - fixed clauses
+        f"SELECT t.* FROM (SELECT * {read} :scan) t LEFT JOIN machine_inbox i"  # noqa: S608 - fixed clauses
         " ON i.id = t.item_id AND i.agent_id = t.agent_id"
-        f" WHERE {' AND '.join(where)} ORDER BY t.first_at DESC, t.id DESC LIMIT ?",
-        (*bounds, SCAN_TURNS, *args, filters.limit + 1),
+        f" WHERE {' AND '.join(where)} ORDER BY t.first_at DESC, t.id DESC"
+        " LIMIT :limit",
+        values | {"limit": filters.limit + 1},
     ).fetchall()
     last: sqlite3.Row | None
     if len(rows) > filters.limit:
@@ -309,8 +327,7 @@ def list_turns(
         last = rows[-1]
     else:
         last = conn.execute(
-            f"SELECT first_at, id {read} OFFSET ?",
-            (*bounds, 1, SCAN_TURNS - 1),
+            f"SELECT first_at, id {read} 1 OFFSET :scan - 1", values
         ).fetchone()
     records = records_of(conn, agent_id, [r["trace_id"] for r in rows])
     cursor = None

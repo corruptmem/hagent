@@ -16,6 +16,7 @@ import { agentPinsQuery, pinKeys, pinsApi, type Pin } from "../../../api/pins";
 import { formatDate } from "../../../components/dateTime";
 import { ErrorMessage } from "../../../components/ErrorMessage";
 import { CommandText } from "../../../components/Markdown";
+import { nameText } from "../../../components/plainText";
 import { EmptyState, Loading } from "../../../components/ui";
 import { PIN_TEXT } from "../../../help";
 import { chatTime, localDay } from "../../../screens/inspect/format";
@@ -23,6 +24,7 @@ import { AgentCard } from "../AgentCard";
 import { QuestionCard } from "../QuestionCard";
 import { RequestCard } from "../RequestCard";
 import { MachineNavContext, useMachineNav } from "../nav";
+import { useRowFocus } from "../rowFocus";
 import type { PanelProps } from "./registry";
 
 const PREVIOUS_SHOWN = 10;
@@ -100,9 +102,28 @@ export default function PinsPanel({ agentId }: PanelProps) {
   // waits for the decision.
   const rest = (requests.data ?? []).filter((r) => !pinned.has(r.message_id));
   const error = pins.error ?? requests.error ?? history.error;
+
+  // Say which cards went away: by "Unpin", by an answer or by the agent.
+  const cards = new Map<string, string>([
+    ...open.map((p) => [p.message_id, p.title] as const),
+    ...(requests.data ?? []).map((r) => [r.message_id, r.reason] as const),
+  ]);
+  const ids = [...cards.keys()].join(" ");
+  const [before, setBefore] = useState({ ids, cards });
+  const [said, setSaid] = useState("");
+  if (before.ids !== ids) {
+    setBefore({ ids, cards });
+    const gone = [...before.cards].filter(([id]) => !cards.has(id));
+    if (gone.length > 0)
+      setSaid(`Closed: ${gone.map(([, t]) => nameText(t)).join(", ")}`);
+  }
+  const rows = useRowFocus<HTMLDivElement>();
   return (
     <MachineNavContext value={{ ...nav, inPins: true }}>
-      <div className="machine-pins">
+      <p className="visually-hidden" role="status">
+        {said}
+      </p>
+      <div className="machine-pins" {...rows}>
         <ErrorMessage error={error} />
         {pins.isPending || requests.isPending ? (
           <Loading />
@@ -127,7 +148,7 @@ export default function PinsPanel({ agentId }: PanelProps) {
           <ul className="machine-rows" aria-label="Previous pins">
             {(all ? closed : closed.slice(0, PREVIOUS_SHOWN)).map((pin) => (
               <li key={pin.id} className="machine-pin-ended">
-                <span title={pin.title}>{pin.title}</span>
+                <span title={nameText(pin.title)}>{nameText(pin.title)}</span>
                 <span className="meta">{endOf(pin)}</span>
               </li>
             ))}
@@ -174,9 +195,10 @@ function PinCard({
     },
   });
   const question = pin ? questionOf(pin) : null;
+  const row = request?.message_id ?? pin?.message_id ?? "";
   if (opened && (request || question))
     return (
-      <div className="machine-pin-open">
+      <div className="machine-pin-open" data-row={row} tabIndex={-1}>
         {request ? (
           <RequestCard agentId={agentId} request={request} />
         ) : question ? (
@@ -195,7 +217,7 @@ function PinCard({
     );
   const at = pin?.pinned_at ?? request?.created_at ?? "";
   // The title of the pin of a request is a count. Its reason says more.
-  const title = request?.reason ?? pin?.title ?? "";
+  const title = nameText(request?.reason ?? pin?.title ?? "", 400);
   const action = request ? "Review" : question ? "Answer" : "Show in chat";
   return (
     <AgentCard
@@ -212,6 +234,7 @@ function PinCard({
       critical={pin?.critical ?? false}
       aside={<time dateTime={at}>{chatTime(at)}</time>}
       name={title}
+      row={row}
     >
       <div className="agent-card-main">
         <p className="agent-card-title">
@@ -223,6 +246,7 @@ function PinCard({
         {request || question || pin?.message ? (
           <button
             type="button"
+            data-focus=""
             onClick={() => {
               if (request || question) setOpened(true);
               else if (pin) nav.showMessage(pin.message_id);

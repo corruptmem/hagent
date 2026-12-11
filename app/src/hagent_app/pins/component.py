@@ -474,6 +474,10 @@ class PinsComponent:
             # The time of the pinned message, for the reply line (TASK-161).
             "at": message.get("at"),
         }
+        if unpin and found["kind"] == "question" and found["state"] == "open":
+            # The reply closes this question of a machine agent, so the
+            # operator cannot remove it from the inbox (TASK-210.26).
+            reply_to["answers_question"] = found["message_id"]
         # ``choice``: the model choice of the reply (TASK-161).
         sent = await self._chat.send(agent_id, text, reply_to=reply_to, choice=choice)
         now = _now()

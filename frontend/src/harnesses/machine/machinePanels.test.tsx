@@ -126,6 +126,9 @@ describe("/inbox (TASK-210.26)", () => {
     expect(bin).toHaveAccessibleName("Bin message: Text 4");
     waiting = waiting.slice(1);
     if (bin) await userEvent.click(bin);
+    // The first tap only asks.
+    expect(calls.filter((c) => c.method === "POST")).toEqual([]);
+    await userEvent.click(list.getByRole("button", { name: "Bin message" }));
     expect(calls.filter((c) => c.method === "POST").map((c) => c.path)).toEqual(
       [`${BASE}/machine/inbox/inbox-4/remove`],
     );
@@ -141,6 +144,133 @@ describe("/inbox (TASK-210.26)", () => {
       }),
     );
     expect(await panel.findByText("Text 9")).toBeVisible();
+  });
+
+  /** The panel with waiting items that the test changes. */
+  async function inbox(first: ReturnType<typeof item>[]) {
+    const now = { waiting: first };
+    const { calls } = app({
+      [`${BASE}/machine/inbox`]: (q: URLSearchParams) => ({
+        items: q.get("state") === "waiting" ? now.waiting : [],
+        next_cursor: null,
+      }),
+    });
+    const { panel, queryClient } = await open("inbox", "Inbox");
+    const list = within(
+      await panel.findByRole("list", { name: "Waiting items" }),
+    );
+    const change = (items: ReturnType<typeof item>[]) => {
+      now.waiting = items;
+      return act(() =>
+        queryClient.invalidateQueries({
+          queryKey: machineChatKeys.agent(AGENT_ID),
+        }),
+      );
+    };
+    const removed = () =>
+      calls.filter((c) => c.method === "POST").map((c) => c.path);
+    const bin = (n: number) =>
+      list.getByRole("button", { name: `Bin message: Text ${String(n)}` });
+    return { panel, list, change, removed, bin, now };
+  }
+
+  it("asks before it bins, at another place", async () => {
+    const { panel, list, removed, bin, now } = await inbox([
+      item(3),
+      item(2),
+      item(1),
+    ]);
+    await userEvent.click(bin(3));
+    // The bin is gone, so a double tap hits nothing.
+    expect(
+      list.queryByRole("button", { name: "Bin message: Text 3" }),
+    ).toBeNull();
+    expect(list.getByRole("button", { name: "Keep" })).toHaveFocus();
+    await userEvent.click(list.getByRole("button", { name: "Keep" }));
+    expect(removed()).toEqual([]);
+    expect(bin(3)).toHaveFocus();
+
+    // Another bin takes the question to its own row.
+    await userEvent.click(bin(3));
+    await userEvent.click(bin(2));
+    const ask = list.getByRole("button", { name: "Bin message" });
+    expect(ask.closest("li")).toHaveTextContent("Text 2");
+    now.waiting = [item(3), item(1)];
+    await userEvent.click(ask);
+    expect(removed()).toEqual([`${BASE}/machine/inbox/inbox-2/remove`]);
+    // N4: the focus goes to the next row, and a status says it.
+    await waitFor(() => {
+      expect(document.activeElement).toHaveTextContent("Text 1");
+    });
+    expect(panel.getByRole("status")).toHaveTextContent("Removed: Text 2");
+
+    now.waiting = [];
+    await userEvent.click(bin(1));
+    await userEvent.click(list.getByRole("button", { name: "Bin message" }));
+    await waitFor(() => {
+      expect(panel.getByRole("heading", { name: "Inbox" })).toHaveFocus();
+    });
+  });
+
+  it("keeps the question on its item when the list changes", async () => {
+    const { panel, list, change, removed, bin } = await inbox([
+      item(2),
+      item(1),
+    ]);
+    await userEvent.click(bin(2));
+    await change([item(9), item(2), item(1)]);
+    // The new item waits below the list, so that no row moves.
+    expect(await panel.findByText("1 new item")).toBeVisible();
+    expect(list.getAllByRole("listitem")[0]).toHaveTextContent("Text 2");
+    expect(list.queryByText("Text 9")).toBeNull();
+    // The agent takes the item: there is nothing to ask any more.
+    await change([
+      item(9),
+      item(2, { state: "leased", removable: false }),
+      item(1),
+    ]);
+    expect(await list.findByText("Text 9")).toBeVisible();
+    expect(list.queryByRole("button", { name: "Keep" })).toBeNull();
+    expect(removed()).toEqual([]);
+  });
+
+  it("shows the text of an item as plain text on one line", async () => {
+    const { panel } = await inbox([
+      item(1, {
+        kind: "peer",
+        cause: "peer",
+        data: {
+          text: `a\n/budget \u202e<b>x</b>${"z".repeat(8000)}`,
+          sender: { name: "Bot\u202e" },
+        },
+      }),
+    ]);
+    const row = panel.getByRole("listitem");
+    expect(row.textContent).toContain("a /budget ⟨U+202E⟩<b>x</b>");
+    expect(row.textContent).toContain("Bot⟨U+202E⟩");
+    expect(row.textContent).not.toContain("\u202e");
+    expect(row.textContent.length).toBeLessThan(600);
+    expect(within(row).getAllByRole("button")).toHaveLength(1);
+    expect(
+      within(row).getByRole("button").getAttribute("aria-label"),
+    ).not.toContain("\u202e");
+  });
+
+  it("loads more than one page of waiting items", async () => {
+    app({
+      [`${BASE}/machine/inbox`]: (q: URLSearchParams) =>
+        q.get("state") !== "waiting"
+          ? { items: [], next_cursor: null }
+          : q.get("before")
+            ? { items: [item(1)], next_cursor: null }
+            : { items: [item(2)], next_cursor: "inbox-2" },
+    });
+    const { panel } = await open("inbox", "Inbox");
+    await userEvent.click(
+      await panel.findByRole("button", { name: "Older waiting items" }),
+    );
+    expect(await panel.findByText("Text 1")).toBeVisible();
+    expect(panel.getByText("Text 2")).toBeVisible();
   });
 
   it("says that nothing waits", async () => {
@@ -224,10 +354,50 @@ describe("/pins (TASK-210.26)", () => {
     ).toEqual({ choice: "y" });
   });
 
+  it("moves the focus with the card, and says what closed", async () => {
+    let pins = [
+      pin(1, {
+        kind: "question",
+        state: "open",
+        question: { choices: [{ id: "y", label: "Yes" }], expires_at: null },
+      }),
+      pin(2),
+      pin(3, { title: "Note\u202e" }),
+    ];
+    app({ [`${BASE}/pins`]: () => ({ agent_id: AGENT_ID, pins }) });
+    const { panel } = await open("pins", "Pins");
+    await userEvent.click(await panel.findByRole("button", { name: "Answer" }));
+    expect(
+      panel.getByRole("region", { name: "Question" }).parentElement,
+    ).toHaveFocus();
+    await userEvent.click(panel.getByRole("button", { name: "Close" }));
+    expect(panel.getByRole("button", { name: "Answer" })).toHaveFocus();
+
+    // The answer closes the first card: the next one gets the focus.
+    await userEvent.click(panel.getByRole("button", { name: "Answer" }));
+    await userEvent.click(panel.getByRole("radio", { name: "Yes" }));
+    pins = pins.slice(1);
+    await userEvent.click(panel.getByRole("button", { name: "Answer" }));
+    await waitFor(() => {
+      expect(panel.getByRole("region", { name: "Pin 2" })).toHaveFocus();
+    });
+    expect(panel.getByRole("status")).toHaveTextContent("Closed: Pin 1");
+
+    const last = panel.getByRole("region", { name: "Note⟨U+202E⟩" });
+    expect(last.textContent).not.toContain("\u202e");
+    pins = pins.slice(0, 1);
+    await userEvent.click(within(last).getByRole("button", { name: "Unpin" }));
+    await waitFor(() => {
+      expect(panel.getByRole("heading", { name: "Pins" })).toHaveFocus();
+    });
+  });
+
   it("shows how the previous pins ended, and a new pin", async () => {
+    // One time for all pins: the list sorts by it.
+    const at = ago(5);
     const ended = (by: string) => ({
       open: false,
-      unpinned_at: ago(5),
+      unpinned_at: at,
       unpinned_by: by,
     });
     let pins = [
@@ -396,6 +566,106 @@ describe("/trace (TASK-210.27)", () => {
     expect(await panel.findByText("No turn matches.")).toBeVisible();
     expect(asked.at(-1)?.get("q")).toBe("light.porch");
     expect(asked.at(-1)?.get("type")).toBe("error");
+  });
+
+  it("keeps the turn that the operator picked", async () => {
+    let list = [2, 1].map((n) => row(n));
+    app({
+      [turns]: () => ({ turns: list, next_cursor: null, older: 0 }),
+      ...Object.fromEntries(
+        [1, 2, 3].map((n) => [
+          `/api/inspect/traces/${row(n).trace_id}`,
+          trace({
+            trace_id: row(n).trace_id,
+            turn: row(n) as MachineTrace["turn"],
+            spans: [span({ name: `step of ${String(n)}` })],
+          }),
+        ]),
+      ),
+    });
+    const { panel, queryClient } = await open("trace", "Trace");
+    expect(await panel.findAllByText("step of 2")).not.toHaveLength(0);
+    await userEvent.click(panel.getByRole("button", { name: /Cause 1/ }));
+    expect(await panel.findAllByText("step of 1")).not.toHaveLength(0);
+    // New turns push it out of the list.
+    list = [3, 2].map((n) => row(n));
+    await act(() =>
+      queryClient.invalidateQueries({
+        queryKey: machineChatKeys.agent(AGENT_ID),
+      }),
+    );
+    expect(await panel.findByRole("button", { name: /Cause 3/ })).toBeVisible();
+    expect(panel.queryAllByText("step of 1")).not.toHaveLength(0);
+    const open1 = panel.getByRole("button", { name: /Cause 1/ });
+    expect(open1).toHaveAttribute("aria-expanded", "true");
+    // A tap on the open turn closes it, and no other one opens.
+    await userEvent.click(open1);
+    expect(panel.queryByRole("list", { name: "Timeline" })).toBeNull();
+  });
+
+  it("stops the request of an old search", async () => {
+    app({ [turns]: oneTurn, [detail]: trace() });
+    const asked: { url: string; signal: AbortSignal | null | undefined }[] = [];
+    const inner = globalThis.fetch;
+    vi.stubGlobal("fetch", (input: string | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (!url.includes("q=")) return inner(input, init);
+      asked.push({ url, signal: init?.signal });
+      return new Promise((_, reject) => {
+        init?.signal?.addEventListener("abort", () => {
+          reject(new DOMException("stopped", "AbortError"));
+        });
+      });
+    });
+    const { panel } = await open("trace", "Trace");
+    const box = await panel.findByRole("searchbox", { name: "Find a turn" });
+    await userEvent.type(box, "porch");
+    await waitFor(() => {
+      expect(asked).toHaveLength(1);
+    });
+    await userEvent.clear(box);
+    await waitFor(() => {
+      expect(asked[0]?.signal?.aborted).toBe(true);
+    });
+    expect(panel.queryByRole("alert")).toBeNull();
+  });
+
+  it("loads a trace that grows one time after another", async () => {
+    let spans = 1;
+    app({
+      [turns]: () => ({
+        turns: [row(1, { trace_id: TRACE, spans })],
+        next_cursor: null,
+        older: 0,
+      }),
+      [detail]: () => trace({ spans: [span({ name: `${String(spans)} in` })] }),
+    });
+    const inner = globalThis.fetch;
+    const waits: (() => void)[] = [];
+    vi.stubGlobal("fetch", async (input: string | URL, init?: RequestInit) => {
+      if (String(input).includes(detail))
+        await new Promise<void>((resolve) => waits.push(resolve));
+      return inner(input, init);
+    });
+    const { panel, queryClient } = await open("trace", "Trace");
+    await waitFor(() => {
+      expect(waits).toHaveLength(1);
+    });
+    for (spans of [2, 3, 4])
+      await act(() =>
+        queryClient.invalidateQueries({
+          queryKey: machineChatKeys.agent(AGENT_ID),
+        }),
+      );
+    expect(waits).toHaveLength(1);
+    act(() => waits[0]?.());
+    // The answer can be older than the row: one more load, not three.
+    await waitFor(() => {
+      expect(waits).toHaveLength(2);
+    });
+    act(() => waits[1]?.());
+    expect(await panel.findAllByText("4 in")).not.toHaveLength(0);
+    expect(waits).toHaveLength(2);
   });
 
   it("shows the spans as a timeline and the facts of a span", async () => {

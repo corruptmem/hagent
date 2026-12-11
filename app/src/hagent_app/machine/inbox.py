@@ -13,6 +13,10 @@ Terms:
   restart. An item whose lease ended comes back at the next read, with
   ``attempt`` plus 1.
 - **Waiting item**: an item in the state ``queued`` or ``leased``.
+- **Seen item**: an item that a read gave to the agent at least one time
+  (``Item.seen``). Only a seen item exists for the agent, and only an item
+  that is not seen can go away (TASK-210.26). Each path of the channel uses
+  this one fact.
 - **End**: the change of an item into ``acked``, ``expired`` or
   ``failed``. ``wait_end`` gives the end to the invocation of the item.
 
@@ -74,11 +78,10 @@ DROPPABLE = frozenset({"trigger", "peer"})
 REMOVABLE = frozenset({"message", "trigger", "peer", "invocation"})
 # The value of ``data.ended_by`` of a removed item.
 REMOVED = "operator"
-# The SQL test of ``Item.removed`` for a row of ``machine_inbox``.
-NOT_REMOVED = (
-    "NOT (state = 'expired'"
-    f" AND COALESCE(json_extract(data, '$.ended_by'), '') = '{REMOVED}')"
-)
+# The SQL test of ``Item.seen`` for a row of ``machine_inbox``.
+SEEN = "attempt > 0"
+# The field of ``data`` of a message that closed a question: the question.
+ANSWERS = "answers_question"
 
 type Publish = Callable[[str, str], None]
 
@@ -153,10 +156,29 @@ class Item:
         return self.state == "expired" and self.data.get("ended_by") == REMOVED
 
     @property
+    def seen(self) -> bool:
+        """True when the agent got the item at least one time. Only the lease
+        of a read counts ``attempt``, so this stays true for ever. An item
+        that is not seen does not exist for the agent."""
+        return self.attempt > 0
+
+    @property
+    def keep_reason(self) -> tuple[str, str] | None:
+        """Why the operator cannot remove the item: an error code and a
+        text, or ``None``."""
+        if self.kind not in REMOVABLE or self.data.get(ANSWERS) is not None:
+            msg = "the agent needs this item: the app cannot send it again"
+            return "not_removable", msg
+        if self.seen:
+            return "conflict", "the agent has this item already"
+        if self.state != "queued":
+            return "conflict", f"the item is {self.state}"
+        return None
+
+    @property
     def removable(self) -> bool:
-        """True when the operator can remove the item now. The agent has a
-        leased item already, also after the end of its lease."""
-        return self.state == "queued" and self.kind in REMOVABLE
+        """True when the operator can remove the item now."""
+        return self.keep_reason is None
 
     def to_json(self) -> dict[str, Any]:
         """The item object of section 5.7.6."""
@@ -316,10 +338,9 @@ def get_item(conn: sqlite3.Connection, agent_id: str, ident: str) -> Item | None
 
 
 def item_for_agent(conn: sqlite3.Connection, agent_id: str, ident: str) -> Item | None:
-    """``get_item`` for a call of the agent. The agent never gets a removed
-    item, so for the agent it does not exist."""
+    """``get_item`` for a call of the agent: only a seen item exists."""
     item = get_item(conn, agent_id, ident)
-    return None if item is None or item.removed else item
+    return item if item is not None and item.seen else None
 
 
 def list_items(
@@ -649,7 +670,7 @@ class Inbox:
 
         - An item that is acked already is in ``acked`` again.
         - A ``failed`` or ``expired`` item is refused with ``conflict``. An
-          item that the operator removed is in ``not_found``.
+          item that the agent never got is in ``not_found``.
         - An open ``invocation`` item is refused with ``bad_request``: the
           agent posts its result (``POST /inbox/<id>/result``).
 
@@ -663,9 +684,8 @@ class Inbox:
                 refused: list[Refused] = []
                 changed: list[Item] = []
                 for raw in ids:
-                    row_id = parse_item_id(raw)
-                    item = None if row_id is None else _get(conn, agent_id, row_id)
-                    if item is None or item.removed:
+                    item = item_for_agent(conn, agent_id, raw)
+                    if item is None:
                         missing.append(str(raw))
                         continue
                     if item.state in ("failed", "expired"):
@@ -793,8 +813,8 @@ class Inbox:
         """Remove an item that waits for the agent (TASK-210.26): end it as
         ``expired`` with ``data.ended_by`` ``operator``. The row stays as the
         record: ``data.ended_by_user`` holds the HA user and ``ended_at`` the
-        time. Raise ``InboxError``: ``not_found``, ``not_removable`` for a
-        kind that the agent needs, or ``conflict`` for an item that the agent
+        time. Raise ``InboxError``: ``not_found``, ``not_removable`` for an
+        item that the agent needs, or ``conflict`` for an item that the agent
         has already or that ended.
 
         The update and the lease of a read run on the one database thread.
@@ -807,16 +827,8 @@ class Inbox:
                 item = get_item(conn, agent_id, ident)
                 if item is None:
                     raise InboxError("not_found", f"no inbox item {ident!r}")
-                if item.kind not in REMOVABLE:
-                    msg = "the agent needs this item: the app cannot send it again"
-                    raise InboxError("not_removable", msg)
-                if item.state != "queued":
-                    msg = (
-                        "the agent has this item already"
-                        if item.state in {"leased", "acked"}
-                        else f"the item is {item.state}"
-                    )
-                    raise InboxError("conflict", msg)
+                if item.keep_reason is not None:
+                    raise InboxError(*item.keep_reason)
                 conn.execute(
                     "UPDATE machine_inbox SET state = 'expired', updated_at = ?,"
                     " ended_at = ?, data = json_set(data, '$.ended_by', ?,"

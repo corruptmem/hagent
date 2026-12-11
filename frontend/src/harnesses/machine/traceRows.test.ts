@@ -1,18 +1,12 @@
 /** TASK-210.27: the rows of the timeline from spans that can be anything. */
+import { nameText, visible } from "../../components/plainText";
 import { describe, expect, it } from "vitest";
 import type {
   MachineTrace,
   TraceRecord,
   TraceSpan,
 } from "../../api/machineTrace";
-import {
-  barOf,
-  nameText,
-  rangeOf,
-  rowsOf,
-  valueText,
-  visible,
-} from "./traceRows";
+import { barOf, rangeOf, rowsOf, valueText } from "./traceRows";
 
 const span = (id: string, more: Partial<TraceSpan> = {}): TraceSpan => ({
   span_id: id,

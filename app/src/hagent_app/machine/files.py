@@ -260,8 +260,8 @@ class Files:
         for_agent: bool = False,
     ) -> Stored:
         """A file of the agent. With ``item``, only a file that this inbox
-        item lists. ``for_agent`` is for a call of the agent: the file of a
-        message that the operator removed from the inbox does not exist.
+        item lists. ``for_agent`` is for a call of the agent: a file of the
+        operator exists only when the agent got the item of its message.
         Raise ``FileError`` ``not_found``."""
         ident = parse_file_id(file_ref)
         if ident is None:
@@ -280,11 +280,10 @@ class Files:
                 ids = {a.get("id") if isinstance(a, dict) else a for a in listed}
                 if file_ref not in ids:
                     return None
-            used = row["message_id"] or ""
             if (
                 for_agent
-                and used.startswith("inbox-")
-                and item_for_agent(conn, agent_id, used) is None
+                and row["origin"] == "operator"
+                and item_for_agent(conn, agent_id, row["message_id"]) is None
             ):
                 return None
             return file_json(row)

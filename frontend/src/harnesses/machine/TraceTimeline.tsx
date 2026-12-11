@@ -5,6 +5,7 @@
  */
 import { useState } from "react";
 import type { MachineTrace, TraceRecord } from "../../api/machineTrace";
+import { nameText, visible } from "../../components/plainText";
 import { ShowMore } from "../../components/ShowMore";
 import { LazyDetails } from "../../components/ui";
 import { formatDuration } from "../../screens/inspect/activity";
@@ -15,11 +16,9 @@ import {
 } from "../../screens/inspect/format";
 import {
   barOf,
-  nameText,
   rangeOf,
   rowsOf,
   valueText,
-  visible,
   type Category,
   type TraceRow,
 } from "./traceRows";

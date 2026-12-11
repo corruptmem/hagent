@@ -2,7 +2,8 @@
  * The turns of the agent and the timeline of one turn (TASK-210.27). The app
  * applies the search and the filters to all turns. The change events of the
  * chat reload the list; the trace of the open turn loads again only when the
- * row of its turn changes.
+ * row of its turn changes. A turn that the operator picked stays open until
+ * they pick another one or close it, also when it leaves the list.
  */
 import {
   keepPreviousData,
@@ -18,6 +19,7 @@ import {
 } from "../../../api/machineChat";
 import { getMachineTrace, machineTraceKey } from "../../../api/machineTrace";
 import { ErrorMessage } from "../../../components/ErrorMessage";
+import { nameText } from "../../../components/plainText";
 import { EmptyState, Icon, Loading } from "../../../components/ui";
 import { formatDuration } from "../../../screens/inspect/activity";
 import {
@@ -27,7 +29,6 @@ import {
 } from "../../../screens/inspect/format";
 import { TraceTimeline } from "../TraceTimeline";
 import { useMachineNav } from "../nav";
-import { nameText } from "../traceRows";
 import type { PanelProps } from "./registry";
 
 /** The first page is short: the timeline is below it. */
@@ -77,10 +78,11 @@ export default function TracePanel({ agentId }: PanelProps) {
   const [q, setQ] = useState("");
   const [type, setType] = useState<TurnFilters["type"]>("");
   const [day, setDay] = useState<Day>("today");
-  // The turn that the operator chose, for the turn that the chat opened.
+  // The choice of the operator after the turn that the chat opened. The ID
+  // is null when they closed the turn.
   const [picked, setPicked] = useState<{
     from: string | null;
-    id: string;
+    id: string | null;
   } | null>(null);
   const [auto, setAuto] = useState<string | null>(null);
 
@@ -102,10 +104,14 @@ export default function TracePanel({ agentId }: PanelProps) {
   };
   const list = useInfiniteQuery({
     queryKey: machineChatKeys.turns(agentId, filters),
-    queryFn: ({ pageParam }) =>
-      pageParam
-        ? machineChatApi.turns(agentId, filters, MORE, pageParam)
-        : machineChatApi.turns(agentId, filters, FIRST),
+    queryFn: ({ pageParam, signal }) =>
+      machineChatApi.turns(
+        agentId,
+        filters,
+        pageParam ? MORE : FIRST,
+        pageParam || undefined,
+        signal,
+      ),
     initialPageParam: "",
     getNextPageParam: (last) => last.next_cursor ?? undefined,
     placeholderData: keepPreviousData,
@@ -115,25 +121,49 @@ export default function TracePanel({ agentId }: PanelProps) {
 
   // The first turn opens by itself, and stays open when a new turn comes.
   const first = turns[0]?.trace_id ?? null;
-  const inList = (id: string | null) =>
-    id !== null && turns.some((t) => t.trace_id === id);
-  if (first !== null && !inList(auto)) setAuto(first);
-  const wanted = picked?.from === trace ? picked.id : trace;
-  const selected =
-    wanted !== null && (wanted === trace || inList(wanted)) ? wanted : auto;
-  const row = turns.find((t) => t.trace_id === selected) ?? null;
-
+  const chosen = picked?.from === trace ? picked : null;
+  if (first !== null && !turns.some((t) => t.trace_id === auto)) setAuto(first);
+  const selected = chosen ? chosen.id : (trace ?? auto);
+  const inList = turns.find((t) => t.trace_id === selected) ?? null;
+  // The open turn can be outside the list: the chat opened it, the filters
+  // hide it, or new turns pushed it out.
+  const single = useQuery({
+    queryKey: machineChatKeys.turn(agentId, selected ?? ""),
+    queryFn: ({ signal }) =>
+      machineChatApi.turn(agentId, selected ?? "", signal),
+    enabled: selected !== null && inList === null && !list.isPending,
+  });
+  const version = versionOf(inList ?? single.data ?? null);
   const detail = useQuery({
-    queryKey: machineTraceKey(agentId, selected ?? "", versionOf(row)),
-    queryFn: () => getMachineTrace(agentId, selected ?? ""),
-    enabled: selected !== null && !list.isPending,
-    // The old timeline stays while a newer one of the same turn loads.
-    placeholderData: (before) =>
-      before?.trace_id === selected ? before : undefined,
+    queryKey: machineTraceKey(agentId, selected ?? ""),
+    queryFn: async ({ signal }) => ({
+      version,
+      trace: await getMachineTrace(agentId, selected ?? "", signal),
+    }),
+    enabled:
+      selected !== null &&
+      !list.isPending &&
+      (version !== "" || single.isError),
     gcTime: 60_000,
   });
-  // The chat can open a turn that the filters hide.
-  const hidden = row === null && detail.data ? detail.data.turn : null;
+  // Load the trace again when its turn has new data, one load at a time. A
+  // load that failed waits for the next change.
+  const tried = useRef("");
+  const { refetch } = detail;
+  const stale =
+    version !== "" && !detail.isFetching && detail.data !== undefined
+      ? detail.data.version !== version
+      : false;
+  useEffect(() => {
+    const load = `${selected ?? ""} ${version}`;
+    if (!stale || tried.current === load) return;
+    tried.current = load;
+    void refetch();
+  }, [stale, selected, version, refetch]);
+  const hidden =
+    inList === null && selected !== null
+      ? (single.data ?? detail.data?.trace.turn ?? null)
+      : null;
   const shown = hidden ? [hidden, ...turns] : turns;
 
   const marked = useRef<HTMLButtonElement>(null);
@@ -210,8 +240,12 @@ export default function TracePanel({ agentId }: PanelProps) {
                 type="button"
                 ref={turn.trace_id === selected ? marked : undefined}
                 aria-current={turn.trace_id === selected ? "true" : undefined}
+                aria-expanded={turn.trace_id === selected}
                 onClick={() => {
-                  setPicked({ from: trace, id: turn.trace_id });
+                  setPicked({
+                    from: trace,
+                    id: turn.trace_id === selected ? null : turn.trace_id,
+                  });
                 }}
               >
                 <TurnRow turn={turn} />
@@ -243,7 +277,7 @@ export default function TracePanel({ agentId }: PanelProps) {
           <ErrorMessage error={detail.error} />
           {detail.isLoading ? <Loading /> : null}
           {detail.data ? (
-            <TraceTimeline key={selected} trace={detail.data} />
+            <TraceTimeline key={selected} trace={detail.data.trace} />
           ) : null}
         </>
       ) : null}

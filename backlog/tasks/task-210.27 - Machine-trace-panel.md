@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-10 02:50'
-updated_date: '2026-12-11 03:41'
+updated_date: '2026-12-11 04:39'
 labels:
   - machine
   - frontend
@@ -48,4 +48,6 @@ Build the /trace panel on the spans of TASK-210.18: a turn list with one search 
 Build: the turn filters run in the app in steps of 500 turns, at most 2 seconds for each request. With 10,000 turns a text search with no match takes 200 ms; the longest database call is 12 ms. No new index is necessary. Section 18.9 of docs/design-machine.md has the table. Span text shows as text only, with visible control characters and size limits. Tests: test_machine_traces.py, machinePanels.test.tsx, traceRows.test.ts.
 
 Review: the span search now reads the index machine_spans_search, and the span rows of errors only. New values for 10,000 turns: a text search with no match takes 112 ms, and the longest database call is 7 ms. These values replace the ones above.
+
+Review fixes: the picked turn stays open. The UI joins the events of one second, runs one reload at a time and stops old requests; the app then stops the search. The search finds JSON-escaped text and refuses control characters. The size of a search step follows its time: 28 ms at most with 4 HA requests of 62 kB in each turn.
 <!-- SECTION:NOTES:END -->

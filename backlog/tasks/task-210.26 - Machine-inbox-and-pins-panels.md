@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-10 02:50'
-updated_date: '2026-12-11 03:41'
+updated_date: '2026-12-11 04:39'
 labels:
   - machine
   - frontend
@@ -48,4 +48,6 @@ Build the /inbox and /pins panels on the inbox and pins of TASK-210.16. /inbox l
 Build: the operator removes a queued item with POST machine/inbox/{item_id}/remove. A leased item is refused (conflict). An answer, a request decision, a question expiry and a wake are refused (not_removable). docs/design-machine.md section 18.9 gives the decision for each kind. The pin object has kind, state and question. Tests: test_machine_chat.py, machinePanels.test.tsx.
 
 Review: the file route of the channel (GET /files/{id}) gave the file of a removed message to an agent that knew its ID. Closed, with a test.
+
+Review fixes: one fact, the first lease, decides if an item exists for the agent and if the operator can remove it (Item.seen). It covers the item, its files, GET /messages, GET /pins and the span link. A text answer that closed a question cannot go. The bin asks for a second tap. The caller does not wait for the machine start. docs/design-machine.md sections 5.7.2, 5.7.6 and 18.9 give the rules.
 <!-- SECTION:NOTES:END -->

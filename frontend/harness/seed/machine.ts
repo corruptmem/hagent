@@ -660,6 +660,8 @@ export function machineAnswer(
     case "versions":
       return VERSIONS;
     default:
-      return undefined;
+      return route.startsWith("turns/")
+        ? TURNS.find((t) => route === `turns/${t.trace_id}`)
+        : undefined;
   }
 }

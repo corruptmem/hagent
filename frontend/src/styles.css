@@ -8354,6 +8354,19 @@ button.machine-bin {
   min-height: 0;
 }
 
+/* The question of the bin: at the left, away from the bin. */
+.machine-ask {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.machine-ask button {
+  min-height: 28px;
+  font-size: 12px;
+}
+
 .machine-pins .agent-card-head {
   letter-spacing: 0.04em;
   text-transform: uppercase;
@@ -8765,6 +8778,7 @@ button.machine-bin {
   .machine-trace-find :is(input, select),
   :is(.machine-turns, .machine-spans) button,
   button.machine-older,
+  .machine-ask button,
   .machine-span-detail summary,
   .machine-span-detail button.link,
   .machine-pins > .agent-card > .agent-card-actions button {

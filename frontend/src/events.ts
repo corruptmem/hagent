@@ -8,6 +8,7 @@ import { pinKeys } from "./api/pins";
 import { transcriptKeys } from "./api/transcript";
 import { budgetsKey } from "./api/usage";
 import { wsUrl } from "./base";
+import { createReloader } from "./reloader";
 import { pulseConnection, pulseReady, pulseResume, pulseTick } from "./pulse";
 
 interface ChangeEvent {
@@ -57,6 +58,8 @@ export function useChangeEvents(): void {
       pending.set(agent, (pending.get(agent) ?? false) || all);
       flushTimer ??= setTimeout(flush, PIPELINE_COALESCE_MS);
     };
+
+    const reloader = createReloader(client);
 
     const connect = () => {
       pulseConnection("connecting");
@@ -168,9 +171,7 @@ export function useChangeEvents(): void {
         } else if (event.topic === "machine_chat") {
           // A machine agent posted or changed a message, or its inbox
           // changed (TASK-210.16).
-          void client.invalidateQueries({
-            queryKey: machineChatKeys.agent(event.id),
-          });
+          reloader.changed(machineChatKeys.agent(event.id));
         } else if (event.topic === "tools") {
           void client.invalidateQueries({ queryKey: keys.inspect });
         }
@@ -193,6 +194,7 @@ export function useChangeEvents(): void {
       stopped = true;
       clearTimeout(timer);
       clearTimeout(flushTimer);
+      reloader.stop();
       socket?.close();
     };
   }, [client]);

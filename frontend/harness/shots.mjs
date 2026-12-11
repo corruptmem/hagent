@@ -187,6 +187,12 @@ const SCREENS = [
     `machine-panel-${name}`,
     `agents/${MACHINE}/chat?view=${name}`,
   ]),
+  [
+    "machine-panel-inbox-ask",
+    `agents/${MACHINE}/chat?view=inbox`,
+    (page) =>
+      page.getByRole("button", { name: /^Bin message: Two people/ }).click(),
+  ],
 ];
 
 /** Scroll the chat to a part of its height. */

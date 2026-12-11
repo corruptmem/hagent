@@ -1140,6 +1140,14 @@ Reads:
   `after` (default: from the start of the retention), at most `limit`
   (1 to 200, default 50). An agent that lost its state reads its chat
   here.
+- An operator message is here from its first lease (section 5.7.6). Its
+  place is the time of its creation, not the time of the lease. So an agent
+  that reads with `after` can be past that place already, and then it does
+  not see the message here. **Rule:** the inbox delivers the operator
+  messages, and `GET /messages` is the history. An agent that keeps a copy
+  of the chat adds each message that it gets from the inbox.
+- `GET /pins` gives a reply of the operator only when the agent got the
+  inbox item of the reply. `reply_count` counts the same replies.
 - A message or a pin of another agent is `not_found`.
 
 Pins:
@@ -1264,7 +1272,7 @@ Kinds:
 
 | Kind | Cause | `data` | Made by |
 |---|---|---|---|
-| `message` | `operator` | `text` (1 to 8000 characters), `options` and `options_version` (section 5.7.7), `attachments` (section 5.7.8), `in_reply_to` (`null` or `{"id", "title", "quote"}`: the message that the operator answers, with a quote of at most 2000 characters), `user_id` | an operator message in the chat (section 18) |
+| `message` | `operator` | `text` (1 to 8000 characters), `options` and `options_version` (section 5.7.7), `attachments` (section 5.7.8), `in_reply_to` (`null` or `{"id", "title", "quote"}`: the message that the operator answers, with a quote of at most 2000 characters), `user_id`, and `answers_question` (the ID of the question, only when the message closed one) | an operator message in the chat (section 18) |
 | `answer` | `operator` | `message_id`, `choice` (`{"id", "label"}`), `text` or `null`, `user_id` | an answer to a question |
 | `question_expired` | `question` | `message_id`, `title` | the expiry of a question |
 | `invocation` | `invocation` | `source` (the router source), `text`, `data`, `result_schema` or `null` | an invocation that waits for a result (section 7.1) |
@@ -1286,7 +1294,12 @@ Routes:
 | `POST /inbox/ack` | `{"ids": ["inbox-1234"]}` (1 to 100 IDs) | `200` with `{"acked": [...], "not_found": [...], "refused": [{"id", "state", "code"}]}` |
 | `POST /inbox/<id>/lease` | `{"seconds": 600}` | `200` with `<item>`: the lease starts again |
 | `POST /inbox/<id>/result` | `{"result": <JSON value>}` | `200` with `<item>` (state `acked`) |
-| `GET /inbox/<id>` | none | `200` with `<item>`, in any state |
+| `GET /inbox/<id>` | none | `200` with `<item>`, in any state after its first lease |
+
+A **seen item** is an item that a read gave to the agent at least one time
+(`attempt` above 0). Only a seen item exists for the agent. Before the first
+lease, each route of the channel answers `not_found` for the item and for its
+files. The reason is the remove of the operator (section 18.9).
 
 `GET /inbox`:
 
@@ -1314,7 +1327,7 @@ Routes:
   code is `conflict` for a `failed` or `expired` item. It is
   `bad_request` for an open `invocation` item: the agent posts the result
   of that item with `POST /inbox/<id>/result`. The result acks the item.
-- `not_found` lists each ID that is not an item of the agent.
+- `not_found` lists each ID that is not a seen item of the agent.
 
 Delivery contract (each point is a test of TASK-210.16):
 
@@ -1459,7 +1472,8 @@ Channel routes (the agent):
 
 - `GET /inbox/<item>/files/<file>` serves a file that the item lists.
   `GET /files/<file>` serves each file of a message of the agent's own
-  chat. A file of another agent is `not_found`.
+  chat. A file of another agent is `not_found`, and also a file of the
+  operator when the agent did not get its message from the inbox.
 - The agent attaches its files with `"attachments": ["file-<ID>"]` in
   `POST /messages` (or in the final `PATCH` of a draft). Only a file that
   the agent uploaded and that is not on another message is valid, else
@@ -3952,10 +3966,16 @@ shows each cause and the number of the items that wait.
 The operator can remove an item that waits in the inbox (the bin button). The
 agent never gets a removed item.
 
+One fact decides both sides: did a read give the item to the agent
+(`Item.seen`, section 5.7.6)? Before it, the item does not exist for the agent,
+and the operator can remove it. After it, the agent can read the item for ever,
+and nobody can remove it.
+
 | Kind | Removable | What happens |
 |---|---|---|
 | `message`, `trigger`, `peer` | yes | The invocation ends as `cancelled` with the code `inbox_removed`. Nobody waits for a result. |
-| `invocation` | yes | The caller waits. It gets the fallback result of the definition at once, with the reason `runtime_unavailable`. |
+| `invocation` | yes | The caller waits. It gets the fallback result of the definition at once, with the reason `runtime_unavailable`, also while the machine starts. The start goes on to its end. |
+| `message` that closed a question | no | The operator answered with their own text, and the reply closed the question. The agent waits for it as for an `answer`. `data.answers_question` has the ID of the question. |
 | `answer` | no | The question is answered. The app cannot send the answer again, so the agent would wait for ever. |
 | `request_decision` | no | The agent waits for the decision of its request. |
 | `question_expired` | no | The agent waits for the end of its question. |
@@ -3969,9 +3989,17 @@ agent never gets a removed item.
 - **Leased item.** The agent has it already, so the app refuses the remove
   (`conflict`). This is also true after the end of the lease. The UI shows "the
   agent has it" and no button.
-- **All ways of the agent.** For the agent, a removed item does not exist. The
-  list, the item route, the lease, the result, the acknowledge call, the files of
-  the item (also by their file ID), `in_reply_to`, `started_by` and `GET /messages` do not give it.
+- **All ways of the agent.** An item that is not seen does not exist on: the
+  item route, the lease, the result, the acknowledge call, the files of the item
+  (also by their file ID), `in_reply_to`, `started_by`, `GET /messages` (the list
+  and `after`), the replies in `GET /pins`, and the attribute
+  `hagent.inbox_item` of a span. This also holds for an item that the operator
+  cancelled or that expired before a read. The read of the inbox gives only the
+  number of the waiting items.
+- **Two taps.** A remove has no undo. The bin opens a question in its row, with
+  "Bin message" and "Keep" at the left. The bin is at the right, so a double tap
+  removes nothing. The question belongs to the ID of the item. A new item waits
+  below the list until the operator chose, so no row moves.
 - **Chat.** The message stays in the chat of the operator, with the note
   "Removed before the agent read it".
 - **Restart.** The app can stop while the item waits. The next start reads the
@@ -3992,7 +4020,9 @@ agent never gets a removed item.
 
 The filters run in the app, over all turns in the time window. A search for a
 part of a text cannot use an index. So one database call reads at most 500
-turns, newest first, with the index `machine_traces_agent`. Each record of a
+turns, newest first, with the index `machine_traces_agent`. The first call reads
+100. A call of more than 40 ms makes the next one smaller, so turns with large
+records do not hold the database. Each record of a
 turn comes from an index on its trace. One request repeats the call until the
 page is full, until no turn is left, or for 2 seconds. Other work of the app
 can use the database between two calls.
@@ -4002,13 +4032,14 @@ Measured with one agent with 10,000 turns, 120,000 spans, 30,000 model calls,
 
 | Query | Request | Longest database call |
 |---|---|---|
-| No filter, 50 turns | 4 ms | 2 ms |
-| Type `message` or `trigger` | 4 ms | 4 ms |
-| Type `schedule`, no match | 13 ms | 1 ms |
-| Type `error`, no match | 52 ms | 3 ms |
-| Text with one match, old | 117 ms | 8 ms |
-| Text with no match | 112 ms | 7 ms |
-| Text with no match, one day | 14 ms | 5 ms |
+| No filter, 50 turns | 4 ms | 3 ms |
+| Type `message` or `trigger` | 3 ms | 2 ms |
+| Type `schedule`, no match | 16 ms | 1 ms |
+| Type `error`, no match | 62 ms | 3 ms |
+| Text with one match, old | 122 ms | 8 ms |
+| Text with no match | 133 ms | 9 ms |
+| Text with no match, one day | 18 ms | 5 ms |
+| Text, 500 of the turns with 4 HA requests of 62 kB each | 248 ms | 28 ms |
 
 The names of the spans come from the index `machine_spans_search`. A span row is
 large, so the search reads only the rows of the spans with an error, for their
@@ -4031,3 +4062,11 @@ span row, and its longest call was 243 ms.
   edge.
 - **Reload.** The trace of a turn can hold many MiB. So a change event reloads
   the list of the turns, and the trace only when the row of its turn changed.
+  The UI joins the events of one second for each list, and starts no reload
+  while one runs. It stops the request of an old filter, and the app then stops
+  that search before its next database call.
+- **Open turn.** The turn that the operator picked stays open until they pick
+  another one or close it, also when new turns push it out of the list.
+- **Case of letters.** The search ignores the case of ASCII letters only: `über`
+  does not find `ÜBER`. SQLite has no other rule, and a function for each row
+  costs too much.

@@ -2,11 +2,15 @@
  * The inbox of the agent (TASK-210.26): the items that wait, then the items
  * that ended. The operator can remove an item that waits. The agent never
  * gets a removed item. The change events of the chat reload both lists.
+ *
+ * A remove has no undo, so the bin only opens a question in its row. The
+ * buttons of the question are not at the place of the bin: a double tap
+ * removes nothing. While the question is open, a new item waits below the
+ * list, so no row moves under the finger.
  */
 import {
   useInfiniteQuery,
   useMutation,
-  useQuery,
   useQueryClient,
 } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
@@ -16,13 +20,17 @@ import {
   type MachineInboxItem,
 } from "../../../api/machineChat";
 import { ErrorMessage } from "../../../components/ErrorMessage";
+import { nameText } from "../../../components/plainText";
 import { EmptyState, Icon, Loading } from "../../../components/ui";
 import { ago, chatTime } from "../../../screens/inspect/format";
+import { useRowFocus } from "../rowFocus";
 import type { PanelProps } from "./registry";
 
 /** The app gives at most this number of items in one answer. */
 const WAITING = 200;
 const PREVIOUS = 20;
+/** The characters of an item that the list shows. */
+const MAX_TEXT = 400;
 
 const KIND: Record<string, string> = {
   message: "Message",
@@ -52,8 +60,29 @@ function senderOf(item: MachineInboxItem): string {
 
 function textOf(item: MachineInboxItem): string {
   const { text } = item.data;
-  return typeof text === "string" && text ? text : item.cause_text;
+  return nameText(
+    typeof text === "string" && text ? text : item.cause_text,
+    MAX_TEXT,
+  );
 }
+
+/** The number of an item ID. It grows with each new item. */
+const numberOf = (id: string) => Number(id.replace("inbox-", ""));
+
+const useItems = (agentId: string, state: "waiting" | "ended", limit: number) =>
+  useInfiniteQuery({
+    queryKey: machineChatKeys.inbox(agentId, state),
+    queryFn: ({ pageParam, signal }) =>
+      machineChatApi.inbox(
+        agentId,
+        state,
+        limit,
+        pageParam || undefined,
+        signal,
+      ),
+    initialPageParam: "",
+    getNextPageParam: (last) => last.next_cursor ?? undefined,
+  });
 
 /** How a previous item ended. */
 function endOf(item: MachineInboxItem): string {
@@ -72,40 +101,59 @@ function endOf(item: MachineInboxItem): string {
 export default function InboxPanel({ agentId }: PanelProps) {
   const client = useQueryClient();
   useMinute();
-  const waiting = useQuery({
-    queryKey: machineChatKeys.inbox(agentId, "waiting"),
-    queryFn: () => machineChatApi.inbox(agentId, "waiting", WAITING),
-  });
-  const previous = useInfiniteQuery({
-    queryKey: machineChatKeys.inbox(agentId, "ended"),
-    queryFn: ({ pageParam }) =>
-      machineChatApi.inbox(agentId, "ended", PREVIOUS, pageParam || undefined),
-    initialPageParam: "",
-    getNextPageParam: (last) => last.next_cursor ?? undefined,
-  });
+  const waiting = useItems(agentId, "waiting", WAITING);
+  const previous = useItems(agentId, "ended", PREVIOUS);
+  // The item of the open question, and the newest item at that time.
+  const [asked, setAsked] = useState<{ id: string; newest: number } | null>(
+    null,
+  );
+  const [said, setSaid] = useState("");
+  const rows = useRowFocus<HTMLDivElement>();
   const remove = useMutation({
-    mutationFn: (id: string) => machineChatApi.removeItem(agentId, id),
-    onSettled: () =>
-      client.invalidateQueries({ queryKey: machineChatKeys.agent(agentId) }),
+    mutationFn: (item: MachineInboxItem) =>
+      machineChatApi.removeItem(agentId, item.id),
+    onSuccess: (_, item) => {
+      setSaid(`Removed: ${textOf(item)}`);
+    },
+    onSettled: async () => {
+      await client.invalidateQueries({
+        queryKey: machineChatKeys.agent(agentId),
+      });
+      setAsked(null);
+    },
   });
+  const items = (waiting.data?.pages ?? []).flatMap((p) => p.items);
+  // The agent can take the item while the question is open.
+  const ask =
+    asked && items.some((i) => i.id === asked.id && i.removable) ? asked : null;
+  const shown = ask ? items.filter((i) => numberOf(i.id) <= ask.newest) : items;
+  const held = items.length - shown.length;
   const ended = (previous.data?.pages ?? []).flatMap((p) => p.items);
   return (
-    <>
+    <div {...rows}>
+      <p className="visually-hidden" role="status">
+        {said}
+      </p>
       <ErrorMessage error={waiting.error ?? previous.error} />
       <ErrorMessage error={remove.error} />
       {waiting.isPending ? <Loading /> : null}
-      {waiting.data?.items.length === 0 ? (
+      {waiting.data && items.length === 0 ? (
         <EmptyState>Nothing waiting.</EmptyState>
       ) : null}
-      {waiting.data && waiting.data.items.length > 0 ? (
+      {shown.length > 0 ? (
         <ul className="machine-rows" aria-label="Waiting items">
-          {waiting.data.items.map((item) => (
-            <li key={item.id} className="machine-inbox-item">
+          {shown.map((item) => (
+            <li
+              key={item.id}
+              className="machine-inbox-item"
+              data-row={item.id}
+              tabIndex={-1}
+            >
               <div className="machine-rows-head">
                 <span className="machine-kind" data-kind={item.kind}>
                   {kindOf(item)}
                 </span>
-                <span className="meta">{senderOf(item)}</span>
+                <span className="meta">{nameText(senderOf(item), 80)}</span>
                 <span className="meta">
                   {`· ${ago(item.created_at)}${
                     item.state === "leased" ? " · the agent has it" : ""
@@ -113,15 +161,42 @@ export default function InboxPanel({ agentId }: PanelProps) {
                 </span>
               </div>
               <p>{textOf(item)}</p>
-              {item.removable ? (
+              {ask?.id === item.id ? (
+                <div className="machine-ask">
+                  <button
+                    type="button"
+                    className="danger"
+                    disabled={remove.isPending}
+                    onClick={() => {
+                      remove.mutate(item);
+                    }}
+                  >
+                    Bin message
+                  </button>
+                  <button
+                    type="button"
+                    data-focus=""
+                    disabled={remove.isPending}
+                    onClick={() => {
+                      setAsked(null);
+                    }}
+                  >
+                    Keep
+                  </button>
+                </div>
+              ) : item.removable ? (
                 <button
                   type="button"
                   className="ghost icon-only machine-bin"
+                  data-focus=""
                   aria-label={`Bin message: ${textOf(item).slice(0, 80)}`}
                   title="Bin message"
-                  disabled={remove.isPending && remove.variables === item.id}
+                  disabled={remove.isPending}
                   onClick={() => {
-                    remove.mutate(item.id);
+                    setAsked({
+                      id: item.id,
+                      newest: ask?.newest ?? numberOf(items[0]?.id ?? item.id),
+                    });
                   }}
                 >
                   <Icon name="trash" size={14} />
@@ -131,6 +206,10 @@ export default function InboxPanel({ agentId }: PanelProps) {
           ))}
         </ul>
       ) : null}
+      {held > 0 ? (
+        <p className="meta">{`${String(held)} new item${held === 1 ? "" : "s"}`}</p>
+      ) : null}
+      <OlderButton query={waiting} label="Older waiting items" />
       {ended.length > 0 ? (
         <>
           <h3 className="machine-previous">Previous</h3>
@@ -146,19 +225,30 @@ export default function InboxPanel({ agentId }: PanelProps) {
           </ul>
         </>
       ) : null}
-      {previous.hasNextPage ? (
-        <button
-          type="button"
-          className="link machine-older"
-          disabled={previous.isFetchingNextPage}
-          onClick={() => {
-            void previous.fetchNextPage();
-          }}
-        >
-          Older items
-        </button>
-      ) : null}
-    </>
+      <OlderButton query={previous} label="Older items" />
+    </div>
+  );
+}
+
+function OlderButton({
+  query,
+  label,
+}: {
+  query: ReturnType<typeof useItems>;
+  label: string;
+}) {
+  if (!query.hasNextPage) return null;
+  return (
+    <button
+      type="button"
+      className="link machine-older"
+      disabled={query.isFetchingNextPage}
+      onClick={() => {
+        void query.fetchNextPage();
+      }}
+    >
+      {label}
+    </button>
   );
 }
 

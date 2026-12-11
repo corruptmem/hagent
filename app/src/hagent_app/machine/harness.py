@@ -36,7 +36,7 @@ from typing import TYPE_CHECKING, Any, Protocol
 from hagent_app.harness.interface import AgentChange, BaseHarness, HarnessRun
 from hagent_app.harness.kinds import MACHINE
 from hagent_app.json_schema import SchemaRefusedError, safe_validator, schema_errors
-from hagent_app.machine.inbox import Inbox, InboxError, Item
+from hagent_app.machine.inbox import ANSWERS, Inbox, InboxError, Item
 from hagent_app.router.models import PEER_KEY
 
 if TYPE_CHECKING:
@@ -198,8 +198,9 @@ def item_spec(  # noqa: PLR0911 - one return for each kind
                 },
             )
         reply = caller.get("reply_to")
-        in_reply_to = None
+        in_reply_to = answers = None
         if isinstance(reply, Mapping):
+            answers = reply.get(ANSWERS)
             in_reply_to = {
                 "id": reply.get("message_id"),
                 "title": reply.get("title"),
@@ -216,6 +217,7 @@ def item_spec(  # noqa: PLR0911 - one return for each kind
                 "attachments": list(caller.get("attachments") or []),
                 "in_reply_to": in_reply_to,
                 "user_id": caller.get("user_id"),
+                **({ANSWERS: answers} if answers else {}),
             },
         )
     if source in TRIGGER_SOURCES:
@@ -273,6 +275,8 @@ class MachineHarness(BaseHarness):
 
     def __init__(self, runtime: MachineRuntime) -> None:
         self._runtime = runtime
+        # The machine starts that run. Each one lives longer than its caller.
+        self._starts: set[asyncio.Task[None]] = set()
         self.now: Callable[[], datetime] = lambda: datetime.now().astimezone()
 
     @property
@@ -382,17 +386,20 @@ class MachineHarness(BaseHarness):
         # lane may go in now.
         run.release()
         ended_future = await delivery.inbox.watch(item)
+        start = self._start(agent.id)
         try:
-            await self._runtime.ensure(agent.id)
-        except Exception as err:
-            _LOG.exception("machine of agent %s did not start", agent.id)
-            delivery.inbox.forget(item, ended_future)
-            # The item stays in the inbox: the agent reads it when its
-            # machine runs again.
-            return await run.fallback(
-                "runtime_unavailable", error=f"the machine did not start: {err}"
-            )
-        try:
+            # The item can end before the machine runs: the caller does not
+            # wait for the start.
+            both: set[asyncio.Future[Any]] = {start, ended_future}
+            await asyncio.wait(both, return_when=asyncio.FIRST_COMPLETED)
+            failed = start.exception() if start.done() else None
+            if failed is not None and not ended_future.done():
+                delivery.inbox.forget(item, ended_future)
+                # The item stays in the inbox: the agent reads it when its
+                # machine runs again.
+                return await run.fallback(
+                    "runtime_unavailable", error=f"the machine did not start: {failed}"
+                )
             ended = await ended_future
         except asyncio.CancelledError:
             delivery.inbox.forget(item, ended_future)
@@ -434,6 +441,30 @@ class MachineHarness(BaseHarness):
             reply = await delivery.messages.reply_text(agent.id, item.id)
             return await run.finish("ok", path=PATH, result=reply)
         return await run.finish("ok", path=PATH, result=None)
+
+    def _start(self, agent_id: str) -> asyncio.Task[None]:
+        """Start the machine in its own task. The end of an invocation never
+        cancels it: that would leave a half-started machine."""
+        task = asyncio.create_task(
+            self._runtime.ensure(agent_id), name=f"machine-start-{agent_id}"
+        )
+        self._starts.add(task)
+
+        def done(task: asyncio.Task[None]) -> None:
+            self._starts.discard(task)
+            if not task.cancelled() and (err := task.exception()) is not None:
+                _LOG.error("machine of agent %s did not start", agent_id, exc_info=err)
+
+        task.add_done_callback(done)
+        return task
+
+    async def close(self) -> None:
+        """Cancel the starts that run: the app stops. The next start of the
+        app makes each machine match its agent again."""
+        starts = list(self._starts)
+        for task in starts:
+            task.cancel()
+        await asyncio.gather(*starts, return_exceptions=True)
 
     async def changed(self, change: AgentChange) -> None:
         # The runtime reads the agent again under the lock of the agent, so

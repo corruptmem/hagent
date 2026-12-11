@@ -125,7 +125,7 @@ def chat_entries(
         before=before,
         limit=limit + 1,
         newest_first=True,
-        removed=True,
+        for_agent=False,
     )
     more = len(rows) > limit
     # One older row tells whether the oldest entry of the page needs a

@@ -248,16 +248,22 @@ def add_reply(  # noqa: PLR0913 - one column each
 
 
 def list_pins(
-    conn: sqlite3.Connection, agent_id: str, *, open_only: bool, limit: int = 100
+    conn: sqlite3.Connection,
+    agent_id: str,
+    *,
+    open_only: bool,
+    limit: int = 100,
+    replies: str = "1 = 1",
 ) -> list[dict[str, Any]]:
-    """The pins of the agent, newest first."""
+    """The pins of the agent, newest first. ``replies`` is a fixed SQL test
+    of the rows of ``code_pin_replies`` to show."""
     where = "agent_id = ?" + (" AND unpinned_at IS NULL" if open_only else "")
     rows = conn.execute(
         f"SELECT * FROM code_pins WHERE {where} "  # noqa: S608 - fixed text
         "ORDER BY pinned_at DESC, id LIMIT ?",
         (agent_id, limit),
     ).fetchall()
-    return [_pin(conn, row, all_replies=False) for row in rows]
+    return [_pin(conn, row, all_replies=False, shown=replies) for row in rows]
 
 
 def open_pins_all(conn: sqlite3.Connection, limit: int = 500) -> list[dict[str, Any]]:
@@ -393,18 +399,23 @@ def _subject(
 
 
 def _pin(
-    conn: sqlite3.Connection, row: sqlite3.Row, *, all_replies: bool
+    conn: sqlite3.Connection,
+    row: sqlite3.Row,
+    *,
+    all_replies: bool,
+    shown: str = "1 = 1",
 ) -> dict[str, Any]:
     """The JSON form of one pin row."""
     agent_id = row["agent_id"]
     found = message(conn, agent_id, row["message_id"])
     replies = conn.execute(
-        "SELECT invocation_id, user_id, text, created_at FROM code_pin_replies "
-        "WHERE pin_id = ? ORDER BY id DESC LIMIT ?",
+        "SELECT invocation_id, user_id, text, created_at FROM code_pin_replies "  # noqa: S608 - fixed text
+        f"WHERE pin_id = ? AND {shown} ORDER BY id DESC LIMIT ?",
         (row["id"], -1 if all_replies else MAX_LIST_REPLIES),
     ).fetchall()
     count = conn.execute(
-        "SELECT COUNT(*) FROM code_pin_replies WHERE pin_id = ?", (row["id"],)
+        f"SELECT COUNT(*) FROM code_pin_replies WHERE pin_id = ? AND {shown}",  # noqa: S608
+        (row["id"],),
     ).fetchone()[0]
     return {
         "id": row["id"],

@@ -15,6 +15,9 @@ from __future__ import annotations
 import asyncio
 import json
 import re
+import sqlite3
+import time
+import unicodedata
 from collections.abc import Callable, Iterable
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
@@ -41,6 +44,10 @@ OUTSIDE = timedelta(days=1)
 # The longest search of one request. The answer then has the turns so far and
 # the cursor to go on.
 SEARCH_SECONDS = 2.0
+# The turns of the first step of a search, and the time in seconds after which
+# a step was too long.
+FIRST_SCAN = 100
+SLOW_STEP = 0.04
 _AGENT_ID = re.compile(r"[a-f0-9]{32}")
 _LIMIT = re.compile(r"[0-9]{1,3}")
 _CURSOR = re.compile(r"([0-9T:.-]{10,32})Z~([0-9]{1,18})")
@@ -124,23 +131,41 @@ class MachineTraceApi:
         return agent_id
 
     async def _page(
-        self, agent_id: str, filters: trace_view.TurnFilter
+        self,
+        agent_id: str,
+        filters: trace_view.TurnFilter,
+        alive: Callable[[], bool],
     ) -> dict[str, Any]:
         """One page of turns. Each step is one short call on the database
-        thread, so the other work of the app runs between two steps."""
+        thread, so the other work of the app runs between two steps. The
+        search stops when ``alive`` is false: nobody waits for the answer."""
         db = self._chat.db()
         loop = asyncio.get_running_loop()
         end = loop.time() + SEARCH_SECONDS
         turns: list[dict[str, Any]] = []
-        while True:
-            step = replace(filters, limit=filters.limit - len(turns))
-            found = await db.run(
-                partial(trace_view.list_turns, agent_id=agent_id, filters=step)
+        scan = min(FIRST_SCAN, trace_view.SCAN_TURNS)
+
+        def timed(
+            step: trace_view.TurnFilter, conn: sqlite3.Connection
+        ) -> tuple[dict[str, Any], float]:
+            begin = time.perf_counter()
+            return (
+                trace_view.list_turns(conn, agent_id, step),
+                time.perf_counter() - begin,
             )
+
+        while True:
+            step = replace(filters, limit=filters.limit - len(turns), scan=scan)
+            found, took = await db.run(partial(timed, step))
+            # Turns with large records take longer: the next step is smaller.
+            if took > SLOW_STEP:
+                scan = max(1, scan // 4)
+            elif took < SLOW_STEP / 4:
+                scan = min(scan * 2, trace_view.SCAN_TURNS)
             turns += found["turns"]
             cursor = found["next_cursor"]
             full = len(turns) >= filters.limit
-            if cursor is None or full or loop.time() >= end:
+            if cursor is None or full or loop.time() >= end or not alive():
                 break
             filters = replace(filters, before=_before(cursor))
         older = None
@@ -165,9 +190,13 @@ class MachineTraceApi:
         if kind is not None and kind not in trace_view.TURN_TYPES:
             msg = f"type must be one of {', '.join(trace_view.TURN_TYPES)}"
             raise _bad(msg)
-        query = request.query.get("q", "").strip() or None
+        query = request.query.get("q", "").strip(" ") or None
         if query is not None and len(query) > MAX_QUERY:
             msg = f"q has more than {MAX_QUERY} characters"
+            raise _bad(msg)
+        if query is not None and any(unicodedata.category(c) == "Cc" for c in query):
+            # SQLite ends a pattern at a NUL, so it would match each turn.
+            msg = "q must have no control character"
             raise _bad(msg)
         raw = request.query.get("limit", str(DEFAULT_LIMIT))
         if not _LIMIT.fullmatch(raw) or not 1 <= int(raw) <= MAX_LIMIT:
@@ -186,7 +215,12 @@ class MachineTraceApi:
             limit=int(raw),
         )
         outside_since = utc_text(datetime.now(UTC) - OUTSIDE)
-        page = await self._page(agent_id, filters)
+
+        def alive() -> bool:
+            transport = request.transport
+            return transport is not None and not transport.is_closing()
+
+        page = await self._page(agent_id, filters, alive)
         dropped, outside = await self._chat.db().run(
             lambda c: (
                 trace_view.dropped_hours(c, agent_id),

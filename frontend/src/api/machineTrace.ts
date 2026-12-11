@@ -76,17 +76,19 @@ export interface MachineTrace {
   records: TraceRecord[];
 }
 
-export const getMachineTrace = (agentId: string, traceId: string) =>
+export const getMachineTrace = (
+  agentId: string,
+  traceId: string,
+  signal?: AbortSignal,
+) =>
   request<MachineTrace>(
     "GET",
     `api/inspect/traces/${encodeURIComponent(traceId)}?agent_id=${encodeURIComponent(agentId)}`,
+    undefined,
+    signal,
   );
 
 /** Not below the key of the chat: a trace can hold many MiB, so a change
- * event of the chat does not load it again. `version` changes with the row
- * of the turn. */
-export const machineTraceKey = (
-  agentId: string,
-  traceId: string,
-  version: string,
-) => ["machine-trace", agentId, traceId, version] as const;
+ * event of the chat does not load it again. */
+export const machineTraceKey = (agentId: string, traceId: string) =>
+  ["machine-trace", agentId, traceId] as const;
