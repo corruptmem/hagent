@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import functools
+import os
 import sqlite3
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
 from datetime import datetime
@@ -20,6 +21,27 @@ from hagent_app.storage.migrate import migrate
 from helpers.fake_ha import FakeHA
 from helpers.providers_env import ProvidersEnv
 from helpers.reset_check import check_resets
+
+_connect = sqlite3.connect
+
+
+def _connect_without_sync(*args: Any, **options: Any) -> sqlite3.Connection:
+    """``sqlite3.connect`` for the tests: a commit does not wait for the disk."""
+    conn: sqlite3.Connection = _connect(*args, **options)
+    conn.execute("PRAGMA synchronous = OFF")
+    return conn
+
+
+@pytest.fixture(autouse=True, scope="session")
+def _no_disk_sync() -> Iterator[None]:
+    """No test needs its files after a power cut. With real syncs, the
+    suite waits for the disk most of the time (TASK-236). An app that a
+    test starts as its own process still syncs."""
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(sqlite3, "connect", _connect_without_sync)
+        patch.setattr(os, "fsync", lambda _fd: None)
+        yield
+
 
 # A migrated in-memory database, made once per test process: (connection,
 # the versions that its migrate call applied).
