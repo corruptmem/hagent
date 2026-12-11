@@ -75,6 +75,8 @@ from hagent_app.link.protocol import (
     STATUS_IDLE,
     STATUS_OFF,
     STATUS_RUNNING,
+    STATUS_STOPPED,
+    STATUS_UNAVAILABLE,
     TIMEOUT,
     UNKNOWN_COMMAND,
     LinkError,
@@ -123,6 +125,15 @@ type InstallationBudgetSource = Callable[[], Awaitable[list[dict[str, Any]]]]
 # "warning_mb"}`` above the limit, ``None`` at or below it, or the text
 # ``unknown`` before the first measure.
 type RepoSizeSource = Callable[[str], dict[str, Any] | Literal["unknown"] | None]
+
+
+# The status of an agent that is on, from its harness (TASK-210.9), or
+# ``None`` for a harness with no status of its own.
+type StatusSource = Callable[[Agent], Awaitable[str | None]]
+
+
+# A machine in these states makes no call.
+_NOT_RUNNING = frozenset({STATUS_UNAVAILABLE, STATUS_ERROR, STATUS_STOPPED})
 
 
 class OutputSource(Protocol):
@@ -219,6 +230,8 @@ class LinkComponent:
         self._installation_due = False
         # The git size warning of each code agent (TASK-66.21).
         self.repo_size: RepoSizeSource | None = None
+        # The status of a machine agent (TASK-210.9).
+        self.status: StatusSource | None = None
         # The declared inputs of code agents (TASK-83): ``InputsComponent``.
         self._inputs = inputs
         self._blocked = blocked
@@ -234,6 +247,11 @@ class LinkComponent:
         self._service: AgentSwitch | None = None
         self._connections: set[_Connection] = set()
         self._dirty: set[str] = set()
+        # The agents with a chat event, and the harness status of each agent that
+        # the link sent last. The events are many, so the link sends a snapshot
+        # only when the status changed.
+        self._check: set[str] = set()
+        self._own_sent: dict[str, str | None] = {}
         # The duration cache of each agent (loop time of the read, the
         # fields), and the deferred marks that refresh it (TASK-153).
         self._durations: dict[str, tuple[float, dict[str, dict[str, Any] | None]]] = {}
@@ -562,9 +580,10 @@ class LinkComponent:
     async def _hello(self) -> dict[str, Any]:
         assert self._ctx is not None  # noqa: S101 - checked by the caller
         agents = []
+        own: dict[str, str | None] = {}
         for agent in await self._agents().list_agents():
             if agent.parent_agent_id is None:
-                agents.append(agent)
+                agents.append(await self._snapshot(agent, own))
             else:
                 self._sub_agents.add(agent.id)
         hello = {
@@ -572,7 +591,7 @@ class LinkComponent:
             "protocol": PROTOCOL_VERSION,
             "revision": PROTOCOL_REVISION,
             "installation_id": self._ctx.installation_id,
-            "agents": [await self._snapshot(a) for a in agents],
+            "agents": agents,
         }
         # The app has no approvals (TASK-159). An empty list clears the
         # delivery repair issue of an integration of revision 7 or later
@@ -599,6 +618,11 @@ class LinkComponent:
                 self._check_installation_soon()
         for agent_id, size in _fit_hello(hello):
             self._note_withheld(agent_id, withheld=True, size=size)
+        for agent_id, value in own.items():
+            # This connection and an older one can have different values: the next
+            # snapshot goes to both.
+            if self._own_sent.setdefault(agent_id, value) != value:
+                self._mark(agent_id)
         return hello
 
     def _note_withheld(self, agent_id: str, *, withheld: bool, size: int = 0) -> None:
@@ -652,7 +676,10 @@ class LinkComponent:
             _LOG.warning("no input data for agent %s", agent.id, exc_info=True)
             return None
 
-    async def _snapshot(self, agent: Agent) -> dict[str, Any]:
+    async def _snapshot(
+        self, agent: Agent, owned: dict[str, str | None] | None = None
+    ) -> dict[str, Any]:
+        """The snapshot. ``owned`` gets the harness status that it has."""
         running = self._router.running_count(agent.id)
         last = self._last.get(agent.id)
         if last is None:
@@ -668,8 +695,17 @@ class LinkComponent:
                 _LOG.debug("no cost data for agent %s", agent.id, exc_info=True)
         blocked = await self._blocked_of(agent)
         budgets = await self._budgets_of(agent)
+        own = await self._own_status(agent)
+        (owned if owned is not None else {})[agent.id] = own
         if not agent.enabled:
             status = STATUS_OFF
+        elif own is not None and own in _NOT_RUNNING:
+            status = own
+        elif own is not None:
+            # An inbox item can run after its invocation ended, and the spent
+            # budget explains why nothing goes on.
+            spent = budgets or (remaining is not None and remaining <= 0)
+            status = STATUS_BUDGET if spent else own
         elif running:
             status = STATUS_RUNNING
         elif budgets or (remaining is not None and remaining <= 0):
@@ -699,6 +735,16 @@ class LinkComponent:
         if outputs is not None:
             self._fit_outputs(snapshot, outputs)
         return snapshot
+
+    async def _own_status(self, agent: Agent) -> str | None:
+        """The status that the harness of the agent gives (TASK-210.9)."""
+        if self.status is None or not agent.enabled:
+            return None
+        try:
+            return await self.status(agent)
+        except Exception:
+            _LOG.warning("no status for agent %s", agent.id, exc_info=True)
+            return None
 
     async def _durations_of(self, agent: Agent) -> dict[str, dict[str, Any] | None]:
         """The run durations of the snapshot (revision 10, TASK-153). A
@@ -901,11 +947,22 @@ class LinkComponent:
         # blocked or cleared.
         # ``inputs`` (TASK-83): a declared input or its value changed.
         # ``pins`` (TASK-158): a pin of a code agent opened or closed.
-        if event.topic in {"agents", "outputs", "code_wakes", "inputs", "pins"}:
+        if event.topic in {
+            "agents",
+            "outputs",
+            "code_wakes",
+            "inputs",
+            "pins",
+        }:
             if event.topic == "agents":
                 # A new kind can add or drop ``last_turn``.
                 self._durations.pop(event.id, None)
             self._mark(event.id)
+        elif event.topic == "machine_chat":
+            # TASK-210.9: the state, the inbox or the chat of a machine agent
+            # changed. Each draft and each trace gives an event.
+            self._check.add(event.id)
+            self._wake.set()
         elif event.topic == "settings":
             # A new installation or default agent budget (TASK-131) can
             # free or spend a budget of each agent.
@@ -943,7 +1000,8 @@ class LinkComponent:
             await self._wake.wait()
             self._wake.clear()
             ids, self._dirty = self._dirty, set()
-            for agent_id in ids:
+            checks, self._check = self._check - ids, set()
+            for agent_id in [*ids, *await self._own_changed(checks)]:
                 try:
                     agent = await self._agents().get(agent_id)
                     if agent is not None and agent.parent_agent_id is not None:
@@ -954,13 +1012,16 @@ class LinkComponent:
                             continue
                         self._last.pop(agent_id, None)
                         self._durations.pop(agent_id, None)
+                        self._own_sent.pop(agent_id, None)
                         handle = self._deferred.pop(agent_id, None)
                         if handle is not None:
                             handle.cancel()
                         self._withheld.discard(agent_id)
                         self._broadcast({"type": "agent_removed", "agent_id": agent_id})
                     else:
-                        snapshot = await self._snapshot(agent)
+                        own: dict[str, str | None] = {}
+                        snapshot = await self._snapshot(agent, own)
+                        self._own_sent.update(own)
                         self._broadcast({"type": "agent", "agent": snapshot})
                 except Exception:
                     _LOG.exception("could not send the snapshot of %s", agent_id)
@@ -969,6 +1030,23 @@ class LinkComponent:
                     await self._check_installation()
                 except Exception:
                     _LOG.exception("could not send the installation budgets")
+
+    async def _own_changed(self, agent_ids: set[str]) -> list[str]:
+        """The agents whose harness status is not the one that the link sent
+        last."""
+        changed = []
+        for agent_id in agent_ids - self._sub_agents:
+            try:
+                agent = await self._agents().get(agent_id)
+                if agent is None or agent.parent_agent_id is not None:
+                    continue
+                own = await self._own_status(agent)
+            except Exception:
+                _LOG.exception("could not read the status of %s", agent_id)
+                continue
+            if agent_id not in self._own_sent or self._own_sent[agent_id] != own:
+                changed.append(agent_id)
+        return changed
 
     def _spawn_refresh_all(self) -> None:
         if not self._connections:

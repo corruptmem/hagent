@@ -484,7 +484,12 @@ skills and the trigger data are text that the agent gets in any case.
   not stop the machine:
   - When Incus refuses to add the device to a machine that runs, the app
     logs the error. The machine runs on without `/hagent`.
-  - When a start with the device fails, the app removes the device and
+  - When a start with the device fails, the app waits 1 s and starts the
+    machine again. A stop that cuts a file read leaves the machine busy in
+    Incus for a moment. The next start then fails, and it works after this
+    wait. Until then, Incus can say that the machine runs although it is
+    off. So the app reads the state before it believes this answer.
+  - When the second start fails too, the app removes the device and
     starts the machine once more. When this start works, the app logs an
     error that names `/hagent` and the cause. When it fails too, the app
     adds the device again and gives the first error.
@@ -2421,10 +2426,11 @@ add to them:
   2. stops the machine;
   3. restores the chosen version (newer versions stay);
   4. as an option, mounts the broken version read-only at `/mnt/broken`;
-  5. starts the machine;
-  6. puts a `wake` item with the cause `revert` and the event
+  5. puts a `wake` item with the cause `revert` and the event
      `reverted` into the inbox (section 5.7.6): the version, the broken
-     version and whether `/mnt/broken` is mounted.
+     version and whether `/mnt/broken` is mounted;
+  6. starts the machine, when the agent is on and the operator did not stop
+     the machine. Else the item waits in the inbox until the next start.
 - **`/mnt/broken`.** Root in the machine cannot write or remount it.
   The operator removes it from the UI. A restart keeps it. File owners
   in it depend on decision D1.
@@ -2505,7 +2511,8 @@ add to them:
   - The `/mnt/broken` device fails: the revert goes on without it. The
     answer and the wake item have `broken_mounted: false`.
   - A restore brings back the port devices of the version. The outer
-    shell forwards the declared ports again. A port device that the
+    shell forwards the missing declared ports after each start of the
+    machine, whoever started it. A port device that the
     agent no longer declares stays, as after `DELETE /ports/<name>`. The
     allowlist accepts it, and nothing connects to it.
 - **Wake item (TASK-210.16).** The `reverted` event is a `wake` item:
@@ -2636,7 +2643,7 @@ shows them, but no cost, budget, audit or security value comes from them.
 | Port call | time, port, mode, method, path, status, bytes | Report |
 | Version, revert | time, version, reason, operator | Report; versions view |
 | Limit hit | time, limit, value, including dropped inbox items and spans | Report: problems |
-| Machine state | start, stop, crash, OOM kill, with times | Report: problems; status sensor |
+| Machine state | start, stop, crash, OOM kill, with times and the cause (section 18.11) | Report: machine; status panel; status sensor |
 
 **Grouping (TASK-210.18, TASK-210.9).** Report and the chat group the
 records by turn. A turn is one trace ID (section 5.11.4):
@@ -2655,7 +2662,10 @@ of the host endpoint.
 **Status sensor.** The status sensor of the agent device shows `idle`,
 `running` (an inbox item is leased), `stopped`, `budget spent`, `turned
 off`, `error` (the machine crashed or does not start) and `unavailable`
-(section 14). TASK-210.9 builds it.
+(section 14). TASK-210.9 built it: the sensor has the new option `stopped`, and
+it is unavailable when the machine harness does not run (`docs/link.md`,
+revision 16). The order is: turned off, unavailable, `stopped` or `error` (the
+machine is off, section 18.11), budget spent, running, idle.
 
 **Open pins sensor (TASK-210.16).** The link snapshot field `pins`
 (`docs/link.md`, revision 11) is for code agents only now. TASK-210.16
@@ -4195,3 +4205,144 @@ version of the definition.
   applies.
 - **Two tabs.** The check is the one of the brief. The panel tells the new
   value, and the next Save replaces it.
+
+### 18.11 State records, status panel and logs panel (TASK-210.9, TASK-210.25, TASK-210.24)
+
+#### State records
+
+A **state record** is one row for a start, a stop, a crash or an OOM kill of a
+machine. (An **OOM kill** is a stop of a process by the kernel, because the
+machine used all of its memory.)
+
+- **One record for each change.** The app keeps a **mark** for each machine: the
+  last state that it saw, with the start time of Incus. A look compares Incus
+  with the mark and writes the difference. So an event that comes two times
+  gives one record, and a change while the app was off gives its record at the
+  next start. Two changes between two looks show as one stop and one start.
+- **When the app looks:** after each lifecycle event of Incus, after each step
+  of the app, and each 30 seconds.
+- **The time.** The record has the time of the event. With no event, it has the
+  range between the last look that saw the old state and this look. A look that
+  waits for an event does not count.
+- **The cause** is the operator, the app, a program on the host, the machine or
+  unknown. The app knows its own steps. For another change, the event of Incus
+  tells if somebody asked for it. A change while the app was off has the cause
+  unknown. The app writes a step of the operator to the database before it runs.
+  So a stop of the app during the step does not lose the cause.
+- **The first look.** A machine that ran before the app had state records gets a
+  mark and no record.
+- **Crash.** A stop that nobody asked for is a crash. Incus gives the same event
+  for a power-off inside the machine and for a fault of its first process. The
+  app cannot tell them apart, so the text of the record names both.
+- **OOM kills** come from the metrics of Incus, each 30 seconds. The count
+  starts again with the machine. So an OOM kill in the last 30 seconds before a
+  stop can have no record.
+- **Retention.** The records go after 30 days, as the inbox items, and with a
+  deleted agent.
+
+#### The status of a machine
+
+One function gives the status, and the status sensor and the panel both use it.
+It reads three facts, in this order:
+
+1. The mark says that the machine runs: the sensor shows `running` or `idle`.
+   This is so also with a hold.
+2. The machine is off and has a hold: `stopped`.
+3. The machine is off after a crash, or its last start failed: `error`. The mark
+   keeps the crash, so the status does not need the record of it.
+
+A **failure** is the last step that failed. It ends when the machine reaches the
+state of that step, whoever caused it. A failed stop ends when the machine is
+off. A failed start or restart ends at the next start.
+
+The link sends the status to Home Assistant only when its value changed. The
+chat of a machine gives an event for each draft and each trace, and the link
+sends nothing for them.
+
+#### Stop, start and restart
+
+- **The hold.** A stop by the operator writes a hold to the database before the
+  step. The app does not start a machine with a hold: not for an inbox item, not
+  at the start of the app, not after an update. A start or a restart by the
+  operator ends the hold. When the operator turns the agent off, the hold ends
+  too, so the switch of the agent starts the machine again.
+- **A machine that runs with a hold.** A stop can fail, and a program on the host
+  can start the machine. The hold stays. The panel says that the machine runs,
+  and that it stays off after it stops.
+- **Two requests.** While one request of the operator runs or waits for the lock,
+  a second one gets `busy`. So two requests never give two restarts.
+- **The inbox** keeps its items, and they wait. An item that the agent works on
+  comes back after its lease ends. An invocation that waits for an answer ends
+  at its own time limit.
+- **A turn that runs** ends with the machine. The app closes its open messages.
+- **The lock.** A step takes the lock of the agent, as a version, a revert and
+  an update do. It waits 5 seconds for the lock, then the operator gets `busy`.
+  So a stop never cuts a snapshot in two.
+- **A machine that does not stop.** The request of the operator ends when the
+  step starts. Incus gets 30 seconds for a clean stop, then it kills the
+  machine. Other agents do not wait.
+
+#### Status panel
+
+- **One reader.** The app reads Incus only when a panel asks. All panels of one
+  agent share one read. With no open panel, nothing reads.
+- **The state, the CPU, the memory and the disk** come from Incus and the kernel
+  of the host. The machine cannot change them. CPU is a rate from two reads. A
+  gauge shows its limit, or "no limit".
+- **Invalid PID.** Incus gives this error for a moment while a machine stops.
+  The panel then shows the state "Stopping".
+- **Processes and ports** come from `/proc` of the machine, through the SFTP
+  call of section 18.10. So the app runs no program of the machine for them.
+  Root in the machine can change what is there. The app limits the bytes, the
+  number and the time, and shows text only.
+- **Health of a port** is only: a program listens there. The app sends no
+  request to it.
+
+The board also shows "Background work" and the task of each sub-agent. The app
+has no source for them that it can trust, so the panel leaves them out.
+
+#### Logs panel
+
+The **journal** is the log of systemd: the output of each service of the
+machine, also of the agent.
+
+- **Decision: the app reads the journal when a panel asks, and stores
+  nothing.** A store in the app needs a reader for each machine all the time, a
+  limit for each machine, and its own retention. A machine that writes without
+  end would fill it. The journal is in the machine, below the limits of the
+  machine, and systemd removes the old lines.
+- **Place of the journal.** The image sets no place, so the default of Debian
+  applies. With the directory `/var/log/journal`, the journal is on the disk of
+  the machine and stays after a restart. Without it, the journal is in the memory
+  of the machine and a restart loses it. `test_the_operator_reads_the_journal`
+  checks on a real machine that the directory exists.
+- **The cost:** a machine that is off has no log in the panel. The state records
+  and the versions stay readable. A revert also brings back the old journal, when
+  it is on the disk.
+- **Retention.** The app shows no line older than the retention of the traces.
+  The limits of the machine limit the rest. The journal goes with the machine.
+- **The command** is `journalctl`, with fixed arguments. Only the level, the
+  number of days, the place and the name of a service change, and the allowlist
+  checks each. No shell runs. The app never uses `record-output` of Incus: it
+  would write the output to the disk of the host with no limit.
+- **Root in the machine can replace `journalctl`.** So the answer is text that
+  nobody checked. The limits are 500 lines, 1 MiB, 4,000 characters for a line,
+  10 seconds, and 3 reads for each agent (8 for all). At a limit, the app closes
+  the connection, and Incus ends the program. The app takes only the fields that
+  it knows. Each field has one type and one range, and the app drops a line with
+  another value. So a bad line never hides the others.
+- **Levels.** The agent writes the level before each line (`<4>` is a warning),
+  and the journal keeps it.
+- **The need of a new image.** The agent is a part of the machine image, so the
+  levels need an image that the operator built after TASK-210.24. `IMAGE_VERSION`
+  did not change for it. With an older image, the panel works, but each agent
+  line has the level info.
+- **A quiet agent.** A healthy agent with no work writes no line. So the source
+  `agent` can be empty.
+- **Follow.** The panel asks each 2.5 seconds for the lines after the last one.
+  When the operator scrolls up, it stops asking, so no line moves. When the
+  machine writes faster than the panel reads, the panel shows the newest lines
+  and says so.
+
+No process command and no log line goes to a log, to the database or to an
+error of the app. Only the operator reads them.

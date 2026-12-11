@@ -16,6 +16,7 @@ import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -84,8 +85,60 @@ class FakeIncus:
     # own "stop" operation cleans up (seen on the VM, TASK-210.21).
     busy_after_failed_start: int = 0
     _busy: int = 0
+    # The number of starts that fail for a short time, as after a stop that cut
+    # an SFTP session. After each one, Incus says for ``false_running`` starts
+    # that the machine runs, and it has no state (seen on the VM, TASK-210.25).
+    failing_starts: int = 0
+    false_running: int = 0
+    _false_running: int = 0
+    start_requests: int = 0
     # The number of restores that fail with "In use".
     restores_in_use: int = 0
+    # TASK-210.9, TASK-210.24, TASK-210.25. Incus sends its own events for the
+    # calls of the API when ``events`` is true.
+    events: bool = True
+    listeners: list[web.WebSocketResponse] = field(default_factory=list)
+    # The time of the last start by instance: each start is 1 s later.
+    starts: int = 0
+    # A stop waits for this event, if the test sets one.
+    stop_gate: asyncio.Event | None = None
+    # The fields of the live state by instance, with the status on top.
+    live: dict[str, dict[str, Any]] = field(default_factory=dict)
+    # The state call fails with "Invalid PID", as in a real machine that stops.
+    invalid_pid: bool = False
+    metrics: str = ""
+    # The output of a command: (chunks, the exit code). A callable chunk source
+    # can have no end. ``execs`` has the bodies, ``signals`` the control texts.
+    output: Callable[[list[str]], tuple[AsyncIterator[bytes], int]] | None = None
+    execs: list[dict[str, Any]] = field(default_factory=list)
+    signals: list[str] = field(default_factory=list)
+
+    async def lifecycle(self, name: str, action: str, *, asked: bool = False) -> None:
+        """Send a lifecycle event to each listener."""
+        metadata: dict[str, Any] = {
+            "action": action,
+            "source": f"/1.0/instances/{name}",
+        }
+        if asked:
+            metadata["requestor"] = {"protocol": "unix", "username": "x"}
+        for ws in list(self.listeners):
+            with contextlib.suppress(ConnectionError):
+                await ws.send_json(
+                    {
+                        "type": "lifecycle",
+                        "timestamp": datetime.now(UTC).isoformat(),
+                        "project": "default",
+                        "metadata": metadata,
+                    }
+                )
+
+    def started(self, name: str) -> None:
+        """The machine runs, with a new start time in the form of Incus."""
+        self.starts += 1
+        at = datetime.now(UTC) + timedelta(microseconds=self.starts)
+        self.instances[name].update(
+            status="Running", last_used_at=f"{at:%Y-%m-%dT%H:%M:%S.%f}123Z"
+        )
 
     async def forward(self, device: dict[str, Any]) -> None:
         """Serve one ``bind=host`` proxy device."""
@@ -361,9 +414,12 @@ def _app(fake: FakeIncus) -> web.Application:  # noqa: PLR0915 - one fake API
         found = find(request)
         if found is None:
             return _error(404, "Instance not found")
-        return _sync({"status": found["status"]})
+        if fake.invalid_pid or fake._false_running > 0:
+            return _error(500, "Invalid PID '-1'")
+        live = fake.live.get(request.match_info["name"], {})
+        return _sync({**live, "status": found["status"]})
 
-    async def put_state(  # noqa: PLR0911 - one return for each fault
+    async def put_state(  # noqa: PLR0911, PLR0912 - one return for each fault
         request: web.Request,
     ) -> web.Response:
         found = find(request)
@@ -375,6 +431,14 @@ def _app(fake: FakeIncus) -> web.Application:  # noqa: PLR0915 - one fake API
                 return busy
             if found["status"] == "Running":
                 return op(ok=False, err="The instance is already running")
+            fake.start_requests += 1
+            if fake._false_running > 0:
+                fake._false_running -= 1
+                return op(ok=False, err="The instance is already running")
+            if fake.failing_starts > 0:
+                fake.failing_starts -= 1
+                fake._false_running = fake.false_running
+                return op(ok=False, err="Failed to run: forkstart: exit status 1")
             if fake.blocked_devices & set(found["devices"]):
                 fake._busy = fake.busy_after_failed_start
                 return op(ok=False, err="Failed to run: forkstart: exit status 1")
@@ -386,11 +450,21 @@ def _app(fake: FakeIncus) -> web.Application:  # noqa: PLR0915 - one fake API
                     err="Failed to write backup file: write backup.yaml: "
                     "disk quota exceeded",
                 )
-            found["status"] = "Running"
+            fake.started(request.match_info["name"])
+            if fake.events:
+                await fake.lifecycle(
+                    request.match_info["name"], "instance-started", asked=True
+                )
         elif action == "stop":
             if found["status"] == "Stopped":
                 return op(ok=False, err="The instance is already stopped")
+            if fake.stop_gate is not None:
+                await fake.stop_gate.wait()
             found["status"] = "Stopped"
+            if fake.events:
+                await fake.lifecycle(
+                    request.match_info["name"], "instance-stopped", asked=True
+                )
             if fake.stop_error is not None:
                 return op(ok=False, err=fake.stop_error)
         return op(ok=True)
@@ -401,7 +475,67 @@ def _app(fake: FakeIncus) -> web.Application:  # noqa: PLR0915 - one fake API
             return _error(404, "Operation not found")
         return _sync(found)
 
+    async def events(request: web.Request) -> web.StreamResponse:
+        ws = web.WebSocketResponse()
+        await ws.prepare(request)
+        fake.listeners.append(ws)
+        try:
+            async for _ in ws:
+                pass
+        finally:
+            fake.listeners.remove(ws)
+        return ws
+
+    async def metrics(_: web.Request) -> web.Response:
+        return web.Response(text=fake.metrics)
+
+    runs: dict[str, dict[str, Any]] = {}
+
+    async def execute(request: web.Request) -> web.Response:
+        if fake.output is None:
+            return _error(400, "no command in this test")
+        fake.execs.append(request[BODY])
+        chunks, code = fake.output(request[BODY]["command"])
+        op_id = uuid.uuid4().hex
+        fds = {fd: uuid.uuid4().hex for fd in ("0", "1", "2", "control")}
+        fake._operations[op_id] = {
+            "id": op_id,
+            "status": "Success",
+            "status_code": 200,
+            "err": "",
+            "metadata": {"return": code},
+        }
+        runs[op_id] = {"fds": fds, "chunks": chunks}
+        return web.json_response(
+            {
+                "type": "async",
+                "status_code": 100,
+                "operation": f"/1.0/operations/{op_id}",
+                "metadata": {"id": op_id, "metadata": {"fds": fds}},
+            },
+            status=202,
+        )
+
+    async def stream(request: web.Request) -> web.StreamResponse:
+        run = runs[request.match_info["id"]]
+        fd = next(k for k, v in run["fds"].items() if v == request.query["secret"])
+        ws = web.WebSocketResponse()
+        await ws.prepare(request)
+        if fd == "1":
+            with contextlib.suppress(ConnectionError):
+                async for chunk in run["chunks"]:
+                    await ws.send_bytes(chunk)
+                await ws.send_str("")
+        async for message in ws:
+            if fd == "control":
+                fake.signals.append(message.data)
+        return ws
+
     app = web.Application(middlewares=[record])
+    app.router.add_get("/1.0/events", events)
+    app.router.add_get("/1.0/metrics", metrics)
+    app.router.add_post("/1.0/instances/{name}/exec", execute)
+    app.router.add_get("/1.0/operations/{id}/websocket", stream)
     app.router.add_get("/1.0", server)
     app.router.add_get("/1.0/projects/{name}", project)
     app.router.add_get("/1.0/storage-pools/{name}", pool)
@@ -433,7 +567,7 @@ async def short_dir() -> AsyncIterator[Path]:
 async def fake_incus(folder: Path) -> AsyncIterator[FakeIncus]:
     """Run a fake Incus API on ``folder/incus.sock``."""
     fake = FakeIncus(str(folder / "incus.sock"))
-    runner = web.AppRunner(_app(fake), access_log=None)
+    runner = web.AppRunner(_app(fake), access_log=None, shutdown_timeout=1)
     await runner.setup()
     site = web.UnixSite(runner, fake.socket)
     await site.start()

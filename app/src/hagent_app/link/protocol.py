@@ -43,7 +43,7 @@ from hagent_app.router.models import InvocationRequest, InvocationResult
 # message of the same name, and the git size warning ``repo_size`` of a code
 # agent.
 PROTOCOL_VERSION = 1
-PROTOCOL_REVISION = 15
+PROTOCOL_REVISION = 16
 # The ``hello`` field and the message type of the database size (revision
 # 13, TASK-219). The object is ``diagnostics.database.database_state``:
 # ``large`` true raises one repair issue, false clears it, ``None`` (no read
@@ -117,6 +117,9 @@ STATUS_RUNNING = "running"
 STATUS_BUDGET = "budget_spent"
 STATUS_OFF = "off"
 STATUS_ERROR = "error"
+# Machine agents only (revision 16, TASK-210.9).
+STATUS_STOPPED = "stopped"
+STATUS_UNAVAILABLE = "unavailable"
 
 # Error codes of the link itself. Router codes pass through unchanged.
 INVALID_MESSAGE = "invalid_message"

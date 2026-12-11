@@ -389,6 +389,42 @@ async def test_only_the_operator_reaches_the_files_of_a_machine(
     assert response.status == 502
 
 
+@pytest.mark.parametrize("route", ["state", "states", "logs"])
+async def test_only_the_operator_reaches_the_state_and_the_log(
+    env: Env, route: str
+) -> None:
+    """TASK-210.9, TASK-210.24, TASK-210.25: not a page on the origin of a
+    machine, not the agent on its channel."""
+    agent = await env.machine_agent()
+    view = await env.view(agent.id)
+    path = f"/api/agents/{agent.id}/machine/{route}"
+    response = await env.api.get(path, headers={"Origin": view["origin"]})
+    assert response.status == 403
+    assert (await response.json())["error"]["code"] == "foreign_origin"
+    for address in (path, f"/{route}", f"/machine/{route}", f"/self/{route}"):
+        for method in ("GET", "POST"):
+            status, _ = await env.channel(agent.id, method, address)
+            assert status == 404
+    # The route itself exists.
+    response = await env.api.get(path)
+    assert response.status != 404
+
+
+async def test_a_page_of_a_machine_cannot_stop_a_machine(env: Env) -> None:
+    agent = await env.machine_agent()
+    view = await env.view(agent.id)
+    path = f"/api/agents/{agent.id}/machine/state"
+    for headers, code in (
+        ({"Origin": view["origin"]}, "foreign_origin"),
+        ({"Origin": view["origin"], UI: "1"}, "foreign_origin"),
+        ({}, "origin_required"),
+    ):
+        response = await env.api.post(path, json={"action": "stop"}, headers=headers)
+        assert response.status == 403
+        assert (await response.json())["error"]["code"] == code
+    assert not await env.machine.held(agent.id)
+
+
 def test_the_view_csp_matches_the_page_policy() -> None:
     page = proxy_page("http://hagent.lan")
     assert re.search(r"const CSP = \"default-src 'none'", page)

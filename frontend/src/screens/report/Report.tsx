@@ -1,8 +1,13 @@
 import { useQuery } from "@tanstack/react-query";
-import { useState } from "react";
-import { costQuery, invocationSummaryQuery } from "../../api/queries";
+import { createElement, Suspense, useState } from "react";
+import {
+  agentQuery,
+  costQuery,
+  invocationSummaryQuery,
+} from "../../api/queries";
 import { usageWeekQuery } from "../../api/usage";
 import { ErrorMessage } from "../../components/ErrorMessage";
+import { reportPart } from "../../harnesses/registry";
 import { formatUsd } from "../inspect/format";
 import { Invocations } from "../inspect/Invocations";
 import { DAY_MS, problemCount, rangeDays } from "./reportData";
@@ -27,6 +32,8 @@ export function Report({
   );
   const cost = useQuery(costQuery(days, agentId));
   const week = useQuery(usageWeekQuery(agentId));
+  const agent = useQuery(agentQuery(agentId));
+  const part = reportPart(agent.data?.definition.kind);
   const total = day.data?.total;
   const problems = total ? problemCount(total.by_status) : 0;
   const turns = total
@@ -86,6 +93,9 @@ export function Report({
           />
         ) : null}
       </section>
+      {part ? (
+        <Suspense fallback={null}>{createElement(part, { agentId })}</Suspense>
+      ) : null}
       <section className="report-card" aria-labelledby="report-runs">
         <header className="report-card-head">
           <h2 id="report-runs">Runs</h2>

@@ -17,6 +17,12 @@ import type {
   TraceSpan,
 } from "../../src/api/machineTrace";
 import type { MachineDirEntry, MachineView } from "../../src/api/machineFiles";
+import type {
+  LogLevel,
+  LogPage,
+  MachineState,
+  MachineStateRecord,
+} from "../../src/api/machineState";
 import type { Pin } from "../../src/api/pins";
 import type { UsageWeek } from "../../src/api/usage";
 import type { MachineVersions } from "../../src/harnesses/machine/MachineScreen";
@@ -749,6 +755,165 @@ function disk(path: string): MachineView | undefined {
   return { ...place, type: "directory", entries, more: false };
 }
 
+const GIB = 1024 ** 3;
+const MIB = 1024 ** 2;
+
+/** The state of the machine (TASK-210.25). `?fault=machine-off`: the operator
+ * stopped it. `stop-failed`: the stop of the operator failed. `host-start`: the
+ * host started it after the stop. `machine-crash`: it stopped by itself. */
+function machineState(): MachineState {
+  const off = new URLSearchParams(location.search).get("fault");
+  const base = {
+    image: { name: "Debian trixie", fingerprint: "8f4d45a0c1d2" },
+    enabled: true,
+    fault: off === "machine-crash",
+    failed: off === "stop-failed" ? ("stop" as const) : null,
+    ports: [
+      { name: "views", mode: "mcp", port: 8811, listening: true },
+      { name: "reports", mode: "mcp", port: 8080, listening: false },
+    ],
+    sub_agents: [
+      {
+        id: hexId(0xa001, 5),
+        name: "Boiler log reader",
+        enabled: true,
+        cost_today_usd: 0.0012,
+      },
+    ],
+  };
+  if (off === "machine-off" || off === "machine-crash")
+    return {
+      ...base,
+      state: "stopped",
+      started_at: null,
+      cpu: { used: null, limit: 1 },
+      memory: { used: null, limit: GIB },
+      disk: { used: 2.1 * GIB, limit: 8 * GIB },
+      processes: null,
+      held: off === "machine-off",
+      ports: base.ports.map((p) => ({ ...p, listening: null })),
+    };
+  const process = (
+    pid: number,
+    command: string,
+    cpu: number,
+    memory: number,
+  ) => ({ pid, command, cpu, memory: memory * MIB });
+  return {
+    ...base,
+    state: "running",
+    started_at: ago(3 * HOUR + 12 * MINUTE),
+    cpu: { used: 0.12, limit: 1 },
+    memory: { used: 312 * MIB, limit: GIB },
+    disk: { used: 2.1 * GIB, limit: 8 * GIB },
+    processes: {
+      items: [
+        process(
+          212,
+          "/usr/local/lib/hagent-agent/venv/bin/python -m hagent_agent",
+          0.08,
+          142,
+        ),
+        process(
+          380,
+          "python3 /srv/agent/views/server.py --port 8811",
+          0.03,
+          61,
+        ),
+        process(1, "/sbin/init", 0.004, 11),
+        process(96, "/usr/lib/systemd/systemd-journald", 0, 9),
+        process(411, "node reports.js \u202e", 0, 48),
+      ],
+      count: 23,
+      more: false,
+    },
+    held: off === "stop-failed" || off === "host-start",
+  };
+}
+
+const STATES: MachineStateRecord[] = [
+  ["start", "operator", "The operator started it", 3 * HOUR + 12 * MINUTE],
+  ["stop", "operator", "The operator stopped it", 3 * HOUR + 14 * MINUTE],
+  [
+    "oom",
+    "machine",
+    "The machine used all of its memory, so the kernel stopped 1 process",
+    9 * HOUR,
+  ],
+  ["start", "app", "The agent has work", 26 * HOUR],
+  [
+    "crash",
+    "machine",
+    "The machine stopped by itself: a power-off inside it, or a fault of its first process",
+    27 * HOUR,
+  ],
+].map(([kind, cause, reason, at], n) => ({
+  id: 9 - n,
+  kind: kind as MachineStateRecord["kind"],
+  cause: cause as MachineStateRecord["cause"],
+  reason: String(reason),
+  at: ago(Number(at)),
+  after: null,
+  count: kind === "oom" ? 1 : null,
+}));
+
+const LOG: [string, LogLevel, string][] = [
+  ["system", "info", "Started hagent-agent.service - hagent default agent."],
+  ["agent", "info", "INFO hagent_agent.worker: the agent reads its inbox"],
+  ["agent", "info", "INFO hagent_agent.turns: turn started: Daily check"],
+  ["views", "info", 'GET /mcp 200 12 ms {"tool": "refresh"}'],
+  [
+    "agent",
+    "warn",
+    "WARNING hagent_agent.models: the provider answered 529, try 2 of 5 in 4 s",
+  ],
+  ["views", "info", "GET /mcp 200 9 ms"],
+  [
+    "reports",
+    "error",
+    "Traceback (most recent call last):\n  File \"/srv/agent/reports.py\", line 41, in main\n    rows = load(path)\nFileNotFoundError: [Errno 2] No such file or directory: 'data/week.csv'",
+  ],
+  ["system", "warn", "reports.service: Failed with result 'exit-code'."],
+  ["agent", "info", "INFO hagent_agent.turns: turn ended: 2 model calls"],
+  ["agent", "info", "INFO hagent_agent.history: kept 41 messages"],
+  ["views", "info", "<b>not bold</b> and a turned \u202e text"],
+  ["agent", "info", "INFO hagent_agent.worker: waiting for the next item"],
+];
+
+function machineLog(query: URLSearchParams): LogPage {
+  const order: LogLevel[] = ["info", "warn", "error"];
+  const lowest = order.indexOf((query.get("level") ?? "info") as LogLevel);
+  const source = query.get("source");
+  // `?fault=log-names`: the most names, and each one is long.
+  const names: typeof LOG =
+    new URLSearchParams(location.search).get("fault") === "log-names"
+      ? Array.from({ length: 12 }, (_, n) => [
+          `collector-for-room-sensors-${String(n + 1)}`,
+          "info",
+          "read 24 values",
+        ])
+      : [];
+  const all = [...names, ...LOG, ...LOG].map(([from, level, text], n) => ({
+    cursor: `s=1;i=${n.toString(16)}`,
+    time: ago((24 - n) * 47_000),
+    source: from,
+    level,
+    text,
+    cut: false,
+  }));
+  return {
+    lines: query.has("after")
+      ? []
+      : all.filter(
+          (l) =>
+            order.indexOf(l.level) >= lowest &&
+            (source === null || l.source === source),
+        ),
+    next: "s=1;i=18",
+    more: false,
+  };
+}
+
 /** The body of a GET below `api/agents/{id}/machine/`, or undefined. */
 export function machineAnswer(
   route: string,
@@ -776,6 +941,12 @@ export function machineAnswer(
       return { agent_id: MACHINE, ...turns(query) };
     case "versions":
       return VERSIONS;
+    case "state":
+      return machineState();
+    case "states":
+      return { items: STATES.slice(0, Number(query.get("limit") ?? 50)) };
+    case "logs":
+      return machineLog(query);
     case "fs":
       return disk(query.get("path") ?? "/srv/agent");
     default:

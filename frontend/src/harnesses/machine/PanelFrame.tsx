@@ -6,7 +6,6 @@
  */
 import { Suspense, createElement, useEffect, useRef } from "react";
 import {
-  EmptyState,
   Icon,
   NarrowBox,
   PagePending,
@@ -94,11 +93,7 @@ export function PanelFrame({
       <div className="machine-panel-body">
         <NarrowBox.Provider value={docked}>
           <Suspense fallback={<PagePending />}>
-            {panel.content ? (
-              createElement(panel.content, { agentId })
-            ) : (
-              <EmptyState>{panel.empty ?? "Nothing to show yet."}</EmptyState>
-            )}
+            {createElement(panel.content, { agentId })}
           </Suspense>
         </NarrowBox.Provider>
       </div>

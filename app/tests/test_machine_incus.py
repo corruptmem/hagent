@@ -53,6 +53,15 @@ It covers:
   FIFO, a sparse file of 1 TB and a directory with 100,000 entries end
   inside the limits. A stop of the machine ends a view and a download, and a
   view never holds the disk of a machine that stops.
+- TASK-210.9: a stop by the app, a stop by a program on the host, a power-off
+  inside the machine, a restart inside it and an OOM kill each give one state
+  record with its cause.
+- TASK-210.24: the app reads the journal of the machine with its real
+  ``journalctl``: the level, the source and the next lines. A program in its
+  place that writes or waits without end stops at the limits, and Incus ends
+  it.
+- TASK-210.25: the gauges, the processes and the open ports of the machine. A
+  read while the machine stops and starts gives a state, not an error.
 """
 
 from __future__ import annotations
@@ -63,6 +72,7 @@ import contextlib
 import io
 import json
 import os
+import shlex
 import subprocess
 import tarfile
 import tempfile
@@ -87,6 +97,7 @@ from hagent_app.machine.export import write_export
 from hagent_app.machine.ha_api import HAGateway, HAServices
 from hagent_app.machine.inbox import Inbox, Item
 from hagent_app.machine.incus import IncusClient, IncusError
+from hagent_app.machine.journal import LogLimits, MachineLogs
 from hagent_app.machine.lifecycle import (
     Machine,
     Machines,
@@ -95,7 +106,9 @@ from hagent_app.machine.lifecycle import (
 )
 from hagent_app.machine.messages import Messages
 from hagent_app.machine.metadata import write_set
+from hagent_app.machine.monitor import MachineMonitor
 from hagent_app.machine.pool import FULL_BYTES, SYSFS, PoolState, filesystem_id
+from hagent_app.machine.states import Record, StateRecords, caused, records
 from hagent_app.machine.traces import Traces
 from hagent_app.machine.ui import MachineUi
 from hagent_app.machine.versions import MachineVersions
@@ -577,7 +590,6 @@ async def live(host_script: None) -> AsyncIterator[Live]:
                 await _wait_running(live)
                 yield live
             finally:
-                await versions.close()
                 await channel.close_all()
                 await machines.remove(AGENT)
                 await incus.close()
@@ -1489,6 +1501,13 @@ async def test_a_stop_during_a_download_ends_both(live: Live) -> None:
                     pass
         assert files.places() == 0
         assert await live.machines.state(AGENT) == "stopped"
+        # Incus still holds the machine: its first start fails. The app starts
+        # it again, and not without ``/hagent``.
+        result = await live.machines.start(AGENT)
+        await _wait_running(live)
+        assert result.started
+        devices = (await live.incus.instance(live.machine.name))["devices"]
+        assert META_DEVICE in devices
     finally:
         await live.machines.start(AGENT)
         await _wait_running(live)
@@ -1555,6 +1574,256 @@ async def test_a_second_procfs_stays_inside_the_limits(live: Live) -> None:
     finally:
         # A read that hangs can hold the mount.
         await sh(live, "umount -l /srv/p; rmdir /srv/p")
+
+
+def _logs(live: Live, limits: LogLimits | None = None) -> MachineLogs:
+    async def running(agent_id: str) -> Machine:
+        machine = await live.machines.find(agent_id)
+        assert machine is not None
+        return machine
+
+    return MachineLogs(live.incus, running, lambda: 30, limits)
+
+
+async def _log_with(
+    logs: MachineLogs, text: str, *, source: str | None = None, after: str | None = None
+) -> dict[str, Any]:
+    """The log when it has the line ``text``. The journal takes a line a moment
+    after the program wrote it. The limit only ends a hang."""
+    async with asyncio.timeout(60):
+        while True:
+            found = await logs.read(AGENT, source=source, after=after)
+            if text in [e["text"] for e in found["lines"]]:
+                return found
+            await asyncio.sleep(0.2)
+
+
+async def test_the_operator_reads_the_journal(live: Live) -> None:
+    """TASK-210.24: the real ``journalctl`` takes each form of the command."""
+    logs = _logs(live)
+    # The journal is on the disk, so it stays after a restart (section 18.11).
+    code, _, _ = await sh(live, "test -d /var/log/journal")
+    assert code == 0, "the journal is in memory: a restart loses it"
+    code, _, err = await sh(
+        live,
+        "systemd-run --wait --collect --unit=h210web sh -c '"
+        'echo "<3>first bad"; echo "<4>a warning"; echo "<b>plain</b>"\'',
+    )
+    assert code == 0, err
+    found = await _log_with(logs, "<b>plain</b>", source="h210web")
+    lines = [(e["level"], e["text"]) for e in found["lines"]]
+    assert lines == [
+        ("error", "first bad"),
+        ("warn", "a warning"),
+        ("info", "<b>plain</b>"),
+    ]
+    warnings = await logs.read(AGENT, "warn", source="h210web")
+    assert [e["text"] for e in warnings["lines"]] == ["first bad", "a warning"]
+    own = await _agent_line(live, logs)
+    assert {e["source"] for e in own["lines"]} == {"agent"}
+    everything = await logs.read(AGENT)
+    assert {"agent", "system"} <= {e["source"] for e in everything["lines"]}
+
+    # The next read starts after the last line, with no line two times.
+    place = everything["next"]
+    code, _, err = await sh(
+        live, "systemd-run --wait --collect --unit=h210web sh -c 'echo later'"
+    )
+    assert code == 0, err
+    after = await _log_with(logs, "later", after=place)
+    old = {e["cursor"] for e in everything["lines"]}
+    assert not old & {e["cursor"] for e in after["lines"]}
+    last = await logs.read(AGENT, after=after["next"], source="h210web")
+    assert last["lines"] == []
+
+
+async def _agent_line(live: Live, logs: MachineLogs) -> dict[str, Any]:
+    """The log of the agent, with one line of its service.
+
+    The service runs in the test machine, but a healthy agent with no work writes
+    no line. So the service gets one more command that writes a line before each
+    start. The other tests use the same machine, so the command goes again."""
+    unit = "hagent-agent.service"
+    folder = f"/run/systemd/system/{unit}.d"
+    async with asyncio.timeout(60):
+        while (await sh(live, f"systemctl is-active --quiet {unit}"))[0] != 0:  # noqa: ASYNC110 - polls the machine
+            await asyncio.sleep(0.2)
+    try:
+        code, _, err = await sh(
+            live,
+            f"mkdir -p {folder} && printf '[Service]\\nExecStartPre=/bin/sh -c"
+            f' "echo h210-agent-line"\\n\' > {folder}/h210.conf'
+            f" && systemctl daemon-reload && systemctl restart {unit}",
+        )
+        assert code == 0, err
+        return await _log_with(logs, "h210-agent-line", source="agent")
+    finally:
+        await sh(live, f"rm -f {folder}/h210.conf && systemctl daemon-reload")
+
+
+@pytest.mark.parametrize(
+    ("program", "code"),
+    [("yes '{}'", "read_failed"), ("exec sleep 98765", "timeout")],
+)
+async def test_a_hostile_journalctl_stops_at_the_limits(
+    live: Live, program: str, code: str
+) -> None:
+    """Root in the machine can replace the program that the app runs. The app
+    reads no more than its limits, and no process stays in the machine."""
+    logs = _logs(live, LogLimits(seconds=5))
+    script = f"#!/bin/sh\n{program}\n"
+    await sh(
+        live,
+        f"printf '%b' {shlex.quote(script)} > /root/fake && chmod 755 /root/fake"
+        " && mount --bind /root/fake /usr/bin/journalctl",
+    )
+    try:
+        with pytest.raises(BrowseError) as caught:
+            await logs.read(AGENT)
+        assert caught.value.code == code
+        assert logs.places() == 0
+        for _ in range(60):
+            found, _, _ = await sh(live, "pgrep -x yes || pgrep -f 'sleep 9876[5]'")
+            if found != 0:
+                break
+            await asyncio.sleep(1)
+        assert found != 0, "the program still runs in the machine"
+    finally:
+        await sh(live, "umount /usr/bin/journalctl; pkill -x yes; rm -f /root/fake")
+
+
+async def test_the_status_values_come_from_the_real_machine(live: Live) -> None:
+    """TASK-210.25: the limits, the use, the processes and the ports."""
+    monitor = MachineMonitor(live.incus, live.machines, lambda _agent: None)
+    await sh(
+        live,
+        "systemd-run --unit=h210port python3 -m http.server 8123 --bind 127.0.0.1",
+    )
+    try:
+        for _ in range(60):
+            monitor.forget(AGENT)
+            found = await monitor.read(AGENT)
+            if found["listening"] and 8123 in found["listening"]:
+                break
+            await asyncio.sleep(1)
+        assert found["state"] == "running"
+        assert found["started_at"] is not None
+        assert found["cpu"]["limit"] == CPU_PERCENT / 100
+        assert found["memory"]["limit"] == MEMORY_MIB * 1024 * 1024
+        assert 0 < found["memory"]["used"] <= found["memory"]["limit"]
+        assert found["disk"]["limit"] == DISK_GIB * 1024**3
+        assert 8123 in found["listening"]
+        commands = [p["command"] for p in found["processes"]["items"]]
+        assert any("http.server 8123" in c for c in commands)
+        # The second read has the CPU rate.
+        monitor.forget(AGENT)
+        assert (await monitor.read(AGENT))["cpu"]["used"] is not None
+    finally:
+        await sh(live, "systemctl stop h210port")
+        await monitor.close()
+
+
+async def test_a_status_read_during_a_stop_gives_a_state(live: Live) -> None:
+    """Incus answers "Invalid PID" for a moment while a machine stops."""
+    monitor = MachineMonitor(live.incus, live.machines, lambda _agent: None)
+    done, seen = asyncio.Event(), set[str]()
+
+    async def reads() -> None:
+        while not done.is_set():
+            monitor.forget(AGENT)
+            seen.add((await monitor.read(AGENT))["state"])
+
+    task = asyncio.create_task(reads())
+    try:
+        for _ in range(4):
+            await live.machines.stop(AGENT)
+            await live.machines.start(AGENT)
+            await _wait_running(live)
+    finally:
+        done.set()
+        try:
+            await task
+        finally:
+            await monitor.close()
+            await live.machines.start(AGENT)
+            await _wait_running(live)
+    assert {"running", "stopped"} <= seen
+    assert seen <= {"running", "stopped", "stopping"}
+
+
+async def _ask_incus(live: Live, action: str) -> None:
+    """A program on the host asks Incus, not the app."""
+    connector = aiohttp.UnixConnector(path=live.config.incus_socket)
+    async with aiohttp.ClientSession(connector=connector) as session:
+        url = f"http://incus/1.0/instances/{live.machine.name}/state"
+        body = {"action": action, "timeout": 60, "force": False}
+        async with session.put(url, json=body) as response:
+            op = (await response.json())["operation"]
+        async with session.get(f"http://incus{op}/wait?timeout=90") as response:
+            assert (await response.json())["metadata"]["status"] == "Success"
+
+
+async def test_each_stop_gives_one_record_with_its_cause(live: Live) -> None:
+    """TASK-210.9 with the real events and the real metrics of Incus."""
+    db = live.providers.db
+    service = StateRecords(
+        db,
+        live.machines.listing,
+        metrics=live.incus.metrics,
+        events=live.incus.events,
+        project=live.config.project,
+    )
+    live.machines.records = service
+    tasks = [asyncio.create_task(service.follow()), asyncio.create_task(service.run())]
+    known = 0
+
+    async def new(count: int) -> list[tuple[str, str]]:
+        """The next records, the oldest first. A late one would show in the
+        next call."""
+        nonlocal known
+        rows: list[Record] = []
+        for _ in range(90):
+            rows = await db.run(lambda c: records(c, AGENT, 200, None))
+            if len(rows) >= known + count:
+                break
+            await asyncio.sleep(1)
+        fresh = rows[: len(rows) - known]
+        known = len(rows)
+        return [(r.kind, r.cause) for r in reversed(fresh)]
+
+    try:
+        await new(1)  # the state at the first look
+        with caused("operator", "test"):
+            await live.machines.stop(AGENT)
+            await live.machines.start(AGENT)
+        assert await new(2) == [("stop", "operator"), ("start", "operator")]
+        await _wait_running(live)
+
+        await _ask_incus(live, "stop")
+        assert await new(1) == [("stop", "host")]
+        await _ask_incus(live, "start")
+        assert await new(1) == [("start", "host")]
+        await _wait_running(live)
+
+        await sh(live, "systemctl --no-block poweroff")
+        assert await new(1) == [("crash", "machine")]
+        await live.machines.start(AGENT)
+        assert await new(1) == [("start", "app")]
+        await _wait_running(live)
+
+        await sh(live, "systemctl --no-block reboot")
+        assert await new(2) == [("stop", "machine"), ("start", "machine")]
+        await _wait_running(live)
+
+        await sh(live, f"head -c {MEMORY_MIB * 3}M /dev/zero | tail >/dev/null")
+        assert await new(1) == [("oom", "machine")]
+    finally:
+        live.machines.records = None
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        await live.machines.start(AGENT)
+        await _wait_running(live)
 
 
 async def test_no_app_secret_is_visible(live: Live) -> None:

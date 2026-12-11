@@ -300,6 +300,22 @@ async def test_switch_turns_the_agent_off(
     assert state(hass, entity_id(hass, "sensor", "status")) == "off"
 
 
+async def test_the_status_of_a_machine_agent(
+    hass: HomeAssistant, fake_app: FakeApp
+) -> None:
+    """TASK-210.9: a stopped machine has a state of its own. Without its
+    harness, the sensor is not available."""
+    await setup_entry(hass, fake_app)
+    await wait_for(hass, lambda: agent_device(hass) is not None)
+    status = entity_id(hass, "sensor", "status")
+    await fake_app.push({"type": "agent", "agent": agent(status="stopped")})
+    await wait_for(hass, lambda: state(hass, status) == "stopped")
+    await fake_app.push({"type": "agent", "agent": agent(status="unavailable")})
+    await wait_for(hass, lambda: state(hass, status) == STATE_UNAVAILABLE)
+    await fake_app.push({"type": "agent", "agent": agent(status="idle")})
+    await wait_for(hass, lambda: state(hass, status) == "idle")
+
+
 # ---------------------------------------------------- AC3: hagent.invoke
 
 

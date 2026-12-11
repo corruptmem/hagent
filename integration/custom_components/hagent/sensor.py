@@ -35,7 +35,10 @@ from .entity import (
 )
 from .runtime import HagentRuntime
 
-STATUS_OPTIONS = ["idle", "running", "budget_spent", "off", "error"]
+# ``stopped`` is the state of a machine agent only (link revision 16).
+STATUS_OPTIONS = ["idle", "running", "budget_spent", "off", "error", "stopped"]
+# The harness of the agent does not run: the sensor has no state then.
+STATUS_UNAVAILABLE = "unavailable"
 
 
 async def async_setup_entry(
@@ -76,7 +79,7 @@ async def async_setup_entry(
 
 
 class AgentStatusSensor(HagentAgentEntity, SensorEntity):
-    """idle, running, budget spent, turned off or error."""
+    """idle, running, budget spent, turned off, error or stopped."""
 
     _attr_translation_key = "status"
     _attr_device_class = SensorDeviceClass.ENUM
@@ -84,6 +87,11 @@ class AgentStatusSensor(HagentAgentEntity, SensorEntity):
 
     def __init__(self, runtime: HagentRuntime, agent_id: str) -> None:
         super().__init__(runtime, agent_id, "status")
+
+    @property
+    def available(self) -> bool:
+        """Not available while the app cannot run the agent (TASK-210.9)."""
+        return super().available and self.agent.get("status") != STATUS_UNAVAILABLE
 
     @property
     def native_value(self) -> str | None:

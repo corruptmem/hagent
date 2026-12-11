@@ -1,10 +1,8 @@
 /**
  * The panels of the chat of a machine agent (TASK-210.22). This list is the
  * only place that names a panel. The slash list, the command links of the
- * agent text, the head of the panel and the empty state read it.
- *
- * To give a panel its content, set `content` of its entry. The content gets
- * `PanelProps`. A panel without `content` shows `empty`.
+ * agent text and the head of the panel read it. The content of a panel gets
+ * `PanelProps`.
  */
 import { lazy, type ComponentType, type LazyExoticComponent } from "react";
 import { reloadOnChunkError } from "../../../chunkReload";
@@ -24,9 +22,7 @@ export interface PanelSpec {
   icon: string;
   /** Names of older views that open this panel. */
   aliases?: string[];
-  content?: LazyExoticComponent<ComponentType<PanelProps>>;
-  /** The text of a panel with no content. */
-  empty?: string;
+  content: LazyExoticComponent<ComponentType<PanelProps>>;
 }
 
 const load = (loader: () => Promise<{ default: ComponentType<PanelProps> }>) =>
@@ -43,7 +39,7 @@ export const PANELS: readonly PanelSpec[] = [
   {
     name: "status",
     title: "Status",
-    hint: "On or off, problems and limits",
+    hint: "State, ports, sub-agents, processes",
     icon: "M3 12h4l3-7 4 14 3-7h4",
     aliases: ["definition"],
     content: load(() => import("./StatusPanel")),
@@ -103,7 +99,7 @@ export const PANELS: readonly PanelSpec[] = [
     title: "Logs",
     hint: "Output of the agent and its processes",
     icon: "M4 5h16v14H4zM8 10l3 2-3 2M13 14h4",
-    empty: "No logs yet.",
+    content: load(() => import("./LogsPanel")),
   },
   {
     name: "inbox",

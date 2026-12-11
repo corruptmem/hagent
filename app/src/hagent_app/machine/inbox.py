@@ -304,6 +304,16 @@ def waiting_count(conn: sqlite3.Connection, agent_id: str) -> int:
     return int(row[0])
 
 
+def leased(conn: sqlite3.Connection, agent_id: str, now: datetime) -> bool:
+    """The agent works on an inbox item now."""
+    row = conn.execute(
+        "SELECT 1 FROM machine_inbox WHERE agent_id = ? AND state = 'leased'"
+        " AND lease_until > ? LIMIT 1",
+        (agent_id, iso(now)),
+    ).fetchone()
+    return row is not None
+
+
 def _drop_count(conn: sqlite3.Connection, agent_id: str, since: str) -> int:
     row = conn.execute(
         "SELECT COUNT(*) FROM machine_inbox_drops WHERE agent_id = ?"

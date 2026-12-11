@@ -29,7 +29,7 @@ import logging
 import os
 import re
 import shutil
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Mapping
 from dataclasses import dataclass
 from http import HTTPStatus
 from pathlib import Path
@@ -56,6 +56,7 @@ from hagent_app.machine.incus import IncusClient, IncusError
 from hagent_app.machine.pool import DiskUse, Pool
 from hagent_app.machine.ports import INBOUND_MODES
 from hagent_app.machine.ports import socket_name as port_socket
+from hagent_app.machine.states import Change, StateRecords
 
 _LOG = logging.getLogger(__name__)
 # The tries of a restore that Incus refuses with "In use". On the VM, three
@@ -89,9 +90,11 @@ class Machine:
 class StartResult:
     """The result of a start. ``grew`` is true when Incus could not write to
     the full root disk and the outer shell added the reserve. This happens
-    only while the host switch ``quota_override`` is off (``pool.py``)."""
+    only while the host switch ``quota_override`` is off (``pool.py``).
+    ``started`` is false when the machine ran already."""
 
     grew: bool = False
+    started: bool = True
 
 
 def machine_name(config: MachineConfig, agent_id: str) -> str:
@@ -197,6 +200,15 @@ def foreign_overlaps(
     ]
 
 
+def _port_device(paths: MachinePaths, mode: str, port: int) -> dict[str, str]:
+    return {
+        "type": "proxy",
+        "bind": "host",
+        "listen": f"unix:{paths.channel_dir}/{port_socket(mode)}",
+        "connect": f"tcp:127.0.0.1:{port}",
+    }
+
+
 class Machines:
     """The lifecycle of the machines of one install."""
 
@@ -217,6 +229,8 @@ class Machines:
         self.reserve_used: set[str] = set()
         # The machines whose last start failed for a full disk, by agent ID.
         self.start_disk_full: set[str] = set()
+        # Writes a record of each start and stop (TASK-210.9).
+        self.records: StateRecords | None = None
         # The machines whose device of ``/hagent`` this app run checked.
         self._meta_checked: set[str] = set()
 
@@ -296,7 +310,11 @@ class Machines:
 
     async def managed(self) -> dict[str, str]:
         """The machines of this install: agent ID by machine name."""
-        found: dict[str, str] = {}
+        return {str(i["name"]): a for a, i in (await self.listing()).items()}
+
+    async def listing(self) -> dict[str, dict[str, Any]]:
+        """The machines of this install, as Incus shows them, by agent ID."""
+        found: dict[str, dict[str, Any]] = {}
         for item in await self._incus.instances():
             config = item.get("config") or {}
             if (
@@ -304,7 +322,7 @@ class Machines:
                 and config.get(MANAGED_KEY) == "true"
                 and isinstance(config.get(AGENT_KEY), str)
             ):
-                found[str(item["name"])] = config[AGENT_KEY]
+                found[config[AGENT_KEY]] = item
         return found
 
     # ----------------------------------------------------------- writes
@@ -333,15 +351,45 @@ class Machines:
             _LOG.info("machine %s provisioned for agent %s", paths.machine, agent_id)
             return Machine(paths.machine, agent_id, base, paths)
 
+    @contextlib.asynccontextmanager
+    async def _step(self, agent_id: str, change: Change) -> AsyncIterator[None]:
+        """A start or a stop of the app. Its record gets the cause of the app
+        (``states.caused``)."""
+        if self.records is None:
+            yield
+            return
+        with self.records.step(agent_id, change):
+            try:
+                yield
+            except IncusError:
+                await self.records.look()
+                raise
+
+    async def _look(self, agent_id: str, change: Change) -> None:
+        if self.records is not None:
+            await self.records.done(agent_id, change)
+
     async def start(self, agent_id: str) -> StartResult:
+        """Start the machine and write its record. See ``_start_machine``."""
+        async with self._step(agent_id, "start"):
+            result = await self._start_machine(agent_id)
+            if result.started:
+                await self._look(agent_id, "start")
+        return result
+
+    async def _start_machine(self, agent_id: str) -> StartResult:
         """Start the machine. With the host switch ``quota_override``, Incus
         starts a machine with a full disk as each other machine. Without it,
         Incus can refuse the start: the root disk then gets the reserve, and
         the start runs once more. That fails when root in the machine filled
         the reserve too, or when less than 16 KiB are free
-        (``start_disk_full``). A start that fails for another reason runs
-        once more without ``/hagent``: root in the machine can put a file
-        there that the mount cannot use."""
+        (``start_disk_full``).
+
+        A start that fails for another reason runs once more when Incus is
+        idle: after a stop that cut an SFTP session, Incus still holds the
+        machine and the first start fails (seen on the VM). When it fails again,
+        it runs without ``/hagent``: root in the machine can put a file there
+        that the mount cannot use."""
         paths = self.paths(agent_id)
         async with self._lock(paths.machine):
             # A disk device with no source stops the start.
@@ -357,17 +405,50 @@ class Machines:
                 timeout = err.status == HTTPStatus.GATEWAY_TIMEOUT
                 if err.not_found or err.disk_full or timeout:
                     raise
+                _LOG.warning(
+                    "machine %s did not start: %s; trying again", paths.machine, err
+                )
+                try:
+                    return await self._start_when_idle(agent_id, paths)
+                except IncusError as again:
+                    if again.disk_full:
+                        self.start_disk_full.add(agent_id)
+                        raise
+                    if again.status == HTTPStatus.GATEWAY_TIMEOUT:
+                        raise
+                    if again.busy:
+                        raise err from again
                 result = await self._start_without_metadata(agent_id, paths, err)
                 if result is None:
                     raise
                 return result
+
+    async def _start_when_idle(self, agent_id: str, paths: MachinePaths) -> StartResult:
+        """Start again after a failed start. Incus first cleans up for about
+        1 s, and its answers in that time are not reliable."""
+        await asyncio.sleep(2 * BUSY_WAIT_SECONDS)
+        return await _when_idle(lambda: self._start(agent_id, paths))
+
+    async def _runs(self, name: str) -> bool:
+        try:
+            state = await self._incus.state(name)
+        except IncusError:
+            return False
+        return state.get("status") in {"Running", "Frozen"}
 
     async def _start(self, agent_id: str, paths: MachinePaths) -> StartResult:
         try:
             await self._incus.set_state(paths.machine, "start", paths)
         except IncusError as err:
             if _already(err, "running"):
-                return StartResult()
+                if await self._runs(paths.machine):
+                    return StartResult(started=False)
+                # Directly after a failed start, Incus says this about a machine
+                # that is off.
+                raise IncusError(
+                    HTTPStatus.CONFLICT,
+                    "Instance is busy: Incus says that it runs, but it has no state",
+                ) from err
             if not err.disk_full:
                 raise
             _LOG.warning(
@@ -427,6 +508,12 @@ class Machines:
         return result
 
     async def stop(self, agent_id: str, *, force: bool = False) -> None:
+        """Stop the machine and write its record. See ``_stop_machine``."""
+        async with self._step(agent_id, "stop"):
+            await self._stop_machine(agent_id, force=force)
+            await self._look(agent_id, "stop")
+
+    async def _stop_machine(self, agent_id: str, *, force: bool) -> None:
         """Stop the machine. A missing or stopped machine is no error.
 
         Incus can report an error for a stop that worked: the stop of a
@@ -561,18 +648,32 @@ class Machines:
         (design-machine section 7.3). Return the host socket path that the
         app connects to. The allowlist checks the device first."""
         paths = self.paths(agent_id)
-        sock = f"{paths.channel_dir}/{port_socket(mode)}"
-        device = {
-            "type": "proxy",
-            "bind": "host",
-            "listen": f"unix:{sock}",
-            "connect": f"tcp:127.0.0.1:{port}",
-        }
+        device = _port_device(paths, mode, port)
         async with self._lock(paths.machine):
             await self._incus.patch(
                 paths.machine, {"devices": {f"hagent-port-{mode}": device}}, paths
             )
-        return sock
+        return device["listen"].removeprefix("unix:")
+
+    async def forward_missing(
+        self, agent_id: str, ports: Iterable[tuple[str, int]]
+    ) -> list[str]:
+        """Forward each port of ``ports`` (mode, port) that the machine does not
+        forward now: a restore brings back the devices of the version. A port
+        that is there keeps its connections. Return the modes."""
+        wanted = list(ports)
+        if not wanted:
+            return []
+        paths = self.paths(agent_id)
+        devices = (await self._incus.instance(paths.machine)).get("devices") or {}
+        missing = [
+            (mode, port)
+            for mode, port in wanted
+            if devices.get(f"hagent-port-{mode}") != _port_device(paths, mode, port)
+        ]
+        for mode, port in missing:
+            await self.forward_port(agent_id, mode, port)
+        return [mode for mode, _ in missing]
 
     async def drop_retired_ports(self, agent_id: str) -> list[str]:
         """Remove the proxy devices of removed port modes (``agui``,

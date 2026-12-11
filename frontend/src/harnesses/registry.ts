@@ -69,6 +69,8 @@ export interface HarnessUi {
   /** The import of a part of the top bar, left of the status pill, on the
    * screens of an agent (TASK-210.22). */
   topBar?: ScreenLoader;
+  /** The import of a card of the Report tab (TASK-210.9). */
+  report?: ScreenLoader;
   /** The import of the card of the harness on the System health page
    * (TASK-210.32). It shows nothing while the harness does not run. */
   health?: () => Promise<{ default: ComponentType }>;
@@ -79,6 +81,7 @@ interface Entry {
   newAgent: LazyExoticComponent<ComponentType<NewAgentProps>> | undefined;
   chatView: LazyExoticComponent<ComponentType<ChatViewProps>> | undefined;
   topBar: LazyExoticComponent<ComponentType<HarnessScreenProps>> | undefined;
+  report: LazyExoticComponent<ComponentType<HarnessScreenProps>> | undefined;
   health: LazyExoticComponent<ComponentType> | undefined;
   screens: Map<string, LazyExoticComponent<ComponentType<HarnessScreenProps>>>;
 }
@@ -91,12 +94,14 @@ export function registerHarnessUi(kind: AgentKind, ui: HarnessUi): void {
   const load = ui.newAgent;
   const chat = ui.chatView;
   const bar = ui.topBar;
+  const report = ui.report;
   const health = ui.health;
   entries.set(kind, {
     ui,
     newAgent: load ? lazy(reloadOnChunkError(load)) : undefined,
     chatView: chat ? lazy(reloadOnChunkError(chat)) : undefined,
     topBar: bar ? lazy(reloadOnChunkError(bar)) : undefined,
+    report: report ? lazy(reloadOnChunkError(report)) : undefined,
     health: health ? lazy(reloadOnChunkError(health)) : undefined,
     screens: new Map(
       Object.entries(ui.screens ?? {}).map(([tab, loader]) => [
@@ -136,6 +141,13 @@ export function topBarPart(
   kind: AgentKind | undefined,
 ): LazyExoticComponent<ComponentType<HarnessScreenProps>> | undefined {
   return kind === undefined ? undefined : entries.get(kind)?.topBar;
+}
+
+/** The card of the harness of `kind` in the Report tab, or undefined. */
+export function reportPart(
+  kind: AgentKind | undefined,
+): LazyExoticComponent<ComponentType<HarnessScreenProps>> | undefined {
+  return kind === undefined ? undefined : entries.get(kind)?.report;
 }
 
 /** The cards of the harnesses on the System health page, by kind. */

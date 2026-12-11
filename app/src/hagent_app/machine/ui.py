@@ -14,6 +14,7 @@ from collections.abc import Awaitable, Callable
 from typing import TYPE_CHECKING, Any
 
 from hagent_app.machine import ports as port_rows
+from hagent_app.machine.allowlist import PORT_MODES
 from hagent_app.storage.database import transaction
 
 if TYPE_CHECKING:
@@ -23,6 +24,8 @@ _LOG = logging.getLogger(__name__)
 
 # Add or replace the proxy device of a port: (agent ID, mode, port).
 type Forward = Callable[[str, str, int], Awaitable[object]]
+# Forward the ports (mode, port) that the machine of an agent does not forward.
+type Restore = Callable[[str, list[tuple[str, int]]], Awaitable[list[str]]]
 
 
 class MachineUi:
@@ -65,6 +68,17 @@ class MachineUi:
             port.port,
         )
         return created, port.to_json()
+
+    async def restore_ports(self, agent_id: str, restore: Restore) -> list[str]:
+        """Forward the declared ports that are not there. The lock keeps a new
+        declaration from a race with its old value."""
+        async with self._locks.setdefault(agent_id, asyncio.Lock()):
+            ports = [
+                (str(p["mode"]), int(p["port"]))
+                for p in await self.ports(agent_id)
+                if p.get("mode") in PORT_MODES
+            ]
+            return await restore(agent_id, ports)
 
     async def delete_port(self, agent_id: str, name: str) -> bool:
         async with self._locks.setdefault(agent_id, asyncio.Lock()):

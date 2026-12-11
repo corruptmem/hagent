@@ -335,6 +335,18 @@ def add_inbox_item(
     )
 
 
+def add_state(conn: sqlite3.Connection, agent_id: str, when: str) -> None:
+    conn.execute(
+        "INSERT INTO machine_states (agent_id, kind, cause, reason, at)"
+        " VALUES (?, 'stop', 'app', 'x', ?)",
+        (agent_id, when),
+    )
+
+
+def _rows(conn: sqlite3.Connection, query: str) -> list[str]:
+    return [r[0] for r in conn.execute(query).fetchall()]
+
+
 async def test_the_machine_rows_of_a_deleted_agent_go(db: Database) -> None:
     """S3 (TASK-210.16): the inbox, the options and the requests of a
     deleted machine agent go. The rows of a live agent stay."""
@@ -355,6 +367,15 @@ async def test_the_machine_rows_of_a_deleted_agent_go(db: Database) -> None:
             (agent_id, agent_id, at(1), at(0), at(1)),
         )
         conn.execute("INSERT INTO machine_wake_marks VALUES (?, 2)", (agent_id,))
+        add_state(conn, agent_id, at(1))
+        conn.execute(
+            "INSERT INTO machine_state_marks VALUES (?, 1, NULL, 0, 0, ?)",
+            (agent_id, at(1)),
+        )
+        conn.execute("INSERT INTO machine_holds VALUES (?, ?)", (agent_id, at(1)))
+        conn.execute(
+            "INSERT INTO machine_steps VALUES (?, 'stop', ?)", (agent_id, at(1))
+        )
 
     for agent_id in (gone, live):
         await db.run(partial(seed, agent_id=agent_id))
@@ -383,6 +404,44 @@ async def test_the_machine_rows_of_a_deleted_agent_go(db: Database) -> None:
         lambda c: c.execute("SELECT agent_id FROM machine_wake_marks").fetchall()
     )
     assert [r[0] for r in marks] == [live]
+    for query in (
+        "SELECT agent_id FROM machine_states",
+        "SELECT agent_id FROM machine_state_marks",
+        "SELECT agent_id FROM machine_holds",
+        "SELECT agent_id FROM machine_steps",
+    ):
+        rows = await db.run(partial(_rows, query=query))
+        assert rows == [live], query
+
+
+async def test_state_records_go_after_30_days(db: Database) -> None:
+    """TASK-210.9: a state record goes with the other machine records. The
+    mark and the hold are the present state, so they stay."""
+    agent = await make_agent(db, "Box")
+
+    def seed(conn: sqlite3.Connection) -> None:
+        for days in (31, 29, 1):
+            add_state(conn, agent, at(days))
+        conn.execute(
+            "INSERT INTO machine_state_marks VALUES (?, 0, NULL, 0, 0, ?)",
+            (agent, at(90)),
+        )
+        conn.execute("INSERT INTO machine_holds VALUES (?, ?)", (agent, at(90)))
+
+    await db.run(seed)
+    report = await prune(db, POLICY, NOW, pause=0)
+    assert report.deleted["machine_states"] == 1
+    left = await db.run(
+        lambda c: c.execute("SELECT at FROM machine_states ORDER BY at").fetchall()
+    )
+    assert [r[0] for r in left] == [at(29), at(1)]
+    kept = await db.run(
+        lambda c: c.execute(
+            "SELECT (SELECT COUNT(*) FROM machine_state_marks),"
+            " (SELECT COUNT(*) FROM machine_holds)"
+        ).fetchone()
+    )
+    assert tuple(kept) == (1, 1)
 
 
 async def test_ended_inbox_items_go_after_30_days(db: Database) -> None:

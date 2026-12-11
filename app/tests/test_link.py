@@ -916,19 +916,106 @@ async def test_assist_is_refused_for_an_agent_without_assist(env: Env) -> None:
     await ws.close()
 
 
+# ------------------------------------------ machine agents (TASK-210.9)
+
+
+@pytest.mark.parametrize("status", ["idle", "running", "stopped", "error"])
+async def test_the_status_of_a_machine_agent_comes_from_its_harness(
+    env: Env, status: str
+) -> None:
+    agent = await env.agent(name="Box")
+
+    async def source(_agent: Agent) -> str:
+        return status
+
+    env.link.status = source
+    [snapshot] = [
+        a
+        for a in (await receive_type(await env.connect(), "hello"))["agents"]
+        if a["id"] == agent.id
+    ]
+    assert snapshot["status"] == status
+
+
+async def test_a_change_of_the_machine_sends_a_snapshot(env: Env) -> None:
+    agent = await env.agent(name="Box")
+    now = ["idle"]
+
+    async def source(_agent: Agent) -> str:
+        return now[0]
+
+    env.link.status = source
+    ws = await env.connect()
+    await receive_type(ws, "hello")
+    now[0] = "unavailable"
+    env.events.publish("machine_chat", "state", agent.id, {"agent_id": agent.id})
+    message = await receive_type(ws, "agent")
+    while message["agent"]["status"] != "unavailable":
+        message = await receive_type(ws, "agent")
+
+
+async def test_chat_events_send_a_snapshot_only_for_a_new_status(env: Env) -> None:
+    """Review I5: each draft and each trace of a machine agent gives an event."""
+    agent = await env.agent(name="Box")
+    now = ["idle"]
+
+    async def source(_agent: Agent) -> str:
+        return now[0]
+
+    async def event(action: str) -> None:
+        env.events.publish("machine_chat", action, agent.id, {"agent_id": agent.id})
+        # The link takes each event before the next one comes.
+        await wait_until(lambda: not env.link._wake.is_set())
+
+    env.link.status = source
+    ws = await env.connect()
+    await receive_type(ws, "hello")
+    now[0] = "running"
+    await event("leased")
+    while (await receive_type(ws, "agent"))["agent"]["status"] != "running":
+        pass
+    for _ in range(100):
+        await event("draft")
+        await event("traced")
+    now[0] = "stopped"
+    await event("state")
+    # The next snapshot is the one of the change: the events before it gave none.
+    message = await receive_type(ws, "agent")
+    assert message["agent"]["status"] == "stopped"
+
+
+async def test_a_second_connection_does_not_hide_a_new_status(env: Env) -> None:
+    """The second hello has the new status. The first connection must get it
+    too, although the next event finds nothing new."""
+    agent = await env.agent(name="Box")
+    now = ["idle"]
+
+    async def source(_agent: Agent) -> str:
+        return now[0]
+
+    env.link.status = source
+    first = await env.connect()
+    await receive_type(first, "hello")
+    now[0] = "stopped"
+    await receive_type(await env.connect(), "hello")
+    env.events.publish("machine_chat", "state", agent.id, {"agent_id": agent.id})
+    while (await receive_type(first, "agent"))["agent"]["status"] != "stopped":
+        pass
+
+
 # ------------------------------------------- managed outputs (task-64)
 
 ROOM_SPEC = {"key": "room", "name": "Room", "platform": "sensor"}
 
 
-async def test_hello_keeps_protocol_1_and_adds_revision_15(env: Env) -> None:
+async def test_hello_keeps_protocol_1_and_adds_revision_16(env: Env) -> None:
     """An integration of revision 1 checks ``protocol == 1`` only, and
     ignores the new fields: it still connects."""
     agent = await env.agent(name="Heating")
     await env.outputs.create(agent.id, "output", ROOM_SPEC)
     ws = await env.connect()
     hello = await receive_type(ws, "hello")
-    assert (hello["protocol"], hello["revision"]) == (1, 15)
+    assert (hello["protocol"], hello["revision"]) == (1, 16)
     [snapshot] = hello["agents"]
     [output] = snapshot["outputs"]
     assert (output["key"], output["platform"], output["value"]) == (

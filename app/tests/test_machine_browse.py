@@ -1074,4 +1074,12 @@ def test_the_channel_of_the_agent_has_no_file_route() -> None:
         for p in root.glob("*.py")
         if "machine.browse" in p.read_text() or "machine.sftp" in p.read_text()
     }
-    assert users == {"browse.py", "browse_api.py", "component.py", "incus.py"}
+    assert users == {
+        "browse.py",
+        "browse_api.py",
+        "component.py",
+        "incus.py",
+        "journal.py",
+        "monitor.py",
+        "status_api.py",
+    }

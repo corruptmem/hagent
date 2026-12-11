@@ -851,6 +851,49 @@ async def test_a_machine_with_a_blocked_mount_starts_without_it(
     assert META_DEVICE in instance["devices"]
 
 
+@pytest.mark.parametrize("false_running", [0, 1, 3])
+async def test_a_start_that_fails_one_time_keeps_the_mount(
+    env: Env,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    false_running: int,
+) -> None:
+    """Seen on the VM: the first start fails after a stop that cut an SFTP
+    session, and Incus then says that the machine runs. The app waits for the
+    real start, and ``/hagent`` stays."""
+    monkeypatch.setattr("hagent_app.machine.lifecycle.BUSY_WAIT_SECONDS", 0.0)
+    agent = await _machine(env)
+    await _idle(env)
+    assert env.fake is not None
+    instance = env.fake.instances[f"hagent-{agent.id}"]
+    await env.machine.halt(agent.id)
+    env.fake.failing_starts, env.fake.false_running = 1, false_running
+    env.fake.start_requests = 0
+    await env.machine.ensure(agent.id)
+    assert _status(env, agent.id) == "Running"
+    assert env.fake.start_requests == 2 + false_running
+    assert META_DEVICE in instance["devices"]
+    assert "started without /hagent" not in caplog.text
+
+
+async def test_a_machine_that_only_seems_to_run_is_no_start(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Incus says for a long time that the machine runs, and it has no state."""
+    monkeypatch.setattr("hagent_app.machine.lifecycle.BUSY_WAIT_SECONDS", 0.0)
+    monkeypatch.setattr("hagent_app.machine.lifecycle.BUSY_TRIES", 3)
+    agent = await _machine(env)
+    await _idle(env)
+    assert env.fake is not None
+    instance = env.fake.instances[f"hagent-{agent.id}"]
+    await env.machine.halt(agent.id)
+    env.fake.failing_starts, env.fake.false_running = 1, 1000
+    with pytest.raises(IncusError, match="forkstart"):
+        await env.machine.ensure(agent.id)
+    assert _status(env, agent.id) == "Stopped"
+    assert META_DEVICE in instance["devices"]
+
+
 @pytest.mark.parametrize("tries", [5, 2])
 async def test_the_start_without_the_mount_waits_while_incus_is_busy(
     env: Env, monkeypatch: pytest.MonkeyPatch, tries: int

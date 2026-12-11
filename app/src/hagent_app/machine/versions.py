@@ -31,7 +31,6 @@ definition-change version and the time of each agent save.
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import json
 import logging
 import secrets
@@ -47,6 +46,7 @@ from hagent_app.machine.definition_wake import (
     changed_fields,
     compared_version,
 )
+from hagent_app.machine.states import caused
 from hagent_app.storage.database import transaction
 
 if TYPE_CHECKING:
@@ -342,11 +342,10 @@ def _put_exclude(
 type AgentOn = Callable[[str], Awaitable[bool]]
 # Send the wake run with the ``reverted`` event.
 type Wake = Callable[[str, dict[str, Any]], Awaitable[None]]
-# Forward the declared ports again after a restore.
-type Reforward = Callable[[str], Awaitable[None]]
-# Make the files of ``/hagent`` new before a start (section 3.6). It logs its
-# own errors. The caller holds the lock of the agent.
-type Refresh = Callable[[str], Awaitable[None]]
+# Make the machine run. The component gives its own way to start a machine, so a
+# revert and each other start do the same work. The caller holds the lock of the
+# agent.
+type Start = Callable[[str], Awaitable[object]]
 
 
 class MachineVersions:
@@ -365,8 +364,7 @@ class MachineVersions:
         *,
         agent_on: AgentOn,
         wake: Wake | None = None,
-        reforward: Reforward | None = None,
-        refresh: Refresh | None = None,
+        start: Start | None = None,
         clock: Callable[[], datetime] = lambda: datetime.now(UTC),
     ) -> None:
         self._db = db
@@ -375,10 +373,8 @@ class MachineVersions:
         self._lock = lock
         self._agent_on = agent_on
         self._wake = wake
-        self._reforward = reforward
-        self._refresh = refresh
+        self._start_machine = start or machines.start
         self._clock = clock
-        self._tasks: set[asyncio.Task[None]] = set()
 
     # ------------------------------------------------------------ reads
 
@@ -516,8 +512,9 @@ class MachineVersions:
     async def revert(
         self, agent_id: str, version: str, *, mount_broken: bool
     ) -> RevertResult:
-        """Revert the machine to ``version`` (section 11). The wake run goes
-        out after the lock, in a task of its own."""
+        """Revert the machine to ``version`` (section 11). The wake item goes
+        to the inbox as soon as the disk is back: also when the machine stays
+        off, and before a start that can fail."""
         async with self._lock(agent_id):
             if version not in {s.name for s in await self._snaps(agent_id)}:
                 raise VersionError("not_found", "no version with this ID")
@@ -525,7 +522,8 @@ class MachineVersions:
                 agent_id, "before_revert", f"before the revert to {version}"
             )
             try:
-                await self._machines.stop(agent_id)
+                with caused("app", "The app restores a version"):
+                    await self._machines.stop(agent_id)
                 await self._machines.restore(agent_id, version)
             except Exception:
                 # Incus did not restore: the agent that is on gets its
@@ -556,19 +554,16 @@ class MachineVersions:
                         broken.id,
                     )
             started = await self._agent_on(agent_id)
+            result = RevertResult(version, broken.id, mounted, started)
+            await self._send_wake(agent_id, result.event())
             if started:
                 await self._start(agent_id)
-                if self._reforward is not None:
-                    await self._reforward(agent_id)
-            result = RevertResult(version, broken.id, mounted, started)
         _LOG.warning(
             "machine of agent %s reverted to %s; broken version %s",
             agent_id,
             version,
             broken.id,
         )
-        if started and self._wake is not None:
-            self._spawn(self._send_wake(agent_id, result.event()))
         return result
 
     async def _back_to(self, agent_id: str, broken: str) -> None:
@@ -585,9 +580,8 @@ class MachineVersions:
             )
 
     async def _start(self, agent_id: str) -> None:
-        if self._refresh is not None:
-            await self._refresh(agent_id)
-        await self._machines.start(agent_id)
+        with caused("app", "The app restored a version"):
+            await self._start_machine(agent_id)
 
     async def _start_again(self, agent_id: str) -> None:
         try:
@@ -705,16 +699,4 @@ class MachineVersions:
         try:
             await self._wake(agent_id, event)
         except Exception:
-            _LOG.exception("the reverted wake run of agent %s failed", agent_id)
-
-    def _spawn(self, coro: Awaitable[None]) -> None:
-        task: asyncio.Task[None] = asyncio.ensure_future(coro)
-        self._tasks.add(task)
-        task.add_done_callback(self._tasks.discard)
-
-    async def close(self) -> None:
-        for task in list(self._tasks):
-            task.cancel()
-        for task in list(self._tasks):
-            with contextlib.suppress(asyncio.CancelledError):
-                await task
+            _LOG.exception("the reverted wake item of agent %s failed", agent_id)
