@@ -70,6 +70,8 @@ backup_exclude:
   - "*/envs/*"
   - "*/uv-cache"
   - "*/uv-cache/*"
+  - "*/machine-templates-git"
+  - "*/machine-templates-git/*"
 options:
   log_level: info
   providers:

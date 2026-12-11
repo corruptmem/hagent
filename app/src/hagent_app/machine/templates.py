@@ -41,6 +41,9 @@ if TYPE_CHECKING:
 
 _LOG = logging.getLogger(__name__)
 STAGING_DIR = "machine-templates"
+# The known hosts file of the SSH template hosts, in the data folder
+# (review I4). It holds public host keys only.
+KNOWN_HOSTS = "machine-templates-known_hosts"
 # Two checks or builds at the same time: each one runs git and holds a disk.
 MAX_RUNNING = 2
 
@@ -164,11 +167,18 @@ def mark(
     conn: sqlite3.Connection, agent_id: str, state: str, error: str | None
 ) -> None:
     applied = _now() if state == "applied" else None
-    conn.execute(
-        "UPDATE machine_templates SET state = ?, error = ?,"
-        " applied_at = COALESCE(?, applied_at) WHERE agent_id = ?",
-        (state, error, applied, agent_id),
-    )
+    with transaction(conn):
+        conn.execute(
+            "UPDATE machine_templates SET state = ?, error = ?,"
+            " applied_at = COALESCE(?, applied_at) WHERE agent_id = ?",
+            (state, error, applied, agent_id),
+        )
+        if state == "applied":
+            # The machine has its files: the app needs the deploy key no
+            # more (review I3).
+            conn.execute(
+                "DELETE FROM machine_template_keys WHERE agent_id = ?", (agent_id,)
+            )
 
 
 def delete(conn: sqlite3.Connection, agent_id: str) -> None:
@@ -194,6 +204,10 @@ class Templates:
         self._staging = staging
         self.git = git
         self._running = asyncio.Semaphore(MAX_RUNNING)
+        # The rebuild of a lost tar file runs under the lock of its agent,
+        # so it has slots of its own: it never waits behind the checks of
+        # the page (review I6). The time limit of each build bounds a wait.
+        self._rebuilding = asyncio.Semaphore(MAX_RUNNING)
 
     def _folder(self) -> Path:
         self._staging.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -278,7 +292,7 @@ class Templates:
         """Build the lost tar file again from the pinned commit."""
         key = await self._db.run(lambda c: deploy_key(c, found.agent_id))
         await asyncio.to_thread(self._folder)
-        async with self._running:
+        async with self._rebuilding:
             await self.git.build(
                 found.url, found.ref, found.commit, key, tar, ref_kind=found.ref_kind
             )

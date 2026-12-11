@@ -14,6 +14,8 @@ import io
 import json
 import logging
 import os
+import shutil
+import socket
 import sqlite3
 import subprocess
 import tarfile
@@ -27,12 +29,15 @@ from aiohttp import ClientSession
 from hagent_app.agents import AgentDefinition
 from hagent_app.agents.component import DefinitionChecker
 from hagent_app.agents.definition import MachineLimits
+from hagent_app.agents.models import DefinitionInvalidError
 from hagent_app.agents.service import AgentService
 from hagent_app.backup import export
 from hagent_app.http.server import HttpServer
 from hagent_app.machine.allowlist import ForbiddenConfigError
+from hagent_app.machine.config import MachineConfig
 from hagent_app.machine.incus import IncusClient
 from hagent_app.machine.lifecycle import machine_name
+from hagent_app.machine.limits import effective
 from hagent_app.machine.template import (
     MANIFEST,
     TemplateError,
@@ -366,7 +371,9 @@ def test_the_ssh_command_pins_the_address_and_keeps_the_key_private(
     tmp_path: Path,
 ) -> None:
     source = check_source("git@git.example.com:o/r.git")
-    command = _ssh_setup(tmp_path, source, "203.0.113.9", KEY + "\n")
+    command = _ssh_setup(
+        tmp_path, source, "203.0.113.9", KEY + "\n", tmp_path / "known_hosts"
+    )
     assert "HostName=203.0.113.9" in command
     assert "HostKeyAlias=git.example.com" in command
     assert "BatchMode=yes" in command
@@ -787,3 +794,188 @@ async def test_the_default_skills_reach_hagent_skills(api: Api) -> None:
     skill = env.root / "meta" / f"hagent-{agent.id}" / "skills" / "energy-tariffs"
     await wait_until((skill / "SKILL.md").exists)
     assert "Plan cheap runs." in (skill / "SKILL.md").read_text()
+
+
+# ------------------------------------------- review fixes (I6, I7, N2)
+
+
+async def test_the_budget_is_checked_at_each_save(api: Api) -> None:
+    """Review N2: an update cannot set a daily budget above the budget of all
+    machine agents, as the create cannot."""
+    status, body = await api.post(
+        "/api/machine/agents",
+        {"definition": _machine_definition(), "template": None},
+    )
+    assert status == 201, body
+    assert api.env.machine.agents is not None
+    service = api.env.machine.agents.service()
+    agent = await service.get(body["id"])
+    data = agent.definition.to_data()
+    data["budget"] = {**data["budget"], "daily_usd": 5}
+    with pytest.raises(DefinitionInvalidError) as found:
+        await service.update(agent.id, AgentDefinition.from_json(json.dumps(data)))
+    assert "limit_above_setting" in json.dumps(found.value.details)
+    data["budget"]["daily_usd"] = 1.5
+    await service.update(agent.id, AgentDefinition.from_json(json.dumps(data)))
+
+
+def test_a_lowered_setting_clamps_the_limits_of_a_saved_definition() -> None:
+    """Review I7 M2: the operator lowers a setting after the save of a
+    definition; the machine gets the setting."""
+    config = MachineConfig(memory_mib=512, cpu_percent=50, disk_gib=4)
+    limits = MachineLimits(memory_mib=768, cpus=1, disk_gib=8)
+    found = effective(config, limits)
+    assert (found.memory_mib, found.cpu_percent, found.disk_gib) == (512, 50, 4)
+
+
+async def test_the_https_fetch_pins_the_checked_address(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Review I7 M1: git connects to the address that the check resolved,
+    not to a new answer of DNS."""
+    calls = tmp_path / "calls"
+    fake = tmp_path / "git"
+    fake.write_text(f'#!/bin/sh\nprintf "%s\\n" "$@" >> {calls}\nexit 1\n')
+    fake.chmod(0o755)
+
+    async def resolve(host: str, port: int, **_: object) -> list[Any]:
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("81.2.70.1", port))]
+
+    monkeypatch.setattr(asyncio.get_running_loop(), "getaddrinfo", resolve)
+    git = TemplateGit(work_dir=tmp_path / "work", git=str(fake))
+    with pytest.raises(TemplateError):
+        await git.preview("https://git.example.org/o/r.git", "main")
+    assert "http.curloptResolve=git.example.org:443:81.2.70.1" in (
+        calls.read_text().splitlines()
+    )
+
+
+def _bad_commit(repo: Repo) -> str:
+    """A commit with no e-mail address: fsck refuses it."""
+    tree = repo.git("rev-parse", "HEAD^{tree}")
+    bad = f"tree {tree}\nauthor nobody 0 +0000\ncommitter nobody 0 +0000\n\nbad\n"
+    return (
+        subprocess.run(  # noqa: S603 - the test git command
+            [  # noqa: S607
+                "git",
+                "--git-dir",
+                str(repo.bare),
+                "hash-object",
+                "-t",
+                "commit",
+                "-w",
+                "--literally",
+                "--stdin",
+            ],
+            input=bad.encode(),
+            env=repo.env,
+            check=True,
+            capture_output=True,
+        )
+        .stdout.decode()
+        .strip()
+    )
+
+
+async def test_a_fetch_checks_each_object(tmp_path: Path) -> None:
+    """Review I7 M7: ``transfer.fsckObjects`` refuses a bad object."""
+    repo, _ = _repo(tmp_path, {"README.md": "x\n"})
+    commit = _bad_commit(repo)
+    repo.git("--git-dir", str(repo.bare), "update-ref", "refs/heads/main", commit)
+    with pytest.raises(TemplateError) as found:
+        await _git(tmp_path).preview(repo.url, "main")
+    assert found.value.code == "git_failed"
+    assert "fsck" in found.value.message.lower()
+
+
+async def test_the_tar_file_has_a_size_limit(tmp_path: Path) -> None:
+    """Review I7 M10: the build stops at the size limit of the tar file."""
+    repo, first = _repo(tmp_path, {"big.txt": "x" * 200_000})
+    git = _git(tmp_path)
+    git.max_tar_bytes = 64 * 1024
+    with pytest.raises(TemplateError) as found:
+        await git.build(repo.url, "main", first, None, tmp_path / "t.tar")
+    assert found.value.code == "too_large"
+
+
+async def test_a_running_machine_gets_no_template_files(
+    api: Api, tmp_path: Path
+) -> None:
+    """Review I7 M15: the template step writes into a stopped machine only."""
+    env = api.env
+    assert env.fake is not None
+    agent = await env.h.agent(kind="machine")
+    await wait_until(lambda: _status(env, agent.id) == "Running")
+    preview = await env.machine.templates.git.preview(  # type: ignore[union-attr]
+        _repo(_sub(tmp_path, "r"), {"README.md": "x"})[0].url, "main"
+    )
+    await env.h.db.run(lambda c: _insert(c, agent.id, preview, KEY + "\n"))
+    tar = env.machine.templates.tar_path(agent.id)  # type: ignore[union-attr]
+    tar.parent.mkdir(parents=True, exist_ok=True)
+    tar.write_bytes(b"")
+    before = env.fake.running_writes
+    await env.machine._apply_template(agent.id)
+    assert env.fake.running_writes == before
+    record = await env.machine.templates.record(agent.id)  # type: ignore[union-attr]
+    assert record is not None
+    assert record.state == "staged"
+
+
+async def test_a_rebuild_does_not_wait_for_the_checks_of_the_page(
+    tmp_path: Path,
+) -> None:
+    """Review I6: the rebuild of a lost tar file runs under the lock of its
+    agent. Checks of the page that hold each slot do not stop it."""
+    from hagent_app.machine.templates import (  # noqa: PLC0415
+        MAX_RUNNING,
+        TemplateRecord,
+        Templates,
+    )
+
+    repo, first = _repo(tmp_path, {"README.md": "x"})
+    templates = Templates(cast("Any", None), tmp_path / "staging", _git(tmp_path))
+    for _ in range(MAX_RUNNING):
+        await templates._running.acquire()
+    record = cast(
+        "TemplateRecord",
+        type(
+            "R",
+            (),
+            {
+                "agent_id": "a1",
+                "url": repo.url,
+                "ref": "main",
+                "commit": first,
+                "ref_kind": "branch",
+            },
+        )(),
+    )
+
+    class _Db:
+        async def run(self, fn: Any) -> Any:
+            return None
+
+    templates._db = cast("Any", _Db())
+    tar = tmp_path / "staging" / "a1.tar"
+    async with asyncio.timeout(30):
+        await templates._rebuild(record, tar)
+    assert tar.stat().st_size > 0
+
+
+async def test_the_whole_check_has_one_time_limit(tmp_path: Path) -> None:
+    """Review I6: the time limit holds for the whole check, not for each
+    git command."""
+    real = shutil.which("git")
+    assert real is not None
+    fake = tmp_path / "git"
+    # Each command takes 0.3 s, below the limit of 1 s; the check runs
+    # more than three of them.
+    fake.write_text(f'#!/bin/sh\nsleep 0.3\nexec {real} "$@"\n')
+    fake.chmod(0o755)
+    git = TemplateGit(
+        work_dir=tmp_path / "work", allow_file=True, git=str(fake), timeout=1.0
+    )
+    repo, _ = _repo(tmp_path, {"README.md": "x"})
+    with pytest.raises(TemplateError) as found:
+        await git.preview(repo.url, "main")
+    assert found.value.code == "timeout"

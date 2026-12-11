@@ -55,5 +55,6 @@ export function templatePreview(body: unknown): TemplatePreview {
     files: 14,
     bytes: 48_213,
     skipped: [],
+    host_key: null,
   };
 }

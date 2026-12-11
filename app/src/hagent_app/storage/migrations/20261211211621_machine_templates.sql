@@ -15,12 +15,17 @@
 --
 -- machine_template_keys holds the deploy key of a private template. It is a
 -- secret: the API never returns it, the backup export leaves the table empty,
--- and the row goes with the agent.
+-- and the app deletes the row when the machine has its files.
 --
--- Cost: two new tables. No row of another table changes.
+-- Both tables refer to agents with ON DELETE CASCADE. The app deletes an
+-- agent with a soft delete (agents.deleted_at), so the trigger
+-- machine_templates_agent_deleted deletes the rows at that update. The rows
+-- go with the agent also when the machine harness does not run.
+--
+-- Cost: two new tables and one trigger. No row of another table changes.
 
 CREATE TABLE machine_templates (
-    agent_id TEXT PRIMARY KEY,
+    agent_id TEXT PRIMARY KEY REFERENCES agents (id) ON DELETE CASCADE,
     url TEXT NOT NULL,
     ref TEXT NOT NULL,
     ref_kind TEXT NOT NULL,
@@ -38,6 +43,13 @@ CREATE TABLE machine_templates (
 ) STRICT;
 
 CREATE TABLE machine_template_keys (
-    agent_id TEXT PRIMARY KEY,
+    agent_id TEXT PRIMARY KEY REFERENCES agents (id) ON DELETE CASCADE,
     key TEXT NOT NULL
 ) STRICT;
+
+CREATE TRIGGER machine_templates_agent_deleted
+AFTER UPDATE OF deleted_at ON agents
+WHEN NEW.deleted_at IS NOT NULL BEGIN
+    DELETE FROM machine_template_keys WHERE agent_id = NEW.id;
+    DELETE FROM machine_templates WHERE agent_id = NEW.id;
+END;

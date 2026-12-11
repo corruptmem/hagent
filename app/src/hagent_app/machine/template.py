@@ -32,13 +32,13 @@ Safety rules. The template is untrusted:
 from __future__ import annotations
 
 import asyncio
+import base64
 import contextlib
 import hashlib
 import ipaddress
 import os
 import re
 import shlex
-import time
 import tomllib
 from collections.abc import AsyncIterator, Mapping
 from dataclasses import dataclass, field
@@ -51,9 +51,15 @@ from hagent_app.common.git_remote import check_url as check_remote_url
 from hagent_app.common.threads import run_to_end
 from hagent_app.machine.ports import MAX_PORT, MAX_PORTS, MIN_PORT, NAME, RESERVED_PORTS
 from hagent_app.skills.fetch import (
+    GIT_MEMORY_BYTES,
+    GIT_MEMORY_OPTIONS,
+    GIT_OUTPUT_BYTES,
     FetchError,
     GitFetcher,
+    _end,
     _folder_size,
+    _kill,
+    _read_errors,
     check_ref,
     check_repo_path,
     check_url,
@@ -62,6 +68,7 @@ from hagent_app.skills.fetch import (
 )
 
 MANIFEST = "hagent-machine.toml"
+SSH_PORT = 22
 # The setup script of a template with no manifest, if the root holds it.
 DEFAULT_SETUP = "setup.sh"
 # The base of each machine: the default image of the install (section 3.5).
@@ -161,6 +168,7 @@ class Preview:
     refs: tuple[Ref, ...] = ()
     default_ref: str | None = None
     skipped: tuple[str, ...] = field(default=())
+    host_key: HostKey | None = None
 
     def to_data(self) -> dict[str, Any]:
         """The JSON form of ``POST api/machine/template/check``."""
@@ -179,7 +187,58 @@ class Preview:
             "files": self.files,
             "bytes": self.bytes,
             "skipped": list(self.skipped),
+            "host_key": None if self.host_key is None else self.host_key.to_data(),
         }
+
+
+@dataclass(frozen=True, slots=True)
+class HostKey:
+    """The SSH host key of a template host (review I4). ``first_use`` is
+    true when the app saw the key for the first time in this check: the page
+    shows its fingerprint, so that the person can compare it with the
+    fingerprint that the host publishes."""
+
+    host: str
+    kind: str
+    fingerprint: str
+    first_use: bool
+
+    def to_data(self) -> dict[str, Any]:
+        return {
+            "host": self.host,
+            "type": self.kind,
+            "fingerprint": self.fingerprint,
+            "first_use": self.first_use,
+        }
+
+
+def host_alias(source: Source) -> str:
+    """The name of the host in the known hosts file, as ssh writes it."""
+    return source.host if source.port == SSH_PORT else f"[{source.host}]:{source.port}"
+
+
+def known_keys(path: Path, alias: str) -> list[tuple[str, str]]:
+    """The keys of ``alias`` in the known hosts file: (type, base64)."""
+    try:
+        text = path.read_text(encoding="utf-8", errors="replace")
+    except FileNotFoundError:
+        return []
+    found: list[tuple[str, str]] = []
+    for line in text.splitlines():
+        parts = line.split()
+        if len(parts) >= 3 and alias in parts[0].split(","):  # noqa: PLR2004 - host, type, key
+            found.append((parts[1], parts[2]))
+    return found
+
+
+def fingerprint(blob: str) -> str:
+    """The SHA256 fingerprint of a key, in the form of ``ssh-keygen -l``."""
+    try:
+        raw = base64.b64decode(blob, validate=True)
+    except ValueError:
+        return "SHA256:?"
+    digest = base64.b64encode(hashlib.sha256(raw).digest()).decode().rstrip("=")
+    return f"SHA256:{digest}"
 
 
 # ------------------------------------------------------------------ checks
@@ -222,12 +281,12 @@ def _ssh_host(url: str) -> tuple[str, int]:
     if url.startswith("ssh://"):
         parts = urlsplit(url)
         try:
-            port = parts.port or 22
+            port = parts.port or SSH_PORT
         except ValueError:
             raise TemplateError("invalid_url", "the SSH port is not valid") from None
         return (parts.hostname or "").lower(), port
     host = url.split("@", 1)[1].split(":", 1)[0]
-    return host.lower(), 22
+    return host.lower(), SSH_PORT
 
 
 def check_key(key: Any, source: Source) -> str | None:
@@ -391,6 +450,8 @@ class _Session:
     source: Source
     options: tuple[str, ...]
     secret: str | None
+    known_hosts: Path | None = None
+    keys_before: tuple[tuple[str, str], ...] = ()
 
 
 class TemplateGit(GitFetcher):
@@ -404,6 +465,8 @@ class TemplateGit(GitFetcher):
         work_dir: Path | None = None,
         timeout: float = GIT_SECONDS,
         max_fetch_bytes: int = MAX_FETCH_BYTES,
+        memory_bytes: int = GIT_MEMORY_BYTES,
+        known_hosts: Path | None = None,
         allow_private: bool = False,
         allow_file: bool = False,
         git: str = "git",
@@ -412,10 +475,17 @@ class TemplateGit(GitFetcher):
             work_dir=work_dir,
             max_repo_bytes=max_fetch_bytes,
             timeout=timeout,
+            memory_bytes=memory_bytes,
             allow_private=allow_private,
             allow_file=allow_file,
             git=git,
         )
+        # The size limit of the tar file. Tests set a small one.
+        self.max_tar_bytes = MAX_TAR_BYTES
+        # The one known hosts file of the template hosts (review I4). The
+        # first check of a host keeps its key; a later changed key fails.
+        # ``None`` keeps a new file for each check (tests only).
+        self.known_hosts = known_hosts
 
     def source(self, url: Any) -> Source:
         return check_source(url, allow_file=self._allow_file)
@@ -425,7 +495,7 @@ class TemplateGit(GitFetcher):
         branch when ``ref`` is empty)."""
         source = self.source(url)
         secret = check_key(key, source)
-        async with self._session(source, secret) as session:
+        async with self._limit(), self._session(source, secret) as session:
             refs, default = await self._refs(session)
             name = ref if isinstance(ref, str) and ref else default
             if name is None:
@@ -437,6 +507,7 @@ class TemplateGit(GitFetcher):
                 raise TemplateError("not_found", msg)
             repo = await self._fetch(session, chosen.commit, fallback=_full(chosen))
             preview = await self._inspect(session, repo, chosen.commit)
+            host_key = await asyncio.to_thread(_host_key, session)
         return Preview(
             url=source.url,
             ref=chosen.name,
@@ -448,6 +519,7 @@ class TemplateGit(GitFetcher):
             refs=tuple(_order(refs, default)),
             default_ref=default,
             skipped=preview[3],
+            host_key=host_key,
         )
 
     def checked_key(self, url: Any, key: Any) -> str | None:
@@ -475,7 +547,7 @@ class TemplateGit(GitFetcher):
             ref_kind if ref_kind in {"branch", "tag", "commit"} else "branch"
         )
         fallback = {"branch": "refs/heads/", "tag": "refs/tags/"}.get(kind, "") + name
-        async with self._session(source, secret) as session:
+        async with self._limit(), self._session(source, secret) as session:
             repo = await self._fetch(session, commit, fallback=fallback)
             manifest, files, size, skipped = await self._inspect(session, repo, commit)
             await self._archive(session, repo, commit, out)
@@ -491,6 +563,17 @@ class TemplateGit(GitFetcher):
         )
 
     # ------------------------------------------------------------ steps
+
+    @contextlib.asynccontextmanager
+    async def _limit(self) -> AsyncIterator[None]:
+        """One time limit for the whole check or build, not one for each git
+        command (review I6): a slow server cannot hold a slot for longer."""
+        try:
+            async with asyncio.timeout(self._timeout):
+                yield
+        except TimeoutError:
+            msg = f"the template took longer than {self._timeout:.0f} seconds"
+            raise TemplateError("timeout", msg) from None
 
     @contextlib.asynccontextmanager
     async def _session(
@@ -511,13 +594,18 @@ class TemplateGit(GitFetcher):
                 options.append(
                     f"http.curloptResolve={source.host}:{source.port}:{pinned}"
                 )
+            known = self.known_hosts or folder / "known_hosts"
+            before: tuple[tuple[str, str], ...] = ()
             if source.scheme == "ssh":
+                before = tuple(
+                    await asyncio.to_thread(known_keys, known, host_alias(source))
+                )
                 env["GIT_SSH_COMMAND"] = await asyncio.to_thread(
-                    _ssh_setup, folder, source, addresses[0], key
+                    _ssh_setup, folder, source, addresses[0], key, known
                 )
                 env["GIT_SSH_VARIANT"] = "ssh"
             secret = key
-            yield _Session(folder, env, source, tuple(options), secret)
+            yield _Session(folder, env, source, tuple(options), secret, known, before)
         finally:
             await run_to_end(holder.cleanup)
 
@@ -544,28 +632,50 @@ class TemplateGit(GitFetcher):
             command += ["-c", option]
         return [*command, *args]
 
-    async def _run_git(
+    async def _run_git(  # noqa: PLR0913
         self,
         session: _Session,
         args: list[str],
         *,
         repo: Path | None = None,
         watch: bool = False,
+        max_output: int = GIT_OUTPUT_BYTES,
+        max_records: int | None = None,
     ) -> str:
         try:
             return await self._run(
-                self._command(session, *args), session.env, repo=repo, watch=watch
+                self._command(session, *args),
+                session.env,
+                repo=repo,
+                watch=watch,
+                max_output=max_output,
+                max_records=max_records,
             )
         except FetchError as err:
+            if any(text in err.message for text in _HOST_KEY_CHANGED):
+                msg = (
+                    f"the SSH host key of {session.source.host} is not the key"
+                    " of the first check. Somebody can be between hagent and the"
+                    " host. Check the key with the host; to trust a new key, an"
+                    " administrator removes the old line from"
+                    " machine-templates-known_hosts in the data folder"
+                )
+                raise TemplateError("host_key_changed", msg) from None
             raise TemplateError(err.code, _clean(err.message, session)) from None
 
     async def _refs(self, session: _Session) -> tuple[list[Ref], str | None]:
         url = session.source.url
-        listing = await self._run_git(
-            session, ["ls-remote", "--heads", "--tags", "--end-of-options", url]
-        )
-        if len(listing) > MAX_LISTING_BYTES:
-            raise TemplateError("too_large", "the repository has too many refs")
+        try:
+            listing = await self._run_git(
+                session,
+                ["ls-remote", "--heads", "--tags", "--end-of-options", url],
+                max_output=MAX_LISTING_BYTES,
+            )
+        except TemplateError as err:
+            if err.code == "too_large":
+                msg = "the repository has too many refs"
+                raise TemplateError("too_large", msg) from None
+            raise
         refs = parse_refs(listing)
         head = await self._run_git(
             session, ["ls-remote", "--symref", "--end-of-options", url, "HEAD"]
@@ -630,14 +740,30 @@ class TemplateGit(GitFetcher):
     ) -> tuple[Manifest, int, int, tuple[str, ...]]:
         """The manifest, the number of files, their bytes and the skipped
         submodules of ``commit``."""
-        listing = await self._run_git(
-            session, ["ls-tree", "-r", "-l", "-z", "--full-tree", commit], repo=repo
+        too_many = (
+            f"the template has more than {MAX_TEMPLATE_FILES} files or"
+            f" {MAX_TEMPLATE_BYTES // (1024 * 1024)} MiB"
         )
+        # The read stops at one record more than the limit (review B1): a
+        # tree bomb never comes into memory.
+        try:
+            listing = await self._run_git(
+                session,
+                ["ls-tree", "-r", "-l", "-z", "--full-tree", commit],
+                repo=repo,
+                max_output=MAX_LISTING_BYTES * 4,
+                max_records=MAX_TEMPLATE_FILES + 1,
+            )
+        except TemplateError as err:
+            if err.code == "too_large":
+                raise TemplateError("too_large", too_many) from None
+            raise
+        records = await asyncio.to_thread(_records, listing)
         files: dict[str, str] = {}
         blobs: dict[str, str] = {}
         skipped: list[str] = []
         count = total = 0
-        for record in filter(None, listing.split("\0")):
+        for record in records:
             meta, _, path = record.partition("\t")
             parts = meta.split()
             if len(parts) != 4:  # noqa: PLR2004 - mode, type, object, size
@@ -652,11 +778,7 @@ class TemplateGit(GitFetcher):
                 files[path] = mode
                 blobs[path] = blob
             if count > MAX_TEMPLATE_FILES or total > MAX_TEMPLATE_BYTES:
-                msg = (
-                    f"the template has more than {MAX_TEMPLATE_FILES} files or"
-                    f" {MAX_TEMPLATE_BYTES // (1024 * 1024)} MiB"
-                )
-                raise TemplateError("too_large", msg)
+                raise TemplateError("too_large", too_many)
         text: str | None = None
         if MANIFEST in files:
             blob = blobs[MANIFEST]
@@ -666,7 +788,12 @@ class TemplateGit(GitFetcher):
             if int(size_text.strip() or 0) > MAX_MANIFEST_BYTES:
                 msg = f"{MANIFEST} is larger than {MAX_MANIFEST_BYTES} bytes"
                 raise TemplateError("manifest_invalid", msg)
-            text = await self._run_git(session, ["cat-file", "blob", blob], repo=repo)
+            text = await self._run_git(
+                session,
+                ["cat-file", "blob", blob],
+                repo=repo,
+                max_output=MAX_MANIFEST_BYTES,
+            )
         return parse_manifest(text, files), count, total, tuple(skipped[:20])
 
     async def _archive(
@@ -674,7 +801,17 @@ class TemplateGit(GitFetcher):
     ) -> None:
         """Write the tree of ``commit`` into ``out`` with a byte limit.
         ``git archive`` reads the tree only. The empty configuration defines
-        no filter program, so no file of the repository runs."""
+        no filter program, so no file of the repository runs.
+
+        The attributes of the app (``info/attributes``) turn off each
+        attribute that changes the archive: ``export-ignore``,
+        ``export-subst``, the line ends, ``ident`` and filters. The file
+        ``info/attributes`` comes before each ``.gitattributes`` of the tree,
+        so the tar holds exactly the blobs that the check showed (review
+        I1)."""
+        info = repo / "info"
+        await asyncio.to_thread(info.mkdir, exist_ok=True)
+        await asyncio.to_thread((info / "attributes").write_text, ARCHIVE_ATTRIBUTES)
         command = [
             self._git,
             "-C",
@@ -684,42 +821,47 @@ class TemplateGit(GitFetcher):
             "--format=tar",
             commit,
         ]
-        process = await asyncio.create_subprocess_exec(
-            *command,
-            env=session.env,
-            stdin=asyncio.subprocess.DEVNULL,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
-        )
+        process = await self.spawn(command, session.env)
         assert process.stdout is not None  # noqa: S101 - set by PIPE
+        assert process.stderr is not None  # noqa: S101 - set by PIPE
+        errors = asyncio.create_task(_read_errors(process.stderr))
         written = 0
+        err = b""
         fd = await asyncio.to_thread(
             os.open, out, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600
         )
         try:
-            async with asyncio.timeout(self._timeout):
-                while chunk := await process.stdout.read(1024 * 1024):
-                    written += len(chunk)
-                    if written > MAX_TAR_BYTES:
-                        with contextlib.suppress(ProcessLookupError):
-                            process.kill()
-                        raise TemplateError("too_large", "the template is too large")
-                    await asyncio.to_thread(os.write, fd, chunk)
-                _, err = await process.communicate()
-        except TimeoutError:
-            with contextlib.suppress(ProcessLookupError):
-                process.kill()
-            msg = f"git archive took longer than {self._timeout:.0f} seconds"
-            raise TemplateError("timeout", msg) from None
+            while chunk := await process.stdout.read(1024 * 1024):
+                written += len(chunk)
+                if written > self.max_tar_bytes:
+                    raise TemplateError("too_large", "the template is too large")
+                await asyncio.to_thread(os.write, fd, chunk)
+            await process.wait()
+            err = await errors
         finally:
             await asyncio.to_thread(os.close, fd)
             if process.returncode is None:
-                with contextlib.suppress(ProcessLookupError):
-                    process.kill()
-                await process.wait()
+                _kill(process)
+                await asyncio.shield(_end(process))
+            errors.cancel()
+            with contextlib.suppress(asyncio.CancelledError, Exception):
+                await errors
         if process.returncode != 0:
             text = err.decode("utf-8", errors="replace").strip()
             raise TemplateError("git_failed", _clean(f"git failed: {text}", session))
+
+
+# The attributes of ``git archive``: no attribute of the repository changes
+# the tar (review I1).
+ARCHIVE_ATTRIBUTES = (
+    "* -export-ignore -export-subst -text -eol -ident -filter -diff"
+    " -working-tree-encoding\n"
+)
+
+
+def _records(listing: str) -> list[str]:
+    """The NUL-ended records of ``ls-tree -z``. It runs in a thread."""
+    return list(filter(None, listing.split("\0")))
 
 
 # The options of each git command, in addition to those of ``environment``.
@@ -736,15 +878,18 @@ _OPTIONS = (
     "fetch.unpackLimit=1",
     "http.lowSpeedLimit=1000",
     "http.lowSpeedTime=20",
+    "core.autocrlf=false",
+    *GIT_MEMORY_OPTIONS,
 )
 
 
-def _ssh_setup(folder: Path, source: Source, address: str, key: str | None) -> str:
-    """Write the key and the known hosts file into ``folder``. Return the
-    ``GIT_SSH_COMMAND``. A new folder has no known host: the first connection
-    of each step trusts the host key. The pinned commit protects the content:
-    another server cannot give the same commit ID."""
-    known = folder / "known_hosts"
+def _ssh_setup(
+    folder: Path, source: Source, address: str, key: str | None, known: Path
+) -> str:
+    """Write the key into ``folder``. Return the ``GIT_SSH_COMMAND``. The
+    first connection to a host keeps its key in ``known`` (trust on first
+    use; the page shows the fingerprint). A later changed key fails."""
+    known.parent.mkdir(parents=True, exist_ok=True)
     known.touch(mode=0o600)
     argv = [
         "ssh",
@@ -761,7 +906,7 @@ def _ssh_setup(folder: Path, source: Source, address: str, key: str | None) -> s
         "-o",
         f"UserKnownHostsFile={known}",
         "-o",
-        f"HostKeyAlias={source.host}",
+        f"HostKeyAlias={host_alias(source)}",
         "-o",
         f"HostName={address}",
         "-o",
@@ -780,6 +925,26 @@ def _ssh_setup(folder: Path, source: Source, address: str, key: str | None) -> s
             handle.write(key)
         argv += ["-i", str(path)]
     return shlex.join(argv)
+
+
+# The texts of ssh for a host key that is not the known key.
+_HOST_KEY_CHANGED = (
+    "REMOTE HOST IDENTIFICATION HAS CHANGED",
+    "Host key verification failed",
+)
+
+
+def _host_key(session: _Session) -> HostKey | None:
+    """The host key of an SSH check, read after the first connection."""
+    if session.source.scheme != "ssh" or session.known_hosts is None:
+        return None
+    alias = host_alias(session.source)
+    keys = known_keys(session.known_hosts, alias)
+    if not keys:
+        return None
+    new = [k for k in keys if k not in session.keys_before]
+    kind, blob = new[0] if new else keys[0]
+    return HostKey(session.source.host, kind, fingerprint(blob), bool(new))
 
 
 def _ref_name(ref: Any) -> str:
@@ -809,34 +974,3 @@ def _clean(text: str, session: _Session) -> str:
     the pinned addresses, cut to a short length."""
     text = redact_lines(text, session.secret).replace(str(session.folder), "<tmp>")
     return text[:_ERROR_CHARS]
-
-
-# ------------------------------------------------------------- the routes
-
-
-class PreviewCache:
-    """The previews of the last minute, so that the page can show the same
-    check again without a new fetch. The key holds a hash of the deploy key,
-    never the key."""
-
-    def __init__(self, seconds: float = 60.0, size: int = 32) -> None:
-        self._seconds = seconds
-        self._size = size
-        self._items: dict[tuple[str, str, str], tuple[float, Preview]] = {}
-
-    @staticmethod
-    def key(url: Any, ref: Any, deploy_key: Any) -> tuple[str, str, str]:
-        digest = hashlib.sha256(str(deploy_key or "").encode()).hexdigest()
-        return (str(url), str(ref or ""), digest)
-
-    def get(self, key: tuple[str, str, str]) -> Preview | None:
-        found = self._items.get(key)
-        if found is None or time.monotonic() - found[0] > self._seconds:
-            self._items.pop(key, None)
-            return None
-        return found[1]
-
-    def put(self, key: tuple[str, str, str], preview: Preview) -> None:
-        if len(self._items) >= self._size:
-            self._items.pop(next(iter(self._items)))
-        self._items[key] = (time.monotonic(), preview)

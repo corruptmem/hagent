@@ -23,11 +23,11 @@ from typing import TYPE_CHECKING, Any
 
 from aiohttp import web
 
-from hagent_app.agents.models import AgentError, DefinitionInvalidError
+from hagent_app.agents.models import AgentError
 from hagent_app.agents.store import parse_definition
 from hagent_app.harness.kinds import MACHINE
 from hagent_app.http.errors import ApiError, json_response, read_json
-from hagent_app.machine.limits import budget_errors, defaults_data
+from hagent_app.machine.limits import defaults_data
 from hagent_app.machine.template import TemplateError
 
 # The status of an error of the agents service, as the agents API gives it.
@@ -49,6 +49,7 @@ _STATUS = {
     "git_failed": 502,
     "resolve_failed": 502,
     "template_moved": 409,
+    "host_key_changed": 502,
 }
 _BODY_KEYS = frozenset({"url", "ref", "deploy_key"})
 _CREATE_KEYS = frozenset({"definition", "template", "deploy_key"})
@@ -173,11 +174,9 @@ class NewAgentApi:
                     {"name": s["name"]} for s in await self._default_skills(parts)
                 ],
             }
+        # The definition check of the agents (``kind_checks``) runs the
+        # limits and the budget at the save, as for each other save.
         definition = parse_definition(json.dumps(raw))
-        errors = budget_errors(definition, parts.type_budget())
-        if errors:
-            msg = "the agent definition is not valid"
-            raise DefinitionInvalidError(msg, errors)
         template = body.get("template")
         key = body.get("deploy_key")
         service = parts.service()

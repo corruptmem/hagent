@@ -3999,7 +3999,8 @@ list.
 
 Reads the template and gives its preview. `url` is `https://`, `ssh://`
 or `user@host:path`; a local path or a `file://` URL gives 422
-`invalid_url`. The host must resolve to public addresses. `ref` is a
+`invalid_url`. The host must resolve to public addresses, and not to an
+address in a network of the host (422 `address_refused`). `ref` is a
 branch or a tag; null takes the default branch. `deploy_key` is an SSH
 private key (OpenSSH or PEM form) for a private repository, only with an
 SSH URL. The app keeps no copy of the key after the check.
@@ -4013,16 +4014,26 @@ SSH URL. The app keeps no copy of the key after the check.
   "base": {"name": "debian-13", "label": "Debian 13"},
   "setup": "setup.sh", "agent": "agent/main.py",
   "ports": [{"name": "chat", "mode": "ui", "port": 8080}],
-  "files": 4, "bytes": 1234, "skipped": []
+  "files": 4, "bytes": 1234, "skipped": [],
+  "host_key": {"host": "<host>", "type": "ssh-ed25519",
+               "fingerprint": "SHA256:<base64>", "first_use": true}
 }
 ```
+
+`host_key` is null for an `https` URL. For an SSH URL it gives the host
+key of the host. `first_use` is true when the app saw the key first in
+this check: the page shows the fingerprint. The app keeps the key in its
+known hosts file; a later check with another key gives 502
+`host_key_changed`.
 
 `manifest` is true when the root holds `hagent-machine.toml`. With no
 manifest, `setup` is `setup.sh` if the root holds it, else null. `skipped`
 lists the entries that the machine does not get (submodules). `refs` holds
 at most 200 branches and tags. Errors: 422 `invalid_url`, `invalid_key`,
-`not_found`, `manifest_invalid`, `base_unknown` or `too_large`; 502
-`git_failed` or `resolve_failed`; 503 `git_missing`; 504 `timeout`.
+`address_refused`, `not_found`, `manifest_invalid`, `base_unknown` or
+`too_large` (also when git needs more than its memory limit); 502
+`git_failed`, `resolve_failed` or `host_key_changed`; 503 `git_missing`;
+504 `timeout` (one time limit for the whole check).
 
 `POST api/machine/agents`
 
@@ -4038,7 +4049,8 @@ Creates a machine agent. `definition` is a definition of the kind
 `machine`. With no `skills` key, the agent gets the skills of `GET
 api/machine/new`. The daily budget must stay at or below the budget of the
 machine type, and `machine.limits` at or below the machine settings, else
-422 `definition_invalid` with the error type `limit_above_setting`.
+422 `definition_invalid` with the error type `limit_above_setting`. Each
+other save of the definition checks the same limits.
 `template` is null for the default machine. With a template, the app
 fetches the commit that the check showed, not a newer head of the branch.
 If the repository no longer holds that commit, the route gives 409
@@ -4046,8 +4058,8 @@ If the repository no longer holds that commit, the route gives 409
 commit into the machine before its first start. The machine extracts it
 to `/srv/agent` and runs the setup script once, as root. A
 `deploy_key` needs an SSH URL. The app stores it in its own table. No
-route gives it back, the export leaves it out, and the delete of the agent
-removes it. The answer is 201 with the agent, as `POST api/agents`.
+route gives it back, and the export leaves it out. The app deletes it when
+the machine has its files, and with the agent. The answer is 201 with the agent, as `POST api/agents`.
 The template errors are the errors of the check.
 
 `GET api/agents/{id}/machine/template`

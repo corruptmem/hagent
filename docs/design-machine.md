@@ -4766,16 +4766,47 @@ runs code of the repository:
   (`core.hooksPath=/dev/null`), no submodules, no redirects, `fsck` of
   each object, and only the protocol of the URL (`https` or `ssh`). A
   `file://` URL or a local path is refused; only a test switch allows it.
-- The app resolves the host first and refuses a private address. git then
-  connects only to the checked address (`http.curloptResolve` for HTTPS,
-  `HostName` with `HostKeyAlias` for SSH).
-- The fetch has a time limit (120 s) and a size limit (256 MiB). The tree
-  has a limit of 20,000 files and 128 MiB.
-- `git archive` makes the tar file from the commit. The app reads the
-  manifest with `git cat-file`.
+- The app resolves the host first and refuses a private address. It also
+  refuses each address in a network of the interfaces of the host, IPv4
+  and IPv6 (`/proc/net/route` and `/proc/net/if_inet6`). A home with
+  global IPv6 addresses has public addresses that are not the internet:
+  a template or a skill import must not reach a device of the home. git
+  then connects only to the checked address (`http.curloptResolve` for
+  HTTPS, `HostName` with `HostKeyAlias` for SSH).
+- The whole check, and the whole build, has one time limit (120 s). The
+  fetch has a size limit (256 MiB). The tree has a limit of 20,000 files
+  and 128 MiB.
+- Each git command has a memory limit (`RLIMIT_AS`, 1 GiB) and small pack
+  windows. A delta bomb (a small pack that expands to a large blob) fails
+  with `too_large`. The app reads the output of git as a stream with a
+  byte limit for each command. It stops `ls-tree` at 20,001 records, so a
+  tree bomb (trees that repeat one subtree) never comes into memory. At a
+  limit, a cancel or a time-out, the app kills git and its children and
+  waits for them.
+- `git archive` makes the tar file from the commit. The app writes
+  `info/attributes` into the clone, so no `.gitattributes` of the
+  repository changes the tar (`export-ignore`, `export-subst`, line ends,
+  `ident`, filters). The tar holds exactly the blobs that the check
+  showed. The app reads the manifest with `git cat-file`.
+- At start, the app removes each clone folder that a killed app left in
+  the work folders (`machine-templates-git`, `skill-imports`). A clone
+  folder can hold a deploy key. The backup leaves out
+  `machine-templates-git`.
 
-SSH uses trust on first use for the host key, in a temporary known hosts
-file. The pinned commit gives the integrity of the content.
+SSH uses trust on first use (TOFU) for the host key: the first connection
+to a host keeps its key. The app keeps one known hosts file for all
+template hosts, `machine-templates-known_hosts` in the app data. A later
+connection with another key fails with `host_key_changed`: somebody can be
+between the app and the host. At the first connection the check returns
+the key fingerprint, and the page shows it, so the person can compare it
+with the fingerprint that the host publishes. To trust a new key, an
+administrator removes the old line from the file.
+
+The pinned commit does not prove the origin of the content. A commit ID
+names a tree, but a server that sits between the app and the host can
+serve its own commit at the first check. The host key and the HTTPS
+certificate protect the first check; the pinned commit then makes sure
+that the build gets the tree that the check showed.
 
 ### 19.3 The pinned commit
 
@@ -4813,7 +4844,10 @@ A private repository needs a deploy key: an SSH private key with read
 access. The person gives it once, at the check and at Create. The app:
 
 - stores it in the table `machine_template_keys`, apart from the
-  definition, and deletes the row with the agent;
+  definition. It deletes the row when the machine has its files
+  (`applied`), and with the agent. A trigger on the soft delete of the
+  agent, and the foreign keys, delete the rows also when the machine
+  harness does not run;
 - never returns it from the API: the record shows only `deploy_key: true`;
 - removes it from each git error text before a log or an answer;
 - leaves it out of the export, and leaves out the work folder of the fetch;
@@ -4824,9 +4858,9 @@ data. The app deletes the folder after the fetch.
 
 ### 19.6 Limits
 
-The create route checks the daily budget against the budget of the
-machine type. Each save of a definition checks `machine.limits` against
-the machine settings (`limit_above_setting`). The outer shell clamps again
+Each save of a definition (the create, an update and the `manage` tools)
+checks the daily budget against the budget of the machine type, and
+`machine.limits` against the machine settings (`limit_above_setting`). The outer shell clamps again
 when it applies the limits. Only a person sets `machine.limits`: a
 `manage` tool gets `person_only_field`.
 
@@ -4848,3 +4882,7 @@ installed skill. The metadata writer puts each skill into
   `hagent-template.service` holds it (logs panel).
 - The page does not show the port list as port records before the first
   start: the agent declares its ports through the channel (section 5.6).
+- The networks of the host come from the network namespace of the app.
+  When the app runs in a container with its own network (an HA app
+  without host network), the app sees only the networks of the container.
+  A global IPv6 network of the home is then not refused.

@@ -125,6 +125,7 @@
   display: inline-flex;
   flex: none;
   align-items: center;
+  max-width: 40%;
   gap: 6px;
   min-height: 32px;
   padding: 0 9px;
@@ -139,7 +140,10 @@
 }
 
 .machine-ref code {
+  overflow: hidden;
   font-size: var(--hg-font-size-xs);
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .machine-ref-menu {
@@ -148,6 +152,7 @@
   top: 48px;
   right: 0;
   min-width: 220px;
+  max-width: calc(100vw - 32px);
   max-height: 320px;
   margin: 0;
   padding: 4px;
@@ -181,6 +186,17 @@
 
 .machine-ref-menu code {
   flex: 1;
+  overflow-wrap: anywhere;
+}
+
+.machine-host-key {
+  margin: 0 0 0 2px;
+  color: var(--hg-color-text-muted);
+  font-size: var(--hg-font-size-s);
+}
+
+.machine-host-key code {
+  overflow-wrap: anywhere;
 }
 
 .machine-ref-menu span {

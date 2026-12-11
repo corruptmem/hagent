@@ -96,7 +96,7 @@ def budget_errors(
     definition: AgentDefinition, type_budget: float | None
 ) -> list[dict[str, Any]]:
     """The error of a daily budget above the daily budget of all machine
-    agents together. The create of a machine agent runs it."""
+    agents together. Each save of a machine agent runs it (review N2)."""
     daily = definition.budget.daily_usd
     if type_budget is None or daily is None or daily <= type_budget:
         return []

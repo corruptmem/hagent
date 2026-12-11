@@ -55,7 +55,7 @@ from hagent_app.machine.incus import IncusClient, IncusError
 from hagent_app.machine.journal import MachineLogs
 from hagent_app.machine.lifecycle import Machine, MachineError, Machines
 from hagent_app.machine.limits import Limits as MachineLimits
-from hagent_app.machine.limits import effective, limit_errors
+from hagent_app.machine.limits import budget_errors, effective, limit_errors
 from hagent_app.machine.messages import MessageError, Messages, PinHooks
 from hagent_app.machine.metadata import Metadata
 from hagent_app.machine.monitor import MachineMonitor
@@ -87,7 +87,7 @@ from hagent_app.machine.status_api import StatusApi, StatusParts
 from hagent_app.machine.template import TemplateError, TemplateGit
 from hagent_app.machine.template_api import NewAgentApi, NewAgentParts
 from hagent_app.machine.template_files import FileWrite
-from hagent_app.machine.templates import STAGING_DIR, Templates
+from hagent_app.machine.templates import KNOWN_HOSTS, STAGING_DIR, Templates
 from hagent_app.machine.traces import Traces
 from hagent_app.machine.ui import MachineUi
 from hagent_app.machine.version_api import VersionApi
@@ -97,6 +97,7 @@ from hagent_app.pins import store as pin_store
 from hagent_app.providers.errors import PriceUnknownError
 from hagent_app.providers.meter import HOLD_CHECK_INTERVAL, CallSpec
 from hagent_app.providers.prices import TokenUsage, to_pusd
+from hagent_app.skills.fetch import remove_stale_folders
 
 if TYPE_CHECKING:
     from hagent_app.agents import Agent, AgentDefinition
@@ -229,7 +230,9 @@ class MachineComponent:
         # the parts that the create route needs. The app binds ``agents``.
         self.templates: Templates | None = None
         self.agents: AgentsComponent | None = None
-        self.type_budget: Callable[[], float] = lambda: 0.0
+        # The daily budget of all machine agents together. ``None`` until the
+        # app binds the machine settings: then no budget check runs.
+        self.type_budget: Callable[[], float] | None = None
         self.default_skills: Callable[[], tuple[str, ...]] = tuple
         # The limits of the machine of each agent at its last converge.
         self._limits: dict[str, MachineLimits] = {}
@@ -252,10 +255,13 @@ class MachineComponent:
         self.machines = Machines(config, self._incus)
         self.machines.limits_of = self._limits_of
         data_dir = Path(ctx.config.data_dir)
+        work = data_dir / f"{STAGING_DIR}-git"
+        # A killed app can leave a clone folder with a deploy key (review I2).
+        await asyncio.to_thread(remove_stale_folders, work)
         self.templates = Templates(
             ctx.db,
             data_dir / STAGING_DIR,
-            TemplateGit(work_dir=data_dir / f"{STAGING_DIR}-git"),
+            TemplateGit(work_dir=work, known_hosts=data_dir / KNOWN_HOSTS),
         )
         self.ha = HAGateway(
             HAServices(
@@ -440,17 +446,22 @@ class MachineComponent:
             service=agents.service,
             agent_json=agents.agent_json,
             agent_budget=self._default_budget or (lambda: 0.0),
-            type_budget=self.type_budget,
+            type_budget=self.type_budget or (lambda: 0.0),
             default_skills=self.default_skills,
             shared_skills=shared,
         )
 
     def limit_errors(self, definition: AgentDefinition) -> list[dict[str, Any]]:
-        """The errors of ``machine.limits`` against the machine settings
-        (TASK-210.30). While the harness does not run, the app cannot run the
-        machine either, and nothing is checked."""
+        """The errors of ``machine.limits`` against the machine settings, and
+        of the daily budget against the budget of all machine agents
+        (TASK-210.30). Each save runs them: the create, an update and the
+        manage tools (review N2). While the harness does not run, the app
+        cannot run the machine either, and the limits are not checked."""
         config = self._config
-        return [] if config is None else limit_errors(definition, config)
+        errors = [] if config is None else limit_errors(definition, config)
+        if self.type_budget is not None:
+            errors += budget_errors(definition, self.type_budget())
+        return errors
 
     def _limits_of(self, agent_id: str) -> MachineLimits:
         found = self._limits.get(agent_id)

@@ -37,6 +37,7 @@ function available(): HarnessList {
   };
 }
 
+const FINGERPRINT = "SHA256:nThbg6kXUpJWGl7E1IGOCspRomTxdCARLviKw6E5SY8";
 const INSTALLED: LibrarySkill = {
   name: "tariff-math",
   description: "Tariffs.",
@@ -75,6 +76,15 @@ function preview(ref: string): TemplatePreview {
     files: 4,
     bytes: 100,
     skipped: [],
+    host_key:
+      ref === "dev"
+        ? {
+            host: "git.example.org",
+            type: "ssh-ed25519",
+            fingerprint: FINGERPRINT,
+            first_use: true,
+          }
+        : null,
   };
 }
 
@@ -178,6 +188,7 @@ describe("the New machine agent page (TASK-210.30)", () => {
     const field = within(el).getByLabelText(TEXT.repository);
     await userEvent.type(field, `${URL_TEXT}{Enter}`);
     const line = await within(el).findByText(/Template found at/);
+    expect(within(el).queryByText(/First connection/)).toBeNull();
     expect(line.textContent).toBe(
       "Template found at 3f9c2a1 · Debian 13 · setup script · agent/main.py · 1 chat port",
     );
@@ -188,6 +199,11 @@ describe("the New machine agent page (TASK-210.30)", () => {
     const menu = within(el).getByRole("listbox", { name: TEXT.ref });
     await userEvent.click(within(menu).getByRole("option", { name: /dev/ }));
     await within(el).findByText(/8d41e07/);
+    // The first connection to an SSH host shows the host key (review I4).
+    expect(within(el).getByText(FINGERPRINT)).toBeInTheDocument();
+    expect(
+      within(el).getByText(/First connection to git\.example\.org/),
+    ).toBeInTheDocument();
     expect(create).toBeEnabled();
     await userEvent.click(create);
     await waitFor(() => {

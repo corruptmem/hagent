@@ -56,6 +56,16 @@ export interface TemplatePreview {
   files: number;
   bytes: number;
   skipped: string[];
+  /** The SSH host key of the template host. `first_use` is true when hagent
+   * saw the key first in this check: the page shows the fingerprint. */
+  host_key: TemplateHostKey | null;
+}
+
+export interface TemplateHostKey {
+  host: string;
+  type: string;
+  fingerprint: string;
+  first_use: boolean;
 }
 
 /** The template of a create: the commit that the page showed. */

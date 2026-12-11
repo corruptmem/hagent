@@ -1909,6 +1909,8 @@ export const NEW_MACHINE_TEXT = {
   port: (n: number, mode: string) =>
     `${String(n)} ${mode} port${n === 1 ? "" : "s"}`,
   needCheck: "Check the repository before Create.",
+  hostKey: (host: string, type: string) =>
+    `First connection to ${host}. Compare this ${type} host key fingerprint with the one that the host publishes:`,
   privateRepo: "Private repository",
   deployKey: "Deploy key",
   deployKeyHint:

@@ -34,9 +34,12 @@ import contextlib
 import ipaddress
 import os
 import re
+import resource
 import shutil
+import signal
 import socket
 import tempfile
+import time
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -61,6 +64,27 @@ USER_AGENT = "hagent"
 GIT_SECONDS = 90.0
 _REF = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/\-]{0,199}$")
 _GIT_OUTPUT_MAX = 4000
+# The name prefix of each temporary clone folder.
+CLONE_PREFIX = "skill-git-"
+# The limits of one git command (review B1 of TASK-210.30). git gets no more
+# address space than ``GIT_MEMORY_BYTES``: a delta of a few bytes can ask
+# for a blob of many GiB. The app reads at most ``max_output`` bytes of the
+# output of a command (``GIT_OUTPUT_BYTES`` by default) and stops git at the
+# limit, and it keeps at most ``GIT_STDERR_BYTES`` of the error output.
+GIT_MEMORY_BYTES = 1024 * 1024 * 1024
+GIT_OUTPUT_BYTES = 64 * 1024
+GIT_STDERR_BYTES = 64 * 1024
+_READ_CHUNK = 64 * 1024
+# The git settings that keep its memory use small: small pack windows and
+# two threads for the delta work.
+GIT_MEMORY_OPTIONS = (
+    "core.packedGitWindowSize=32m",
+    "core.packedGitLimit=256m",
+    "core.deltaBaseCacheLimit=16m",
+    "pack.threads=2",
+)
+# The texts of git when it gets no more memory.
+_NO_MEMORY = (b"Out of memory", b"Cannot allocate memory", b"cannot allocate")
 _LABEL = r"[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?"
 _HOST = re.compile(rf"^(?=.{{1,253}}$){_LABEL}(\.{_LABEL})*\.?$")
 
@@ -99,6 +123,86 @@ def check_address(address: str, *, allow_private: bool = False) -> None:
     if ip is None or not ip.is_global or ip.is_multicast:
         msg = f"the address {address} is not a public address"
         raise FetchError(msg, "address_refused")
+    for network in local_networks():
+        if ip in network or parsed in network:
+            msg = f"the address {address} is in a network of this host ({network})"
+            raise FetchError(msg, "address_refused")
+
+
+type Network = ipaddress.IPv4Network | ipaddress.IPv6Network
+
+# The files of the kernel that name the networks of the interfaces of the
+# host: the IPv4 routes without a gateway, and the IPv6 interface addresses
+# with their prefix lengths. Tests replace them.
+ROUTES_V4 = Path("/proc/net/route")
+ADDRESSES_V6 = Path("/proc/net/if_inet6")
+_LOCAL_SECONDS = 60.0
+_local_cache: tuple[float, tuple[Network, ...]] = (-_LOCAL_SECONDS, ())
+
+
+def local_networks() -> tuple[Network, ...]:
+    """The global networks of the interfaces of this host (review N3 of
+    TASK-210.30). A home with global IPv6 addresses has public addresses
+    that are not the internet: a template or a skill import must not reach
+    them. The list stays for a minute."""
+    global _local_cache  # noqa: PLW0603 - a small cache of the module
+    now = time.monotonic()
+    if now - _local_cache[0] < _LOCAL_SECONDS:
+        return _local_cache[1]
+    networks = parse_routes_v4(_read(ROUTES_V4)) + parse_addresses_v6(
+        _read(ADDRESSES_V6)
+    )
+    found = tuple(n for n in dict.fromkeys(networks) if n.is_global)
+    _local_cache = (now, found)
+    return found
+
+
+def _read(path: Path) -> str:
+    try:
+        return path.read_text(encoding="ascii", errors="replace")
+    except OSError:
+        return ""
+
+
+def parse_routes_v4(text: str) -> list[Network]:
+    """The networks of ``/proc/net/route`` that have no gateway (the
+    networks of the interfaces). The default route has mask 0: not one."""
+    found: list[Network] = []
+    for line in text.splitlines()[1:]:
+        parts = line.split()
+        if len(parts) < 8:  # noqa: PLR2004 - the columns of the file
+            continue
+        try:
+            destination, gateway, mask = (
+                int(parts[1], 16),
+                int(parts[2], 16),
+                int(parts[7], 16),
+            )
+        except ValueError:
+            continue
+        if gateway or not mask:
+            continue
+        address = ipaddress.IPv4Address(destination.to_bytes(4, "little"))
+        netmask = ipaddress.IPv4Address(mask.to_bytes(4, "little"))
+        with contextlib.suppress(ValueError):
+            found.append(ipaddress.IPv4Network(f"{address}/{netmask}", strict=False))
+    return found
+
+
+def parse_addresses_v6(text: str) -> list[Network]:
+    """The networks of the addresses in ``/proc/net/if_inet6``."""
+    found: list[Network] = []
+    for line in text.splitlines():
+        parts = line.split()
+        if len(parts) < 3:  # noqa: PLR2004 - the columns of the file
+            continue
+        try:
+            address = ipaddress.IPv6Address(bytes.fromhex(parts[0]))
+            length = int(parts[2], 16)
+            found.append(ipaddress.IPv6Network(f"{address}/{length}", strict=False))
+        except ValueError:
+            continue
+    return found
 
 
 _NAT64 = ipaddress.IPv6Network("64:ff9b::/96")
@@ -418,6 +522,7 @@ class GitFetcher:
         work_dir: Path | None = None,
         max_repo_bytes: int = MAX_REPO_BYTES,
         timeout: float = GIT_SECONDS,
+        memory_bytes: int = GIT_MEMORY_BYTES,
         max_files: int = 500,
         max_file_bytes: int = 256 * 1024,
         max_read_bytes: int = MAX_READ_BYTES,
@@ -428,6 +533,7 @@ class GitFetcher:
         self.work_dir = work_dir
         self._max_repo_bytes = max_repo_bytes
         self._timeout = timeout
+        self._memory_bytes = memory_bytes
         self._max_files = max_files
         self._max_file_bytes = max_file_bytes
         self._max_read_bytes = max_read_bytes
@@ -451,6 +557,8 @@ class GitFetcher:
             "GIT_ASKPASS": "/bin/false",
             "SSH_ASKPASS": "/bin/false",
             "GIT_PROTOCOL_FROM_USER": "0",
+            # Each malloc arena of a thread takes address space: keep two.
+            "MALLOC_ARENA_MAX": "2",
         }
 
     def fetch_command(
@@ -473,6 +581,7 @@ class GitFetcher:
             "fetch.recurseSubmodules=false",
             "http.lowSpeedLimit=1000",
             "http.lowSpeedTime=20",
+            *GIT_MEMORY_OPTIONS,
         ]
         if pinned:
             addresses = ",".join(f"[{a}]" if ":" in a else a for a in pinned)
@@ -527,7 +636,7 @@ class GitFetcher:
         """A new temporary folder for one clone, in ``work_dir``."""
         if self.work_dir is not None:
             self.work_dir.mkdir(parents=True, exist_ok=True)
-        return tempfile.TemporaryDirectory(prefix="skill-git-", dir=self.work_dir)
+        return tempfile.TemporaryDirectory(prefix=CLONE_PREFIX, dir=self.work_dir)
 
     async def _fetch_into(
         self,
@@ -575,7 +684,14 @@ class GitFetcher:
         command = [self._git, "ls-tree", "-r", "-l", "-z", "FETCH_HEAD"]
         if path:
             command += ["--", path + "/"]
-        listing = await self._run(command, env, repo=repo)
+        # One record more than the limit is enough to refuse the folder.
+        listing = await self._run(
+            command,
+            env,
+            repo=repo,
+            max_output=(self._max_files + 1) * 4400,
+            max_records=self._max_files + 1,
+        )
         entries: list[GitEntry] = []
         skipped: list[str] = []
         prefix = path + "/" if path else ""
@@ -600,50 +716,105 @@ class GitFetcher:
             msg = f"unexpected blob ID {blob!r}"
             raise FetchError(msg)
         return await self._run_bytes(
-            [self._git, "cat-file", "blob", blob], env, repo=repo
+            [self._git, "cat-file", "blob", blob],
+            env,
+            repo=repo,
+            max_output=self._max_file_bytes,
         )
 
-    async def _run(
+    async def _run(  # noqa: PLR0913
         self,
         command: list[str],
         env: dict[str, str],
         *,
         repo: Path | None,
         watch: bool = False,
+        max_output: int = GIT_OUTPUT_BYTES,
+        max_records: int | None = None,
     ) -> str:
-        data = await self._run_bytes(command, env, repo=repo, watch=watch)
+        data = await self._run_bytes(
+            command,
+            env,
+            repo=repo,
+            watch=watch,
+            max_output=max_output,
+            max_records=max_records,
+        )
         return data.decode("utf-8", errors="replace")
 
-    async def _run_bytes(
+    async def spawn(
         self,
         command: list[str],
         env: dict[str, str],
         *,
-        repo: Path | None,
-        watch: bool = False,
-    ) -> bytes:
-        if repo is not None:
-            command = [command[0], "-C", str(repo), *command[1:]]
-        process = await asyncio.create_subprocess_exec(
+        stdout: Any = asyncio.subprocess.PIPE,
+    ) -> asyncio.subprocess.Process:
+        """Start one git command with the memory limit of the fetcher."""
+        limit = self._memory_bytes
+        return await asyncio.create_subprocess_exec(
             *command,
             env=env,
             stdin=asyncio.subprocess.DEVNULL,
-            stdout=asyncio.subprocess.PIPE,
+            stdout=stdout,
             stderr=asyncio.subprocess.PIPE,
+            # A group of its own: a kill stops the children of git too
+            # (index-pack, the remote helper, ssh). A child that lives on
+            # would keep the pipes open, and the wait would never end.
+            start_new_session=True,
+            # Only setrlimit runs between fork and exec.
+            preexec_fn=lambda: _limit_memory(limit),
         )
+
+    async def _run_bytes(  # noqa: PLR0913
+        self,
+        command: list[str],
+        env: dict[str, str],
+        *,
+        repo: Path | None,
+        watch: bool = False,
+        max_output: int = GIT_OUTPUT_BYTES,
+        max_records: int | None = None,
+    ) -> bytes:
+        """Run git and return its output. The output is read as a stream:
+        past ``max_output`` bytes, or past ``max_records`` NUL-ended records,
+        git stops and the call fails with ``too_large``. Each exit path,
+        also a cancel, kills git and waits for it."""
+        if repo is not None:
+            command = [command[0], "-C", str(repo), *command[1:]]
+        process = await self.spawn(command, env)
         watcher = (
             asyncio.create_task(self._watch(process, repo))
             if watch and repo is not None
             else None
         )
+        assert process.stdout is not None  # noqa: S101 - a pipe
+        assert process.stderr is not None  # noqa: S101 - a pipe
+        errors = asyncio.create_task(_read_errors(process.stderr))
+        out = bytearray()
+        records = 0
         try:
             async with asyncio.timeout(self._timeout):
-                out, err = await process.communicate()
+                while chunk := await process.stdout.read(_READ_CHUNK):
+                    out += chunk
+                    if max_records is not None:
+                        records += chunk.count(b"\0")
+                    if len(out) > max_output or (
+                        max_records is not None and records > max_records
+                    ):
+                        msg = "the output of git is larger than its limit"
+                        raise FetchError(msg, "too_large")
+                await process.wait()
+                err = await errors
         except TimeoutError as exc:
-            _kill(process)
             msg = f"git took longer than {self._timeout:.0f} seconds"
             raise FetchError(msg, "timeout") from exc
         finally:
+            if process.returncode is None:
+                _kill(process)
+                await asyncio.shield(_end(process))
+            errors.cancel()
+            with contextlib.suppress(asyncio.CancelledError, Exception):
+                await errors
             if watcher is not None:
                 watcher.cancel()
                 with contextlib.suppress(asyncio.CancelledError):
@@ -652,10 +823,16 @@ class GitFetcher:
             msg = f"the repository data is larger than {self._max_repo_bytes} bytes"
             raise FetchError(msg, "too_large")
         if process.returncode != 0:
+            if any(text in err for text in _NO_MEMORY):
+                msg = (
+                    "git needs more memory than its limit of "
+                    f"{self._memory_bytes // (1024 * 1024)} MiB"
+                )
+                raise FetchError(msg, "too_large")
             text = err.decode("utf-8", errors="replace").strip()[:_GIT_OUTPUT_MAX]
             msg = f"git failed: {text or 'exit code ' + str(process.returncode)}"
             raise FetchError(msg, "git_failed")
-        return out
+        return bytes(out)
 
     async def _watch(self, process: Any, repo: Path) -> None:
         """Stop git when the clone folder grows past the byte limit."""
@@ -665,6 +842,19 @@ class GitFetcher:
                 process.hagent_too_large = True
                 _kill(process)
                 return
+
+
+def remove_stale_folders(work_dir: Path) -> int:
+    """Remove the clone folders that a killed app left in ``work_dir``
+    (review I2 of TASK-210.30): a folder can hold a deploy key. It runs at
+    start, before any fetch. Return the number of folders."""
+    removed = 0
+    with contextlib.suppress(FileNotFoundError):
+        for entry in work_dir.iterdir():
+            if entry.name.startswith(CLONE_PREFIX) and not entry.is_symlink():
+                shutil.rmtree(entry, ignore_errors=True)
+                removed += 1
+    return removed
 
 
 def pin_order(found: Sequence[tuple[int, str]]) -> list[str]:
@@ -678,7 +868,34 @@ def _too_much_read(limit: int) -> FetchError:
     return FetchError(f"the skill files hold more than {limit} bytes", "too_large")
 
 
+async def _end(process: asyncio.subprocess.Process) -> None:
+    """Wait for a killed git. The read of its output stopped at a limit, so
+    the pipe is paused: read it to its end, else the wait never ends."""
+    if process.stdout is not None:
+        while await process.stdout.read(_READ_CHUNK):
+            pass
+    await process.wait()
+
+
+def _limit_memory(limit: int) -> None:
+    """The address space limit of a git child. It runs in the child."""
+    resource.setrlimit(resource.RLIMIT_AS, (limit, limit))
+
+
+async def _read_errors(stream: asyncio.StreamReader) -> bytes:
+    """The first ``GIT_STDERR_BYTES`` of the error output. The rest is read
+    and dropped, so that git never blocks on a full pipe."""
+    kept = bytearray()
+    while chunk := await stream.read(_READ_CHUNK):
+        if len(kept) < GIT_STDERR_BYTES:
+            kept += chunk[: GIT_STDERR_BYTES - len(kept)]
+    return bytes(kept)
+
+
 def _kill(process: Any) -> None:
+    """Kill git and each process of its group."""
+    with contextlib.suppress(ProcessLookupError, PermissionError):
+        os.killpg(process.pid, signal.SIGKILL)
     with contextlib.suppress(ProcessLookupError):
         process.kill()
 

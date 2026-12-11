@@ -451,16 +451,24 @@ function CheckLine({
         {TEXT.needCheck}
       </p>
     );
+  const key = preview.host_key;
   return (
-    <p className="machine-check machine-check-found" role="status">
-      <svg width="10" height="8" viewBox="0 0 10 8" aria-hidden="true">
-        <path d="M1 4l3 3 5-6" fill="none" strokeWidth="1.6" />
-      </svg>
-      <span>
-        {TEXT.found} <code>{short(preview.commit)}</code>
-        {previewFacts(preview).map((fact) => ` · ${fact}`)}
-      </span>
-    </p>
+    <>
+      <p className="machine-check machine-check-found" role="status">
+        <svg width="10" height="8" viewBox="0 0 10 8" aria-hidden="true">
+          <path d="M1 4l3 3 5-6" fill="none" strokeWidth="1.6" />
+        </svg>
+        <span>
+          {TEXT.found} <code>{short(preview.commit)}</code>
+          {previewFacts(preview).map((fact) => ` · ${fact}`)}
+        </span>
+      </p>
+      {key?.first_use ? (
+        <p className="machine-host-key">
+          {TEXT.hostKey(key.host, key.type)} <code>{key.fingerprint}</code>
+        </p>
+      ) : null}
+    </>
   );
 }
 
