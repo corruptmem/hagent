@@ -18,6 +18,7 @@ and Pydantic into each build (``install_client``).
 
 from __future__ import annotations
 
+import compileall
 import importlib.util
 import json
 import os
@@ -190,17 +191,17 @@ def _client_site() -> Path:
         assert spec is not None, name
         if spec.submodule_search_locations:
             source = Path(next(iter(spec.submodule_search_locations)))
-            shutil.copytree(source, site / name, ignore=_no_cache)
+            shutil.copytree(source, site / name)
         else:
             assert spec.origin is not None, name
             shutil.copy2(spec.origin, site / Path(spec.origin).name)
+    # The app compiles each build (``envs/builder.py``). Without the bytecode,
+    # each worker compiles pydantic again at its start. This call keeps the
+    # bytecode files of the copy that are up to date.
+    assert compileall.compile_dir(site, quiet=1)
     open_to_others(site)
     _CLIENT_SITE[:] = [site]
     return site
-
-
-def _no_cache(_folder: str, names: list[str]) -> list[str]:
-    return [n for n in names if n == "__pycache__"]
 
 
 def install_client(build: Path) -> None:

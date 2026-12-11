@@ -53,6 +53,7 @@ from hagent_app.settings.model import (
     operator_only,
     parse_patch,
 )
+from helpers.source import trees_with
 
 SRC = Path(__file__).resolve().parents[1] / "src" / "hagent_app"
 APP_PID = 100
@@ -773,10 +774,9 @@ def test_no_agent_tool_reaches_the_diagnostics_area() -> None:
     # the code runtime (and so each call of a code worker), the manage
     # reader and the client library never hold a handle to it.
     importers = []
-    for path in SRC.rglob("*.py"):
+    for path, tree in trees_with(SRC, "diagnostics"):
         if path.relative_to(SRC).parts[0] == "diagnostics":
             continue
-        tree = ast.parse(path.read_text(encoding="utf-8"))
         for node in ast.walk(tree):
             names = []
             if isinstance(node, ast.ImportFrom) and node.module:

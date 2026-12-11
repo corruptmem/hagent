@@ -1,7 +1,8 @@
-# Tooling: type checkers
+# Tooling: type checkers and test times
 
 This note records why hagent uses two type checkers, and where each one
-runs (TASK-212).
+runs (TASK-212). It also records the time of the app tests and how to find
+a slow test (TASK-236).
 
 ## The two checkers
 
@@ -59,3 +60,52 @@ the code off the deprecated APIs, then turns the rule on again.
 2. Run `uvx ty@<version> check --error-on-warning`.
 3. Fix or suppress each new diagnostic, with a reason.
 4. Update the version in this note.
+
+## The time of the app tests
+
+Measured on 2026-12-11 on the development host: a virtual machine with 6
+CPUs, with the temporary files on the disk. Each time is for the whole
+suite of about 6,480 tests.
+
+| State | 4 workers | 6 workers |
+| --- | --- | --- |
+| Before TASK-236 | 793 s to 831 s | not measured |
+| No disk sync in the tests | 297 s | 207 s to 238 s |
+| Less work in the app and the tests | 204 s | 150 s to 177 s |
+
+The last row used 690 to 825 s of CPU time. One run with 6 workers left at
+least 4.9 GB of memory free or in caches. The temporary files of a run used
+at most 153 MB.
+
+The suite now waits for the CPU, not for the disk. The speed of the CPU
+changes with the load of the physical host: the same loop took 3.8 s and
+6.5 s in one hour. Two times are comparable only when one run follows the
+other. Compare a change with its base in this way.
+
+## How to find a slow test
+
+1. Run the suite with a report:
+   `scripts/heavy uv run pytest -n 4 --dist worksteal --durations=40 --junitxml=<file>`.
+   `--durations` lists the slowest steps. The report has the time of each
+   test, so you can also add the times for each file.
+2. Run the slow test alone with `--durations=0`. The output splits the time
+   into setup, call and teardown. A test that is fast alone waited for the
+   CPU in the full run.
+3. Find what the time is. A profile (`python -m cProfile -m pytest <test>`)
+   shows the work of the test process. Count the processes that the test
+   starts: each git process costs some milliseconds, and each start of the
+   app costs about 4 s of CPU time.
+
+Rules for a fast test:
+
+- Wait for an event, not for a fixed time. For a long limit, use the
+  virtual clock of `app/tests/helpers/jump_clock.py`.
+- Do not assert a share of time or a count that depends on the load of the
+  host.
+- Set a large limit of the app (for example a commit count) to a small
+  value in the test.
+- Share only data that no test changes. `app/tests/conftest.py` shares the
+  migrated database, the model catalogue and the tool schemas.
+- To check the app source, use `trees_with` of
+  `app/tests/helpers/source.py`. It parses only the files that hold the
+  word.

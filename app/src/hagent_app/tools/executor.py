@@ -54,13 +54,15 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import json
 import logging
+import weakref
 from collections.abc import Iterable, Mapping
 from dataclasses import replace
 from datetime import UTC, datetime
 from typing import Any
 
-from pydantic import ValidationError
+from pydantic import BaseModel, ValidationError
 
 from hagent_app import json_text
 from hagent_app.agents.definition import AgentDefinition
@@ -110,6 +112,21 @@ _LOG = logging.getLogger(__name__)
 # The tools that a later version renamed: a call of the old name fails with
 # ``renamed`` and names the new tool (TASK-160).
 RENAMED_TOOLS: dict[str, str] = {"manage.list_schedules": "manage.list_triggers"}
+
+
+# The JSON schema of each argument model as JSON text (``_json_schema``).
+_SCHEMAS: weakref.WeakKeyDictionary[type[BaseModel], str] = weakref.WeakKeyDictionary()
+
+
+def _json_schema(model: type[BaseModel]) -> dict[str, Any]:
+    """The JSON schema of ``model``. Pydantic makes it one time: that costs
+    more than 1 ms, and each turn lists each tool. Each call returns an
+    object of its own, so a caller can change it."""
+    text = _SCHEMAS.get(model)
+    if text is None:
+        text = _SCHEMAS[model] = json.dumps(model.model_json_schema())
+    schema: dict[str, Any] = json.loads(text)
+    return schema
 
 
 def _author_of(tool: Tool) -> contextlib.AbstractContextManager[None]:
@@ -344,7 +361,7 @@ class ToolExecutor:
                 name=tool.name,
                 group=tool.group,
                 description=tool.description,
-                parameters=tool.args_model.model_json_schema(),
+                parameters=_json_schema(tool.args_model),
             )
             for tool in self._tools.values()
             if tool.available(definition)

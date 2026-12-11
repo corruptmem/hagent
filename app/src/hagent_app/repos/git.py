@@ -29,6 +29,9 @@ Terms:
 - **Internal step**: a subcommand of ``INTERNAL_COMMANDS``. Only
   ``Git.commit_files``, ``Git.repair_index``, ``Git.code_identity`` and
   ``Git.repack`` run these. ``Git.run`` refuses them.
+- **Fast path**: a read of the git directory with no git process
+  (``repos/objects.py``, TASK-236). ``Git.head`` reads the commit of
+  ``main`` this way.
 - **Repack**: ``Git.repack`` puts each object of the git directory into one
   new pack (TASK-66.20, design-code-first 5.3). It removes no object:
   ``--keep-unreachable`` keeps also each object that no ref names.
@@ -57,6 +60,8 @@ from pathlib import Path
 
 from hagent_app.backup.gate import GIT_WRITES
 from hagent_app.repos.brain import BRAIN_DIR
+from hagent_app.repos.objects import blob_pack, loose_commit, only_branch, unborn
+from hagent_app.repos.tree import blob_id
 
 _LOG = logging.getLogger(__name__)
 
@@ -132,6 +137,7 @@ REFUSED_SHORT = ("-O",)
 # ``hagent_app.backup.gate``).
 READ_COMMANDS = frozenset(
     {
+        "check-ignore",
         "rev-parse",
         "rev-list",
         "log",
@@ -149,7 +155,7 @@ READ_COMMANDS = frozenset(
 )
 # The subcommands that read the .gitignore files of the working tree
 # (``ls-files`` only with ``--others``).
-IGNORE_READERS = frozenset({"ls-files", "status", "add"})
+IGNORE_READERS = frozenset({"ls-files", "status", "add", "check-ignore"})
 # The short options whose next argument is a value (a commit message), and
 # the subcommands where it is a value. In ``log``, ``show`` and
 # ``diff-tree``, ``-m`` is a flag with no value.
@@ -184,6 +190,8 @@ INTERNAL_COMMANDS = frozenset(
     {
         "add",
         "hash-object",
+        "unpack-objects",
+        "check-ignore",
         "read-tree",
         "update-index",
         "write-tree",
@@ -200,6 +208,9 @@ INTERNAL_COMMANDS = frozenset(
 # of the agent repository through its alternates, so the agent repository
 # must keep each object.
 _BARE_ONLY = frozenset({"prune"})
+# The most bytes of one ``unpack-objects`` step (``Git._store_blobs``). Its
+# input is in memory next to the blobs, so a larger group goes blob by blob.
+_PACK_BYTES = 4 * 1024 * 1024
 # The protocols of ``push`` and ``ls-remote``. Each other protocol (file,
 # ext, git, http) is refused (``protocol.allow=never``). A test names
 # ``file`` to push to a local bare repository.
@@ -407,6 +418,30 @@ async def _drain(stream: asyncio.StreamReader | None) -> bytes:
         if len(kept) < _STDERR_KEEP:
             kept += chunk[: _STDERR_KEEP - len(kept)]
     return kept
+
+
+def _batch(out: bytes, count: int) -> list[bytes | None] | None:
+    """The blobs of a ``cat-file --batch`` output with ``count`` answers:
+    ``None`` for an object that does not exist or is no blob. ``None`` when
+    the output has another form."""
+    found: list[bytes | None] = []
+    at = 0
+    for _ in range(count):
+        end = out.find(b"\n", at)
+        if end < 0:
+            return None
+        head, at = out[at:end], end + 1
+        if head.endswith(b" missing"):
+            found.append(None)
+            continue
+        # <object> <type> <size>
+        kind, _, size = head.partition(b" ")[2].partition(b" ")
+        if not size.isdigit():
+            return None
+        stop = at + int(size)
+        found.append(out[at:stop] if kind == b"blob" else None)
+        at = stop + 1
+    return found if at == len(out) else None
 
 
 class Git:
@@ -705,12 +740,24 @@ class Git:
 
     async def head(self) -> str | None:
         """The commit SHA of ``main``, or ``None`` before the first commit."""
+        loose = await self._loose()
+        if loose is not None:
+            return loose[0]
+        if self.available() and await asyncio.to_thread(unborn, self.git_dir, self.ref):
+            return None
         code, out, _ = await self._exec(
             ("rev-parse", "--verify", "--quiet", self.ref + "^{commit}"), None
         )
         if code != 0:
             return None
         return out.decode().strip() or None
+
+    async def _loose(self) -> tuple[str, str] | None:
+        """The last commit of ``main`` and its tree, read with no git
+        process (``objects.loose_commit``). ``None``: ask git."""
+        if not self.available():
+            return None
+        return await asyncio.to_thread(loose_commit, self.git_dir, self.ref)
 
     async def branches(self) -> list[str]:
         """The full names of each branch, for example ``refs/heads/main``."""
@@ -730,6 +777,8 @@ class Git:
         if head != f"ref: {self.ref}":
             msg = f"HEAD is {head!r}, not {self.ref!r}"
             raise BranchRefusedError(msg)
+        if await asyncio.to_thread(only_branch, self.git_dir, self.ref):
+            return
         others = [b for b in await self.branches() if b != self.ref]
         if others:
             msg = f"the repository has other branches: {', '.join(others)}"
@@ -744,6 +793,21 @@ class Git:
             ("cat-file", "blob", f"{self.ref}:{path}"), None
         )
         return out if code == 0 else None
+
+    async def blobs(self, paths: Collection[str]) -> dict[str, bytes | None]:
+        """``blob`` of each of ``paths``, with one git process
+        (``cat-file --batch``). No path may hold a line end."""
+        names = list(paths)
+        code, out, _ = await self._exec(
+            ("cat-file", "--batch"),
+            None,
+            data="".join(f"{self.ref}:{p}\n" for p in names).encode(),
+        )
+        found = _batch(out, len(names)) if code == 0 else None
+        if found is None:
+            # A damaged object stops the whole batch: read each path alone.
+            return {path: await self.blob(path) for path in names}
+        return dict(zip(names, found, strict=True))
 
     async def store_blob(self, data: bytes) -> str:
         """Store ``data`` as a blob of the git directory and return its
@@ -812,7 +876,7 @@ class Git:
         that changes the tree during the commit cannot change what the
         commit holds. No attribute and no filter applies. The steps:
 
-        1. ``hash-object --no-filters`` stores each blob from stdin.
+        1. ``_store_blobs`` stores each blob from stdin, with no filter.
         2. A temporary index in the git directory gets the tree of ``main``
            (``read-tree``) and the new blobs (``update-index``).
         3. ``write-tree`` and ``commit-tree`` make the commit.
@@ -856,7 +920,12 @@ class Git:
             parents: tuple[str, ...] = ()
             expected = "0" * len(tree)
         else:
-            current = (await self.text("rev-parse", self.ref + "^{tree}")).strip()
+            loose = await self._loose()
+            current = (
+                loose[1]
+                if loose is not None and loose[0] == old
+                else (await self.text("rev-parse", old + "^{tree}")).strip()
+            )
             if tree == current:
                 return None
             parents = ("-p", old)
@@ -920,18 +989,13 @@ class Git:
         in ``executable`` gets the mode 100755, each other file 100644.
         With ``executable`` ``None``, each path keeps its mode of ``main``.
 
-        ``hash-object --no-filters`` stores each blob from stdin, and a
-        temporary index in the git directory builds the tree. Git reads no
-        file of the working tree. With ``seed`` (a prefix and a tree
-        object), the index starts from that tree under the prefix, not from
-        the tree of the branch.
+        ``_store_blobs`` stores each blob from stdin, and a temporary index
+        in the git directory builds the tree. Git reads no file of the
+        working tree. With ``seed`` (a prefix and a tree object), the index
+        starts from that tree under the prefix, not from the tree of the
+        branch.
         """
-        blobs = {
-            path: await self._internal(
-                "hash-object", "-w", "--no-filters", "--stdin", data=data
-            )
-            for path, data in files.items()
-        }
+        blobs = await self._store_blobs(files)
         if executable is None:
             executable = await self.main_executable(files.keys())
         cacheinfo = [
@@ -959,6 +1023,27 @@ class Git:
         finally:
             index.unlink(missing_ok=True)
         return tree, cacheinfo
+
+    async def _store_blobs(self, files: Mapping[str, bytes]) -> dict[str, str]:
+        """Store the bytes of each of ``files`` as a blob. Return the object
+        ID of each path.
+
+        Small files go together into one ``unpack-objects`` step: git gets
+        the bytes from stdin, applies no filter and writes each blob as a
+        loose object, as ``hash-object -w`` does. One file alone and a group
+        above ``_PACK_BYTES`` go blob by blob, so the app holds no second
+        copy of many bytes."""
+        if len(files) < 2 or sum(map(len, files.values())) > _PACK_BYTES:  # noqa: PLR2004 - more than one file
+            return {path: await self.store_blob(data) for path, data in files.items()}
+
+        def pack() -> tuple[dict[str, str], bytes]:
+            ids = {path: blob_id(data, len(EMPTY_TREE)) for path, data in files.items()}
+            unique = {ids[path]: data for path, data in files.items()}
+            return ids, blob_pack(unique.values())
+
+        ids, data = await asyncio.to_thread(pack)
+        await self._internal("unpack-objects", "-q", data=data)
+        return ids
 
     async def repack(
         self,
@@ -1112,8 +1197,18 @@ class Git:
         does not change. The identity changes when the code that a new
         worker runs can change, and only then: a commit or a change of
         other paths (for example ``state/``) leaves it the same.
+
+        Most turns change no code. ``git status`` then shows it, and the
+        identity comes from ``main`` with no temporary index (TASK-236).
+
+        ``GitError`` when an ignore rule names one of ``paths`` (for example
+        ``src/``): git then does not show each change, so the caller must
+        take the code as changed. Known gap: a rule for single files below
+        a path (``src/*.py``) hides a new file, and the identity stays.
         """
         head = await self.head()
+        if head is not None and await self._clean(paths):
+            return await self._identity(head, paths)
         present = [
             p
             for p in paths
@@ -1131,8 +1226,49 @@ class Git:
             tree = await self._internal("write-tree", index=index)
         finally:
             index.unlink(missing_ok=True)
-        ids = [f"{p}={await self._object(f'{tree}:{p}') or '-'}" for p in paths]
-        return " ".join(ids)
+        return await self._identity(tree, paths)
+
+    async def _clean(self, paths: Sequence[str]) -> bool:
+        """True when ``paths`` hold no change that no commit holds: the
+        index and the working tree have the content of ``main``. False also
+        when ``git status`` cannot tell: it fails (for example on a damaged
+        index), or an ignore rule names one of ``paths``, so that it hides a
+        change. The temporary index then gives the answer."""
+        specs = (f":(top,literal){p}" for p in paths)
+        try:
+            if await self.run(
+                "status", "--porcelain=v1", "-z", "--untracked-files=all", "--", *specs
+            ):
+                return False
+            # 0: a rule names a path. 1: no rule does. Else: an error.
+            code, _, _ = await self._exec(
+                ("check-ignore", "--no-index", "--", *paths),
+                None,
+                internal=True,
+            )
+        except GitError as err:
+            _LOG.debug("git cannot tell if the code is clean: %s", err)
+            return False
+        return code == 1
+
+    async def _identity(self, tree: str, paths: Sequence[str]) -> str:
+        """The object ID of each of ``paths`` in ``tree`` (a commit or a
+        tree), or ``-`` for a path that it does not hold."""
+        out = await self.run(
+            "ls-tree",
+            "-z",
+            "--full-tree",
+            tree,
+            "--",
+            *(f":(literal){p}" for p in paths),
+        )
+        ids: dict[str, str] = {}
+        for record in out.decode("utf-8", "surrogateescape").split("\0"):
+            # <mode> <type> <object>\t<path>
+            meta, sep, name = record.partition("\t")
+            if sep:
+                ids[name] = meta.rsplit(" ", 1)[-1]
+        return " ".join(f"{p}={ids.get(p, '-')}" for p in paths)
 
     async def object_id(self, name: str) -> str | None:
         """The object ID of ``name`` (for example ``<tree>:src``), or ``None``."""

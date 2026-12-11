@@ -1868,7 +1868,8 @@ class ConversationRunner:
                 await self._complete_ids(agent_id, PROTECTED_COMPLETE_RUNS)
             )
             old = brain.prune_plan(sizes, total, protect=protect)
-            in_git = await repos.brain_runs(agent_id)
+            # Most commits have no old run: they need no list of git.
+            in_git = await repos.brain_runs(agent_id) if old else set()
             pending = [r for r in sizes if r.name in old and r.name not in in_git]
             groups = brain.batches(pending)
             for index, group in enumerate(groups, 1):
@@ -1882,7 +1883,8 @@ class ConversationRunner:
                         agent_id,
                         len(group),
                     )
-            await self._drop_old_runs(agent_id, repos, old)
+            if old:
+                await self._drop_old_runs(agent_id, repos, old)
             try:
                 sha = await repos.commit_brain(agent_id, message)
             except brain.BrainError as err:

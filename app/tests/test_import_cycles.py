@@ -45,7 +45,7 @@ _MODULES = [*_top_level_modules(), *_ENTRY_MODULES]
 # argv: the number of parallel children, then the modules. Prints a JSON
 # object: module -> error, for each module that failed.
 _SCRIPT = """
-import importlib, json, os, sys, traceback
+import gc, importlib, json, os, sys, traceback
 
 parallel, modules = int(sys.argv[1]), sys.argv[2:]
 
@@ -99,6 +99,9 @@ for name in json.loads(text):
         except BaseException:
             pass
 assert not [n for n in sys.modules if is_app(n)], "an app module loaded"
+# The objects of this process stay: no child searches them for garbage.
+gc.disable()
+gc.freeze()
 # 3. One child for each app module, ``parallel`` at a time.
 errors, running, queue = {}, [], list(modules)
 while queue or running:

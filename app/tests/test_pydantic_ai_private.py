@@ -327,7 +327,10 @@ def test_no_other_private_import() -> None:
     names: dict[str, set[str]] = {}
     users: dict[str, set[str]] = {}
     for path in SRC.rglob("*.py"):
-        for module, name in private_import_names(path.read_text(encoding="utf-8")):
+        source = path.read_text(encoding="utf-8")
+        if not any(package in source for package in PACKAGES):
+            continue  # no import to find: skip the slow parse
+        for module, name in private_import_names(source):
             names.setdefault(module, set()).add(name)
             users.setdefault(module, set()).add(str(path.relative_to(SRC)))
     unlisted = {m: sorted(f) for m, f in users.items() if m not in PRIVATE_IMPORTS}

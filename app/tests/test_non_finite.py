@@ -27,6 +27,7 @@ from hagent_app.skills.service import SkillLibrary
 from hagent_app.tools import ToolContext
 from hagent_app.tools.executor import ToolExecutor
 from hagent_app.tools.stores import StoreError
+from helpers.source import trees_with
 from helpers.tools import Harness, harness
 
 SRC = Path(__file__).resolve().parents[1] / "src" / "hagent_app"
@@ -232,8 +233,7 @@ def test_no_route_calls_web_json_response() -> None:
     """Each route uses ``http.json_response``. Only that helper calls
     ``web.json_response``, with ``json_text.dumps``."""
     found: list[str] = []
-    for path in SRC.rglob("*.py"):
-        tree = ast.parse(path.read_text(encoding="utf-8"))
+    for path, tree in trees_with(SRC, "json_response"):
         found.extend(
             str(path.relative_to(SRC))
             for node in ast.walk(tree)
@@ -249,8 +249,7 @@ def test_no_route_builds_a_json_response_by_hand() -> None:
     """No route returns ``web.Response(..., content_type="application/json")``.
     Such a response skips ``json_text.dumps`` and can hold NaN."""
     found: list[str] = []
-    for path in SRC.rglob("*.py"):
-        tree = ast.parse(path.read_text(encoding="utf-8"))
+    for path, tree in trees_with(SRC, "Response"):
         found.extend(
             str(path.relative_to(SRC))
             for node in ast.walk(tree)

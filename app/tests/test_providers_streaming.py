@@ -6,7 +6,8 @@ limits the wait for each chunk, and ``request_timeout`` limits the whole
 request. The tests with ``SSEServer`` use a real socket, because
 ``httpx2.MockTransport`` does not apply the read timeout. A timeout that
 must fire is short (1 s). A timeout that must not fire is 5 s or more, so
-that a slow test machine does not fail the test. No test checks a duration.
+that a slow test machine does not fail the test. A test that waits for such
+a timeout uses ``jump_clock``. No test checks a duration.
 """
 
 from __future__ import annotations
@@ -22,6 +23,7 @@ import pytest
 from hagent_app.providers import BudgetExceededError
 from hagent_app.providers.retry import RetryingModel, RetryPolicy, model_retries
 from helpers.fake_providers import Reply, fixture, route, sse_from_json
+from helpers.jump_clock import jump_clock
 from helpers.providers_env import ProvidersEnv
 from helpers.sse_server import SSEServer, keep_alive, reset, stall
 from pydantic_ai import Agent
@@ -317,6 +319,7 @@ async def test_first_chunk_after_the_read_timeout_completes(
     case: tuple[str, str, str],
     comment: str,
     reply: Callable[[], str],
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The model thinks for twice the read timeout. The provider keeps the
     stream alive, so the turn completes. (With the old 60 s read timeout on
@@ -330,7 +333,10 @@ async def test_first_chunk_after_the_read_timeout_completes(
             chat_read_timeout_seconds=5.0,
         )
         metered = env.component.chat_model(provider, model, agent_id="a1")  # type: ignore[arg-type]
-        run = await Agent(metered, instructions="Answer in one word.").run("Colour?")
+        with jump_clock(monkeypatch):
+            run = await Agent(metered, instructions="Answer in one word.").run(
+                "Colour?"
+            )
         assert run.output.startswith("Blue")
         assert server.requests[0]["stream"] is True
         [row] = await env.calls()
@@ -430,7 +436,7 @@ async def test_stream_that_breaks_records_its_output(
 
 @pytest.mark.parametrize("form", RETRY_FORMS)
 async def test_request_timeout_ends_a_stream_that_never_answers(
-    providers_env: StartEnv, form: str
+    providers_env: StartEnv, form: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A first chunk, then keep-alive comments without end: the read timeout
     never fires, the overall request limit does. It is not retried, and the
@@ -451,7 +457,7 @@ async def test_request_timeout_ends_a_stream_that_never_answers(
         metered = env.component.chat_model(
             "openrouter", "openai/gpt-4o-mini", agent_id="a1"
         )
-        with pytest.raises(ModelRequestTimeout):
+        with jump_clock(monkeypatch), pytest.raises(ModelRequestTimeout):
             await _retrying_agent(metered, form).run("Colour?")
         assert len(server.requests) == 1
         [row] = await env.calls()
