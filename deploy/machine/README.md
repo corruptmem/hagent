@@ -236,8 +236,8 @@ cannot do, because they need root on the host:
 
 - It turns on `quota_override` of the pool. This btrfs switch lets Incus
   write its own files to a machine with a full disk, so that the machine
-  always starts. Root in the machine gets no more disk. The kernel forgets
-  the switch at each mount of the pool.
+  always starts. A restart gives root in the machine no more disk. The
+  kernel forgets the switch at each mount of the pool.
 - It repairs inconsistent qgroups with a rescan. No disk limit holds while
   they are inconsistent. The first revert of a machine can cause this. The
   repair ends some seconds later.

@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-10 13:56'
-updated_date: '2026-12-11 00:34'
+updated_date: '2026-12-11 02:07'
 labels:
   - machine
   - safety
@@ -22,9 +22,9 @@ Found in TASK-210.21 on the VM (2026-12-10): after the Incus test run, the btrfs
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 The operation that makes the qgroups inconsistent is named in the notes, with the evidence
+- [x] #1 The operation that makes the qgroups inconsistent is named in the notes, with the evidence
 - [ ] #2 After a revert and after a version removal, the disk limit of every machine holds at once (real Incus test on the VM)
-- [ ] #3 The app reports on the System health page when the qgroup state is inconsistent
+- [x] #3 The app reports on the System health page when the qgroup state is inconsistent
 <!-- AC:END -->
 
 ## Implementation Plan
@@ -51,4 +51,10 @@ A rescan that overlaps a drop can also end in the inconsistent state: 0/444 and 
 Not reproduced: a snapshot create that makes the state inconsistent (no case in more than 60 creates). A drop that ended later is a possible cause of that note.
 
 Time of a rescan of this pool (2.5 GiB data, 276 MiB metadata, 85 volumes): 4.4 s to 6.5 s.
+
+Result (commit 4165fb12): the host service reads the qgroup flag each 2 seconds and repairs the pool. System health shows the live state.
+
+Criterion 2 is NOT met for the first revert of a machine. The limit does not hold at once. It holds again after the repair: 5.7 to 7.1 seconds after the kernel sets the flag. A full second machine that wrote all the time ended 1104, 1192 and 1368 MiB above its limit (3 of 3 runs). After the repair it cannot write more, but it keeps the data. The real Incus test waits for the repair after a revert, and then checks the limit. After a version removal the limit holds at once, and the test checks this with no wait.
+
+Open question: why the qgroup of the dropped volume keeps a number that is not zero. Only a prevention of this state can meet criterion 2. The setting drop_subtree_threshold (3) is not the cause: the kernel writes the warning only while the flag is still clear, and the threshold sets the flag itself.
 <!-- SECTION:NOTES:END -->

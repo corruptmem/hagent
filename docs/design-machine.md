@@ -2070,9 +2070,10 @@ this permission. Root in an unprivileged machine does not have it.
 
 - A machine with a full disk starts as each other machine. The app does not
   change its limit.
-- Root in the machine gets no more disk. Incus passes the limit only with
-  its own small files. A measured volume was 8 KiB above its limit. It did
-  not grow in 20 restarts.
+- A restart or a version of a full machine gives root no more disk. Incus
+  passes the limit only with its own small files. In one run, the volume was
+  8 KiB above its limit after a restart. In another run, 20 restarts added
+  12 KiB in total, and the volume stayed below its limit.
 - A normal machine does the same work as before.
 - The kernel forgets the switch at each mount of the pool. The host service
   sets it again (decision D3).
@@ -2785,7 +2786,8 @@ Decided on 2026-12-09:
     machine removal (0 of 4) did not do it. A restore did it in 1 of 4
     runs. The measured host had kernel 6.12 and Incus 6.0.
   - **Window.** The repair ends 6 to 7 seconds after the kernel sets the
-    flag. The rescan takes 4 to 8 seconds of this for 2.5 GiB of data. No
+    flag. So a disk limit does not hold at once after such a revert. The
+    rescan takes 4 to 8 seconds of this for 2.5 GiB of data. No
     disk limit holds in this time. A full machine that wrote all the time
     got 1.1 to 1.4 GiB more. After the repair it is above its limit and
     cannot write. It keeps this data until root removes it.

@@ -886,7 +886,7 @@ FILL = (
 
 
 # The switch lets Incus pass the limit with its own small files, for example
-# ``backup.yaml``: 8 KiB in a measured run, with no growth in 20 restarts.
+# ``backup.yaml``. The volume was 8 KiB above its limit in one measured run.
 INCUS_BYTES = 1024 * 1024
 
 

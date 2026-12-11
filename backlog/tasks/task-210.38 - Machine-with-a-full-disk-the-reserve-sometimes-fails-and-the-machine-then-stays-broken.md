@@ -7,7 +7,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-10 22:43'
-updated_date: '2026-12-11 00:34'
+updated_date: '2026-12-11 02:07'
 labels:
   - machine
 dependencies: []
@@ -24,9 +24,9 @@ Found on the VM on 2026-12-10 with the real Incus tests, image 4. A process in t
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 The cause of each failure is in the notes, with the evidence
-- [ ] #2 A machine with a full disk always gets its reserve and starts, or the app frees space outside the control of the machine first; 10 runs in a row on the VM pass
-- [ ] #3 When the app cannot repair a full machine, the operator sees the cause and the next step
+- [x] #1 The cause of each failure is in the notes, with the evidence
+- [x] #2 A machine with a full disk always gets its reserve and starts, or the app frees space outside the control of the machine first; 10 runs in a row on the VM pass
+- [x] #3 When the app cannot repair a full machine, the operator sees the cause and the next step
 - [x] #4 A systemd timer with OnStartupSec that an agent made runs after each restart of the machine; 10 runs in a row on the VM pass
 <!-- AC:END -->
 
@@ -61,4 +61,12 @@ The stop of a machine with less than 16 KiB gives 'Failed clearing ownership: ch
 Not reproduced: 'saving config file for the container failed'. Incus 6.0.4 writes that file to /run/incus, not to the volume.
 
 Result: a reserve inside the limit of the machine cannot always work. Test of quota_override=1 on the machine of case A: 3 of 3 starts, 1 snapshot, 2 stops with no error, and root in the machine got no byte (free 4096 before and after 3 more fills). Root can still remove files, and a write then works.
+
+Result (commit 4165fb12): the host service turns on quota_override of the pool. Incus then writes its files to a full volume, and the app changes no limit. The reserve is not the repair any more: the app uses it only while the switch is off. The full test_machine_incus.py passed 10 times in a row on the VM (28 tests in each run). The qgroups were consistent before each run, and nobody repaired them between the runs. The test fills the disk, restarts the machine 3 times, saves a version and lets the agent remove the files. Root never wrote 64 MiB more.
+
+Measured: in one run the volume was 8 KiB above its limit after a restart (files of Incus). In another run 20 restarts added 12 KiB in total.
+
+Criterion 2 names the reserve. The machine starts without it, so the test proves the start and not the reserve. The fallback with the reserve has only tests with a fake Incus.
+
+Criterion 3: the problem box shows disk_start_failed or disk_full with the cause and the next step. System health shows the switch when it is off.
 <!-- SECTION:NOTES:END -->
