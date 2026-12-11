@@ -1,9 +1,11 @@
 ---
 id: TASK-210.23
 title: 'Machine side panels: brief, budget and files'
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - '@claude'
 created_date: '2026-12-10 02:50'
+updated_date: '2026-12-11 05:13'
 labels:
   - machine
   - frontend

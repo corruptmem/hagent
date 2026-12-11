@@ -1,10 +1,11 @@
 ---
 id: TASK-210.14
 title: 'Machine agents: file browser for the machine''s files'
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - '@claude'
 created_date: '2026-12-10 00:44'
-updated_date: '2026-12-10 02:06'
+updated_date: '2026-12-11 05:12'
 labels:
   - machine
   - frontend

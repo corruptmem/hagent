@@ -1,11 +1,11 @@
 ---
 id: TASK-210.26
 title: Machine /inbox and /pins panels
-status: In Progress
+status: Done
 assignee:
   - '@claude'
 created_date: '2026-12-10 02:50'
-updated_date: '2026-12-11 04:39'
+updated_date: '2026-12-11 05:12'
 labels:
   - machine
   - frontend
@@ -24,9 +24,9 @@ Build the /inbox and /pins panels on the inbox and pins of TASK-210.16. /inbox l
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 /inbox shows waiting and previous items; Bin message removes a waiting item before the agent reads it, and the agent never gets it (test)
-- [ ] #2 /pins shows open and previous pins; Unpin and the pin action work as in the chat (test)
-- [ ] #3 The panels update when an item arrives or the agent reads it
+- [x] #1 /inbox shows waiting and previous items; Bin message removes a waiting item before the agent reads it, and the agent never gets it (test)
+- [x] #2 /pins shows open and previous pins; Unpin and the pin action work as in the chat (test)
+- [x] #3 The panels update when an item arrives or the agent reads it
 <!-- AC:END -->
 
 ## Implementation Plan
@@ -50,4 +50,12 @@ Build: the operator removes a queued item with POST machine/inbox/{item_id}/remo
 Review: the file route of the channel (GET /files/{id}) gave the file of a removed message to an agent that knew its ID. Closed, with a test.
 
 Review fixes: one fact, the first lease, decides if an item exists for the agent and if the operator can remove it (Item.seen). It covers the item, its files, GET /messages, GET /pins and the span link. A text answer that closed a question cannot go. The bin asks for a second tap. The caller does not wait for the machine start. docs/design-machine.md sections 5.7.2, 5.7.6 and 18.9 give the rules.
+
+2026-12-11 lead: one independent review (1 blocker, 7 findings) and one fix round. Merged (c6bee3d9), full check PASS, pushed, released on the VM. Test on the VM with the default agent: a message that waited (agent service stopped) was removed; after the start the agent read the chat again and did not know its text, and no file that a search of /home, /root, /var, /opt, /srv and /hagent found holds it. A message to a busy agent was leased within 1 s, so the bin refused it (409 conflict): the default agent takes its messages at once, also during a turn.
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+The /inbox and /pins panels follow the design. The operator can remove a waiting item before the agent gets it; an item does not exist for the agent before its first lease, on each path of the channel. Tests cover the paths, the races and the UI; checked on the VM.
+<!-- SECTION:FINAL_SUMMARY:END -->

@@ -1,11 +1,11 @@
 ---
 id: TASK-210.27
 title: Machine /trace panel
-status: In Progress
+status: Done
 assignee:
   - '@claude'
 created_date: '2026-12-10 02:50'
-updated_date: '2026-12-11 04:39'
+updated_date: '2026-12-11 05:12'
 labels:
   - machine
   - frontend
@@ -25,9 +25,9 @@ Build the /trace panel on the spans of TASK-210.18: a turn list with one search 
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Search, type and day filters narrow the turn list (test)
-- [ ] #2 A turn shows its spans as a timeline; a span shows its attributes (test)
-- [ ] #3 Span text is untrusted and shows as text only (test)
+- [x] #1 Search, type and day filters narrow the turn list (test)
+- [x] #2 A turn shows its spans as a timeline; a span shows its attributes (test)
+- [x] #3 Span text is untrusted and shows as text only (test)
 <!-- AC:END -->
 
 ## Implementation Plan
@@ -50,4 +50,12 @@ Build: the turn filters run in the app in steps of 500 turns, at most 2 seconds 
 Review: the span search now reads the index machine_spans_search, and the span rows of errors only. New values for 10,000 turns: a text search with no match takes 112 ms, and the longest database call is 7 ms. These values replace the ones above.
 
 Review fixes: the picked turn stays open. The UI joins the events of one second, runs one reload at a time and stops old requests; the app then stops the search. The search finds JSON-escaped text and refuses control characters. The size of a search step follows its time: 28 ms at most with 4 HA requests of 62 kB in each turn.
+
+2026-12-11 lead: reviewed and fixed with TASK-210.26, merged (c6bee3d9), full check PASS, released on the VM. Opened with real turns at 1440 and 390 px: no console error, no sideways scroll.
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+The /trace panel searches and filters all stored turns in the app, in small steps, and shows a turn as a timeline with the attributes of the selected step. Text of the machine shows as text only.
+<!-- SECTION:FINAL_SUMMARY:END -->
