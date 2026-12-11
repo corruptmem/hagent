@@ -7,7 +7,7 @@ status: In Progress
 assignee:
   - '@builder'
 created_date: '2026-12-11 21:01'
-updated_date: '2026-12-11 22:24'
+updated_date: '2026-12-11 22:26'
 labels:
   - machine
   - frontend
@@ -54,4 +54,6 @@ Build (commit d258e550):
 - UI: each step line has 'Open the trace of this step'. It opens /trace at the turn of the step (the trace of the post, else of the turn). A step with no trace has no link. The span is not selected: TraceTimeline has no initial selection.
 - Harness: new screens machine-option-menu and machine-step-trace. Screenshots: briefs/build-210.41-shots/.
 - The default agent of the machine image declares no options. The image does not change.
+
+2026-12-11 lead: merged into main (local, not pushed). No image change.
 <!-- SECTION:NOTES:END -->
