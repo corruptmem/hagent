@@ -98,6 +98,7 @@ export function useFieldDraft(
     /** The saved text changed after the operator started to edit. */
     changed: dirty && draft.base !== saved,
     pending: save.isPending,
+    done: save.isSuccess,
     error: save.error instanceof FieldChangedError ? null : save.error,
     edit: (text: string) => {
       save.reset();

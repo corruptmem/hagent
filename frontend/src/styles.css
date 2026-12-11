@@ -8918,8 +8918,13 @@ button.machine-bin {
   pointer-events: none;
 }
 
-#machine-daily-budget-note p {
+#machine-daily-budget-note p,
+.machine-limit-said:not(:empty) {
   margin: 8px 0 0;
+}
+
+.machine-limit-said:empty {
+  margin: 0;
 }
 
 /* The files take the whole width of the panel. */

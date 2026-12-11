@@ -59,46 +59,50 @@ function Brief({ agent }: { agent: Agent }) {
           brief.edit(e.target.value);
         }}
       />
-      <div role="status">
-        {brief.changed ? (
-          <div className="machine-brief-changed">
-            <p>
-              The brief changed in another place after you started. Your text is
-              not saved.
-            </p>
-            <details>
-              <summary>Show the saved brief</summary>
-              <pre>{visible(brief.saved) || "(empty)"}</pre>
-            </details>
-            <div className="machine-brief-answers">
-              <button
-                type="button"
-                disabled={brief.pending}
-                onClick={() => {
-                  focus();
-                  brief.save(brief.text, true);
-                }}
-              >
-                Replace it with my text
-              </button>
-              <button
-                type="button"
-                disabled={brief.pending}
-                onClick={() => {
-                  focus();
-                  brief.revert();
-                }}
-              >
-                Discard my text
-              </button>
-            </div>
+      {brief.changed ? (
+        <div className="machine-brief-changed">
+          <p>
+            There is a newer brief. Replace it with your text, or discard your
+            text.
+          </p>
+          <details>
+            <summary>Show the saved brief</summary>
+            <pre>{visible(brief.saved) || "(empty)"}</pre>
+          </details>
+          <div className="machine-brief-answers">
+            <button
+              type="button"
+              disabled={brief.pending}
+              onClick={() => {
+                focus();
+                brief.save(brief.text, true);
+              }}
+            >
+              Replace it with my text
+            </button>
+            <button
+              type="button"
+              disabled={brief.pending}
+              onClick={() => {
+                focus();
+                brief.revert();
+              }}
+            >
+              Discard my text
+            </button>
           </div>
-        ) : null}
-      </div>
+        </div>
+      ) : null}
       <ErrorMessage error={brief.error} />
       <div className="machine-brief-bar">
         <span className="meta" role="status">
-          {brief.pending ? "Saving…" : brief.dirty ? "Not saved" : savedText}
+          {brief.pending
+            ? "Saving…"
+            : brief.changed
+              ? "Not saved. The brief changed in another place."
+              : brief.dirty
+                ? "Not saved"
+                : savedText}
         </span>
         <button
           type="button"

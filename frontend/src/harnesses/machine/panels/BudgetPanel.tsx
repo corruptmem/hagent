@@ -233,14 +233,19 @@ function Limit({
           Save
         </button>
       </div>
-      <div id="machine-daily-budget-note" role="status" className="meta">
-        {field.changed ? (
-          <p>
-            The budget changed in another place to{" "}
-            {field.saved ? `${field.saved} USD` : "the default"}. Save replaces
-            it.
-          </p>
-        ) : null}
+      {/* Only the result of a save: the note below follows each key. */}
+      <p className="meta machine-limit-said" role="status">
+        {field.pending
+          ? "Saving…"
+          : field.changed
+            ? `The budget changed in another place to ${
+                field.saved ? `${field.saved} USD` : "the default"
+              }. Save replaces it.`
+            : field.done
+              ? "Saved"
+              : ""}
+      </p>
+      <div id="machine-daily-budget-note" className="meta">
         {low ? (
           <p>
             {field.dirty

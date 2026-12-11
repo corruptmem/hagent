@@ -151,6 +151,10 @@ describe("/brief (TASK-210.23)", () => {
     expect(await panel.findByText(/changed in another place/)).toBeVisible();
     expect(now.agent.definition.operator_instructions).toBe("Theirs ‮.");
     expect(text).toHaveValue("Watch the boiler. Mine.");
+    // A screen reader hears one sentence, without the buttons.
+    expect(panel.getByRole("status")).toHaveTextContent(
+      /^Not saved\. The brief changed in another place\.$/,
+    );
     expect(panel.getByText("Theirs ⟨U+202E⟩.")).toBeInTheDocument();
     expect(panel.getByRole("button", { name: "Save" })).toBeDisabled();
     expect(saves()).toHaveLength(1);
@@ -298,14 +302,14 @@ describe("/budget (TASK-210.23)", () => {
     expect(panel.getByText(/empty field is the default/)).toBeVisible();
     await userEvent.type(input, "0.05");
     expect(panel.getByText(/gets no new model call before/)).toBeVisible();
+    expect(panel.getByRole("status")).toBeEmptyDOMElement();
     await userEvent.click(panel.getByRole("button", { name: "Save" }));
     await waitFor(() => {
       expect(now.agent.definition.budget.daily_usd).toBe(0.05);
     });
     expect(input).toHaveFocus();
-    await waitFor(() => {
-      expect(panel.queryByRole("button", { name: "Revert" })).toBeNull();
-    });
+    expect(await panel.findByText("Saved")).toHaveAttribute("role", "status");
+    expect(panel.queryByRole("button", { name: "Revert" })).toBeNull();
   });
 
   it("shows the default and asks before it replaces a newer budget", async () => {

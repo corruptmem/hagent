@@ -87,6 +87,8 @@ export default function FilesPanel({ agentId }: PanelProps) {
           : await readMachinePath(agentId, again, signal);
       return [view, fresh] as const;
     },
+    // The content does not stay in the memory of the page.
+    gcTime: 0,
   });
   // The callbacks of `mutate` run for the last call only.
   const go = (ask: Ask) => {

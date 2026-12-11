@@ -4144,6 +4144,8 @@ version of the definition.
 - **A budget below the spend** is permitted. A call that runs now ends, and the
   app records its cost. The app refuses each new model call until the next
   budget day or a higher budget. The panel says so before and after the save.
+  This is also true for a turn that the operator started: the relay knows only
+  the machine, so each call counts (`providers/relay.py`).
 - **An empty field** removes the own budget. The default of the settings then
   applies.
 - **Two tabs.** The check is the one of the brief. The panel tells the new

@@ -705,7 +705,7 @@ async def test_the_sources_add_up_to_the_spend_and_to_the_report(
     sources are sums of the same calls. The Report tab reads the calls of the
     agent alone, so it agrees for an agent with no sub-agent."""
     env = await providers_env(
-        agent_daily_budget_usd=5.0, installation_daily_budget_usd=9.0
+        clock=Clock(), agent_daily_budget_usd=5.0, installation_daily_budget_usd=9.0
     )
     parent, child, alone = "a" * 32, "b" * 32, "c" * 32
 
@@ -823,7 +823,7 @@ async def test_a_budget_below_the_spend_of_today_refuses_the_next_call(
 ) -> None:
     """The text of the /budget panel: a call that runs ends, and the next one
     is refused until the next day or a higher budget."""
-    env = await providers_env(agent_daily_budget_usd=5.0)
+    env = await providers_env(clock=Clock(), agent_daily_budget_usd=5.0)
     agent_id = "a" * 32
     await env.db.run(lambda c: _agent_row(c, agent_id, None))
     meter = env.component.meter
