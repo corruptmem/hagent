@@ -6,8 +6,10 @@ shorter limit saves time, but it then fires too early on a busy host.
 
 ``jump_clock`` keeps the limits and skips the waits. When the loop has
 nothing to do until its next timer, the clock jumps to that timer. The
-clock never jumps while a thread of the app works for the loop, or while a
-socket has data.
+clock never jumps while a thread of the app works for the loop, while a
+socket has data, or while data is on its way between two sockets. On a busy
+host, the kernel can need more than 20 ms to bring data to a socket on
+127.0.0.1.
 
 The clock stands still while the loop works, and while the host gives the
 process no CPU. So the work of the test takes no time on this clock: only a
@@ -22,19 +24,64 @@ process.
 from __future__ import annotations
 
 import asyncio
+import socket
+import sys
 import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
+from pathlib import Path
 from typing import Any
 
 import pytest
 
-# The loop is idle when this time brings no event. A socket on 127.0.0.1 has
-# its data at once, so the time is only a margin. A long jump can end a limit
+# The loop is idle when this time brings no event. A long jump can end a limit
 # by itself, so it has a larger margin.
 IDLE_SECONDS = 0.002
 LONG_JUMP_SECONDS = 1.0
 LONG_IDLE_SECONDS = 0.02
+# Data that is on its way for this long does not arrive: the other side does
+# not read.
+STUCK_SECONDS = 2.0
+
+# The table of the IPv4 sockets of the kernel, and the states in which a
+# connection opens or closes: SYN_SENT, SYN_RECV, FIN_WAIT1, CLOSING, LAST_ACK.
+_TCP_TABLE = Path("/proc/net/tcp")
+_MOVING_STATES = frozenset({"02", "03", "04", "0B", "09"})
+
+
+def _address(name: tuple[str, int]) -> str:
+    """The address as the table of the kernel writes it."""
+    host = int.from_bytes(socket.inet_aton(name[0]), sys.byteorder)
+    return f"{host:08X}:{name[1]:04X}"
+
+
+def _on_the_way(selector: Any) -> frozenset[tuple[str, ...]]:
+    """The connections of the loop with data that the other side does not
+    have yet. The table also has a socket that the process closed after its
+    last write. It is empty on a host without this table."""
+    ours = set()
+    for key in list(selector.get_map().values()):
+        try:
+            with socket.socket(fileno=socket.dup(key.fd)) as sock:
+                if sock.family == socket.AF_INET and sock.type == socket.SOCK_STREAM:
+                    ours.add(_address(sock.getsockname()))
+        except OSError:
+            continue  # not a socket
+    if not ours or not _TCP_TABLE.exists():
+        return frozenset()
+    rows = [line.split()[1:5] for line in _TCP_TABLE.read_text().splitlines()[1:]]
+    # A side with unread data does not read: the loop would have an event.
+    full = {(local, remote) for local, remote, _, q in rows if int(q[9:], 16)}
+    moving = set()
+    for local, remote, state, queues in rows:
+        if local not in ours and remote not in ours:
+            continue
+        if (remote, local) in full:
+            continue
+        unsent = queues[:8]
+        if state in _MOVING_STATES or (state != "0A" and int(unsent, 16)):
+            moving.add((local, remote, state, unsent))
+    return frozenset(moving)
 
 
 @contextmanager
@@ -52,6 +99,18 @@ def jump_clock(monkeypatch: pytest.MonkeyPatch) -> Iterator[Callable[[], float]]
     waited = 0.0
     # The calls in a thread whose result the loop does not have yet.
     working = 0
+    # The data that does not arrive, and the real time of its first sight.
+    moving: frozenset[tuple[str, ...]] = frozenset()
+    since = 0.0
+    real_time = time.monotonic
+
+    def arriving() -> bool:
+        """Data is on its way, and it can still arrive."""
+        nonlocal moving, since
+        found = _on_the_way(loop._selector)
+        if found != moving:
+            moving, since = found, real_time()
+        return bool(found) and real_time() - since < STUCK_SECONDS
 
     def standing(real: Callable[[], float]) -> Callable[[], float]:
         start = real()
@@ -82,6 +141,12 @@ def jump_clock(monkeypatch: pytest.MonkeyPatch) -> Iterator[Callable[[], float]]
             return events
         if timeout is None or working:
             waited += idle
+        elif arriving():
+            # The clock stands, and the loop asks again.
+            pass
+        elif events := select(0):
+            # The data came after the wait and before the look at the table.
+            pass
         else:
             jumped += timeout
         return events

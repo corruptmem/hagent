@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import asyncio
+import socket
 import threading
 import time
 
 import pytest
+from helpers import jump_clock as module
 from helpers.jump_clock import jump_clock
 
 _REAL = time.monotonic
@@ -87,3 +89,60 @@ async def test_the_clock_goes_on_for_a_thread_that_reads_it(
 
     with jump_clock(monkeypatch):
         await asyncio.to_thread(spin)
+
+
+async def test_the_clock_waits_for_data_on_its_way(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The kernel brings the data late: a limit does not end before it."""
+    ours, theirs = socket.socketpair()
+    reader, writer = await asyncio.open_connection(sock=ours)
+    late = _REAL() + 0.3
+    way = frozenset({("a", "b", "01", "00000005")})
+    monkeypatch.setattr(
+        module, "_on_the_way", lambda _: way if _REAL() < late else frozenset()
+    )
+    sender = threading.Timer(0.2, theirs.sendall, [b"hello"])
+    with jump_clock(monkeypatch):
+        sender.start()
+        async with asyncio.timeout(5):
+            assert await reader.readexactly(5) == b"hello"
+    sender.join()
+    writer.close()
+    theirs.close()
+
+
+async def test_data_that_nobody_reads_does_not_stop_the_clock(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The other side does not read, so the limit still ends the wait."""
+    held: list[asyncio.StreamWriter] = []
+
+    async def serve(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        held.append(writer)
+        writer.transport.pause_reading()  # type: ignore[attr-defined]
+
+    server = await asyncio.start_server(serve, "127.0.0.1", 0)
+    port = server.sockets[0].getsockname()[1]
+    _, writer = await asyncio.open_connection("127.0.0.1", port)
+    with jump_clock(monkeypatch), pytest.raises(TimeoutError):
+        async with asyncio.timeout(600):
+            writer.write(bytes(32 * 1024 * 1024))
+            await writer.drain()
+    loop = asyncio.get_running_loop()
+    assert not module._on_the_way(loop._selector)  # type: ignore[attr-defined]
+    writer.transport.abort()
+    for other in held:
+        other.transport.abort()
+    server.close()
+
+
+async def test_data_that_never_arrives_does_not_stop_the_clock(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    way = frozenset({("a", "b", "01", "00000005")})
+    monkeypatch.setattr(module, "_on_the_way", lambda _: way)
+    monkeypatch.setattr(module, "STUCK_SECONDS", 0.1)
+    with jump_clock(monkeypatch), pytest.raises(TimeoutError):
+        async with asyncio.timeout(600):
+            await asyncio.Event().wait()

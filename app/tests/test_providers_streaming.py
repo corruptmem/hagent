@@ -325,7 +325,7 @@ async def test_first_chunk_after_the_read_timeout_completes(
     stream alive, so the turn completes. (With the old 60 s read timeout on
     an unstreamed request, it failed.)"""
     provider, model, _path = case
-    script = keep_alive(comment, every=0.05, for_seconds=6.0, then=reply())
+    script = keep_alive(comment, every=0.5, for_seconds=6.0, then=reply())
     async with SSEServer([script]) as server, httpx2.AsyncClient() as client:
         env = await providers_env(
             http_client=client,
