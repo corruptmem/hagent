@@ -9,11 +9,12 @@ registerHarnessUi("machine", {
   chatView: () => import("./MachineChat"),
   // The count of the open pins (TASK-210.22).
   topBar: () => import("./PinsButton"),
-  // The starts, stops and crashes, and the web requests, in the Report tab
-  // (TASK-210.9, TASK-210.39).
+  // The starts, stops and crashes, and the web requests, in the /report
+  // panel (TASK-210.9, TASK-210.39).
   report: () => import("./ReportStates"),
   // The quota state of the machine pool (TASK-210.32).
   health: () => import("./PoolHealth"),
-  // The versions, the revert and /mnt/broken (TASK-210.7).
-  screens: { machine: () => import("./MachineScreen") },
+  // No tab strip: /versions holds the chat model and the versions
+  // (TASK-210.7), /report the report (TASK-231.10).
+  tabPanels: { code: "versions", report: "report" },
 });

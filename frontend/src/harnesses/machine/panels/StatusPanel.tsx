@@ -75,7 +75,7 @@ function heldText({ state, failed }: MachineState): string {
     : `You stopped it, but it runs again. The app did not start it. ${after}`;
 }
 
-/** The last changes in the panel. The Report tab has more. */
+/** The last changes in the panel. /report has more. */
 const CHANGES = 5;
 
 export default function StatusPanel({ agentId }: PanelProps) {

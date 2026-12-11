@@ -19,7 +19,7 @@ import "./harnesses";
 import { NewAgentScreen, NewDefaultAgent } from "./harnesses/NewAgentScreen";
 import { prefetchChat } from "./api/prefetch";
 import { hasTab, useAgentHarness } from "./harnesses/descriptors";
-import { harnessScreen } from "./harnesses/registry";
+import { harnessScreen, tabPanelsOf } from "./harnesses/registry";
 import { ErrorMessage } from "./components/ErrorMessage";
 import { Loading, PagePending } from "./components/ui";
 import { isInvocationId } from "./api/invocationId";
@@ -295,6 +295,18 @@ const agentCodeRoute = createRoute({
     // (TASK-210.7), else the pipeline (TASK-208.3).
     if (!harness && !settled) return <Loading />;
     if (!harness && error) return <ErrorMessage error={error} />;
+    // A harness with no tabs shows the content of the tab in a chat panel
+    // (TASK-231.10).
+    const panels = tabPanelsOf(harness?.kind);
+    if (panels)
+      return (
+        <Navigate
+          to="/agents/$agentId/chat"
+          params={{ agentId }}
+          search={{ view: panels.code }}
+          replace
+        />
+      );
     const own = harness?.tabs.find((tab) => harnessScreen(harness.kind, tab));
     const Screen = own ? harnessScreen(harness?.kind, own) : undefined;
     if (harness && own && Screen && !hasTab(harness, "repository"))
@@ -352,6 +364,28 @@ const agentReportRoute = createRoute({
   component: function AgentReportPage() {
     const { agentId } = agentReportRoute.useParams();
     const { trace } = agentReportRoute.useSearch();
+    const { kind, settled } = useAgentHarness(agentId);
+    // A harness with no tabs shows the report in a chat panel, and a trace
+    // on its own page (TASK-231.10).
+    const panels = tabPanelsOf(kind);
+    if (panels && trace)
+      return (
+        <Navigate
+          to="/agents/$agentId/invocations/$invocationId"
+          params={{ agentId, invocationId: trace }}
+          replace
+        />
+      );
+    if (panels)
+      return (
+        <Navigate
+          to="/agents/$agentId/chat"
+          params={{ agentId }}
+          search={{ view: panels.report }}
+          replace
+        />
+      );
+    if (kind === undefined && !settled) return <Loading />;
     return <Report agentId={agentId} traceId={trace} />;
   },
 });

@@ -23,7 +23,7 @@ import { StatusPill } from "./health/StatusPill";
 import { formatUsd } from "./inspect/format";
 import { InspectAgentScope } from "./inspect/common";
 import { agentMode, initials, MODE_WORD } from "./agentMode";
-import { topBarPart } from "../harnesses/registry";
+import { tabPanelsOf, topBarPart } from "../harnesses/registry";
 import {
   findHarness,
   useAgentHarness,
@@ -34,6 +34,8 @@ import {
  * The page frame (TASK-161): one top bar and the page. The bar holds the
  * logo, the agent drop-down, the tabs of the agent (Chat, Code, Report),
  * the status pill (TASK-231.1) and the settings gear. There is no sidebar.
+ * A page that is not an agent page shows only the logo at the left
+ * (TASK-231.10).
  * The pill also shows the state of the change-event socket: Connecting or
  * Offline.
  */
@@ -63,7 +65,7 @@ function TopBar() {
         <Link to="/agents" className="brand" aria-label="hagent: all agents">
           <Logo />
         </Link>
-        <AgentMenu agentId={agentId} />
+        {agentId ? <AgentMenu agentId={agentId} /> : null}
       </div>
       {agentId ? <AgentTabs agentId={agentId} /> : <span />}
       <div className="topbar-end">
@@ -93,9 +95,12 @@ function HarnessPart({ agentId }: { agentId: string }) {
   ) : null;
 }
 
-/** The tabs of one agent. */
+/** The tabs of one agent. A harness with `tabPanels` has none: its chat
+ * panels take their place (TASK-231.10). */
 function AgentTabs({ agentId }: { agentId: string }) {
   const tab = { activeProps: { className: "active" } };
+  const { kind, settled } = useAgentHarness(agentId);
+  if (tabPanelsOf(kind) || (kind === undefined && !settled)) return <span />;
   return (
     <nav className="agent-tabs" aria-label="Agent">
       <Link to="/agents/$agentId/chat" params={{ agentId }} {...tab}>
@@ -112,7 +117,7 @@ function AgentTabs({ agentId }: { agentId: string }) {
 }
 
 /** The agent drop-down: the agents with their mode and today's cost. */
-function AgentMenu({ agentId }: { agentId: string | null }) {
+function AgentMenu({ agentId }: { agentId: string }) {
   const [open, setOpen] = useState(false);
   const menuId = useId();
   const root = useRef<HTMLDivElement>(null);
@@ -120,10 +125,7 @@ function AgentMenu({ agentId }: { agentId: string | null }) {
   const navigate = useNavigate();
   const agents = useQuery(agentsQuery());
   const harnesses = useHarnesses();
-  const current = useQuery({
-    ...agentQuery(agentId ?? ""),
-    enabled: agentId != null,
-  });
+  const current = useQuery(agentQuery(agentId));
   const cost = useQuery({ ...costQuery(1, ""), enabled: open });
   const today = new Map(
     (cost.data?.by_agent ?? []).map((row) => [row.agent_id, row.cost_usd]),
@@ -202,13 +204,13 @@ function AgentMenu({ agentId }: { agentId: string | null }) {
           setOpen(!open);
         }}
       >
-        {agentId && mode ? (
+        {mode ? (
           <span className={`agent-avatar mode-${mode}`} aria-hidden="true">
             {initials(name)}
           </span>
         ) : null}
-        <span className="agent-menu-name">{agentId ? name : "Agents"}</span>
-        {agentId && mode ? (
+        <span className="agent-menu-name">{name}</span>
+        {mode ? (
           <span className={`mode-pill mode-${unavailable ? "off" : mode}`}>
             {unavailable ? "Unavailable" : MODE_WORD[mode]}
           </span>

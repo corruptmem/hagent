@@ -1,7 +1,8 @@
 /**
- * The machine of a machine agent (TASK-210.7, design-machine section 11):
- * its chat model (TASK-210.13), its versions, the disk use of the
- * versions, the operator revert and the broken version at /mnt/broken.
+ * The versions of the machine of a machine agent (TASK-210.7,
+ * design-machine section 11): the disk use of the versions, the operator
+ * revert and the broken version at /mnt/broken. The /versions panel shows
+ * them below the chat model (TASK-231.10).
  *
  * A version is a snapshot of the root file system of the machine. The
  * agent saves versions itself; the app saves one each day, one before
@@ -21,11 +22,7 @@ import {
   Icon,
   Loading,
   StatusChip,
-  TableWrap,
 } from "../../components/ui";
-import type { HarnessScreenProps } from "../registry";
-import { MachineChatModel } from "./MachineChatModel";
-import { MachineProblems } from "./MachineProblems";
 
 export interface MachineVersion {
   id: string;
@@ -62,18 +59,6 @@ const base = (agentId: string) =>
   `api/agents/${encodeURIComponent(agentId)}/machine`;
 
 const machineVersionsKey = (agentId: string) => ["machine-versions", agentId];
-
-/** The Code tab of a machine agent: the chat model (TASK-210.13), then
- * the versions of the machine. */
-export default function MachineScreen({ agentId }: HarnessScreenProps) {
-  return (
-    <div className="machine-screen">
-      <MachineProblems agentId={agentId} place="code" />
-      <MachineChatModel agentId={agentId} />
-      <MachineVersionsView agentId={agentId} />
-    </div>
-  );
-}
 
 export function MachineVersionsView({ agentId }: { agentId: string }) {
   const client = useQueryClient();
@@ -161,77 +146,64 @@ export function MachineVersionsView({ agentId }: { agentId: string }) {
             {done.started ? "" : " The agent is off: the machine stays off."}
           </p>
         ) : null}
-      </div>
 
-      {data.versions.length === 0 ? (
-        <EmptyState>No versions yet.</EmptyState>
-      ) : (
-        <TableWrap>
-          <table className="data" aria-label="Machine versions">
-            <thead>
-              <tr>
-                <th>Time</th>
-                <th>Reason</th>
-                <th>Label</th>
-                <th>Own data</th>
-                <th />
-              </tr>
-            </thead>
-            <tbody>
-              {data.versions.map((v) => (
-                <tr key={v.id}>
-                  <td title={v.id}>{formatDate(v.time)}</td>
-                  <td>
-                    {REASON[v.reason]}
+        {data.versions.length === 0 ? (
+          <EmptyState>No versions yet.</EmptyState>
+        ) : (
+          <ul className="machine-version-list" aria-label="Machine versions">
+            {data.versions.map((v) => (
+              <li key={v.id} className="machine-version">
+                <div className="machine-version-main">
+                  <span className="machine-version-head">
+                    <strong title={v.id}>{formatDate(v.time)}</strong>
+                    <StatusChip tone="neutral">{REASON[v.reason]}</StatusChip>
                     {v.mounted ? (
-                      <>
-                        {" "}
-                        <StatusChip tone="warning">/mnt/broken</StatusChip>
-                      </>
+                      <StatusChip tone="warning">/mnt/broken</StatusChip>
                     ) : null}
-                  </td>
-                  <td>{v.label}</td>
-                  <td>{formatBytes(v.bytes)}</td>
-                  <td>
-                    <span className="actions">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          revert.reset();
-                          setMount(true);
-                          setReverting(v);
-                        }}
-                      >
-                        Revert
-                      </button>
-                      <a
-                        href={appUrl(
-                          `${base(agentId)}/versions/${encodeURIComponent(v.id)}/export`,
-                        ).toString()}
-                        download
-                      >
-                        Export
-                      </a>
-                      <button
-                        type="button"
-                        className="ghost icon-only"
-                        aria-label="Delete"
-                        title="Delete"
-                        onClick={() => {
-                          remove.reset();
-                          setDeleting(v);
-                        }}
-                      >
-                        <Icon name="trash" size={16} />
-                      </button>
-                    </span>
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </TableWrap>
-      )}
+                  </span>
+                  <span className="meta">
+                    {v.label ? `${v.label} · ` : ""}
+                    {formatBytes(v.bytes)} own data
+                  </span>
+                </div>
+                <span className="actions">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      revert.reset();
+                      setMount(true);
+                      setReverting(v);
+                    }}
+                  >
+                    Revert
+                  </button>
+                  <a
+                    className="button"
+                    href={appUrl(
+                      `${base(agentId)}/versions/${encodeURIComponent(v.id)}/export`,
+                    ).toString()}
+                    download
+                  >
+                    Export
+                  </a>
+                  <button
+                    type="button"
+                    className="ghost icon-only"
+                    aria-label="Delete"
+                    title="Delete"
+                    onClick={() => {
+                      remove.reset();
+                      setDeleting(v);
+                    }}
+                  >
+                    <Icon name="trash" size={16} />
+                  </button>
+                </span>
+              </li>
+            ))}
+          </ul>
+        )}
+      </div>
 
       {reverting ? (
         <Dialog

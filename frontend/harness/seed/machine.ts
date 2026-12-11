@@ -26,7 +26,7 @@ import type {
 } from "../../src/api/machineState";
 import type { Pin } from "../../src/api/pins";
 import type { UsageWeek } from "../../src/api/usage";
-import type { MachineVersions } from "../../src/harnesses/machine/MachineScreen";
+import type { MachineVersions } from "../../src/harnesses/machine/MachineVersions";
 import { MACHINE } from "./agents";
 import { DAY, HOUR, MINUTE, ago, hexId } from "./util";
 

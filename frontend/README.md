@@ -632,6 +632,13 @@ Classes for the other patterns:
   (a link to the agent list), the agent drop-down, the tabs of the agent
   (Chat, Code, Report), the status pill and the settings gear. There is
   no sidebar and no bottom bar.
+- A page that is not an agent page (Home, Health, New agent, Settings)
+  shows only the logo at the left of the top bar (TASK-231.10). It has no
+  agent drop-down.
+- A harness that registers `tabPanels` (`src/harnesses/registry.ts`) has no
+  tab strip. Its chat panels hold the content of the Code and Report tabs,
+  and the routes of the tabs open the chat with these panels
+  (TASK-231.10). Today the machine harness does this.
 - The **status pill** (TASK-231.1, `src/screens/health/StatusPill.tsx`)
   shows Healthy, Slow or Stalled and the current pause in ms, each
   second. It replaces the connection status: with no open change-event
@@ -705,8 +712,8 @@ Classes for the other patterns:
 | `agents/new`, `agents/new/<kind>`                                        | `NewAgentScreen`             | The creation screen of a harness. `agents/new` opens the one of the default harness.                                                                                                                                                                         |
 | `agents/<id>`                                                            | (redirect)                   | Opens the chat of the agent.                                                                                                                                                                                                                                 |
 | `agents/<id>/chat`                                                       | `Chat`                       | The chat with the agent (see "Chat screen" and "Slash commands"). `?view=<name>` opens a slash-command view.                                                                                                                                                 |
-| `agents/<id>/code`                                                       | `CodeView`, `Pipeline`       | The repository of a code agent (see "Code view"). The pipeline of a pipeline agent.                                                                                                                                                                          |
-| `agents/<id>/report`                                                     | `Report`                     | The totals of the last 24 hours, the cost of each day (7 or 30 days) and the runs. `?trace=<id>` opens a trace in a side panel.                                                                                                                              |
+| `agents/<id>/code`                                                       | `CodeView`, `Pipeline`       | The repository of a code agent (see "Code view"). The pipeline of a pipeline agent. For a harness with `tabPanels`, the chat with its Code panel.                                                                                                            |
+| `agents/<id>/report`                                                     | `Report`                     | The totals of the last 24 hours, the cost of each day (7 or 30 days) and the runs. `?trace=<id>` opens a trace in a side panel. For a harness with `tabPanels`, the chat with its Report panel, or the trace page.                                           |
 | `agents/<id>/invocations/<id>`                                           | `Trace`                      | One invocation: inputs, the rule spec or the agent turns with their model messages, each tool call with its scope decision, each compaction, the result and the cost.                                                                                        |
 | `agents/<id>/pipeline`, `versions`, `rules`, `rules/<rule>`, `workspace` | pipeline screens             | The screens of a pipeline agent (`tabs`). Another agent opens its definition view.                                                                                                                                                                           |
 | `knowledge`, `knowledge/<id>`                                            | `KnowledgeList`, `StoreView` | The stores and one store in the shared file explorer (see "File explorer"). The `/knowledge` view of the chat shows the stores of the agent type.                                                                                                            |
@@ -857,6 +864,11 @@ machine agent has one (`src/harnesses/machine/`, TASK-210.22).
   registry). It is red when an open pin is `critical`.
 - `entries.ts` groups the entries into rows. The time and the cost of a turn
   come from the app records (`turn`), never from the agent.
+- The screen has no tab strip (TASK-231.10). `/versions` shows the chat
+  model and the versions with Revert, Export and Delete. `/report` shows the
+  `Report` screen. In the panel a run opens its full trace page
+  (`FullTrace` in `src/screens/inspect/fullTrace.ts`), because the side
+  panel of the trace belongs to the Report route.
 
 ### Model picker
 

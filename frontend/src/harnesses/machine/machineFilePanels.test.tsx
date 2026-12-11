@@ -479,11 +479,11 @@ describe("/budget (TASK-210.23)", () => {
   });
 
   it.each([true, false])(
-    "tells in the Report tab that sub-agents are not in it: %s",
+    "tells in /report that sub-agents are not in it: %s",
     async (has) => {
       const none = { spent_usd: 0, reserved_usd: 0, budget_usd: 1 };
       const { calls } = app(usage(none, none, has));
-      renderApp(`/agents/${AGENT_ID}/report`);
+      renderApp(`/agents/${AGENT_ID}/chat?view=report`);
       await screen.findByRole("heading", { name: "Cost by day" });
       await waitFor(() => {
         expect(calls.map((c) => c.path)).toContain(`${BASE}/usage/week`);

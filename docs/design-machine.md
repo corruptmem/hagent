@@ -2613,7 +2613,7 @@ host. The other requests have the same limits, apart from the refused ones. The
 app keeps the newest 10,000 records of each of the two groups for an agent, for
 30 days. The records go with the agent.
 
-The operator sees the records in the Report tab (`GET
+The operator sees the records in the /report panel (`GET
 /api/agents/<id>/machine/egress`). The agent has no route for them.
 
 ### 10.6 Changes
@@ -4314,8 +4314,7 @@ the machine screen. It shows each cause and the number of the items that wait.
   - **No timer.** The app checks when the UI asks, each 30 seconds. A read that
     gets an item sends an event, so the box goes at once.
   - **Next step.** A healthy agent can work for a long time before its next read,
-    and a restart stops this work. So the first step is the log. The Code tab
-    names no commands of the chat.
+    and a restart stops this work. So the first step is the log.
   - An item after its deadline does not count: a read does not give it.
   - The status sensor does not show this problem.
 
@@ -4510,9 +4509,9 @@ version of the definition.
 - **The days and the sources** are the spend only, by the budget day of the
   meter. One read of the cost records gives all of them.
 - **Sub-agents.** The numbers include the sub-agents, because their spend counts
-  for the budget of the agent. The Report tab shows the agent alone. For an
+  for the budget of the agent. The /report panel shows the agent alone. For an
   agent that has a sub-agent, or a deleted one with a call in the last 7 days,
-  the panel and the Report tab each have one line about this.
+  /budget and /report each have one line about this.
 - **Sources.** One row for each model of the agent itself. The other cost
   records are the sub-agents and the embeddings, and each has a row. So no row
   "other" is necessary, and the rows add up to the spend. The HA calls have a
@@ -4715,3 +4714,20 @@ adds a skill, switches it on or off, and removes it.
 
 The panel does not show a skill that the app left out of `/hagent` because of the
 size limit or an unsafe path. Only `skills.json` shows that (section 3.6).
+
+### 18.13 No tab strip: versions and report panels (TASK-231.10)
+
+The machine agent screen has no "Chat · Code · Report" tab strip, as on the
+design board of the machine chat. Two panels take the place of the tabs:
+
+- `/versions`: the chat model of the agent, the disk use of the versions and
+  one row for each version, with Revert, Export and Delete. A row wraps its
+  actions below its text on a narrow panel.
+- `/report`: the totals of the last 24 hours, the cost of each day, the
+  machine records, the web requests and the runs. A run opens its full trace
+  page, because the report is in a panel of the chat.
+
+The old addresses stay valid. `/agents/<id>/code` opens the chat with
+`?view=versions`, and `/agents/<id>/report` opens it with `?view=report`. A
+`?trace=<id>` of an old report address opens the trace page of that
+invocation.

@@ -37,6 +37,13 @@ export const PANELS: readonly PanelSpec[] = [
     content: load(() => import("./FilesPanel")),
   },
   {
+    name: "versions",
+    title: "Versions",
+    hint: "Chat model, versions and revert",
+    icon: "M12 7v5l3 2M4 12a8 8 0 1 0 2.3-5.7M4 4v3h3",
+    content: load(() => import("./VersionsPanel")),
+  },
+  {
     name: "status",
     title: "Status",
     hint: "State, ports, sub-agents, processes",
@@ -93,6 +100,13 @@ export const PANELS: readonly PanelSpec[] = [
     hint: "Spend and the daily limit",
     icon: "M12 3v18M16.5 7.5C16 6 14.3 5 12 5c-2.8 0-4.5 1.3-4.5 3.2 0 4.3 9 2.3 9 7 0 2-1.9 3.3-4.5 3.3-2.4 0-4.2-1-4.8-2.7",
     content: load(() => import("./BudgetPanel")),
+  },
+  {
+    name: "report",
+    title: "Report",
+    hint: "Cost, runs and machine states",
+    icon: "M4 20V10M10 20V4M16 20v-7M21 20H3",
+    content: load(() => import("./ReportPanel")),
   },
   {
     name: "logs",
