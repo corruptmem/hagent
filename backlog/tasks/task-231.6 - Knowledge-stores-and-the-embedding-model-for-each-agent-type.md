@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-10 06:16'
-updated_date: '2026-12-10 23:15'
+updated_date: '2026-12-11 00:25'
 labels:
   - app
   - knowledge
@@ -102,4 +102,10 @@ Order: 1 and 2 go into one merge, because the check needs the types. 3 goes befo
 Steps 3 to 5 are done (2026-12-10). A call of no agent pays from the budget of an agent type, and the setting no_agent_daily_budget_usd is gone. Each type has its own embedding model, queue and status. A change of the model needs a confirmed estimate. The settings routes of step 6 came with step 4. Open: the documents, the frontend, the merge of main and the last checks.
 
 2026-12-10: steps 1 to 7 are complete on the branch knowledge-per-type, and main (with TASK-210.36) is merged into it. The Knowledge page of each agent type shows its own model and counts, and a change that costs money shows the estimate first. The store list and the store view show the agent type. The knowledge view of an agent lists the stores of its type only. The frontend check passed (751 tests), and the touched app and integration tests passed. One test did not pass: test_shellcheck_finds_nothing, because the development host has no shellcheck version. The sqlite3 program ran the revert file on a small test database. Open: the full check after the merge, and step 8 (the migration on a copy of the live database) before a deploy.
+
+Fix round after the review (2026-12-11). Fixed S1 to S7, N2, N3 (document), N5 and N6. The changelog names N4 and N9. N1, N7 and N8 stay open for the lead.
+- The migration and the revert also change the store IDs in invocation records and tool calls.
+- A stored limit of 0 turns vector search off. The app logs the removed limit one time.
+- One PATCH changes the type and the other fields of a store in one transaction.
+- Measurement: 100,000 passages, 50,000 records, 100,000 tool calls, 867 MiB. Migration 13.6 s, WAL 876 MiB, revert 7.7 s.
 <!-- SECTION:NOTES:END -->
