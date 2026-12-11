@@ -61,6 +61,7 @@ async def test_the_route_lists_each_harness(api: Api) -> None:  # noqa: F811
         [
             "budget.max_tokens",
             "budget.max_tool_calls",
+            "machine.egress",
             "machine.notify_critical",
             "models.summary",
             *runtime,
@@ -81,6 +82,7 @@ async def test_the_route_lists_each_harness(api: Api) -> None:  # noqa: F811
     # router reads for it (TASK-210.13).
     assert machine["definition_fields"] == [
         "concurrency",
+        "machine.egress",
         "machine.notify_critical",
         "on_failure",
         "operator_instructions",

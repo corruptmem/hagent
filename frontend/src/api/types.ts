@@ -387,6 +387,9 @@ export interface AgentDefinition {
   machine: {
     /** A `critical` message may pass Do Not Disturb on the phone. */
     notify_critical: boolean;
+    /** The hosts that the machine can reach: `host:port` or `*.domain:port`.
+     * Only a machine agent has the list (TASK-210.39). */
+    egress?: string[];
   };
 }
 

@@ -872,3 +872,17 @@ async def test_an_approval_refuses_a_store_in_the_definition(env: Env) -> None:
         "SELECT state FROM machine_requests WHERE agent_id = ?", agent.id
     )
     assert row["state"] == "open"
+
+
+async def test_an_approval_never_changes_the_egress_list(env: Env) -> None:
+    """TASK-210.39: a harness request asks only for HA access. No request asks
+    for a host, and an approved one leaves the list as it was."""
+    agent = await env.agent(KITCHEN, machine={"egress": ["a.example:443"]})
+    body = {"kind": "egress", "reason": REASON, "egress": ["b.example:443"]}
+    status, _ = await env.call(agent, "POST", "/requests", body)
+    assert 400 <= status < 500
+    found = await env.ask(agent, level="control", control={"entities": ["light.hall"]})
+    assert (await env.decide(agent, found, "approve"))[0] == 200
+    now = await env.current(agent)
+    assert now.version == 2
+    assert now.definition.machine.egress == ("a.example:443",)

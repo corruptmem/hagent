@@ -24,6 +24,10 @@ OPT_DEVICE = "hagent-opt"
 META_DEVICE = "hagent-meta"
 META_PATH = "/hagent"
 CHANNEL_DEVICE = "hagent-channel"
+# The way to the egress proxy (TASK-210.39).
+EGRESS_SOCKET = "egress.sock"
+EGRESS_TCP = "tcp:127.0.0.1:3128"
+EGRESS_DEVICE = "hagent-egress"
 BROKEN_DEVICE = "hagent-broken"
 BROKEN_PATH = "/mnt/broken"
 MANAGED_KEY = "user.hagent.managed"
@@ -80,6 +84,10 @@ class MachinePaths:
     @property
     def channel_socket(self) -> str:
         return f"{self.channel_dir}/{CHANNEL_SOCKET}"
+
+    @property
+    def egress_socket(self) -> str:
+        return f"{self.channel_dir}/{EGRESS_SOCKET}"
 
     def raw_lxc(self) -> str:
         """The ``raw.lxc`` text: a tmpfs on ``/run`` before boot, then the
@@ -208,6 +216,22 @@ def _channel(device: Mapping[str, Any], paths: MachinePaths) -> bool:
     }
 
 
+def egress_device(paths: MachinePaths) -> dict[str, str]:
+    """The proxy device from the loopback of this machine to its own egress
+    socket (design-machine section 10)."""
+    return {
+        "type": "proxy",
+        "bind": "instance",
+        "listen": EGRESS_TCP,
+        "connect": f"unix:{paths.egress_socket}",
+    }
+
+
+def _egress(device: Mapping[str, Any], paths: MachinePaths) -> bool:
+    """Only the egress socket of this machine."""
+    return dict(device) == egress_device(paths)
+
+
 # The modes of the ports that the outer shell forwards (TASK-210.5), and
 # the port range of section 8. ``ports.py`` holds the same rules for the
 # declaration; the allowlist checks them again before Incus. The mode
@@ -283,6 +307,7 @@ DEVICES: Mapping[str, Callable[[Mapping[str, Any], MachinePaths], bool]] = {
     OPT_DEVICE: _opt,
     META_DEVICE: _meta,
     CHANNEL_DEVICE: _channel,
+    EGRESS_DEVICE: _egress,
 }
 # The port devices: a patch may add them, a create never has them.
 PORT_DEVICES: Mapping[str, Callable[[Mapping[str, Any], MachinePaths], bool]] = {

@@ -130,6 +130,61 @@ export const machineRecordsQuery = (agentId: string, limit: number) =>
       ),
   });
 
+/** A web request of the machine (TASK-210.39). `host` is null for a request
+ * that the app could not read, and for the rest of the hosts of a busy minute. */
+export interface MachineWebRequest {
+  id: number;
+  at: string;
+  result:
+    | "allowed"
+    | "open"
+    | "closed"
+    | "failed"
+    | "not_listed"
+    | "address"
+    | "many_addresses"
+    | "limit"
+    | "busy"
+    | "bad_request"
+    | "slowed";
+  host: string | null;
+  port: number | null;
+  sent: number;
+  received: number;
+  /** The number of requests in this record. */
+  count: number;
+}
+
+export interface MachineEgress {
+  items: MachineWebRequest[];
+  /** The bytes of the budget day, both directions together. */
+  used_bytes: number;
+  limit_bytes: number;
+}
+
+/** The records to show. The app keeps the refused ones apart, so a loop of
+ * refused requests hides no other one. */
+export type WebRequestFilter = "all" | "allowed" | "refused";
+
+const EGRESS_FILTER: Record<WebRequestFilter, string> = {
+  all: "",
+  allowed: "&refused=false",
+  refused: "&refused=true",
+};
+
+export const machineEgressQuery = (agentId: string, show: WebRequestFilter) =>
+  queryOptions({
+    queryKey: ["machine-egress", agentId, show] as const,
+    queryFn: ({ signal }) =>
+      request<MachineEgress>(
+        "GET",
+        `${base(agentId)}/egress?limit=50${EGRESS_FILTER[show]}`,
+        undefined,
+        signal,
+      ),
+    refetchInterval: 10_000,
+  });
+
 export interface LogFilter {
   level: LogLevel;
   source: string | null;

@@ -343,6 +343,17 @@ def add_state(conn: sqlite3.Connection, agent_id: str, when: str) -> None:
     )
 
 
+def add_egress(conn: sqlite3.Connection, agent_id: str, when: str) -> None:
+    conn.execute(
+        "INSERT INTO machine_egress (agent_id, at, result, refused, sent, received)"
+        " VALUES (?, ?, 'allowed', 0, 1, 1)",
+        (agent_id, when),
+    )
+    conn.execute(
+        "INSERT INTO machine_egress_days VALUES (?, ?, 1, 1)", (agent_id, when[:10])
+    )
+
+
 def _rows(conn: sqlite3.Connection, query: str) -> list[str]:
     return [r[0] for r in conn.execute(query).fetchall()]
 
@@ -372,6 +383,7 @@ async def test_the_machine_rows_of_a_deleted_agent_go(db: Database) -> None:
             "INSERT INTO machine_state_marks VALUES (?, 1, NULL, 0, 0, ?)",
             (agent_id, at(1)),
         )
+        add_egress(conn, agent_id, at(1))
         conn.execute("INSERT INTO machine_holds VALUES (?, ?)", (agent_id, at(1)))
         conn.execute(
             "INSERT INTO machine_steps VALUES (?, 'stop', ?)", (agent_id, at(1))
@@ -409,9 +421,29 @@ async def test_the_machine_rows_of_a_deleted_agent_go(db: Database) -> None:
         "SELECT agent_id FROM machine_state_marks",
         "SELECT agent_id FROM machine_holds",
         "SELECT agent_id FROM machine_steps",
+        "SELECT agent_id FROM machine_egress",
+        "SELECT agent_id FROM machine_egress_days",
     ):
         rows = await db.run(partial(_rows, query=query))
         assert rows == [live], query
+
+
+async def test_egress_records_go_after_30_days(db: Database) -> None:
+    """TASK-210.39."""
+    agent = await make_agent(db, "Box")
+
+    def seed(conn: sqlite3.Connection) -> None:
+        for days in (32, 29, 1):
+            add_egress(conn, agent, at(days))
+
+    await db.run(seed)
+    report = await prune(db, POLICY, NOW, pause=0)
+    assert report.deleted["machine_egress"] == 1
+    assert report.deleted["machine_egress_days"] == 1
+    left = await db.run(
+        partial(_rows, query="SELECT at FROM machine_egress ORDER BY at")
+    )
+    assert left == [at(29), at(1)]
 
 
 async def test_state_records_go_after_30_days(db: Database) -> None:

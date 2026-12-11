@@ -142,6 +142,8 @@ MACHINE_TABLES = (
     "machine_state_marks",
     "machine_holds",
     "machine_steps",
+    "machine_egress",
+    "machine_egress_days",
 )
 # The trace tables of an agent (TASK-210.18), deleted with the agent. The
 # references of a span go with it.
@@ -502,7 +504,7 @@ def prune_machine_ended_batch(
 ) -> dict[str, int]:
     """Delete the next ``limit`` ended inbox items before ``before``, the
     drop counts before ``drops_before``, the machine fields of messages
-    whose post is gone, and the state records before ``before``."""
+    whose post is gone, and the state and egress records before ``before``."""
     with transaction(conn):
         items = _delete_rowids(
             conn,
@@ -541,9 +543,23 @@ def prune_machine_ended_batch(
             "SELECT rowid FROM machine_states WHERE at < ? LIMIT ?",
             (before, limit),
         )
+        egress = _delete_rowids(
+            conn,
+            "machine_egress",
+            "SELECT rowid FROM machine_egress WHERE at < ? LIMIT ?",
+            (before, limit),
+        )
+        days = _delete_rowids(
+            conn,
+            "machine_egress_days",
+            "SELECT rowid FROM machine_egress_days WHERE day < ? LIMIT ?",
+            (before[:10], limit),
+        )
     return {
         "machine_inbox": items,
         "machine_states": states,
+        "machine_egress": egress,
+        "machine_egress_days": days,
         "machine_inbox_drops": drops,
         "machine_messages": fields,
         "machine_requests": requests,

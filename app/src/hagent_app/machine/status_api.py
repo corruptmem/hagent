@@ -6,6 +6,7 @@ TASK-210.24, TASK-210.25).
 - ``POST /api/agents/<id>/machine/state``: stop, start or restart.
 - ``GET /api/agents/<id>/machine/states``: the state records.
 - ``GET /api/agents/<id>/machine/logs``: the log.
+- ``GET /api/agents/<id>/machine/egress``: the web requests (TASK-210.39).
 
 Only the management API has these routes: the channel of the agent has none.
 A process argument and a log line can hold a key. So no cache keeps an answer,
@@ -62,6 +63,7 @@ class StatusApi:
             web.post(f"{BASE}/state", self._step),
             web.get(f"{BASE}/states", self._records),
             web.get(f"{BASE}/logs", self._logs),
+            web.get(f"{BASE}/egress", self._egress),
         ]
 
     async def _agent(self, request: web.Request) -> tuple[Agent, StatusParts]:
@@ -125,6 +127,21 @@ class StatusApi:
             agent.id, limit or DEFAULT_RECORDS, before
         )
         return json_response({"items": [r.to_json() for r in found]}, headers=HEADERS)
+
+    async def _egress(self, request: web.Request) -> web.Response:
+        agent, parts = await self._agent(request)
+        limit = _number(request, "limit", DEFAULT_RECORDS, MAX_RECORDS)
+        before = _number(request, "before", None, _MAX_ID)
+        refused = request.query.get("refused")
+        if refused not in {None, "true", "false"}:
+            raise ApiError(400, "invalid_query", "refused must be true or false")
+        found = await parts.machine.egress_records(
+            agent.id,
+            limit or DEFAULT_RECORDS,
+            before,
+            refused=None if refused is None else refused == "true",
+        )
+        return json_response(found, headers=HEADERS)
 
     async def _logs(self, request: web.Request) -> web.Response:
         agent, parts = await self._agent(request)

@@ -179,8 +179,8 @@ identity of the machine. TASK-210.3 tested both forms on Incus 6.0.4
 with the stock `debian/13` image (`app/tests/test_machine_incus.py`).
 
 A machine has no Incus profile. The outer shell creates it with exactly
-four devices: the root disk on the machine pool, `/opt/hagent`, `/hagent`
-and the TCP channel proxy. So a network interface in a profile cannot reach a
+five devices: the root disk on the machine pool, `/opt/hagent`, `/hagent`,
+the TCP channel proxy and the egress proxy (section 10). So a network interface in a profile cannot reach a
 machine. The allowlist of the outer shell
 (`app/src/hagent_app/machine/allowlist.py`) refuses each other config
 key, device name and device value before a request goes to Incus. A
@@ -372,7 +372,7 @@ them: the channel checks each call against the definition.
 | `brief.md` | The brief: the operator instructions, with no change. The file is empty when the agent has no brief. | `operator_instructions` |
 | `skills/<name>/` | One directory for each attached skill: `SKILL.md` and the other files of the skill (Agent Skills format). | `skills` and the skill library of the app |
 | `skills.json` | One entry for each attached skill that is on, also for a skill that the app left out. | as `skills/` |
-| `permissions.json` | The HA scope, the peer agents and the egress hosts. | `tools.ha`, `inputs`, `outputs`, `peers` |
+| `permissions.json` | The HA scope, the peer agents and the egress hosts. | `tools.ha`, `inputs`, `outputs`, `peers`, `machine.egress` |
 | `subscriptions.json` | The triggers of the app that wake the agent. | The trigger table |
 | `outputs.json` | The HA entities that the agent writes, and its managed outputs and devices. | `outputs` and the output tables |
 | `budget.json` | The daily budget. | `budget.daily_usd`, else the default of the machine harness settings |
@@ -414,7 +414,7 @@ that it does not know. A later task can add fields.
         "outputs": [], "services": [],
         "live": "http://127.0.0.1:3180/self/scope"},
  "peers": {"send_to": [], "accept_from": [{"agent_id": "b4d5e6", "name": "Heating"}]},
- "egress": {"allow": []}}
+ "egress": {"allow": ["deb.debian.org:443"]}}
 ```
 
 - The `ha` part is the scope as the definition states it. At the level
@@ -423,7 +423,8 @@ that it does not know. A later task can add fields.
   scope as entity IDs. These IDs change when HA changes, so they are not in
   the file.
 - `name` of a peer is `null` when the agent does not exist.
-- `egress.allow` is empty until TASK-210.6 adds the allowlist.
+- `egress.allow` is the egress allowlist of the definition (section 10). It is
+  empty when the machine can reach no host.
 
 `subscriptions.json`:
 
@@ -590,7 +591,7 @@ of its own error shape that best fits it.
 | `too_large` | The request or a result is past a size limit. | 413 | `invalid_request_error`, `too_large` | `request_too_large` | 413 | `invalid_format` |
 | `outputs_too_large` | An output change makes the outputs list too large (design section 11). | 413 | n/a | n/a | n/a | n/a |
 | `peer_*` | A peer check refused an A2A call. The codes of design section 7.7. The A2A error format carries the code (section 5.5). | 403 | n/a | n/a | n/a | n/a |
-| `egress_denied` | The egress allowlist refused a host. | 403 | n/a | n/a | n/a | n/a |
+| `egress_denied` | The egress proxy refused a request (section 10). It is the text of the answer of the proxy, not a channel error. | 403, and 429 for a limit | n/a | n/a | n/a | n/a |
 | `ha_unavailable` | The HA connection is down. | 503 | n/a | n/a | 503 | `home_assistant_error` |
 | `upstream_error` | The provider or HA failed. | 502 | `api_error` | `api_error` | 500 | `home_assistant_error` |
 | `machine_busy` | The agent endpoint did not answer. Inbound only: A2A and port calls (section 7). | 503 | n/a | n/a | n/a | n/a |
@@ -1617,6 +1618,7 @@ definition view. `app/tests/test_machine_fields.py` proves each read.
 | `concurrency.*` | The router: the queue of the agent. |
 | `on_failure.*` | The router: the result of an invocation that the machine cannot take (section 7.1). |
 | `machine.notify_critical` | The pin notifier: a critical notice goes out as critical only when it is true (section 5.7.5). TASK-210.16 adds the field. |
+| `machine.egress` | The egress proxy, `GET /self` and `permissions.json` (section 10). The definition view does not show it: the permissions panel edits it (TASK-210.28). |
 
 **`instructions` (TASK-210.34).** This field has no meaning for a machine
 agent. For the other harnesses it holds the fallback instructions. A
@@ -1628,12 +1630,13 @@ the channel gives it. A change of it wakes nobody (section 11.1).
 
 **Fields that wake the agent (TASK-210.34).** A change of a field of the
 table puts a `definition_changed` wake into the inbox, with four
-exceptions: `concurrency`, `on_failure`, `machine` and `budget`. Only the app
+exceptions: `concurrency`, `on_failure`, `machine.notify_critical` and `budget`. Only the app
 uses the first three. No route and no file of the machine shows their values, so
 the agent can do nothing with the wake. Section 11.1 tells why the budget wakes
 nobody. The harness also reads `result.type`. Each
 `invocation` item carries it as `result_type`, so a change of it needs no
-wake.
+wake. A change of `machine.egress` wakes the agent: it can then use the host.
+The wake names this field as `machine.egress`.
 
 The operator instructions have their own control. The machine harness
 does not take `scheduling`, `tool_results` or `models.cache_lifetime`:
@@ -1856,7 +1859,7 @@ The chat and the decision:
   once. The prompt of the default agent says so.
 - The operator can change the scope in the definition at any time.
 
-Later kinds (not in the first version): egress hosts, the daily budget,
+Later kinds (not in the first version): egress hosts (section 10), the daily budget,
 the machine limits. Each new kind is a change of this document.
 
 ### 5.11 Traces: `/otel/v1/traces` (TASK-210.18)
@@ -2192,7 +2195,7 @@ shell reads the state after a stop error.
 | Stored spans | 256 MiB for each agent, 2 GiB for the install (spans and message stores together), 7 days | trace service | the oldest traces go first, then the model messages that no kept span refers to |
 | A2A sends | `peers.max_per_hour` for each pair | peer service | `peer_rate_limit` |
 | Attached skills in `/hagent` | 8 MiB for each agent | metadata directory | `skills.json` shows the skill as `too_large` (section 3.6) |
-| Egress | 1 GiB a day | egress proxy | `egress_denied` with HTTP 429 |
+| Egress | 1 GiB in a budget day, 128 open connections; the other limits are in section 10.4 | egress proxy | `egress_denied` with HTTP 429; requests above the rate wait |
 
 Root in the machine cannot change a limit (spike, section 5). The
 settings view shows the limits. A hit of a limit goes into the record of
@@ -2430,24 +2433,206 @@ add to them:
 
 ## 10. Egress
 
+TASK-210.39 built this section (`app/src/hagent_app/machine/egress.py`).
+
 - The machine has no network interface except `lo`, so no route out and
   no DNS (spike, section 6).
-- The proxy device at `127.0.0.1:3128` connects to an egress socket in
-  the host directory of the machine. The egress proxy knows the agent
-  from that socket, so it applies the allowlist of that agent.
-- The allowlist holds `host:port` entries and `*.domain:port` entries.
-  The default is empty. Only the operator changes it, in the definition
-  of the agent.
-- HTTPS goes through `CONNECT`. The proxy checks the host and the port
-  and does not read the TLS content. Plain HTTP requests get the same
-  check on the `Host` of the request.
-- The proxy resolves each name itself. It refuses a target address that
-  is private, loopback, link-local or an address of the sandbox host,
-  unless the allowlist names that address as an IP literal. This stops a
-  name that resolves to the LAN or to the app.
-- A refused request gets HTTP 403 with the body `egress_denied: <host>`.
-- The proxy records each request: the time, the host, the port, the
-  result (allowed or denied) and the bytes in each direction.
+- The proxy device `hagent-egress` listens at `127.0.0.1:3128` in the machine.
+  It connects to the socket `egress.sock` in the host directory of the machine.
+  The proxy knows the agent from that socket, and from nothing else. A header or
+  a name in a request never selects an agent.
+- The machine also sees the socket at `/run/hagent/egress.sock`. It carries the
+  same identity.
+- A machine of an earlier app version gets the device when the app starts. The
+  machine does not stop for it. The image does not change: it has the proxy
+  variables already (section 3.3). When a program in the machine listens on port
+  3128, Incus refuses the device. The app logs the error, and the machine runs
+  without the web until its next start by the app. After another error of Incus,
+  the app tries again at the next invocation or change of the agent.
+
+### 10.1 The allowlist
+
+The list is the definition field `machine.egress`. The default is empty: the
+machine can reach no host. Only a person changes it.
+
+- The `manage` tools refuse a create, an update and a copy that gives a list or
+  changes one (`person_only_field`).
+- No channel route writes it. An approved harness request changes only the HA
+  scope.
+- A machine agent cannot be a sub-agent, and `agent.toml` of a code agent has no
+  such field. So these writers of a definition cannot set a list either.
+
+An entry is `host:port` or `*.domain:port`. A save writes each entry in one form.
+
+| Subject | Rule |
+|---|---|
+| Port | Always there, 1 to 65535. An entry covers one port. |
+| Upper and lower case | No difference. The form has lower case. |
+| A dot at the end | No difference. The form has no dot. |
+| International names | The entry must have the ASCII form, for example `xn--bcher-kva.example`. Another form is an error. So two characters that look the same cannot hide a host. |
+| `*.domain` | It covers each name below `domain`, at each depth. It does not cover `domain`. `domain` needs two parts or more. `*` at another place is an error. |
+| IPv4 literal | Four decimal numbers. Other forms, for example `127.1` or `0x7f.0.0.1`, are an error, also in a request. |
+| IPv6 literal | In brackets: `[2001:db8::1]:443`. No zone, and no IPv6 form of an IPv4 address (the list is in section 10.2), also in a request. |
+| Impossible addresses | Unspecified, multicast, reserved and IPv6 link-local addresses are an error. |
+| Number of entries | 200. |
+
+### 10.2 The check of a request
+
+The proxy makes these steps for each request. It stops at the first refusal.
+
+1. It reads the target. For `CONNECT`, the target is `host:port`. For plain
+   HTTP, the target is the full `http://` address of the **request line**. The
+   `Host` header must be there one time, and it must name the same host and port.
+   Another `Host` is an error.
+2. It looks at the list of the saved definition. An agent that is off has no list.
+   When the app cannot read the list, it is empty.
+   A host that is not on the list gets a refusal before any DNS request, because
+   a DNS request can carry data out.
+3. It checks the daily limit.
+4. It resolves the name one time, with no search domain of the host.
+5. It checks each address. One address that is not permitted refuses the name. An
+   answer with more than 32 addresses refuses the name too: the owner of the domain
+   decides the size of the answer.
+6. It connects to a checked address, and never to the name. So a later change of
+   the DNS answer has no effect.
+
+An address is permitted when it is a public address of the internet and not in a
+network of the sandbox host. These are not public: private, loopback, link-local,
+shared (`100.64.0.0/10`), multicast, reserved, documentation and unspecified
+addresses, the special ranges of the IETF (`192.0.0.0/24`, `2001::/23`, AS112 and
+AMT), and each IPv6 form of an IPv4 address (IPv4-mapped, IPv4-compatible,
+IPv4-translated, NAT64 with a standard prefix, 6to4, Teredo). An IP literal on the list opens exactly that address with
+that port, also for a name that resolves to it.
+
+**The networks of the sandbox host.** The standalone app runs in a container with
+a network of its own. It does not see the interfaces of the host. So the app reads
+them from Incus (`/1.0/networks` and the state of each interface), and refuses
+each network of each interface. This covers a global IPv6 address of the host and
+of its neighbours in the same network. The app reads the list again after 60 s.
+So a new network of the host can be unknown for 60 s. After an error, the last
+list stays. Before the first answer, the proxy refuses each name
+with HTTP 503. An IP literal still works.
+
+**What the check does not know.** The operator must know these limits before they
+put a `*.domain` entry on the list.
+
+- The public IPv4 address of the router of the home is not a network of the host.
+  When the router sends such traffic back into the home, a name with this address
+  can reach the ports that the router forwards.
+- A home can have more than one IPv6 network. The app knows only those of the
+  interfaces of the host. The addresses of the others count as public.
+- A home network can translate IPv6 to IPv4 with a prefix of its own (NAT64), and
+  not with `64:ff9b::/96`. The app does not know this prefix. An address with it
+  counts as public, and it can lead to an IPv4 address of the home.
+- The owner of `domain` decides the addresses of the names below it, and sees each
+  name that the machine asks for. So the machine can send data to that owner in
+  the names. Do not list a domain where anybody can make a name, for example a
+  dynamic DNS service.
+
+### 10.3 HTTP
+
+- The proxy does not open TLS. It sees the host and the port of `CONNECT`, and
+  not the name in the TLS handshake. So a host on the list that serves many
+  names (a content delivery network) can give access to all of them.
+- A connection for plain HTTP can carry many requests. Each one gets its own
+  check and its own connection to the host. The proxy writes each request and
+  each answer again from its parts. It drops the headers that are for one
+  connection only, the proxy headers, the chunk extensions and the trailers.
+- The proxy refuses a message that two readers can read in two ways: two
+  lengths, a length with chunks, another transfer encoding, a bare CR or LF, a
+  folded header line, or a space before the colon.
+- `Upgrade` does not work with plain HTTP. A WebSocket client uses `CONNECT`.
+
+| Status | Body | Meaning |
+|---|---|---|
+| 400 | `egress_bad_request: <reason>` | The proxy cannot read the request, or it has two meanings. |
+| 403 | `egress_denied: <host>` | The host is not on the list, its address is not permitted, or its name has too many addresses. |
+| 429 | `egress_denied: <reason>` | The daily limit or the limit of the open connections. |
+| 502, 504 | `egress_failed: <reason>` | No address, no connection, no valid answer, or no answer in time. |
+| 503 | `egress_failed: <reason>` | The app does not know the networks of its host yet. |
+
+### 10.4 Limits
+
+`EgressLimits` holds the limits. The numbers of headers, chunks and bytes of a
+line are constants of the parser (`egress_http.py`). They stop only a runaway.
+Each one is for one agent, if the text does not say more.
+
+| Limit | Value |
+|---|---|
+| Bytes in a budget day, both directions together | 1 GiB (`egress_day_gib` in the machine settings). The bytes of a body count as they come in, with the chunk sizes, the chunk extensions and the trailers. The limit also stops an open connection. A restart of the app keeps the count. |
+| Open connections | 128. The next ones get 429. After 256, the proxy closes a connection with no answer. |
+| Open connections of all agents together | 256. An agent with less than 16 connections always gets one, so a few agents in a loop cannot take all. |
+| Connections and requests | 3000 at once, then 50 in a second. The next ones wait, and they get no error. Each connection and each request counts. |
+| Head of a message | 32 KiB and 100 headers, in 30 s |
+| Line of a chunk or of a trailer | 4 KiB |
+| DNS | 10 s, 4 lookups at the same time, 32 addresses in an answer |
+| Connect | 10 s for each address, at most 4 addresses |
+| A connection with no byte | 10 minutes |
+
+**The event loop.** All agents, the UI and the link to HA share one event loop, so
+one machine must not hold it.
+
+- The cost of each message grows linearly with its length. A test checks each
+  pattern of the parser.
+- A **step** is the work between two waits: one head, at most 500 chunks, or one
+  part of 32 KiB. All connections of one machine together make one step in each
+  turn of the loop.
+- The proxy joins small chunks. It does not hold a part back to wait for the next
+  chunk.
+- A DNS lookup runs in a thread. Python does not wait for this thread when the app
+  stops.
+
+**Memory and files.** A connection that stands still can hold about 0.5 MB in the
+app, so all connections together hold about 130 MB. A connection needs 2 open files,
+and one that waits for its refusal needs 1. The unit of the standalone app permits
+65536 open files.
+
+### 10.5 Records
+
+Each request gives a record: the time, the host, the port, the result, the bytes
+in each direction and the number of requests. A record never has a path, a query
+or a header. The log of the app has none of them either. A request that the proxy
+could not read has no host.
+
+| Result | Meaning |
+|---|---|
+| `allowed` | The proxy connected, and the request ended. |
+| `open` | The connection is open for more than a minute. It gets a second record at its end. |
+| `closed` | The app closed it: the operator removed the host, or the machine went off. |
+| `failed` | The name or the connection gave an error. |
+| `not_listed`, `address` | The host is not on the list, or its address is not permitted. |
+| `many_addresses` | The name has more than 32 addresses. |
+| `limit`, `busy` | The daily limit, or too many open connections. |
+| `bad_request` | The proxy could not read the request. |
+| `slowed` | The machine sends too many requests, so they wait. One record tells it for the whole time. It is no request and no refusal. A new record can come when the machine was below the rate for a minute. |
+
+A loop in the machine cannot fill the disk. In a minute, the first 60 refused
+requests get a record each. The others of that minute get one record for each
+host, port and result, for at most 50 hosts. The rest gets one record with no
+host. The other requests have the same limits, apart from the refused ones. The
+app keeps the newest 10,000 records of each of the two groups for an agent, for
+30 days. The records go with the agent.
+
+The operator sees the records in the Report tab (`GET
+/api/agents/<id>/machine/egress`). The agent has no route for them.
+
+### 10.6 Changes
+
+- The app keeps the list in memory, and each change of the definition, of the
+  enabled state and a delete drops it. A test checks each writer. The app also
+  reads the list again after 60 s, for a change that it did not see.
+- A change of the list applies to the next request. The machine does not start
+  again. The app also compares each open connection with the new list: the host,
+  the port and the address, not the text of the entries. It closes those that the
+  list no longer permits. This comes before the app waits for another step of the
+  machine.
+- A change during a connect has effect too: the proxy reads the list again before
+  it uses the connection.
+- A change of the list makes a version of the machine and a wake (section 11), as
+  the other fields that the agent sees. The agent can change its files for the
+  new host.
+- When the machine stops, crashes or goes, or when the agent is off, the app
+  closes all connections.
 
 ## 11. Versions and revert
 
@@ -2554,6 +2739,8 @@ add to them:
     an error to the operator.
   - The `/mnt/broken` device fails: the revert goes on without it. The
     answer and the wake item have `broken_mounted: false`.
+  - A version of an earlier app has no device of `/hagent` or of the egress
+    proxy. So the outer shell sets both again after each restore.
   - A restore brings back the port devices of the version. The outer
     shell forwards the missing declared ports after each start of the
     machine, whoever started it. A port device that the
@@ -2569,7 +2756,7 @@ add to them:
 - **Definition change (TASK-210.16).** A saved definition change puts a
   `wake` item with `event: "definition_changed"`, the new `version` and
   the names of the changed fields into the inbox. `fields` names only the
-  top-level fields that wake the agent (section 5.9). When only
+  fields that wake the agent (section 5.9). When only
   other fields changed, for example `instructions`, the app puts no item
   (TASK-210.34). An approved or
   partially approved harness request gives a `request_decision` item in
@@ -2686,7 +2873,7 @@ shows them, but no cost, budget, audit or security value comes from them.
 | Harness request | the request object and its decision (section 5.10) | Chat; Report; audit log |
 | Span | the span data of section 5.11.2, with the model content in the message store of the agent | Trace view, labelled "reported by the agent" |
 | A2A call | time, sender, receiver, method, peer check result, task ID | Report; timelines of both agents |
-| Egress request | time, host, port, allowed or denied, bytes | Report: turn trace and a list for each day |
+| Egress request | time, host, port, result, bytes in each direction, number of requests (section 10.5) | Report: web requests |
 | Port call | time, port, mode, method, path, status, bytes | Report |
 | Version, revert | time, version, reason, operator | Report; versions view |
 | Limit hit | time, limit, value, including dropped inbox items and spans | Report: problems |
@@ -2741,7 +2928,6 @@ before.
 | The pool is not on the root disk of the sandbox host. | `pool_on_root_disk` (warning only) |
 | The image of the machine is present or can be fetched. | `image_missing` |
 | The `/opt/hagent` source directory exists and holds the `hagent` program. | `client_missing` |
-| The egress proxy started. | `egress_down` |
 
 A machine agent of an unavailable harness keeps its definition and its
 machine. Its status is `unavailable` with the reason. The app does not
@@ -2757,7 +2943,9 @@ Implementation (TASK-210.3):
 - `client_missing` checks that the machine directory exists and that the
   app can write to it. The app writes `/opt/hagent` itself at each start.
 - `pool_on_root_disk` is a log warning for a pool with a file source.
-- `egress_down` comes with the egress proxy (TASK-210.6).
+- The egress proxy has no check and no reason code `egress_down`. Each machine
+  has its own egress socket, and the app opens it before the machine starts, as
+  the channel socket. So no part of the proxy starts before the machines.
 - The check reads the instances of the server. An isolated instance
   outside hagent with a range in the hagent idmap range fails the check
   with `incus_access`. When the setting `subuid_file` names a read-only

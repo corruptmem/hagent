@@ -8,11 +8,13 @@ has the same path in the container as on the host.
 
 from __future__ import annotations
 
+import re
 from pathlib import Path, PurePosixPath
 
 import pytest
 from hagent_app.common.host_memory import memory_limit
 from hagent_app.machine.config import MachineConfig, default_held_mib
+from hagent_app.machine.egress import EgressLimits
 
 REPO = Path(__file__).resolve().parents[2]
 DROP_IN = REPO / "deploy/machine/hagent.container.d-machine.conf"
@@ -132,3 +134,16 @@ def test_socket_comes_from_a_directory_mount() -> None:
     config = MachineConfig()
     volumes = _volumes()
     assert config.incus_socket not in volumes
+
+
+def test_the_unit_has_files_for_all_connections_of_the_egress() -> None:
+    """2 files for each connection that the proxy serves, 1 for each one that
+    waits for its refusal, here for 100 machines in a loop. The rest of the app
+    keeps more than half of the files."""
+    text = (REPO / "deploy/standalone/hagent.container").read_text()
+    found = re.search(r"^PodmanArgs=--ulimit=nofile=(\d+):(\d+)$", text, re.MULTILINE)
+    assert found is not None
+    soft, hard = int(found[1]), int(found[2])
+    limits = EgressLimits()
+    served = limits.all_connections + 100 * limits.reserved
+    assert hard >= soft > 2 * (2 * served + 100 * 2 * limits.connections)

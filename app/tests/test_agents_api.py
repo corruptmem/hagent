@@ -11,7 +11,8 @@ from typing import Any
 import aiohttp
 import pytest
 from aiohttp.test_utils import TestClient, TestServer
-from hagent_app.agents import AgentsComponent
+from hagent_app.agents import AgentDefinition, AgentsComponent, store
+from hagent_app.agents.models import DefinitionInvalidError
 from hagent_app.app import App, AppContext
 from hagent_app.config import Config
 from hagent_app.http import ChangeEvent, HttpServer
@@ -697,3 +698,44 @@ async def test_restore_rechecks_the_cache_lifetime(api: Api) -> None:
     )
     assert status == 422
     assert "has no cache lifetime choice" in _lifetime_issue(data)["msg"]
+
+
+# ------------------------------------------------- the egress (TASK-210.39)
+
+
+async def test_the_egress_hosts_of_a_machine_agent(api: Api) -> None:
+    agent = await api.create(kind="machine")
+    assert agent["definition"]["machine"]["egress"] == []
+    hosts = ["Example.com.:443", "*.Example.ORG:80", "example.com:443"]
+    status, data = await api.put(agent, machine__egress=hosts)
+    assert status == 200, data
+    kept = data["definition"]["machine"]["egress"]
+    assert kept == ["example.com:443", "*.example.org:80"]
+    for bad in ("example.com", "*:443", "http://example.com:80", "0x7f.1:80"):
+        status, error = await api.put(data, machine__egress=[bad])
+        assert (status, error["error"]["code"]) == (422, "definition_invalid"), bad
+
+
+async def test_another_kind_has_no_egress_hosts(api: Api) -> None:
+    for kind in ("code", "pipeline"):
+        agent = await api.create(kind=kind, name=f"A {kind} agent")
+        status, error = await api.put(agent, machine={"egress": ["example.com:443"]})
+        assert (status, error["error"]["code"]) == (422, "definition_invalid")
+
+
+async def test_no_agent_makes_a_machine_as_its_sub_agent(api: Api) -> None:
+    """The sub-agent tools write definitions too, with no person."""
+    parent = await api.create(
+        kind="pipeline", guardrails__sub_agent_depth=1, budget__daily_usd=1
+    )
+    child = AgentDefinition.from_json(
+        json.dumps(
+            definition(
+                name="Child", kind="machine", machine__egress=["example.com:443"]
+            )
+        )
+    )
+    with pytest.raises(DefinitionInvalidError, match="a sub-agent cannot be"):
+        await api.ctx.db.run(
+            lambda c: store.create_agent(c, child, parent_agent_id=parent["id"])
+        )

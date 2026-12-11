@@ -62,6 +62,13 @@ It covers:
   it.
 - TASK-210.25: the gauges, the processes and the open ports of the machine. A
   read while the machine stops and starts gives a state, not an error.
+- TASK-210.39: the egress proxy is the only way out of the machine. There is no
+  other route and no DNS, also after root in the machine makes an interface. A
+  listed host works through the proxy variables, for root and for another user,
+  and after a restart. A machine that runs gets the device with no restart. A
+  program on port 3128 does not stop the machine. Incus tells the networks of
+  the host. The test needs no internet: the resolver is a fake, and each
+  connection goes to a local server.
 """
 
 from __future__ import annotations
@@ -70,6 +77,7 @@ import asyncio
 import base64
 import contextlib
 import io
+import ipaddress
 import json
 import os
 import shlex
@@ -87,11 +95,20 @@ import aiohttp
 import httpx2
 import pytest
 import pytest_asyncio
-from hagent_app.machine.allowlist import META_DEVICE, PORT_DEVICES, paths_for
+from hagent_app.agents import AgentDefinition
+from hagent_app.common.egress_hosts import IPAddress
+from hagent_app.machine import egress as egress_module
+from hagent_app.machine.allowlist import (
+    EGRESS_DEVICE,
+    META_DEVICE,
+    PORT_DEVICES,
+    paths_for,
+)
 from hagent_app.machine.browse import BrowseError, Limits, MachineFiles, path_token
 from hagent_app.machine.channel import ChannelServer, ChannelServices
 from hagent_app.machine.client_dir import write_client_dir
 from hagent_app.machine.config import MachineConfig
+from hagent_app.machine.egress import Egress, HostNetworks, Stream
 from hagent_app.machine.endpoint import Endpoints
 from hagent_app.machine.export import write_export
 from hagent_app.machine.ha_api import HAGateway, HAServices
@@ -975,7 +992,13 @@ async def test_a_machine_with_a_full_disk_always_starts(live: Live) -> None:
         # No start changed the limit or a device of the outer shell.
         assert data["devices"]["root"]["size"] == f"{size}B"
         devices = set(data["devices"])
-        fixed = {"root", "hagent-opt", "hagent-meta", "hagent-channel"}
+        fixed = {
+            "root",
+            "hagent-opt",
+            "hagent-meta",
+            "hagent-channel",
+            "hagent-egress",
+        }
         assert fixed <= devices
         assert devices - fixed <= set(PORT_DEVICES)
         # A version of a full machine works too.
@@ -1984,3 +2007,247 @@ async def test_no_foreign_range_in_the_hagent_range(live: Live) -> None:
     # The machine counts as an isolated range of its own size.
     mine = [r for r in used_idmap_ranges(instances) if r.instance == live.machine.name]
     assert {(r.base, r.size) for r in mine} == {(live.machine.idmap_base, 65536)}
+
+
+# ----------------------------------------------------- the egress (TASK-210.39)
+
+# A public address that the fake resolver gives. No packet goes there.
+PUBLIC = "8.8.8.8"
+PROXY = "http://127.0.0.1:3128"
+
+
+@dataclass
+class Out:
+    """The egress of the shared machine, and the addresses that it used."""
+
+    egress: Egress
+    agent_id: str
+    connects: list[tuple[str, int]]
+
+
+@asynccontextmanager
+async def _egress(live: Live) -> AsyncIterator[Out]:
+    """Serve the egress socket of the shared machine with the list
+    ``a.example:80``. The list comes from an agent of the fake home."""
+    connects: list[tuple[str, int]] = []
+
+    async def answer(
+        reader: asyncio.StreamReader, writer: asyncio.StreamWriter
+    ) -> None:
+        with contextlib.suppress(OSError, asyncio.IncompleteReadError):
+            await reader.readuntil(b"\r\n\r\n")
+            writer.write(b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\nweb!")
+            await writer.drain()
+        writer.close()
+
+    server = await asyncio.start_server(answer, "127.0.0.1", 0)
+    port = server.sockets[0].getsockname()[1]
+
+    async def connect(address: IPAddress, asked: int, head: int) -> Stream:
+        connects.append((str(address), asked))
+        return await egress_module.connect(
+            ipaddress.ip_address("127.0.0.1"), port, head
+        )
+
+    agent = await live.ha.agent(kind="machine", machine={"egress": ["a.example:80"]})
+    egress = Egress(
+        live.ha.db,
+        HostNetworks(live.incus.host_networks),
+        lambda: "2026-12-11",
+        lookup=lambda _name: [ipaddress.ip_address(PUBLIC)],
+        connect=connect,
+    )
+    await egress.open(
+        agent.id, Path(live.machine.paths.egress_socket), live.machine.idmap_base
+    )
+    try:
+        yield Out(egress, agent.id, connects)
+    finally:
+        await egress.close_all()
+        server.close()
+
+
+async def _web(live: Live, user: str = "root") -> str:
+    """The answer of the listed host, with only the variables of the image."""
+    command = "curl -s -m 30 http://a.example/"
+    _, out, err = await sh(
+        live, f"runuser -u {user} -- bash -c 'set -a; . /opt/hagent/env; {command}'"
+    )
+    return out or err
+
+
+# One word for each address and port: what a direct connection gives.
+REACH = textwrap.dedent(
+    """
+    import socket, sys
+
+    for address in sys.argv[1:]:
+        for port in (22, 53, 80, 443):
+            try:
+                socket.create_connection((address, port), 1).close()
+                print("open")
+            except ConnectionRefusedError:
+                print("refused")
+            except OSError:
+                print("none")
+    """
+)
+
+
+async def test_the_egress_proxy_is_the_only_way_out(live: Live) -> None:
+    """AC #1."""
+    async with _egress(live) as out:
+        assert await _web(live) == "web!"
+        assert await _web(live, "nobody") == "web!"
+        # A login shell of the image has the variables too.
+        _, text, _ = await sh(live, "bash -lc 'curl -s -m 30 http://a.example/'")
+        assert text == "web!"
+        # The same through CONNECT, as a TLS client does.
+        _, text, err = await sh(
+            live, f"curl -s -m 30 -p -x {PROXY} http://a.example:80/"
+        )
+        assert text == "web!", err
+        assert set(out.connects) == {(PUBLIC, 80)}
+        count = len(out.connects)
+        _, text, _ = await sh(live, f"curl -s -m 30 -x {PROXY} http://b.example/")
+        assert text == "egress_denied: b.example\n"
+        code, _, _ = await sh(live, f"curl -s -m 30 -p -x {PROXY} http://b.example/")
+        assert code != 0
+
+        # No DNS: the machine cannot resolve the listed host or another one.
+        for name in ("a.example", "deb.debian.org"):
+            code, text, _ = await sh(live, f"timeout 30 getent ahosts {name}")
+            assert (code != 0, text) == (True, "")
+        # No other route. The second round has an interface that root in the
+        # machine made, with a default route: it leads nowhere.
+        host = [
+            str(a.ip)
+            for a in await _host_addresses()
+            if not a.ip.is_loopback and not a.ip.is_link_local
+        ]
+        assert host
+        for made in (False, True):
+            if made:
+                await sh(
+                    live,
+                    "ip link add out0 type dummy; ip addr add 198.51.100.2/24 dev out0;"
+                    " ip link set out0 up; ip route add default dev out0",
+                )
+            _, text, err = await sh(
+                live, f"{PYTHON} -c {shlex.quote(REACH)} {PUBLIC} {' '.join(host)}"
+            )
+            # A refusal also needs a route to the address.
+            found = text.split()
+            assert len(found) == 4 * (1 + len(host)), err
+            assert not {"open", "refused"} & set(found), (made, found)
+        await sh(live, "ip link del out0")
+        assert len(out.connects) == count
+
+
+async def _host_addresses() -> list[ipaddress.IPv4Interface | ipaddress.IPv6Interface]:
+    """The addresses of the interfaces of the sandbox host."""
+    found = await asyncio.to_thread(
+        subprocess.run,
+        ["/usr/sbin/ip", "-j", "addr"],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    return [
+        ipaddress.ip_interface(f"{a['local']}/{a['prefixlen']}")
+        for link in json.loads(found.stdout)
+        if not link["ifname"].startswith("veth")
+        for a in link.get("addr_info", [])
+        if "local" in a
+    ]
+
+
+async def test_incus_tells_the_networks_of_the_host(live: Live) -> None:
+    """AC #2: the app can run in a container that does not see them."""
+    found = set(await live.incus.host_networks())
+    assert {a.network for a in await _host_addresses()} <= found
+
+
+async def test_the_egress_works_after_a_restart(live: Live) -> None:
+    async with _egress(live):
+        await _restart(live)
+        assert await _web(live) == "web!"
+        code, owner, _ = await sh(live, "stat -c %U /run/hagent/egress.sock")
+        assert (code, owner.strip()) == (0, "root")
+
+
+async def _take_egress_away(live: Live) -> None:
+    """Remove the device, as in a machine of an earlier app version. The app
+    has no call for it, so the test writes to Incus."""
+    path = f"/1.0/instances/{live.machine.name}"
+    etag, data = await live.incus._exchange("GET", path)
+    del data["devices"][EGRESS_DEVICE]
+    keys = ("architecture", "config", "description", "ephemeral", "profiles")
+    body = {k: data[k] for k in (*keys, "devices")}
+    await live.incus._request("PUT", path, body, headers={"If-Match": str(etag)})
+    live.machines._egress_checked.discard(live.machine.name)
+
+
+async def test_a_running_machine_gets_the_egress(live: Live) -> None:
+    """The hot-add for a machine of an earlier app version."""
+    async with _egress(live):
+        await _take_egress_away(live)
+        assert await _web(live) != "web!"
+        started = await sh(live, "cut -d' ' -f22 /proc/1/stat")
+        assert await live.machines.add_egress(AGENT)
+        assert await _web(live) == "web!"
+        assert await sh(live, "cut -d' ' -f22 /proc/1/stat") == started
+        assert not await live.machines.add_egress(AGENT)
+
+
+async def test_a_program_on_the_egress_port_does_not_stop_the_machine(
+    live: Live,
+) -> None:
+    """Incus cannot add the device while a program listens on port 3128. The
+    machine runs on, and the next start adds it."""
+    async with _egress(live):
+        await _take_egress_away(live)
+        code, _, err = await sh(
+            live,
+            f"systemd-run --quiet --unit=holder {PYTHON} -m http.server"
+            " --bind 127.0.0.1 3128 && for i in $(seq 100); do"
+            " curl -s -o /dev/null --noproxy '*' http://127.0.0.1:3128/ && exit 0;"
+            " sleep 0.1; done; exit 1",
+        )
+        assert code == 0, err
+        with pytest.raises(IncusError) as caught:
+            await live.machines.add_egress(AGENT)
+        # The app tries again after another error, and not after this one.
+        assert caught.value.port_used, caught.value.message
+        assert await live.machines.state(AGENT) == "running"
+        await live.machines.stop(AGENT)
+        assert await live.machines.add_egress(AGENT)
+        await live.machines.start(AGENT)
+        await _wait_running(live)
+        assert await _web(live) == "web!"
+
+
+async def test_a_list_change_closes_a_tunnel(live: Live) -> None:
+    """AC #3 with the proxy of Incus between the program and the app."""
+    async with _egress(live) as out:
+        script = (
+            "import socket; s = socket.create_connection(('127.0.0.1', 3128));"
+            " s.sendall(b'CONNECT a.example:80 HTTP/1.1\\r\\n\\r\\n');"
+            " print(s.recv(12), flush=True); s.settimeout(60);"
+            " [None for _ in iter(lambda: s.recv(100), b'')]; print('closed')"
+        )
+        waits = asyncio.create_task(sh(live, f'{PYTHON} -c "{script}"'))
+        async with asyncio.timeout(60):
+            flows = out.egress._sites[out.agent_id].flows
+            while not any(f.answered for f in flows):  # noqa: ASYNC110 - polls
+                await asyncio.sleep(0.05)
+        agent = await live.ha.agents.get(out.agent_id)
+        data = agent.definition.to_data()
+        data["machine"]["egress"] = []
+        await live.ha.agents.update(
+            agent.id, AgentDefinition.from_json(json.dumps(data))
+        )
+        await out.egress.apply(agent.id)
+        code, text, err = await waits
+        assert code == 0, err
+        assert text.split("\n")[:2] == ["b'HTTP/1.1 200'", "closed"]

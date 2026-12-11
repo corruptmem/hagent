@@ -100,6 +100,9 @@ class _Meter:
         del payer
         return _Budget(Decimal("0.5"), Decimal("0.125"))
 
+    def today(self) -> str:
+        return "2026-12-09"
+
     def resets_at(self) -> datetime:
         return datetime(2026, 12, 10, tzinfo=UTC)
 

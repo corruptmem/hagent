@@ -216,6 +216,7 @@ every default value.
 | `peers.accept_from` | list of agent IDs | `[]` | As `peers.send_to`. The peer agents whose messages the agent accepts. |
 | `peers.max_depth` | integer | 3 | 1 to 10. The most messages in one chain (see "Peer tools"). The app uses the lower value of the sender and the receiver. |
 | `peers.max_per_hour` | integer | 12 | 1 to 120. The most messages from one sender to one receiver in one hour. The app uses the lower value of the sender and the receiver. |
+| `machine.egress` | list of text | `[]` | Only for the kind `machine`, else `definition_invalid`; the data of another kind does not have the key. At most 200 entries. The hosts that the machine can reach: `host:port` or `*.domain:port`. `*.domain` covers the names below `domain`, not `domain`. The host is an ASCII name (`xn--...` for an international name), an IPv4 address or an IPv6 address in brackets. A save writes lower case, removes a dot at the end and removes a repeated entry. A private address works only as an IP address on the list. Only a person changes the list: a `manage` tool gets `person_only_field`. Design-machine section 10 has the rules. |
 | `skills` | list of skill references | `[]` | At most 20, each name once. A **skill reference** is `{"name": "<skill name>", "version": <integer> | null, "enabled": true | false}`. A `version` of `null` loads the current version. `enabled` is optional, with the default `true`. `false` keeps the skill in the list, but the agent does not get it (TASK-210.29). The app returns `enabled` only when it is `false`. The runtime loads each skill into every turn of the agent, after the instructions (see "Skills"). A save does not check that the skill exists: a reference that the agent cannot see gives a "Not available" line in the prompt. |
 
 TASK-82.1 removed `worker.*` and `capabilities.*` from the definition. A
@@ -4171,8 +4172,9 @@ and `Cross-Origin-Resource-Policy: same-origin`. Their errors:
 
 ### State of a machine
 
-The state, the state records and the log of the machine of a machine agent
-(TASK-210.9, TASK-210.24, TASK-210.25, design-machine section 18.11). Only the
+The state, the state records, the log and the web requests of the machine of a
+machine agent (TASK-210.9, TASK-210.24, TASK-210.25, TASK-210.39, design-machine
+sections 10 and 18.11). Only the
 operator has these routes: the channel of the agent has none, and a page on the
 origin of a machine gets 403. A command of a process and a log line are text of
 the machine. They can hold a key. So the app writes none of them to a log or to
@@ -4267,7 +4269,35 @@ returns lines of the journal, the oldest first:
 - One answer has at most 500 lines and 1 MiB. A line has at most 4,000
   characters, and `cut` tells that it was longer.
 
-The errors of the four routes:
+`GET api/agents/{id}/machine/egress?limit=<1 to 200>&before=<id>&refused=<true or false>`
+returns the web requests of the machine (TASK-210.39, design-machine section 10),
+the newest first. It works while the machine is off.
+
+```json
+{"items": [{"id": 12, "at": "2026-12-11T08:00:00.000000+00:00",
+            "result": "allowed", "host": "deb.debian.org", "port": 443,
+            "sent": 812, "received": 40211, "count": 1}],
+ "used_bytes": 41023, "limit_bytes": 1073741824}
+```
+
+- `result` is `allowed`, `open` (the connection is open for more than a minute; a
+  second record comes at its end), `closed` (the app closed it after a change of
+  the list or a stop), `failed`, `not_listed`, `address` (the address is not
+  permitted), `many_addresses` (the name has too many addresses), `limit` (the
+  limit of the day), `busy` (too many open connections), `bad_request` or `slowed`
+  (too many requests, so they wait: one record for the whole time, with no host).
+- `refused=true` gives only `not_listed`, `address`, `many_addresses`, `limit`,
+  `busy` and `bad_request`. `refused=false` gives only the others.
+- `sent` is the number of bytes from the machine, `received` the number to it. Both
+  have the framing of a chunked body.
+- `count` is the number of requests in the record. In a busy minute, the app puts
+  the same requests into one record. `host` and `port` are `null` for a request
+  that the app could not read, and for the rest of the hosts of such a minute.
+- `used_bytes` counts both directions in the budget day. `limit_bytes` is the
+  limit of the day.
+- No record has a path, a query or a header.
+
+The errors of the five routes:
 
 | Status | `code` | Meaning |
 |---|---|---|

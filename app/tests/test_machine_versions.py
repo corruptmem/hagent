@@ -1184,3 +1184,15 @@ async def test_a_field_that_the_agent_cannot_see_wakes_nobody(
     assert (await env.h.agents.get(agent.id)).version == 2
     assert await seen() == before
     assert await _wakes(env, agent.id) == []
+
+
+async def test_a_change_of_the_egress_list_wakes_the_agent(env: Env) -> None:
+    """TASK-210.39: ``GET /self`` shows the list, so the agent can use it. The
+    other field of ``machine`` stays out of the wake."""
+    agent = await env.machine_agent()
+    changed = {"egress": ["a.example:443"], "notify_critical": True}
+    await env.h.agents.update(agent.id, _with(agent, machine=changed))
+    await _settled(env, agent, 2)
+    assert await _wakes(env, agent.id) == [(2, ["machine.egress"])]
+    _, facts = await env.channel(agent.id, "GET", "/self")
+    assert facts["egress"] == {"allow": ["a.example:443"]}

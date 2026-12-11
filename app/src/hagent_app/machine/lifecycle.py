@@ -12,6 +12,8 @@ A machine is an unprivileged Incus system container:
 - the channel: a ``raw.lxc`` tmpfs on ``/run`` and the host endpoint
   directory at ``/run/hagent``, and a proxy device from
   ``127.0.0.1:3180`` in the machine to the host socket;
+- the egress: a proxy device from ``127.0.0.1:3128`` in the machine to the
+  egress socket in the same host directory (``egress.py``);
 - ``/opt/hagent``: a read-only directory device;
 - ``/hagent``: a read-only directory device with the metadata of the agent
   (``metadata.py``).
@@ -40,6 +42,7 @@ from hagent_app.machine.allowlist import (
     BROKEN_DEVICE,
     CHANNEL_DEVICE,
     CHANNEL_TCP,
+    EGRESS_DEVICE,
     MANAGED_KEY,
     META_DEVICE,
     OPT_DEVICE,
@@ -48,6 +51,7 @@ from hagent_app.machine.allowlist import (
     MachinePaths,
     broken_device,
     broken_snapshot,
+    egress_device,
     meta_device,
     paths_for,
 )
@@ -233,6 +237,10 @@ class Machines:
         self.records: StateRecords | None = None
         # The machines whose device of ``/hagent`` this app run checked.
         self._meta_checked: set[str] = set()
+        # The same for the device of the egress proxy.
+        self._egress_checked: set[str] = set()
+        # The app calls it when the machine of an agent went off.
+        self.stopped: Callable[[str], None] | None = None
 
     @property
     def config(self) -> MachineConfig:
@@ -511,6 +519,8 @@ class Machines:
         """Stop the machine and write its record. See ``_stop_machine``."""
         async with self._step(agent_id, "stop"):
             await self._stop_machine(agent_id, force=force)
+            if self.stopped is not None:
+                self.stopped(agent_id)
             await self._look(agent_id, "stop")
 
     async def _stop_machine(self, agent_id: str, *, force: bool) -> None:
@@ -520,6 +530,7 @@ class Machines:
         machine with a full btrfs disk fails to clear the ownership of its
         volume. So an error counts only when the machine still runs."""
         paths = self.paths(agent_id)
+        self._egress_checked.discard(paths.machine)
         async with self._lock(paths.machine):
             for hard in (force, True):
                 try:
@@ -546,6 +557,7 @@ class Machines:
         no machine existed."""
         paths = self.paths(agent_id)
         self._meta_checked.discard(paths.machine)
+        self._egress_checked.discard(paths.machine)
         async with self._lock(paths.machine):
             found = await self.get(agent_id)
         if found is None:
@@ -607,6 +619,7 @@ class Machines:
                 "listen": CHANNEL_TCP,
                 "connect": f"unix:{paths.channel_socket}",
             },
+            EGRESS_DEVICE: egress_device(paths),
         }
 
     def prepare_metadata(self, agent_id: str) -> Path:
@@ -642,6 +655,35 @@ class Machines:
                 raise
             self._meta_checked.add(paths.machine)
         return True
+
+    async def add_egress(self, agent_id: str) -> bool:
+        """Give the machine the device of the egress proxy when it has none: an
+        earlier app version made it. Incus adds it to a machine that runs.
+        Return true when it was added.
+
+        Incus gets one check for each start of the machine by the app, not one
+        for each invocation. A program in the machine that listens on port 3128
+        ends the check too: the next stop starts a new one, and a machine that
+        is off has no such program. After another error, the next call tries
+        again."""
+        paths = self.paths(agent_id)
+        if paths.machine in self._egress_checked:
+            return False
+        device = egress_device(paths)
+        async with self._lock(paths.machine):
+            data = await self._incus.instance(paths.machine)
+            missing = (data.get("devices") or {}).get(EGRESS_DEVICE) != device
+            if missing:
+                try:
+                    await self._incus.patch(
+                        paths.machine, {"devices": {EGRESS_DEVICE: device}}, paths
+                    )
+                except IncusError as err:
+                    if err.port_used:
+                        self._egress_checked.add(paths.machine)
+                    raise
+            self._egress_checked.add(paths.machine)
+        return missing
 
     async def forward_port(self, agent_id: str, mode: str, port: int) -> str:
         """Add or replace the proxy device of the port of ``mode``
@@ -737,9 +779,9 @@ class Machines:
     async def reset_after_restore(self, agent_id: str) -> None:
         """Set the values of the outer shell again after a restore. The
         restore brings back the config and the devices of the snapshot: so
-        the limits and the root disk of the settings, the device of
-        ``/hagent`` (an old version can lack it), no ``/mnt/broken`` (its
-        source can be gone), and no reserve."""
+        the limits and the root disk of the settings, the devices of
+        ``/hagent`` and of the egress proxy (an old version can lack them), no
+        ``/mnt/broken`` (its source can be gone), and no reserve."""
         paths = self.paths(agent_id)
         async with self._lock(paths.machine):
             data = await self._incus.instance(paths.machine)
@@ -752,6 +794,7 @@ class Machines:
                     "devices": {
                         ROOT_DEVICE: self._root(paths, reserve=False),
                         META_DEVICE: meta_device(paths),
+                        EGRESS_DEVICE: egress_device(paths),
                     },
                 },
                 paths,
@@ -762,6 +805,7 @@ class Machines:
     async def _restore(self, paths: MachinePaths, snapshot: str) -> None:
         # The restore brings back the devices of the version.
         self._meta_checked.discard(paths.machine)
+        self._egress_checked.discard(paths.machine)
         for attempt in range(1, RESTORE_TRIES + 1):
             try:
                 await self._incus.snapshot_restore(paths.machine, snapshot, paths)
@@ -910,6 +954,7 @@ class Machines:
         """Remove the socket files, then the empty directory. Nothing else."""
         socks = [
             paths.channel_socket,
+            paths.egress_socket,
             *(f"{paths.channel_dir}/{port_socket(m)}" for m in INBOUND_MODES),
         ]
         for sock in socks:

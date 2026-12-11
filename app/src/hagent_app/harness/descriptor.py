@@ -183,6 +183,8 @@ HARNESS_FIELDS = frozenset(
         *RUNTIME_FIELDS,
         # TASK-210.16: the critical notices of a machine agent.
         "machine.notify_critical",
+        # TASK-210.39: the egress allowlist of a machine agent.
+        "machine.egress",
     }
 )
 

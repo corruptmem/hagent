@@ -85,6 +85,49 @@ const RECORDS = [
   },
 ];
 
+const WEB = [
+  {
+    id: 4,
+    at: "2026-12-11T08:01:00+00:00",
+    result: "slowed",
+    host: null,
+    port: null,
+    sent: 0,
+    received: 0,
+    count: 1,
+  },
+  {
+    id: 3,
+    at: "2026-12-11T08:00:00+00:00",
+    result: "not_listed",
+    host: "b.example",
+    port: 443,
+    sent: 0,
+    received: 0,
+    count: 1,
+  },
+  {
+    id: 2,
+    at: "2026-12-11T07:59:00+00:00",
+    result: "not_listed",
+    host: null,
+    port: null,
+    sent: 0,
+    received: 0,
+    count: 977,
+  },
+  {
+    id: 1,
+    at: "2026-12-11T07:58:00+00:00",
+    result: "allowed",
+    host: "a.example",
+    port: 80,
+    sent: 1_500,
+    received: 4_000,
+    count: 1,
+  },
+];
+
 const line = (n: number, change: Partial<LogLine> = {}): LogLine => ({
   cursor: `s=1;i=${String(n)}`,
   time: "2026-12-11T08:00:00+00:00",
@@ -123,6 +166,16 @@ function app(logs: (query: URLSearchParams) => Reply = () => ok(page([]))) {
         return now.state;
       case `${BASE}/machine/states`:
         return ok({ items: RECORDS });
+      case `${BASE}/machine/egress`:
+        return ok({
+          items: WEB.filter((r) => {
+            const refused = new URLSearchParams(query).get("refused");
+            const isRefused = !["allowed", "slowed"].includes(r.result);
+            return refused === null || refused === String(isRefused);
+          }),
+          used_bytes: 5_500,
+          limit_bytes: 1024 ** 3,
+        });
       case `${BASE}/machine/logs`:
         return logs(new URLSearchParams(query));
       case `${BASE}/machine/chat`:
@@ -396,6 +449,39 @@ describe("the state records (TASK-210.9)", () => {
     unmount();
     renderApp(`/agents/${AGENT_ID}/report`);
     check(await screen.findByRole("list", { name: "Machine changes" }));
+  });
+});
+
+describe("the web requests (TASK-210.39)", () => {
+  it("show in the Report tab with their result and bytes", async () => {
+    app();
+    renderApp(`/agents/${AGENT_ID}/report`);
+    const rows = () =>
+      within(screen.getByRole("list", { name: "Web requests" }))
+        .getAllByRole("listitem")
+        .map((row) => row.textContent);
+    await screen.findByRole("list", { name: "Web requests" });
+    expect(rows()).toEqual([
+      expect.stringMatching(/^All hostsToo many requests, so they wait/),
+      expect.stringMatching(/^b\.example:443Not on the list\D/),
+      expect.stringMatching(/^Other hostsNot on the list · 977 requests/),
+      expect.stringMatching(
+        /^a\.example:80Allowed · 1\.5 kB sent, 4\.0 kB received/,
+      ),
+    ]);
+    expect(screen.getByText("5.5 kB of 1.1 GB today")).toBeVisible();
+    await userEvent.click(screen.getByRole("button", { name: "Refused" }));
+    await waitFor(() => {
+      expect(rows()).toHaveLength(2);
+    });
+    // A loop of refused requests does not hide the others.
+    await userEvent.click(screen.getByRole("button", { name: "Allowed" }));
+    await waitFor(() => {
+      expect(rows()).toEqual([
+        expect.stringMatching(/^All hosts/),
+        expect.stringMatching(/^a\.example:80Allowed/),
+      ]);
+    });
   });
 });
 

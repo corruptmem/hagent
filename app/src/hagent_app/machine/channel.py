@@ -17,7 +17,6 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
-import os
 import uuid
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
@@ -50,6 +49,7 @@ from hagent_app.machine.harness import item_result_problem
 from hagent_app.machine.message_routes import MessageRoutes
 from hagent_app.machine.messages import parse_traceparent
 from hagent_app.machine.request_routes import RequestRoutes
+from hagent_app.machine.sockets import give_socket
 from hagent_app.machine.trace_routes import PREFIX as TRACE_PREFIX
 from hagent_app.machine.trace_routes import TraceRoutes
 from hagent_app.machine.ui_routes import UiRoutes
@@ -342,17 +342,7 @@ class ChannelServer:
         path.unlink(missing_ok=True)  # noqa: ASYNC240 - one local unlink
         site = web.UnixSite(runner, str(path))
         await site.start()
-        # Mode 0666: root in the machine connects also when the owner does
-        # not map. The directory (0700, owned by root in the machine) keeps
-        # each other host user except root away from the socket.
-        os.chmod(path, 0o666)  # noqa: PTH101, S103 - section 3.1
-        if owner is not None:
-            try:
-                os.chown(path, owner, owner)
-            except OSError as err:
-                _LOG.warning(
-                    "cannot give the channel socket %s to %d: %s", path, owner, err
-                )
+        give_socket(path, owner)
         self._sites[agent_id] = _Site(runner, path)
         _LOG.info("channel of agent %s open on %s", agent_id, path)
 

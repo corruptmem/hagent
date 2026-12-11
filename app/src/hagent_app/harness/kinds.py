@@ -176,6 +176,8 @@ MACHINE_SHOWN_FIELDS = (
     "concurrency.coalesce_max_changes",
     "on_failure.mode",
     "on_failure.value",
+    # ``machine.egress`` stays hidden until the permissions panel edits it
+    # (TASK-210.28). The egress proxy reads it (TASK-210.39).
     # The pin notifier reads the opt-in of critical notices (TASK-210.16).
     "machine.notify_critical",
 )
@@ -210,6 +212,7 @@ MACHINE = HarnessDescriptor(
             "operator_instructions",
             "concurrency",
             "on_failure",
+            "machine.egress",
             "machine.notify_critical",
         }
     ),
