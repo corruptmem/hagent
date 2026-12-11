@@ -60,6 +60,20 @@ NOTICES = {
 }
 
 
+# The refusals of the tools that do not fit the turn.
+NOT_QUIET = (
+    "Nobody waits for an answer in this turn, so `post_message` does not work and"
+    " nothing was sent. Do the work first. Then end the turn with one call of"
+    " `tell_operator`, or with `end_silently`."
+)
+NOT_REPLY = (
+    "The operator waits for an answer in this turn, so `tell_operator` does not"
+    " work and nothing was sent. Write the answer as plain text. When your text"
+    " has the whole answer already, call `end_silently`. For a pin or a notice,"
+    " use `post_message`."
+)
+
+
 async def _ask_channel(call: Callable[[], str]) -> str:
     try:
         return await asyncio.to_thread(call)
@@ -96,7 +110,8 @@ async def post_message(
 ) -> str:
     """Post a message to the operator chat now, apart from your answer. Use it
     for a pin, for a notice, or for a message before the end of a long turn.
-    The chat also shows your answer, so do not repeat a message there.
+    The chat also shows your answer, so do not repeat a message there. It works
+    only when somebody waits for an answer or a result. Else use `tell_operator`.
 
     Args:
         text: The message, as Markdown.
@@ -105,6 +120,8 @@ async def post_message(
         notify: Also send a notice to the phone of the operator. `critical`
             passes Do Not Disturb. Use it only for danger.
     """
+    if ctx.deps.quiet:
+        raise ModelRetry(NOT_QUIET)
     channel = ctx.deps.channel
 
     def call() -> str:
@@ -177,17 +194,12 @@ async def request_ha_scope(
     return await _ask_channel(call)
 
 
-async def _not_quiet(
-    ctx: RunContext[Turn], tool_def: ToolDefinition
-) -> ToolDefinition | None:
-    """Hide a tool in a turn that nobody waits for. There ``tell_operator`` is
-    the only way to send a message, and it ends the turn."""
-    return None if ctx.deps.quiet else tool_def
-
-
+# Each turn of the chat has the same tools in the same order. A provider caches
+# a prompt from its start, and the tools come before the history. So a tool that
+# does not fit the turn refuses. It is never hidden.
 TOOLS: list[Tool[Turn]] = [
     Tool(run_shell, name="shell"),
-    Tool(post_message, prepare=_not_quiet),
+    Tool(post_message),
     Tool(ask_operator),
     Tool(request_ha_scope),
 ]
@@ -209,6 +221,7 @@ def end_silently(ctx: RunContext[Turn]) -> None:
 
 
 def tell_operator(
+    ctx: RunContext[Turn],
     text: str,
     title: str | None = None,
     pin: bool = False,
@@ -219,6 +232,7 @@ def tell_operator(
     that they wait for, a problem, or a change that you made. A check that
     found nothing is no such message: use `end_silently` then. The turn ends
     with this call, so do the work first and put everything into this message.
+    It works only when nobody waits for an answer. Else your text is the answer.
 
     Args:
         text: The message, as Markdown.
@@ -229,6 +243,14 @@ def tell_operator(
     """
     title = (title or "").strip() or None
     text = text.strip() or title or ""
+    if ctx.deps.reply:
+        if ctx.retry < ctx.max_retries:
+            raise ModelRetry(NOT_REPLY)
+        # The text of the last try is the answer: a lost answer is worse than
+        # one with no pin.
+        if ctx.deps.answer is not None and not ctx.deps.answer.text:
+            ctx.deps.answer.take(text)
+        return None
     return Post(text, title=title, pin=pin, notify=notify) if text else None
 
 
@@ -248,17 +270,18 @@ def _plain_text(ctx: RunContext[Turn], text: str) -> Post:
     return Post(text.strip())
 
 
-SILENT_END = ToolOutput(end_silently, name="end_silently")
-# How a turn ends when the operator waits: the text of the model is the answer.
-REPLY_OUTPUT = [str, SILENT_END]
-# How a turn ends when nobody waits. ``TextOutput`` keeps the tool choice of the
-# provider free: not each model permits a forced one, and a model that must call
-# a tool can call the same one again and again.
-QUIET_OUTPUT = [
+# How a turn of the chat ends. The two kinds have the same output tools, so a
+# request has the same tools in both.
+ENDS = [
     ToolOutput(tell_operator, name="tell_operator"),
-    SILENT_END,
-    TextOutput(_plain_text),
+    ToolOutput(end_silently, name="end_silently"),
 ]
+# The operator waits: the text of the model is the answer.
+REPLY_OUTPUT = [*ENDS, str]
+# Nobody waits. ``TextOutput`` keeps the tool choice of the provider free: not
+# each model permits a forced one, and a model that must call a tool can call the
+# same one again and again.
+QUIET_OUTPUT = [*ENDS, TextOutput(_plain_text)]
 
 
 def step_text(tool: str, args: Mapping[str, Any]) -> str | None:

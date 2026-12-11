@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-11 13:45'
-updated_date: '2026-12-11 15:05'
+updated_date: '2026-12-11 16:30'
 labels:
   - machine
   - security
@@ -64,4 +64,6 @@ Built on the branch machine-egress. docs/design-machine.md section 10 has the ru
 - The tests with fakes pass. The tests of test_machine_incus.py for this task did not run yet: they need the VM. AC #1 waits for them.
 
 2026-12-11 lead: the tests with the real Incus ran on the VM at 5ceb69b2: 45 passed. An independent security review runs.
+
+2026-12-11 lead: the security review found no way past the list or the address check. It found 1 blocker (one header line stops the app for 5 s), 3 important and 8 minor findings about the resources of the app. A fix round runs. A setting for more refused networks is a separate task.
 <!-- SECTION:NOTES:END -->

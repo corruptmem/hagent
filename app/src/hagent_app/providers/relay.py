@@ -12,7 +12,10 @@ channel drops the parsed body. The relay:
    agent must allow it;
 3. reserves the expected cost with ``Meter.call``. The agent pays from its
    own budget and from the budget of its harness. No operator turn skips a
-   budget (``current_operator`` is ``None``);
+   budget (``current_operator`` is ``None``). The reservation counts a cold
+   prompt cache: with cache marks in the request, the whole input at the write
+   rate of their longest lifetime (TASK-210.37). When this does not fit the
+   rest of a budget, the relay gives the marks 5 minutes, and then removes them;
 4. sends the request to the provider with the key of the app, and writes
    the reply to the channel: JSON, or the SSE events of a stream as they
    come;
@@ -59,14 +62,14 @@ import json
 import logging
 import time
 from collections.abc import AsyncIterator, Callable, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from decimal import Decimal
 from typing import TYPE_CHECKING, Any, Literal, Protocol, cast
 
 import httpx2
 
 from hagent_app import json_text
-from hagent_app.json_body import Changes, ModelBody, whole
+from hagent_app.json_body import CacheMark, Changes, Fields, ModelBody, whole
 from hagent_app.providers.allowed_models import (
     ModelNotAllowedError,
     ModelUnknownError,
@@ -94,6 +97,7 @@ from hagent_app.providers.meter import (
 from hagent_app.providers.prices import TokenUsage
 
 if TYPE_CHECKING:
+    from hagent_app.providers.cache import CacheTable
     from hagent_app.providers.catalogue import ModelCatalogue
     from hagent_app.providers.meter import Meter
 
@@ -311,7 +315,14 @@ def anthropic_usage(usage: Mapping[str, Any]) -> TokenUsage:
         cache_read_tokens=read,
         cache_write_tokens=write,
         output_tokens=whole(usage.get("output_tokens")),
+        cache_write_5m_tokens=whole(_short_writes(usage)),
     )
+
+
+def _short_writes(usage: Mapping[str, Any]) -> Any:
+    """The cache writes of 5 minutes in an Anthropic usage object."""
+    split = usage.get("cache_creation")
+    return split.get("ephemeral_5m_input_tokens") if isinstance(split, dict) else None
 
 
 @dataclass(slots=True)
@@ -403,7 +414,9 @@ class _Seen:
         elif kind == "message_delta":
             self.partial = False
         for key, value in usage.items():
-            if isinstance(value, int) and not isinstance(value, bool):
+            # Only the start event has the split of the cache writes.
+            number = isinstance(value, int) and not isinstance(value, bool)
+            if number or (key == "cache_creation" and isinstance(value, dict)):
                 self.anthropic[key] = value
         self.usage = anthropic_usage(self.anthropic)
 
@@ -580,6 +593,8 @@ class PreparedCall:
     stream: bool
     # The size of the bytes for the provider.
     size: int
+    # The same call with no cache marks: the least that it can cost.
+    plain: CallSpec
 
 
 class UpstreamError(ProviderHTTPError):
@@ -618,6 +633,7 @@ class ModelRelay:
         client: httpx2.AsyncClient,
         config: Callable[[], ProvidersConfig],
         catalogue: ModelCatalogue,
+        caches: CacheTable,
         allowed: Callable[[str], tuple[str, ...]],
         pins: Callable[[str, str, str], Mapping[str, Any]],
     ) -> None:
@@ -627,6 +643,7 @@ class ModelRelay:
         self._client = client
         self._config = config
         self._catalogue = catalogue
+        self._caches = caches
         self._allowed = allowed
         self._pins = pins
         # Called before the agent gets a 402 for a budget of hagent: the agent,
@@ -687,7 +704,12 @@ class ModelRelay:
         headers: Mapping[str, str],
     ) -> PreparedCall:
         """Check one call and write its bytes for the provider. Raise
-        ``RelayRefusal``. The caller can drop ``body`` after this."""
+        ``RelayRefusal``. The caller can drop ``body`` after this.
+
+        The bytes have the longest cache lifetime that fits the rest of the
+        budgets. Else a call with marks could never run: its reservation can be
+        larger than the budget of a whole day, also when the call fits with no
+        cache (TASK-210.37)."""
         fields = body.fields
         target = self._target(family, fields.model)
         key = self._key(target.provider)
@@ -712,9 +734,22 @@ class ModelRelay:
             target.provider,
             purpose="machine",
         )
-        content = await body.write(self._changes(family, agent_id, target))
+        plain = self._with_cache(spec, fields, None)
+        spec = self._with_cache(spec, fields, fields.cache_mark)
+        changes = self._changes(family, agent_id, target)
+        shorter: list[CacheMark | None] = []
+        if spec.cache != plain.cache:
+            shorter = ["5m", None] if fields.cache_mark == "1h" else [None]
+        while True:
+            content = await body.write(changes, keep=bool(shorter))
+            estimate = self._estimate(target, fields.output_limit, content.ascii_size)
+            if not shorter or await self._fits(spec, estimate):
+                break
+            del content  # one large buffer at a time
+            mark = shorter.pop(0)
+            spec = self._with_cache(spec, fields, mark)
+            changes = changes._replace(marks=mark)
         size = len(content.data)
-        estimate = self._estimate(target, fields.output_limit, content.ascii_size)
         request = self._client.build_request(
             "POST",
             self._base(target.provider) + FAMILY_PATHS[family],
@@ -725,7 +760,22 @@ class ModelRelay:
                 "content-length": str(size),
             },
         )
-        return PreparedCall(family, spec, estimate, request, fields.stream, size)
+        return PreparedCall(family, spec, estimate, request, fields.stream, size, plain)
+
+    def _with_cache(
+        self, spec: CallSpec, fields: Fields, mark: CacheMark | None
+    ) -> CallSpec:
+        cache = self._caches.of_request(
+            spec.provider, spec.model, mark=mark, named=fields.cache_lifetime
+        )
+        return replace(spec, cache=cache)
+
+    async def _fits(self, spec: CallSpec, estimate: TokenUsage) -> bool:
+        token = current_operator.set(None)  # as in ``send``
+        try:
+            return await self._meter.fits(spec, estimate)
+        finally:
+            current_operator.reset(token)
 
     async def send(self, prepared: PreparedCall, writer: ChannelWriter) -> None:
         """Send a prepared call. Raise ``RelayRefusal`` before any byte goes
@@ -737,8 +787,13 @@ class ModelRelay:
         token = current_operator.set(None)
         needed = 0
         try:
-            needed, _priced = self._meter.estimate(spec, prepared.estimate)
-            async with self._meter.call(spec, prepared.estimate) as call:
+            # Another call can take the rest after ``prepare``. The next try of
+            # the agent can then have a shorter lifetime, so the refusal must not
+            # stop the agent for the price of the longer one.
+            needed, _priced = self._meter.estimate(prepared.plain, prepared.estimate)
+            async with self._meter.call(
+                spec, prepared.estimate, needed_pusd=needed
+            ) as call:
                 await self._send(
                     prepared.family, prepared.request, prepared.stream, call, writer
                 )
@@ -930,6 +985,10 @@ class ModelRelay:
     def _complete(call: MeteredCall, seen: _Seen) -> None:
         call.upstream = seen.upstream
         if seen.usage is None or seen.partial:
+            if seen.usage is not None:
+                # The start event of an Anthropic stream has the real input, with
+                # its cache reads and writes. Only the output is an estimate.
+                call.estimate = replace(seen.usage, output_tokens=0)
             call.usage_unknown()
             return
         call.complete(seen.usage, seen.cost)

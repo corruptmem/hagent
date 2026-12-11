@@ -147,6 +147,10 @@ _ANTHROPIC = _entry(
     "anthropic_cache_control", "5m", {"5m": "1.25", "1h": "2"}, needs_markers=True
 )
 
+# The cache writes of 5 minutes in a call that also writes for a longer time
+# (``prices.TokenUsage.cache_write_5m_tokens``).
+SHORT_WRITE = CacheUse("5m", True, _ANTHROPIC.lifetimes["5m"])
+
 # An OpenAI GPT model ID: "gpt-<major>[.<minor>]" and an optional suffix
 # ("-sol", "-mini", "-2025-08-07"). An OpenRouter ID can end in a variant
 # (":free").
@@ -506,6 +510,27 @@ class CacheTable:
                 entry.default, False, needs_markers=entry.default_needs_markers
             )
         return None
+
+    def of_request(
+        self, provider: str, model: str, *, mark: str | None, named: str | None
+    ) -> CacheUse | None:
+        """The cache lifetime of a request that the app did not write (the
+        relay of the machine channel, TASK-210.37). ``mark`` is the longest
+        lifetime of its cache marks (``json_body.cache_mark``), and ``named`` is
+        the lifetime that its OpenAI cache field names.
+
+        The provider takes the marks of each Claude model. So a model that the
+        table does not know, or an override with fewer lifetimes, has the known
+        write rates."""
+        entry = self.entry(provider, model) or rule_entry(provider, model)
+        if entry is None and provider == "anthropic":
+            entry = _ANTHROPIC
+        if entry is None or entry.form != "anthropic_cache_control":
+            return self.resolve(provider, model, named)
+        if mark is None:
+            return None
+        rate = entry.lifetimes.get(mark, _ANTHROPIC.lifetimes[mark])
+        return CacheUse(mark, True, rate)
 
     def settings_for(
         self, provider: str, model: str, use: CacheUse | None

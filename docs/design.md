@@ -3974,7 +3974,9 @@ unstreamed one. A failed stream is recorded as follows:
   stream that ends with no usage event: the provider can bill the tokens
   that it got and made. The meter records an estimate (TASK-169): the
   input tokens of the reservation at the uncached input rate, plus the
-  streamed output estimate, at most the reservation. The estimate is not
+  streamed output estimate, at most the reservation. An Anthropic stream of
+  a machine names its input and its cache tokens at its start, so the
+  estimate uses them at their own rates (TASK-210.37). The estimate is not
   the bill. Hidden reasoning tokens send no text, so the output part can
   be low. With no price, the reservation counts.
 - A cancel, a timeout or a transport error after the request left the app,

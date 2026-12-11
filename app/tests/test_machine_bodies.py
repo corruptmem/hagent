@@ -740,7 +740,7 @@ async def test_a_body_that_grows_counts_before_the_dump(
     # The worker dropped the parsed body of the refusal.
     with pytest.raises(JsonWorkerError, match="IndexError"):
         await env.total.worker.run(
-            json_body.write, memoryview(bytearray(9)), "", {}, {}
+            json_body.write, memoryview(bytearray(9)), "", {}, {}, "as_sent", False
         )
     env.go.set()
     assert (await first)[0] == 200

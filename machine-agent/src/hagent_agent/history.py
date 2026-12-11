@@ -157,12 +157,14 @@ class History:
 
 
 def _unpinned(message: ModelMessage) -> ModelMessage:
-    """``message`` with each prompt as plain text (``Turns`` pins a prompt as
-    one ``TextContent``)."""
+    """``message`` with no pin (``Turns`` pins a prompt as one
+    ``TextContent``). The prompt stays a list: an OpenAI request writes a list
+    and a plain text in two forms, and a provider reads its prompt cache only
+    for the same form."""
     if not isinstance(message, ModelRequest):
         return message
     parts = [
-        replace(part, content=part.content[0].content)
+        replace(part, content=[part.content[0].content])
         if isinstance(part, UserPromptPart)
         and not isinstance(part.content, str)
         and len(part.content) == 1

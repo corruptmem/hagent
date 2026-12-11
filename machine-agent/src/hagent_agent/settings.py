@@ -5,6 +5,10 @@ from __future__ import annotations
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Literal, cast, get_args
+
+# How long Anthropic keeps the prompt cache of a chat, or no cache at all.
+CacheLifetime = Literal["5m", "1h", "off"]
 
 
 @dataclass(frozen=True, slots=True)
@@ -24,6 +28,9 @@ class Settings:
     - ``history_tokens``: the size of the chat history that a model call
       gets (``HAGENT_AGENT_HISTORY_TOKENS``, an estimate in tokens). The
       agent drops the oldest part past it.
+    - ``cache``: the lifetime of the prompt cache of an Anthropic model
+      (``HAGENT_AGENT_CACHE``: ``1h``, ``5m`` or ``off``). Another value
+      counts as the default.
     - ``max_requests`` and ``turn_seconds``: runaway limits of one turn.
     """
 
@@ -35,12 +42,15 @@ class Settings:
     anthropic_base_url: str = "http://127.0.0.1:3180/llm/anthropic"
     max_tokens: int = 4096
     history_tokens: int = 60_000
+    cache: CacheLifetime = "1h"
     max_requests: int = 500
     turn_seconds: int = 7200
 
     @classmethod
     def from_env(cls, env: Mapping[str, str]) -> Settings:
         base = cls()
+        cache = env.get("HAGENT_AGENT_CACHE", "").strip()
+        known = cache in get_args(CacheLifetime)
         return cls(
             model=env.get("HAGENT_AGENT_MODEL", "").strip(),
             instructions=Path(env.get("HAGENT_AGENT_INSTRUCTIONS", base.instructions)),
@@ -52,4 +62,5 @@ class Settings:
             history_tokens=int(
                 env.get("HAGENT_AGENT_HISTORY_TOKENS", base.history_tokens)
             ),
+            cache=cast("CacheLifetime", cache) if known else base.cache,
         )

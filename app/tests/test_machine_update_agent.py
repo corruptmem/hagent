@@ -163,6 +163,7 @@ def _assert_updated(host: Host) -> None:
         "HAGENT_AGENT_MODEL=openai/gpt-5.2",
         "HAGENT_AGENT_MAX_TOKENS=4096",
         "HAGENT_AGENT_HISTORY_TOKENS=60000",
+        "HAGENT_AGENT_CACHE=1h",
         "EXTRA=a=b",
     ]
     link = host.root / "root/AGENTS.md"
