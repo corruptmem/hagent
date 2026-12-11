@@ -1,11 +1,11 @@
 ---
 id: TASK-238
 title: 'Machine agents: a higher budget of all machine agents lets waiting work go on'
-status: In Progress
+status: Done
 assignee:
   - '@claude'
 created_date: '2026-12-11 08:04'
-updated_date: '2026-12-11 13:15'
+updated_date: '2026-12-11 13:44'
 labels:
   - machine
 dependencies: []
@@ -21,7 +21,7 @@ GET /self gives the daily budget of the agent, but not the state of the budget o
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 After the operator raises the budget of all machine agents, the default agent goes on with its waiting items in less than a minute (test)
+- [x] #1 After the operator raises the budget of all machine agents, the default agent goes on with its waiting items in less than a minute (test)
 <!-- AC:END -->
 
 ## Implementation Plan
@@ -40,3 +40,9 @@ Built on the branch stuck-agents. GET /self has the new field budget.spent. The 
 
 Fix round after the review. Work that paid for model calls and then met a spent budget starts again at most 2 times for a free budget. Then it waits for a new budget day or for a change of the own budget or the chat model, and the agent posts one message. A test runs the real agent with the real relay and meter.
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+GET /self says if a budget stops the agent. Waiting work goes on when the operator raises the budget of all machine agents. Work that paid 3 times waits for the next day or a change of the agent. Independent review and one fix round. Full check PASS (c22ed531). Released on the VM on 2026-12-11 with agent image 5 on both test machines.
+<!-- SECTION:FINAL_SUMMARY:END -->
