@@ -392,7 +392,9 @@ class MachineHarness(BaseHarness):
             # wait for the start.
             both: set[asyncio.Future[Any]] = {start, ended_future}
             await asyncio.wait(both, return_when=asyncio.FIRST_COMPLETED)
-            failed = start.exception() if start.done() else None
+            # A cancelled start: the app stops, and the router ends this run.
+            over = start.done() and not start.cancelled()
+            failed = start.exception() if over else None
             if failed is not None and not ended_future.done():
                 delivery.inbox.forget(item, ended_future)
                 # The item stays in the inbox: the agent reads it when its

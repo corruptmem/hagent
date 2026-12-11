@@ -663,25 +663,26 @@ async def test_a_remove_holds_against_an_open_long_poll(
     agent = await env.machine_agent()
     inbox = env.machine.inbox
     assert inbox is not None
-    polls = inbox._polls
-    poll = asyncio.create_task(env.read(agent.id, wait=60))
-    await wait_until(lambda: polls.get(agent.id) == 1)
-
     reads = 0
     lease = inbox._lease
 
     def counted(*args: Any) -> Any:
         nonlocal reads
+        found = lease(*args)
         reads += 1
-        return lease(*args)
+        return found
 
     monkeypatch.setattr(inbox, "_lease", counted)
+    poll = asyncio.create_task(env.read(agent.id, wait=60))
+    # The first read finds an empty inbox, and the poll waits.
+    await wait_until(lambda: reads == 1)
     # The poll task runs only when this task waits. ``put`` sets the signal
     # and returns, and ``remove`` queues its statement with no wait between.
+    # Each of the two wakes the poll.
     gone = await inbox.put(agent.id, "peer", "peer", "x", {"text": "gone"})
     assert gone.item is not None
     await inbox.remove(agent.id, gone.item.id, "user-1")
-    await wait_until(lambda: reads == 1)
+    await wait_until(lambda: reads >= 2)
     await asyncio.sleep(0.1)
     assert not poll.done()
     kept = await inbox.put(agent.id, "peer", "peer", "x", {"text": "kept"})
@@ -780,6 +781,28 @@ async def test_a_removed_invocation_ends_while_its_machine_starts(
     assert ends == []
     release.set()
     await wait_until(lambda: ends == [agent.id])
+
+
+async def test_a_start_that_the_app_stops_does_not_cancel_the_run(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``MachineHarness.close`` cancels the starts. The run goes on to wait
+    for its item, and the router ends it."""
+    agent = await env.machine_agent()
+    started = asyncio.Event()
+
+    async def slow(_agent_id: str) -> None:
+        started.set()
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(env.machine, "ensure", slow)
+    handle = await env.submit(_chat(agent.id, "hello"))
+    await asyncio.wait_for(started.wait(), 10)
+    assert env.machine._harness is not None
+    await env.machine._harness.close()
+    (item,) = await env.read(agent.id, wait=5)
+    await env.ack(agent.id, item["id"])
+    assert (await _result(handle)).status == "ok"
 
 
 async def test_a_cancel_does_not_stop_the_start_of_the_machine(

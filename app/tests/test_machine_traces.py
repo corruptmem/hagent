@@ -1700,6 +1700,28 @@ async def test_the_search_refuses_control_characters(env: Env) -> None:
         assert (status, body["error"]["code"]) == (400, "invalid_query"), query
 
 
+async def test_a_slow_search_step_makes_the_next_one_smaller(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """N7: turns with large records do not hold the database thread."""
+    for _ in range(130):
+        await env.item()
+    scans = list[int | None]()
+    list_turns = trace_view.list_turns
+
+    def counted(conn: sqlite3.Connection, agent_id: str, filters: Any) -> Any:
+        scans.append(filters.scan)
+        return list_turns(conn, agent_id, filters)
+
+    monkeypatch.setattr(trace_view, "list_turns", counted)
+    assert await env.turns("q=zz") == []
+    assert scans == [100, 200]
+    scans.clear()
+    monkeypatch.setattr(trace_api, "SLOW_STEP", 0)
+    assert await env.turns("q=zz") == []
+    assert scans == [100, 25, 6]
+
+
 async def test_a_search_stops_when_its_client_is_gone(
     env: Env, monkeypatch: pytest.MonkeyPatch
 ) -> None:
