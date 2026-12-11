@@ -680,6 +680,25 @@ async def test_a_failed_stop_says_that_the_machine_runs(
     assert await env.machine.sensor_status(agent) == "idle"
 
 
+async def test_a_failed_start_of_the_app_reaches_the_sensor(env: Env) -> None:
+    """A start that fails gives no state record. The event must come after the
+    failure, or the sensor keeps the old value."""
+    assert env.fake is not None
+    agent = await _agent(env)
+    await _outside(env, agent, start=False)
+    env.fake.blocked_devices = {"root"}
+    seen: list[Any] = []
+
+    def publish(agent_id: str, action: str) -> None:
+        seen.append((agent_id, action, env.machine._failed.get(agent_id)))
+
+    env.machine._publish = publish  # type: ignore[method-assign]
+    with pytest.raises(IncusError):
+        await env.machine.ensure(agent.id)
+    assert (agent.id, "state", "start") in seen
+    assert await env.machine.sensor_status(agent) == "error"
+
+
 @pytest.mark.parametrize("action", ["start", "restart"])
 async def test_a_failed_start_ends_when_another_program_starts_the_machine(
     env: Env, action: str

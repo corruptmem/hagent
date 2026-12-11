@@ -1578,6 +1578,19 @@ def _logs(live: Live, limits: LogLimits | None = None) -> MachineLogs:
     return MachineLogs(live.incus, running, lambda: 30, limits)
 
 
+async def _log_with(
+    logs: MachineLogs, text: str, *, source: str | None = None, after: str | None = None
+) -> dict[str, Any]:
+    """The log when it has the line ``text``. The journal takes a line a moment
+    after the program wrote it. The limit only ends a hang."""
+    async with asyncio.timeout(60):
+        while True:
+            found = await logs.read(AGENT, source=source, after=after)
+            if text in [e["text"] for e in found["lines"]]:
+                return found
+            await asyncio.sleep(0.2)
+
+
 async def test_the_operator_reads_the_journal(live: Live) -> None:
     """TASK-210.24: the real ``journalctl`` takes each form of the command."""
     logs = _logs(live)
@@ -1590,7 +1603,7 @@ async def test_the_operator_reads_the_journal(live: Live) -> None:
         'echo "<3>first bad"; echo "<4>a warning"; echo "<b>plain</b>"\'',
     )
     assert code == 0, err
-    found = await logs.read(AGENT, source="h210web")
+    found = await _log_with(logs, "<b>plain</b>", source="h210web")
     lines = [(e["level"], e["text"]) for e in found["lines"]]
     assert lines == [
         ("error", "first bad"),
@@ -1599,20 +1612,7 @@ async def test_the_operator_reads_the_journal(live: Live) -> None:
     ]
     warnings = await logs.read(AGENT, "warn", source="h210web")
     assert [e["text"] for e in warnings["lines"]] == ["first bad", "a warning"]
-    # A healthy agent with no work writes no line. So its service gets one more
-    # command that writes a line before each start. The restart returns after that
-    # line, and ``--sync`` returns when the journal has it.
-    folder = "/run/systemd/system/hagent-agent.service.d"
-    code, _, err = await sh(
-        live,
-        f"mkdir -p {folder} && printf '[Service]\\nExecStartPre=/bin/sh -c"
-        f' "echo h210-agent-line"\\n\' > {folder}/h210.conf'
-        " && systemctl daemon-reload && systemctl restart hagent-agent.service"
-        " && journalctl --sync",
-    )
-    assert code == 0, err
-    own = await logs.read(AGENT, source="agent")
-    assert "h210-agent-line" in [e["text"] for e in own["lines"]]
+    own = await _agent_line(live, logs)
     assert {e["source"] for e in own["lines"]} == {"agent"}
     everything = await logs.read(AGENT)
     assert {"agent", "system"} <= {e["source"] for e in everything["lines"]}
@@ -1623,12 +1623,35 @@ async def test_the_operator_reads_the_journal(live: Live) -> None:
         live, "systemd-run --wait --collect --unit=h210web sh -c 'echo later'"
     )
     assert code == 0, err
-    after = await logs.read(AGENT, after=place)
+    after = await _log_with(logs, "later", after=place)
     old = {e["cursor"] for e in everything["lines"]}
-    assert "later" in [e["text"] for e in after["lines"]]
     assert not old & {e["cursor"] for e in after["lines"]}
     last = await logs.read(AGENT, after=after["next"], source="h210web")
     assert last["lines"] == []
+
+
+async def _agent_line(live: Live, logs: MachineLogs) -> dict[str, Any]:
+    """The log of the agent, with one line of its service.
+
+    The service runs in the test machine, but a healthy agent with no work writes
+    no line. So the service gets one more command that writes a line before each
+    start. The other tests use the same machine, so the command goes again."""
+    unit = "hagent-agent.service"
+    folder = f"/run/systemd/system/{unit}.d"
+    async with asyncio.timeout(60):
+        while (await sh(live, f"systemctl is-active --quiet {unit}"))[0] != 0:  # noqa: ASYNC110 - polls the machine
+            await asyncio.sleep(0.2)
+    try:
+        code, _, err = await sh(
+            live,
+            f"mkdir -p {folder} && printf '[Service]\\nExecStartPre=/bin/sh -c"
+            f' "echo h210-agent-line"\\n\' > {folder}/h210.conf'
+            f" && systemctl daemon-reload && systemctl restart {unit}",
+        )
+        assert code == 0, err
+        return await _log_with(logs, "h210-agent-line", source="agent")
+    finally:
+        await sh(live, f"rm -f {folder}/h210.conf && systemctl daemon-reload")
 
 
 @pytest.mark.parametrize(

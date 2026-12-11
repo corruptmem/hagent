@@ -961,6 +961,9 @@ class MachineComponent:
                 await self._make_run(agent_id)
         except OSError, aiohttp.ClientError, IncusError, MachineError, TimeoutError:
             self._failed[agent_id] = "start"
+            # A start that fails gives no record, so nothing else tells the
+            # sensor and the panel.
+            self._moved(agent_id)
             raise
 
     async def _make_run(self, agent_id: str) -> None:
