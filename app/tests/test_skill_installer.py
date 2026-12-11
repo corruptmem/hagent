@@ -8,6 +8,7 @@ import ast
 import asyncio
 import json
 import subprocess
+import time
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
 from pathlib import Path
@@ -373,9 +374,10 @@ async def test_a_slow_skill_ends_the_preview(
     api.github.slow_seconds = 14.0
     # 25 files that take 14 s each, 6 at a time: no file is too slow.
     body = {"kind": "github", "url": URL, "path": "slow", "dry_run": True}
-    with jump_clock(monkeypatch) as waited:
+    with jump_clock(monkeypatch):
+        start = time.monotonic()
         await api.refused(502, "timeout", "POST", "/api/skills/import", body)
-        assert LOAD_SECONDS <= waited() < LOAD_SECONDS + 5
+        assert LOAD_SECONDS <= time.monotonic() - start < LOAD_SECONDS + 5
 
 
 async def test_a_promoted_skill_cannot_take_a_name_of_the_app(api: Api) -> None:
