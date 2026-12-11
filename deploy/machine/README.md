@@ -307,6 +307,7 @@ guardrail.
 | `install_files_gib` | 10 | The stored attachments of the install. |
 | `agent_uploads_per_hour` | 120 | The attachment uploads of one agent in one hour (runaway limit). |
 | `held_mib` | 128 to 512, from the memory of the host | The memory that the open channel requests of all agents hold together. The default is a sixth of the memory above 1 GiB. A lower memory limit of the app container counts as the memory of the host. One agent can hold half of it. Past a limit, a request gets `rate_limited`. The app can use about 400 MiB more for a short time. |
+| `egress_day_gib` | 1 | The web traffic of one machine in a budget day, both directions together (runaway limit). Past it, the egress proxy answers 429 until the next day. |
 
 ## 8. Check the install
 

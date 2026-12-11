@@ -19,6 +19,7 @@ import pytest
 from hagent_app.config import SUPERVISOR_WS_URL, Config
 from hagent_app.machine.allowlist import (
     CHANNEL_DEVICE,
+    EGRESS_DEVICE,
     ROOT_DEVICE,
     ForbiddenConfigError,
     check_create,
@@ -143,6 +144,24 @@ def test_the_body_of_the_outer_shell_passes(shell: Shell) -> None:
             lambda b: b["devices"][CHANNEL_DEVICE].update({"bind": "host"}),
             CHANNEL_DEVICE,
         ),
+        # TASK-210.39: no socket of the host, of another machine or of the
+        # channel, no other port, and no way into the machine.
+        *(
+            (
+                lambda b, change=change: b["devices"][EGRESS_DEVICE].update(change),
+                EGRESS_DEVICE,
+            )
+            for change in (
+                {"connect": "unix:/var/lib/incus/unix.socket"},
+                {"connect": "tcp:127.0.0.1:80"},
+                {"connect": "unix:/var/lib/hagent-machines/channels/b/egress.sock"},
+                {"listen": "tcp:0.0.0.0:3128"},
+                {"listen": "tcp:127.0.0.1:22"},
+                {"bind": "host"},
+                {"nat": "true"},
+            )
+        ),
+        (lambda b: b["devices"].pop(EGRESS_DEVICE), "exactly"),
         (lambda b: b["devices"][ROOT_DEVICE].update({"pool": "other"}), "root"),
         (lambda b: b["devices"].pop(CHANNEL_DEVICE), "exactly"),
         (lambda b: b["config"].pop("limits.memory"), "config keys"),
@@ -227,6 +246,7 @@ async def test_provision_builds_a_machine_without_profile_or_nic(shell: Shell) -
         "hagent-opt",
         "hagent-meta",
         "hagent-channel",
+        "hagent-egress",
     }
     assert all(d["type"] != "nic" for d in data["devices"].values())
     config = data["config"]
@@ -244,6 +264,12 @@ async def test_provision_builds_a_machine_without_profile_or_nic(shell: Shell) -
     assert data["devices"]["hagent-channel"]["connect"] == (
         f"unix:{channel_dir}/hagent.sock"
     )
+    assert data["devices"]["hagent-egress"] == {
+        "type": "proxy",
+        "bind": "instance",
+        "listen": "tcp:127.0.0.1:3128",
+        "connect": f"unix:{channel_dir}/egress.sock",
+    }
     assert data["status"] == "Stopped"
     # A second provision changes nothing.
     again = await shell.machines.provision("a1")
@@ -535,3 +561,20 @@ def test_the_paths_of_two_machines_differ() -> None:
     two = paths_for(config, "hagent-a2")
     assert one.channel_socket != two.channel_socket
     assert one.raw_lxc() != two.raw_lxc()
+
+
+async def test_the_networks_of_the_host(shell: Shell) -> None:
+    """TASK-210.39: the app can run in a container, so Incus tells the networks
+    of the host. An interface that went away is no error."""
+    shell.fake.networks |= {
+        "eth0": [("192.168.7.9", "24"), ("2600:1:2:3::9", "64")],
+        "eth0.5": [],
+        "gone": None,
+    }
+    found = await shell.incus.host_networks()
+    assert [str(n) for n in found] == [
+        "127.0.0.0/8",
+        "192.168.7.0/24",
+        "2600:1:2:3::/64",
+        "::1/128",
+    ]

@@ -180,9 +180,7 @@ def permissions(
             "send_to": peers(definition.peers.send_to),
             "accept_from": peers(definition.peers.accept_from),
         },
-        # The egress allowlist comes with TASK-210.6. Until then it is empty,
-        # as in ``GET /self``.
-        "egress": {"allow": []},
+        "egress": {"allow": list(definition.machine.egress)},
     }
 
 

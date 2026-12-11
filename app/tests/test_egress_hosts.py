@@ -1,0 +1,238 @@
+"""TASK-210.39: the hosts and the addresses of an egress allowlist.
+
+Pure code: no test resolves a name or opens a connection.
+"""
+
+from __future__ import annotations
+
+import json
+from ipaddress import ip_address, ip_network
+
+import pytest
+from hagent_app.agents.definition import AgentDefinition
+from hagent_app.common.egress_hosts import (
+    MAX_ENTRIES,
+    HostError,
+    covers,
+    host_text,
+    is_public,
+    may_connect,
+    parse_authority,
+    parse_entry,
+    parse_host,
+)
+from helpers.agents import definition
+from pydantic import ValidationError
+
+
+@pytest.mark.parametrize(
+    ("text", "form"),
+    [
+        ("example.com:443", "example.com:443"),
+        ("EXAMPLE.Com:443", "example.com:443"),
+        ("example.com.:443", "example.com:443"),
+        ("xn--bcher-kva.example:80", "xn--bcher-kva.example:80"),
+        ("*.Example.com:443", "*.example.com:443"),
+        ("printer:631", "printer:631"),
+        ("_dns.example.com:443", "_dns.example.com:443"),
+        ("192.0.2.7:8080", "192.0.2.7:8080"),
+        ("192.168.1.4:80", "192.168.1.4:80"),
+        ("[2001:DB8:0:0::1]:443", "[2001:db8::1]:443"),
+    ],
+)
+def test_an_entry_has_one_form(text: str, form: str) -> None:
+    assert str(parse_entry(text)) == form
+    assert str(parse_entry(form)) == form
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "",
+        "example.com",
+        "example.com:",
+        "example.com:0",
+        "example.com:65536",
+        "example.com:0443",
+        "example.com:٤٤٣",
+        "example.com:443 ",
+        "example.com:443/path",
+        "https://example.com:443",
+        "user@example.com:443",
+        "bücher.example:443",
+        "example..com:443",
+        ".example.com:443",
+        "-a.example.com:443",
+        "a-.example.com:443",
+        f"{'a' * 64}.example:443",
+        f"{'a.' * 127}example:443",
+        "*:443",
+        "*.com:443",
+        "*.*.example.com:443",
+        "a.*.example.com:443",
+        "*example.com:443",
+        "*.192.0.2.7:443",
+        # Forms that a resolver can read as an IPv4 address.
+        "127.1:80",
+        "2130706433:80",
+        "0x7f000001:80",
+        "0x7f.0.0.1:80",
+        "017700000001:80",
+        "0177.0.0.1:80",
+        "example.1:80",
+        # IPv6 with no brackets, with a zone, or as a second form of IPv4.
+        "::1:80",
+        "[fe80::1%eth0]:80",
+        "[::ffff:127.0.0.1]:80",
+        "[::1:80",
+        "[::1]",
+        # No connection to such an address is possible.
+        "0.0.0.0:80",
+        "[::]:80",
+        "224.0.0.1:80",
+        "255.255.255.255:80",
+        "[ff02::1]:80",
+        "[fe80::1]:80",
+    ],
+)
+def test_a_wrong_entry_is_an_error(text: str) -> None:
+    with pytest.raises(HostError) as caught:
+        parse_entry(text)
+    # The text can come from a machine, so no message repeats it.
+    assert not text or text not in str(caught.value)
+
+
+def test_a_wildcard_covers_the_names_below_the_domain_only() -> None:
+    entries = [parse_entry("*.example.com:443")]
+    for name in ("a.example.com", "a.b.example.com"):
+        assert covers(entries, name, 443)
+    for name in (
+        "example.com",
+        "badexample.com",
+        "example.com.evil.test",
+        "a.example.org",
+    ):
+        assert not covers(entries, name, 443)
+    assert not covers(entries, "a.example.com", 80)
+
+
+def test_an_ip_address_is_covered_by_its_literal_only() -> None:
+    entries = [parse_entry("[2001:db8::1]:443"), parse_entry("*.example.com:443")]
+    host, port = parse_authority("[2001:0DB8::0001]:443")
+    assert covers(entries, host, port)
+    assert host_text(host) == "[2001:db8::1]"
+    assert not covers(entries, parse_host("[2001:db8::2]"), 443)
+
+
+# Each address that the brief names, with its other forms.
+NOT_PUBLIC = [
+    "0.0.0.0",  # noqa: S104 - a refused address
+    "0.1.2.3",
+    "10.0.0.1",
+    "100.64.0.1",
+    "100.127.255.254",
+    "127.0.0.1",
+    "127.9.9.9",
+    "169.254.169.254",
+    "172.16.0.1",
+    "192.0.0.1",
+    "192.0.2.1",
+    "192.88.99.1",
+    "192.168.1.1",
+    "198.18.0.1",
+    "224.0.0.1",
+    "239.255.255.250",
+    "240.0.0.1",
+    "255.255.255.255",
+    "::",
+    "::1",
+    "::127.0.0.1",
+    "::8.8.8.8",
+    "::ffff:127.0.0.1",
+    "::ffff:8.8.8.8",
+    "64:ff9b::7f00:1",
+    "64:ff9b::808:808",
+    "64:ff9b:1::1",
+    "2001::1",
+    "2001:db8::1",
+    "2002:7f00:1::1",
+    "2002:808:808::1",
+    "fc00::1",
+    "fd00::1",
+    "fe80::1",
+    "fe80::1%eth0",
+    "fec0::1",
+    "ff02::1",
+    "ff0e::1",
+]
+
+
+@pytest.mark.parametrize("text", NOT_PUBLIC)
+def test_an_address_that_is_not_public(text: str) -> None:
+    address = ip_address(text)
+    assert not is_public(address)
+    assert not may_connect(address, 443, [parse_entry("example.com:443")], [])
+
+
+@pytest.mark.parametrize("text", ["8.8.8.8", "2600::1", "2a00:1450::1"])
+def test_a_public_address(text: str) -> None:
+    assert is_public(ip_address(text))
+
+
+def test_the_networks_of_the_host_are_refused() -> None:
+    host = [ip_network("2600:1:2:3::/64"), ip_network("8.8.8.0/24")]
+    for text in ("2600:1:2:3::9", "8.8.8.1"):
+        assert not may_connect(ip_address(text), 443, [], host)
+    assert may_connect(ip_address("2600:1:2:4::9"), 443, [], host)
+
+
+def test_a_literal_opens_one_address_and_one_port() -> None:
+    entries = [parse_entry("192.168.1.4:80")]
+    assert may_connect(ip_address("192.168.1.4"), 80, entries, [])
+    assert not may_connect(ip_address("192.168.1.4"), 443, entries, [])
+    assert not may_connect(ip_address("192.168.1.5"), 80, entries, [])
+    assert not may_connect(ip_address("::ffff:192.168.1.4"), 80, entries, [])
+
+
+# ------------------------------------------------------------- the definition
+
+
+def _machine(egress: object, kind: str = "machine") -> AgentDefinition:
+    data = definition(kind=kind, machine={"egress": egress})
+    return AgentDefinition.from_json(json.dumps(data))
+
+
+def test_the_definition_keeps_the_one_form_of_each_entry() -> None:
+    found = _machine(["Example.com.:443", "example.com:443", "*.b.example:80"])
+    assert found.machine.egress == ("example.com:443", "*.b.example:80")
+    assert found.to_data()["machine"]["egress"] == [
+        "example.com:443",
+        "*.b.example:80",
+    ]
+    assert AgentDefinition.from_json(json.dumps(found.to_data())) == found
+
+
+def test_the_default_list_is_empty() -> None:
+    data = definition(kind="machine")
+    assert AgentDefinition.from_json(json.dumps(data)).machine.egress == ()
+
+
+def test_the_definition_refuses_a_wrong_list() -> None:
+    for egress in (
+        ["127.1:80"],
+        [f"a{i}.example:443" for i in range(MAX_ENTRIES + 1)],
+        "example.com:443",
+        [443],
+    ):
+        with pytest.raises(ValidationError, match="egress"):
+            _machine(egress)
+
+
+@pytest.mark.parametrize("kind", ["code", "pipeline"])
+def test_another_kind_has_no_list(kind: str) -> None:
+    """The data of the other kinds does not change: the ``[core]`` table of each
+    code agent comes from it."""
+    with pytest.raises(ValidationError, match=r"machine\.egress"):
+        _machine(["example.com:443"], kind)
+    data = AgentDefinition.from_json(json.dumps(definition(kind=kind))).to_data()
+    assert "egress" not in data["machine"]

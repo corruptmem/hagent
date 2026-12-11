@@ -36,7 +36,7 @@ from hagent_app.agents import store as agent_store
 from hagent_app.harness.descriptor import DESCRIPTORS
 from hagent_app.harness.kinds import MACHINE
 from hagent_app.http.errors import ApiError, json_response
-from hagent_app.machine import states
+from hagent_app.machine import egress_log, states
 from hagent_app.machine.bodies import Total
 from hagent_app.machine.browse import BrowseError, MachineFiles
 from hagent_app.machine.browse_api import BrowseApi
@@ -45,6 +45,7 @@ from hagent_app.machine.check import machine_config
 from hagent_app.machine.client_dir import write_client_dir
 from hagent_app.machine.config import MachineConfig
 from hagent_app.machine.definition_wake import put_wake
+from hagent_app.machine.egress import Egress, EgressLimits, HostNetworks
 from hagent_app.machine.endpoint import Endpoints
 from hagent_app.machine.files import Files, Limits
 from hagent_app.machine.ha_api import HAFailure, HAGateway, HAServices
@@ -168,6 +169,8 @@ class MachineComponent:
         self.records: StateRecords | None = None
         self.monitor: MachineMonitor | None = None
         self.logs: MachineLogs | None = None
+        # The way of the machines to the web (TASK-210.39).
+        self.egress: Egress | None = None
         # The step that runs for a machine now: starting, stopping or
         # restarting, and the tasks of the steps of the operator.
         self._moves: dict[str, str] = {}
@@ -254,6 +257,8 @@ class MachineComponent:
         )
         self.monitor = MachineMonitor(self._incus, machines, self._moves.get)
         self.logs = MachineLogs(self._incus, self._running_machine, self._log_days)
+        self.egress = self._make_egress(ctx.db, config, self._incus)
+        machines.stopped = self.egress.cut
         # The memory of the open requests of all agents together.
         total = Total(config.held_mib * 1024 * 1024)
         self.endpoints = Endpoints(ctx.db, machines.port_path, total)
@@ -318,15 +323,12 @@ class MachineComponent:
             )
             await self._incus.close()
             self._incus = self.machines = self.channel = self.browse = None
-            self.records = self.monitor = self.logs = None
+            self.records = self.monitor = self.logs = self.egress = None
             self.endpoints = self.ui = self.origins = None
             self.traces = None
             self.versions = None
-            self.inbox = None
-            self.messages = None
-            self.options = None
-            self.files = None
-            self.requests = None
+            self.inbox = self.messages = self.options = None
+            self.files = self.requests = None
             return
         await self.origins.start()
         self._harness = MachineHarness(self)
@@ -340,8 +342,19 @@ class MachineComponent:
             asyncio.create_task(self._metadata_upkeep(), name="machine-metadata"),
             asyncio.create_task(self.records.run(), name="machine-states"),
             asyncio.create_task(self.records.follow(), name="machine-events"),
+            asyncio.create_task(self.egress.run(), name="machine-egress"),
         ]
         _LOG.info("the machine harness is bound (pool %s)", config.pool)
+
+    def _make_egress(
+        self, db: Database, config: MachineConfig, incus: IncusClient
+    ) -> Egress:
+        return Egress(
+            db,
+            HostNetworks(incus.host_networks),
+            self._today,
+            EgressLimits(day_bytes=config.egress_day_gib * 1024**3),
+        )
 
     async def stop(self) -> None:
         self._harnesses.unbind(MACHINE.kind)
@@ -359,6 +372,8 @@ class MachineComponent:
             self._harness = None
         if self.channel is not None:
             await self.channel.close_all()
+        if self.egress is not None:
+            await self.egress.close_all()
         if self.origins is not None:
             await self.origins.stop()
             self.origins = None
@@ -623,6 +638,8 @@ class MachineComponent:
                     task.add_done_callback(self._after.discard)
             elif record.kind in {"stop", "crash"}:
                 self._ended(agent_id, running=False)
+                if self.egress is not None and record.cause not in {"operator", "app"}:
+                    self.egress.cut(agent_id)
         self._moved(agent_id)
 
     def _ended(self, agent_id: str, *, running: bool) -> None:
@@ -668,6 +685,37 @@ class MachineComponent:
         if self._db is None:
             return []
         return await self._db.run(lambda c: states.records(c, agent_id, limit, before))
+
+    async def egress_records(
+        self, agent_id: str, limit: int, before: int | None, *, refused: bool | None
+    ) -> dict[str, Any]:
+        """The web requests of the machine, newest first, and the bytes of the
+        budget day."""
+        db, egress = self._db, self.egress
+        if db is None or egress is None:
+            return {"items": [], "used_bytes": 0, "limit_bytes": 0}
+        await egress.flush()
+        day = self._today()
+
+        def read(conn: sqlite3.Connection) -> tuple[list[dict[str, Any]], int]:
+            return (
+                egress_log.records(conn, agent_id, limit, before, refused=refused),
+                egress_log.used_bytes(conn, agent_id, day),
+            )
+
+        items, used = await db.run(read)
+        return {
+            "items": items,
+            "used_bytes": used,
+            "limit_bytes": egress.limits.day_bytes,
+        }
+
+    def _today(self) -> str:
+        """The budget day."""
+        if self._providers is not None:
+            with contextlib.suppress(RuntimeError):
+                return self._providers.meter.today()
+        return datetime.now(UTC).date().isoformat()
 
     async def open_ports(self, agent_id: str) -> list[dict[str, Any]]:
         return [] if self.ui is None else await self.ui.ports(agent_id)
@@ -744,6 +792,9 @@ class MachineComponent:
         if self.ha is not None:
             # A definition change can change the HA scope at once.
             self.ha.invalidate(agent_id)
+        if self.egress is not None:
+            # Before the lock: a step of the machine can hold it for minutes.
+            await self.egress.apply(agent_id)
         async with self._agent_lock(agent_id):
             agent = None if self._reader is None else await self._reader.get(agent_id)
             if agent is None:
@@ -938,6 +989,14 @@ class MachineComponent:
         except Exception:
             _LOG.exception("cannot add /hagent to the machine of agent %s", agent_id)
 
+    async def _add_egress(self, agent_id: str) -> None:
+        """A fault here does not stop the machine: it only has no web."""
+        try:
+            if await self._machines().add_egress(agent_id):
+                _LOG.info("added the egress proxy to the machine of %s", agent_id)
+        except Exception:
+            _LOG.exception("cannot add the egress proxy to the machine of %s", agent_id)
+
     async def _metadata_upkeep(self) -> None:
         """Check the files of each agent that is on, every
         ``METADATA_SECONDS``."""
@@ -984,6 +1043,7 @@ class MachineComponent:
         await machines.provision(agent_id)
         await self._mount_metadata(agent_id)
         await self._open_channel(agent_id)
+        await self._add_egress(agent_id)
         retired = await machines.drop_retired_ports(agent_id)
         if retired:
             _LOG.info(
@@ -1003,6 +1063,8 @@ class MachineComponent:
     async def _remove(self, agent_id: str) -> None:
         if self.channel is not None:
             await self.channel.close(agent_id)
+        if self.egress is not None:
+            await self.egress.close(agent_id)
         # The store deleted the origin row with the agent: free its port
         # for the next agent (TASK-210.5).
         if self.origins is not None:
@@ -1045,6 +1107,10 @@ class MachineComponent:
         await self.channel.open(
             agent_id, Path(machine.paths.channel_socket), machine.idmap_base
         )
+        if self.egress is not None:
+            await self.egress.open(
+                agent_id, Path(machine.paths.egress_socket), machine.idmap_base
+            )
         if fresh and self.inbox is not None:
             self.inbox.opened(agent_id)
 
@@ -1266,8 +1332,8 @@ class MachineComponent:
             return None
 
     async def _facts(self, agent_id: str) -> dict[str, Any] | None:
-        """The facts of ``GET /self`` (design-machine section 5.4). The
-        egress list and the ports come with TASK-210.6."""
+        """The facts of ``GET /self`` (design-machine section 5.4). The ports
+        come with TASK-210.6."""
         if self._reader is None or self._config is None:
             return None
         agent = await self._reader.get(agent_id)
@@ -1296,7 +1362,7 @@ class MachineComponent:
                 or (use is not None and use.full),
             },
             "ha": await self._ha_facts(agent_id, definition.tools.ha.level),
-            "egress": {"allow": []},
+            "egress": {"allow": list(definition.machine.egress)},
             "ports": [],
             "peers": {
                 "send_to": list(definition.peers.send_to),

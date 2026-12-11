@@ -36,6 +36,7 @@ from pydantic.json_schema import SkipJsonSchema
 from pydantic_core import PydanticCustomError
 
 from hagent_app.agents.prompts import MAX_PROMPT_CHARS
+from hagent_app.common.egress_hosts import MAX_ENTRIES, HostError, parse_entry
 from hagent_app.harness.descriptor import DESCRIPTORS, RUNTIME_FIELDS, Feature
 from hagent_app.harness.kinds import DEFAULT_KIND, MACHINE
 from hagent_app.providers.cache import CacheLifetime
@@ -1039,14 +1040,35 @@ type AgentKind = Annotated[
 ]
 
 
+def _egress_entry(text: str) -> str:
+    try:
+        return str(parse_entry(text))
+    except HostError as err:
+        raise ValueError(str(err)) from None
+
+
+def _no_repeats(items: tuple[str, ...]) -> tuple[str, ...]:
+    return tuple(dict.fromkeys(items))
+
+
 class MachineFields(_Model):
     """The fields of a machine agent (design-machine section 5.9).
+
+    ``egress`` is the egress allowlist: the hosts that the programs of the
+    machine can reach, as ``host:port`` or ``*.domain:port``
+    (``common/egress_hosts.py``). The default is empty: no host. Each entry
+    loads in its one form, and a repeated entry goes away.
 
     ``notify_critical`` lets a message of the agent with
     ``notify: "critical"`` go out as a critical notice: it passes Do Not
     Disturb on the phone (section 5.7.5, decision D4). The default is
     off: such a notice then goes out as a normal notice."""
 
+    egress: Annotated[
+        tuple[Annotated[str, AfterValidator(_egress_entry)], ...],
+        Field(max_length=MAX_ENTRIES),
+        AfterValidator(_no_repeats),
+    ] = ()
     notify_critical: bool = False
 
 
@@ -1201,10 +1223,14 @@ class AgentDefinition(_Model):
     @model_serializer(mode="wrap")
     def _leave_out_runtime(self, handler: SerializerFunctionWrapHandler) -> Any:
         """Leave out each runtime setting that the kind does not take
-        (TASK-82.2)."""
+        (TASK-82.2), and the egress allowlist of another kind: the ``[core]``
+        table of a code agent must not change (TASK-210.39)."""
         data = handler(self)
         if not isinstance(data, dict):
             return data
+        machine = data.get("machine")
+        if isinstance(machine, dict) and not DESCRIPTORS.takes(self, "machine.egress"):
+            machine.pop("egress", None)
         for path in RUNTIME_FIELDS:
             if DESCRIPTORS.takes(self, path):
                 continue
@@ -1254,6 +1280,9 @@ class AgentDefinition(_Model):
             self, "machine.notify_critical"
         ):
             msg = _not_a_field("machine.notify_critical", self.kind)
+            raise ValueError(msg)
+        if self.machine.egress and not DESCRIPTORS.takes(self, "machine.egress"):
+            msg = _not_a_field("machine.egress", self.kind)
             raise ValueError(msg)
         if self.mode == "shadow" and not DESCRIPTORS.has(self, Feature.SHADOW_MODE):
             msg = (

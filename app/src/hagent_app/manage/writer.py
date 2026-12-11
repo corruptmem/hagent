@@ -32,7 +32,7 @@ import difflib
 import json
 import logging
 import sqlite3
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, Literal
 
@@ -296,6 +296,19 @@ class ManageWriterComponent:
             raise _store_error(err) from err
         return definition
 
+    @staticmethod
+    def _keep_egress(before: Sequence[str], after: Sequence[str]) -> None:
+        """Only a person changes the hosts that a machine can reach
+        (design-machine section 10, TASK-210.39). An agent cannot give a new or
+        another agent a way out. ``PERSON_ONLY_FIELDS`` of the tools covers only
+        an update; this check also covers a create and a copy."""
+        if tuple(before) != tuple(after):
+            raise StoreError(
+                "person_only_field",
+                "only a person changes machine.egress, the hosts that the machine "
+                "of an agent can reach: a person changes it in the management UI",
+            )
+
     async def plan_create_agent(self, patch: Mapping[str, Any]) -> ChangePlan:
         """A new agent from the new-agent defaults and the merge patch."""
         kind = patch.get("kind")
@@ -303,6 +316,7 @@ class ManageWriterComponent:
             kind if isinstance(kind, str) else None
         )
         definition = self._parse(merge_patch(defaults, patch))
+        self._keep_egress((), definition.machine.egress)
         data = definition.to_data()
         return _plan(
             "agent.create",
@@ -326,6 +340,7 @@ class ManageWriterComponent:
             )
             raise StoreError("version_conflict", msg)
         definition = self._parse(merge_patch(agent.definition.to_data(), patch))
+        self._keep_egress(agent.definition.machine.egress, definition.machine.egress)
         try:
             await self._service().reader.check_draft(agent_id, definition)
         except AgentError as err:
@@ -347,6 +362,7 @@ class ManageWriterComponent:
     async def plan_copy_agent(self, agent_id: str, name: str | None) -> ChangePlan:
         """A copy of an agent at its current version."""
         agent = await self.agent(agent_id)
+        self._keep_egress((), agent.definition.machine.egress)
         new_name = name if name is not None else f"(a free name from {agent.name!r})"
         return _plan(
             "agent.copy",

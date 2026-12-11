@@ -1,9 +1,11 @@
 ---
 id: TASK-210.39
 title: 'Machine egress: an allowlist of hosts for each machine agent'
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - '@claude'
 created_date: '2026-12-11 13:45'
+updated_date: '2026-12-11 14:34'
 labels:
   - machine
   - security
@@ -27,3 +29,37 @@ Split from TASK-210.6. The machine has no network interface. An Incus proxy devi
 - [ ] #4 The app records each request with host, result and bytes, and the operator can see them
 - [ ] #5 An agent cannot change its own list or use the socket of another machine (test)
 <!-- AC:END -->
+
+## Implementation Plan
+
+<!-- SECTION:PLAN:BEGIN -->
+State found: the proxy variables (/opt/hagent/env, all images), the reserved port 3128 and an empty egress.allow in GET /self and permissions.json exist. The proxy, its socket, its Incus device, the definition field and the records do not exist.
+
+1. Definition: machine.egress, a list of host:port and *.domain:port, default empty, only for the kind machine. A shared module (common/egress_hosts.py) parses and normalises hosts and checks addresses. Other kinds do not get the field in their data, so no agent.toml changes.
+2. Writers: the manage tools refuse a create, an update or a copy that sets or changes the list. Harness requests, sub-agents and the channel cannot write it (tests).
+3. Proxy (machine/egress.py, egress_http.py): one UNIX socket egress.sock for each machine in its channel directory. Own strict HTTP parser. Order for each request: parse, list, day limit, resolve one time, check each address, connect to the checked address. CONNECT tunnel and plain HTTP with keep-alive; one upstream connection for each request; bodies framed again.
+4. Host addresses: the app runs in a container network, so read the interfaces of the sandbox host from the Incus API and refuse their subnets too. Refuse names while the app does not know them.
+5. Device hagent-egress in the allowlist of the outer shell. A machine that exists gets it with a hot-add, also after a revert. No image change.
+6. Changes: the proxy reads the list for each request. A saved change closes the open connections to a removed host before the lock of the agent. A stop, crash or delete closes all.
+7. Records (machine/egress_log.py, one migration): batches, one row for each request up to a rate, then one row for each host with a count. Separate caps for allowed and refused rows, 30 days. The daily count stays after a restart.
+8. Operator view: the logs route and the logs panel get the source egress.
+9. GET /self, permissions.json and the definition_changed wake show the list. Docs: design-machine, api.md, machine README. Fragment.
+10. Tests with a fake resolver and local servers; tests for the real Incus for the lead.
+
+Changes after a review of the plan:
+- Operator view: a route of its own (GET .../machine/egress) and a card in the Report view next to the state records. The journal route needs a machine that runs and has no place for rows of the app.
+- The daily limit counts both directions and uses the budget day of the meter.
+- One address that is not permitted refuses the whole name.
+- The wake compares the sub-fields of machine: egress wakes, notify_critical does not. A list edit still makes a version of the machine, because new hosts let the agent change its files.
+<!-- SECTION:PLAN:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Built on the branch machine-egress. docs/design-machine.md section 10 has the rules, the limits, the records and the status codes.
+- The request line decides the target of plain HTTP, not the Host header. This changes the old text of section 10. Another Host is an error.
+- The app reads the networks of the sandbox host from Incus, because the standalone app runs in a container that does not see them.
+- There is no reason code egress_down: each machine has its own socket, and no part of the proxy starts before the machines.
+- IMAGE_VERSION stays the same: the image has the proxy variables already.
+- The tests with fakes pass. The tests of test_machine_incus.py for this task did not run yet: they need the VM. AC #1 waits for them.
+<!-- SECTION:NOTES:END -->

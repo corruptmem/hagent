@@ -107,6 +107,11 @@ class FakeIncus:
     # The state call fails with "Invalid PID", as in a real machine that stops.
     invalid_pid: bool = False
     metrics: str = ""
+    # The addresses of the interfaces of the host: (address, prefix length).
+    # ``None``: the interface went away after the list.
+    networks: dict[str, list[tuple[str, str]] | None] = field(
+        default_factory=lambda: {"lo": [("127.0.0.1", "8"), ("::1", "128")]}
+    )
     # The output of a command: (chunks, the exit code). A callable chunk source
     # can have no end. ``execs`` has the bodies, ``signals`` the control texts.
     output: Callable[[list[str]], tuple[AsyncIterator[bytes], int]] | None = None
@@ -255,6 +260,29 @@ def _app(fake: FakeIncus) -> web.Application:  # noqa: PLR0915 - one fake API
     async def pool(request: web.Request) -> web.Response:
         found = fake.pools.get(request.match_info["name"])
         return _error(404, "Storage pool not found") if found is None else _sync(found)
+
+    async def networks(request: web.Request) -> web.Response:
+        # Only the project "default" lists the interfaces of the host.
+        host = request.query.get("project") == "default"
+        return _sync([{"name": n, "managed": False} for n in fake.networks if host])
+
+    async def network_state(request: web.Request) -> web.Response:
+        found = fake.networks.get(request.match_info["name"])
+        if found is None:
+            return _error(404, "Network not found")
+        return _sync(
+            {
+                "addresses": [
+                    {
+                        "family": "inet6" if ":" in address else "inet",
+                        "address": address,
+                        "netmask": prefix,
+                        "scope": "global",
+                    }
+                    for address, prefix in found
+                ]
+            }
+        )
 
     async def alias(request: web.Request) -> web.Response:
         if request.match_info["name"] not in fake.aliases:
@@ -540,6 +568,8 @@ def _app(fake: FakeIncus) -> web.Application:  # noqa: PLR0915 - one fake API
     app.router.add_get("/1.0/projects/{name}", project)
     app.router.add_get("/1.0/storage-pools/{name}", pool)
     app.router.add_get("/1.0/images/aliases/{name}", alias)
+    app.router.add_get("/1.0/networks", networks)
+    app.router.add_get("/1.0/networks/{name}/state", network_state)
     app.router.add_get("/1.0/instances", list_instances)
     app.router.add_post("/1.0/instances", create)
     app.router.add_get("/1.0/instances/{name}", get_instance)

@@ -28,7 +28,8 @@ Terms:
 
 Limits: an agent cannot change its own core (``_own_core``). In another
 agent, it cannot change the fields of ``PERSON_ONLY_FIELDS``
-(``operator_instructions`` and ``tools.manage``). Only a person can change
+(``operator_instructions`` and ``tools.manage``), and in no agent
+``machine.egress`` (TASK-210.39, ``ManageWriter``). Only a person can change
 the settings of ``OPERATOR_ONLY_SETTINGS``, for each harness (TASK-208.4).
 A change tool can change the other fields of any other agent and the other
 settings.
@@ -415,7 +416,8 @@ class CreateAgent(ManageChangeTool):
     description = (
         "Create an agent. definition is a merge patch over the defaults of a "
         "new agent: give name, instructions, models and the fields that "
-        "differ from the defaults. The result names the new agent ID."
+        "differ from the defaults. Only a person sets machine.egress. The "
+        "result names the new agent ID."
     )
     args_model = CreateAgentArgs
 
@@ -445,8 +447,8 @@ class UpdateAgent(ManageChangeTool):
         "whole list. base_version is the version that you read. The change "
         "also covers the tool scopes. You cannot "
         "change your own definition: a person owns it. You cannot change "
-        "operator_instructions or tools.manage of another agent: only a "
-        "person changes them. No person checks your other changes before "
+        "operator_instructions, tools.manage or machine.egress of another "
+        "agent: only a person changes them. No person checks your other changes before "
         "they take effect; the audit log records each one. "
         "Send whole text values: read long text with manage.read_text."
     )
@@ -478,7 +480,7 @@ class CopyAgent(ManageChangeTool):
     description = (
         "Copy another agent with its definition. The copy gets its own "
         "private store. Without a name, the app picks a free name. You "
-        "cannot copy yourself."
+        "cannot copy yourself, or an agent with hosts in machine.egress."
     )
     args_model = CopyAgentArgs
 

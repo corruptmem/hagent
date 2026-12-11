@@ -130,6 +130,49 @@ export const machineRecordsQuery = (agentId: string, limit: number) =>
       ),
   });
 
+/** A web request of the machine (TASK-210.39). `host` is null for a request
+ * that the app could not read, and for the rest of the hosts of a busy minute. */
+export interface MachineWebRequest {
+  id: number;
+  at: string;
+  result:
+    | "allowed"
+    | "open"
+    | "closed"
+    | "failed"
+    | "not_listed"
+    | "address"
+    | "limit"
+    | "busy"
+    | "bad_request";
+  host: string | null;
+  port: number | null;
+  sent: number;
+  received: number;
+  /** The number of requests in this record. */
+  count: number;
+}
+
+export interface MachineEgress {
+  items: MachineWebRequest[];
+  /** The bytes of the budget day, both directions together. */
+  used_bytes: number;
+  limit_bytes: number;
+}
+
+export const machineEgressQuery = (agentId: string, refused: boolean) =>
+  queryOptions({
+    queryKey: ["machine-egress", agentId, refused] as const,
+    queryFn: ({ signal }) =>
+      request<MachineEgress>(
+        "GET",
+        `${base(agentId)}/egress?limit=50${refused ? "&refused=true" : ""}`,
+        undefined,
+        signal,
+      ),
+    refetchInterval: 10_000,
+  });
+
 export interface LogFilter {
   level: LogLevel;
   source: string | null;

@@ -403,6 +403,47 @@ async def test_agent_cannot_change_itself(running: Running) -> None:
     assert await running.changes() == []
 
 
+async def test_no_change_tool_opens_a_host_for_a_machine(running: Running) -> None:
+    """TASK-210.39, AC #5: the list ``machine.egress`` belongs to a person. An
+    agent with the manage group cannot give it to a new agent or to a copy, and
+    it cannot change or clear it in another agent."""
+    admin = await running.admin()
+    hosts = {"egress": ["a.example:443"]}
+    other = await running.agent(name="Other", kind="machine", machine=hosts)
+    update = {"agent_id": other.id, "base_version": other.version}
+    machines: list[Any] = [
+        {"egress": ["a.example:443", "b.example:443"]},
+        {"egress": []},
+        {"egress": None},
+        None,
+    ]
+    calls: list[tuple[str, dict[str, Any]]] = [
+        (
+            "manage.create_agent",
+            {"definition": {"name": "New", "kind": "machine", "machine": hosts}},
+        ),
+        ("manage.copy_agent", {"agent_id": other.id}),
+        *(
+            ("manage.update_agent", {**update, "changes": {"machine": machine}})
+            for machine in machines
+        ),
+    ]
+    for tool, args in calls:
+        result = await running.call(admin, tool, args)
+        assert result.error_code == "person_only_field", (tool, args, result)
+        assert "machine.egress" in (result.error or "")
+    assert (await running.agents.get(other.id)).version == other.version
+    assert len(await running.agents.list_agents()) == 2
+    assert await running.changes() == []
+    # Another field still changes, and the list stays.
+    ok = await running.call(
+        admin, "manage.update_agent", {**update, "changes": {"name": "Renamed"}}
+    )
+    assert ok.ok, ok.error
+    now = await running.agents.get(other.id)
+    assert now.definition.machine.egress == ("a.example:443",)
+
+
 @pytest.mark.parametrize(
     ("changes", "field"),
     [

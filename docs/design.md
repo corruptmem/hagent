@@ -433,7 +433,9 @@ change the definitions of other agents. No person approves such a change
 (TASK-159): the `manage` tool group is the scope, and the audit log
 records each change (section 8). `manage.update_agent` refuses a change
 of `operator_instructions` or `tools.manage` of another agent with
-`person_only_field`: only a person changes these fields.
+`person_only_field`: only a person changes these fields. The same error stops a
+create, an update or a copy that gives a machine agent hosts in
+`machine.egress`, or that changes them (TASK-210.39).
 
 The installation settings belong to the user. Only the user changes the
 API keys. An agent with the `manage` group can change the other settings.

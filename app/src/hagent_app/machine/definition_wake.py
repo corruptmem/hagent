@@ -15,6 +15,7 @@ from __future__ import annotations
 import sqlite3
 from datetime import datetime
 from itertools import pairwise
+from typing import Any
 
 from hagent_app.agents.definition import AgentDefinition
 from hagent_app.harness.kinds import MACHINE
@@ -24,19 +25,31 @@ from hagent_app.storage.database import transaction
 EVENT = "definition_changed"
 # The app reads these fields for a machine agent, but no route and no file of
 # the machine shows them. The agent can do nothing with such a change.
-_UNSEEN = frozenset({"concurrency", "on_failure", "machine"})
+_UNSEEN = frozenset({"concurrency", "on_failure", "machine.notify_critical"})
+# The fields of this section have different readers, so each one counts alone,
+# for example ``machine.egress``.
+_SECTION = "machine"
 # The daily budget. A change of it alone wakes nobody and makes no version of
 # the machine: the files and ``GET /self`` give the new value, and an agent that
 # waits for a budget reads ``GET /self`` (design-machine section 11.1).
 BUDGET = "budget"
-# The top-level fields that wake the agent: the rows of the definition view
+
+
+def _field(path: str) -> str:
+    """The name of the field of ``path`` in a wake: the top-level field, or
+    ``machine.<field>``."""
+    top, _, rest = path.partition(".")
+    return f"{top}.{rest.partition('.')[0]}" if top == _SECTION else top
+
+
+# The fields that wake the agent: the rows of the definition view
 # and the fields of the harness, without ``_UNSEEN`` and the budget
 # (design-machine section 5.9). ``instructions`` is not a field of the machine
 # path. The harness also reads ``result``, but each invocation item carries the
 # result type, so a change of it needs no wake.
 WAKE_FIELDS = (
     frozenset(
-        path.partition(".")[0]
+        _field(path)
         for path in (*(MACHINE.shown_fields or ()), *MACHINE.definition_fields)
     )
     - _UNSEEN
@@ -52,6 +65,11 @@ def compared_version(conn: sqlite3.Connection, agent_id: str) -> int:
     return 1 if row is None else int(row["version"])
 
 
+def _fields(data: dict[str, Any]) -> dict[str, Any]:
+    section = data.pop(_SECTION, {})
+    return data | {f"{_SECTION}.{key}": value for key, value in section.items()}
+
+
 def changed_fields(
     conn: sqlite3.Connection,
     agent_id: str,
@@ -60,7 +78,7 @@ def changed_fields(
     *,
     requests: bool = True,
 ) -> set[str]:
-    """The top-level fields that a version after ``mark`` changed, up to
+    """The fields (``_field``) that a version after ``mark`` changed, up to
     ``version``. With ``requests`` false, the versions of approved harness
     requests do not count."""
     rows = conn.execute(
@@ -69,8 +87,10 @@ def changed_fields(
         (agent_id, mark, version),
     ).fetchall()
     data = [
-        AgentDefinition.from_json(r["definition"]).model_dump(
-            mode="json", by_alias=True
+        _fields(
+            AgentDefinition.from_json(r["definition"]).model_dump(
+                mode="json", by_alias=True
+            )
         )
         for r in rows
     ]

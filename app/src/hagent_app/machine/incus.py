@@ -19,11 +19,13 @@ from collections.abc import AsyncIterator, Mapping, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from http import HTTPStatus
+from ipaddress import ip_network
 from typing import Any
 from urllib.parse import quote, urlencode
 
 import aiohttp
 
+from hagent_app.common.egress_hosts import IPNetwork
 from hagent_app.machine.allowlist import (
     EXTRA_DEVICES,
     META_DEVICE,
@@ -207,6 +209,30 @@ class IncusClient:
     async def state(self, name: str) -> dict[str, Any]:
         result = await self._request("GET", f"/1.0/instances/{quote(name)}/state")
         return dict(result)
+
+    async def host_networks(self) -> list[IPNetwork]:
+        """The networks of each interface of the sandbox host, from its
+        addresses. Only the project ``default`` lists the interfaces that Incus
+        does not manage. Incus leaves the ``veth`` interfaces out."""
+        project = {"project": "default"}
+        found = await self._request(
+            "GET", "/1.0/networks", query={**project, "recursion": "1"}
+        )
+        networks: set[IPNetwork] = set()
+        for item in found or []:
+            path = f"/1.0/networks/{quote(str(item['name']), safe='')}/state"
+            try:
+                state = await self._request("GET", path, query=project)
+            except IncusError as err:
+                if err.not_found:
+                    # The interface went away after the list.
+                    continue
+                raise
+            networks.update(
+                ip_network(f"{a['address']}/{a['netmask']}", strict=False)
+                for a in (state or {}).get("addresses") or []
+            )
+        return sorted(networks, key=str)
 
     async def metrics(self) -> str:
         """The metrics of the instances of the project, as text."""
