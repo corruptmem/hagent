@@ -5,7 +5,7 @@ status: Done
 assignee:
   - '@claude'
 created_date: '2026-12-10 22:10'
-updated_date: '2026-12-11 00:14'
+updated_date: '2026-12-11 00:37'
 labels:
   - frontend
 dependencies: []
@@ -57,6 +57,8 @@ Correction of the two measurements above. Paint: the background layer has at mos
 2026-12-10 lead: compared the pairs of board and app (Main, Settings, Health, MachineAgentChat, the home page at 390 px) and the light Agents page. They match. Merged. Open: the full check, and the VM.
 
 2026-12-11 lead: Released on the VM on 2026-12-11 (main f6cd1ddf, app 0.6.0). Full check of 6b07826d: all passed except one test with a random request ID that had the last four characters of a fake key. f6cd1ddf changes the fake keys; the 28 test files that use them pass (781).
+
+2026-12-11 lead: the operator asked for the logo on the HA app too. New hagent/icon.png and logo.png. The sidebar takes only a named icon, so panel_icon is mdi:home-circle. They show in HA after the next app release there.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary

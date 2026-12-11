@@ -19,7 +19,7 @@ arch:
 # its own init process.
 init: false
 ingress: true
-panel_icon: mdi:robot-outline
+panel_icon: mdi:home-circle
 panel_title: hagent
 # REST access to HA Core through http://supervisor/core/api. The WebSocket
 # API (ws://supervisor/core/websocket) uses the same token.
