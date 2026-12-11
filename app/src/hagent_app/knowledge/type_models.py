@@ -316,7 +316,8 @@ def _take_removed_budget(
         [used] = conn.execute(
             "SELECT EXISTS (SELECT 1 FROM agents) "
             "OR EXISTS (SELECT 1 FROM provider_calls) "
-            "OR EXISTS (SELECT 1 FROM search_embeddings)"
+            "OR EXISTS (SELECT 1 FROM search_embeddings) "
+            "OR EXISTS (SELECT 1 FROM knowledge_stores WHERE builtin = 0)"
         ).fetchone()
         if first is None or not used:
             return None

@@ -2759,7 +2759,7 @@ every turn. Rules never use recall.
   agents before the change and after it. When each text has a new vector, the
   app deletes the old ones. Until then, a change back costs nothing. When the user turns vector
   search off, the vectors stay, also in the middle of a change. They go when
-  the index of another model is complete.
+  each text has a vector of another model.
 - After a failed try, the queue waits. Each failed try that cost money makes
   the next wait two times longer, up to one hour. A new budget day and a
   search that works end the wait.

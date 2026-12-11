@@ -556,6 +556,20 @@ async def test_the_option_was_the_limit_with_no_stored_number(
     assert old.settings() == {"embedding_model": json.dumps(MODEL)}
 
 
+async def test_an_install_with_only_a_store_is_not_new(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The type pays for the documents of a store, also with no agent."""
+    old = Old(tmp_path, "hagent.db")
+    old.store(sid("1"), "heating")
+    old.conn.close()
+    options = {"embedding_model": MODEL["model"], "embed_retry_seconds": 0.05}
+    providers = {"installation_daily_budget_usd": 0}
+    async with knowledge_env(tmp_path, options=options, providers=providers) as k:
+        assert k.embedder("code").model is None
+    assert "turned vector search off for: code, pipeline" in caplog.text
+
+
 async def test_a_new_install_has_no_old_limit(
     tmp_path: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
