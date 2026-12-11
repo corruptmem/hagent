@@ -77,7 +77,8 @@ class MachineConfig:
     - ``memory_mib``, ``cpu_percent``, ``processes``, ``disk_gib``: the
       default limits of a machine (design-machine section 6).
     - ``disk_reserve_mib``: the reserve that the outer shell adds to the
-      root disk of a full machine, so that it can start.
+      root disk of a full machine while the host switch ``quota_override``
+      is off (``pool.py``). With the switch, no machine needs it.
     - ``timeout_seconds``: the time limit of one Incus operation.
     - ``origin_host``: the address that the sandbox origins listen on
       (design-machine section 9). The default listens on each address.
@@ -224,11 +225,18 @@ class MachineConfig:
     def version_cap_bytes(self) -> int:
         return self.version_cap_gib * 1024**3
 
+    def _storage_name(self, machine: str) -> str:
+        """Incus puts the project in the name of an instance of another
+        project."""
+        return machine if self.project == "default" else f"{self.project}_{machine}"
+
     def snapshots_dir(self, machine: str) -> str:
-        """The host directory of the snapshots of ``machine``. Incus puts
-        the project in the name of an instance of another project."""
-        name = machine if self.project == "default" else f"{self.project}_{machine}"
-        return f"{self.pool_dir}/containers-snapshots/{name}"
+        """The host directory of the snapshots of ``machine``."""
+        return f"{self.pool_dir}/containers-snapshots/{self._storage_name(machine)}"
+
+    def volume_dir(self, machine: str) -> str:
+        """The host path of the volume of ``machine``."""
+        return f"{self.pool_dir}/containers/{self._storage_name(machine)}"
 
     def root_size_bytes(self, *, reserve: bool = False) -> int:
         """The root disk size: the disk limit, the image and, after a

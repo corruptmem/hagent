@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
-import type { ReactNode } from "react";
+import { Suspense } from "react";
 import { api } from "../../api/client";
 import { diagnosticsQuery, keys, sandboxQuery } from "../../api/queries";
 import type { DatabaseSize, LoopFigures, SandboxStatus } from "../../api/types";
@@ -24,7 +24,9 @@ import {
   usePulse,
   type PulseSummary,
 } from "../../pulse";
+import { healthCards } from "../../harnesses/registry";
 import { ago } from "../inspect/format";
+import { HealthCard, StatusLine } from "./HealthCard";
 import { PulseChart } from "./PulseChart";
 
 /** How often the page reads the sandbox and the diagnostics again. */
@@ -55,29 +57,12 @@ export function Health() {
         />
       </div>
       <SandboxCheck data={sandbox.data} pending={sandbox.isPending} />
+      {healthCards().map(([kind, Card]) => (
+        <Suspense key={kind} fallback={null}>
+          <Card />
+        </Suspense>
+      ))}
       <Stalls loop={loop} pending={diagnostics.isPending} />
-    </section>
-  );
-}
-
-function HealthCard({
-  title,
-  label,
-  aside,
-  children,
-}: {
-  title: string;
-  label?: string;
-  aside?: ReactNode;
-  children: ReactNode;
-}) {
-  return (
-    <section className="card health-card" aria-label={label ?? title}>
-      <header className="health-card-head">
-        <h2>{title}</h2>
-        {aside}
-      </header>
-      {children}
     </section>
   );
 }
@@ -93,32 +78,6 @@ function Tiles({ items }: { items: readonly [string, string][] }) {
         </div>
       ))}
     </dl>
-  );
-}
-
-/** One status line with a coloured dot. */
-function StatusLine({
-  tone,
-  label,
-  quiet = false,
-  children,
-}: {
-  tone: "success" | "warning" | "error" | "neutral";
-  label: string;
-  /** No screen reader announcement of a change: for a text that can
-   * change each second. */
-  quiet?: boolean;
-  children: ReactNode;
-}) {
-  return (
-    <p
-      className={`health-line ${tone}`}
-      role="status"
-      aria-label={label}
-      aria-live={quiet ? "off" : undefined}
-    >
-      {children}
-    </p>
   );
 }
 

@@ -53,6 +53,7 @@ from hagent_app.machine.allowlist import (
 )
 from hagent_app.machine.config import IDMAP_SIZE, MachineConfig
 from hagent_app.machine.incus import IncusClient, IncusError
+from hagent_app.machine.pool import DiskUse, Pool
 from hagent_app.machine.ports import INBOUND_MODES
 from hagent_app.machine.ports import socket_name as port_socket
 
@@ -86,9 +87,9 @@ class Machine:
 
 @dataclass(frozen=True, slots=True)
 class StartResult:
-    """The result of a start. ``grew`` is true when the root disk was full
-    and the outer shell added the reserve (spike, "Pool on the second
-    disk")."""
+    """The result of a start. ``grew`` is true when Incus could not write to
+    the full root disk and the outer shell added the reserve. This happens
+    only while the host switch ``quota_override`` is off (``pool.py``)."""
 
     grew: bool = False
 
@@ -199,9 +200,12 @@ def foreign_overlaps(
 class Machines:
     """The lifecycle of the machines of one install."""
 
-    def __init__(self, config: MachineConfig, incus: IncusClient) -> None:
+    def __init__(
+        self, config: MachineConfig, incus: IncusClient, pool: Pool | None = None
+    ) -> None:
         self._config = config
         self._incus = incus
+        self.pool = pool or Pool(config.pool_dir)
         # One lock for each machine: lifecycle steps of one machine run one
         # after the other.
         self._locks: dict[str, asyncio.Lock] = {}
@@ -211,6 +215,8 @@ class Machines:
         self._create_lock = asyncio.Lock()
         # The machines with the disk reserve in use, by agent ID.
         self.reserve_used: set[str] = set()
+        # The machines whose last start failed for a full disk, by agent ID.
+        self.start_disk_full: set[str] = set()
         # The machines whose device of ``/hagent`` this app run checked.
         self._meta_checked: set[str] = set()
 
@@ -266,6 +272,12 @@ class Machines:
             return "stopped"
         return "error"
 
+    async def disk_use(self, agent_id: str) -> DiskUse | None:
+        """The live disk use of the machine, or ``None`` when the kernel
+        shows none (``pool.Pool.use``)."""
+        volume = self._config.volume_dir(machine_name(self._config, agent_id))
+        return await asyncio.to_thread(self.pool.use, volume)
+
     async def managed(self) -> dict[str, str]:
         """The machines of this install: agent ID by machine name."""
         found: dict[str, str] = {}
@@ -306,17 +318,24 @@ class Machines:
             return Machine(paths.machine, agent_id, base, paths)
 
     async def start(self, agent_id: str) -> StartResult:
-        """Start the machine. A full root disk gets the reserve, then the
-        start runs once more. A start that fails for another reason runs
+        """Start the machine. With the host switch ``quota_override``, Incus
+        starts a machine with a full disk as each other machine. Without it,
+        Incus can refuse the start: the root disk then gets the reserve, and
+        the start runs once more. That fails when root in the machine filled
+        the reserve too, or when less than 16 KiB are free
+        (``start_disk_full``). A start that fails for another reason runs
         once more without ``/hagent``: root in the machine can put a file
         there that the mount cannot use."""
         paths = self.paths(agent_id)
         async with self._lock(paths.machine):
             # A disk device with no source stops the start.
             self._meta_dir(paths)
+            self.start_disk_full.discard(agent_id)
             try:
                 return await self._start(agent_id, paths)
             except IncusError as err:
+                if err.disk_full:
+                    self.start_disk_full.add(agent_id)
                 # After a timeout, Incus goes on with the start. ``/hagent``
                 # never causes a full disk.
                 timeout = err.status == HTTPStatus.GATEWAY_TIMEOUT
@@ -436,6 +455,7 @@ class Machines:
         self._remove_channel_dir(paths)
         await asyncio.to_thread(self._remove_meta_dir, paths)
         self.reserve_used.discard(agent_id)
+        self.start_disk_full.discard(agent_id)
         _LOG.info("machine %s removed", paths.machine)
         return True
 
@@ -556,9 +576,10 @@ class Machines:
         return await self._incus.snapshots(self.paths(agent_id).machine)
 
     async def snapshot(self, agent_id: str, snapshot: str) -> bool:
-        """Take the snapshot ``snapshot``. A full root disk gets the
-        reserve, then the snapshot runs once more (spike: Incus writes
-        ``backup.yaml`` into the volume). Return true when the disk grew."""
+        """Take the snapshot ``snapshot``. When Incus cannot write its
+        ``backup.yaml`` to a full root disk (see ``start``), the disk gets
+        the reserve, and the snapshot runs once more. Return true when the
+        disk grew."""
         paths = self.paths(agent_id)
         async with self._lock(paths.machine):
             try:

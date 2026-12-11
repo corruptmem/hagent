@@ -57,6 +57,22 @@ describe("the problems of a machine agent (TASK-210.36)", () => {
     expect(within(box).getByText("10 inbox items wait.")).toBeVisible();
   });
 
+  it("names the full disk and the next step (TASK-210.38)", async () => {
+    const message = "The machine does not start. Next step: start the service";
+    const disk = {
+      code: "disk_start_failed",
+      message,
+      since: null,
+      until: null,
+    };
+    machineApp({ problems: [disk], waiting: 1 });
+    renderApp(`/agents/${AGENT_ID}/chat`);
+    const title = await screen.findByText("The disk of the machine is full");
+    expect(
+      within(title.parentElement as HTMLElement).getByText(message),
+    ).toBeVisible();
+  });
+
   it("shows nothing when the model calls work", async () => {
     const { calls } = machineApp({ problems: [], waiting: 3 });
     renderApp(`/agents/${AGENT_ID}/chat`);

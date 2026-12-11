@@ -229,21 +229,45 @@ The outer shell writes only the config keys and devices of its allowlist
 into an instance config. The standalone README
 (`../standalone/README.md`, section "Machine agents") gives the risk.
 
-## 6. Install the qgroup check
+## 6. Install the quota service
 
-The btrfs quota does not hold while the qgroups of the pool are
-inconsistent (runtime spike, section 5). A timer on the host checks the
-state each hour and runs a rescan when necessary. The app reads the
-result from `/var/lib/hagent-machines/qgroup-status.json` and logs a
-warning for a problem. The script writes `quota_off` when quotas are not
-enabled on the pool and `check_failed` when `btrfs qgroup show` fails for
-another reason (for example a wrong `POOL_PATH`).
+The service `hagent-qgroup-check.service` does two things that the app
+cannot do, because they need root on the host:
+
+- It turns on `quota_override` of the pool. This btrfs switch lets Incus
+  write its own files to a machine with a full disk, so that the machine
+  always starts. A restart gives root in the machine no more disk. The
+  kernel forgets the switch at each mount of the pool.
+- It repairs inconsistent qgroups with a rescan. No disk limit holds while
+  they are inconsistent. The first revert of a machine can cause this. The
+  repair ends some seconds later.
 
 ```sh
 sudo install -m 0755 hagent-qgroup-check.sh /usr/local/sbin/hagent-qgroup-check
-sudo install -m 0644 hagent-qgroup-check.service hagent-qgroup-check.timer /etc/systemd/system/
+sudo install -m 0644 hagent-qgroup-check.service /etc/systemd/system/
 sudo systemctl daemon-reload
-sudo systemctl enable --now hagent-qgroup-check.timer
+sudo systemctl enable --now hagent-qgroup-check.service
+```
+
+An older install has a timer in place of the service. Remove the timer
+first:
+
+```sh
+sudo systemctl disable --now hagent-qgroup-check.timer
+sudo rm /etc/systemd/system/hagent-qgroup-check.timer
+```
+
+The service has only the permissions `CAP_SYS_ADMIN` (the rescan) and
+`CAP_SYS_RESOURCE` (the switch). It writes its state each hour to
+`/var/lib/hagent-machines/qgroup-status.json`: `quota_off` when quotas are
+not enabled on the pool, and `check_failed` when `btrfs qgroup show` fails for
+another reason (for example a wrong `POOL_PATH`). The card "Machine disks" of
+the System health page shows each fault and the next step. To check the host:
+
+```sh
+systemctl status hagent-qgroup-check.service
+cat /sys/fs/btrfs/*/quota_override          # 1 for the pool
+cat /sys/fs/btrfs/*/qgroups/inconsistent    # 0 for the pool
 ```
 
 ## 7. Settings
@@ -268,7 +292,7 @@ guardrail.
 | `cpu_percent` | 100 | CPU limit: percent of one CPU. |
 | `processes` | 2000 | Process limit. |
 | `disk_gib` | 10 | Disk limit of the root file system. |
-| `disk_reserve_mib` | 64 | The reserve that the app adds to a full disk, so that the machine can start. |
+| `disk_reserve_mib` | 64 | The reserve that the app adds to a full disk while the switch `quota_override` is off (section 6). It does not always help. |
 | `timeout_seconds` | 120 | The time limit of one Incus operation. |
 | `pool_dir` | `/var/lib/incus/storage-pools/<pool>` | The host path of the pool. The default follows `pool`. `/mnt/broken` and the export use the snapshots below it. It must be a read-only mount of the drop-in. |
 | `version_cap_gib` | 10 | The version disk cap of a machine: the sum of the exclusive sizes of its versions. |
@@ -299,7 +323,10 @@ uv sync --all-packages
 sudo HAGENT_INCUS_TEST=1 .venv/bin/python -m pytest app/tests/test_machine_incus.py
 ```
 
-They use the name prefix `h210t-` and remove their machine at the end.
+They use the name prefix `h210t-` and remove their machines at the end. They
+run the quota script of the copy, and give the switch `quota_override` its old
+value back. So after a run with the installed service, the service turns the
+switch on again in 2 seconds.
 
 ## 9. Update the default agent of a machine that exists
 

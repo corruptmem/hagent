@@ -3368,8 +3368,9 @@ machine agent (`GET api/inspect/invocations/{id}`) has the field
 
 `GET api/agents/{id}/machine/problems`
 
-Returns what stops the model calls of the agent now (TASK-210.36,
-`design-machine.md` section 18.8). The list is empty when the calls work.
+Returns what stops the work of the agent now (TASK-210.36, TASK-210.38,
+`design-machine.md` section 18.8): a full disk, or a cause of no model call.
+The list is empty when the agent can work.
 
 ```json
 {"problems": [{"code": "model_call_refused",
@@ -3378,7 +3379,8 @@ Returns what stops the model calls of the agent now (TASK-210.36,
  "waiting": 10}
 ```
 
-- `code` is `model_not_callable`, `budget_spent` or `model_call_refused`.
+- `code` is `disk_start_failed`, `disk_full`, `model_not_callable`,
+  `budget_spent` or `model_call_refused`. A problem of the disk comes first.
 - `message` is text for a person, at most 500 characters for a refused call.
   It can hold a text of the provider.
 - `since` is the time of the last refused call, else `null`.
@@ -3390,6 +3392,27 @@ Returns what stops the model calls of the agent now (TASK-210.36,
 - `waiting` counts the inbox items that are `queued` or `leased`.
 
 An agent of another harness gives 404 `not_found`.
+
+##### State of the machine pool
+
+`GET api/machine/pool`
+
+Returns the faults of the quotas of the **machine pool** now: the btrfs file
+system that holds the disks of all machines (TASK-210.32, `design-machine.md`
+decision D3). The System health page shows them.
+
+```json
+{"available": true,
+ "problems": [{"code": "override_off", "message": "The switch ..."}]}
+```
+
+- `available` is false while the machine harness does not run. The list is
+  then empty.
+- `code` is `pool_unknown`, `quota_off`, `quota_inconsistent` (no disk limit
+  holds), `override_off` (a machine with a full disk cannot always start) or
+  `service` (the quota service of the host does not run, or could not repair
+  the pool).
+- `message` is text for a person. It names the effect and the next step.
 
 ##### Harness requests
 

@@ -99,6 +99,40 @@ function ready(pulses: (number | null)[]) {
   });
 }
 
+describe("the machine pool (TASK-210.32)", () => {
+  function pool(body: unknown) {
+    fakeApi((call) =>
+      call.method === "GET" && call.path === "/api/machine/pool"
+        ? ok(body)
+        : undefined,
+    );
+    renderApp("/health");
+  }
+
+  it("shows each fault with its next step", async () => {
+    const message = "No disk limit holds. Next step: start the service";
+    pool({
+      available: true,
+      problems: [{ code: "quota_inconsistent", message }],
+    });
+    const card = await screen.findByRole("region", { name: "Machine disks" });
+    expect(await within(card).findByText(message)).toHaveClass("warning");
+  });
+
+  it("says that the limits hold", async () => {
+    pool({ available: true, problems: [] });
+    expect(
+      await screen.findByText("The disk limit of each machine holds."),
+    ).toHaveClass("success");
+  });
+
+  it("shows no card while the machine harness does not run", async () => {
+    pool({ available: false, problems: [] });
+    await screen.findByRole("region", { name: "Code sandbox" });
+    expect(screen.queryByRole("region", { name: "Machine disks" })).toBeNull();
+  });
+});
+
 describe("System health", () => {
   it("shows the live pulse, memory, database, sandbox and stalls", async () => {
     const calls = api();

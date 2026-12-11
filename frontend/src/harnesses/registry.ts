@@ -69,6 +69,9 @@ export interface HarnessUi {
   /** The import of a part of the top bar, left of the status pill, on the
    * screens of an agent (TASK-210.22). */
   topBar?: ScreenLoader;
+  /** The import of the card of the harness on the System health page
+   * (TASK-210.32). It shows nothing while the harness does not run. */
+  health?: () => Promise<{ default: ComponentType }>;
 }
 
 interface Entry {
@@ -76,6 +79,7 @@ interface Entry {
   newAgent: LazyExoticComponent<ComponentType<NewAgentProps>> | undefined;
   chatView: LazyExoticComponent<ComponentType<ChatViewProps>> | undefined;
   topBar: LazyExoticComponent<ComponentType<HarnessScreenProps>> | undefined;
+  health: LazyExoticComponent<ComponentType> | undefined;
   screens: Map<string, LazyExoticComponent<ComponentType<HarnessScreenProps>>>;
 }
 
@@ -87,11 +91,13 @@ export function registerHarnessUi(kind: AgentKind, ui: HarnessUi): void {
   const load = ui.newAgent;
   const chat = ui.chatView;
   const bar = ui.topBar;
+  const health = ui.health;
   entries.set(kind, {
     ui,
     newAgent: load ? lazy(reloadOnChunkError(load)) : undefined,
     chatView: chat ? lazy(reloadOnChunkError(chat)) : undefined,
     topBar: bar ? lazy(reloadOnChunkError(bar)) : undefined,
+    health: health ? lazy(reloadOnChunkError(health)) : undefined,
     screens: new Map(
       Object.entries(ui.screens ?? {}).map(([tab, loader]) => [
         tab,
@@ -130,6 +136,16 @@ export function topBarPart(
   kind: AgentKind | undefined,
 ): LazyExoticComponent<ComponentType<HarnessScreenProps>> | undefined {
   return kind === undefined ? undefined : entries.get(kind)?.topBar;
+}
+
+/** The cards of the harnesses on the System health page, by kind. */
+export function healthCards(): [
+  AgentKind,
+  LazyExoticComponent<ComponentType>,
+][] {
+  return [...entries].flatMap(([kind, { health }]) =>
+    health ? [[kind, health] as [AgentKind, typeof health]] : [],
+  );
 }
 
 /** The screen of the tab `tab` of the harness of `kind`, or undefined. */

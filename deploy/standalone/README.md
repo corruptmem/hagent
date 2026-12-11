@@ -465,7 +465,7 @@ install each agent that runs on the other.
 A machine agent runs in its own Incus system container on the host
 (`docs/design-machine.md`). An HA app install cannot run machine agents.
 `../machine/README.md` gives the install steps: Incus, the pool, the
-image, the machine directory, the drop-in file and the qgroup check.
+image, the machine directory, the drop-in file and the quota service.
 
 The drop-in file `../machine/hagent.container.d-machine.conf` gives the
 app container three host directories. Each has the same path in the

@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import json
-import subprocess
+import time
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -20,12 +20,16 @@ from typing import Any, cast
 
 import aiohttp
 import pytest
+from aiohttp import web
+from aiohttp.test_utils import TestClient, TestServer
 from hagent_app.agents import Agent
 from hagent_app.app import AppContext
 from hagent_app.config import SUPERVISOR_WS_URL, Config
 from hagent_app.harness.descriptor import DESCRIPTORS
-from hagent_app.machine.component import MachineComponent, qgroup_problem
+from hagent_app.machine.component import MachineComponent
+from hagent_app.machine.incus import IncusError
 from hagent_app.machine.lifecycle import machine_name
+from hagent_app.machine.pool import DiskUse, PoolState
 from hagent_app.pipeline.turns import TurnInput, TurnResult
 from hagent_app.pipeline.turns.models import TurnRecord
 from hagent_app.router import InvocationRequest, RouterComponent
@@ -474,59 +478,75 @@ async def test_without_prerequisites_nothing_binds(unavailable: Env) -> None:
     assert not (env.root / "opt").exists()
 
 
-def test_the_qgroup_status_file(tmp_path: Path) -> None:
-    path = tmp_path / "qgroup-status.json"
-    assert "install the host timer" in (qgroup_problem(path, 1000.0) or "")
-    path.write_text('{"checked_at": 1000, "state": "consistent"}')
-    assert qgroup_problem(path, 1100.0) is None
-    assert "stale" in (qgroup_problem(path, 1000.0 + 4 * 3600) or "")
-    path.write_text('{"checked_at": 1000, "state": "rescanned"}')
-    assert "rescan" in (qgroup_problem(path, 1100.0) or "")
-    path.write_text('{"checked_at": 1000, "state": "rescan_failed"}')
-    assert "failed" in (qgroup_problem(path, 1100.0) or "")
-    for state, word in (
-        ("quota_off", "not enabled"),
-        ("check_failed", "failed"),
-        ("odd", "unknown"),
-    ):
-        path.write_text(f'{{"checked_at": 1000, "state": "{state}"}}')
-        assert word in (qgroup_problem(path, 1100.0) or "")
-    path.write_text("[]")
-    assert qgroup_problem(path, 1100.0) is not None
+# ------------------------------------- the disk and the pool (TASK-210.38)
 
 
-SCRIPT = Path(__file__).parents[2] / "deploy" / "machine" / "hagent-qgroup-check.sh"
+class _Pool:
+    """The kernel state that the test sets."""
+
+    def __init__(self) -> None:
+        self.now: PoolState | None = PoolState(True, True, True)
+        self.disk: DiskUse | None = DiskUse(0, 1 << 30)
+        self.volumes: list[str] = []
+
+    def state(self) -> PoolState | None:
+        return self.now
+
+    def use(self, volume: str) -> DiskUse | None:
+        self.volumes.append(volume)
+        return self.disk
 
 
-@pytest.mark.parametrize(
-    ("show", "state"),
-    [
-        ("exit 0", "consistent"),
-        ("echo 'WARNING: qgroup data inconsistent' >&2; exit 0", "rescanned"),
-        (
-            "echo 'ERROR: cannot find the qgroup: quotas not enabled' >&2; exit 1",
-            "quota_off",
-        ),
-        ("echo 'ERROR: cannot access: No such file or directory' >&2; exit 1", ""),
-    ],
-)
-def test_the_qgroup_script_writes_each_state(
-    tmp_path: Path, show: str, state: str
-) -> None:
-    # A fake btrfs: "qgroup show" runs ``show``; "quota rescan" works.
-    bin_dir = tmp_path / "bin"
-    bin_dir.mkdir()
-    fake = bin_dir / "btrfs"
-    fake.write_text(f'#!/bin/sh\nif [ "$1" = qgroup ]; then {show}; fi\nexit 0\n')
-    fake.chmod(0o755)
-    status = tmp_path / "status.json"
-    env = {
-        "PATH": f"{bin_dir}:/usr/bin:/bin",
-        "POOL_PATH": str(tmp_path / "pool"),
-        "STATUS": str(status),
-    }
-    subprocess.run(["/bin/sh", str(SCRIPT)], env=env, check=True, capture_output=True)  # noqa: S603
-    data = json.loads(status.read_text())
-    assert data["state"] == (state or "check_failed")
-    problem = qgroup_problem(status, data["checked_at"])
-    assert (problem is None) == (state == "consistent")
+async def test_the_operator_sees_a_full_disk(env: Env) -> None:
+    assert env.fake is not None
+    agent = await env.h.agent(kind="machine")
+    await wait_until(lambda: _status(env, agent.id) == "Running")
+    machines = env.machine._machines()
+    pool = _Pool()
+    machines.pool = cast("Any", pool)
+
+    async def codes() -> list[str]:
+        found = await env.machine.problems(agent, waiting=False)
+        return [p.code for p in found if p.code.startswith("disk")]
+
+    sock = env.root / "channels" / f"hagent-{agent.id}" / "hagent.sock"
+    assert await codes() == []
+    assert (await _self(sock))["limits"]["disk_full"] is False
+    pool.disk = DiskUse(1 << 30, 1 << 30)
+    assert await codes() == ["disk_full"]
+    assert (await _self(sock))["limits"]["disk_full"] is True
+    assert pool.volumes[-1].endswith(f"/containers/hagent-{agent.id}")
+
+    # The host switch is off and the reserve is used: the app cannot repair
+    # the machine.
+    await machines.stop(agent.id)
+    env.fake.full_disk_starts = 2
+    with pytest.raises(IncusError):
+        await env.machine.ensure(agent.id)
+    assert await codes() == ["disk_start_failed"]
+    # The next start works, and the problem goes.
+    pool.disk = None
+    await env.machine.ensure(agent.id)
+    assert await codes() == []
+
+
+async def test_the_pool_faults_of_the_health_page(env: Env) -> None:
+    pool = _Pool()
+    env.machine._machines().pool = cast("Any", pool)
+    status = env.root / "qgroup-status.json"
+    status.write_text(f'{{"checked_at": {time.time()}, "state": "rescanned"}}')
+    app = web.Application()
+    app.add_routes(env.machine.routes())
+    async with TestClient(TestServer(app)) as client:
+
+        async def get() -> Any:
+            return await (await client.get("/api/machine/pool")).json()
+
+        assert await get() == {"available": True, "problems": []}
+        pool.now = PoolState(True, False, False)
+        found = await get()
+        codes = [p["code"] for p in found["problems"]]
+        assert codes == ["quota_inconsistent", "override_off"]
+        await env.machine.stop()
+        env.machine.machines = None
+        assert await get() == {"available": False, "problems": []}

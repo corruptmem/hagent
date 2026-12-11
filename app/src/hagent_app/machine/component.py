@@ -6,7 +6,7 @@ the check failed, it binds nothing: the router then refuses each machine
 agent with ``harness_unavailable`` and the reason of the check. When the
 check passed, it writes ``/opt/hagent``, opens the channel of each
 machine of the install, binds ``MachineHarness`` to the router and starts
-the periodic qgroup check.
+the log of the pool faults (``pool.py``).
 
 The chat and the invocations go through the inbox (TASK-210.16): the
 component owns the inbox (``inbox.py``) and the messages
@@ -19,7 +19,6 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-import json
 import logging
 import time
 from collections.abc import Callable, Mapping
@@ -34,7 +33,7 @@ from hagent_app import __version__
 from hagent_app.agents import AgentReader
 from hagent_app.harness.descriptor import DESCRIPTORS
 from hagent_app.harness.kinds import MACHINE
-from hagent_app.http.errors import ApiError
+from hagent_app.http.errors import ApiError, json_response
 from hagent_app.machine.allowlist import PORT_MODES
 from hagent_app.machine.bodies import Total
 from hagent_app.machine.channel import ChannelServer, ChannelServices
@@ -53,7 +52,18 @@ from hagent_app.machine.messages import MessageError, Messages, PinHooks
 from hagent_app.machine.metadata import Metadata
 from hagent_app.machine.options import Options, OptionsError
 from hagent_app.machine.origins import SandboxOrigins
-from hagent_app.machine.problems import Problem, budget_problems, refused_call
+from hagent_app.machine.pool import (
+    QGROUP_STATUS,
+    PoolProblem,
+    pool_problems,
+    status_problem,
+)
+from hagent_app.machine.problems import (
+    Problem,
+    budget_problems,
+    disk_problem,
+    refused_call,
+)
 from hagent_app.machine.requests import Requests
 from hagent_app.machine.traces import Traces
 from hagent_app.machine.ui import MachineUi
@@ -79,11 +89,8 @@ if TYPE_CHECKING:
 
 _LOG = logging.getLogger(__name__)
 
-# The file that the host timer of the qgroup check writes (deploy/machine).
-QGROUP_STATUS = "qgroup-status.json"
-QGROUP_CHECK_SECONDS = 3600.0
-# A status older than this means the host timer stopped.
-QGROUP_STALE_SECONDS = 3 * 3600.0
+# The time between two log checks of the machine pool.
+POOL_CHECK_SECONDS = 3600.0
 # The upkeep of the versions: retention, the cap and the scheduled saves.
 VERSION_TICK_SECONDS = 3600.0
 # The upkeep of the inbox and the messages: deadlines, failed items, idle
@@ -264,7 +271,7 @@ class MachineComponent:
         self._harnesses.bind(MachineHarness(self))
         self._tasks = [
             asyncio.create_task(self._reconcile(managed), name="machine-reconcile"),
-            asyncio.create_task(self._qgroup_watch(), name="machine-qgroup"),
+            asyncio.create_task(self._pool_watch(), name="machine-pool"),
             asyncio.create_task(self._trace_upkeep(), name="machine-traces"),
             asyncio.create_task(self._version_upkeep(), name="machine-versions"),
             asyncio.create_task(self._inbox_upkeep(), name="machine-inbox"),
@@ -291,14 +298,15 @@ class MachineComponent:
             await self._incus.close()
 
     def routes(self) -> list[web.RouteDef]:
-        """The management routes of the MCP Apps views (TASK-210.5) and of
-        the versions (TASK-210.7)."""
+        """The management routes of the MCP Apps views (TASK-210.5), of the
+        versions (TASK-210.7) and of the machine pool (TASK-210.32)."""
         return [
             *ViewRoutes(
                 self._view_parts,
                 lambda: None if self._tools is None else self._tools.audit,
             ).routes(),
             *VersionApi(self._version_parts).routes(),
+            web.get("/api/machine/pool", self._pool_route),
         ]
 
     def _version_parts(self) -> tuple[AgentReader, MachineVersions] | None:
@@ -719,8 +727,21 @@ class MachineComponent:
         }
 
     async def problems(self, agent: Agent, *, waiting: bool) -> list[Problem]:
-        """What stops the model calls of the agent now (section 18.8).
-        ``waiting`` is true when its inbox has items that did not end."""
+        """What stops the work of the agent now (section 18.8): a full disk
+        first, then the causes of no model call. ``waiting`` is true when its
+        inbox has items that did not end."""
+        found = await self._model_problems(agent, waiting=waiting)
+        if self.machines is None or self._config is None:
+            return found
+        use = await self.machines.disk_use(agent.id)
+        disk = disk_problem(
+            start_failed=agent.id in self.machines.start_disk_full,
+            full=use is not None and use.full,
+            disk_gib=self._config.disk_gib,
+        )
+        return [*([disk] if disk else []), *found]
+
+    async def _model_problems(self, agent: Agent, *, waiting: bool) -> list[Problem]:
         chat = agent.definition.models.chat
         found = self._chat_model(agent.id, agent.definition)["problem"]
         if self._db is None or self._providers is None or self._relay is None:
@@ -812,6 +833,7 @@ class MachineComponent:
         config = self._config
         machines = self._machines()
         chat = self._chat_model(agent_id, definition)
+        use = await machines.disk_use(agent_id)
         return {
             "name": agent.name,
             "kind": definition.kind,
@@ -825,7 +847,8 @@ class MachineComponent:
                 "cpu_percent": config.cpu_percent,
                 "processes": config.processes,
                 "disk_gib": config.disk_gib,
-                "disk_full": agent_id in machines.reserve_used,
+                "disk_full": agent_id in machines.reserve_used
+                or (use is not None and use.full),
             },
             "ha": await self._ha_facts(agent_id, definition.tools.ha.level),
             "egress": {"allow": []},
@@ -836,45 +859,35 @@ class MachineComponent:
             },
         }
 
-    async def _qgroup_watch(self) -> None:
-        """Read the result of the host qgroup check and log a problem. The
-        app container has no btrfs tools and only a read-only pool mount, so
-        a timer on the host runs the check and the rescan (deploy/machine)."""
-        if self._config is None:
-            return
-        path = Path(self._config.root_dir) / QGROUP_STATUS
+    async def pool_faults(self) -> list[PoolProblem] | None:
+        """The faults of the machine pool now, or ``None`` while the harness
+        does not run. The app only reads: a service on the host makes the
+        repair (``deploy/machine/hagent-qgroup-check.sh``)."""
+        machines, config = self.machines, self._config
+        if machines is None or config is None:
+            return None
+        path = Path(config.root_dir) / QGROUP_STATUS
+
+        def read() -> list[PoolProblem]:
+            return pool_problems(
+                machines.pool.state(), status_problem(path, time.time())
+            )
+
+        return await asyncio.to_thread(read)
+
+    async def _pool_route(self, _request: web.Request) -> web.Response:
+        """GET: the state of the machine pool for the System health page."""
+        found = await self.pool_faults()
+        return json_response(
+            {
+                "available": found is not None,
+                "problems": [p.to_json() for p in found or []],
+            }
+        )
+
+    async def _pool_watch(self) -> None:
+        """Log each fault of the machine pool, at once and then each hour."""
         while True:
-            problem = await asyncio.to_thread(qgroup_problem, path, time.time())
-            if problem is not None:
-                _LOG.warning("machine pool quota: %s", problem)
-            await asyncio.sleep(QGROUP_CHECK_SECONDS)
-
-
-# The message of each state of the qgroup check except "consistent".
-QGROUP_PROBLEMS = {
-    "rescan_failed": "the qgroups are inconsistent and the rescan failed",
-    "rescanned": "the qgroups were inconsistent; the host timer ran a rescan",
-    "quota_off": "quotas are not enabled on the machine pool; no disk limit holds",
-    "check_failed": "the host qgroup check failed; check the pool path of the timer",
-}
-
-
-def qgroup_problem(path: Path, now: float) -> str | None:
-    """The problem in the qgroup status file, or ``None``."""
-    try:
-        data = json.loads(path.read_text())
-    except FileNotFoundError:
-        return f"no qgroup check result at {path}; install the host timer"
-    except (OSError, ValueError) as err:
-        return f"cannot read the qgroup check result: {err}"
-    if not isinstance(data, dict):
-        return "the qgroup check result is not an object"
-    checked = data.get("checked_at")
-    if not isinstance(checked, (int, float)) or now - checked > QGROUP_STALE_SECONDS:
-        return "the qgroup check result is stale; check the host timer"
-    state = data.get("state")
-    if state == "consistent":
-        return None
-    return QGROUP_PROBLEMS.get(
-        str(state), f"the qgroup check reports the unknown state {state!r}"
-    )
+            for problem in await self.pool_faults() or []:
+                _LOG.warning("machine pool: %s", problem.message)
+            await asyncio.sleep(POOL_CHECK_SECONDS)

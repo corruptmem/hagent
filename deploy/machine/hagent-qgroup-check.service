@@ -1,10 +1,25 @@
-# The qgroup check of the machine pool. README.md in this folder installs it.
+# The quota check of the machine pool. README.md in this folder installs it.
 [Unit]
-Description=hagent machine pool qgroup check
-ConditionPathIsMountPoint=/var/lib/incus/storage-pools/machines
+Description=hagent machine pool quota check
+# Incus mounts the pool. The app starts machines at its own start, so the
+# first check comes before it.
+After=incus.socket incus.service
+Before=hagent.service
 
 [Service]
-Type=oneshot
-ExecStart=/usr/local/sbin/hagent-qgroup-check
+ExecStartPre=-/usr/local/sbin/hagent-qgroup-check
+ExecStart=/usr/local/sbin/hagent-qgroup-check --watch
+Restart=always
+RestartSec=10
+# The first check can wait for a drop and a rescan.
+TimeoutStartSec=300
+# btrfs needs CAP_SYS_ADMIN, and the switch quota_override needs
+# CAP_SYS_RESOURCE. The script needs no other permission of root. No option of
+# this unit may make a mount namespace: its copy of the pool mount would keep
+# the pool busy.
+CapabilityBoundingSet=CAP_SYS_ADMIN CAP_SYS_RESOURCE
+NoNewPrivileges=yes
 Nice=10
-IOSchedulingClass=idle
+
+[Install]
+WantedBy=multi-user.target

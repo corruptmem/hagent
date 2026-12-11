@@ -2058,13 +2058,41 @@ applies each limit outside the machine.
 
 The btrfs quota counts the shared data of the image. So the root disk
 size is the disk limit plus the setting `image_size_mib` (the Incus API
-does not report the unpacked image size). A full machine cannot start,
-because Incus writes `backup.yaml` into its volume. The outer shell then
-sets the root disk size to the limit, the image and the reserve
-(`disk_reserve_mib`, 64 MiB), and starts the machine again. It sets the
-size, so a second full start does not grow the disk again. `GET /self`
-shows `limits.disk_full`. A stop of a full machine stops it, but Incus
-reports an error. The outer shell reads the state after a stop error.
+does not report the unpacked image size). `GET /self` shows
+`limits.disk_full` while less than 4 MiB are free.
+
+**A full disk (TASK-210.38).** Incus writes its own files, for example
+`backup.yaml`, into the volume of the machine at each start and each
+version. On a full disk these writes fail. The host turns on the switch
+`quota_override` of the pool. This is a btrfs setting in sysfs: a process
+with `CAP_SYS_RESOURCE` of the host then passes a disk limit. Incus has
+this permission. Root in an unprivileged machine does not have it.
+
+- A machine with a full disk starts as each other machine. The app does not
+  change its limit.
+- A restart or a version of a full machine gives root no more disk. Incus
+  passes the limit only with its own small files. In one run, the volume was
+  8 KiB above its limit after a restart. In another run, 20 restarts added
+  12 KiB in total, and the volume stayed below its limit.
+- A normal machine does the same work as before.
+- The kernel forgets the switch at each mount of the pool. The host service
+  sets it again (decision D3).
+
+Before this change, the outer shell only gave a full disk a reserve
+(`disk_reserve_mib`, 64 MiB), and started the machine again. This is not a
+safe repair:
+
+- Below 16 KiB of free space, btrfs refuses the change of the limit itself.
+- Root can fill the reserve too. Incus then changes no limit, because the
+  size is the same, and each later start fails. A service that writes all
+  the time used the reserve in 3 seconds.
+
+The outer shell keeps the reserve only as a fallback while the switch is
+off. When the fallback fails, the problem box names the cause and the next
+step (section 18.8).
+
+A stop of a full machine stops it, but Incus can report an error. The outer
+shell reads the state after a stop error.
 
 | Limit | Default | Where | When it is hit |
 |---|---|---|---|
@@ -2415,8 +2443,8 @@ add to them:
   when the machine changes its files. So the cap check runs before each
   save and in the hourly task. A save needs room below the cap; the
   hourly task brings the use down to the cap. The broken version of a
-  revert skips the cap. A full root disk gets the reserve, and the save
-  runs again.
+  revert skips the cap. A save of a machine with a full disk works as its
+  start does (section "A full disk").
 - **Cap limits.** Section 5.8 lets a save remove versions by the cap
   rule. The cap never removes the only good version:
   - The cap never removes the newest scheduled version or the newest
@@ -2701,9 +2729,8 @@ Decided on 2026-12-09:
   the quota held in 10 of 10 fill runs. ZFS refuses a revert while a newer
   snapshot exists, starts machines more slowly, and needs a DKMS build for
   each kernel update (spike document, section "Pool on the second disk").
-  The outer shell keeps the periodic qgroup check, adds the image size to
-  the limit, and grows a full disk by a reserve so that the machine can
-  start.
+  A service on the host keeps the qgroups consistent and lets Incus write to
+  a full disk. The outer shell adds the image size to the limit.
 
 **D1. Incus access of the app.**
 
@@ -2745,13 +2772,32 @@ Decided on 2026-12-09:
   inconsistent, because the quota does not hold while it is
   inconsistent. Version disk use comes from the exclusive size of the
   qgroup. The Incus API has no qgroup state, and the app container has
-  no btrfs tools. So a timer on the host runs the check each hour
-  (`deploy/machine/hagent-qgroup-check.sh`) and writes the result into
-  the machine directory. The app reads it each hour and logs each state
-  except `consistent`: a stale result, `rescanned`, `rescan_failed`,
-  `quota_off` (quotas are not enabled, so no disk limit holds) and
-  `check_failed` (`btrfs qgroup show` failed, for example for a wrong
-  pool path).
+  no btrfs tools and no permission for a repair. So a service on the host
+  does it (`deploy/machine/hagent-qgroup-check.sh --watch`).
+  - The service reads the qgroup flag in sysfs each 2 seconds. When the
+    qgroups are inconsistent, it waits for the open drops of btrfs and runs
+    a rescan. It also keeps `quota_override` on (section 6). Each hour it
+    runs `btrfs qgroup show` and writes its state into the machine
+    directory.
+  - **Cause (TASK-210.32).** The first revert of a machine makes the
+    qgroups inconsistent (9 of 9 runs). btrfs drops the old volume some
+    seconds after the revert, and its qgroup still has a number that is not
+    zero. A later revert (0 of 7), a version removal (0 of 20) and a
+    machine removal (0 of 4) did not do it. A restore did it in 1 of 4
+    runs. The measured host had kernel 6.12 and Incus 6.0.
+  - **Window.** The repair ends 6 to 7 seconds after the kernel sets the
+    flag. So a disk limit does not hold at once after such a revert. The
+    rescan takes 4 to 8 seconds of this for 2.5 GiB of data. No
+    disk limit holds in this time. A full machine that wrote all the time
+    got 1.1 to 1.4 GiB more. After the repair it is above its limit and
+    cannot write. It keeps this data until root removes it.
+  - **Load.** The rescan does not stop the pool. The median time of a sync
+    write stayed between 2 and 7 ms. The longest one was 2.1 seconds,
+    against 0.4 seconds without a rescan.
+  - The app reads the live flag and the switch in sysfs with no permission
+    (`machine/pool.py`). The System health page shows each fault and its
+    next step: inconsistent qgroups, the switch off, quotas off, and a
+    service that does not run or could not repair the pool.
 - (b) LVM-thin on a second virtual disk. Hard size limit for each
   machine. `/mnt/broken` needs a host-side activation and mount outside
   the Incus API. Version disk use comes from the thin volume data. The
@@ -3833,10 +3879,10 @@ option for each one:
   answer and no error. `deploy/machine/README.md`, section 9, gives the
   steps.
 
-### 18.8 Problems that stop the model calls (TASK-210.36)
+### 18.8 Problems that stop the agent (TASK-210.36, TASK-210.38)
 
-A **problem** is a cause that stops the model calls of the agent until the
-operator or a new budget day ends it. The items of the inbox then wait. The UI
+A **problem** is a cause that stops the work of the agent until the operator
+or a new budget day ends it. The items of the inbox then wait. The UI
 has one place for all problems: a box in the chat and on the machine screen. It
 shows each cause and the number of the items that wait.
 
@@ -3844,6 +3890,8 @@ shows each cause and the number of the items that wait.
 
 | `code` | Cause | Source |
 |---|---|---|
+| `disk_start_failed` | The last start failed, because the disk is full and Incus cannot write there. The host switch is then off (section "A full disk"). The message names the host service to start. | the error of Incus |
+| `disk_full` | The machine runs or is stopped, and less than 4 MiB of its disk are free. The message says to remove files or to revert. | the qgroup of the machine in sysfs |
 | `model_not_callable` | The agent cannot call its chat model: no key, not allowed, not known, or no price. | the checks of the relay, as `chat_model.problem` of `GET /self`, and the price table |
 | `budget_spent` | The budget of the agent or of the machine agents is spent. `until` is the start of the next budget day. | the meter |
 | `model_call_refused` | The provider refused the last model call: HTTP 400, 401, 403, 404, 413 or 422, or an account with no credit or quota (402, or 429 with a quota code). `since` is the time of that call. | the model calls of the meter |

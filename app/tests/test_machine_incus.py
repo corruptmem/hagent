@@ -16,8 +16,13 @@ It covers:
 - no network interface except ``lo`` (AC #5);
 - root in the machine cannot raise its memory, CPU, process or disk limit
   (AC #6);
-- the channel round trip over the socket and over TCP, the socket owner
-  after a restart, and the full-disk reserve;
+- the channel round trip over the socket and over TCP, and the socket owner
+  after a restart;
+- TASK-210.38: a machine with a full disk always starts, and root in it gets
+  no more disk;
+- TASK-210.32: the disk limit of a machine holds after a revert and a version
+  removal of another machine. The module runs the host script
+  ``deploy/machine/hagent-qgroup-check.sh --watch`` of this tree;
 - a host user other than root cannot reach the channel socket, and the
   machine has no ``/dev/incus`` (review S4, nit);
 - Incus takes a second instance with a pinned base that is in use, so
@@ -55,7 +60,7 @@ import subprocess
 import tarfile
 import tempfile
 import textwrap
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Iterator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -82,6 +87,7 @@ from hagent_app.machine.lifecycle import (
 )
 from hagent_app.machine.messages import Messages
 from hagent_app.machine.metadata import write_set
+from hagent_app.machine.pool import FULL_BYTES, SYSFS, PoolState, filesystem_id
 from hagent_app.machine.traces import Traces
 from hagent_app.machine.ui import MachineUi
 from hagent_app.machine.versions import MachineVersions
@@ -90,6 +96,7 @@ from helpers.providers_env import ProvidersEnv
 from helpers.tools import Harness, harness
 
 SOCKET = os.environ.get("HAGENT_INCUS_SOCKET", "/var/lib/incus/unix.socket")
+POOL = os.environ.get("HAGENT_INCUS_POOL", "machines")
 pytestmark = [
     pytest.mark.skipif(
         os.environ.get("HAGENT_INCUS_TEST") != "1" or not Path(SOCKET).exists(),
@@ -359,13 +366,13 @@ def _upstream(seen: list[httpx2.Request]) -> httpx2.MockTransport:
     return httpx2.MockTransport(handle)
 
 
-def _machine_agent(conn: Any) -> None:
+def _machine_agent(conn: Any, agent_id: str = AGENT) -> None:
     with conn:
         conn.execute(
             "INSERT INTO agents (id, name, enabled, current_version, created_at,"
-            " updated_at, kind) VALUES (?, 'm', 1, 1, '2026-12-09', '2026-12-09',"
+            " updated_at, kind) VALUES (?1, ?1, 1, 1, '2026-12-09', '2026-12-09',"
             " 'machine')",
-            (AGENT,),
+            (agent_id,),
         )
 
 
@@ -411,24 +418,46 @@ def _host_cgroup(name: str, file: str) -> str:
 
 async def _wait_running(live: Live) -> None:
     for _ in range(60):
-        _, out, _ = await sh(live, "systemctl is-system-running || true")
-        if out.strip() in {"running", "degraded"}:
+        # The exit code, not the output: Incus records the output of ``sh`` in
+        # the volume of the machine, so a machine with a full disk gives none.
+        code, _, _ = await sh(
+            live, "systemctl is-system-running | grep -qxE 'running|degraded'"
+        )
+        if code == 0:
             return
         await asyncio.sleep(1)
     msg = "the machine did not finish its boot"
     raise AssertionError(msg)
 
 
+@pytest.fixture(scope="module")
+def host_script() -> Iterator[None]:
+    """Run the host script of this tree, as the systemd service does. At the
+    end, the switch of the pool gets its old value back."""
+    script = Path(__file__).parents[2] / "deploy" / "machine" / "hagent-qgroup-check.sh"
+    pool = f"/var/lib/incus/storage-pools/{POOL}"
+    switch = SYSFS / filesystem_id(Path(pool)) / "quota_override"
+    before = switch.read_text()
+    with tempfile.TemporaryDirectory(prefix="h210t-", dir="/tmp") as folder:
+        env = {**os.environ, "POOL_PATH": pool, "STATUS": f"{folder}/status.json"}
+        process = subprocess.Popen(["/bin/sh", str(script), "--watch"], env=env)  # noqa: S603
+        try:
+            yield
+        finally:
+            process.terminate()
+            process.wait(timeout=90)
+            switch.write_text(before)
+
+
 @pytest_asyncio.fixture(scope="module", loop_scope="module")
-async def live() -> AsyncIterator[Live]:
+async def live(host_script: None) -> AsyncIterator[Live]:
     os.environ["HAGENT_HA_TOKEN"] = CANARY
     with tempfile.TemporaryDirectory(prefix="h210t-", dir="/tmp") as root:
         os.chmod(root, 0o755)  # noqa: PTH101, S103 - Incus reads it
-        pool = os.environ.get("HAGENT_INCUS_POOL", "machines")
         config = MachineConfig(
             incus_socket=SOCKET,
-            pool=pool,
-            pool_dir=f"/var/lib/incus/storage-pools/{pool}",
+            pool=POOL,
+            pool_dir=f"/var/lib/incus/storage-pools/{POOL}",
             image=os.environ.get("HAGENT_INCUS_IMAGE", "hagent-default"),
             root_dir=root,
             name_prefix="h210t-",
@@ -848,48 +877,135 @@ async def test_the_agent_adds_a_timer_that_survives_a_restart(live: Live) -> Non
     assert (await _chat(live, "Still there?"))[0] == "Blue."
 
 
-async def test_a_full_disk_stops_writes_and_gets_the_reserve(live: Live) -> None:
-    """This test must run before a test that removes a version or a machine.
-    The btrfs quota of the whole pool does not hold while its qgroups are
-    inconsistent, and the revert test leaves them so (design-machine D3,
-    TASK-210.8). The host timer repairs this state each hour."""
-    found = await asyncio.to_thread(
+# Root fills the disk to the last block: one large file, then small files.
+FILL = (
+    f"dd if=/dev/urandom of=/root/fill bs=1M count={(DISK_GIB + 1) * 1024} status=none;"
+    " i=0; while [ $i -lt 2000 ]; do head -c 4096 /dev/urandom > /root/fill.$i"
+    " || break; i=$((i+1)); done; sync; test $i -lt 2000"
+)
+
+
+# The switch lets Incus pass the limit with its own small files, for example
+# ``backup.yaml``. The volume was 8 KiB above its limit in one measured run.
+INCUS_BYTES = 1024 * 1024
+
+
+async def _good_pool(live: Live) -> None:
+    """Wait until the cleaner of btrfs dropped each removed volume and the
+    host script repaired the qgroups."""
+    await asyncio.to_thread(
         subprocess.run,
-        ["/usr/bin/btrfs", "qgroup", "show", live.config.pool_dir],
+        ["/usr/bin/btrfs", "subvolume", "sync", live.config.pool_dir],
+        check=True,
         capture_output=True,
-        text=True,
-        check=False,
+        timeout=120,
     )
-    assert "inconsistent" not in found.stderr, (
-        "the qgroups of the pool were inconsistent before this test: run"
-        " 'btrfs quota rescan -w' on the pool, or wait for the host timer"
-    )
-    code, _, err = await sh(
-        live,
-        f"dd if=/dev/urandom of=/root/fill bs=1M count={(DISK_GIB + 1) * 1024} "
-        "status=none",
+    # The kernel sets the flag just after the end of the drop.
+    await asyncio.sleep(1)
+    good = PoolState(quota=True, consistent=True, override=True)
+    for _ in range(120):
+        if live.machines.pool.state() == good:
+            return
+        await asyncio.sleep(0.5)
+    msg = f"the pool did not get good: {live.machines.pool.state()}"
+    raise AssertionError(msg)
+
+
+async def _fill(live: Live) -> int:
+    """Fill the disk of the machine. Return the bytes in use."""
+    code, _, err = await sh(live, FILL)
+    assert code == 0, err
+    use = await live.machines.disk_use(live.machine.agent_id)
+    assert use is not None
+    assert use.full
+    assert use.used <= use.limit + INCUS_BYTES
+    return use.used
+
+
+async def _no_more_disk(live: Live, before: int) -> None:
+    """Root in the machine cannot write 64 MiB more."""
+    code, _, _ = await sh(
+        live, "dd if=/dev/urandom of=/root/fill.more bs=1M count=64 status=none && sync"
     )
     assert code != 0
-    # Incus writes the exec output log into the volume of the instance
-    # (containers/<name>/exec-output), so a full volume can cut the
-    # message of dd after its first bytes.
-    assert "quota" in err.lower() or "space" in err.lower() or err.startswith("dd:")
-    await live.machines.stop(AGENT)
-    result = await live.machines.start(AGENT)
-    assert await live.machines.state(AGENT) == "running"
-    await _wait_running(live)
-    data = await live.incus.instance(live.machine.name)
-    # The patch kept each device of the outer shell, and the forwarded
-    # port of the AG-UI test (TASK-210.5).
-    devices = set(data["devices"])
-    fixed = {"root", "hagent-opt", "hagent-meta", "hagent-channel"}
-    assert fixed <= devices
-    assert devices - fixed <= set(PORT_DEVICES)
-    # A full btrfs volume cannot start: Incus writes backup.yaml into it.
-    assert result.grew
-    reserve = live.config.root_size_bytes(reserve=True)
-    assert data["devices"]["root"]["size"] == f"{reserve}B"
-    await sh(live, "rm -f /root/fill")
+    use = await live.machines.disk_use(live.machine.agent_id)
+    assert use is not None
+    assert use.used <= use.limit + INCUS_BYTES
+    assert use.used - before < FULL_BYTES
+
+
+async def test_a_machine_with_a_full_disk_always_starts(live: Live) -> None:
+    """TASK-210.38: Incus writes its own files into the volume of the machine.
+    With the host switch, it can write them also when root filled the disk to
+    the last block. Root gets no more disk with any number of restarts."""
+    await _good_pool(live)
+    try:
+        used = await _fill(live)
+        size = live.config.root_size_bytes()
+        for _ in range(3):
+            await live.machines.stop(AGENT)
+            result = await live.machines.start(AGENT)
+            assert not result.grew
+            assert await live.machines.state(AGENT) == "running"
+            await _wait_running(live)
+            await _no_more_disk(live, used)
+            code, _, _ = await sh(live, FILL)
+            assert code == 0
+        data = await live.incus.instance(live.machine.name)
+        # No start changed the limit or a device of the outer shell.
+        assert data["devices"]["root"]["size"] == f"{size}B"
+        devices = set(data["devices"])
+        fixed = {"root", "hagent-opt", "hagent-meta", "hagent-channel"}
+        assert fixed <= devices
+        assert devices - fixed <= set(PORT_DEVICES)
+        # A version of a full machine works too.
+        version = await live.versions.save(AGENT, "schedule")
+        await live.versions.delete(AGENT, version.id)
+        # The agent itself makes room on its full disk.
+        reply, _ = await _chat(live, f"{SHELL}rm -f /root/fill*; sync")
+        assert "exit code: 0" in reply, reply
+        code, _, err = await sh(live, "head -c 64M /dev/urandom > /root/ok && sync")
+        assert code == 0, err
+    finally:
+        # The next tests use this machine.
+        await sh(live, "rm -f /root/fill* /root/ok; sync")
+
+
+async def test_the_disk_limit_holds_after_a_revert_of_another_machine(
+    live: Live,
+) -> None:
+    """TASK-210.32: the first revert of a machine makes the qgroups of the pool
+    inconsistent, when btrfs drops the old volume. The host script repairs
+    them. No limit holds until the end of that repair, so the test waits for
+    it. A version removal leaves the qgroups good, so there the limit holds at
+    once. The shared machine stands in for any other machine of the pool."""
+    await _good_pool(live)
+    used = await _fill(live)
+    try:
+        async with _second_machine(live) as other:
+            agent_id = other.machine.agent_id
+            await live.versions._db.run(lambda conn: _machine_agent(conn, agent_id))
+            await sh(other, "head -c 20M /dev/urandom > /root/x; sync")
+            good = await live.versions.save(agent_id, "schedule")
+            await sh(other, "head -c 20M /dev/urandom > /root/x; sync")
+            result = await live.versions.revert(agent_id, good.id, mount_broken=False)
+            assert result.started
+            await _good_pool(live)
+            await _no_more_disk(live, used)
+            # The limit of the new volume holds too.
+            await _wait_running(other)
+            await _fill(other)
+            await sh(other, "rm -f /root/fill*; sync")
+            for version in (result.broken, good.id):
+                await live.versions.delete(agent_id, version)
+                await _no_more_disk(live, used)
+                await _good_pool(live)
+                await _no_more_disk(live, used)
+        # The removal of the machine drops its volume.
+        await _good_pool(live)
+        await _no_more_disk(live, used)
+    finally:
+        await sh(live, "rm -f /root/fill*; sync")
 
 
 async def test_a_revert_shows_the_broken_version_at_mnt_broken(
