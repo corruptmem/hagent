@@ -1383,7 +1383,7 @@ async def test_message_options_go_with_each_operator_message(env: Env) -> None:
                 "label": "Depth",
                 "default": "quick",
                 "choices": [
-                    {"value": "quick", "label": "Quick"},
+                    {"value": "quick", "label": "Quick", "hint": " Low cost "},
                     {"value": "deep", "label": "Deep"},
                 ],
             },
@@ -1393,7 +1393,13 @@ async def test_message_options_go_with_each_operator_message(env: Env) -> None:
     status, body = await env.call(agent.id, "PUT", "/messages/options", declaration)
     assert (status, body["version"]) == (200, 1)
     response = await env.api.get(f"/api/agents/{agent.id}/machine/options")
-    assert (await response.json())["version"] == 1
+    found = await response.json()
+    assert found["version"] == 1
+    # The hint is optional and the app strips it (TASK-210.41).
+    assert found["options"][0]["choices"] == [
+        {"value": "quick", "label": "Quick", "hint": "Low cost"},
+        {"value": "deep", "label": "Deep"},
+    ]
 
     with pytest.raises(ApiError) as refused:
         await env.chat.send(agent.id, "go", machine={"options": {"depth": "huge"}})

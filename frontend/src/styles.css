@@ -7684,6 +7684,42 @@ button.status-button[aria-expanded="true"] {
   overflow-wrap: anywhere;
 }
 
+/* A step line with its trace link (TASK-210.41). The link shows on hover
+ * and on focus, and always on a touch screen. */
+.machine-steps p.machine-step {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 20px;
+}
+
+button.ghost.machine-step-trace {
+  flex: none;
+  width: 20px;
+  min-width: 20px;
+  height: 20px;
+  min-height: 20px;
+  padding: 0;
+  border-radius: 5px;
+  color: var(--hg-color-text-muted);
+}
+
+button.ghost.machine-step-trace:hover {
+  color: var(--hg-color-text);
+}
+
+@media (hover: hover) {
+  .machine-step-trace {
+    opacity: 0;
+    transition: opacity var(--hg-duration-fast);
+  }
+
+  .machine-step:hover .machine-step-trace,
+  .machine-step:focus-within .machine-step-trace {
+    opacity: 1;
+  }
+}
+
 .machine-activity {
   color: var(--hg-color-text-muted);
 }
@@ -8133,11 +8169,56 @@ button.composer-send:disabled {
   font-size: 12px;
 }
 
-select.machine-option {
-  border-color: var(--hg-color-border);
+button.machine-option {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
-button.machine-option {
+/* A choice option: a menu button with the label and the value
+ * (TASK-210.41). */
+button.machine-option-menu {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 180px;
+}
+
+.machine-option-label {
+  color: var(--hg-color-text-muted);
+}
+
+.machine-option-value {
+  overflow: hidden;
+  font-weight: var(--hg-font-weight-semibold);
+  text-overflow: ellipsis;
+}
+
+button.machine-option-menu > .icon {
+  flex: none;
+  color: var(--hg-color-text-muted);
+}
+
+/* The menu is in a portal on the body, above the option button. */
+.menu-popover.machine-option-popover {
+  position: fixed;
+  z-index: 60;
+  top: auto;
+  width: 260px;
+  max-width: calc(100vw - 24px);
+}
+
+.machine-option-popover .menu-item {
+  min-height: 44px;
+  padding-block: 4px;
+}
+
+.machine-option-popover .menu-item[aria-checked="true"] {
+  background: var(--hg-color-primary-tint);
+}
+
+.machine-option-popover .menu-item-sub {
+  display: block;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -8160,6 +8241,10 @@ button.machine-budget {
 button.machine-budget .meter-bar {
   flex: none;
   width: 72px;
+}
+
+.machine-budget-text {
+  font-variant-numeric: tabular-nums;
 }
 
 /* The pins button of the top bar. */
@@ -9672,10 +9757,6 @@ button.machine-fs-row[aria-current]:hover:not(:disabled) {
     min-width: 44px;
   }
 
-  button.machine-budget .meter-bar {
-    width: 44px;
-  }
-
   .machine-files li {
     min-height: 44px;
   }
@@ -9684,8 +9765,7 @@ button.machine-fs-row[aria-current]:hover:not(:disabled) {
     line-height: 44px;
   }
 
-  .pins-word,
-  .machine-budget-text {
+  .pins-word {
     display: none;
   }
 
@@ -9783,12 +9863,22 @@ button.machine-fs-row[aria-current]:hover:not(:disabled) {
   /* Small controls in a text: an invisible box around them. */
   button.pinned-label,
   button.machine-meta,
+  button.ghost.machine-step-trace,
   .machine-files button.icon-only {
     position: relative;
   }
 
+  /* The step link keeps its small shape; ::after gives the tap area. */
+  button.ghost.machine-step-trace {
+    width: 20px;
+    min-width: 20px;
+    height: 20px;
+    min-height: 20px;
+  }
+
   button.pinned-label::after,
-  button.machine-meta::after {
+  button.machine-meta::after,
+  button.ghost.machine-step-trace::after {
     position: absolute;
     top: 50%;
     left: 50%;
@@ -9798,26 +9888,56 @@ button.machine-fs-row[aria-current]:hover:not(:disabled) {
     transform: translate(-50%, -50%);
   }
 
-  /* The agent declares the options, so their number is not known. They
-   * have a row of their own above the tools, and that row scrolls
-   * sideways. The tools, the budget and Send stay on one line. */
-  .machine-chat .composer-row {
-    flex-wrap: wrap;
+  /* All controls stay on one row (TASK-210.41). The agent declares the
+   * options, so their number is not known: the options scroll sideways
+   * in their own part of the row. A choice shows only its value; its
+   * accessible name keeps the label. The model chip and the options give
+   * way; "/", the clip, the budget and Send keep their width. */
+  .machine-chat .composer-row > .model-chip {
+    flex: 0 1 auto;
+    min-width: 44px;
   }
 
   .machine-options {
     display: flex;
-    flex: 1 0 100%;
-    order: -1;
-    gap: 8px;
+    flex: 0 1 auto;
+    gap: 6px;
     min-width: 0;
     padding: 2px;
+    margin: -2px;
     overflow-x: auto;
     scrollbar-width: none;
   }
 
   .machine-options > * {
     flex: none;
+  }
+
+  .machine-options[data-more] {
+    mask-image: linear-gradient(to left, transparent, #000 24px);
+  }
+
+  .machine-option-menu > .machine-option-label {
+    display: none;
+  }
+
+  /* The spacer gives no gap of its own. */
+  .machine-chat .composer-row > .spacer {
+    margin-left: -6px;
+  }
+
+  button.machine-option {
+    padding-inline: 8px;
+  }
+
+  button.machine-budget {
+    justify-content: center;
+    min-width: 44px;
+    padding-inline: 4px;
+  }
+
+  button.machine-budget .meter-bar {
+    display: none;
   }
 }
 

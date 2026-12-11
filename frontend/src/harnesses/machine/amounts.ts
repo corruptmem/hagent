@@ -1,3 +1,5 @@
+import { formatUsd } from "../../screens/inspect/format";
+
 /** The amounts of the status panel (TASK-210.25). */
 
 const MIB = 1024 ** 2;
@@ -34,4 +36,15 @@ export function formatSince(from: string, now: number): string {
   if (hours === 0) return `${String(minutes)} m`;
   if (hours < 24) return `${String(hours)} h ${String(minutes % 60)} m`;
   return `${String(Math.floor(hours / 24))} d ${String(hours % 24)} h`;
+}
+
+/** An amount as at the composer, with the unit in the text around it:
+ * "0.0049", "0.25". */
+export function formatAmount(value: number): string {
+  return formatUsd(value).replace("$", "");
+}
+
+/** A budget: "0.25", "0.5", "50" or "0.00001", with no exponent. */
+export function formatLimit(value: number): string {
+  return value.toFixed(value < 0.001 ? 12 : 4).replace(/\.?0+$/, "");
 }
