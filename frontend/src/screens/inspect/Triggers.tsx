@@ -5,10 +5,12 @@ import { Intro } from "../../components/helpText";
 import { triggersQuery } from "../../api/queries";
 import type { TriggerItem } from "../../api/types";
 import { ErrorMessage } from "../../components/ErrorMessage";
+import { visible } from "../../components/plainText";
+import { DENIED_EVENT_TEXT } from "../../help";
 import { AgentLink, AgentSelect, Json } from "./common";
 import { useAgentFilter, useScopedAgent } from "./scope";
 import { when } from "./format";
-import { instructionsPreview, specText } from "./triggerText";
+import { denialOf, instructionsPreview, specText } from "./triggerText";
 import {
   EmptyState,
   Loading,
@@ -16,15 +18,36 @@ import {
   usePhoneLayout,
 } from "../../components/ui";
 
-function lastActivity(item: TriggerItem): string {
+/** The last run of a time trigger or the last event of an event trigger. */
+function LastActivity({ item }: { item: TriggerItem }) {
   if (item.type === "time") {
     const run = item.last_run;
-    return run ? `${when(run.at)}: ${run.status}` : "never";
+    return (
+      <Breakable text={run ? `${when(run.at)}: ${run.status}` : "never"} />
+    );
   }
   const event = item.last_event;
-  return event
-    ? `${when(event.received_at)}: ${event.outcome} (${event.entity_id ?? event.event_type})`
-    : "never";
+  if (!event) return "never";
+  const denial = denialOf(event);
+  if (!denial)
+    return (
+      <Breakable
+        text={`${when(event.received_at)}: ${event.outcome} (${visible(event.entity_id ?? event.event_type)})`}
+      />
+    );
+  return (
+    <div className="trigger-denied">
+      <p>
+        <Breakable text={`${when(event.received_at)}: ${denial.what}`} />
+      </p>
+      {denial.reason === null ? null : (
+        <p>
+          <Breakable text={DENIED_EVENT_TEXT.reason(denial.reason)} />
+        </p>
+      )}
+      <p className="muted">{denial.next}</p>
+    </div>
+  );
 }
 
 /**
@@ -93,7 +116,7 @@ export function Triggers() {
                   </td>
                   <td>{item.enabled ? "yes" : "no"}</td>
                   <td>
-                    <Breakable text={lastActivity(item)} />
+                    <LastActivity item={item} />
                   </td>
                   <td>{item.next_due_at ? when(item.next_due_at) : "—"}</td>
                 </tr>
@@ -147,7 +170,7 @@ function TriggerCard({ item, scoped }: { item: TriggerItem; scoped: boolean }) {
         <div>
           <dt>Last run</dt>
           <dd>
-            <Breakable text={lastActivity(item)} />
+            <LastActivity item={item} />
           </dd>
         </div>
         <div>

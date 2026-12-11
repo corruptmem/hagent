@@ -180,6 +180,16 @@ const SCREENS = [
   ["pipeline-rules", `agents/${ENERGY}/rules`],
   ["pipeline-rule", `agents/${ENERGY}/rules/${RULE}`],
   ["pipeline-versions", `agents/${ENERGY}/versions`],
+  // The end of the list: the events that the app did not deliver (TASK-233).
+  ...[
+    ["code", HEATING],
+    ["pipeline", ENERGY],
+    ["machine", MACHINE],
+  ].map(([name, id]) => [
+    `${name}-triggers-denied`,
+    `agents/${id}/chat?view=triggers`,
+    (page) => page.locator(".trigger-denied").last().scrollIntoViewIfNeeded(),
+  ]),
   ["pipeline-definition", `agents/${ENERGY}/chat?view=definition`],
   ["pipeline-report", `agents/${ENERGY}/report`],
   ["assist-chat", `agents/${ASSIST}/chat`],

@@ -1,6 +1,6 @@
 import { screen, within } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
-import { AGENT_ID, fakeApi } from "../../test/fakeApi";
+import { AGENT_ID, fakeApi, makeAgent } from "../../test/fakeApi";
 import { renderApp } from "../../test/render";
 
 // The /triggers view of the chat (TASK-160, TASK-161).
@@ -79,6 +79,85 @@ describe("triggers", () => {
     expect(rows[1]).toHaveTextContent("never");
     expect(rows[1]).toHaveTextContent("no");
   });
+
+  // One view for each harness: the chat view of a code or a pipeline agent,
+  // and the panel of a machine agent.
+  it.each(["code", "pipeline", "machine"])(
+    "says why a trigger of a %s agent got no event, and what to do",
+    async (kind) => {
+      const event = (id: string, detail: string | null, entity?: string) => ({
+        id,
+        agent_id: AGENT_ID,
+        declared_id: id,
+        type: "event",
+        deliver: "code",
+        instructions: null,
+        spec: { type: "event", event_type: "test_event" },
+        enabled: true,
+        next_due_at: null,
+        run_at: null,
+        created_at: "2026-11-15T00:00:00+00:00",
+        updated_at: "2026-11-15T00:00:00+00:00",
+        last_run: null,
+        last_event: {
+          event_type: entity ? "state_changed" : "test_event",
+          entity_id: entity ?? null,
+          origin: "external",
+          received_at: "2026-11-15T10:00:00+00:00",
+          outcome: "denied",
+          detail,
+          invocation_id: null,
+        },
+      });
+      fakeApi((call) => {
+        if (call.path === `/api/agents/${AGENT_ID}`) {
+          const agent = makeAgent();
+          return {
+            status: 200,
+            body: { ...agent, definition: { ...agent.definition, kind } },
+          };
+        }
+        return call.path.startsWith("/api/inspect/triggers")
+          ? {
+              status: 200,
+              body: {
+                items: [
+                  event("ha", "ha_refused: not allowed\u202e for you"),
+                  event("scope", "out_of_scope", "light.test_lamp"),
+                  event("registry", "registry_unavailable", "light.test_lamp"),
+                  event("other", "a_new_code", "light.test_lamp"),
+                ],
+                runs: [],
+                events: [],
+              },
+            }
+          : undefined;
+      });
+      renderApp(`/agents/${AGENT_ID}/chat?view=triggers`);
+      const table = await screen.findByRole("table", { name: "Triggers" });
+      const [ha, scope, registry, other] = within(table)
+        .getAllByRole("row")
+        .slice(1);
+      expect(ha).toHaveTextContent(
+        "Home Assistant refused the event type test_event",
+      );
+      expect(ha).toHaveTextContent("Reason: not allowed⟨U+202E⟩ for you");
+      expect(ha).toHaveTextContent("Ask the agent to use another event type.");
+      expect(ha).not.toHaveTextContent(/scope|ha_refused|denied/);
+      expect(scope).toHaveTextContent(
+        "The scope of the agent does not permit this event (light.test_lamp)",
+      );
+      expect(scope).toHaveTextContent("Reason: an entity is outside the scope");
+      expect(scope).toHaveTextContent(
+        "Give the agent more Home Assistant scope",
+      );
+      expect(scope).not.toHaveTextContent("refused");
+      // The app did not know the registry: the scope is not the cause.
+      expect(registry).toHaveTextContent("The app could not check the scope");
+      expect(registry).toHaveTextContent("Check the connection");
+      expect(other).toHaveTextContent("Reason: a_new_code");
+    },
+  );
 
   it("shows an empty list, and the old path goes to the triggers", async () => {
     fakeApi((call) =>

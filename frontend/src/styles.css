@@ -1771,6 +1771,20 @@ fieldset .empty-state,
   overflow-wrap: break-word;
 }
 
+/* Why a trigger got no event (TASK-233). The reason can hold a long word. */
+.trigger-denied {
+  min-width: 16rem;
+  overflow-wrap: anywhere;
+}
+
+.trigger-denied > p {
+  margin: 0 0 4px;
+}
+
+.data-card .trigger-denied {
+  min-width: 0;
+}
+
 /* At phone width a link in a card is a touch target of 44 px (TASK-106). */
 @media (max-width: 720px) {
   .data-card a {

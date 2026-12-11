@@ -20,6 +20,7 @@ import {
   GARDEN,
   HEATING,
   LIGHTING,
+  MACHINE,
   NIGHT,
 } from "./agents";
 import {
@@ -876,6 +877,61 @@ export function triggersOf(params: URLSearchParams): Triggers {
       },
       last_event: null,
     },
+    // Events that the app did not deliver (TASK-233).
+    ...[HEATING, ENERGY, MACHINE].flatMap((agent_id, n) => [
+      {
+        ...base,
+        id: hexId(0xf002, n),
+        agent_id,
+        type: "event" as const,
+        deliver: "conversation" as const,
+        spec: {
+          type: "event",
+          event_type: "test_button_pressed",
+          deliver: "conversation",
+        },
+        enabled: true,
+        created_at: ago(2 * DAY),
+        updated_at: ago(2 * DAY),
+        last_run: null,
+        last_event: {
+          event_type: "test_button_pressed",
+          entity_id: null,
+          origin: "external",
+          received_at: ago(2 * HOUR),
+          outcome: "denied",
+          detail:
+            "ha_refused: unauthorized: Home Assistant does not permit a " +
+            "subscription to test_button_pressed for this user",
+          invocation_id: null,
+        },
+      },
+      {
+        ...base,
+        id: hexId(0xf003, n),
+        agent_id,
+        type: "event" as const,
+        deliver: "code" as const,
+        spec: {
+          type: "event",
+          entity_ids: ["binary_sensor.test_window"],
+          deliver: "code",
+        },
+        enabled: true,
+        created_at: ago(2 * DAY),
+        updated_at: ago(2 * DAY),
+        last_run: null,
+        last_event: {
+          event_type: "state_changed",
+          entity_id: "binary_sensor.test_window",
+          origin: "external",
+          received_at: ago(3 * HOUR),
+          outcome: "denied",
+          detail: "out_of_scope",
+          invocation_id: null,
+        },
+      },
+    ]),
   ];
   return {
     items: items.filter((s) => !agent || s.agent_id === agent),

@@ -3444,8 +3444,8 @@ option for each one:
     `state_reported` and an `event_type` that is not a text before HA sees them.
   - The scheduler logs the refusal and continues with the other triggers. The
     trigger stays in the database. Its last event has the outcome `denied` and
-    the detail `ha_refused: ...`, and the Triggers view shows the outcome. The
-    scheduler tries once more at each connect.
+    the detail `ha_refused: ...`, and the Triggers view shows the reason in
+    plain words. The scheduler tries once more at each connect.
   - The state cache and the registry stay not current until HA accepts their
     subscription. They try again with the retry of a failed load. The scope
     checks refuse each call that needs this data.

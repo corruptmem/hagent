@@ -8288,6 +8288,10 @@ TASK-160. The route `api/inspect/schedules` is gone (404).
   enabled and gets no events. The app tries again at each connect to HA. The
   answers of `self.create`, `self.update` and `self.list` then have `error`
   with the reason in the trigger.
+- When the scope of the agent does not permit an event, the outcome is
+  `denied` too. The `detail` is then the code of the scope check, for example
+  `out_of_scope`. `registry_unavailable` means that the app could not check
+  the scope, because it did not know the HA registries.
 - `runs` and `events` list the newest 50 trigger runs and events (design
   section 12). A run of a conversation delivery has the source `review`.
   Runs of the minimum wake-up from before TASK-160 have no `item_id`.
