@@ -1669,6 +1669,8 @@ export const NOTES = {
     "A review runs the wake-up note now. A compaction starts a new history epoch: the summary model replaces the history with a summary, and keeps the latest conversation messages in full. Both count against the budget of the agent.",
   embeddingReset:
     "The search of this agent type then uses keywords only. The app keeps the vectors, so you can turn it on again.",
+  embeddingCostChanged: (seen: string) =>
+    `The estimate changed after you confirmed ${seen}. Check the new amount.`,
   embeddingSends: (provider: string) =>
     `This model sends store texts, the agent history and HA entity names to ${provider}, at a cost.`,
   dimensionsInvalid: "Dimensions must be a whole number of 1 or more.",

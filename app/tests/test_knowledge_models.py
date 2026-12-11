@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import asyncio
+import time
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime
 from decimal import Decimal
@@ -18,7 +19,8 @@ from hagent_app.providers.errors import (
     ProviderHTTPError,
     ProviderResponseError,
 )
-from helpers.knowledge import MODEL, KnowledgeEnv, knowledge_env
+from helpers.jump_clock import jump_clock
+from helpers.knowledge import ANY_COST, MODEL, KnowledgeEnv, knowledge_env
 from helpers.wait import wait_until
 
 OTHER = EmbeddingModel("openrouter", "vendor/model:free", 32)
@@ -58,7 +60,9 @@ async def test_a_change_embeds_only_the_texts_of_its_type(k: KnowledgeEnv) -> No
     await k.idle()
     k.embeddings.calls.clear()
     k.embeddings.harnesses.clear()
-    status, _ = await _put(k, "code", embedding=OTHER.to_data(), confirm=True)
+    status, _ = await _put(
+        k, "code", embedding=OTHER.to_data(), confirm_estimate=ANY_COST
+    )
     assert status == 200
     await k.idle()
     assert k.embeddings.calls == [(OTHER.model, ("The roof is red.",), None)]
@@ -74,6 +78,18 @@ async def test_two_types_with_one_model_share_the_vector(k: KnowledgeEnv) -> Non
     await _file(k, "code", "The pump is green.")
     await k.idle()
     assert k.embeddings.embedded_texts().count("The pump is green.") == 1
+
+
+async def test_a_type_does_not_learn_what_the_other_type_asked(
+    k: KnowledgeEnv,
+) -> None:
+    """The time and the cost of a search would show a hit in a shared cache. So
+    the same query of the other type makes its own call (TASK-235)."""
+    await k.idle()
+    k.embeddings.calls.clear()
+    for kind in ("pipeline", "pipeline", "code"):
+        assert await k.embedder(kind).embed_query("Is the door open?")
+    assert k.embeddings.embedded_texts() == ["Is the door open?"] * 2
 
 
 async def test_two_queues_do_not_pay_for_one_text_at_the_same_time(
@@ -102,7 +118,7 @@ async def test_the_search_keeps_the_old_model_until_the_new_one_is_complete(
     sid = await _file(k, "pipeline", "The furnace is green.")
     await k.idle()
     k.embeddings.fail = True
-    await _put(k, "pipeline", embedding=OTHER.to_data(), confirm=True)
+    await _put(k, "pipeline", embedding=OTHER.to_data(), confirm_estimate=ANY_COST)
     await k.idle()
     _, body = await k.request("GET", "/api/knowledge/status?kind=pipeline")
     assert body["embedding"] == OTHER.to_data()
@@ -131,7 +147,7 @@ async def test_the_switch_deletes_a_model_that_no_type_uses(k: KnowledgeEnv) -> 
     await _file(k, "code", "The roof is red.")
     await k.idle()
     for kind, left in (("code", {MODEL.key, OTHER.key}), ("pipeline", {OTHER.key})):
-        await _put(k, kind, embedding=OTHER.to_data(), confirm=True)
+        await _put(k, kind, embedding=OTHER.to_data(), confirm_estimate=ANY_COST)
         await k.idle()
         assert await _models(k) == left
         assert k.embedder(kind).search_model == OTHER
@@ -148,7 +164,7 @@ async def test_vector_search_off_keeps_the_vectors(tmp_path: Path) -> None:
         await k.idle()
         assert (await _put(k, "pipeline", embedding=None))[0] == 200
         # The queue of the other type prunes. It must not delete them.
-        await _put(k, "code", embedding=OTHER.to_data(), confirm=True)
+        await _put(k, "code", embedding=OTHER.to_data(), confirm_estimate=ANY_COST)
         await k.idle()
         assert MODEL.key in await _models(k)
     async with knowledge_env(tmp_path) as k:
@@ -274,7 +290,7 @@ async def test_an_agent_with_no_budget_does_not_stop_the_change(
     await k.rows("UPDATE search_passages SET charge_agent_id = ?", agent.id)
     await k.idle()
     k.embeddings.over_budget = {agent.id}
-    await _put(k, "pipeline", embedding=OTHER.to_data(), confirm=True)
+    await _put(k, "pipeline", embedding=OTHER.to_data(), confirm_estimate=ANY_COST)
     await k.idle()
     assert k.embedder().search_model == OTHER
     await k.service.put_file(sid, "b.md", "The furnace is green.", None)
@@ -315,7 +331,7 @@ async def test_an_error_of_the_new_model_does_not_change_the_search_mode(
         return await embed(provider, model, *a, **kw)
 
     monkeypatch.setattr(k.embeddings, "embed", only_the_old_model)
-    await _put(k, "pipeline", embedding=OTHER.to_data(), confirm=True)
+    await _put(k, "pipeline", embedding=OTHER.to_data(), confirm_estimate=ANY_COST)
     await k.idle()
     _, body = await k.request("GET", "/api/knowledge/status?kind=pipeline")
     result = await k.service.search_stores([sid], "boiler", 5, kind="pipeline")
@@ -341,7 +357,7 @@ async def test_off_in_a_change_keeps_the_paid_vectors(tmp_path: Path) -> None:
             sid,
         )
         k.embeddings.fail = True
-        await _put(k, "pipeline", embedding=OTHER.to_data(), confirm=True)
+        await _put(k, "pipeline", embedding=OTHER.to_data(), confirm_estimate=ANY_COST)
         await k.idle()
         assert (await _put(k, "pipeline", embedding=None))[0] == 200
         k.embeddings.fail = False
@@ -353,10 +369,10 @@ async def test_off_in_a_change_keeps_the_paid_vectors(tmp_path: Path) -> None:
         await _file(k, "code", "The wall is grey.", name="wall")
         await k.idle()
         assert await _models(k) == {MODEL.key, OTHER.key}
-        await _put(k, "code", embedding=third.to_data(), confirm=True)
+        await _put(k, "code", embedding=third.to_data(), confirm_estimate=ANY_COST)
         await k.idle()
         assert await _models(k) == {MODEL.key, OTHER.key, third.key}
-        await _put(k, "pipeline", embedding=third.to_data(), confirm=True)
+        await _put(k, "pipeline", embedding=third.to_data(), confirm_estimate=ANY_COST)
         await k.idle()
         assert await _models(k) == {third.key}
 
@@ -516,7 +532,9 @@ async def test_the_status_and_the_search_have_the_same_mode(
         if change == "off":
             await _put(k, "pipeline", embedding=None)
         elif change:
-            await _put(k, "pipeline", embedding=OTHER.to_data(), confirm=True)
+            await _put(
+                k, "pipeline", embedding=OTHER.to_data(), confirm_estimate=ANY_COST
+            )
         await k.idle()
         assert await _modes(k, sid, search=search) == mode
 
@@ -569,7 +587,7 @@ async def test_the_old_vectors_stay_while_an_agent_has_no_budget(
         await k.set_model(None, "code")
         agent = await _spent_agent(k, "The roof is red.")
         k.embeddings.over_budget = {agent}
-        await _put(k, "pipeline", embedding=OTHER.to_data(), confirm=True)
+        await _put(k, "pipeline", embedding=OTHER.to_data(), confirm_estimate=ANY_COST)
         await k.idle()
         assert k.embedder().search_model == OTHER
         assert k.embedder()._kept == {MODEL.key, OTHER.key}
@@ -584,7 +602,7 @@ async def test_the_old_vectors_stay_while_an_agent_has_no_budget(
         assert status == 200
         await k.idle()
         assert (k.embedder().search_model, k.embeddings.calls) == (MODEL, [])
-        await _put(k, "pipeline", embedding=OTHER.to_data(), confirm=True)
+        await _put(k, "pipeline", embedding=OTHER.to_data(), confirm_estimate=ANY_COST)
         await k.idle()
         k.embeddings.over_budget = set()
         await wait_until(lambda: k.embedder()._kept == {OTHER.key})
@@ -597,7 +615,7 @@ async def test_a_short_refusal_does_not_complete_the_change(k: KnowledgeEnv) -> 
     model until the turn ends (F3)."""
     agent = await _spent_agent(k, "The roof is red.")
     k.embeddings.reserved = {agent}
-    await _put(k, "pipeline", embedding=OTHER.to_data(), confirm=True)
+    await _put(k, "pipeline", embedding=OTHER.to_data(), confirm_estimate=ANY_COST)
     await k.idle()
     assert k.embedder().search_model == MODEL
     _, body = await k.request("GET", "/api/knowledge/status?kind=pipeline")
@@ -606,7 +624,74 @@ async def test_a_short_refusal_does_not_complete_the_change(k: KnowledgeEnv) -> 
     await wait_until(lambda: k.embedder().search_model == OTHER)
 
 
+async def test_a_text_that_the_type_refuses_does_not_stop_the_other_payers(
+    k: KnowledgeEnv,
+) -> None:
+    """The batch of one payer is too large for the rest of the budget of the
+    type. The texts of the others still fit (N1)."""
+    refused = await _spent_agent(k, "The roof is red.")
+    other = await k.agent("Other")
+    await _file(k, "pipeline", "The door is blue.", name="other")
+    await k.rows(
+        "UPDATE search_passages SET charge_agent_id = ? WHERE text = ?",
+        other.id,
+        "The door is blue.",
+    )
+    await _file(k, "pipeline", "The pump is green.", name="document")
+    await k.idle()
+    for payer, waiting in (
+        (refused, "The roof is red."),
+        (None, "The pump is green."),
+    ):
+        await k.set_model(MODEL, "pipeline")
+        await wait_until(lambda: k.embedder().search_model == MODEL)
+        await k.idle()
+        k.embeddings.calls.clear()
+        k.embeddings.type_refuses = {payer}
+        await _put(k, "pipeline", embedding=OTHER.to_data(), confirm_estimate=ANY_COST)
+        await wait_until(
+            lambda: (
+                {"The roof is red.", "The door is blue.", "The pump is green."}
+                - set(k.embeddings.embedded_texts())
+                == {waiting}  # noqa: B023 - the wait ends in this round
+            )
+        )
+        await k.idle()
+        # The refusal is an error of the type, and the change is not complete.
+        assert k.embedder().last_error == "the type budget is spent"
+        assert k.embedder().search_model == MODEL
+        k.embeddings.type_refuses = set()
+        await wait_until(lambda: k.embedder().search_model == OTHER)
+        assert k.embedder().last_error is None
+
+
+async def test_a_refusal_of_the_type_waits_for_the_next_try(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The queue asks one time for each payer, then it waits (N1)."""
+    options = {"embed_retry_seconds": 60.0}
+    async with knowledge_env(tmp_path, model=MODEL, options=options) as k:
+        agent = await _spent_agent(k, "The roof is red.")
+        k.embedder()._clock = lambda: datetime(2026, 12, 10, 12, tzinfo=UTC)
+        with jump_clock(monkeypatch):
+            start = time.monotonic()
+            k.embeddings.type_refuses = {agent, None}
+            await _put(
+                k, "pipeline", embedding=OTHER.to_data(), confirm_estimate=ANY_COST
+            )
+            await asyncio.sleep(600)
+            tries = k.embeddings.refusals.count(agent)
+            assert 2 <= tries <= (time.monotonic() - start) / 60 + 1
+            assert k.embeddings.refusals.count(None) <= tries + 1
+
+
 # ------------------------------------------------------------ the estimate
+
+
+def _seen(refusal: Any) -> dict[str, Any]:
+    """The confirmation of the estimate in a refusal, as the UI sends it."""
+    details = refusal["error"]["details"]
+    return {"texts": details["texts"], "cost_usd": details["cost_usd"]}
 
 
 async def test_a_change_needs_a_confirmed_estimate(k: KnowledgeEnv) -> None:
@@ -642,6 +727,101 @@ async def test_a_change_needs_a_confirmed_estimate(k: KnowledgeEnv) -> None:
     await k.idle()
     assert k.embedder().model == MODEL
     assert k.embeddings.calls == []
+
+
+async def test_a_higher_cost_needs_a_new_confirmation(k: KnowledgeEnv) -> None:
+    """The confirmation is for the amount that the operator saw (TASK-235)."""
+    sid = await _file(k, "pipeline", "The pump is green.")
+    await k.set_model(OTHER, "code")
+    await k.idle()
+    change: tuple[str, str, dict[str, Any]] = (
+        "PUT",
+        SETTINGS + "pipeline",
+        {"embedding": OTHER.to_data()},
+    )
+    # OTHER has each text of the store move below, so it uses a third model.
+    third = EmbeddingModel("openai", "third", 32)
+    move: tuple[str, str, dict[str, Any]] = (
+        "PATCH",
+        f"/api/knowledge/stores/{sid}",
+        {"agent_kind": "code"},
+    )
+    for n, (method, path, body) in enumerate((change, move)):
+        if n:
+            await k.set_model(third, "code")
+            await k.idle()
+        _, first = await k.request(method, path, body)
+        seen = _seen(first)
+        # A text arrives while the dialog is open.
+        await k.service.put_file(sid, f"new{n}.md", f"The roof {n} is red.", None)
+        await k.idle()
+        k.embeddings.calls.clear()
+        status, second = await k.request(
+            method, path, {**body, "confirm_estimate": seen}
+        )
+        assert (status, second["error"]["code"]) == (409, "reindex_confirm_required")
+        assert "higher than the confirmed one" in second["error"]["message"]
+        new = _seen(second)
+        assert new["cost_usd"] > seen["cost_usd"]
+        await k.idle()
+        assert k.embeddings.calls == []
+        # The text goes again: a lower cost needs no new question.
+        await k.service.delete_user_item(sid, f"new{n}.md", None)
+        status, _ = await k.request(method, path, {**body, "confirm_estimate": new})
+        assert status == 200
+        await k.idle()
+
+
+async def test_an_equal_cost_is_confirmed(k: KnowledgeEnv) -> None:
+    await _file(k, "pipeline", "The pump is green.")
+    await k.idle()
+    _, body = await _put(k, "pipeline", embedding=OTHER.to_data())
+    seen = _seen(body)
+    status, _ = await _put(
+        k, "pipeline", embedding=OTHER.to_data(), confirm_estimate=seen
+    )
+    assert status == 200
+
+
+async def test_an_old_client_gets_a_clear_answer(k: KnowledgeEnv) -> None:
+    """Only ``confirm: true`` names no amount. The old UI shows this error; with
+    the code of the question, it would ask the same question again."""
+    await _file(k, "pipeline", "The pump is green.")
+    await k.idle()
+    k.embeddings.calls.clear()
+    status, body = await _put(k, "pipeline", embedding=OTHER.to_data(), confirm=True)
+    assert (status, body["error"]["code"]) == (400, "confirm_estimate_required")
+    assert "confirm_estimate" in body["error"]["message"]
+    assert body["error"]["details"]["texts"] == 1
+    await k.idle()
+    assert (k.embedder().model, k.embeddings.calls) == (MODEL, [])
+    # A change that costs nothing needs no confirmation.
+    assert (await _put(k, "pipeline", embedding=None, confirm=True))[0] == 200
+
+
+@pytest.mark.parametrize(
+    "seen",
+    [
+        True,
+        {},
+        {"texts": 1},
+        {"cost_usd": 1},
+        {"texts": -1, "cost_usd": 1},
+        {"texts": 1, "cost_usd": -1},
+        {"texts": 1, "cost_usd": True},
+        {"texts": 1, "cost_usd": "1"},
+        {"texts": 1, "cost_usd": 10**400},
+        {"texts": 1, "cost_usd": float("inf")},
+        {"texts": 1, "cost_usd": float("nan")},
+    ],
+)
+async def test_a_bad_confirmation_is_refused(k: KnowledgeEnv, seen: Any) -> None:
+    await _file(k, "pipeline", "The pump is green.")
+    status, _ = await _put(
+        k, "pipeline", embedding=OTHER.to_data(), confirm_estimate=seen
+    )
+    assert status == 400
+    assert k.embedder().model == MODEL
 
 
 async def test_the_estimate_names_what_each_agent_pays(k: KnowledgeEnv) -> None:
@@ -692,7 +872,7 @@ async def test_the_estimate_names_an_agent_that_cannot_pay(
 async def test_a_model_that_the_app_cannot_use_is_refused(k: KnowledgeEnv) -> None:
     await _file(k, "pipeline", "The pump is green.")
     k.costs.keys = {"openai"}
-    body = {"embedding": OTHER.to_data(), "confirm": True}
+    body = {"embedding": OTHER.to_data(), "confirm_estimate": ANY_COST}
     status, error = await _put(k, "pipeline", **body)
     assert (status, error["error"]["code"]) == (422, "no_api_key")
     k.costs.keys.add("openrouter")
@@ -704,6 +884,14 @@ async def test_a_model_that_the_app_cannot_use_is_refused(k: KnowledgeEnv) -> No
     k.costs.reserve = True
     status, error = await _put(k, "pipeline", embedding=OTHER.to_data())
     assert status == 409 and error["error"]["details"]["cost_usd"] is None
+    # The operator confirms the number of texts: the price has no amount.
+    seen = {"texts": error["error"]["details"]["texts"], "cost_usd": None}
+    for wrong in ({**seen, "texts": 0}, ANY_COST):
+        status, error = await _put(
+            k, "pipeline", embedding=OTHER.to_data(), confirm_estimate=wrong
+        )
+        assert (status, error["error"]["code"]) == (409, "reindex_confirm_required")
+    body["confirm_estimate"] = seen
     assert (await _put(k, "pipeline", **body))[0] == 200
 
 
@@ -722,7 +910,7 @@ async def test_a_store_move_needs_a_confirmed_estimate(k: KnowledgeEnv) -> None:
     assert body["error"]["details"]["texts"] == 1
     k.embeddings.calls.clear()
     status, body = await k.request(
-        "PATCH", path, {"agent_kind": "code", "confirm": True}
+        "PATCH", path, {"agent_kind": "code", "confirm_estimate": ANY_COST}
     )
     assert (status, body["agent_kind"]) == (200, "code")
     await wait_until(lambda: k.embeddings.calls != [])
@@ -748,10 +936,10 @@ async def test_one_request_moves_and_changes_a_store(k: KnowledgeEnv) -> None:
     path = f"/api/knowledge/stores/{sid}"
     before = await k.service.store(sid)
     for body, code in (
-        ({"name": "taken", "confirm": True}, "name_conflict"),
+        ({"name": "taken", "confirm_estimate": ANY_COST}, "name_conflict"),
         ({"name": "taken"}, "name_conflict"),
         # The old name is in use in the other type.
-        ({"description": "x", "confirm": True}, "name_conflict"),
+        ({"description": "x", "confirm_estimate": ANY_COST}, "name_conflict"),
         ({"name": "free", "size_limit": 1000}, "reindex_confirm_required"),
     ):
         status, error = await k.request("PATCH", path, {"agent_kind": "code", **body})
@@ -766,7 +954,7 @@ async def test_one_request_moves_and_changes_a_store(k: KnowledgeEnv) -> None:
             "name": "free",
             "description": "x",
             "size_limit": 2000,
-            "confirm": True,
+            "confirm_estimate": ANY_COST,
         },
     )
     assert status == 200

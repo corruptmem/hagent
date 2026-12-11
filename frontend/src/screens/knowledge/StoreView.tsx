@@ -14,9 +14,14 @@ import {
   storeQuery,
   storesQuery,
 } from "../../api/queries";
-import type { Store, StoreFolderEntry, StoreFolderSort } from "../../api/types";
+import type {
+  ConfirmedEstimate,
+  Store,
+  StoreFolderEntry,
+  StoreFolderSort,
+} from "../../api/types";
 import { EstimateDialog } from "../../components/EmbeddingEstimate";
-import { estimateOf } from "../../components/estimate";
+import { confirmedOf, estimateOf } from "../../components/estimate";
 import { useStoreHarnesses } from "../../harnesses/descriptors";
 import { ErrorMessage } from "../../components/ErrorMessage";
 import { Explain } from "../../components/Explain";
@@ -158,11 +163,14 @@ function StoreSettings({ store }: { store: Store }) {
 
   const save = useMutation({
     // One request, so that a refusal saves nothing.
-    mutationFn: (confirmed: boolean) =>
+    mutationFn: (confirmed: ConfirmedEstimate | null) =>
       api.updateStore(store.id, {
         ...changes,
         ...(kind !== null && kind !== store.agent_kind
-          ? { agent_kind: kind, confirm: confirmed }
+          ? {
+              agent_kind: kind,
+              ...(confirmed ? { confirm_estimate: confirmed } : {}),
+            }
           : {}),
       }),
     onSuccess: async (updated) => {
@@ -187,7 +195,7 @@ function StoreSettings({ store }: { store: Store }) {
       aria-label="Store settings"
       onSubmit={(e) => {
         e.preventDefault();
-        save.mutate(false);
+        save.mutate(null);
       }}
     >
       <div className="row">
@@ -272,11 +280,12 @@ function StoreSettings({ store }: { store: Store }) {
       {estimate ? (
         <EstimateDialog
           estimate={estimate}
+          confirmed={save.variables ?? null}
           onClose={() => {
             save.reset();
           }}
           onConfirm={() => {
-            save.mutate(true);
+            save.mutate(confirmedOf(estimate));
           }}
         />
       ) : null}

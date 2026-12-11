@@ -1,8 +1,17 @@
 import { useQuery } from "@tanstack/react-query";
 import { agentsQuery } from "../api/queries";
-import type { EmbeddingEstimate, SkippedTexts } from "../api/types";
+import type {
+  ConfirmedEstimate,
+  EmbeddingEstimate,
+  SkippedTexts,
+} from "../api/types";
+import { NOTES } from "../help";
 import { usd } from "./budget";
 import { Dialog } from "./ui";
+
+function textCount(texts: number): string {
+  return `${texts.toLocaleString()} ${texts === 1 ? "text" : "texts"}`;
+}
 
 /** The agents with no budget for the vectors of their texts. */
 export function AgentsWithoutBudget({ agents }: { agents: SkippedTexts[] }) {
@@ -10,7 +19,7 @@ export function AgentsWithoutBudget({ agents }: { agents: SkippedTexts[] }) {
   if (agents.length === 0) return null;
   const names = agents.map(({ agent_id, texts }) => {
     const name = all.data?.find((a) => a.id === agent_id)?.name;
-    return `${name ?? agent_id} (${texts.toLocaleString()} ${texts === 1 ? "text" : "texts"})`;
+    return `${name ?? agent_id} (${textCount(texts)})`;
   });
   return (
     <p className="warning-box" role="note">
@@ -20,13 +29,16 @@ export function AgentsWithoutBudget({ agents }: { agents: SkippedTexts[] }) {
   );
 }
 
-/** The cost of the vectors of a change, with a confirmation. */
+/** The cost of the vectors of a change, with a confirmation. `confirmed` is
+ * the lower amount that the operator confirmed before, if any. */
 export function EstimateDialog({
   estimate,
+  confirmed,
   onConfirm,
   onClose,
 }: {
   estimate: EmbeddingEstimate;
+  confirmed: ConfirmedEstimate | null;
   onConfirm: () => void;
   onClose: () => void;
 }) {
@@ -62,6 +74,13 @@ export function EstimateDialog({
         </>
       }
     >
+      {confirmed ? (
+        <p className="warning-box" role="note">
+          {NOTES.embeddingCostChanged(
+            `${confirmed.cost_usd === null ? "an unknown cost" : usd(confirmed.cost_usd)} for ${textCount(confirmed.texts)}`,
+          )}
+        </p>
+      ) : null}
       <p>
         {estimate.embedding.model} needs a new vector of each text. The search
         keeps working until they are ready.

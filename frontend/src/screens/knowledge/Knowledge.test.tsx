@@ -374,8 +374,8 @@ describe("store view", () => {
     const api = knowledgeApi((call) => {
       if (call.path !== BASE) return undefined;
       if (call.method === "GET") return ok(makeStore({ attached: [] }));
-      const body = call.body as { confirm?: boolean };
-      return body.confirm === false
+      const body = call.body as { confirm_estimate?: unknown };
+      return body.confirm_estimate === undefined
         ? {
             status: 409,
             body: {
@@ -414,15 +414,17 @@ describe("store view", () => {
     expect(dialog).toHaveTextContent("$0.50");
     expect(within(dialog).queryByRole("note")).toBeNull();
     // Nothing is saved before the confirmation, not even the name.
-    expect(patches()).toEqual([
-      { name: "heating2", agent_kind: "code", confirm: false },
-    ]);
+    expect(patches()).toEqual([{ name: "heating2", agent_kind: "code" }]);
     await userEvent.click(
       within(dialog).getByRole("button", { name: "Make the vectors" }),
     );
     await waitFor(() => {
       expect(patches().slice(1)).toEqual([
-        { name: "heating2", agent_kind: "code", confirm: true },
+        {
+          name: "heating2",
+          agent_kind: "code",
+          confirm_estimate: { texts: 12, cost_usd: 0.5 },
+        },
       ]);
     });
   });

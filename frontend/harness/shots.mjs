@@ -113,6 +113,20 @@ const SCREENS = [
       await page.getByRole("dialog").waitFor();
     },
   ],
+  // The fake API refuses each confirmation, as after a higher cost (TASK-235).
+  [
+    "settings-code-knowledge-estimate-changed",
+    "settings/code/knowledge",
+    async (page) => {
+      await page
+        .getByLabel("Embedding model")
+        .last()
+        .fill("text-embedding-3-large");
+      await page.getByRole("button", { name: /^Save\W+Knowledge/ }).click();
+      await page.getByRole("button", { name: "Make the vectors" }).click();
+      await page.getByText("The estimate changed").waitFor();
+    },
+  ],
   [
     "settings-code-job-edit",
     "settings/code/models",

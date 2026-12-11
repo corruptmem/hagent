@@ -54,6 +54,19 @@ rest of the drain and continues with the other passages. It lists the
 skipped agents in ``budget_skipped`` and tries them again after the retry
 time. So one agent that spent its budget does not stop the vectors of other
 agents, documents and the entity catalogue.
+
+The budget of the type can refuse a batch too. A batch of another payer can be
+smaller and still fit, so the drain skips only the texts of this payer
+(TASK-235). It does not ask again for a refused payer. Then it ends with the
+error of the first refusal: the queue waits for the retry time, and a change of
+the model does not complete. A refusal of the queue stores no budget hold
+(``providers/meter.py``), so it never stops the turns of the agents.
+
+Each type has its own cache of query vectors, also when two types use one
+model. A shared cache would save the cost of an equal query. But a hit makes no
+request to the provider. So an agent could measure the time of its search and
+find out that the other type asked the same. A hit also adds no call record and
+no cost (TASK-235).
 """
 
 from __future__ import annotations
@@ -477,12 +490,12 @@ class Embedder:
         self.wake()
 
     def _batch_reader(
-        self, key: str, skip: set[str]
+        self, key: str, skip: set[str | None]
     ) -> Callable[
         [sqlite3.Connection], tuple[str | None, list[tuple[str, str]]] | None
     ]:
         size = self._batch_size
-        skipped = sorted(skip)
+        skipped = tuple(skip)
 
         def read(
             conn: sqlite3.Connection,
@@ -495,10 +508,14 @@ class Embedder:
         """Embed batches until no passage waits. Then delete stale vectors.
 
         Return the agents whose budget refused their batch, and the agents
-        whose batch did not fit only because of open reservations.
+        whose batch did not fit only because of open reservations. Raise the
+        first refusal of the budget of the type, after the batches of the
+        other payers.
         """
         skip: set[str] = set()
         reserved: set[str] = set()
+        # The payers whose batch the budget of the type refused.
+        refused: dict[str | None, BudgetExceededError] = {}
         model = self._model
         if model is None or not self._index.vectors_loaded:
             return skip, reserved
@@ -512,7 +529,9 @@ class Embedder:
                 # drain takes it. The old queue must cost nothing more.
                 return skip, reserved
             async with self._locks.setdefault(key, asyncio.Lock()):
-                batch = await self._db.run(self._batch_reader(key, skip | reserved))
+                batch = await self._db.run(
+                    self._batch_reader(key, {*skip, *reserved, *refused})
+                )
                 if not batch:
                     break
                 charge, items = batch
@@ -527,7 +546,8 @@ class Embedder:
                     )
                 except BudgetExceededError as err:
                     if charge is None or err.scope != "agent":
-                        raise
+                        refused[charge] = err
+                        continue
                     _LOG.info("agent %s is over budget; skip its embeddings", charge)
                     (reserved if err.reserved else skip).add(charge)
                     continue
@@ -540,6 +560,9 @@ class Embedder:
                 self._paid = False
             self.embedded_texts += len(rows)
             self._batch_worked(key)
+        if refused:
+            self.budget_skipped = tuple(sorted(skip))
+            raise next(iter(refused.values()))
         if self._model == model:
             await self._finish(model, skip, reserved)
         return skip, reserved
@@ -607,16 +630,20 @@ def _writer(
 
 
 def _next_batch(
-    conn: sqlite3.Connection, kind: str, key: str, size: int, skip: Sequence[str] = ()
+    conn: sqlite3.Connection,
+    kind: str,
+    key: str,
+    size: int,
+    skip: Sequence[str | None] = (),
 ) -> tuple[str | None, list[tuple[str, str]]] | None:
     """The next batch: hashes with no vector, all with the same payer.
 
-    Hashes that an agent in ``skip`` pays are left out.
+    Hashes that a payer in ``skip`` pays are left out. ``None`` is the type.
     """
     rows = conn.execute(
         f"SELECT p.content_hash, MIN(p.text), MIN({_PAYER}) AS payer "  # noqa: S608 - fixed SQL
-        f"{_PASSAGES} GROUP BY p.content_hash HAVING payer IS NULL "
-        "OR payer NOT IN (SELECT value FROM json_each(:skip)) "
+        f"{_PASSAGES} GROUP BY p.content_hash HAVING NOT EXISTS "
+        "(SELECT 1 FROM json_each(:skip) WHERE value IS payer) "
         "ORDER BY MIN(p.id) LIMIT :rows",
         {"kind": kind, "model": key, "skip": json.dumps(list(skip)), "rows": size * 4},
     ).fetchall()

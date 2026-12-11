@@ -12,7 +12,9 @@ and these rows in ``knowledge_settings``:
 
 Only the operator changes a model. A change can cost money, because each text
 of the type needs a vector of the new model. So the app first gives an
-estimate, and saves the change only with a confirmation.
+estimate, and saves the change only with a confirmation. The confirmation names
+the estimate that the operator saw (``SeenEstimate``): a higher cost needs a
+new confirmation (TASK-235).
 """
 
 from __future__ import annotations
@@ -21,7 +23,8 @@ import asyncio
 import json
 import logging
 import sqlite3
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass
 from decimal import Decimal
 from typing import Any, Protocol
 
@@ -43,6 +46,29 @@ from hagent_app.providers.errors import PriceUnknownError
 from hagent_app.storage import Database, transaction
 
 _LOG = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True, slots=True)
+class SeenEstimate:
+    """The estimate that the operator saw and confirmed. ``cost_usd`` is
+    ``None`` when the price was unknown."""
+
+    texts: int
+    cost_usd: float | None
+
+    def covers(self, estimate: Mapping[str, Any]) -> bool:
+        """True when ``estimate`` costs no more than this one. With an unknown
+        price, the number of texts is the amount. A price that the operator did
+        not see is not covered."""
+        cost = estimate["cost_usd"]
+        if self.cost_usd is None or cost is None:
+            return self.cost_usd is cost and estimate["texts"] <= self.texts
+        return bool(cost <= self.cost_usd)
+
+
+# What a request confirms: an estimate, nothing (``False``), or a cost with no
+# amount (``True``, from a client of before TASK-235).
+type Confirm = SeenEstimate | bool
 
 
 class EmbeddingCosts(Protocol):
@@ -208,11 +234,11 @@ class TypeModels:
         self.embedders[kind].set_model(model)
 
     async def change(
-        self, kind: str, model: EmbeddingModel | None, *, confirm: bool
+        self, kind: str, model: EmbeddingModel | None, *, confirm: Confirm
     ) -> None:
         """Change the model of a type for the operator. Raise ``ApiError``
         409 ``reindex_confirm_required`` with the estimate when texts need a
-        vector and ``confirm`` is false."""
+        vector and ``confirm`` does not cover the cost."""
         if model is not None and model != self.embedders[kind].model:
             _require_confirm(await self.estimate(kind, model), confirm)
         await self.select(kind, model)
@@ -224,7 +250,9 @@ class TypeModels:
         missing = await self.embedders[kind].missing(model)
         return await self._estimate(kind, model, missing)
 
-    async def confirm_store(self, store_id: str, kind: str, *, confirm: bool) -> None:
+    async def confirm_store(
+        self, store_id: str, kind: str, *, confirm: Confirm
+    ) -> None:
         """Check the move of a store to the type ``kind``: its texts with no
         vector of the model of that type have a cost, as in ``change``."""
         embedder = self.embedders[kind]
@@ -284,14 +312,29 @@ class TypeModels:
         }
 
 
-def _require_confirm(estimate: dict[str, Any], confirm: bool) -> None:
-    if estimate["texts"] and not confirm:
+def _require_confirm(estimate: dict[str, Any], confirm: Confirm) -> None:
+    if not estimate["texts"]:
+        return
+    if confirm is True:
+        # Another code than the question below: an old client would ask the
+        # same question again and again.
         raise ApiError(
-            409,
-            "reindex_confirm_required",
-            f"{estimate['texts']} texts need a new vector; confirm the cost",
+            400,
+            "confirm_estimate_required",
+            "confirm: true does not name the cost that you saw. Reload the page, "
+            "or send confirm_estimate with the texts and the cost_usd of the "
+            "estimate",
             estimate,
         )
+    message = f"{estimate['texts']} texts need a new vector; confirm the cost"
+    if isinstance(confirm, SeenEstimate):
+        if confirm.covers(estimate):
+            return
+        message = (
+            f"the cost is higher than the confirmed one: {estimate['texts']} texts "
+            "need a new vector; confirm the new cost"
+        )
+    raise ApiError(409, "reindex_confirm_required", message, estimate)
 
 
 def _take_removed_budget(

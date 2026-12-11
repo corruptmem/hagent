@@ -32,7 +32,7 @@ from hagent_app.knowledge.history import HistoryIndex
 from hagent_app.knowledge.index import SearchIndex
 from hagent_app.knowledge.prune import StorePrune
 from hagent_app.knowledge.service import KnowledgeService
-from hagent_app.knowledge.type_models import EmbeddingCosts, TypeModels
+from hagent_app.knowledge.type_models import Confirm, EmbeddingCosts, TypeModels
 from hagent_app.knowledge.type_stores import AgentTypeStores
 from hagent_app.providers.config import ProvidersConfig
 from hagent_app.providers.embeddings import EmbeddingClient
@@ -199,7 +199,7 @@ class KnowledgeComponent:
         return self.models
 
     async def set_embedding_model(
-        self, kind: str, model: EmbeddingModel | None, *, confirm: bool
+        self, kind: str, model: EmbeddingModel | None, *, confirm: Confirm
     ) -> None:
         """Change the embedding model of an agent type (``TypeModels.change``)."""
         await self.type_models().change(kind, model, confirm=confirm)
@@ -211,7 +211,7 @@ class KnowledgeComponent:
         store_id: str,
         *,
         kind: str | None,
-        confirm: bool,
+        confirm: Confirm,
         name: str | None,
         description: str | None,
         size_limit: int | None,

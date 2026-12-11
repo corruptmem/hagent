@@ -1038,6 +1038,9 @@ export interface EmbeddingEstimate {
   budget_left_usd: number;
 }
 
+/** The amount of an estimate that the operator saw and confirmed. */
+export type ConfirmedEstimate = Pick<EmbeddingEstimate, "texts" | "cost_usd">;
+
 /** Texts that wait for the budget of an agent. */
 export interface SkippedTexts {
   agent_id: string;

@@ -5814,8 +5814,9 @@ not depend on case), 422 `invalid_name`, 422 `invalid_size_limit`.
   a live agent attaches the store, or while the store is the private store of
   a live agent. When texts of the store have no vector of the embedding model
   of the new type, it fails with 409 `reindex_confirm_required` until
-  `"confirm": true` is in the body. `details` is then the estimate (see
-  "Embedding model of an agent type"). The app checks the other fields first.
+  `confirm_estimate` is in the body and covers the cost. `details` is then the
+  estimate (see "Embedding model of an agent type"). The app checks the other
+  fields first.
 - `DELETE api/knowledge/stores/{store_id}` deletes the store, its items,
   their history and their index entries. It returns
   `{"deleted": "<store ID>"}`. It fails with 409 `store_in_use` while a
@@ -6564,14 +6565,29 @@ and a `manage` tool cannot start a paid index.
   returns what a change to that model costs. `dimensions` is optional.
 - `PUT api/knowledge/settings/{kind}` with
   `{"embedding": {"provider": "openai", "model": "text-embedding-3-small",
-  "dimensions": 512}, "confirm": true}` selects the model. `provider` is
+  "dimensions": 512}, "confirm_estimate": {"texts": 1840, "cost_usd": 0.0536}}`
+  selects the model. `provider` is
   `openai` or `openrouter`. `dimensions` is optional. Send
   `{"embedding": null}` to turn vector search off: the app keeps the
   vectors of each model that you chose since the last complete index. It
   deletes them when each text has a vector of another model. When texts need a vector of the new model, the route fails with
-  409 `reindex_confirm_required` until `confirm` is true. `details` is then
-  the estimate. Embedding sends text to the provider: the UI must state this
+  409 `reindex_confirm_required` until `confirm_estimate` covers the cost.
+  `details` is then the estimate. Embedding sends text to the provider: the UI must state this
   when the user selects a model (design section 13.3).
+
+`confirm_estimate` names the amount that the operator saw (TASK-235). Send
+`texts` and `cost_usd` of the estimate with no change. Do not round the cost.
+
+- The app makes a new estimate for each request. When its `cost_usd` is higher
+  than the confirmed one, the route fails again with 409
+  `reindex_confirm_required` and the new estimate. An equal or lower cost needs
+  no new confirmation.
+- When both costs are `null`, the app compares `texts` in the same way. When
+  only one of them is `null`, the app asks again.
+- A change that needs no vector needs no confirmation.
+- The old field `confirm` names no amount. When texts need a vector,
+  `"confirm": true` without `confirm_estimate` fails with 400
+  `confirm_estimate_required`.
 
 The estimate:
 
@@ -6602,7 +6618,8 @@ The estimate:
 
 | Status | Code | Reason |
 |---|---|---|
-| 409 | `reindex_confirm_required` | Texts need a vector, and `confirm` is not true. |
+| 400 | `confirm_estimate_required` | Texts need a vector, and the request has only `confirm: true`. |
+| 409 | `reindex_confirm_required` | Texts need a vector, and `confirm_estimate` is not in the body or names a lower cost. |
 | 422 | `no_api_key` | The provider has no API key. |
 | 422 | `price_unknown` | No price is known, and the option `unknown_price_reserve_usd` is not set. |
 

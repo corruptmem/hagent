@@ -422,8 +422,10 @@ The pages of an agent type (TASK-231.5):
   (`GET api/knowledge/status?kind=<kind>`). Each agent type has its own
   model. When new vectors cost money, the app refuses the change with an
   estimate, and `EstimateDialog` (`src/components/EmbeddingEstimate.tsx`)
-  asks for a confirmation. The settings of a store use the same dialog for
-  a change of its agent type.
+  asks for a confirmation. The request then names the exact `texts` and
+  `cost_usd` of the estimate (`confirmedOf`). When the cost went up, the app
+  refuses again, and the dialog shows the new amount with a note. The settings
+  of a store use the same dialog for a change of its agent type.
 
 An API key shows in masked form with its source. Replace opens an empty
 input. Remove shows only for a key that the settings hold, and it asks for

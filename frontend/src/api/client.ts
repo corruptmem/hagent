@@ -20,6 +20,7 @@ import type {
   ChatTimelinePage,
   CodeTurnState,
   CompactResult,
+  ConfirmedEstimate,
   EpochTrace,
   AuditEntry,
   Backtest,
@@ -207,10 +208,11 @@ export interface StoreChange {
   name?: string;
   description?: string;
   size_limit?: number;
-  /** Another agent type for the store. Without `confirm`, a change that
-   * costs money fails with `reindex_confirm_required` and the estimate. */
+  /** Another agent type for the store. A change that costs more than
+   * `confirm_estimate` fails with `reindex_confirm_required` and the
+   * estimate. */
   agent_kind?: AgentKind;
-  confirm?: boolean;
+  confirm_estimate?: ConfirmedEstimate;
 }
 
 export const api = {
@@ -488,17 +490,17 @@ export const api = {
       "GET",
       `api/knowledge/settings/${encodeURIComponent(kind)}`,
     ),
-  /** Choose the embedding model of an agent type. Without `confirm`, a
-   * change that costs money fails with `reindex_confirm_required` and the estimate. */
+  /** Choose the embedding model of an agent type. A change that costs more
+   * than `confirmed` fails with `reindex_confirm_required` and the estimate. */
   setEmbedding: (
     kind: string,
     embedding: EmbeddingModel | null,
-    confirm = false,
+    confirmed: ConfirmedEstimate | null = null,
   ) =>
     request<{ embedding: EmbeddingModel | null }>(
       "PUT",
       `api/knowledge/settings/${encodeURIComponent(kind)}`,
-      { embedding, confirm },
+      { embedding, ...(confirmed ? { confirm_estimate: confirmed } : {}) },
     ),
 
   // Settings
