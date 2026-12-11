@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-10 02:50'
-updated_date: '2026-12-11 09:01'
+updated_date: '2026-12-11 11:16'
 labels:
   - machine
   - frontend
@@ -43,4 +43,6 @@ Build the /status panel: the machine state and uptime with Stop, Start and Resta
 
 <!-- SECTION:NOTES:BEGIN -->
 2026-12-11: Built the /status panel and the routes state, states and logs. A stop by the operator holds the machine: it stays off after a restart of the app, and the inbox items wait. The board items 'Background work' and the task text of a sub-agent have no source that the app can trust, so the panel leaves them out. The lead runs the new tests in test_machine_incus.py on the VM.
+
+2026-12-11: Fixed the review findings. The panel and the sensor use the same status. A revert of a machine that is off puts the reverted item in the inbox, and each start forwards the missing ports. A second step request gets busy while the first one runs or waits.
 <!-- SECTION:NOTES:END -->

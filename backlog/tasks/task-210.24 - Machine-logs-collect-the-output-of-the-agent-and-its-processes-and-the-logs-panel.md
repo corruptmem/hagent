@@ -7,7 +7,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-10 02:50'
-updated_date: '2026-12-11 09:01'
+updated_date: '2026-12-11 11:16'
 labels:
   - machine
   - observability
@@ -45,4 +45,6 @@ The operator cannot see the output of a machine agent or of the processes it sta
 
 <!-- SECTION:NOTES:BEGIN -->
 2026-12-11: Decision: the app reads the journal of the machine on request and stores nothing (design-machine section 18.11 has the reason). A machine that is off shows no log. AC 4: the app has no log data. The journal goes with the machine, and the app shows no line older than the retention of the traces. The levels of the agent lines need a new machine image. The lead runs the new tests in test_machine_incus.py on the VM.
+
+2026-12-11: Fixed the review findings. Each journal field has one type and one range, so a bad line never hides the others. The source names are in one row that scrolls. The levels of the agent lines need a new machine image. The VM test for the source agent does not depend on time now. It has not run on the VM yet.
 <!-- SECTION:NOTES:END -->

@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-09 08:12'
-updated_date: '2026-12-11 09:01'
+updated_date: '2026-12-11 11:16'
 labels:
   - harness
   - app
@@ -47,4 +47,6 @@ Moved from TASK-210.4 (open question 1): the machine status values and state rec
 2026-12-10: AC #3 (Hagent-Run grouping) may be replaced by the OTel trace context of TASK-210.18.
 
 2026-12-11: Built the records (machine/states.py), the tables machine_states, machine_state_marks and machine_holds, and link revision 16 with the status 'stopped'. The /status panel and the Report tab show the records. AC 3: no code. The trace context of TASK-210.18 groups the calls, so no Hagent-Run header is necessary. Limits: Incus gives the same event for a power-off inside the machine and a fault of its first process, so both are a crash. An OOM kill in the last 30 s before a stop can have no record. The lead runs the new test in test_machine_incus.py on the VM.
+
+2026-12-11: Fixed the review findings. One function (states.status_of) gives the status from the mark, the hold and the last failure. A step keeps its cause when a look waits and when the app stops. A machine from before the records gets a mark and no record. The link sends a snapshot only for a new status.
 <!-- SECTION:NOTES:END -->
