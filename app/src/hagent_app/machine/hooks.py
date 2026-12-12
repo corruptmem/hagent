@@ -13,13 +13,15 @@ the agent, with these rules:
   path with ``.`` or ``..`` segments, an empty segment or an encoded ``/``
   or ``\\`` answers 404.
 - The body has at most 1 MiB (413). A port takes at most 60 calls in 60 s
-  (429).
+  (429), and has at most 16 open calls (429). A call ends after 60 s.
 - Each call that passes the opt-in and the rate is a record
   (``machine_port_calls``).
 - Each answer gets ``Content-Security-Policy: sandbox`` and
   ``X-Content-Type-Options: nosniff``. So a browser runs no script of the
   answer, also when the operator opens the link. The answer loses its
-  cookies (``port_proxy.py``): the route is on the origin of the UI.
+  cookies (``port_proxy.py``): the route is on the origin of the UI. Only
+  a short list of answer headers passes (``port_proxy.WEBHOOK_KEEP``), and
+  ``Location`` only as a path of the same origin.
 - The app does not start a stopped machine for a webhook call: the call
   answers 502.
 
@@ -51,6 +53,8 @@ PREFIX: Final = "/hooks"
 MAX_BODY: Final = 1024 * 1024
 MAX_CALLS: Final = 60
 WINDOW_SECONDS: Final = 60.0
+# The time of the whole call, from the connect to the last byte of the answer.
+CALL_SECONDS: Final = 60.0
 HEADERS: Final = {
     "Content-Security-Policy": "sandbox",
     "X-Content-Type-Options": "nosniff",
@@ -99,6 +103,7 @@ class Hooks:
         self._parts = parts
         # The times of the recent calls of each port, by (agent, name).
         self._calls: dict[tuple[str, str], collections.deque[float]] = {}
+        self.gate = port_proxy.Gate()
 
     def routes(self) -> list[web.RouteDef]:
         return [
@@ -156,15 +161,24 @@ class Hooks:
             response = _text(429, "too many calls")
             response.headers["Retry-After"] = str(int(WINDOW_SECONDS))
             return response
-        return await self._forward(request, parts, agent.enabled, port, path)
+        try:
+            with self.gate.hold((agent_id, name)):
+                return await self._forward(
+                    request, parts, agent.enabled, port, path, "/" + raw_tail
+                )
+        except port_proxy.PortBusyError:
+            response = _text(429, "too many open calls")
+            response.headers["Retry-After"] = "1"
+            return response
 
-    async def _forward(
+    async def _forward(  # noqa: PLR0913, PLR0917 - one call and its parts
         self,
         request: web.Request,
         parts: HookParts,
         enabled: bool,
         port: port_rows.Port,
         path: str,
+        raw_path: str,
     ) -> web.StreamResponse:
         agent_id = request.match_info["agent"]
 
@@ -196,9 +210,11 @@ class Hooks:
                 request,
                 parts.socket_of(agent_id, port.key),
                 port.port,
-                f"{path}?{query}" if query else path,
+                f"{raw_path}?{query}" if query else raw_path,
                 body,
                 extra=HEADERS,
+                keep=port_proxy.WEBHOOK_KEEP,
+                total=CALL_SECONDS,
             )
         except port_proxy.PortDownError:
             await record(502, "port_down")

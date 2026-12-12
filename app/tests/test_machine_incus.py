@@ -651,9 +651,10 @@ async def test_the_channel_round_trip(live: Live) -> None:
         data = json.loads(out)
         assert data["agent_id"] == AGENT
         assert data["seen"] == AGENT
+    # The A2A routes came with TASK-210.6. This fixture has no A2A service,
+    # so the channel answers 404 (test_machine_a2a.py tests the routes).
     code, out, _ = await sh(live, "curl -s -i -X POST http://127.0.0.1:3180/a2a/x")
-    assert "501" in out.splitlines()[0]
-    assert "x-should-retry: false" in out.lower()
+    assert " 404 " in out.splitlines()[0]
     # Root in the machine owns the socket, and cannot replace it.
     code, out, _ = await sh(live, "stat -c %U /run/hagent/hagent.sock")
     assert out.strip() == "root"

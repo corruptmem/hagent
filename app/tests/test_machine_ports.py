@@ -10,6 +10,7 @@ agent in the machine.
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import socket
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
@@ -26,6 +27,8 @@ from hagent_app.ingress.guard import parse_networks
 from hagent_app.ingress.origin import API_PREFIX, UiHosts
 from hagent_app.link.component import LinkComponent
 from hagent_app.machine import hooks as hooks_module
+from hagent_app.machine import origins as origins_module
+from hagent_app.machine import port_proxy
 from hagent_app.machine.allowlist import (
     ForbiddenConfigError,
     check_patch,
@@ -37,8 +40,18 @@ from hagent_app.machine.lifecycle import machine_name
 from hagent_app.machine.origins import admission
 from test_machine_chat import Env
 from test_machine_chat import env as env  # noqa: PLC0414 - the fixture
+from yarl import URL
 
 CONFIG = MachineConfig()
+HOSTILE = {
+    "Clear-Site-Data": '"*"',
+    "Cache-Control": "public, max-age=31536000, immutable",
+    "Service-Worker-Allowed": "/",
+    "Alt-Svc": 'h3=":443"',
+    "Strict-Transport-Security": "max-age=31536000",
+    "Access-Control-Allow-Origin": "*",
+    "ETag": '"v1"',
+}
 PATHS = paths_for(CONFIG, "hagent-abc")
 
 
@@ -276,11 +289,17 @@ async def upstream() -> AsyncIterator[Upstream]:
                 dict(request.headers),
             )
         )
+        if "slow" in request.query:
+            await asyncio.sleep(5)
         response = web.Response(
             text="<script>alert(1)</script>", content_type="text/html"
         )
         response.set_cookie("sid", "agent")
-        response.headers["Clear-Site-Data"] = '"*"'
+        # The headers of a hostile program: each one acts on the origin of
+        # the answer.
+        response.headers.update(HOSTILE)
+        if "location" in request.query:
+            response.headers["Location"] = request.query["location"]
         return response
 
     app = web.Application(client_max_size=4 * 1024 * 1024)
@@ -615,3 +634,314 @@ async def test_a_port_cannot_take_the_name_of_the_proxy_page(env: Env) -> None:
         agent.id, "PUT", "/ports/view-proxy", {"port": 8080, "mode": "ui"}
     )
     assert (status, found["error"]["code"]) == (400, "bad_request")
+
+
+# ------------------------------------------------- review fixes (TASK-210.6)
+
+
+def _ports_config(first: int, last: int) -> MachineConfig:
+    return dataclasses.replace(CONFIG, origin_port_first=first, origin_port_last=last)
+
+
+async def test_a_new_agent_gets_a_port_that_no_agent_had(env: Env) -> None:
+    """A browser keeps the data of an origin after the delete of its agent.
+    So a port that was never used comes first, then the port that was freed
+    longest ago."""
+    config = _ports_config(40000, 40002)
+    await env.h.db.run(
+        lambda c: c.executemany(
+            "INSERT INTO machine_origin_freed (port, freed_at) VALUES (?, ?)",
+            [(40000, "2026-12-12T02:00:00Z"), (40001, "2026-12-12T01:00:00Z")],
+        )
+    )
+    assert await env.h.db.run(lambda c: origins_module._free_port(c, config)) == 40002
+    await env.h.db.run(
+        lambda c: c.execute(
+            "INSERT INTO machine_origin_freed (port, freed_at)"
+            " VALUES (40002, '2026-12-12T03:00:00Z')"
+        )
+    )
+    assert await env.h.db.run(lambda c: origins_module._free_port(c, config)) == 40001
+
+
+async def test_the_delete_of_an_agent_records_its_freed_port(
+    env: Env, upstream: Upstream
+) -> None:
+    first = await env.machine_agent(name="First")
+    await env.call(first.id, "PUT", "/ports/app", {"port": upstream.port, "mode": "ui"})
+    origin = await _origin(env, first)
+    await env.h.agents.delete(first.id, "delete")
+    (row,) = await env.db("SELECT port FROM machine_origin_freed")
+    assert f":{row['port']}" in origin
+    second = await env.machine_agent(name="Second")
+    await env.call(
+        second.id, "PUT", "/ports/app", {"port": upstream.port, "mode": "ui"}
+    )
+    assert await _origin(env, second) != origin
+
+
+async def test_a_ui_answer_is_never_cached_and_keeps_no_worker_scope(
+    env: Env, upstream: Upstream
+) -> None:
+    agent = await env.machine_agent()
+    await env.call(agent.id, "PUT", "/ports/app", {"port": upstream.port, "mode": "ui"})
+    origin = await _origin(env, agent)
+    async with aiohttp.ClientSession() as session:
+        async with session.get(f"{origin}/app/main.js") as response:
+            assert response.status == 200
+            assert response.headers["Cache-Control"] == "no-store"
+            assert "Service-Worker-Allowed" not in response.headers
+        # A service worker would outlive the agent on this origin.
+        async with session.get(
+            f"{origin}/app/sw.js", headers={"Service-Worker": "script"}
+        ) as response:
+            assert response.status == 403
+    assert len(upstream.requests) == 1
+
+
+async def test_a_foreign_page_cannot_change_a_port(
+    env: Env, upstream: Upstream
+) -> None:
+    agent = await env.machine_agent()
+    await env.call(
+        agent.id, "PUT", "/ports/data", {"port": upstream.port, "mode": "api"}
+    )
+    origin = await _origin(env, agent)
+    async with aiohttp.ClientSession() as session:
+        for method in ("POST", "PUT", "DELETE", "PATCH"):
+            async with session.request(
+                method, f"{origin}/data/x", headers={"Origin": "http://evil.example"}
+            ) as response:
+                assert response.status == 403, method
+        async with session.post(
+            f"{origin}/data/x", headers={"Origin": "null"}
+        ) as response:
+            assert response.status == 403
+        assert upstream.requests == []
+        # A read of a foreign page, a change of a page of this origin, and a
+        # change with no Origin pass.
+        async with session.get(
+            f"{origin}/data/x", headers={"Origin": "http://evil.example"}
+        ) as response:
+            assert response.status == 200
+        async with session.post(
+            f"{origin}/data/x", headers={"Origin": origin}
+        ) as response:
+            assert response.status == 200
+        async with session.post(f"{origin}/data/x") as response:
+            assert response.status == 200
+    assert len(upstream.requests) == 3
+
+
+async def test_a_port_has_at_most_16_open_forwards(
+    env: Env, upstream: Upstream, main: TestClient[Any, Any]
+) -> None:
+    gate = port_proxy.Gate(limit=2)
+    with gate.hold(("a", "p")), gate.hold(("a", "p")):
+        with pytest.raises(port_proxy.PortBusyError), gate.hold(("a", "p")):
+            pass
+        with gate.hold(("a", "other")):
+            pass
+    with gate.hold(("a", "p")):
+        pass
+    assert port_proxy.MAX_OPEN == 16
+    # The sandbox origin and the webhook route answer 429 above the limit.
+    agent = await env.machine_agent()
+    await env.call(agent.id, "PUT", "/ports/app", {"port": upstream.port, "mode": "ui"})
+    seen = await _hook(env, agent, upstream)
+    await _opt_in(main, agent, seen)
+    assert env.machine.origins is not None
+    env.machine.origins.gate.limit = 0
+    env.machine.hooks.gate.limit = 0
+    origin = await _origin(env, agent)
+    async with (
+        aiohttp.ClientSession() as session,
+        session.get(f"{origin}/app/") as response,
+    ):
+        assert response.status == 429
+    response = await main.post(f"/hooks/{agent.id}/hook/in", data=b"{}")
+    assert response.status == 429
+    assert upstream.requests == []
+
+
+async def test_a_webhook_call_ends_after_its_total_time(
+    env: Env,
+    upstream: Upstream,
+    main: TestClient[Any, Any],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(hooks_module, "CALL_SECONDS", 0.3)
+    agent = await env.machine_agent()
+    seen = await _hook(env, agent, upstream)
+    await _opt_in(main, agent, seen)
+    response = await main.post(f"/hooks/{agent.id}/hook/in?slow=1", data=b"{}")
+    assert response.status == 502
+    (row,) = await _records(env, 1)
+    assert row["code"] == "port_down"
+
+
+async def test_a_webhook_answer_keeps_only_listed_headers(
+    env: Env, upstream: Upstream, main: TestClient[Any, Any]
+) -> None:
+    agent = await env.machine_agent()
+    seen = await _hook(env, agent, upstream)
+    await _opt_in(main, agent, seen)
+    response = await main.post(f"/hooks/{agent.id}/hook/in", data=b"{}")
+    assert response.status == 200
+    for name in (
+        "Service-Worker-Allowed",
+        "Alt-Svc",
+        "Strict-Transport-Security",
+        "Access-Control-Allow-Origin",
+        "Clear-Site-Data",
+        "Set-Cookie",
+    ):
+        assert name not in response.headers, name
+    assert response.headers["ETag"] == '"v1"'
+    assert response.headers["Content-Security-Policy"] == "sandbox"
+    # Location passes only as a path of the same origin.
+    for location, kept in (
+        ("/done", True),
+        ("https://evil.example/", False),
+        ("//evil.example/", False),
+        ("/\\evil.example/", False),
+    ):
+        response = await main.post(
+            f"/hooks/{agent.id}/hook/in",
+            params={"location": location},
+            data=b"{}",
+            allow_redirects=False,
+        )
+        assert ("Location" in response.headers) is kept, location
+
+
+async def test_an_opt_in_ends_when_the_port_leaves_webhook(
+    env: Env, upstream: Upstream, main: TestClient[Any, Any]
+) -> None:
+    agent = await env.machine_agent()
+    seen = await _hook(env, agent, upstream)
+    status, _ = await _opt_in(main, agent, seen)
+    assert status == 200
+    status, _ = await env.call(
+        agent.id, "PUT", "/ports/hook", {"port": upstream.port, "mode": "ui"}
+    )
+    assert status == 200
+    found = await _hook(env, agent, upstream)
+    assert found["state"] == "waiting_opt_in"
+    response = await main.post(f"/hooks/{agent.id}/hook/in", data=b"{}")
+    assert response.status == 404
+    assert upstream.requests == []
+
+
+async def test_a_ui_port_is_no_webhook(
+    env: Env, upstream: Upstream, main: TestClient[Any, Any]
+) -> None:
+    agent = await env.machine_agent()
+    status, _ = await env.call(
+        agent.id, "PUT", "/ports/hook", {"port": upstream.port, "mode": "ui"}
+    )
+    assert status == 201
+    for method in ("GET", "POST"):
+        response = await main.request(method, f"/hooks/{agent.id}/hook/")
+        assert response.status == 404, method
+    assert upstream.requests == []
+
+
+async def test_a_webhook_of_another_kind_of_agent_is_not_found(
+    env: Env, upstream: Upstream, main: TestClient[Any, Any]
+) -> None:
+    """Only a machine has port rows. A row of another agent (a bad restore,
+    for example) still reaches nothing."""
+    other = await env.h.agent()
+    await env.h.db.run(
+        lambda c: c.execute(
+            "INSERT INTO machine_ports (agent_id, name, mode, port, path, methods,"
+            " created_at, updated_at) VALUES (?, 'hook', 'webhook', ?, '/in',"
+            " '[\"POST\"]', '2026-12-12', '2026-12-12')",
+            (other.id, upstream.port),
+        )
+    )
+    await env.h.db.run(
+        lambda c: c.execute(
+            "INSERT INTO machine_port_optins (agent_id, name, port, methods, path,"
+            " open, decided_at) VALUES (?, 'hook', ?, '[\"POST\"]', '/in', 1,"
+            " '2026-12-12')",
+            (other.id, upstream.port),
+        )
+    )
+    response = await main.post(f"/hooks/{other.id}/hook/in", data=b"{}")
+    assert response.status == 404
+    assert upstream.requests == []
+
+
+async def test_a_webhook_of_an_agent_that_is_off_is_refused(
+    env: Env, upstream: Upstream, main: TestClient[Any, Any]
+) -> None:
+    agent = await env.machine_agent()
+    seen = await _hook(env, agent, upstream)
+    await _opt_in(main, agent, seen)
+    await env.h.agents.set_enabled(agent.id, False)
+    response = await main.post(f"/hooks/{agent.id}/hook/in", data=b"{}")
+    assert response.status == 503
+    (row,) = await _records(env, 1)
+    assert row["code"] == "agent_off"
+    assert upstream.requests == []
+
+
+@pytest.mark.parametrize(
+    "tail", ["in%2F..%2Fx", "in%2fx", "in%5C..%5Cx", "in/%2e%2e/x", "in\\x"]
+)
+async def test_an_encoded_separator_is_not_found(
+    env: Env, upstream: Upstream, main: TestClient[Any, Any], tail: str
+) -> None:
+    agent = await env.machine_agent()
+    seen = await _hook(env, agent, upstream)
+    await _opt_in(main, agent, seen)
+    url = URL(f"{main.make_url('/')}hooks/{agent.id}/hook/{tail}", encoded=True)
+    async with aiohttp.ClientSession() as session, session.post(url, data=b"{}") as r:
+        assert r.status == 404, tail
+    assert upstream.requests == []
+
+
+async def test_a_sandbox_origin_body_has_a_limit(
+    env: Env, upstream: Upstream, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(origins_module, "MAX_PORT_BODY", 10)
+    agent = await env.machine_agent()
+    await env.call(
+        agent.id, "PUT", "/ports/data", {"port": upstream.port, "mode": "api"}
+    )
+    async with (
+        aiohttp.ClientSession() as session,
+        session.post(f"{await _origin(env, agent)}/data/", data=b"x" * 11) as r,
+    ):
+        assert r.status == 413
+    assert upstream.requests == []
+
+
+async def test_a_port_gets_no_client_address_and_no_hagent_header(
+    env: Env, upstream: Upstream, main: TestClient[Any, Any]
+) -> None:
+    agent = await env.machine_agent()
+    await env.call(agent.id, "PUT", "/ports/app", {"port": upstream.port, "mode": "ui"})
+    seen = await _hook(env, agent, upstream)
+    await _opt_in(main, agent, seen)
+    forged = {
+        "X-Forwarded-For": "203.0.113.9",
+        "Forwarded": "for=203.0.113.9",
+        "X-Real-IP": "203.0.113.9",
+        "Hagent-Sender": "forged",
+        "X-Hagent-Agent": "forged",
+    }
+    async with (
+        aiohttp.ClientSession() as session,
+        session.get(f"{await _origin(env, agent)}/app/", headers=forged) as r,
+    ):
+        assert r.status == 200
+    response = await main.post(f"/hooks/{agent.id}/hook/in", data=b"{}", headers=forged)
+    assert response.status == 200
+    assert len(upstream.requests) == 2
+    for request in upstream.requests:
+        names = {n.lower() for n in request[3]}
+        for name in forged:
+            assert name.lower() not in names, name

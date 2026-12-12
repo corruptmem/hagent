@@ -97,6 +97,17 @@ def parse_origins(values: Iterable[str]) -> frozenset[str]:
     return frozenset(hosts)
 
 
+def origin_ports(values: Iterable[str]) -> frozenset[int]:
+    """The port of each UI origin, with the default port of its scheme. A
+    reverse proxy in front of the app listens there. Raise ``ConfigError``."""
+    parse_origins(values)
+    found = set()
+    for value in values:
+        parts = urlsplit(str(value).strip())
+        found.add(parts.port or (443 if parts.scheme == "https" else 80))
+    return frozenset(found)
+
+
 @dataclass(frozen=True, slots=True)
 class UiHosts:
     """The hosts of the UI: ``host[:port]`` as a browser sends them in

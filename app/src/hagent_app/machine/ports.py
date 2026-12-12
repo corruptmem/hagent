@@ -296,7 +296,8 @@ def check_put(conn: sqlite3.Connection, agent_id: str, port: Port) -> bool:
 
 
 def save(conn: sqlite3.Connection, agent_id: str, port: Port) -> None:
-    """Insert or replace the declaration."""
+    """Insert or replace the declaration. A port of another mode than
+    ``webhook`` has no opt-in."""
     now = datetime.now(UTC).isoformat()
     methods = json.dumps(list(port.methods)) if port.mode == "webhook" else None
     conn.execute(
@@ -317,6 +318,14 @@ def save(conn: sqlite3.Connection, agent_id: str, port: Port) -> None:
             now,
         ),
     )
+    if port.mode != "webhook":
+        # A port that leaves the mode ``webhook`` loses its opt-in. A later
+        # ``webhook`` declaration needs a new decision, also when it is the
+        # same as before.
+        conn.execute(
+            "DELETE FROM machine_port_optins WHERE agent_id = ? AND name = ?",
+            (agent_id, port.name),
+        )
 
 
 def delete(conn: sqlite3.Connection, agent_id: str, name: str) -> bool:

@@ -85,6 +85,9 @@ MAX_CARD: Final = 1024 * 1024
 RATE_WINDOW: Final = timedelta(hours=1)
 # A task ID in a path: one segment.
 _TASK = re.compile(r"^tasks/([^/:]{1,200})(:cancel)?$")
+# The header with the sender of a forwarded call. The app sets it after the
+# drop of each ``Hagent-*`` header of the sender, so the receiver can trust it.
+SENDER_HEADER: Final = "Hagent-Sender"
 
 ERROR_INFO: Final = "type.googleapis.com/google.rpc.ErrorInfo"
 A2A_DOMAIN: Final = "a2a-protocol.org"
@@ -526,24 +529,31 @@ class A2a:
         code: str | None = None
         status = 502
         try:
-            await self._ready(receiver.id, socket, port.port)
+            if call_id is not None:
+                # Only a send may start the machine, after the rate check. A
+                # read finds the port down and gets ``machine_busy`` at once.
+                await self._ready(receiver.id, socket, port.port, sender)
             if operation == "card":
-                return await self._card(receiver, socket, port.port)
+                return await self._card(receiver, socket, port.port, sender)
             # The checked operation, quoted again: the path holds no other
             # segment.
             path = "/" + quote(request.match_info["tail"], safe="/:.")
             query = request.rel_url.raw_query_string
             headers = port_proxy.request_headers(request, port.port)
+            headers[SENDER_HEADER] = sender.id
             if body:
                 headers["Content-Type"] = "application/json"
-            response = await port_proxy.forward(
-                request,
-                socket,
-                port.port,
-                f"{path}?{query}" if query else path,
-                body,
-                headers=headers,
-            )
+            try:
+                response = await port_proxy.forward(
+                    request,
+                    socket,
+                    port.port,
+                    f"{path}?{query}" if query else path,
+                    body,
+                    headers=headers,
+                )
+            except port_proxy.PortDownError as err:
+                raise A2aError("machine_busy", str(err)) from err
             status = response.status
         except A2aError as err:
             code = err.code
@@ -555,7 +565,9 @@ class A2a:
                 found = call_id
                 await self._parts.db.run(lambda c: set_status(c, found, status, code))
 
-    async def _ready(self, receiver_id: str, socket: str, port: int) -> None:
+    async def _ready(
+        self, receiver_id: str, socket: str, port: int, sender: Agent
+    ) -> None:
         """Start the machine when it is stopped, then wait for the port.
         Raise ``A2aError`` with ``machine_busy``."""
         deadline = time.monotonic() + self.port_seconds
@@ -563,7 +575,13 @@ class A2a:
         while True:
             try:
                 await port_proxy.fetch(
-                    socket, port, "GET", f"/{CARD_PATH}", limit=MAX_CARD, seconds=5
+                    socket,
+                    port,
+                    "GET",
+                    f"/{CARD_PATH}",
+                    headers={SENDER_HEADER: sender.id},
+                    limit=MAX_CARD,
+                    seconds=5,
                 )
             except port_proxy.BodyTooLargeError:
                 return
@@ -582,10 +600,17 @@ class A2a:
                 raise A2aError("machine_busy", msg)
             await asyncio.sleep(min(1.0, self.port_seconds / 10))
 
-    async def _card(self, receiver: Agent, socket: str, port: int) -> web.Response:
+    async def _card(
+        self, receiver: Agent, socket: str, port: int, sender: Agent
+    ) -> web.Response:
         try:
             status, _, data = await port_proxy.fetch(
-                socket, port, "GET", f"/{CARD_PATH}", limit=MAX_CARD
+                socket,
+                port,
+                "GET",
+                f"/{CARD_PATH}",
+                headers={SENDER_HEADER: sender.id},
+                limit=MAX_CARD,
             )
         except (port_proxy.PortDownError, port_proxy.BodyTooLargeError) as err:
             raise A2aError("machine_busy", str(err)) from err
@@ -608,7 +633,9 @@ def _operation(method: str, tail: str) -> str | None:
     if method == "POST" and tail == "message:stream":
         return "stream"
     found = _TASK.match(tail)
-    if found is not None:
+    # ``.`` and ``..`` are no task IDs: a URL library would make another path
+    # of them.
+    if found is not None and found.group(1) not in {".", ".."}:
         if found.group(2) is None and method == "GET":
             return "get"
         if found.group(2) is not None and method == "POST":

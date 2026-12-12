@@ -8,6 +8,7 @@ receiver machine: the fake Incus forwards the host socket of the port to it.
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import json
 import socket
 from collections.abc import AsyncIterator
@@ -21,6 +22,7 @@ from hagent_app.agents import Agent, AgentDefinition
 from hagent_app.peers.rules import sender_refusal
 from test_machine_chat import Env
 from test_machine_chat import env as env  # noqa: PLC0414 - the fixture
+from yarl import URL
 
 CARD = {
     "name": "Receiver",
@@ -452,3 +454,115 @@ async def test_a_queued_peer_message_of_a_machine_starts(env: Env) -> None:
         "SELECT status, error_code FROM invocations WHERE id = ?", invocation
     )
     assert row["status"] == "ok", dict(row)
+
+
+# ------------------------------------------------- review fixes (TASK-210.6)
+
+
+async def test_a_read_never_starts_the_machine(env: Env) -> None:
+    """The card, get and cancel answer machine_busy at once when the port is
+    down. Only a send starts the machine, after the rate check."""
+    sender, receiver = await _pair(env, port=_free_port())
+    await _peers(env, receiver, max_per_hour=1)
+    a2a = env.machine.a2a
+    assert a2a is not None
+    a2a.port_seconds = 0.2
+    started: list[str] = []
+    real = a2a._parts.ensure
+
+    async def ensure(agent_id: str) -> None:
+        started.append(agent_id)
+        await real(agent_id)
+
+    a2a._parts = dataclasses.replace(a2a._parts, ensure=ensure)
+    for method, tail in (
+        ("GET", ".well-known/agent-card.json"),
+        ("GET", "tasks/x"),
+        ("POST", "tasks/x:cancel"),
+    ):
+        got, found = await env.call(sender.id, method, f"/a2a/{receiver.id}/{tail}")
+        assert (got, _code(found)) == (503, "machine_busy"), tail
+    assert started == []
+    url = f"/a2a/{receiver.id}/message:send"
+    got, found = await env.call(sender.id, "POST", url, _send())
+    assert (got, _code(found)) == (503, "machine_busy")
+    assert started == [receiver.id]
+    # Above the hourly limit, a send starts nothing.
+    got, found = await env.call(sender.id, "POST", url, _send())
+    assert (got, _code(found)) == (429, "peer_rate_limit")
+    assert started == [receiver.id]
+
+
+async def test_each_forwarded_call_names_its_sender(env: Env, a2a_port: Port) -> None:
+    sender, receiver = await _pair(env, port=a2a_port.port)
+    forged = {"Hagent-Sender": receiver.id}
+    base = f"/a2a/{receiver.id}"
+    await env.call(
+        sender.id, "GET", f"{base}/.well-known/agent-card.json", headers=forged
+    )
+    await env.call(sender.id, "GET", f"{base}/tasks/t1", headers=forged)
+    await env.call(sender.id, "POST", f"{base}/tasks/t1:cancel", headers=forged)
+    await env.call(sender.id, "POST", f"{base}/message:send", _send(), headers=forged)
+    paths = [r[1] for r in a2a_port.requests]
+    assert "/tasks/t1" in paths
+    assert "/tasks/t1:cancel" in paths
+    assert "/message:send" in paths
+    for _method, path, _body, headers in a2a_port.requests:
+        assert headers.get("Hagent-Sender") == sender.id, path
+
+
+async def test_the_hourly_limit_holds_for_a_pipeline_receiver(env: Env) -> None:
+    """Each passed send starts a model invocation of the receiver."""
+    env.machine.submit = env.router.submit
+    code = await env.h.agent(name="Code")
+    sender = await env.machine_agent(name="Sender", peers={"send_to": [code.id]})
+    await _peers(env, code, accept_from=[sender.id], max_per_hour=1)
+    url = f"/a2a/{code.id}/message:send"
+    got, found = await env.call(sender.id, "POST", url, _send())
+    assert got == 200, found
+    got, found = await env.call(sender.id, "POST", url, _send())
+    assert (got, _code(found)) == (429, "peer_rate_limit")
+    rows = await env.db(
+        "SELECT id FROM invocations WHERE agent_id = ? AND source = 'peer'", code.id
+    )
+    assert len(rows) == 1
+
+
+@pytest.mark.parametrize("task", ["..", ".", "%2e%2e", "%2E"])
+async def test_a_dot_task_id_reaches_no_port(
+    env: Env, a2a_port: Port, task: str
+) -> None:
+    sender, receiver = await _pair(env, port=a2a_port.port)
+    connector = aiohttp.UnixConnector(path=str(env.sock(sender.id)))
+    for tail in (f"tasks/{task}", f"tasks/{task}:cancel"):
+        url = URL(f"http://127.0.0.1:3180/a2a/{receiver.id}/{tail}", encoded=True)
+        method = "POST" if tail.endswith(":cancel") else "GET"
+        async with (
+            aiohttp.ClientSession(connector=connector, connector_owner=False) as s,
+            s.request(method, url) as response,
+        ):
+            assert response.status == 400, tail
+            assert _code(await response.json(content_type=None)) == "not_supported"
+    await connector.close()
+    assert _card_requests(a2a_port) == []
+
+
+async def test_agents_lists_no_agent_that_is_off_and_no_sub_agent(env: Env) -> None:
+    sender, receiver = await _pair(env, port=None)
+    child = await env.machine_agent(name="Child")
+    await _peers(env, sender, send_to=[receiver.id, child.id])
+    # The definition refuses a sub-agent in send_to. An agent that becomes a
+    # sub-agent later stays in the list.
+    await env.h.db.run(
+        lambda c: c.execute(
+            "UPDATE agents SET parent_agent_id = ? WHERE id = ?",
+            (receiver.id, child.id),
+        )
+    )
+    _, found = await env.call(sender.id, "GET", "/agents")
+    assert [a["agent_id"] for a in found["agents"]] == [receiver.id]
+    got, _ = await env.call(sender.id, "GET", f"/agents/{child.id}")
+    assert got == 404
+    await env.h.agents.set_enabled(receiver.id, False)
+    _, found = await env.call(sender.id, "GET", "/agents")
+    assert found["agents"] == []

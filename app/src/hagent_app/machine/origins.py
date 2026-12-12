@@ -133,7 +133,10 @@ toUi({ jsonrpc: "2.0", method: "ui/notifications/sandbox-proxy-ready", params: {
 # The body of a request to a ui or api port.
 MAX_PORT_BODY = 8 * 1024 * 1024
 # The headers of each answer of a ui or api port.
+# ``no-store``: a browser keeps the cache of an origin after the delete of
+# its agent, and a later agent can get the same origin (``_free_port``).
 PORT_HEADERS = {
+    "Cache-Control": "no-store",
     "X-Content-Type-Options": "nosniff",
     "Cross-Origin-Resource-Policy": "same-origin",
     "Referrer-Policy": "no-referrer",
@@ -251,6 +254,7 @@ class SandboxOrigins:
         self._db = db
         self._config = config
         self.tokens = tokens or Tokens()
+        self.gate = port_proxy.Gate()
         # No check given: refuse each request, so that a listener never
         # serves without the checks.
         self.admit: Admit = admit or (lambda _r: "the checks are not ready")
@@ -343,6 +347,9 @@ class SandboxOrigins:
         if found is None:
             return web.Response(status=404, text="not found", headers=_NOT_FOUND)
         sock, port = found
+        refusal = _port_refusal(request)
+        if refusal is not None:
+            return web.Response(status=403, text=refusal, headers=_NOT_FOUND)
         raw = request.rel_url.raw_path.removeprefix("/").partition("/")[2]
         query = request.rel_url.raw_query_string
         path = "/" + raw
@@ -351,18 +358,51 @@ class SandboxOrigins:
         except port_proxy.BodyTooLargeError:
             return web.Response(status=413, text="too large", headers=_NOT_FOUND)
         try:
-            return await port_proxy.forward(
-                request,
-                sock,
-                port.port,
-                f"{path}?{query}" if query else path,
-                body,
-                extra=PORT_HEADERS,
+            with self.gate.hold((agent_id, name)):
+                return await port_proxy.forward(
+                    request,
+                    sock,
+                    port.port,
+                    f"{path}?{query}" if query else path,
+                    body,
+                    extra=PORT_HEADERS,
+                )
+        except port_proxy.PortBusyError:
+            return web.Response(
+                status=429,
+                text="too many open calls",
+                headers={**_NOT_FOUND, "Retry-After": "1"},
             )
         except port_proxy.PortDownError:
             return web.Response(
                 status=502, text="the port does not answer", headers=_NOT_FOUND
             )
+
+
+# The methods that a page of another origin can send with no effect: a
+# browser sends a form POST of a foreign page with no check.
+SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
+
+
+def _port_refusal(request: web.Request) -> str | None:
+    """The checks of a request to a ui or api port, after the admission.
+
+    - A service worker would stay on the origin after the delete of the
+      agent, and control the pages of the next agent there.
+    - A request that can change something must come from a page of this
+      origin. A request with no ``Origin`` passes: a browser sends one with
+      each such request of a page. The port must still check ``Origin``
+      itself (design-machine section 8)."""
+    if request.headers.get("Service-Worker", "").strip().lower() == "script":
+        return "a service worker is not allowed"
+    origin = request.headers.get("Origin")
+    if (
+        request.method not in SAFE_METHODS
+        and origin is not None
+        and origin != f"http://{request.host}"
+    ):
+        return "the request comes from another origin"
+    return None
 
 
 def admission(networks: Sequence[Network], hosts: UiHosts) -> Admit:
@@ -387,15 +427,32 @@ def _allocate(conn: sqlite3.Connection, agent_id: str, config: MachineConfig) ->
     ).fetchone()
     if row is not None:
         return int(row["port"])
+    port = _free_port(conn, config)
+    with conn:
+        conn.execute(
+            "INSERT INTO machine_origins (agent_id, port, created_at)"
+            " VALUES (?, ?, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))",
+            (agent_id, port),
+        )
+    return port
+
+
+def _free_port(conn: sqlite3.Connection, config: MachineConfig) -> int:
+    """A free port of the range. A browser keeps the data of an origin after
+    the delete of its agent: the HTTP cache, ``localStorage`` and service
+    workers. So a port that no agent had comes first. Then comes the port that
+    the app freed longest ago (``machine_origin_freed``)."""
     used = {int(r["port"]) for r in conn.execute("SELECT port FROM machine_origins")}
-    for port in range(config.origin_port_first, config.origin_port_last + 1):
-        if port not in used:
-            with conn:
-                conn.execute(
-                    "INSERT INTO machine_origins (agent_id, port, created_at)"
-                    " VALUES (?, ?, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))",
-                    (agent_id, port),
-                )
-            return port
-    msg = "each port of the sandbox origin range is in use"
-    raise OriginError(msg)
+    freed = {
+        int(r["port"]): str(r["freed_at"])
+        for r in conn.execute("SELECT port, freed_at FROM machine_origin_freed")
+    }
+    free = [
+        port
+        for port in range(config.origin_port_first, config.origin_port_last + 1)
+        if port not in used
+    ]
+    if not free:
+        msg = "each port of the sandbox origin range is in use"
+        raise OriginError(msg)
+    return min(free, key=lambda port: (port in freed, freed.get(port, ""), port))

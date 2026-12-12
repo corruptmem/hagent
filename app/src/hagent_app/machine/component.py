@@ -23,7 +23,7 @@ import functools
 import logging
 import sqlite3
 import time
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Collection, Iterator, Mapping
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -39,7 +39,7 @@ from hagent_app.harness.kinds import MACHINE
 from hagent_app.http.errors import ApiError, json_response
 from hagent_app.ingress.config import IngressConfig
 from hagent_app.ingress.guard import parse_networks
-from hagent_app.ingress.origin import ui_hosts
+from hagent_app.ingress.origin import origin_ports, ui_hosts
 from hagent_app.machine import egress_log, ports, states
 from hagent_app.machine.a2a import A2a, A2aParts, Submit
 from hagent_app.machine.bodies import Total
@@ -300,7 +300,13 @@ class MachineComponent:
         )
         self.monitor = MachineMonitor(self._incus, machines, self._moves.get)
         self.logs = MachineLogs(self._incus, self._running_machine, self._log_days)
-        self.egress = self._make_egress(ctx.db, config, self._incus, ctx.config.port)
+        self.egress = self._make_egress(
+            ctx.db,
+            config,
+            self._incus,
+            ctx.config.port,
+            origin_ports(ctx.config.section("ingress", IngressConfig).ui_origins),
+        )
         machines.stopped = self.egress.cut
         # The memory of the open requests of all agents together.
         total = Total(config.held_mib * 1024 * 1024)
@@ -411,12 +417,19 @@ class MachineComponent:
         _LOG.info("the machine harness is bound (pool %s)", config.pool)
 
     def _make_egress(
-        self, db: Database, config: MachineConfig, incus: IncusClient, main_port: int
+        self,
+        db: Database,
+        config: MachineConfig,
+        incus: IncusClient,
+        main_port: int,
+        ui_ports: Collection[int],
     ) -> Egress:
         # The ports of hagent itself: a machine must not reach them through
-        # the proxy (TASK-210.6).
+        # the proxy (TASK-210.6). The ports of the UI origins count too: a
+        # reverse proxy in front of the app can listen there.
         protected = {
             main_port,
+            *ui_ports,
             *range(config.origin_port_first, config.origin_port_last + 1),
         }
         return Egress(

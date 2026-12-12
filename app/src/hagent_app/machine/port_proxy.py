@@ -13,10 +13,16 @@ The rules for each forward:
 - The request loses the hop-by-hop headers, ``Host``, ``Cookie``, the
   ``Forwarded`` headers and each ``Hagent-*`` or ``X-Hagent-*`` header. The
   port gets ``Host: 127.0.0.1:<port>``.
-- The answer loses the hop-by-hop headers, ``Set-Cookie`` and
-  ``Clear-Site-Data``. A browser keeps one cookie jar for each host name,
-  for all ports. So a cookie of one agent would reach the UI and the pages of
-  each other agent on the same host.
+- The answer loses the hop-by-hop headers, ``Set-Cookie``,
+  ``Clear-Site-Data`` and ``Service-Worker-Allowed``. A browser keeps one
+  cookie jar for each host name, for all ports. So a cookie of one agent would
+  reach the UI and the pages of each other agent on the same host. A caller
+  can keep only a list of headers (``keep``): a webhook answer on the UI
+  origin keeps no header that acts on that origin.
+- The path goes to the port as it is, encoded: no URL library removes a
+  ``.`` or ``..`` segment.
+- A ``Gate`` limits the forwards that are open at the same time for each
+  port.
 - The answer is not decoded: the bytes and ``Content-Encoding`` pass as they
   are.
 - WebSocket upgrades do not pass.
@@ -25,12 +31,14 @@ The rules for each forward:
 from __future__ import annotations
 
 import logging
-from collections.abc import Mapping
+from collections.abc import Collection, Iterator, Mapping
+from contextlib import contextmanager
 from typing import Final
 
 import aiohttp
 from aiohttp import web
 from multidict import CIMultiDict
+from yarl import URL
 
 _LOG = logging.getLogger(__name__)
 
@@ -66,7 +74,23 @@ _REQUEST_DROP = frozenset(
         "origin-agent-cluster",
     }
 )
-_RESPONSE_DROP = frozenset({"set-cookie", "clear-site-data"})
+_RESPONSE_DROP = frozenset({"set-cookie", "clear-site-data", "service-worker-allowed"})
+# The answer headers that a webhook answer keeps (``keep``). ``Location``
+# passes only as a path of the same origin.
+WEBHOOK_KEEP: Final = frozenset(
+    {
+        "content-type",
+        "content-encoding",
+        "cache-control",
+        "etag",
+        "last-modified",
+        "retry-after",
+        "allow",
+        "location",
+    }
+)
+# The forwards that can be open at the same time for one port.
+MAX_OPEN: Final = 16
 
 
 class PortDownError(RuntimeError):
@@ -76,6 +100,47 @@ class PortDownError(RuntimeError):
 
 class BodyTooLargeError(ValueError):
     """The request body is larger than the limit."""
+
+
+class PortBusyError(RuntimeError):
+    """The port has ``MAX_OPEN`` open forwards."""
+
+
+class Gate:
+    """The open forwards of each port, by a key of the caller (the agent and
+    the port). A machine that answers slowly and a caller that sends many
+    requests cannot hold more than ``limit`` sockets of one port."""
+
+    def __init__(self, limit: int = MAX_OPEN) -> None:
+        self.limit = limit
+        self._open: dict[tuple[str, str], int] = {}
+
+    @contextmanager
+    def hold(self, key: tuple[str, str]) -> Iterator[None]:
+        """Count one open forward. Raise ``PortBusyError``."""
+        count = self._open.get(key, 0)
+        if count >= self.limit:
+            msg = f"the port has {self.limit} open calls"
+            raise PortBusyError(msg)
+        self._open[key] = count + 1
+        try:
+            yield
+        finally:
+            left = self._open[key] - 1
+            if left:
+                self._open[key] = left
+            else:
+                del self._open[key]
+
+
+def same_origin_path(value: str) -> bool:
+    """True for a ``Location`` that is a path of the same origin."""
+    return (
+        value.startswith("/")
+        and not value.startswith("//")
+        and "\\" not in value
+        and not any(ord(c) < 0x21 for c in value)  # noqa: PLR2004
+    )
 
 
 def request_headers(request: web.Request, port: int) -> CIMultiDict[str]:
@@ -94,12 +159,20 @@ def request_headers(request: web.Request, port: int) -> CIMultiDict[str]:
     return out
 
 
-def response_headers(headers: Mapping[str, str]) -> CIMultiDict[str]:
-    """The headers of the answer that go back to the caller."""
+def response_headers(
+    headers: Mapping[str, str], keep: Collection[str] | None = None
+) -> CIMultiDict[str]:
+    """The headers of the answer that go back to the caller. With ``keep``,
+    only those headers pass (lower case), and ``Location`` only as a path of
+    the same origin."""
     out: CIMultiDict[str] = CIMultiDict()
     for name, value in headers.items():
         lower = name.lower()
         if lower in _HOP or lower in _RESPONSE_DROP:
+            continue
+        if keep is not None and (
+            lower not in keep or (lower == "location" and not same_origin_path(value))
+        ):
             continue
         out.add(name, value)
     return out
@@ -129,16 +202,20 @@ async def forward(  # noqa: PLR0913 - one request and its parts
     *,
     extra: Mapping[str, str] | None = None,
     headers: Mapping[str, str] | None = None,
+    keep: Collection[str] | None = None,
+    total: float | None = None,
 ) -> web.StreamResponse:
     """Send the request to the port behind ``socket`` and stream the answer.
-    ``path_qs`` is the path and the query for the port. ``extra`` adds or
+    ``path_qs`` is the encoded path and query for the port. ``extra`` adds or
     replaces headers of the answer. ``headers`` replaces the request headers.
+    ``keep`` is the list of answer headers that pass (``response_headers``).
+    ``total`` limits the whole call, in seconds.
     Raise ``PortDownError`` when the port does not answer before the answer
     starts."""
     sent = request_headers(request, port) if headers is None else headers
     connector = aiohttp.UnixConnector(path=socket)
     timeout = aiohttp.ClientTimeout(
-        total=None, sock_connect=CONNECT_SECONDS, sock_read=READ_SECONDS
+        total=total, sock_connect=CONNECT_SECONDS, sock_read=READ_SECONDS
     )
     session = aiohttp.ClientSession(
         connector=connector, timeout=timeout, auto_decompress=False
@@ -147,7 +224,7 @@ async def forward(  # noqa: PLR0913 - one request and its parts
         try:
             upstream = await session.request(
                 request.method,
-                f"http://127.0.0.1:{port}{path_qs}",
+                URL(f"http://127.0.0.1:{port}{path_qs}", encoded=True),
                 headers=sent,
                 data=body if body or request.method not in {"GET", "HEAD"} else None,
                 allow_redirects=False,
@@ -157,7 +234,8 @@ async def forward(  # noqa: PLR0913 - one request and its parts
             raise PortDownError(msg) from err
         async with upstream:
             response = web.StreamResponse(
-                status=upstream.status, headers=response_headers(upstream.headers)
+                status=upstream.status,
+                headers=response_headers(upstream.headers, keep),
             )
             for name, value in (extra or {}).items():
                 response.headers[name] = value
