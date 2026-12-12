@@ -61,6 +61,10 @@ The System health page shows the Machine disks card with no problem. Add
 
 Add `?empty=1` to the address for an empty agents list (TASK-231.2).
 
+Add `?fault=unavailable` for an unavailable machine harness (TASK-210.10).
+The Settings pages of machine agents then show the reason and "Check
+again". The check answers `restart_needed`.
+
 Add `?fault=no-key` for a model catalogue in which the provider of
 `vendor/model-mini` has no API key (TASK-229). The chat model picker and
 the machine chat model panel then show that model as "No key".

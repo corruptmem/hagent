@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-09 10:24'
-updated_date: '2026-12-12 10:08'
+updated_date: '2026-12-12 10:26'
 labels:
   - machine
   - frontend
@@ -70,4 +70,14 @@ TASK-210.5 fix round (review S1-S5, B1, B2) left the nits above for this task: t
 - #9f cancel test: the AG-UI run is obsolete. test_machine_chat.py test_an_operator_cancel_ends_a_queued_item covers the cancel of a queued and a leased inbox item.
 - #9g CI browser test for scripts/view-isolation: operator decision, tied to TASK-210.20.
 - #9h retention: done. Migration 20261210025627 dropped machine_runs. pipeline/retention.py prunes the machine inbox, the messages and the requests. No stored view HTML exists.
+
+2026-12-12 build (branch machine-rest, db2da57c and 16d92c66).
+
+- #9a: the proxy page uses /<head(\s[^>]*)?>/i. test_machine_views.py checks that <header> does not match.
+- #9c: removed ports.delete_all (no caller).
+- #9e: a chat system row of path machine says 'Answered by the machine' (Entries.tsx, vitest). Since TASK-210.16 the machine chat has its own view (MachineChat), so no machine screen shows this row today. The change only keeps the label right.
+- #6: new feature 'inbox' (harness/descriptor.py) on the machine descriptor. chat/component.py asks for it and no longer calls MACHINE.owns. MODEL_KEY moved to chat/queries.py; code/message_model.py imports it. test_harness_reach.py has a new walk from the scheduler, chat and link packages: they load no harness module (only the recorded edge harness.kinds -> machine.check). The walk fails when the old import comes back (checked by hand).
+- #7: POST api/harnesses/{kind}/check runs the check of one harness in a thread (DescriptorRegistry.recheck and record). A passing check for a harness with no bound runtime gives restart_needed. Settings shows 'Unavailable', the reason and 'Check again' on the pages of an unavailable agent type (HarnessStatus.tsx). Tests: test_harnesses_api.py, Settings.test.tsx. Docs: api.md, design.md 6.3, design-machine.md 14. Screenshot harness: ?fault=unavailable.
+- Not built: pins/component.py still calls MACHINE.owns (outside the #6 scope). Several surface modules still import code or pipeline modules (inspection, tools, knowledge, manage, diagnostics). The 'wake:%' source prefix of code turn rows is a string in the router, link and chat SQL.
+- Checks: touched pytest files and the six structure tests (685 tests) pass, ruff, ruff format, strict mypy on the changed files, npm run check (1075 tests). No machine lifecycle code changed, so no Incus test is needed.
 <!-- SECTION:NOTES:END -->
