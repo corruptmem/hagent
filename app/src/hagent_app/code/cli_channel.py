@@ -74,8 +74,8 @@ if TYPE_CHECKING:
     from hagent_app.agents.models import Agent
     from hagent_app.code.calls import CodeCalls
     from hagent_app.code.conversation import ConversationTools
+    from hagent_app.code.conversation_tools import TurnServices
     from hagent_app.tools.base import ToolResult
-    from hagent_app.tools.conversation_tools import TurnServices
 
 _LOG = logging.getLogger(__name__)
 
@@ -140,7 +140,7 @@ class CliCalls:
 
     async def run(self, tool: str, args: dict[str, Any], *, live: bool) -> ToolResult:
         """Run one call of ``tool`` with ``args``."""
-        from hagent_app.tools.conversation_tools import SERVICES  # noqa: PLC0415 - cycle
+        from hagent_app.code.conversation_tools import SERVICES  # noqa: PLC0415 - cycle
 
         async with self._lock:
             # A dry run by default: the executor records each write, also a
@@ -170,7 +170,7 @@ def cli_calls(
     closed). The audit rows have the turn as their invocation.
     """
     from hagent_app.code.calls import CodeCalls  # noqa: PLC0415 - cycle
-    from hagent_app.tools.conversation_tools import (  # noqa: PLC0415 - cycle
+    from hagent_app.code.conversation_tools import (  # noqa: PLC0415 - cycle
         CLI_TOOLS,
         MemoryShadow,
     )

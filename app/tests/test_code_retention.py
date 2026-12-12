@@ -48,6 +48,7 @@ from hagent_app.storage.migrate import migrate
 from helpers.agents import definition
 from helpers.migrations import before
 from helpers.tools import Harness, harness
+from helpers.views import TRACE_VIEWS
 from test_code_calls import CONTROL_LIGHT, TURN_ON, _calls
 from test_code_shadow import _calls as shadow_calls
 from test_code_shadow import _forecast_handler
@@ -1155,7 +1156,9 @@ async def test_the_trace_of_a_pruned_turn_is_a_state(tmp_path: Path) -> None:
             ]
         )
         await prune(db, POLICY, NOW, pause=0)
-        inspect = InspectComponent(ChangeEvents(), secrets=list, time_zone=lambda: UTC)
+        inspect = InspectComponent(
+            ChangeEvents(), secrets=list, time_zone=lambda: UTC, views=TRACE_VIEWS
+        )
         ctx = AppContext(None, db, None, None, "test")  # type: ignore[arg-type]
         await inspect.start(ctx)
         http = HttpServer(host="127.0.0.1", port=0)

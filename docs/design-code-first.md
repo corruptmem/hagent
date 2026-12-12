@@ -3447,7 +3447,7 @@ database file: SQLite uses the free pages again.
   default patterns, also `.git`) and the brain folder `.hagent/` stay
   read-only for each write and for `remove_path`.
 - Each call goes through the tool executor
-  (`app/src/hagent_app/tools/tree_tools.py`), with one executor tool for
+  (`app/src/hagent_app/code/tree_tools.py`), with one executor tool for
   each harness tool: `tree.<name>` and `shell.run_command`. So each call
   gets the scope check, the audit log and the shadow
   step. The path must stay in `/repo`. A write or an edit of a file that
@@ -3476,7 +3476,7 @@ and each later request sends it again.
 **As built (TASK-66.8.4).** The hagent tools of the table, except
 `search` (TASK-66.10):
 
-- `app/src/hagent_app/tools/conversation_tools.py` holds them as executor
+- `app/src/hagent_app/code/conversation_tools.py` holds them as executor
   tools. The runner gives them their own executor (`with_tools`), and the
   services of the turn (`TurnServices`) for each call. The services name
   one agent: a call with the context of another agent is `out_of_scope`.

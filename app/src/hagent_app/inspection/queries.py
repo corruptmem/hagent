@@ -11,22 +11,20 @@ tool result or a request never reaches the UI.
 from __future__ import annotations
 
 import json
-import re
 import sqlite3
 from bisect import bisect_right
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, time, timedelta, tzinfo
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-from hagent_app.code import retention, turn_rows
-from hagent_app.code.precompaction import EVENT as CACHE_EVENT
-from hagent_app.code.precompaction import RUN_SUFFIX
-from hagent_app.machine import inbox as inbox_rows
 from hagent_app.providers.prices import MILLION, from_pusd, uncached_input
-from hagent_app.repos.brain import HISTORY_DIR
 from hagent_app.router.store import path_filter, path_sql, stored_path
 from hagent_app.scheduler.redact import redact
 from hagent_app.tools.audit import row_origin
+
+if TYPE_CHECKING:
+    from hagent_app.harness.views import TraceView
 
 # An invocation row without its large text columns.
 _LIST_COLUMNS = (
@@ -37,7 +35,7 @@ _LIST_COLUMNS = (
 )
 # The most merged invocation IDs in a trace (task-57).
 COALESCED_SHOWN = 50
-_TOKENS = ("input_tokens", "cache_read_tokens", "cache_write_tokens", "output_tokens")
+TOKENS = ("input_tokens", "cache_read_tokens", "cache_write_tokens", "output_tokens")
 # The token types that the price table prices, and their rate columns.
 _TYPES = ("input", "cache_read", "cache_write", "output")
 _TYPE_TOKENS = {
@@ -49,24 +47,24 @@ _TYPE_TOKENS = {
 # Uncached input of one row. Clamp each row, as the price table does.
 _UNCACHED = "MAX(input_tokens - cache_read_tokens - cache_write_tokens, 0)"
 # The token sums of a group of provider calls, with uncached input.
-_TOKEN_SUMS = ", ".join(
-    [f"SUM({k}) AS {k}" for k in _TOKENS]
+TOKEN_SUMS = ", ".join(
+    [f"SUM({k}) AS {k}" for k in TOKENS]
     + [f"SUM({_UNCACHED}) AS uncached_input_tokens"]
     + ["SUM(reasoning_tokens) AS reasoning_tokens"]
 )
-_ALL_TOKENS = (*_TOKENS, "uncached_input_tokens", "reasoning_tokens")
+ALL_TOKENS = (*TOKENS, "uncached_input_tokens", "reasoning_tokens")
 
 
-def _load(text: str | None) -> Any:
+def load_json(text: str | None) -> Any:
     return None if text is None else json.loads(text)
 
 
-def _usd(pusd: int | None) -> float:
+def usd(pusd: int | None) -> float:
     return float(from_pusd(int(pusd or 0)))
 
 
 def _usd_or_none(pusd: int | None) -> float | None:
-    return None if pusd is None else _usd(pusd)
+    return None if pusd is None else usd(pusd)
 
 
 def _ratio(part: int, whole: int) -> float | None:
@@ -122,21 +120,26 @@ def _invocation_brief(row: sqlite3.Row) -> dict[str, Any]:
     if "machine_path" in row.keys():  # noqa: SIM118
         data["path"] = stored_path(row)
     data["dry_run"] = bool(row["dry_run"])
-    data["cost_usd"] = _usd(row["cost_pusd"])
+    data["cost_usd"] = usd(row["cost_pusd"])
     # The decline reason can hold the end of a rule script's stderr.
     if data.get("rule_detail") is not None:
         data["rule_detail"] = redact(data["rule_detail"])
     # The handler chain (task-51.1): each handler, its outcome and reason.
     if "handler_chain" in data:
         chain = data["handler_chain"]
-        data["handler_chain"] = [] if chain is None else redact(_load(chain))
+        data["handler_chain"] = [] if chain is None else redact(load_json(chain))
     return data
 
 
 def list_invocations(
-    conn: sqlite3.Connection, filters: InvocationFilter
+    conn: sqlite3.Connection,
+    filters: InvocationFilter,
+    views: Sequence[TraceView] = (),
 ) -> list[dict[str, Any]]:
     """Invocations, newest first.
+
+    ``views`` are the inspect views of the harnesses
+    (``harness/views.py``). Each one adds its data to the items.
 
     ``query`` is the history search: a case-insensitive text match on the
     request, the result and the error of the invocation, and on the input
@@ -182,13 +185,14 @@ def list_invocations(
     args.append(filters.limit)
     items = [_invocation_brief(r) for r in conn.execute(sql, args)]
     _add_token_sums(conn, items)
-    _add_conversation(conn, items)
+    for view in views:
+        view.annotate(conn, items)
     return items
 
 
 def _add_token_sums(conn: sqlite3.Connection, items: list[dict[str, Any]]) -> None:
     """Add the token sums of the provider calls of each invocation."""
-    zero = dict.fromkeys(_ALL_TOKENS, 0)
+    zero = dict.fromkeys(ALL_TOKENS, 0)
     for item in items:
         item.update(zero)
     by_id = {item["id"]: item for item in items}
@@ -198,210 +202,11 @@ def _add_token_sums(conn: sqlite3.Connection, items: list[dict[str, Any]]) -> No
         return
     marks = ", ".join("?" * len(ids))
     sql = (
-        f"SELECT invocation_id, {_TOKEN_SUMS} FROM provider_calls"  # noqa: S608 - fixed clauses
+        f"SELECT invocation_id, {TOKEN_SUMS} FROM provider_calls"  # noqa: S608 - fixed clauses
         f" WHERE invocation_id IN ({marks}) GROUP BY invocation_id"
     )
     for row in conn.execute(sql, ids):
-        by_id[row["invocation_id"]].update({k: int(row[k] or 0) for k in _ALL_TOKENS})
-
-
-# ---------------------------------------------------- conversation turns
-
-
-def _is_chat_answer(item: dict[str, Any]) -> bool:
-    return item.get("path") == turn_rows.CONVERSATION_PATH and not (
-        turn_rows.is_turn_source(item.get("source"))
-    )
-
-
-def _answers(conn: sqlite3.Connection, chat_ids: list[str]) -> dict[str, Any]:
-    """For each chat invocation of a code agent: the turns that held its
-    message, and the sums of their provider calls (TASK-71). A turn that
-    held two messages counts in full for each of them."""
-    links = turn_rows.chat_turns(conn, chat_ids)
-    turn_ids = sorted({t.invocation_id for ts in links.values() for t in ts})
-    sums: dict[str, sqlite3.Row] = {}
-    if turn_ids:
-        marks = ", ".join("?" * len(turn_ids))
-        sql = (
-            "SELECT invocation_id, COUNT(*) AS calls, SUM(cost_pusd) AS cost,"  # noqa: S608 - fixed clauses
-            f" {_TOKEN_SUMS} FROM provider_calls"
-            f" WHERE invocation_id IN ({marks}) GROUP BY invocation_id"
-        )
-        sums = {r["invocation_id"]: r for r in conn.execute(sql, turn_ids)}
-    found: dict[str, Any] = {}
-    for chat_id, turns in links.items():
-        cost = 0
-        calls = 0
-        tokens = dict.fromkeys(_ALL_TOKENS, 0)
-        for turn in turns:
-            row = sums.get(turn.invocation_id)
-            if row is None:
-                continue
-            cost += int(row["cost"] or 0)
-            calls += int(row["calls"] or 0)
-            for k in _ALL_TOKENS:
-                tokens[k] += int(row[k] or 0)
-        found[chat_id] = {
-            "turns": [
-                {
-                    "invocation_id": t.invocation_id,
-                    "turn_id": t.turn_id,
-                    "status": t.status,
-                }
-                for t in turns
-            ],
-            "cost_usd": _usd(cost),
-            "model_calls": calls,
-            **tokens,
-        }
-    return found
-
-
-def _turn_number(ident: str) -> int | None:
-    """The turn ID in the ID ``code-<agent ID>-<turn ID>`` of a turn row."""
-    _, _, tail = ident.rpartition("-")
-    return int(tail) if tail.isdigit() else None
-
-
-def _turn_infos(conn: sqlite3.Connection, ids: list[str]) -> dict[str, Any]:
-    """For each turn row: the turn ID, the wake reasons, the chat
-    invocations that the turn held and the place of its run in the tree.
-    It reads ``code_turns`` by its primary key, then checks the agent."""
-    wanted = set(ids)
-    numbers = sorted({n for n in map(_turn_number, ids) if n is not None})
-    if not numbers:
-        return {}
-    rows = conn.execute(
-        "SELECT t.id, t.agent_id, t.reasons, t.status, t.reloaded,"
-        " t.history_commit,"
-        " (SELECT json_group_array(json_extract(c.value, '$.invocation_id'))"
-        " FROM json_each(t.wake, '$.chat') c) AS chat"
-        " FROM code_turns t WHERE t.id IN (SELECT value FROM json_each(?))",
-        (json.dumps(numbers),),
-    ).fetchall()
-    found: dict[str, Any] = {}
-    for r in rows:
-        ident = turn_rows.invocation_id(r["agent_id"], r["id"])
-        if ident not in wanted:
-            continue
-        found[ident] = {
-            "turn_id": r["id"],
-            "reasons": json.loads(r["reasons"]),
-            "status": r["status"],
-            "reloaded": bool(r["reloaded"]),
-            "chat_invocation_ids": [i for i in json.loads(r["chat"]) if i],
-            "history": {
-                "run_id": ident,
-                "path": f"{HISTORY_DIR}/{ident}",
-                "commit": r["history_commit"],
-            },
-        }
-    return found
-
-
-def _add_conversation(conn: sqlite3.Connection, items: list[dict[str, Any]]) -> None:
-    """Add ``answered_by`` to each chat invocation of a code agent and
-    ``turn`` to each turn row (TASK-71)."""
-    answers = _answers(conn, [i["id"] for i in items if _is_chat_answer(i)])
-    infos = _turn_infos(
-        conn, [i["id"] for i in items if turn_rows.is_turn_source(i.get("source"))]
-    )
-    for item in items:
-        if item["id"] in answers:
-            item["answered_by"] = answers[item["id"]]
-        if item["id"] in infos:
-            item["turn"] = infos[item["id"]]
-
-
-def _code_turn_calls(
-    conn: sqlite3.Connection, ident: str, audit_rows: list[dict[str, Any]]
-) -> list[dict[str, Any]]:
-    """The tool calls of a conversation turn in the form of ``_turn``. A
-    failed call takes the first unused denied audit row of the same tool
-    and error code."""
-    denied = [a for a in audit_rows if a["decision"] == "denied"]
-    calls = []
-    for c in turn_rows.tool_calls(conn, ident):
-        entry = None
-        if not c["ok"]:
-            for a in denied:
-                tool = str(a["tool"]).replace(".", "__")
-                if tool == c["tool"] and a["reason_code"] == c["error_code"]:
-                    entry = a
-                    denied.remove(a)
-                    break
-        calls.append(
-            {
-                "seq": c["seq"],
-                "created_at": c["created_at"],
-                "tool": c["tool"],
-                "tool_call_id": c["tool_call_id"],
-                "arguments": redact(_load(c["arguments"])),
-                "ok": bool(c["ok"]),
-                "error_code": c["error_code"],
-                "result": redact(c["result"]),
-                "result_chars": c["result_chars"],
-                "cut": bool(c["cut"]),
-                "scope_decision": "denied" if entry else "allowed",
-                "audit": entry,
-            }
-        )
-    return calls
-
-
-# The status of a row of ``code_turns`` -> the status of a trace turn.
-_TURN_STATUS = {"interrupted": "cancelled"}
-
-
-def _code_turn(
-    conn: sqlite3.Connection,
-    row: sqlite3.Row,
-    info: dict[str, Any] | None,
-    calls: list[dict[str, Any]],
-    audit_rows: list[dict[str, Any]],
-) -> dict[str, Any]:
-    """The trace turn of a turn row (TASK-71): the wake of the turn as its
-    input, its reply as its result, and the trace index of its tool calls.
-    The tree of the agent holds the messages and the full tool calls
-    (``history``: the run in ``.hagent/history/`` and the commit)."""
-    wake = None
-    if info is not None:
-        found = conn.execute(
-            "SELECT wake FROM code_turns WHERE id = ?", (info["turn_id"],)
-        ).fetchone()
-        wake = None if found is None else _load(found[0])
-    tool_calls = _code_turn_calls(conn, row["id"], audit_rows)
-    status = info["status"] if info else row["status"]
-    return {
-        "id": row["id"],
-        "agent_version": row["agent_version"],
-        "source": row["source"],
-        "source_key": row["source_key"],
-        "dry_run": bool(row["dry_run"]),
-        "started_at": row["started_at"] or row["created_at"],
-        "finished_at": row["finished_at"],
-        "status": _TURN_STATUS.get(status, status),
-        "stop_reason": None,
-        "error": row["error"],
-        "request_id": row["request_id"],
-        "input": redact(wake),
-        "prompt": "",
-        "result": redact(_load(row["result"])),
-        "messages": None,
-        "usage": {
-            "requests": len(calls),
-            "tool_calls": len(tool_calls),
-            **{k: sum(int(c[k]) for c in calls) for k in _TOKENS},
-        },
-        "tool_calls": tool_calls,
-        "compactions": [],
-        "history": info["history"] if info else None,
-        # TASK-66.16: the retention rule deleted the tool call index. The
-        # tree still holds the calls (``history``).
-        "calls_pruned": info is not None
-        and retention.calls_pruned(conn, row["agent_id"], info["turn_id"]),
-    }
+        by_id[row["invocation_id"]].update({k: int(row[k] or 0) for k in ALL_TOKENS})
 
 
 def _audit(row: sqlite3.Row) -> dict[str, Any]:
@@ -414,20 +219,20 @@ def _audit(row: sqlite3.Row) -> dict[str, Any]:
         "invocation_id": row["invocation_id"],
         "tool": row["tool"],
         "level": row["level"],
-        "request": redact(_load(row["request"])),
+        "request": redact(load_json(row["request"])),
         "decision": row["decision"],
         "reason_code": row["reason_code"],
         "reason": row["reason"],
         "status": row["status"],
         "error": row["error"],
         "context_id": row["context_id"],
-        "previous": redact(_load(row["previous"])),
+        "previous": redact(load_json(row["previous"])),
         "previous_note": row["previous_note"],
         "origin": row_origin(row),
     }
 
 
-def _provider_call(row: sqlite3.Row) -> dict[str, Any]:
+def provider_call(row: sqlite3.Row) -> dict[str, Any]:
     """One provider call with its token, rate and cost detail.
 
     ``rates`` are USD per million tokens. ``costs`` are the price table cost
@@ -443,7 +248,7 @@ def _provider_call(row: sqlite3.Row) -> dict[str, Any]:
     upstream provider that OpenRouter named for the call (TASK-198), or
     ``None``.
     """
-    tokens = {k: int(row[k]) for k in _TOKENS}
+    tokens = {k: int(row[k]) for k in TOKENS}
     tokens["uncached_input_tokens"] = uncached_input(
         tokens["input_tokens"],
         tokens["cache_read_tokens"],
@@ -454,7 +259,7 @@ def _provider_call(row: sqlite3.Row) -> dict[str, Any]:
     rates: dict[str, float] | None = None
     costs: dict[str, float] | None = None
     if all(v is not None for v in rate_pusd.values()):
-        rates = {t: _usd(rate_pusd[t]) for t in _TYPES}
+        rates = {t: usd(rate_pusd[t]) for t in _TYPES}
         costs = {
             t: float(from_pusd(tokens[_TYPE_TOKENS[t]] * rate_pusd[t]) / MILLION)
             for t in _TYPES
@@ -470,7 +275,7 @@ def _provider_call(row: sqlite3.Row) -> dict[str, Any]:
         "status": row["status"],
         "error": row["error"],
         "request_id": row["request_id"],
-        "stream": _load(row["stream_stats"]),
+        "stream": load_json(row["stream_stats"]),
         "upstream": row["upstream"],
         **tokens,
         "cache_hit_ratio": _ratio(tokens["cache_read_tokens"], tokens["input_tokens"]),
@@ -480,14 +285,14 @@ def _provider_call(row: sqlite3.Row) -> dict[str, Any]:
         "reasoning_effort_sent": bool(row["reasoning_effort_sent"]),
         "rates": rates,
         "costs": costs,
-        "cost_usd": _usd(row["cost_pusd"]),
+        "cost_usd": usd(row["cost_pusd"]),
         "cost_source": row["cost_source"],
         "computed_cost_usd": _usd_or_none(row["computed_cost_pusd"]),
         "provider_cost_usd": _usd_or_none(row["provider_cost_pusd"]),
         "drift": row["drift"],
         "price_source": row["price_source"],
         "price_version": row["price_version"],
-        "reserved_usd": _usd(row["reserved_pusd"]),
+        "reserved_usd": usd(row["reserved_pusd"]),
     }
 
 
@@ -507,10 +312,10 @@ def _turn(
                 "created_at": c["created_at"],
                 "tool": c["tool"],
                 "tool_call_id": c["tool_call_id"],
-                "arguments": redact(_load(c["arguments"])),
+                "arguments": redact(load_json(c["arguments"])),
                 "ok": bool(c["ok"]),
                 "error_code": c["error_code"],
-                "result": redact(_load(c["result"])),
+                "result": redact(load_json(c["result"])),
                 "result_chars": c["result_chars"],
                 "cut": bool(c["cut"]),
                 "scope_decision": entry["decision"] if entry else "allowed",
@@ -522,7 +327,7 @@ def _turn(
             "id": c["id"],
             "created_at": c["created_at"],
             "kind": c["kind"],
-            "detail": redact(_load(c["detail"])),
+            "detail": redact(load_json(c["detail"])),
             "summary": c["summary"],
         }
         for c in conn.execute(
@@ -541,14 +346,14 @@ def _turn(
         "status": row["status"],
         "stop_reason": row["stop_reason"],
         "error": row["error"],
-        "input": redact(_load(row["input"])),
+        "input": redact(load_json(row["input"])),
         "prompt": redact(row["prompt"]),
-        "result": redact(_load(row["result"])),
-        "messages": redact(_load(row["messages"])),
+        "result": redact(load_json(row["result"])),
+        "messages": redact(load_json(row["messages"])),
         "usage": {
             "requests": row["requests"],
             "tool_calls": row["tool_calls"],
-            **{k: row[k] for k in _TOKENS},
+            **{k: row[k] for k in TOKENS},
         },
         "tool_calls": calls,
         "compactions": compactions,
@@ -556,17 +361,28 @@ def _turn(
 
 
 def invocation_trace(
-    conn: sqlite3.Connection, invocation_id: str
+    conn: sqlite3.Connection,
+    invocation_id: str,
+    views: Sequence[TraceView] = (),
 ) -> dict[str, Any] | None:
-    """The full trace of one invocation, or ``None``."""
+    """The full trace of one invocation, or ``None``.
+
+    ``views`` are the inspect views of the harnesses
+    (``harness/views.py``). A view adds its data to the invocation, its
+    trace turns and its inbox items. A view also serves the trace of a run
+    with no invocation row."""
     row = conn.execute(
         "SELECT * FROM invocations WHERE id = ?", (invocation_id,)
     ).fetchone()
     if row is None:
-        return _cache_run_trace(conn, invocation_id)
+        for view in views:
+            found = view.trace(conn, invocation_id)
+            if found is not None:
+                return found
+        return None
     invocation = _invocation_brief(row)
-    invocation["request"] = redact(_load(row["request"]))
-    invocation["result"] = redact(_load(row["result"]))
+    invocation["request"] = redact(load_json(row["request"]))
+    invocation["result"] = redact(load_json(row["result"]))
     invocation["error"] = row["error"]
     audit_rows = [
         _audit(r)
@@ -584,16 +400,18 @@ def invocation_trace(
         )
     ]
     calls = [
-        _provider_call(r)
+        provider_call(r)
         for r in conn.execute(
             "SELECT * FROM provider_calls WHERE invocation_id = ? ORDER BY id",
             (invocation_id,),
         )
     ]
-    # The conversation turns of code agents (TASK-71).
-    _add_conversation(conn, [invocation])
-    if turn_rows.is_turn_source(row["source"]):
-        turns.append(_code_turn(conn, row, invocation.get("turn"), calls, audit_rows))
+    # The parts of the harnesses: for example the conversation turns of
+    # code agents (TASK-71).
+    for view in views:
+        view.annotate(conn, [invocation])
+    for view in views:
+        turns += view.turns(conn, row, invocation, calls, audit_rows)
     trials = [
         {
             "id": r["id"],
@@ -601,10 +419,10 @@ def invocation_trace(
             "version": r["version"],
             "turn_id": r["turn_id"],
             "status": r["status"],
-            "rule_result": redact(_load(r["rule_result"])),
-            "agent_result": redact(_load(r["agent_result"])),
+            "rule_result": redact(load_json(r["rule_result"])),
+            "agent_result": redact(load_json(r["agent_result"])),
             "detail": r["detail"],
-            "cost_usd": _usd(r["cost_pusd"]),
+            "cost_usd": usd(r["cost_pusd"]),
         }
         for r in conn.execute(
             "SELECT * FROM rule_trials WHERE invocation_id = ? ORDER BY created_at",
@@ -628,111 +446,26 @@ def invocation_trace(
         ],
     }
     # The inbox item of an invocation of a machine agent (TASK-210.16).
-    item = inbox_rows.item_of_invocation(conn, invocation_id)
+    inbox_items = [i for view in views for i in view.inbox_items(conn, invocation_id)]
     return {
         "invocation": invocation,
-        "inbox_items": [] if item is None else [item.to_json()],
+        "inbox_items": inbox_items,
         "coalesced": coalesced,
         "turns": turns,
         "audit": audit_rows,
         "provider_calls": calls,
         "trials": trials,
-        "cost": _trace_cost(calls),
+        "cost": trace_cost(calls),
     }
 
 
-# The run of a compaction before the prompt cache expired (TASK-99):
-# ``code-<agent ID>-<turn ID>-cache``. The groups are the agent ID and the
-# turn ID of the turn that it compacted.
-_CACHE_RUN = re.compile(r"code-([a-f0-9]{32})-([0-9]{1,18})" + re.escape(RUN_SUFFIX))
-# The source of the trace of a cache compaction run.
-CACHE_SOURCE = "cache_compaction"
-
-
-def _cache_run_trace(
-    conn: sqlite3.Connection, invocation_id: str
-) -> dict[str, Any] | None:
-    """The trace of a cache compaction run, or ``None`` (TASK-101).
-
-    The run has no invocation row: the meter records its provider calls
-    under the run ID. The trace takes the times, the status and the cost
-    from these calls, and the result from the ``cache_compaction`` event of
-    the agent. ``compacted_turn`` names the turn that the run compacted."""
-    match = _CACHE_RUN.fullmatch(invocation_id)
-    if match is None:
-        return None
-    agent_id, turn = match.group(1), int(match.group(2))
-    calls = [
-        _provider_call(r)
-        for r in conn.execute(
-            "SELECT * FROM provider_calls WHERE invocation_id = ? AND agent_id = ?"
-            " ORDER BY id",
-            (invocation_id, agent_id),
-        )
-    ]
-    if not calls:
-        return None
-    event = conn.execute(
-        "SELECT detail FROM code_repo_events WHERE agent_id = ? AND kind = ?"
-        " AND json_extract(detail, '$.turn_id') = ? ORDER BY id DESC LIMIT 1",
-        (agent_id, CACHE_EVENT, turn),
-    ).fetchone()
-    detail = None if event is None else redact(_load(event["detail"]))
-    failed = any(c["status"] == "error" for c in calls) or (
-        isinstance(detail, dict) and detail.get("action") == "failed"
-    )
-    cost = _trace_cost(calls)
-    started = min(c["started_at"] for c in calls)
-    finished = max(c["finished_at"] for c in calls)
-    invocation = {
-        "id": invocation_id,
-        "agent_id": agent_id,
-        "source": CACHE_SOURCE,
-        "source_key": None,
-        "conversation_id": None,
-        "dry_run": False,
-        "created_at": started,
-        "started_at": started,
-        "finished_at": finished,
-        "status": "error" if failed else "ok",
-        "path": turn_rows.CONVERSATION_PATH,
-        "fallback_reason": None,
-        "error_code": None,
-        "request_id": None,
-        "agent_version": None,
-        "rule_id": None,
-        "rule_version": None,
-        "rule_detail": None,
-        "turn_id": None,
-        "pipeline_version": None,
-        "coalesced_into": None,
-        "cost_usd": cost["total_usd"],
-        "request": None,
-        "result": detail,
-        "error": detail.get("error") if isinstance(detail, dict) else None,
-        "compacted_turn": {
-            "invocation_id": turn_rows.invocation_id(agent_id, turn),
-            "turn_id": turn,
-        },
-    }
-    return {
-        "invocation": invocation,
-        "coalesced": {"count": 0, "invocation_ids": []},
-        "turns": [],
-        "audit": [],
-        "provider_calls": calls,
-        "trials": [],
-        "cost": cost,
-    }
-
-
-def _trace_cost(calls: list[dict[str, Any]]) -> dict[str, Any]:
+def trace_cost(calls: list[dict[str, Any]]) -> dict[str, Any]:
     """The totals of the provider calls of a trace.
 
     ``costs`` sums the cost of each token type over the calls with a known
     price. ``unpriced_calls`` counts the calls without one.
     """
-    tokens = {k: sum(int(c[k]) for c in calls) for k in _ALL_TOKENS}
+    tokens = {k: sum(int(c[k]) for c in calls) for k in ALL_TOKENS}
     priced = [c for c in calls if c["costs"] is not None]
     return {
         "total_usd": sum(c["cost_usd"] for c in calls),
@@ -806,13 +539,13 @@ def _empty_group() -> dict[str, Any]:
         "by_path": dict.fromkeys(SUMMARY_PATHS, 0),
         "by_source": {},
         "by_status": {},
-        **dict.fromkeys(_ALL_TOKENS, 0),
+        **dict.fromkeys(ALL_TOKENS, 0),
     }
 
 
 def _public_group(group: dict[str, Any]) -> dict[str, Any]:
     data = {k: v for k, v in group.items() if k != "cost_pusd"}
-    data["cost_usd"] = _usd(group["cost_pusd"])
+    data["cost_usd"] = usd(group["cost_pusd"])
     return data
 
 
@@ -838,7 +571,7 @@ def summary_statements(span: SummaryRange) -> tuple[str, str, list[Any]]:
         f" FROM invocations i WHERE {clause} GROUP BY m, path, i.source, i.status"
     )
     tokens_sql = (
-        f"SELECT {minute} AS m, {_TOKEN_SUMS} FROM invocations i"  # noqa: S608 - fixed clauses
+        f"SELECT {minute} AS m, {TOKEN_SUMS} FROM invocations i"  # noqa: S608 - fixed clauses
         f" JOIN provider_calls p ON p.invocation_id = i.id WHERE {clause} GROUP BY m"
     )
     return counts_sql, tokens_sql, args
@@ -878,7 +611,7 @@ def invocation_summary(conn: sqlite3.Connection, span: SummaryRange) -> dict[str
 
     for row in conn.execute(tokens_sql, args):
         for group in (bucket_of(row["m"]), total):
-            for key in _ALL_TOKENS:
+            for key in ALL_TOKENS:
                 group[key] += int(row[key] or 0)
 
     def edge(at: datetime) -> str:
@@ -1046,7 +779,7 @@ def triggers(conn: sqlite3.Connection, agent_id: str | None) -> dict[str, Any]:
             " ORDER BY id DESC LIMIT 1",
             (r["id"],),
         ).fetchone()
-        spec = redact(_load(r["spec"]))
+        spec = redact(load_json(r["spec"]))
         items.append(
             {
                 "id": r["id"],
@@ -1087,9 +820,9 @@ def triggers(conn: sqlite3.Connection, agent_id: str | None) -> dict[str, Any]:
 def _totals(row: sqlite3.Row) -> dict[str, Any]:
     return {
         "calls": int(row["calls"] or 0),
-        "cost_usd": _usd(row["cost"]),
-        "embedding_cost_usd": _usd(row["embedding_cost"]),
-        **{k: int(row[k] or 0) for k in _ALL_TOKENS},
+        "cost_usd": usd(row["cost"]),
+        "embedding_cost_usd": usd(row["embedding_cost"]),
+        **{k: int(row[k] or 0) for k in ALL_TOKENS},
     }
 
 
@@ -1110,7 +843,7 @@ def cost(
         "COUNT(*) AS calls, SUM(p.cost_pusd) AS cost,"
         " SUM(CASE WHEN p.call_type = 'embedding' THEN p.cost_pusd ELSE 0 END)"
         " AS embedding_cost, "
-        + ", ".join(f"SUM(p.{k}) AS {k}" for k in (*_TOKENS, "reasoning_tokens"))
+        + ", ".join(f"SUM(p.{k}) AS {k}" for k in (*TOKENS, "reasoning_tokens"))
         + ", SUM(MAX(p.input_tokens - p.cache_read_tokens - p.cache_write_tokens, 0))"
         " AS uncached_input_tokens"
     )

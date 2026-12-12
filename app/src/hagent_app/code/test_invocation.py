@@ -124,7 +124,7 @@ async def run_test(  # noqa: PLR0913 - one argument for each part of the run
     ``OneOffError`` when the run cannot start."""
     # Imported here: the conversation tools import the tools package, which
     # imports packages that import this package (import cycle).
-    from hagent_app.tools.conversation_tools import MemoryShadow  # noqa: PLC0415
+    from hagent_app.code.conversation_tools import MemoryShadow  # noqa: PLC0415
 
     code_executor = None
     if executor is not None:

@@ -70,6 +70,7 @@ from hagent_app.code.test_runs import (
     copy_tree_for_test,
     uid_key_of_test_runs,
 )
+from hagent_app.code.tree_tools import CURRENT, TREE_TOOLS, HarnessCall
 from hagent_app.code.tree_workspace import MAX_READ_BYTES, PROVIDER, ROOT
 from hagent_app.code.worker import worker_tasks
 from hagent_app.pipeline.tools import ALL_TOOLS
@@ -85,7 +86,6 @@ from hagent_app.sandbox.service import (
 )
 from hagent_app.skills_library import APP_SKILLS
 from hagent_app.tools.executor import CODE_TOOL_NAMES
-from hagent_app.tools.tree_tools import CURRENT, TREE_TOOLS, HarnessCall
 from helpers.code import INTERPRETER, PLAIN_CAPABILITIES, make_rig
 from helpers.sandbox import open_to_others
 from helpers.tools import Harness, harness

@@ -288,6 +288,25 @@ def test_the_conversation_parts_load_no_harness_module() -> None:
     )
 
 
+# TASK-243: more surface parts that no harness loads, so the walk from the
+# harnesses does not see them. They reach a harness only through the harness
+# interface: the descriptor features, the turn row format of
+# ``harness/turns.py``, the inspect views of ``harness/views.py`` and the
+# handles that the app binds (for example the backtest reader of the manage
+# component).
+BOUNDARY_PARTS = ("pins", "inspection", "tools", "knowledge", "manage")
+
+
+def test_the_boundary_parts_load_no_harness_module() -> None:
+    """The recorded edges (``RECORDED``) stay allowed, with their reasons."""
+    recorded = {(module, target) for _own, module, target in RECORDED}
+    reached = surface_reach(ROOT, PACKAGE, BOUNDARY_PARTS, HARNESSES)
+    found = sorted(reached - recorded)
+    assert found == [], "a surface part loads a harness module: " + ", ".join(
+        " -> ".join(edge) for edge in found
+    )
+
+
 def test_the_surface_walk_reports_a_harness_import(tmp_path: Path) -> None:
     _write(
         tmp_path,

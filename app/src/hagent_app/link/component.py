@@ -51,6 +51,7 @@ from hagent_app.agents import Agent, AgentReader, AgentSwitch
 from hagent_app.agents.models import AgentNotFoundError
 from hagent_app.config import SUPERVISOR_WS_URL
 from hagent_app.harness.descriptor import Feature, has
+from hagent_app.harness.turns import TURN_SOURCE_LIKE
 from hagent_app.http.errors import ApiError, json_response
 from hagent_app.http.events import ChangeEvent, ChangeEvents
 from hagent_app.link import durations as duration_rows
@@ -1187,8 +1188,8 @@ def _last_row(conn: sqlite3.Connection, agent_id: str) -> tuple[Any, ...] | None
         " AND finished_at IS NOT NULL AND status != 'coalesced'"
         # The rows of the conversation turns of code agents (TASK-71) are
         # not results of an invocation.
-        " AND source NOT LIKE 'wake:%' ORDER BY finished_at DESC LIMIT 1",
-        (agent_id,),
+        " AND source NOT LIKE ? ORDER BY finished_at DESC LIMIT 1",
+        (agent_id, TURN_SOURCE_LIKE),
     ).fetchone()
     return None if row is None else tuple(row)
 

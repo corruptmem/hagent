@@ -18,11 +18,11 @@ from typing import Any, cast
 
 import pytest
 from hagent_app.agents.models import DefinitionInvalidError
+from hagent_app.common.pace import Pace
 from hagent_app.knowledge import prune as prune_module
 from hagent_app.knowledge.errors import KnowledgeError
 from hagent_app.knowledge.prune import StorePrune, prune_store_batch, prune_stores
 from hagent_app.manage.reader import ManageComponent
-from hagent_app.pipeline.retention import Pace
 from hagent_app.storage import Database
 from hagent_app.storage.migrate import migrate
 from helpers.knowledge import KnowledgeEnv, knowledge_env
@@ -108,6 +108,8 @@ async def test_the_mark_hides_the_store_at_once(k: KnowledgeEnv) -> None:
         knowledge=k.component,
         history=cast(Any, None),
         rules=cast(Any, None),
+        backtests=cast(Any, None),
+        views=(),
     )
     with pytest.raises(KnowledgeError, match="the store does not exist"):
         await manage.read_item("pipeline", store_id, "boiler.md", None)

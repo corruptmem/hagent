@@ -280,7 +280,7 @@ class ToolExecutor:
     def with_tools(self, tools: Iterable[Tool]) -> ToolExecutor:
         """A copy of this executor that knows only ``tools``. The env and the
         audit log stay the same. The file and shell
-        tools of a code turn use it (``tools/tree_tools.py``): they are not in
+        tools of a code turn use it (``code/tree_tools.py``): they are not in
         ``ALL_TOOLS``, so no other executor knows them."""
         return ToolExecutor(self._env, self._audit, tools=tools)
 

@@ -13,6 +13,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 from hagent_app import json_text
+from hagent_app.harness.turns import TURN_SOURCE_LIKE
 from hagent_app.providers.prices import to_pusd
 from hagent_app.router.models import InvocationRequest, InvocationResult
 from hagent_app.storage import transaction
@@ -244,8 +245,9 @@ def pending(conn: sqlite3.Connection) -> list[PendingRow]:
     service owns them."""
     rows = conn.execute(
         "SELECT id, request, status, agent_version, dry_run FROM invocations"
-        " WHERE status IN ('queued', 'running') AND source NOT LIKE 'wake:%'"
-        " ORDER BY created_at, rowid"
+        " WHERE status IN ('queued', 'running') AND source NOT LIKE ?"
+        " ORDER BY created_at, rowid",
+        (TURN_SOURCE_LIKE,),
     ).fetchall()
     return [
         PendingRow(

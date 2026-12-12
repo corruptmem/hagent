@@ -22,6 +22,7 @@ import sqlite3
 from typing import Any
 
 from hagent_app.common.reviews import REVIEW_KEY, review_reason
+from hagent_app.harness.turns import TURN_SOURCE_LIKE
 from hagent_app.providers.prices import from_pusd
 from hagent_app.router.store import stored_path
 
@@ -55,7 +56,7 @@ _SHOWN = (
     " AND status != 'coalesced'"
     # The rows of the conversation turns of code agents (TASK-71): the chat
     # shows the chat invocation that the turn answered.
-    " AND source NOT LIKE 'wake:%'"
+    " AND source NOT LIKE ?"
 )
 
 
@@ -102,7 +103,7 @@ def timeline(
     newest page. Raise ``CursorError`` if the cursor names no invocation
     of the agent.
     """
-    params: list[Any] = [agent_id]
+    params: list[Any] = [agent_id, TURN_SOURCE_LIKE]
     where = _SHOWN
     newest: str | None = None
     if before is not None:

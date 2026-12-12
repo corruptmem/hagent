@@ -12,7 +12,8 @@ Invocations screen, the trace and the cost views show it:
 - **Path.** ``conversation``. A chat invocation that a turn answered has
   the same path.
 - **Queue.** ``<agent ID>/wake``, with the source key ``wake``. The router
-  never runs these rows: its recovery skips them (``NOT_TURN_ROW``).
+  never runs these rows: its recovery skips them (``router/store.py``).
+  ``harness/turns.py`` holds the format of the source and the ID.
 - **Cost.** The sum of the provider calls of the turn when it ended. The
   budget reads the provider calls, not this column.
 
@@ -50,16 +51,15 @@ from pydantic_ai.messages import (
 )
 
 from hagent_app import json_text
+from hagent_app.harness import turns
 
-# The source prefix, the source key and the path of a turn row.
-TURN_SOURCE_PREFIX = "wake:"
-TURN_SOURCE_KEY = "wake"
-CONVERSATION_PATH = "conversation"
-# An SQL condition on ``invocations`` (no table alias) that is true for
-# every row that is not a turn row. The readers in other packages (router
-# recovery, link, chat, export) hold the same text as a literal: an import
-# of this package from there makes an import cycle.
-NOT_TURN_ROW = "source NOT LIKE 'wake:%'"
+# The source prefix, the source key and the path of a turn row. The
+# harness interface holds the one definition (``harness/turns.py``): the
+# readers in the surface (router recovery, link, chat, inspect) take it
+# from there.
+TURN_SOURCE_PREFIX = turns.TURN_SOURCE_PREFIX
+TURN_SOURCE_KEY = turns.TURN_SOURCE_KEY
+CONVERSATION_PATH = turns.CONVERSATION_PATH
 # The most characters of the preview of one tool result, and of the
 # arguments of one tool call, in ``code_turn_tool_calls``. The chat view
 # uses the same size (``chat.queries.TOOL_RESULT_CHARS``). ``result_chars``
@@ -76,14 +76,13 @@ TURN_FAILED = "turn_failed"
 INTERRUPTED = "interrupted"
 
 
-# The regular expression of the ID of a turn row (TASK-101). The turn ID has
-# at most 18 digits, as in the transcript routes.
-ID_PATTERN = r"code-[a-f0-9]{32}-[0-9]{1,18}"
+# The regular expression of the ID of a turn row (TASK-101).
+ID_PATTERN = turns.TURN_ID_PATTERN
 
 
 def invocation_id(agent_id: str, turn_id: int) -> str:
     """The invocation ID and meter ID of the turn ``turn_id``."""
-    return f"code-{agent_id}-{turn_id}"
+    return turns.turn_invocation_id(agent_id, turn_id)
 
 
 def turn_source(reasons: Iterable[str]) -> str:
@@ -91,9 +90,7 @@ def turn_source(reasons: Iterable[str]) -> str:
     return TURN_SOURCE_PREFIX + "+".join(reasons)
 
 
-def is_turn_source(source: object) -> bool:
-    """True if ``source`` is the source of a turn row."""
-    return isinstance(source, str) and source.startswith(TURN_SOURCE_PREFIX)
+is_turn_source = turns.is_turn_source
 
 
 def _chat_ids(chat: Sequence[Mapping[str, Any]]) -> list[str]:

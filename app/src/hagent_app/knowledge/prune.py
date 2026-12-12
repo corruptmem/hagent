@@ -21,7 +21,7 @@ Terms:
   this last delete does not read the whole ``search_passages`` table.
 
 **No block.** Each batch is one short write transaction. The batch size
-adapts, as in the pipeline retention (``pipeline/retention.py``): it gets
+adapts, as in the pipeline retention (``common/pace.py``): it gets
 smaller when a batch takes more than ``TARGET_BATCH_MS``, and larger when it
 takes less than a quarter of it. The task then sleeps for at least the time
 of the batch.
@@ -43,7 +43,7 @@ from dataclasses import dataclass, field
 from functools import partial
 from typing import TYPE_CHECKING
 
-from hagent_app.pipeline.retention import (
+from hagent_app.common.pace import (
     MAX_ROW_BATCH,
     MIN_ROW_BATCH,
     PAUSE_SECONDS,

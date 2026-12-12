@@ -57,7 +57,7 @@ def code_tools() -> list[Tool]:
 def cli_tools() -> list[Tool]:
     """The tools of the ``hagent`` program: the code tools and the CLI
     tools of a turn."""
-    from hagent_app.tools.conversation_tools import CLI_TOOLS  # noqa: PLC0415 - cycle
+    from hagent_app.code.conversation_tools import CLI_TOOLS  # noqa: PLC0415 - cycle
 
     return [*code_tools(), *sorted(CLI_TOOLS, key=lambda t: t.name)]
 
