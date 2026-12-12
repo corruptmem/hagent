@@ -381,8 +381,23 @@ The **common package** `hagent_app/common/` holds the helpers that the
 surface and the harnesses share: the review convention, the attachments, the
 conversation key, the update entry, the chat model factory, the merge of
 trigger fires, the author of a pipeline change, the questions and answers
-of a decision request, and the shared errors. The surface and each harness
-can import it.
+of a decision request, the batch pacer of the prunes (`common/pace.py`) and
+the shared errors. The surface and each harness can import it.
+
+**Turn rows.** A turn row is an invocation row that a harness writes for
+one turn of its own work (the code harness, TASK-71). The router never runs
+a turn row. The module `harness/turns.py` holds the one definition of the
+turn row format: the source prefix `wake:`, the source key, the path and
+the ID `code-<agent ID>-<turn ID>`. Each SQL statement of the surface takes
+the source pattern as a parameter (TASK-243).
+
+**Inspect views.** The inspect routes and the manage tools show some data
+of one harness only: the conversation turns of code agents and the inbox
+items of machine agents. Each harness gives a `TraceView`
+(`harness/views.py`): `code/inspect_view.py` and
+`machine/inspect_view.py`. The app binds the views to the inspect
+component and to the manage component. The app also gives the backtest
+reader of the pipeline harness to the manage component (TASK-243).
 
 **Import rule.** No harness package imports another harness package. A
 harness imports the surface and the common package only. A test
@@ -393,15 +408,20 @@ loads. It starts at each harness module and goes on through the surface
 modules. It stops at `app.py` and skips the imports under `TYPE_CHECKING`.
 It fails when a harness reaches another harness through the surface. Its
 list `RECORDED` holds the edges that stay, each with a reason. An edge that
-is gone must leave the list.
+is gone must leave the list. The same test also starts at the surface
+packages that no harness loads: the scheduler, the chat and the link
+(TASK-210.10), and the pins, the inspection, the tools, the knowledge and
+the manage packages (TASK-243). It fails when a module that they load
+imports a harness module, except a recorded edge.
 
-**Current state.** Some surface modules still import parts of one
-harness. No other harness reaches them, so the reach test passes. The
-chat, pins, inspection, diagnostics, the conversation tools and the tree
-tools import parts of the code harness. The manage reader and the
-sub-agent service import parts of the pipeline harness. Two recorded edges
-remain: `harness/kinds.py` imports the availability check of the machine
-harness, and the output overview reads the declarations of a code agent.
+**Current state.** One surface module still imports a part of a harness
+when it runs: the environments component reads the code agent records
+(`envs/component.py`). The chat, the diagnostics, the manage reader and the
+sub-agent service import harness types under `TYPE_CHECKING` only. The code
+harness holds its own tools: the conversation tools and the tree tools
+(`code/conversation_tools.py`, `code/tree_tools.py`, TASK-243). One recorded
+edge remains: `harness/kinds.py` imports the availability check of the
+machine harness.
 A test
 (`tests/test_harness_fake.py`) registers a fake third harness and runs an
 agent of it through the surface: wake, chat and stop.

@@ -38,6 +38,7 @@ from hagent_app.tools import ToolContext, ToolsComponent
 from hagent_app.tools.audit import AuditCall
 from helpers.router import make_router, with_pipeline_tools
 from helpers.tools import Harness, harness
+from helpers.views import TRACE_VIEWS
 from helpers.wait import wait_until
 
 PUSD = 10**12
@@ -146,6 +147,7 @@ async def env(tmp_path: Path) -> AsyncIterator[Env]:
             tools=tools,
             secrets=lambda: [API_KEY, link_secret, "short"],
             time_zone=lambda: UTC,
+            views=TRACE_VIEWS,
         )
         await tools.start(ctx)
         await inspect.start(ctx)

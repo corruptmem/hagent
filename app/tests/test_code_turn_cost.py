@@ -25,7 +25,7 @@ from typing import Any
 
 from hagent_app.agents import store
 from hagent_app.agents.models import Agent
-from hagent_app.code import turn_rows, wake_store
+from hagent_app.code import inspect_view, turn_rows, wake_store
 from hagent_app.code.conversation import model_tool_name, run_id
 from hagent_app.code.waker import TurnOutcome, WakeParts, Waker
 from hagent_app.code.wakes import Wake
@@ -36,6 +36,7 @@ from hagent_app.storage import Database, connect, migrate
 from hagent_app.storage.migrate import default_source
 from helpers.code import CODE_DEFINITION
 from helpers.router import make_router
+from helpers.views import TRACE_VIEWS
 from helpers.wait import WAIT_SECONDS, wait_until
 from pydantic_ai.messages import (
     ModelMessage,
@@ -124,7 +125,7 @@ async def _sum(db: Database, ids: list[str]) -> tuple[int, int, int]:
 def _list(db: Database, agent_id: str) -> Any:
     return db.run(
         lambda c: queries.list_invocations(
-            c, queries.InvocationFilter(agent_id=agent_id)
+            c, queries.InvocationFilter(agent_id=agent_id), TRACE_VIEWS
         )
     )
 
@@ -171,7 +172,7 @@ async def test_a_chat_invocation_shows_the_summed_cost_of_its_turns(
     assert answered["model_calls"] == 4
     # The trace of the chat invocation has the same sums.
     trace = await wenv.db.run(
-        lambda c: queries.invocation_trace(c, handle.invocation_id)
+        lambda c: queries.invocation_trace(c, handle.invocation_id, TRACE_VIEWS)
     )
     assert trace is not None
     assert trace["invocation"]["answered_by"] == answered
@@ -215,7 +216,7 @@ async def test_each_turn_of_any_reason_is_an_invocation_row(wenv: Env) -> None:
     assert second["source"] == "wake:error"
     assert (second["status"], second["error_code"]) == ("error", "turn_failed")
     trace = await wenv.db.run(
-        lambda c: queries.invocation_trace(c, run_id(agent.id, 1))
+        lambda c: queries.invocation_trace(c, run_id(agent.id, 1), TRACE_VIEWS)
     )
     assert trace is not None
     assert len(trace["provider_calls"]) == 2
@@ -246,7 +247,7 @@ async def test_a_failed_turn_stores_its_request_id(wenv: Env) -> None:
         ).fetchone()
     )
     assert tuple(row) == ("req_t", "req_t")
-    trace = await wenv.db.run(lambda c: queries.invocation_trace(c, ident))
+    trace = await wenv.db.run(lambda c: queries.invocation_trace(c, ident, TRACE_VIEWS))
     assert trace is not None
     assert trace["invocation"]["request_id"] == "req_t"
     assert trace["turns"][0]["request_id"] == "req_t"
@@ -276,7 +277,7 @@ async def test_the_trace_of_a_turn_holds_its_tool_calls(rig: Rig) -> None:
         await waker.close()
     assert reply.ok, reply
     rid = run_id(agent.id, 1)
-    trace = await rig.h.db.run(lambda c: queries.invocation_trace(c, rid))
+    trace = await rig.h.db.run(lambda c: queries.invocation_trace(c, rid, TRACE_VIEWS))
     assert trace is not None
     assert trace["invocation"]["source"] == "wake:chat"
     assert trace["invocation"]["turn"]["chat_invocation_ids"] == ["inv-1"]
@@ -355,7 +356,7 @@ async def test_the_turn_infos_read_by_primary_key(tmp_path: Path) -> None:
             sent: list[str] = []
             conn.set_trace_callback(sent.append)
             try:
-                found = queries._turn_infos(conn, [ident, f"code-other-{turn_id}"])
+                found = inspect_view._turn_infos(conn, [ident, f"code-other-{turn_id}"])
             finally:
                 conn.set_trace_callback(None)
             [sql] = [q for q in sent if "FROM code_turns" in q]

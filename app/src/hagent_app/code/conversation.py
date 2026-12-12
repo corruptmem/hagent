@@ -112,7 +112,7 @@ merged wake reasons. The runner runs one Pydantic AI agent run:
   TASK-84). Without it, the workspace stays read-only.
 
 - **hagent tools of section 11.4.** ``git.*``, ``logs.*`` and
-  ``code.reload`` (``tools/conversation_tools.py``) are executor tools of
+  ``code.reload`` (``code/conversation_tools.py``) are executor tools of
   their own executor (``with_tools``). The runner gives them the services of
   the turn (``TurnServices``) for each call, and each call counts as a tool
   call of the turn. ``code.test_invoke`` is a tool of the socket of a
@@ -239,6 +239,7 @@ from hagent_app.code.context import (
     context_window,
     on_request_target,
 )
+from hagent_app.code.conversation_tools import SERVICES, TURN_TOOLS, TurnServices
 from hagent_app.code.declarations import APPLIED, APPLY_FAILED, get_last_valid
 from hagent_app.code.fixed import capabilities_of, turn_flags
 from hagent_app.code.goal import (
@@ -301,6 +302,7 @@ from hagent_app.code.repo_tools import (
 )
 from hagent_app.code.repo_workspace import RepoWorkspace
 from hagent_app.code.test_runs import TestRunError, TestRunner
+from hagent_app.code.tree_tools import TREE_TOOLS
 from hagent_app.code.tree_workspace import (
     MAX_READ_BYTES,
     TreeBackend,
@@ -335,10 +337,8 @@ from hagent_app.skills.workspace import ROOT as SHARED_ROOT
 from hagent_app.skills.workspace import SharedSkill, SharedSkills, shared_sources
 from hagent_app.skills_library import APP_SKILLS, library_source
 from hagent_app.tools.base import ToolContext, ToolResult, ToolUnavailableError
-from hagent_app.tools.conversation_tools import SERVICES, TURN_TOOLS, TurnServices
 from hagent_app.tools.executor import CODE_TOOL_NAMES, RENAMED_TOOLS
 from hagent_app.tools.stores import StoreError
-from hagent_app.tools.tree_tools import TREE_TOOLS
 
 if TYPE_CHECKING:
     import sqlite3
@@ -3884,7 +3884,7 @@ class ConversationRunner:
         rid: str,
         repos: RepoService,
     ) -> list[ModelTool[None]]:
-        """The hagent tools of section 11.4 (``tools/conversation_tools.py``),
+        """The hagent tools of section 11.4 (``code/conversation_tools.py``),
         each through the tool executor with the services of the turn."""
         executor = tools.executor.with_tools(TURN_TOOLS)
         services = self._turn_services(agent, tools=tools, rid=rid, repos=repos)

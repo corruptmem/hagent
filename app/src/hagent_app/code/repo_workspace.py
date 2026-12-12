@@ -23,7 +23,7 @@ as the outer UID of the agent (design-code-first 9.4 "Ownership"). The
 backend refuses a write, a new folder and a removal of each path with a
 brain part. This is the last of the three layers of the file tools:
 ``FileSystem`` marks the brain paths read-only, the tool executor refuses
-them in ``authorize`` (``tools/tree_tools.py``), and this backend refuses
+them in ``authorize`` (``code/tree_tools.py``), and this backend refuses
 them again. A check of the last part only is not enough: ``write_file``
 replaces each entry that is in the way, so a write of ``.hagent/x/y`` would
 remove a brain file.

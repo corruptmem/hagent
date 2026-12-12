@@ -28,6 +28,7 @@ from aiohttp.test_utils import TestClient, TestServer
 from hagent_app.agents import store
 from hagent_app.app import AppContext
 from hagent_app.chat.queries import epochs_between
+from hagent_app.common.pace import TARGET_BATCH_MS, Pace
 from hagent_app.config import Config
 from hagent_app.diagnostics import DiagnosticsComponent
 from hagent_app.diagnostics.database import database_size, database_state
@@ -37,7 +38,6 @@ from hagent_app.http.events import ChangeEvents
 from hagent_app.inspection.queries import cost
 from hagent_app.pipeline import retention
 from hagent_app.pipeline.retention import (
-    Pace,
     PipelineRetentionComponent,
     Policy,
     prune,
@@ -697,13 +697,13 @@ async def test_the_report_and_the_chat_epochs_stay_correct(db: Database) -> None
 
 def test_the_pace_halves_after_a_slow_batch_and_doubles_after_a_fast_one() -> None:
     pace = Pace(8, 1, 64)
-    pace.adapt(retention.TARGET_BATCH_MS * 2)
+    pace.adapt(TARGET_BATCH_MS * 2)
     assert pace.size == 4
-    pace.adapt(retention.TARGET_BATCH_MS * 2)
-    pace.adapt(retention.TARGET_BATCH_MS * 2)
-    pace.adapt(retention.TARGET_BATCH_MS * 2)
+    pace.adapt(TARGET_BATCH_MS * 2)
+    pace.adapt(TARGET_BATCH_MS * 2)
+    pace.adapt(TARGET_BATCH_MS * 2)
     assert pace.size == 1
-    pace.adapt(retention.TARGET_BATCH_MS / 2)
+    pace.adapt(TARGET_BATCH_MS / 2)
     assert pace.size == 1
     for _ in range(10):
         pace.adapt(0)

@@ -106,6 +106,15 @@ from datetime import UTC, datetime, timedelta
 from functools import partial
 from typing import TYPE_CHECKING, Any
 
+# The pacer and the row batch bounds are shared with the store prune
+# (``common/pace.py``).
+from hagent_app.common.pace import (
+    MAX_ROW_BATCH,
+    MIN_ROW_BATCH,
+    PAUSE_SECONDS,
+    ROW_BATCH,
+    Pace,
+)
 from hagent_app.settings.model import DEFAULT_PIPELINE_RETENTION
 from hagent_app.storage.database import transaction
 
@@ -116,17 +125,11 @@ if TYPE_CHECKING:
 
 _LOG = logging.getLogger(__name__)
 
-# The time of one batch that the pacer aims at.
-TARGET_BATCH_MS = 100.0
-# The least pause between two batches.
-PAUSE_SECONDS = 0.05
 # The turns of the first batch, and the bounds of the adaptive size. One
 # turn can hold about 1 MB.
 TURN_BATCH = 8
 MIN_TURN_BATCH = 1
 MAX_TURN_BATCH = 64
-# The rows of the first batch of the small-row tables, and the bounds.
-ROW_BATCH = 500
 # The machine inbox (TASK-210.16): ended items stay this many days.
 INBOX_DAYS = 30
 # The machine tables of an agent, deleted with the agent.
@@ -156,8 +159,6 @@ TRACE_TABLES = (
     "machine_span_counts",
     "machine_trace_usage",
 )
-MIN_ROW_BATCH = 20
-MAX_ROW_BATCH = 2000
 # The rows of invocation_records that one window reads: the first window,
 # and the bounds of the adaptive size. A record can hold some KB.
 WINDOW_ROWS = 1000
@@ -196,22 +197,6 @@ class Policy:
         return cls(
             turn_days=merged["turn_days"], turns_per_agent=merged["turns_per_agent"]
         )
-
-
-@dataclass(slots=True)
-class Pace:
-    """The adaptive size of the batches of one kind."""
-
-    size: int
-    low: int
-    high: int
-
-    def adapt(self, ms: float) -> None:
-        """Halve the size after a slow batch, double it after a fast one."""
-        if ms > TARGET_BATCH_MS:
-            self.size = max(self.low, self.size // 2)
-        elif ms < TARGET_BATCH_MS / 4:
-            self.size = min(self.high, self.size * 2)
 
 
 @dataclass(slots=True)

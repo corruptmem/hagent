@@ -38,9 +38,8 @@ from typing import TYPE_CHECKING, Any
 from aiohttp import web
 
 from hagent_app.agents import Agent, AgentReader
-from hagent_app.code import turn_rows
 from hagent_app.harness.descriptor import Feature, has
-from hagent_app.harness.kinds import MACHINE
+from hagent_app.harness.turns import turn_of
 from hagent_app.http.errors import ApiError
 from hagent_app.pins import store
 from hagent_app.pins.notify import HaPinNotifier, PinNotice, PinNotifier, PinTargets
@@ -77,15 +76,6 @@ REDACTED = "[redacted]"
 
 def _now() -> str:
     return datetime.now(UTC).isoformat()
-
-
-def turn_of(agent_id: str, invocation_id: str | None) -> int | None:
-    """The turn ID of the invocation ID of a turn, or ``None``."""
-    prefix = turn_rows.invocation_id(agent_id, 0)[:-1]
-    if invocation_id is None or not invocation_id.startswith(prefix):
-        return None
-    tail = invocation_id.removeprefix(prefix)
-    return int(tail) if tail.isdigit() else None
 
 
 class PinsComponent:
@@ -482,9 +472,12 @@ class PinsComponent:
         sent = await self._chat.send(agent_id, text, reply_to=reply_to, choice=choice)
         now = _now()
         by = user or OPERATOR
-        # A machine agent unpins through its messages, so that an open
-        # question of the pin becomes ``withdrawn`` (TASK-210.16).
-        machine = self.machine_unpin is not None and MACHINE.owns(agent.definition)
+        # An agent with an inbox (a machine agent) unpins through its
+        # messages, so that an open question of the pin becomes
+        # ``withdrawn`` (TASK-210.16).
+        machine = self.machine_unpin is not None and has(
+            agent.definition, Feature.INBOX
+        )
 
         def run(conn: Any) -> bool:
             with transaction(conn):
@@ -516,8 +509,8 @@ class PinsComponent:
         agent = await self.code_agent(agent_id)
         await self._pin_of(agent_id, pin_id)
         now = _now()
-        if self.machine_unpin is not None and MACHINE.owns(agent.definition):
-            # A machine agent: an open question of the pin is withdrawn.
+        if self.machine_unpin is not None and has(agent.definition, Feature.INBOX):
+            # An agent with an inbox: an open question of the pin is withdrawn.
             await self.machine_unpin(agent_id, pin_id, user or OPERATOR)
             return await self._pin_of(agent_id, pin_id)
         changed = await self.db().run(

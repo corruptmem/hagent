@@ -14,15 +14,15 @@ from typing import Any
 import pytest
 from hagent_app.code.capabilities import BACKGROUND_TOOLS
 from hagent_app.code.conversation import model_tool_name
+from hagent_app.code.conversation_tools import TURN_TOOLS
 from hagent_app.code.fixed import capabilities_of
 from hagent_app.code.goal import GoalFile, operator_sha
 from hagent_app.code.memory_store import MEMORY_FOLDER, TreeMemoryStore
 from hagent_app.code.repo_tools import Gate
 from hagent_app.code.repo_workspace import RepoFiles
+from hagent_app.code.tree_tools import TREE_TOOLS
 from hagent_app.repos import brain
 from hagent_app.tools.base import ToolContext
-from hagent_app.tools.conversation_tools import TURN_TOOLS
-from hagent_app.tools.tree_tools import TREE_TOOLS
 from helpers.code import PLAIN_CAPABILITIES
 from pydantic_ai.messages import ModelMessage, ModelResponse, ToolCallPart
 from pydantic_ai.models.function import AgentInfo

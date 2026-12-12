@@ -37,6 +37,8 @@ import sqlite3
 from datetime import datetime
 from typing import Any
 
+from hagent_app.harness.turns import TURN_SOURCE_KEY, TURN_SOURCE_LIKE, turn_reasons
+
 # The most finished runs in the rolling figures.
 WINDOW = 100
 # The most recent rows of an agent that each query reads. The queries skip
@@ -55,24 +57,23 @@ _INVOCATIONS_SQL = (
     " WHERE dry_run = 0 AND status IN ('ok', 'fallback', 'error', 'cancelled')"
     " AND started_at IS NOT NULL AND finished_at IS NOT NULL"
     # The turn rows of code agents (TASK-71): see ``_TURNS_SQL``.
-    " AND source NOT LIKE 'wake:%' AND source != 'fork'"
+    " AND source NOT LIKE ? AND source != 'fork'"
     " AND (path IS NULL OR path != 'conversation')"
     # A code agent (parameter 1) never runs a chat in its handler.
     " AND (? = 0 OR source != 'chat')"
     " ORDER BY created_at DESC LIMIT ?"
 )
-# The turn rows have the source key ``wake`` (``code/turn_rows.py``).
+# The turn rows have the source key ``TURN_SOURCE_KEY`` (``harness/turns.py``).
 _TURNS_SQL = (
     "SELECT id, source, status, started_at, finished_at FROM ("
     " SELECT id, source, source_key, status, started_at, finished_at, dry_run"
     " FROM invocations WHERE agent_id = ?"
     " ORDER BY created_at DESC LIMIT ?)"
-    " WHERE source_key = 'wake' AND dry_run = 0"
+    " WHERE source_key = ? AND dry_run = 0"
     " AND status IN ('ok', 'fallback', 'error', 'cancelled')"
     " AND started_at IS NOT NULL AND finished_at IS NOT NULL"
     " ORDER BY finished_at DESC LIMIT ?"
 )
-_TURN_PREFIX = "wake:"
 
 
 def last_invocation(
@@ -80,14 +81,16 @@ def last_invocation(
 ) -> dict[str, Any] | None:
     """The ``last_invocation`` object of the agent, or ``None``. ``code``:
     the agent is a code agent, so no chat row is a handler run."""
-    params = (agent_id, SCAN_ROWS, int(code), WINDOW)
+    params = (agent_id, SCAN_ROWS, TURN_SOURCE_LIKE, int(code), WINDOW)
     rows = conn.execute(_INVOCATIONS_SQL, params).fetchall()
     return duration_data([tuple(r) for r in rows])
 
 
 def last_turn(conn: sqlite3.Connection, agent_id: str) -> dict[str, Any] | None:
     """The ``last_turn`` object of a code agent, or ``None``."""
-    rows = conn.execute(_TURNS_SQL, (agent_id, SCAN_ROWS, WINDOW)).fetchall()
+    rows = conn.execute(
+        _TURNS_SQL, (agent_id, SCAN_ROWS, TURN_SOURCE_KEY, WINDOW)
+    ).fetchall()
     return duration_data([tuple(r) for r in rows])
 
 
@@ -101,7 +104,7 @@ def _seconds(started_at: str, finished_at: str) -> float:
 def kind_of(source: str) -> str:
     """The invocation kind: the source, or the wake reasons of a turn row
     (for example ``chat+schedule``)."""
-    return source.removeprefix(_TURN_PREFIX)
+    return turn_reasons(source)
 
 
 def duration_data(rows: list[tuple[Any, ...]]) -> dict[str, Any] | None:

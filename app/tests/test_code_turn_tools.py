@@ -46,10 +46,19 @@ from hagent_app.code.conversation import (
     ConversationTools,
     invocation_counts,
 )
+from hagent_app.code.conversation_tools import (
+    CLI_TOOLS,
+    SERVICES,
+    TURN_TOOL_NAMES,
+    TURN_TOOLS,
+    TurnServices,
+    fit,
+)
 from hagent_app.code.history import history_store
 from hagent_app.code.oneoff import OneOffParts, OneOffRunner
 from hagent_app.code.records import CodeRecord
 from hagent_app.code.test_runs import uid_key_of_test_runs
+from hagent_app.code.tree_tools import TREE_TOOLS
 from hagent_app.code.waker import TURN_RELOADS
 from hagent_app.code.worker import Worker
 from hagent_app.pipeline.tools import ALL_TOOLS
@@ -63,16 +72,7 @@ from hagent_app.router.models import InvocationRequest
 from hagent_app.sandbox.host_guard import HostMemory, HostMemoryGuard, Thresholds
 from hagent_app.sandbox.service import Sandbox, SandboxUids
 from hagent_app.tools.base import ToolContext, ToolResult
-from hagent_app.tools.conversation_tools import (
-    CLI_TOOLS,
-    SERVICES,
-    TURN_TOOL_NAMES,
-    TURN_TOOLS,
-    TurnServices,
-    fit,
-)
 from hagent_app.tools.executor import CODE_TOOL_NAMES
-from hagent_app.tools.tree_tools import TREE_TOOLS
 from helpers.code import PLAIN_CAPABILITIES, make_rig
 from helpers.code import Rig as CodeRig
 from helpers.tools import Harness, harness

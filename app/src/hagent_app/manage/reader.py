@@ -4,9 +4,10 @@ Each method calls the same service code as the route of the management API
 that shows the same data (``docs/api.md``):
 
 - agents: ``AgentReader`` (read only) and the JSON forms of the agents API;
-- rules: the rule store, and the backtest store functions;
+- rules: the rule store, and the backtest reader (``BacktestReader``), which
+  the app binds to the backtest store of the pipeline harness;
 - triggers, invocations, traces, the audit log and cost: the inspect
-  queries;
+  queries, with the inspect views of the harnesses (``harness/views.py``);
 - history: ``TurnHistory``, filtered by the agent ID;
 - knowledge: ``KnowledgeService``;
 - settings: ``settings_view``, which masks each API key;
@@ -31,8 +32,8 @@ from __future__ import annotations
 import asyncio
 import json
 import sqlite3
-from collections.abc import Awaitable, Callable, Mapping
-from typing import TYPE_CHECKING, Any
+from collections.abc import Awaitable, Callable, Mapping, Sequence
+from typing import TYPE_CHECKING, Any, Protocol
 
 from hagent_app.agents import AgentReader
 from hagent_app.agents.api import agent_json, version_json
@@ -40,7 +41,6 @@ from hagent_app.agents.models import AgentError
 from hagent_app.inspection import queries
 from hagent_app.inspection.api import cost_since, redact_secrets_text
 from hagent_app.link.secret import load_or_create_secret
-from hagent_app.pipeline.backtest import store as backtest_store
 from hagent_app.scheduler.redact import redact as redact_approval_ids
 from hagent_app.settings.api import settings_view
 from hagent_app.tools.base import ToolUnavailableError
@@ -49,11 +49,31 @@ from hagent_app.tools.stores import StoreError
 if TYPE_CHECKING:
     from hagent_app.app import AppContext
     from hagent_app.ha_catalog import CatalogComponent
+    from hagent_app.harness.views import TraceView
     from hagent_app.knowledge import KnowledgeComponent
     from hagent_app.pipeline.rules.store import RuleStore
     from hagent_app.pipeline.turns.history import TurnHistory
     from hagent_app.settings import SettingsComponent
     from hagent_app.storage import Database
+
+
+class BacktestReader(Protocol):
+    """The read functions of the backtests and the trials of the rules of
+    an agent (TASK-243). The pipeline harness holds them
+    (``pipeline/backtest/store.py``). The app gives them to the component,
+    so that the surface imports no harness module."""
+
+    def list_backtests(
+        self, conn: sqlite3.Connection, agent_id: str, rule_id: str, /
+    ) -> list[dict[str, Any]]: ...
+
+    def get_backtest(
+        self, conn: sqlite3.Connection, agent_id: str, backtest_id: str, /
+    ) -> dict[str, Any] | None: ...
+
+    def list_trials(
+        self, conn: sqlite3.Connection, agent_id: str, rule_id: str, /
+    ) -> list[dict[str, Any]]: ...
 
 
 def _not_running(what: str) -> ToolUnavailableError:
@@ -65,7 +85,7 @@ class ManageComponent:
 
     name = "manage"
 
-    def __init__(
+    def __init__(  # noqa: PLR0913 - keyword-only handles
         self,
         *,
         settings: SettingsComponent,
@@ -73,6 +93,8 @@ class ManageComponent:
         knowledge: KnowledgeComponent,
         history: TurnHistory,
         rules: RuleStore,
+        backtests: BacktestReader,
+        views: Sequence[TraceView],
     ) -> None:
         self._settings = settings
         # The next due times of the triggers (TASK-160). The app sets it.
@@ -83,6 +105,9 @@ class ManageComponent:
         self._knowledge = knowledge
         self._history = history
         self._rules = rules
+        self._backtests = backtests
+        # The inspect views of the harnesses, as in the inspect component.
+        self._views = tuple(views)
         self._link_secret = ""
         self._db: Database | None = None
         self._agents: AgentReader | None = None
@@ -210,14 +235,14 @@ class ManageComponent:
     async def list_backtests(self, agent_id: str, rule_id: str) -> list[dict[str, Any]]:
         await self._require_agent(agent_id)
         items: list[dict[str, Any]] = await self._run(
-            lambda c: backtest_store.list_backtests(c, agent_id, rule_id)
+            lambda c: self._backtests.list_backtests(c, agent_id, rule_id)
         )
         return items
 
     async def get_backtest(self, agent_id: str, backtest_id: str) -> dict[str, Any]:
         await self._require_agent(agent_id)
         found: dict[str, Any] | None = await self._run(
-            lambda c: backtest_store.get_backtest(c, agent_id, backtest_id)
+            lambda c: self._backtests.get_backtest(c, agent_id, backtest_id)
         )
         if found is None:
             raise StoreError("backtest_not_found", "no backtest with this ID")
@@ -226,7 +251,7 @@ class ManageComponent:
     async def list_trials(self, agent_id: str, rule_id: str) -> list[dict[str, Any]]:
         await self._require_agent(agent_id)
         items: list[dict[str, Any]] = await self._run(
-            lambda c: backtest_store.list_trials(c, agent_id, rule_id)
+            lambda c: self._backtests.list_trials(c, agent_id, rule_id)
         )
         return items
 
@@ -244,13 +269,13 @@ class ManageComponent:
     ) -> list[dict[str, Any]]:
         chosen = queries.InvocationFilter(**filters)
         items: list[dict[str, Any]] = await self._run(
-            lambda c: queries.list_invocations(c, chosen)
+            lambda c: queries.list_invocations(c, chosen, self._views)
         )
         return items
 
     async def trace(self, invocation_id: str) -> dict[str, Any]:
         found: dict[str, Any] | None = await self._run(
-            lambda c: queries.invocation_trace(c, invocation_id)
+            lambda c: queries.invocation_trace(c, invocation_id, self._views)
         )
         if found is None:
             raise StoreError("invocation_not_found", "no invocation with this ID")

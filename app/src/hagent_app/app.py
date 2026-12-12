@@ -135,6 +135,7 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
     from hagent_app.chat import ChatComponent  # noqa: PLC0415 - import cycle
     from hagent_app.chat.model_choice import ModelChoiceCheck  # noqa: PLC0415
     from hagent_app.code.harness import CodeHarness  # noqa: PLC0415 - import cycle
+    from hagent_app.code.inspect_view import CodeTraceView  # noqa: PLC0415
     from hagent_app.inputs import InputsComponent  # noqa: PLC0415 - import cycle
     from hagent_app.inspection import InspectComponent  # noqa: PLC0415 - import cycle
     from hagent_app.knowledge import KnowledgeComponent  # noqa: PLC0415 - import cycle
@@ -147,6 +148,9 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
     )
     from hagent_app.machine.decisions import (  # noqa: PLC0415 - import cycle
         RequestDecisions,
+    )
+    from hagent_app.machine.inspect_view import (  # noqa: PLC0415 - import cycle
+        MachineTraceView,
     )
     from hagent_app.machine.subscriptions_api import (  # noqa: PLC0415 - import cycle
         SubscriptionsApi,
@@ -163,6 +167,7 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
         PinsComponent,
     )
     from hagent_app.pipeline.backtest import BacktestComponent  # noqa: PLC0415 - import cycle
+    from hagent_app.pipeline.backtest import store as backtest_store  # noqa: PLC0415
     from hagent_app.pipeline.component import (  # noqa: PLC0415 - import cycle
         PipelineComponent,
     )
@@ -627,6 +632,10 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
         # The link secret, the HA access token and every API key.
         return [link.secret, *settings.secret_values()]
 
+    # The inspect views of the harnesses (TASK-243): the conversation turns
+    # of code agents and the inbox items of machine agents. The inspect area
+    # and the manage tools show the same data.
+    trace_views = (CodeTraceView(), MachineTraceView())
     # The inspect area reads the tables of other areas and publishes the
     # invocations change events from the router listeners. Its responses
     # never hold an API key or the link secret.
@@ -636,6 +645,7 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
         router=router,
         secrets=inspect_secrets,
         next_due=scheduler.next_due,
+        views=trace_views,
     )
     http.add_routes(inspect_area.routes())
     # The chat screen: real chat turns through the router, a review and a
@@ -691,6 +701,8 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
         knowledge=knowledge,
         history=turns.history,
         rules=rules.store,
+        backtests=backtest_store,
+        views=trace_views,
     )
     manage.next_due = scheduler.next_due
     tools.manage = manage

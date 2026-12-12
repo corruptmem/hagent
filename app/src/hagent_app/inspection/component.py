@@ -3,8 +3,15 @@
 Plug it in, in ``default_components()``, after the router and before the
 HTTP server::
 
-    inspect = InspectComponent(http.events, tools=tools, router=router)
+    inspect = InspectComponent(
+        http.events, tools=tools, router=router, views=trace_views
+    )
     http.add_routes(inspect.routes())
+
+``views`` are the inspect views of the harnesses (``harness/views.py``):
+the conversation turns of code agents and the inbox items of machine
+agents, for example. Bind them before ``routes``: the trace route accepts
+the trace IDs of each view.
 
 The component reads the tables of other areas, but it never writes.
 ``secrets`` returns the current API keys and the link secret. Each response
@@ -16,7 +23,7 @@ that the UI lists update live.
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable, Iterable
+from collections.abc import Awaitable, Callable, Iterable, Sequence
 from datetime import tzinfo
 from typing import TYPE_CHECKING, Any
 
@@ -31,6 +38,7 @@ if TYPE_CHECKING:
 
     from hagent_app.agents import Agent
     from hagent_app.app import AppContext
+    from hagent_app.harness.views import TraceView
     from hagent_app.http.events import ChangeEvents
     from hagent_app.router import RouterComponent
     from hagent_app.router.models import InvocationResult
@@ -69,11 +77,15 @@ class InspectComponent:
         secrets: Callable[[], Iterable[str]] | None = None,
         time_zone: Callable[[], tzinfo] | None = None,
         next_due: NextDue | None = None,
+        views: Sequence[TraceView] = (),
     ) -> None:
         self._events = events
         self._time_zone = time_zone or local_zone
         self._tools = tools
         self._secrets = secrets
+        # The inspect views of the harnesses (``harness/views.py``). The app
+        # binds them (TASK-243).
+        self.views = tuple(views)
         # The next due times of the triggers, from the scheduler (TASK-160).
         self.next_due = next_due
         self._ctx: AppContext | None = None

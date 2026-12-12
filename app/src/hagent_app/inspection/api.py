@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import os
 import sqlite3
+from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta, tzinfo
 from typing import TYPE_CHECKING, Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -16,8 +17,6 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from aiohttp import web
 
 from hagent_app import json_text
-from hagent_app.code import retention, turn_rows
-from hagent_app.code.precompaction import RUN_SUFFIX
 from hagent_app.http.errors import ApiError, json_response
 from hagent_app.inspection import queries
 from hagent_app.providers.meter import local_now
@@ -27,16 +26,22 @@ from hagent_app.tools.output_tools import OUTPUT_TOOLS
 from hagent_app.tools.scope import READ_ALLOWLIST
 
 if TYPE_CHECKING:
+    from hagent_app.harness.views import TraceView
     from hagent_app.inspection.component import InspectComponent
 
 _ID = "{agent_id:[a-f0-9]{32}}"
-# An invocation ID: 32 hex characters, a conversation turn
-# (``code-<agent ID>-<turn ID>``, TASK-71) or a cache expiry compaction run
-# (``code-<agent ID>-<turn ID>-cache``, TASK-99). aiohttp puts the pattern
-# in a named group, so the alternation applies to the whole ID.
-_INVOCATION = (
-    "{invocation_id:[a-f0-9]{32}|" + turn_rows.ID_PATTERN + f"(?:{RUN_SUFFIX})?" + "}"
-)
+
+
+def invocation_pattern(views: Sequence[TraceView]) -> str:
+    """The route pattern of an invocation ID: 32 hex characters, or an ID
+    of a view of a harness (``TraceView.id_pattern``), for example a
+    conversation turn of a code agent (``code-<agent ID>-<turn ID>``,
+    TASK-71) or a cache expiry compaction run (TASK-99). aiohttp puts the
+    pattern in a named group, so the alternation applies to the whole ID."""
+    patterns = ["[a-f0-9]{32}", *(v.id_pattern for v in views if v.id_pattern)]
+    return "{invocation_id:" + "|".join(patterns) + "}"
+
+
 _BASE = "/api/inspect"
 
 INVOCATION_STATUSES = frozenset(
@@ -225,7 +230,10 @@ class InspectApi:
         return [
             web.get(f"{_BASE}/invocations", self.invocations),
             web.get(f"{_BASE}/invocations/summary", self.summary),
-            web.get(f"{_BASE}/invocations/{_INVOCATION}", self.trace),
+            web.get(
+                f"{_BASE}/invocations/{invocation_pattern(self._component.views)}",
+                self.trace,
+            ),
             web.get(f"{_BASE}/audit", self.audit),
             web.get(f"{_BASE}/triggers", self.triggers),
             web.get(f"{_BASE}/cost", self.cost),
@@ -255,9 +263,10 @@ class InspectApi:
             limit=_limit(request),
             heads=True,
         )
+        views = self._component.views
 
         def run(conn: sqlite3.Connection) -> list[dict[str, Any]]:
-            return queries.list_invocations(conn, filters)
+            return queries.list_invocations(conn, filters, views)
 
         # The time of the app before the query. The UI asks for newer
         # invocations from it, so the clock of the browser never counts.
@@ -303,6 +312,7 @@ class InspectApi:
     async def trace(self, request: web.Request) -> web.Response:
         """The full trace of one invocation."""
         invocation_id = request.match_info["invocation_id"]
+        views = self._component.views
 
         def run(
             conn: sqlite3.Connection,
@@ -310,10 +320,11 @@ class InspectApi:
             # A turn that the retention rule deleted (TASK-66.16). The check
             # comes first: the provider calls of the turn stay, and the
             # fallback of invocation_trace would show a part of the turn.
-            pruned = retention.pruned_turn(conn, invocation_id)
-            if pruned is not None:
-                return None, pruned
-            return queries.invocation_trace(conn, invocation_id), None
+            for view in views:
+                pruned = view.pruned(conn, invocation_id)
+                if pruned is not None:
+                    return None, pruned
+            return queries.invocation_trace(conn, invocation_id, views), None
 
         found, pruned = await self._run(run)
         if pruned is not None:

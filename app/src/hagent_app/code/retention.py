@@ -97,6 +97,7 @@ from functools import partial
 from typing import TYPE_CHECKING, Any
 
 from hagent_app.code import turn_rows
+from hagent_app.harness.turns import TURN_SOURCE_LIKE
 from hagent_app.settings.model import DEFAULT_CODE_RETENTION
 from hagent_app.storage.database import transaction
 
@@ -171,7 +172,9 @@ _KINDS = (
         "invocations",
         "id",
         "created_at",
-        "source NOT LIKE 'wake:%' AND status NOT IN ('queued', 'running')"
+        # The turn rows go with their turn (``harness/turns.py``).
+        f"source NOT LIKE '{TURN_SOURCE_LIKE}'"  # noqa: S608 - a fixed constant
+        " AND status NOT IN ('queued', 'running')"
         # A chat message that a turn answered goes with the turn.
         " AND NOT EXISTS (SELECT 1 FROM code_turn_chats c"
         " WHERE c.chat_invocation_id = invocations.id)",
@@ -618,8 +621,8 @@ def prune_turn_batch(conn: sqlite3.Connection, agent_id: str, target: int) -> in
             )
             conn.execute(
                 "DELETE FROM invocations WHERE id IN (SELECT value FROM json_each(?))"
-                " AND agent_id = ? AND source LIKE 'wake:%'",
-                (invocation_ids, agent_id),
+                " AND agent_id = ? AND source LIKE ?",
+                (invocation_ids, agent_id, TURN_SOURCE_LIKE),
             )
             conn.execute(
                 "DELETE FROM code_turns WHERE id IN (SELECT value FROM json_each(?))",

@@ -35,6 +35,7 @@ from typing import Any, Protocol
 
 from hagent_app import json_text
 from hagent_app.common.history import conversation_key
+from hagent_app.harness.turns import TURN_SOURCE_LIKE
 from hagent_app.pipeline.turns.models import (
     CompactionKind,
     CompactionRecord,
@@ -871,9 +872,9 @@ class TurnHistory:
                 " AND status != 'coalesced'"
                 # Not the rows of the conversation turns of code agents
                 # (TASK-71).
-                " AND source NOT LIKE 'wake:%'"
+                " AND source NOT LIKE ?"
             )
-            args: list[Any] = [agent_id, since]
+            args: list[Any] = [agent_id, since, TURN_SOURCE_LIKE]
             if until is not None:
                 sql += " AND created_at < ?"
                 args.append(until)

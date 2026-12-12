@@ -7,7 +7,7 @@ module puts the tool executor in front of each of their calls:
 
 - ``GatedToolset`` wraps the toolset of each capability. Each call goes to
   ``ToolExecutor.execute`` with the executor tool of the harness tool
-  (``tools/tree_tools.py``): the scope check, the
+  (``code/tree_tools.py``): the scope check, the
   audit log and the shadow step. The harness tool runs only in the ``run``
   step of the executor. The call counts as a tool call of the turn, and the
   turn reads the current mode before it (``ConversationTools``).
@@ -65,14 +65,14 @@ from pydantic_ai_harness.shell import Shell
 
 from hagent_app.code.outline import outline
 from hagent_app.code.repo_workspace import RepoFiles
-from hagent_app.code.tree_workspace import tree_path
-from hagent_app.repos.brain import APP_OWNED_PATTERNS
-from hagent_app.tools.tree_tools import (
+from hagent_app.code.tree_tools import (
     CURRENT,
     FILE_TOOL_NAMES,
     SHELL_TOOL_NAMES,
     HarnessCall,
 )
+from hagent_app.code.tree_workspace import tree_path
+from hagent_app.repos.brain import APP_OWNED_PATTERNS
 
 if TYPE_CHECKING:
     from pydantic_ai import RunContext
