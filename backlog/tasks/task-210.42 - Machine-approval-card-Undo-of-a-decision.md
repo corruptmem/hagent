@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-11 21:01'
-updated_date: '2026-12-12 01:23'
+updated_date: '2026-12-12 02:09'
 labels:
   - machine
 dependencies:
@@ -51,4 +51,11 @@ Built the undo on branch machine-undo (commits 755ad752 and the fix after it).
 - Open for the lead: no inbox item when a request opens again; when the level stays, the parts that the rise opened stay controllable.
 
 Fix round after the review (report briefs/review-210.42-report.md). B1: the check compares each pair of a service and an entity by the rules of check_service_call, with the read path and READ_ALLOWLIST. Without a registry snapshot the undo fails with ha_unavailable. I1: each entity that a later grant names keeps its read and control access. The undo keeps the entity, domain or level part and names the grant. m1: the undo body has decision_version; 409 when the decision changed. m2: rollback sentence in changes/TASK-210.42.md. m3: later grants by decision version; a grant without a version counts as later. Tests: test_machine_undo_plan.py (pure cases and a property test against check_service_call, 120 seeds, about 2 s) and new end-to-end tests. 26 mutations, each one fails a test. The task stays In Progress.
+
+Fix round 2 (second review, commit a163584e):
+- I1: added a plan test for a later grant that names only a domain, and a direct check test with a domain-only later grant. Mutants N1+N2 and N12 now fail a test.
+- I2: added a plan test for the undo of a services-only grant. It takes the service back and keeps nothing. Mutant N10 now fails.
+- m1: the undo body is {"decided_at": "<decision.at>"}. Each decision writes a new at, also a denial. A stale denial card now gets 409.
+- m2: a comment at _mode says that the read-path conditions only prevent false refusals.
+- m4: section 5.10 says that the check uses the HA registry at the time of the undo.
 <!-- SECTION:NOTES:END -->
