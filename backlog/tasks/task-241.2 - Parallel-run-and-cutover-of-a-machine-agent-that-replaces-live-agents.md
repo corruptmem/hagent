@@ -1,0 +1,27 @@
+---
+id: TASK-241.2
+title: Parallel run and cutover of a machine agent that replaces live agents
+status: To Do
+assignee: []
+created_date: '2026-12-12 00:01'
+labels:
+  - machine
+  - deploy
+dependencies: []
+parent_task_id: TASK-241
+ordinal: 347000
+---
+
+## Description
+
+<!-- SECTION:DESCRIPTION:BEGIN -->
+The machine harness has no shadow mode (design-machine.md section 13). A replacement agent must run beside the live agents first, without writes to live entities, and then take over their entity IDs. Consumers of the old entities (alerts, groups, dashboards, other agents) must keep working after the cutover.
+<!-- SECTION:DESCRIPTION:END -->
+
+## Acceptance Criteria
+<!-- AC:BEGIN -->
+- [ ] #1 During the parallel run the machine agent has HA level read and publishes only outputs under new keys
+- [ ] #2 The cutover procedure gives the old entity IDs to the new outputs, disables the old agents and gives the new agent the control scope
+- [ ] #3 A rollback procedure gives the entity IDs and control back to the old agents
+- [ ] #4 The procedure lists how to find each consumer of the old entities before the cutover
+<!-- AC:END -->
