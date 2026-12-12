@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-07 02:03'
-updated_date: '2026-12-12 10:10'
+updated_date: '2026-12-12 10:39'
 labels:
   - performance
   - app
@@ -95,4 +95,17 @@ Measured (development host, Python 3.14.3, history frame of 52 MB, HA in another
 - Machine history conversion: 4 MiB of frames is 123,350 rows, 571 ms; now in a thread. The JSON dump of the answer stays on the loop: 124 ms for 4 MiB.
 
 Not changed: get_states and the registry lists still come in one frame each (the parse in pieces covers them). aiohttp joins and decodes a frame in one step (about 1.9 ms per MB). The JSON dump of an inline tool result for the code channel stays on the loop (at most 4 MiB). Test peak memory of test_ha_frames.py: 805 MB RSS.
+
+2026-12-12 builder, fix round after the review (branch ha-frames, main merged first).
+
+B1 (blocker): with include_start_time_state off, HA answers {} when no entity of the page changed after the page start (history/helpers.py). With no_attributes it compares last_changed, so a paged ha.get_history lost the attribute-only rows of a thermostat in heat (review probe: 433 rows in one command, 7 paged). Fix: with no_attributes, each later page keeps include_start_time_state on, and the join drops the start-time row of each entity (lu at most the page start; HA sets lu of that row to the start time). Without no_attributes, HA compares last_updated, which is correct, so those pages keep the start state off. Callers checked: ha.get_history always sends no_attributes (covered); a machine history sends the flags of the machine (both cases covered); statistics and logbook/get_events have no shortcut that depends on the page (HA source). SimHA now models the shortcut. New test: climate.living in heat since 10 days before the period, an attribute update each 10 min, 3 days, 3 flag sets: the paged answer equals one command.
+I1: time-zone tests with America/New_York (UTC-5) and across the start of summer time in London (naive start GMT, naive end BST). They assert the UTC start of the first page and the UTC end of the last page.
+m1: the machine logbook filter uses read.entity_set(...), so an entity that the scope lists by ID and that HA no longer has stays in the filter (test). design-machine 5.2 and the fragment state that HA then leaves out events of other integrations.
+m2, m6: design.md, the fragment and paging.py name the logbook exception (cause fields at a page edge, only with no filter). frames.py names the deeper nesting.
+m3: the first history window is 1 h with no attributes and 5 min with attributes, times min(1, 10 / entities), at least 1 min. Examples: 50 entities with no attributes 12 min, 50 entities with attributes 1 min. A first frame of 50 entities with 2 KB attributes that change each second is then about 6 MB (was about 360 MB).
+m4: MAX_PAGES 256; the next page raises too_large with the same advice (test).
+m5: MAX_TOTAL 32 MiB, below the 1,000,000 rows of a file.
+m7: tests for M7 (budget of the long-period groups), M8 and M28 (key order and extra keys, for history and statistics), M11 (growth at most 8 times), M12 (window at least MIN_WINDOW). I ran the mutations B1, M29, M11, M12, M7, M8, M28, the page cap, the first window and the m1 filter: each one fails a test now. M25 and M26 (the thread use of the machine conversion and the file encode) stay with no test: they are performance rules only.
+m8: the lag test bound is 0.4 s, measured from the first byte that the client receives (the fake HA sends from the same process).
+Machine routes keep the 4 MiB inline limit. Follow-up: stream the machine answer (dump each entity in a thread, write it with a StreamResponse); then the limit can go up to 32 MiB.
 <!-- SECTION:NOTES:END -->

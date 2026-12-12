@@ -507,10 +507,11 @@ class HAGateway:
             ids = sorted({e for e in entity_ids if read.contains(e)})
         elif not read.all:
             # HA filters, so that the answer holds no entity outside the scope
-            # (TASK-188). The filter below stays for each row.
-            ids = sorted(
-                s.entity_id for s in self._s.states if read.contains(s.entity_id)
-            )
+            # (TASK-188). The filter below stays for each row. A listed entity
+            # that HA no longer has stays in the filter: its old rows count.
+            # With a filter, HA reads only the event types of the integrations
+            # of the entities (design-machine 5.2).
+            ids = sorted(read.entity_set(s.entity_id for s in self._s.states))
         else:
             ids = None
         if ids is not None:

@@ -838,7 +838,7 @@ REST:
 | `GET /ha/api/services` | The services that the agent may call, with the `response` field of each. | filter |
 | `POST /ha/api/services/<domain>/<service>[?return_response]` | The HA response. | the full service check of design section 8 |
 | `GET /ha/api/history/period/<time>` | History of the entities in the read scope. A request without `filter_entity_id` gets the read scope. The app reads HA in pages; above 4 MiB of HA frames the answer is HTTP 413 (design section 6, TASK-188). | filter |
-| `GET /ha/api/logbook/<time>` | Logbook entries of the entities in the read scope. Entries without an entity are left out. HA gets the entities of the read scope as a filter, unless the scope has all entities. The app reads HA in pages, with the same limit as the history. | filter |
+| `GET /ha/api/logbook/<time>` | Logbook entries of the entities in the read scope. Entries without an entity are left out. HA gets the entities of the read scope as a filter, unless the scope has all entities. The filter holds the entities that HA has now and the entities that the scope lists by ID. With a filter, HA reads only the events of the integrations of those entities. So an event of another integration that names an entity in the scope (for example a voice assistant command) is not in the answer. The app reads HA in pages, with the same limit as the history. | filter |
 
 WebSocket (`/ha/api/websocket`):
 

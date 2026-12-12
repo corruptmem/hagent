@@ -21,6 +21,10 @@ much text, and the shape of the frame does not matter (a large list deep in a
 service response is no problem).
 
 The result is equal to the result of ``json.loads``. The test compares both.
+One exception: the parser keeps its open containers in a list, not on the
+call stack, so it also reads a nesting depth at which ``json.loads`` raises
+``RecursionError`` (for example 200,000 nested lists). HA is a trusted
+source, so this needs no limit.
 
 Measured on the development host (Python 3.14.3, 50 MB frames): ``json.loads``
 needs 380 to 950 ms. ``loads`` needs 0.9 to 2.9 s in total, with no piece

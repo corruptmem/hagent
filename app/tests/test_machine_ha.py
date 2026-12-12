@@ -229,6 +229,17 @@ async def test_a_logbook_with_no_filter_asks_ha_only_for_the_scope(
     pages = env.h.ha.commands_of("logbook/get_events")
     assert pages
     assert all(page["entity_ids"] == KITCHEN_IDS for page in pages)
+    # An entity that the scope lists by ID stays in the filter when HA no
+    # longer has it: its old rows count (review m1).
+    await env.rescope(
+        {"level": "read", "scope": {"entities": ["light.kitchen", "light.gone"]}}
+    )
+    env.h.ha.commands.clear()
+    status, _, _ = await env.call("GET", "/ha/api/logbook/2026-12-09T00:00:00Z")
+    assert status == 200
+    pages = env.h.ha.commands_of("logbook/get_events")
+    assert pages
+    assert all(page["entity_ids"] == ["light.gone", "light.kitchen"] for page in pages)
     await env.rescope({"level": "read", "scope": {"all": True}})
     env.h.ha.commands.clear()
     status, _, _ = await env.call("GET", "/ha/api/logbook/2026-12-09T00:00:00Z")

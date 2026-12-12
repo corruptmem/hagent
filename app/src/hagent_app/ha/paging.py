@@ -15,29 +15,49 @@ Terms:
 
 Rules:
 
-- **Window size.** The first window is ``FIRST_WINDOW`` long. After each page
-  the next window gets the length that gives about ``TARGET`` characters at
-  the measured rate, at most ``MAX_GROWTH`` times longer and at least
-  ``MIN_WINDOW``.
+- **Window size.** The first history window depends on the request
+  (``_first_window``): ``FIRST_WINDOW`` (1 h) with no attributes,
+  ``FIRST_WINDOW_ATTRIBUTES`` (5 min) with attributes, shorter for more than
+  ``FIRST_ENTITIES`` entities, at least ``MIN_WINDOW``. So the first frame
+  stays small before the rate is known. The first logbook window is
+  ``FIRST_WINDOW``. After each page the next window gets the length that
+  gives about ``TARGET`` characters at the measured rate, at most
+  ``MAX_GROWTH`` times longer and at least ``MIN_WINDOW``.
 - **Limit.** When the pages of one read pass the limit of the caller, the
   read stops with ``HAResultTooLargeError``. The error names a shorter
-  period or fewer entities. ``MAX_TOTAL`` (64 MiB) is the limit for a read
-  into a workspace file: the answer then holds some hundred MB of Python
-  objects. ``INLINE_TOTAL`` (4 MiB) is the limit for an answer that goes
-  back in the tool result or in the HTTP answer to a machine. A larger
+  period or fewer entities. ``MAX_TOTAL`` (32 MiB) is the limit for a read
+  into a workspace file: about 0.25 GB of Python objects, and below the
+  1,000,000 rows of a file (``workspace.output.MAX_ROWS``; a minimal history
+  row has 35 characters). ``INLINE_TOTAL`` (4 MiB) is the limit for an
+  answer that goes back in the tool result or in the HTTP answer to a
+  machine. A larger
   answer is of no use there: the channel of a code agent carries at most
   4 MiB, and the JSON dump of the answer holds the event loop (124 ms for
-  4 MiB of history).
-- **Same result.** The joined answer is equal to the answer of one command.
-  HA selects the history and the logbook rows with ``start < time < end``.
+  4 MiB of history). A read also stops after ``MAX_PAGES`` pages, with the
+  same error: an empty period of a scope of 10,000 entities needs one page
+  for each group of 50.
+- **Same result.** The joined answer is equal to the answer of one command,
+  with one exception: the context fields of the logbook (below). HA
+  selects the history and the logbook rows with ``start < time < end``.
   So each page after the first starts ``EDGE`` (1 microsecond) before the end
   of the page before it: a row exactly at the edge is in the later page only.
   The statistics use ``start <= time < end`` and need no overlap.
-- **History.** Only the first page has the state at the start time. Each later
-  page has ``include_start_time_state`` off. With ``minimal_response``, HA
-  gives the first row of each entity in full form, and later rows only when
-  the state changes. The join applies the same rule at each page edge
+- **History.** The answer of one command has the state at the start time
+  only once. So a later page has ``include_start_time_state`` off, or the
+  join drops its start-time rows. With ``minimal_response``, HA gives the
+  first row of each entity in full form, and later rows only when the state
+  changes. The join applies the same rule at each page edge
   (``_join_history``).
+- **HA shortcut.** With ``include_start_time_state`` off, HA answers ``{}``
+  when the current state of no entity of the page changed after the page
+  start (``history/helpers.py``). With ``no_attributes`` it compares
+  ``last_changed``, so it misses the rows of attribute-only updates, for
+  example a thermostat that stays in ``heat``. So with ``no_attributes``,
+  each later page keeps ``include_start_time_state`` on, and the join drops
+  the start-time row of each entity: HA gives that row the page start as
+  ``lu``, and each real row has a later ``lu``. Without ``no_attributes``,
+  HA compares ``last_updated``, which is correct, and the later pages have
+  the start state off. Statistics and the logbook have no such shortcut.
 - **Statistics.** A ``5minute`` or ``hour`` row is one stored row, so the
   windows can end at any time. HA builds ``day``, ``week``, ``month`` and
   ``year`` rows from local periods. Those reads stay one window and go in
@@ -45,6 +65,8 @@ Rules:
 - **Logbook.** HA fills the context fields of a row (``context_entity_id``
   and the like) from the rows of the same command. A row just after a page
   edge can lose these fields when its context row is in the page before.
+  With an entity filter, HA reads the context rows by context ID with no
+  time window, so only a read with no filter has this exception.
 - **Time zone.** A time with no offset is local time in HA. The functions read
   the time zone of HA (``get_config``) for it, as HA does. A time that does
   not parse goes to HA as one command, as before.
@@ -71,10 +93,15 @@ _LOG = logging.getLogger(__name__)
 # The page size that the window size aims at, in characters.
 TARGET = 512 * 1024
 # The most characters of all pages of one read into a file.
-MAX_TOTAL = 64 * 1024 * 1024
+MAX_TOTAL = 32 * 1024 * 1024
 # The most characters of all pages of an answer that goes back inline.
 INLINE_TOTAL = 4 * 1024 * 1024
+# The most pages of one read.
+MAX_PAGES = 256
 FIRST_WINDOW = timedelta(hours=1)
+FIRST_WINDOW_ATTRIBUTES = timedelta(minutes=5)
+# Above this entity count, the first history window gets shorter in step.
+FIRST_ENTITIES = 10
 MIN_WINDOW = timedelta(minutes=1)
 MAX_GROWTH = 8.0
 # The most entities in one history page. A machine can read the history of
@@ -111,18 +138,43 @@ class _Budget:
         self.total = 0
         self.pages = 0
 
+    def next_page(self, reached: str | None = None) -> None:
+        """Raise before a page past ``MAX_PAGES``."""
+        if self.pages < MAX_PAGES:
+            return
+        msg = (
+            f"the {self.what} read of HA needs more than {MAX_PAGES} pages"
+            f"{_where(reached)}; {self._advice()}"
+        )
+        raise HAResultTooLargeError(msg)
+
     def add(self, size: int, reached: str | None = None) -> None:
         self.total += size
         self.pages += 1
         if self.total <= self.limit:
             return
-        where = f" (up to {reached})" if reached else ""
         msg = (
             f"the {self.what} answer of HA is larger than"
-            f" {self.limit / (1024 * 1024):g} MiB after {self.pages} pages{where};"
-            f" {self.hint or 'ask for a shorter period or for fewer entities'}"
+            f" {self.limit / (1024 * 1024):g} MiB after {self.pages} pages"
+            f"{_where(reached)}; {self._advice()}"
         )
         raise HAResultTooLargeError(msg)
+
+    def _advice(self) -> str:
+        return self.hint or "ask for a shorter period or for fewer entities"
+
+
+def _where(reached: str | None) -> str:
+    return f" (up to {reached})" if reached else ""
+
+
+def _first_window(entities: int, *, attributes: bool) -> timedelta:
+    """The first history window: shorter with attributes and with many
+    entities, so that the first frame stays small (at most about 50 x 5 min
+    of rows with attributes)."""
+    base = FIRST_WINDOW_ATTRIBUTES if attributes else FIRST_WINDOW
+    scale = min(1.0, FIRST_ENTITIES / max(1, entities))
+    return max(MIN_WINDOW, base * scale)
 
 
 async def history(
@@ -142,8 +194,12 @@ async def history(
         return await _single(ha, command, budget)
     start, end = times
     minimal = bool(command.get("minimal_response"))
+    # See "HA shortcut" above.
+    keep_start = bool(command.get("no_attributes"))
     joined: dict[str, list[Any]] = {}
-    width = FIRST_WINDOW
+    width = _first_window(
+        min(len(ids), HISTORY_GROUP), attributes=not command.get("no_attributes")
+    )
     for group in _chunks(ids, HISTORY_GROUP):
 
         async def fetch(
@@ -151,11 +207,14 @@ async def history(
         ) -> int:
             message = _window(command, page_start, page_end)
             message["entity_ids"] = group
+            drop_before: float | None = None
             if not first:
-                message["include_start_time_state"] = False
+                message["include_start_time_state"] = keep_start
+                if keep_start:
+                    drop_before = datetime.fromisoformat(page_start).timestamp()
             result, size = await ha.command_sized(message)
             if isinstance(result, Mapping):
-                _join_history(joined, result, minimal=minimal)
+                _join_history(joined, result, minimal=minimal, drop_before=drop_before)
             return size
 
         width = await _walk(fetch, start, end, width=width, edge=EDGE, budget=budget)
@@ -199,6 +258,7 @@ async def statistics(
     stop = end if end is not None else datetime.now(UTC)
     rows_each = max(1, (stop - start) // length + 2)
     for group in _chunks(ids, max(1, TARGET // (rows_each * STATISTICS_ROW))):
+        budget.next_page()
         result, size = await ha.command_sized({**command, "statistic_ids": group})
         budget.add(size)
         if isinstance(result, Mapping):
@@ -258,6 +318,7 @@ async def _walk(  # noqa: PLR0913 - keyword options of one walk
         last = after >= stop
         page_start = current if first else current - edge
         page_end = (_iso(end) if end is not None else None) if last else _iso(after)
+        budget.next_page(page_end)
         size = await fetch(_iso(page_start), page_end, first)
         budget.add(size, page_end)
         if last:
@@ -281,15 +342,33 @@ def _window(command: Mapping[str, Any], start: str, end: str | None) -> dict[str
 
 
 def _join_history(
-    joined: dict[str, list[Any]], page: Mapping[str, Any], *, minimal: bool
+    joined: dict[str, list[Any]],
+    page: Mapping[str, Any],
+    *,
+    minimal: bool,
+    drop_before: float | None = None,
 ) -> None:
     """Add a page to the joined history, with the rule of ``minimal_response``
     at the page edge: HA gives a later row only when the state changes, with
-    only the state and the time."""
+    only the state and the time.
+
+    ``drop_before`` is the page start of a later page that has the start
+    state. The join drops the start-time row of each entity (``lu`` at most
+    the page start). HA compared the next rows of the page with that start
+    state, which is the last state of the page before, so they join as
+    they are."""
     for entity_id, rows in page.items():
         if not isinstance(rows, list) or not rows:
             continue
         done = joined.get(str(entity_id))
+        if drop_before is not None and _start_row(rows[0], drop_before):
+            # One command has no row at a page start in the period.
+            if done is None:
+                if rows[1:]:
+                    joined[str(entity_id)] = list(rows[1:])
+            else:
+                done.extend(rows[1:])
+            continue
         if done is None:
             joined[str(entity_id)] = list(rows)
             continue
@@ -306,6 +385,19 @@ def _join_history(
 
 def _row(value: Any) -> bool:
     return isinstance(value, Mapping)
+
+
+def _start_row(value: Any, page_start: float) -> bool:
+    """True for the start-time row of a page: HA gives it the page start as
+    ``lu``."""
+    if not _row(value):
+        return False
+    stamp = value.get("lu")
+    return (
+        isinstance(stamp, int | float)
+        and not isinstance(stamp, bool)
+        and stamp <= page_start
+    )
 
 
 def _join_lists(joined: dict[str, list[Any]], page: Mapping[str, Any]) -> None:

@@ -168,10 +168,14 @@ hagent has two parts: an app and an integration.
   - The app reads history, statistics and the logbook in pages: the same
     command for short time windows, one after the other (`ha/paging.py`).
     Each page aims at 512 KiB. HA has no paged form of these commands. The
-    joined pages are equal to the answer of one command.
+    joined pages are equal to the answer of one command, with one
+    exception: in a logbook read with no entity filter, a row just after a
+    page edge can lack its cause fields (`context_*`). HA fills them only
+    from the rows of the same command.
   - A read stops with the error `too_large` above a limit. An answer that
     goes back in a tool result or to a machine can have at most 4 MiB of
-    frames. A read into a workspace file can have at most 64 MiB.
+    frames. A read into a workspace file can have at most 32 MiB. A read
+    can have at most 256 pages.
   - The client parses a frame of 1 MiB or more in pieces of about 5 ms
     (`ha/frames.py`). The loop runs between the pieces. One log line gives
     the size and the command type or event type of each such frame, so
@@ -3050,7 +3054,7 @@ as the normal result does. A test invocation writes no file.
 (section 6). Without an output file, the answer can have at most 4 MiB of
 HA frames. The channel of a code agent carries at most 4 MiB, so a larger
 result is of no use. The error then names `output_file`. With an output
-file, the limit is 64 MiB. A worker thread writes the rows of the file,
+file, the limit is 32 MiB. A worker thread writes the rows of the file,
 because a million rows held the event loop for 5 to 6 s.
 
 **Path rules.** The workspace is the boundary, and its content can be
