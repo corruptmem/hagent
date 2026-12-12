@@ -1,11 +1,11 @@
 ---
 id: TASK-210.28
 title: 'Machine /permissions, /subscriptions and /outputs panels'
-status: In Progress
+status: Done
 assignee:
   - '@claude'
 created_date: '2026-12-10 02:50'
-updated_date: '2026-12-11 23:49'
+updated_date: '2026-12-12 00:07'
 labels:
   - machine
   - frontend
@@ -25,10 +25,10 @@ Build three panels. /permissions: HA entities with a Read or Control choice and 
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 A scope change in /permissions writes a new definition version and reaches the machine through /hagent; an out-of-scope call still never reaches HA (test)
-- [ ] #2 A host added or removed in /permissions changes the egress allowlist (test)
-- [ ] #3 A paused subscription stops its wakes and its HA events until the operator turns it on again (test)
-- [ ] #4 /outputs groups the outputs of the agent by device (test)
+- [x] #1 A scope change in /permissions writes a new definition version and reaches the machine through /hagent; an out-of-scope call still never reaches HA (test)
+- [x] #2 A host added or removed in /permissions changes the egress allowlist (test)
+- [x] #3 A paused subscription stops its wakes and its HA events until the operator turns it on again (test)
+- [x] #4 /outputs groups the outputs of the agent by device (test)
 <!-- AC:END -->
 
 ## Implementation Plan
@@ -73,3 +73,9 @@ Second fix round of 2026-12-11 (merge 383b3d15, fix 2c86c16a), after review 2:
 - N1: a refusal because of an output names the field outputs of the definition.
 - Checks: 65 Python tests, ruff, ruff format, strict mypy, npm run check (1055 tests). Report: briefs/fix2-210.28-report.md.
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Machine /permissions, /subscriptions and /outputs panels. /permissions edits HA access per row (Read/Control, bin, add), peer agents and egress hosts; each edit is one definition version. The panel computes each row's real access with the rules of agent_scope (outputs, covering targets, area labels) and refuses any click that would change another row or drop the services list; edits wait for a current HA catalogue. Two security review rounds (fuzz of 5,400 clicks: no widening). /subscriptions lists triggers with a pause switch (no wakes, no HA events while paused). /outputs groups by device. Full check green at 9e0e1f01 (7559 app, 1055 frontend). Live on the VM 2026-12-12: Control on sun.sun refused with the reason (Domain weather), no version; bin on sensor.sun_next_noon made version 79 without it; test agent restored (version 80). Peer 'Can message' has no effect until TASK-210.6.
+<!-- SECTION:FINAL_SUMMARY:END -->
