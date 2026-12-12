@@ -1,9 +1,10 @@
 ---
 id: TASK-242
 title: 'Trajectory judge: the operator''s instructions outrank its steering'
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-12 04:29'
+updated_date: '2026-12-12 05:28'
 labels:
   - code
 dependencies: []
@@ -23,3 +24,24 @@ On 2026-12-12 the operator asked the live Heating Agent to turn off the course-c
 - [ ] #2 The operator can turn the trajectory judge off for one code agent; the agent cannot change this itself (test)
 - [ ] #3 A definition with capabilities.trajectory_judge false from the live 0.6.0 install keeps the judge off after an upgrade (test)
 <!-- AC:END -->
+
+## Implementation Plan
+
+<!-- SECTION:PLAN:BEGIN -->
+1. Judge focus: add the operator-precedence principle as its own text in both branches of judge_focus. Audit the verifier, goal frames, reminders and stall texts for steers against the operator. Tests of the texts.
+2. New definition field trajectory_judge.enabled (default true), a code-only harness field. It is not in [core] (NOT_IN_CORE, like mode), so agent.toml cannot change it. PERSON_ONLY_FIELDS for manage updates; writer checks for create and copy. The turn drops TrajectoryJudge when the switch is off.
+3. definition_data drops the old capabilities key of a [core] table. A timestamp migration maps capabilities.trajectory_judge false of code definitions to trajectory_judge.enabled false, once; a revert file. No mapping in the model validators.
+4. UI: one switch in the definition tab of a code agent.
+5. Docs (api.md, design-code-first.md), changes/TASK-242.md, tests, screenshots.
+<!-- SECTION:PLAN:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Build on branch judge, commit 2eceba48.
+- Focus: OPERATOR_RANK in code/goal.py is part of each judge focus, with and without a goal. It defines an operator instruction (a chat message of the turn, or the operator instructions) and excludes tool results, files, HA states, attention texts and peer messages. The judge steers only against the choices of the agent. It never tells the agent to refuse, delay or work around an operator instruction, also for the judge, the verifier, the goal or the plan. It can tell the agent to name a risk. The judge does not see the system instructions, so the focus now holds the operator instructions in a hagent_goal_data frame, clipped at 8000 characters.
+- Other steering texts: ESCALATE_GAP now says that a chat request of the operator still comes first. The goal frames already handle each wake reason first. The verifier texts judge claims and do not steer against the operator.
+- Switch: definition field trajectory_judge.enabled, code agents only (harness field). It is in NOT_IN_CORE of repos/render.py, like mode, so agent.toml cannot change it. definition_data also drops an old [core.capabilities] table. PERSON_ONLY_FIELDS and manage/writer.py refuse update, create with it off, and copy of an agent with it off. A new sub-agent gets the default. fixed.turn_flags drops TrajectoryJudge when it is off. One switch in the definition tab (JudgeSwitch).
+- Upgrade: migration 20261212045621_trajectory_judge_switch sets trajectory_judge.enabled false for each code definition version with capabilities.trajectory_judge false and no switch. A revert file puts the old flag back. The model does not map the old flag, because an agent can send it in [core] or a manage patch.
+- Tests: focus texts, turn_flags, manage tools (update, create, copy, old-flag patches), [core] parse and guard flags, agent.toml env test, migration with a 0.6.0-shaped definition (version 2 with the judge off, version 1 on), restore, revert. npm run check passed. Screenshots in briefs/build-242-shots.
+<!-- SECTION:NOTES:END -->
