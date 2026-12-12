@@ -1029,9 +1029,8 @@ The errors are the codes of the output tools, in the shape of section 4:
 
 | Code | When |
 |---|---|
-| `bad_request` | A key, a spec, a value or attributes do not pass the check. A spec names a device that the agent does not have. A `PUT` changes `key` or `platform`. |
+| `bad_request` | A key, a spec, a value or attributes do not pass the check. A spec names a device that the agent does not have. A `PUT` changes `key` or `platform`. The guardrails refuse a new output: `guardrails.max_outputs`, or the outputs allowlist (`guardrails.output_keys`, `guardrails.output_platforms`). The agent has 50 devices. The message names the limit. |
 | `not_found` | The agent has no output or no device with this key. |
-| `scope_denied` | The guardrails refuse a new output: `guardrails.max_outputs`, the outputs allowlist (`guardrails.output_keys`, `guardrails.output_platforms`), or the bound of 50 devices. |
 | `rate_limited` | The write passes the bound of 120 value changes in 60 s. It stores nothing. `retry_after` is 60. |
 | `outputs_too_large` | The change makes the outputs list of the link larger than 1 MiB. |
 | `device_in_use` | An output still names the device. Move or delete the outputs first. |

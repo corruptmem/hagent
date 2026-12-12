@@ -43,10 +43,11 @@ _KEY = re.compile(KEY_PATTERN)
 # The wait after ``rate_limited``: the window of the value bound.
 RETRY_SECONDS = 60.0
 
-# The channel code (section 4.2) of each code of the output store.
-# ``limit_reached`` (``guardrails.max_outputs``, 50 devices) and
-# ``not_allowed`` (the outputs allowlist of the guardrails) are refusals of
-# the definition, as a scope refusal is.
+# The channel code (section 4.2) of each code of the output store. Section
+# 5.3 keeps the codes of the output tools. ``limit_reached``
+# (``guardrails.max_outputs``, 50 devices) and ``not_allowed`` (the outputs
+# allowlist of the guardrails) are ``bad_request``: the message names the
+# limit.
 CODES: Mapping[str, str] = {
     "unknown_output": "not_found",
     "not_owner": "not_found",
@@ -58,8 +59,8 @@ CODES: Mapping[str, str] = {
     "key_in_use": "bad_request",
     "sub_agent": "bad_request",
     "parallel_agent": "bad_request",
-    "limit_reached": "scope_denied",
-    "not_allowed": "scope_denied",
+    "limit_reached": "bad_request",
+    "not_allowed": "bad_request",
     "rate_limited": "rate_limited",
     "outputs_too_large": "outputs_too_large",
     "device_in_use": "device_in_use",

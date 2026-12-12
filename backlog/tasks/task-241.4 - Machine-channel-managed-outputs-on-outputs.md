@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-12 18:40'
-updated_date: '2026-12-12 18:48'
+updated_date: '2026-12-12 18:51'
 labels:
   - machine
 dependencies: []
@@ -48,4 +48,10 @@ Design fix: the device spec is name, suggested_area, model (DeviceSpec, agent.to
 LATER_PATHS is empty. test_machine_channel tests the 501 mechanism with a patched prefix.
 Open: design-machine section 13 names an output write record with a trace ID and span ID. The output history has no trace columns. Not in this task.
 Tests: app/tests/test_machine_outputs.py (19 tests). Touched tests, structure tests, ruff, ruff format and strict mypy on the changed files pass.
+
+Review fix: limit_reached and not_allowed now map to bad_request, not scope_denied. Section 5.3 keeps the codes of the output tools. The message names the limit.
+Added test_link.py::test_a_machine_agent_value_reaches_the_snapshot: a PUT and a POST on the channel of a machine agent give a link snapshot with the value. The link has no harness gate on outputs.
+Added value tests: a list, an object, a long text, NaN, inf and a text for a number store nothing.
+The default agent instructions may now name /outputs: test_machine_channel_index no longer refuses it.
+Own writes: the machine path has no own-write tracker. The route makes an HA context ID for each write, but no tracker knows it. A machine agent that subscribes to its own output entity sees its own write as a state change.
 <!-- SECTION:NOTES:END -->

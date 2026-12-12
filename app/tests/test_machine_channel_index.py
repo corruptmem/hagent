@@ -117,7 +117,7 @@ async def test_the_instructions_name_only_routes_that_exist() -> None:
     ]
     unknown = [p for p in found if not any(x.match(p) for x in patterns)]
     assert unknown == []
-    for gone in ("/outputs", "AG-UI", "uvicorn"):
+    for gone in ("AG-UI", "uvicorn"):
         assert gone not in text
 
 

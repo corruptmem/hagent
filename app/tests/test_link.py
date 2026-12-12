@@ -1066,6 +1066,45 @@ async def test_an_output_change_sends_the_agent_snapshot(env: Env) -> None:
     assert snap["outputs"] == []
 
 
+async def test_a_machine_agent_value_reaches_the_snapshot(env: Env) -> None:
+    """TASK-241.4: a value that a machine agent publishes on the channel path
+    ``/outputs`` reaches its HA entity through the link, as for a code
+    agent."""
+    from hagent_app.machine.channel import (  # noqa: PLC0415 - this test only
+        ChannelServer,
+        ChannelServices,
+    )
+    from helpers.fake_incus import short_dir  # noqa: PLC0415 - this test only
+
+    agent = await env.agent(name="Box", kind="machine")
+
+    async def facts(_agent_id: str) -> dict[str, Any] | None:
+        return {}
+
+    server = ChannelServer(facts, ChannelServices(outputs=env.outputs))
+    ws = await env.connect()
+    await receive_type(ws, "hello")
+    async with short_dir() as folder:
+        sock = folder / "hagent.sock"
+        await server.open(agent.id, sock, None)
+        try:
+            connector = aiohttp.UnixConnector(path=str(sock))
+            async with aiohttp.ClientSession(connector=connector) as session:
+                for method, path, body in (
+                    ("PUT", "/outputs/room", {"name": "Room", "platform": "sensor"}),
+                    ("POST", "/outputs/room/value", {"value": "Hall"}),
+                ):
+                    async with session.request(
+                        method, f"http://hagent{path}", json=body
+                    ) as response:
+                        assert response.status in {200, 201}
+        finally:
+            await server.close_all()
+    snap = await _snapshot_of(ws, agent.id, "Hall")
+    assert snap["outputs"][0]["key"] == "room"
+    assert snap["outputs"][0]["context_id"]
+
+
 async def test_an_attribute_change_sends_the_agent_snapshot(env: Env) -> None:
     """TASK-152 (revision 9): the snapshot holds the attributes of each
     output. The same value with other attributes is a change: a new

@@ -27,6 +27,7 @@ from helpers.tools import Harness, harness
 URL = "http://127.0.0.1:3180"
 POWER = {"name": "Heat power", "platform": "sensor", "unit": "kW"}
 MODE = {"name": "Mode", "platform": "sensor", "options": ["heat", "off"]}
+NOTE = {"name": "Note", "platform": "sensor"}
 
 
 @dataclass
@@ -236,6 +237,32 @@ async def test_a_bad_value_is_a_bad_request(env: Env, body: Any) -> None:
     assert link["value_at"] is None
 
 
+@pytest.mark.parametrize(
+    ("spec", "value"),
+    [
+        (NOTE, [1]),
+        (NOTE, {"a": 1}),
+        (NOTE, "x" * 256),
+        (POWER, float("nan")),
+        (POWER, float("inf")),
+        (POWER, "1"),
+    ],
+)
+async def test_a_value_that_does_not_fit_stores_nothing(
+    env: Env, spec: dict[str, Any], value: Any
+) -> None:
+    """The channel has no argument model as ``output.set`` has: the check of
+    the spec in the store refuses each such value."""
+    agent = await env.agent()
+    await env.call(agent, "PUT", "/outputs/out", spec)
+    status, found, _ = await env.call(
+        agent, "POST", "/outputs/out/value", {"value": value}
+    )
+    assert (status, _error(found)) == (400, "bad_request")
+    (link,) = await env.outputs.link_outputs(agent.id)
+    assert link["value_at"] is None
+
+
 async def test_a_value_of_an_unknown_output_is_not_found(env: Env) -> None:
     agent = await env.agent()
     status, body, _ = await env.call(agent, "POST", "/outputs/mode/value", {"value": 1})
@@ -273,7 +300,7 @@ async def test_max_outputs(env: Env) -> None:
     status, _, _ = await env.call(agent, "PUT", "/outputs/power", POWER)
     assert status == 201
     status, body, _ = await env.call(agent, "PUT", "/outputs/mode", MODE)
-    assert (status, _error(body)) == (403, "scope_denied")
+    assert (status, _error(body)) == (400, "bad_request")
     assert "at most 1" in body["error"]["message"]
     # A change of an existing output is not a new output.
     status, _, _ = await env.call(
@@ -285,7 +312,7 @@ async def test_max_outputs(env: Env) -> None:
 async def test_the_outputs_allowlist(env: Env) -> None:
     agent = await env.agent(guardrails__output_keys=["heat_*"])
     status, body, _ = await env.call(agent, "PUT", "/outputs/power", POWER)
-    assert (status, _error(body)) == (403, "scope_denied")
+    assert (status, _error(body)) == (400, "bad_request")
     status, _, _ = await env.call(agent, "PUT", "/outputs/heat_power", POWER)
     assert status == 201
 
