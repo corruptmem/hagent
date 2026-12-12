@@ -91,8 +91,18 @@ export function CodeView({
   );
 }
 
+/** The first line of a git error, for a footer line on a phone. */
+function firstLine(text: string | null | undefined): string | null {
+  const line = text
+    ?.split("\n")
+    .find((part) => part.trim())
+    ?.trim();
+  return line ? line : null;
+}
+
 /**
- * The footer: the git size of the repository, the last repack, and the
+ * The footer: the git size of the repository, the last repack, the
+ * failure of the run history backup (the brain push, TASK-228), and the
  * warning above the setting `repo_git_warning_mb` (TASK-66.20).
  */
 function Storage({ agentId }: { agentId: string }) {
@@ -100,6 +110,7 @@ function Storage({ agentId }: { agentId: string }) {
   const data = storage.data;
   if (!data) return null;
   const repack = data.repack;
+  const brainError = firstLine(data.push?.brain_error);
   return (
     <footer className="code-footer" aria-label="Repository size">
       <p>
@@ -115,6 +126,11 @@ function Storage({ agentId }: { agentId: string }) {
           " · no repack yet"
         )}
       </p>
+      {brainError ? (
+        <p className="code-footer-line" title={brainError}>
+          Run history backup failed: {brainError}
+        </p>
+      ) : null}
       {data.warning ? (
         <p className="warning-box" role="note">
           {NOTES.codeGitWarning(

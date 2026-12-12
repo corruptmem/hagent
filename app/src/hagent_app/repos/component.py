@@ -303,7 +303,10 @@ class ReposComponent:
         # The brain repository first (TASK-200): it gets the commits of
         # each turn. A failure is logged: the repack of main still runs.
         try:
-            await service.maintain_brain(agent_id, now, quiet=quiet)
+            behind = self._pusher is not None and await self._pusher.brain_behind(
+                agent_id
+            )
+            await service.maintain_brain(agent_id, now, quiet=quiet, behind=behind)
         except Exception:
             _LOG.exception(
                 "code agent %s: the repack of the brain repository failed", agent_id

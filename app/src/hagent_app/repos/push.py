@@ -30,6 +30,16 @@ Rules:
   and sets ``changed_at``.
 - A remote with other commits refuses the push (no force). The app never
   fetches, so the error stays until the operator acts.
+- **Brain branch** (TASK-228). After the push of ``main``, the same pass
+  pushes the branch ``brain`` of the brain repository
+  (``repos/brain_repo.py``) to the same remote, with the same gates (the
+  public check and the push secret). So the history of the agent (the run
+  history: chat text, tool results, HA states and step logs) has a copy
+  off the host. The remote branch is ``brain-<root>``, named after the
+  root commit, so each squash starts a new one (``brain_repo.remote_ref``):
+  no force, so the remote keeps the old history. A failure of this push
+  is stored in ``brain_error`` and backs off as the push of ``main`` does.
+  It fails no turn, and it does not change the retry of ``main``.
 """
 
 from __future__ import annotations
@@ -42,8 +52,10 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING
 
-from hagent_app.repos.git import REMOTE_PROTOCOLS, GitError
+from hagent_app.repos import brain_repo
+from hagent_app.repos.git import PUSH_REJECTED, REMOTE_PROTOCOLS, Git, GitError
 from hagent_app.repos.remote import (
+    PUSH_FILE,
     PushSecret,
     PushState,
     RemoteConfig,
@@ -66,6 +78,12 @@ _LOG = logging.getLogger(__name__)
 # The delay before the first retry, and the longest delay.
 BASE_DELAY = 60.0
 MAX_DELAY = 3600.0
+# The time limit of one push of the brain branch (TASK-228). The first
+# push sends the whole history, up to 2 GiB: 30 minutes take it at about
+# 1.2 MB/s. The push holds no repository lock and no write gate (the
+# network step runs without them), so only the next push of this agent
+# waits. The back-off bounds the cost of a push that fails each time.
+BRAIN_PUSH_SECONDS = 1800.0
 # The time between two public checks of one remote.
 CHECK_EVERY = timedelta(days=1)
 # The scratch folder of the credentials, under the repository root.
@@ -78,9 +96,18 @@ ERROR_CHARS = 500
 # operator, so they start no retry timer.
 PUBLIC_REMOTE = (
     "public_remote: the remote is public; the app pushes to it only when the "
-    "operator sets allow_public"
+    "operator sets allow_public. The push sends the code and the run history "
+    "(chat text, tool results, Home Assistant states and step logs)"
 )
 NO_SECRET = "no_push_secret: the agent has no push secret"  # noqa: S105 - a message
+
+
+async def _root(git: Git, head: str) -> str | None:
+    """The root commit of the brain branch at ``head`` (a commit with no
+    parent). The branch is linear, so it has one root."""
+    out = await git.text("rev-list", "--max-parents=0", head)
+    roots = out.split()
+    return roots[-1] if roots else None
 
 
 def _now() -> datetime:
@@ -106,6 +133,8 @@ class PushOptions:
     check_every: timedelta = CHECK_EVERY
     # The public check. Off: each remote counts as private (tests).
     public_check: bool = True
+    # The time limit of one push of the brain branch.
+    brain_seconds: float = BRAIN_PUSH_SECONDS
 
 
 class RemotePusher:
@@ -148,15 +177,69 @@ class RemotePusher:
         self._tasks[agent_id] = loop.create_task(self._run(agent_id))
 
     async def maintain(self, agent_id: str) -> None:
-        """The hourly pass: the public check when it is due, then a nudge."""
+        """The hourly pass: the public check when it is due, then a nudge.
+
+        The pass never waits for a running push (a brain push can take
+        ``BRAIN_PUSH_SECONDS``): while the pusher lock of the agent is held,
+        the check waits for the next pass. With push off or no remote, the
+        pass clears the brain push fields, so the storage view shows no old
+        error."""
         config = self._config(agent_id)
         if config is None:
+            await self._forget_brain(agent_id)
             return
         state = await self.state(agent_id)
         checked = _time(state.checked_at) if state is not None else None
         if checked is None or self._clock() - checked >= self._options.check_every:
-            await self.check(agent_id)
+            if self._lock(agent_id).locked():
+                _LOG.info(
+                    "code agent %s: a push runs; the public check waits for "
+                    "the next pass",
+                    agent_id,
+                )
+            else:
+                await self.check(agent_id)
         self.nudge(agent_id)
+
+    async def brain_behind(self, agent_id: str) -> bool:
+        """True when a remote with push on has not got the brain head of
+        ``agent_id``. A public remote without ``allow_public`` gets no brain
+        branch, so it counts as not behind. The squash of the brain waits
+        while this is true, up to ``brain_repo.SQUASH_HARD_BYTES``."""
+        config = self._config(agent_id)
+        if config is None:
+            return False
+        state = await self.state(agent_id)
+        if state is None:
+            return False
+        if state.url == config.url and (
+            state.visibility == "public" and not config.allow_public
+        ):
+            return False
+        head = await self._service.brain_head(agent_id)
+        if head is None:
+            return False
+        return state.url != config.url or head != state.brain_pushed
+
+    async def _forget_brain(self, agent_id: str) -> None:
+        """Clear the brain push fields of the stored state (push off or no
+        remote). Skip while a push runs: the next pass clears them."""
+        git_dir = self._service.paths(agent_id).git_dir
+        lock = self._lock(agent_id)
+        if lock.locked() or not await asyncio.to_thread((git_dir / PUSH_FILE).is_file):
+            return
+        async with lock:
+            state = await asyncio.to_thread(load_state, git_dir)
+            clear = state.but(
+                brain_ref=None,
+                brain_pushed=None,
+                brain_pushed_at=None,
+                brain_error=None,
+                brain_failures=0,
+                brain_retry_at=None,
+            )
+            if clear != state:
+                await self._save(git_dir, clear)
 
     async def idle(self) -> None:
         """Wait until no push runs. For tests."""
@@ -310,7 +393,7 @@ class RemotePusher:
         async with self._service.lock(agent_id):
             head = await git.head()
         if head is None or (head == state.pushed and state.error is None):
-            return state
+            return await self._brain(agent_id, git_dir, config, secret, state)
         now = self._clock()
         try:
             with credential(secret, self._scratch(), git_dir / KNOWN_HOSTS) as cred:
@@ -321,13 +404,162 @@ class RemotePusher:
             return self._failed(agent_id, state, redact(str(err), secret), now)
         self._cancel_retry(agent_id)
         _LOG.info("code agent %s: pushed %s to the remote", agent_id, head[:12])
-        return state.but(
+        state = state.but(
             pushed=head,
             pushed_at=now.isoformat(),
             attempt_at=now.isoformat(),
             error=None,
             failures=0,
             retry_at=None,
+        )
+        return await self._brain(agent_id, git_dir, config, secret, state)
+
+    async def _brain(
+        self,
+        agent_id: str,
+        git_dir: Path,
+        config: RemoteConfig,
+        secret: PushSecret,
+        state: PushState,
+    ) -> PushState:
+        """Push the brain branch (TASK-228) after the push of ``main``: the
+        remote then holds the history that the app pushed, also the runs
+        that a later squash removes on this host (the squash waits for the
+        push, up to ``brain_repo.SQUASH_HARD_BYTES``). It runs at the same points as the
+        push of ``main`` (each commit of ``main`` and the hourly pass), so
+        at most once per commit of the agent and once an hour.
+
+        The remote branch comes from the root commit of the branch
+        (``brain_repo.remote_ref``). When the remote refuses the push as no
+        fast-forward (a restore of an older backup), the push goes to a new
+        name with the head in it. No force.
+
+        A failure is stored in ``brain_error`` and logged, and the next try
+        waits (``brain_retry_at``, the same doubling as ``main``). It fails
+        no turn and does not change the retry of ``main``."""
+        now = self._clock()
+        retry = _time(state.brain_retry_at)
+        if retry is not None and now < retry:
+            return state
+        git = self._service.brain_git(agent_id)
+        try:
+            tip = await self._brain_tip(agent_id, git)
+        except GitError as err:
+            text = redact(str(err), secret)
+            return self._brain_failed(agent_id, state, state.brain_ref, text, now)
+        if tip is None:
+            return state
+        head, root = tip
+        base = brain_repo.remote_ref(root)
+        target = (
+            state.brain_ref
+            if state.brain_ref is not None and state.brain_ref.startswith(base)
+            else base
+        )
+        if (
+            head == state.brain_pushed
+            and target == state.brain_ref
+            and state.brain_error is None
+        ):
+            return state
+        try:
+            with credential(secret, self._scratch(), git_dir / KNOWN_HOSTS) as cred:
+                try:
+                    await self._push_brain(git, config, cred.env, head, target)
+                except GitError as err:
+                    if err.code != PUSH_REJECTED:
+                        raise
+                    moved = brain_repo.remote_ref(root, head)
+                    _LOG.warning(
+                        "code agent %s: the remote branch %s has other commits; "
+                        "the brain branch goes to %s",
+                        agent_id,
+                        target,
+                        moved,
+                    )
+                    target = moved
+                    await self._push_brain(git, config, cred.env, head, target)
+        except (GitError, OSError) as err:
+            text = redact(str(err), secret)
+            return self._brain_failed(agent_id, state, target, text, now)
+        _LOG.info(
+            "code agent %s: pushed the brain branch %s to %s",
+            agent_id,
+            head[:12],
+            target,
+        )
+        return state.but(
+            brain_ref=target,
+            brain_pushed=head,
+            brain_pushed_at=now.isoformat(),
+            brain_error=None,
+            brain_failures=0,
+            brain_retry_at=None,
+        )
+
+    async def _brain_tip(self, agent_id: str, git: Git) -> tuple[str, str] | None:
+        """The head of the brain branch and its root commit, or ``None`` with
+        no brain branch. The head is read under the repository lock, so the
+        push sends a commit that a commit or a squash wrote in full. The
+        root lookup walks the whole branch: it runs outside the lock, on the
+        fixed SHA. A squash after the read only makes the push fail, and
+        the push backs off."""
+        paths = self._service.paths(agent_id)
+        if not await asyncio.to_thread((paths.brain_dir / "HEAD").is_file):
+            return None
+        async with self._service.lock(agent_id):
+            head = await git.head()
+        if head is None:
+            return None
+        root = await _root(git, head)
+        return None if root is None else (head, root)
+
+    async def _push_brain(
+        self,
+        git: Git,
+        config: RemoteConfig,
+        env: dict[str, str],
+        head: str,
+        target: str,
+    ) -> None:
+        """One push of the commit ``head`` (read under the repository lock,
+        so a squash after the read cannot send a new root to an old name)
+        to ``target``, with the time limit ``BRAIN_PUSH_SECONDS``."""
+        await git.push(
+            config.url,
+            env=env,
+            protocols=self._options.protocols,
+            target=target,
+            source=head,
+            seconds=self._options.brain_seconds,
+        )
+
+    def _brain_failed(
+        self,
+        agent_id: str,
+        state: PushState,
+        target: str | None,
+        text: str,
+        now: datetime,
+    ) -> PushState:
+        failures = state.brain_failures + 1
+        delay = min(
+            self._options.base_delay * 2 ** (failures - 1), self._options.max_delay
+        )
+        retry = now + timedelta(seconds=delay)
+        _LOG.warning(
+            "code agent %s: the push of the brain branch failed (%d in a row), "
+            "next try at %s or later: %s",
+            agent_id,
+            failures,
+            retry.isoformat(),
+            text,
+        )
+        return state.but(
+            brain_ref=target,
+            brain_error=text[:ERROR_CHARS],
+            brain_failures=failures,
+            brain_retry_at=retry.isoformat(),
         )
 
     def _failed(

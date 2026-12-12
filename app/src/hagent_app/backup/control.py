@@ -46,8 +46,10 @@ _LOG = logging.getLogger(__name__)
 DEFAULT_SOCKET = "/run/hagent/control.sock"
 SOCKET_ENV = "HAGENT_CONTROL_SOCKET"
 # The most seconds that a pause waits for the running write commands. A
-# repack can take up to 120 s (``hagent_app.repos.git.REPACK_SECONDS``).
-PAUSE_WAIT_SECONDS = 150.0
+# repack can take up to 120 s (``hagent_app.repos.git.REPACK_SECONDS``), and
+# the rare squash of a brain repository up to 600 s
+# (``hagent_app.repos.brain_repo.SQUASH_SECONDS``, TASK-228).
+PAUSE_WAIT_SECONDS = 630.0
 # The most seconds of one pause. Then the app resumes by itself.
 PAUSE_MAX_SECONDS = 1800.0
 # The most seconds that the client waits for an answer.

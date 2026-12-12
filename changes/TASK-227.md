@@ -1,0 +1,1 @@
+- Code agents: a stale git lock file in the agent repository (for example `refs/heads/main.lock` or `index.lock` after a crash) no longer blocks each later commit. The sync removes the lock files of git under the repository lock before the next commit of the agent or of the app. It uses the same code as the brain repository (TASK-227).

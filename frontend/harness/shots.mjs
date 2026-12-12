@@ -221,6 +221,7 @@ const SCREENS = [
       `agents/${HEATING}/code?view=commits&commit=${await firstCommit(page)}`,
   ],
   ["code-changes", `agents/${HEATING}/code?view=changes`],
+  ["code-brain-push-failed", `agents/${HEATING}/code?fault=brain-push`],
   ["code-report", `agents/${HEATING}/report`],
   [
     "code-trace",

@@ -740,11 +740,19 @@ environment of the agent, and runs each invocation in a warm worker (see
   commit of the agent that cannot read the brain folder leaves it out,
   commits the changes of the agent, and records the same event.
 - The brain repository gets a repack after 100 new brain commits and once
-  a day at the quiet hour. Above 2 GiB or 50,000 commits, the app
-  replaces the branch `brain` with one commit of its last tree, removes
-  the old objects, and records the event `brain_squashed`. `detail` holds
-  `commits`, `before_bytes`, `after_bytes`, `limit_bytes` and
-  `limit_commits`. A turn that only the old commits held is then lost.
+  a day at the quiet hour. Above 2 GiB, the app replaces the branch
+  `brain` with one commit of its last tree, removes the old objects, and
+  records the event `brain_squashed`. `detail` holds `commits`,
+  `before_bytes`, `after_bytes`, `limit_bytes` and `unpushed` (events
+  before TASK-228 also hold `limit_commits`). A turn that only the old
+  commits held is then lost on this host; a remote keeps it when the app
+  pushed it (see the push state). With a remote that has push on, the
+  squash waits while the remote has not got the brain head, up to 3 GiB.
+  Above that cap it runs anyway, and `unpushed` is `true`: the remote did
+  not get all of the history. No
+  commit count starts a squash. The squash has a time limit of 600
+  seconds. A failed squash records no event. The next try waits one hour,
+  and the wait doubles with each failure in a row up to 7 days.
 - Each turn fails with an error that holds `diverged` when the history in
   the tree holds a run of that turn or of a later turn. The app database
   and the tree then diverged, for example after a restore of only one of
@@ -2312,10 +2320,14 @@ The **push state** has these fields. Each time is ISO 8601 text, or `null`.
 | `url` | The remote of the last attempt. A new URL starts a new state. |
 | `pushed`, `pushed_at` | The commit of `main` that the remote holds, and the time of that push. |
 | `attempt_at` | The time of the last push attempt. |
-| `error` | The error of the last attempt, or `null` after a push that worked. It holds no secret. `public_remote: ...`: the remote is public and the operator did not set `allow_public`. `no_push_secret: ...`: the agent has no push secret. Else the error text of git. |
+| `error` | The error of the last attempt, or `null` after a push that worked. It holds no secret. `public_remote: ...`: the remote is public and the operator did not set `allow_public`. `allow_public` covers the code and the run history (the brain branch). `no_push_secret: ...`: the agent has no push secret. Else the error text of git. |
 | `failures`, `retry_at` | The failed attempts in a row, and the time of the next one. The delay doubles from 60 seconds to at most one hour. |
 | `visibility`, `checked_at` | `public` or `private`: the result of the last public check, and its time. |
 | `changed_at` | The time of the last change of `visibility`. |
+| `brain_ref` | The branch of the remote that gets the brain branch (TASK-228): `refs/heads/brain-<first 12 hex of the root commit>`. A squash makes a new root, so it starts a new branch, and the remote keeps the old branch with its full history. After a push that the remote refused as no fast-forward (for example after a restore), the name also has the first 12 hex of the head. |
+| `brain_pushed`, `brain_pushed_at` | The commit of the brain branch that the remote holds, and the time of that push. |
+| `brain_error` | The error of the last push of the brain branch, or `null` after a push that worked. It holds no secret. A failure of the brain push does not change `error`, `failures` or `retry_at`. The Code tab footer shows it. |
+| `brain_failures`, `brain_retry_at` | The failed brain pushes in a row, and the earliest time of the next one. The delay doubles as for `main`. The next push of `main` or the hourly pass after that time tries again. |
 
 The app has no source for the remote and the push secret yet (an open
 decision of the operator), so `push` is `null` for each agent.

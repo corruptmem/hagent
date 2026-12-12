@@ -65,6 +65,9 @@ Add `?fault=no-key` for a model catalogue in which the provider of
 `vendor/model-mini` has no API key (TASK-229). The chat model picker and
 the machine chat model panel then show that model as "No key".
 
+Add `?fault=brain-push` for a code agent whose run history push failed:
+the Code tab footer shows the error in one line (TASK-228).
+
 Add `?fault=cap-full` for a machine agent whose kept versions fill the
 version disk cap: the `/versions` panel names the cause (TASK-237).
 

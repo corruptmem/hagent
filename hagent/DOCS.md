@@ -192,7 +192,9 @@ During the backup, a turn that commits to its repository waits for the
 end of the backup. Reads of the repository and database writes go on. If
 `backup_post` does not run, the app ends the pause by itself 30 minutes
 after the start of the backup. The snapshots then stay until the next
-backup or start. If the pause cannot start in 150 seconds, `backup_pre`
+backup or start. The pause waits for the running git writes. Usually
+these end in seconds. The rare squash of a brain repository can take up
+to 10 minutes. If the pause cannot start in 630 seconds, `backup_pre`
 fails, and the Supervisor fails the backup of the app. The app then
 resumes at once.
 

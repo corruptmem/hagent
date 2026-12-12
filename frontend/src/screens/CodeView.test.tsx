@@ -509,6 +509,39 @@ describe("code view: footer", () => {
     expect(footer).toHaveTextContent("git repack took longer than 120 seconds");
   });
 
+  it("shows the failure of the run history backup in one line", async () => {
+    withRepo({
+      storage: {
+        ...STORAGE,
+        push: {
+          brain_error:
+            "git push failed: error: failed to push some refs\nhint: more",
+        },
+      },
+    });
+    renderApp(`/agents/${AGENT_ID}/code`);
+    const footer = await screen.findByRole("contentinfo", {
+      name: "Repository size",
+    });
+    await waitFor(() => {
+      expect(footer).toHaveTextContent("Run history backup failed");
+    });
+    expect(footer).toHaveTextContent("failed to push some refs");
+    expect(footer).not.toHaveTextContent("hint: more");
+  });
+
+  it("shows no backup line when the brain push works", async () => {
+    withRepo({ storage: { ...STORAGE, push: { brain_error: null } } });
+    renderApp(`/agents/${AGENT_ID}/code`);
+    const footer = await screen.findByRole("contentinfo", {
+      name: "Repository size",
+    });
+    await waitFor(() => {
+      expect(footer).toHaveTextContent("Git directory");
+    });
+    expect(footer).not.toHaveTextContent("Run history backup failed");
+  });
+
   it("warns above the git size limit", async () => {
     withRepo({
       storage: {

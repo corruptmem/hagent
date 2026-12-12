@@ -4,12 +4,15 @@ Terms:
 
 - **Remote**: a git repository on another host that gets a copy of
   ``main`` after each commit. ``RemoteConfig`` holds its URL and the two
-  switches of the operator: ``push`` and ``allow_public``.
+  switches of the operator: ``push`` and ``allow_public``. With push on,
+  it also gets the brain branch, the run history (TASK-228).
 - **Push secret**: the credential of the push (``PushSecret``): a token
   for one repository (HTTPS) or a deploy key for one agent (SSH).
 - **Public remote**: a remote that ``git ls-remote`` reads with no
-  credential. The repository holds details of the home, so the app pushes
-  to a public remote only when the operator sets ``allow_public``.
+  credential. The repository holds details of the home, and the brain
+  branch holds the run history (chat text, tool results, HA states and
+  step logs, TASK-228), so the app pushes to a public remote only when
+  the operator sets ``allow_public``.
 
 Rules:
 
@@ -118,7 +121,8 @@ def anonymous_url(url: str) -> str:
 class RemoteConfig:
     """The remote of one agent. ``push`` turns the push on.
     ``allow_public`` is the second confirmation of the operator for a
-    public remote."""
+    public remote. It covers ``main`` and the brain branch: the remote gets
+    the run history too (TASK-228)."""
 
     url: str
     push: bool = True
@@ -212,6 +216,10 @@ class PushState:
     - ``visibility``: the result of the last public check, at
       ``checked_at``. ``changed_at``: the time of the last change of the
       result (the warning of the daily check).
+    - ``brain_ref``, ``brain_pushed``, ``brain_pushed_at``,
+      ``brain_error``, ``brain_failures`` and ``brain_retry_at``: the same
+      for the brain branch (TASK-228). The remote branch ``brain_ref``
+      changes after each squash (``brain_repo.remote_ref``).
     """
 
     url: str | None = None
@@ -224,6 +232,12 @@ class PushState:
     visibility: Visibility | None = None
     checked_at: str | None = None
     changed_at: str | None = None
+    brain_ref: str | None = None
+    brain_pushed: str | None = None
+    brain_pushed_at: str | None = None
+    brain_error: str | None = None
+    brain_failures: int = 0
+    brain_retry_at: str | None = None
 
     def to_data(self) -> dict[str, Any]:
         return asdict(self)

@@ -217,6 +217,10 @@ _PACK_BYTES = 4 * 1024 * 1024
 REMOTE_PROTOCOLS = ("https", "ssh")
 # The time limit of one push and of one ls-remote.
 PUSH_SECONDS = 120.0
+# The error code of a push that the remote refused as no fast-forward, and
+# the reasons of ``git push --porcelain`` that give it.
+PUSH_REJECTED = "push_rejected"
+_NOT_FAST_FORWARD = (b"(non-fast-forward)", b"(fetch first)")
 LS_REMOTE_SECONDS = 30.0
 
 
@@ -380,6 +384,47 @@ def _kill(process: asyncio.subprocess.Process, *, group: bool = False) -> None:
             os.killpg(process.pid, signal.SIGKILL)
         else:
             process.kill()
+
+
+# The most seconds that the app waits for a killed git (``_reap``).
+REAP_SECONDS = 30.0
+
+
+async def _reap(
+    process: asyncio.subprocess.Process, seconds: float | None = None
+) -> None:
+    """Wait until the killed ``process`` ends, at most ``seconds``. A
+    SIGKILL ends git at once, so the wait is short. A git in an
+    uninterruptible sleep (a stuck file system) can outlive the kill: the
+    wait then ends with an error log, so a stop of the app does not hang.
+
+    A cancellation during the wait does not stop it. It is kept, and
+    ``_reap`` raises ``CancelledError`` after the wait. So the caller never
+    loses a cancellation (the stop of the app), and git ends before the
+    caller releases the repository lock."""
+    limit = REAP_SECONDS if seconds is None else seconds
+    waiter = asyncio.ensure_future(process.wait())
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + limit
+    cancelled = False
+    while not waiter.done():
+        left = deadline - loop.time()
+        if left <= 0:
+            waiter.cancel()
+            _LOG.error(
+                "git (process %d) did not end %.1f seconds after the kill",
+                process.pid,
+                limit,
+            )
+            break
+        try:
+            await asyncio.wait_for(asyncio.shield(waiter), left)
+        except asyncio.CancelledError:
+            cancelled = True
+        except TimeoutError:
+            continue
+    if cancelled:
+        raise asyncio.CancelledError
 
 
 # The size of one read of a capped output.
@@ -680,11 +725,15 @@ class Git:
                         return 0, out, err
         except TimeoutError as exc:
             _kill(process, group=group)
-            await process.wait()
+            await _reap(process)
             msg = f"git {args[0]} took longer than {limit:.0f} seconds"
             raise GitError(msg, "git_timeout") from exc
         except BaseException:
+            # A cancellation: git must end before the caller releases the
+            # repository lock. Else ``stale.clear_stale`` of the next write
+            # can remove a lock file that the killed git still holds.
             _kill(process, group=group)
+            await _reap(process)
             raise
         return process.returncode or 0, out, err
 
@@ -1115,7 +1164,7 @@ class Git:
                     if path.is_file() and not path.is_symlink():
                         path.unlink()
 
-    async def push(
+    async def push(  # noqa: PLR0913 - keyword-only options
         self,
         url: str,
         *,
@@ -1123,21 +1172,38 @@ class Git:
         config: Sequence[str] = (),
         protocols: Sequence[str] = REMOTE_PROTOCOLS,
         seconds: float = PUSH_SECONDS,
+        target: str | None = None,
+        source: str | None = None,
     ) -> None:
-        """Push ``main`` to ``main`` of the remote at ``url`` (TASK-66.11).
+        """Push ``source`` (a commit SHA; default the branch of the runner:
+        ``main``, or ``brain`` of the brain repository) to the branch
+        ``target`` (default: the branch of the runner) of the remote at
+        ``url`` (TASK-66.11, TASK-228).
 
         No force: a remote that has other commits refuses the push. The app
         never fetches, so it never merges them. ``env`` and ``config`` carry
         the credential (``repos/remote.py``). Raise ``GitError``; the caller
-        removes each secret from its text.
+        removes each secret from its text. A refusal because the remote
+        branch is no ancestor of ``source`` has the code ``PUSH_REJECTED``.
         """
+        dest = self.ref if target is None else target
+        if not dest.startswith("refs/heads/") or dest.startswith("refs/heads/-"):
+            msg = f"the push target {dest[:100]!r} is not a branch"
+            raise GitError(msg, "git_refused")
+        src = self.ref if source is None else source
+        if source is not None and (
+            len(source) not in {40, 64}
+            or not all(c in "0123456789abcdef" for c in source)
+        ):
+            msg = f"the push source {source[:100]!r} is not a commit SHA"
+            raise GitError(msg, "git_refused")
         args = (
             "push",
             "--quiet",
             "--porcelain",
             "--",
             url,
-            f"{BRANCH_REF}:{BRANCH_REF}",
+            f"{src}:{dest}",
         )
         code, out, err = await self._exec(
             args,
@@ -1148,6 +1214,10 @@ class Git:
             config=(*_protocol_config(protocols), *config),
             env=env,
         )
+        if code != 0 and any(reason in out for reason in _NOT_FAST_FORWARD):
+            text = out.decode("utf-8", errors="replace").strip()[:_ERROR_MAX]
+            msg = f"git push was refused: {text}"
+            raise GitError(msg, PUSH_REJECTED)
         self._checked(args, code, out, err)
 
     async def ls_remote(

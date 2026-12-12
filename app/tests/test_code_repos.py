@@ -39,10 +39,12 @@ from hagent_app.agents import AgentsComponent
 from hagent_app.agents import store as agents_store
 from hagent_app.agents.definition import AgentDefinition
 from hagent_app.app import App, AppContext
+from hagent_app.backup.gate import GIT_WRITES
 from hagent_app.code.goal import operator_sha
 from hagent_app.config import Config
 from hagent_app.http import ChangeEvent, HttpServer
 from hagent_app.repos import ReposComponent, RepoService, render
+from hagent_app.repos import git as git_module
 from hagent_app.repos import service as repo_service
 from hagent_app.repos.git import APP, BRANCH_REF, BranchRefusedError, Git, GitError
 from hagent_app.repos.render import (
@@ -1227,3 +1229,184 @@ async def test_tree_of_another_uid_works_with_safe_directory(tmp_path: Path) -> 
         assert (paths.tree / PYPROJECT).stat().st_uid == uid
     finally:
         await db.close()
+
+
+# ------------------------------------------------------- stale lock files
+
+
+async def test_a_stale_main_lock_does_not_block_the_next_app_commit(
+    api: Api,
+) -> None:
+    """TASK-227: a crash during ``update-ref`` of ``main`` leaves
+    ``refs/heads/main.lock`` and ``index.lock``. The next sync removes them
+    under the repository lock, and the operator commit of a new definition
+    works."""
+    agent = await api.create(kind="code")
+    git = api.git(agent)
+    git_dir = api.service.paths(agent["id"]).git_dir
+    lock = git_dir / f"{BRANCH_REF}.lock"
+    lock.write_text("0" * 40 + "\n")
+    (git_dir / "index.lock").write_text("")
+    count = len(await _log(git))
+    await api.put(agent, budget={"daily_usd": 2.5})
+    log = await _log(git)
+    assert len(log) == count + 1
+    assert log[0][0] == "operator"
+    assert not lock.exists()
+    assert not (git_dir / "index.lock").exists()
+
+
+async def test_git_status_takes_no_index_lock(api: Api) -> None:
+    """TASK-227: a read command takes no optional lock, so ``git status``
+    outside the repository lock never holds ``index.lock`` (the sync may
+    remove each lock file that it finds)."""
+    agent = await api.create(kind="code")
+    git = api.git(agent)
+    assert git.environment()["GIT_OPTIONAL_LOCKS"] == "0"
+    git_dir = api.service.paths(agent["id"]).git_dir
+    (api.tree(agent) / "src" / "agent" / "__init__.py").write_text("X = 1\n")
+    before = (git_dir / "index").stat().st_mtime_ns
+    assert await git.changes()
+    assert (git_dir / "index").stat().st_mtime_ns == before
+
+
+class SlowGit:
+    """A git that sleeps, and a spy of ``Process.wait``: each wait sets
+    ``waiting``, sleeps ``delay`` seconds, then waits for real and records
+    the exit code in ``waited``."""
+
+    def __init__(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        slow = tmp_path / "slow-git"
+        slow.write_text("#!/bin/sh\nexec sleep 3600\n")
+        slow.chmod(0o755)
+        for name in ("git", "tree", "home"):
+            (tmp_path / name).mkdir()
+        self.git = Git(
+            tmp_path / "git",
+            tmp_path / "tree",
+            tmp_path / "home",
+            git=str(slow),
+            timeout=0.3,
+        )
+        self.started: list[asyncio.subprocess.Process] = []
+        self.running = asyncio.Event()
+        self.waiting = asyncio.Event()
+        self.waited: list[int | None] = []
+        self.delay = 0.0
+        real_exec = asyncio.create_subprocess_exec
+        real_wait = asyncio.subprocess.Process.wait
+
+        async def spawn(*args: Any, **kwargs: Any) -> asyncio.subprocess.Process:
+            process = await real_exec(*args, **kwargs)
+            self.started.append(process)
+            self.running.set()
+            return process
+
+        async def wait(process: asyncio.subprocess.Process) -> int:
+            self.waiting.set()
+            await asyncio.sleep(self.delay)
+            code = await real_wait(process)
+            self.waited.append(code)
+            return code
+
+        monkeypatch.setattr(asyncio, "create_subprocess_exec", spawn)
+        monkeypatch.setattr(asyncio.subprocess.Process, "wait", wait)
+
+
+async def test_a_cancelled_git_command_is_waited_for(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """TASK-228 AC4 and review M1: on a cancellation, ``Git._spawn`` kills
+    git and waits for it before the cancellation reaches the caller. A
+    second cancellation during that wait does not stop the wait. So the
+    caller releases the repository lock only after git ended."""
+    slow = SlowGit(tmp_path, monkeypatch)
+    slow.delay = 0.3
+    task = asyncio.create_task(slow.git.run("log", "--no-walk"))
+    async with asyncio.timeout(10):
+        await slow.running.wait()
+        task.cancel()
+        await slow.waiting.wait()
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+    assert slow.waited, "the cancelled git was not waited for"
+    assert slow.started[0].returncode is not None
+
+
+async def test_a_timed_out_git_command_is_waited_for(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Review mutation m: the time limit kills git and waits for it."""
+    slow = SlowGit(tmp_path, monkeypatch)
+    async with asyncio.timeout(10):
+        with pytest.raises(GitError) as found:
+            await slow.git.run("log")
+    assert found.value.code == "git_timeout"
+    assert slow.waited
+    assert slow.started[0].returncode is not None
+
+
+async def test_a_cancellation_during_the_timeout_wait_is_kept(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Review I3: a cancellation (the stop of the app) that comes while the
+    time limit path waits for the killed git is not lost: the caller gets
+    ``CancelledError``, not ``GitError``, after git ended."""
+    slow = SlowGit(tmp_path, monkeypatch)
+    slow.delay = 0.3
+    task = asyncio.create_task(slow.git.run("log"))
+    async with asyncio.timeout(10):
+        await slow.waiting.wait()
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+    assert slow.waited
+    assert slow.started[0].returncode is not None
+
+
+async def test_the_wait_for_a_killed_git_is_bounded(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Review M2: a git that does not end after the kill (a stuck file
+    system) does not block the caller for good. The wait ends after its
+    limit with an error log, and the caller raises its own error."""
+    monkeypatch.setattr(git_module, "REAP_SECONDS", 0.2)
+    slow = SlowGit(tmp_path, monkeypatch)
+    # A finite delay: ``_reap`` keeps a cancellation, so a timeout cannot
+    # end an unbounded wait. Without the limit the test then fails, and
+    # does not hang.
+    slow.delay = 5.0
+    loop = asyncio.get_running_loop()
+    start = loop.time()
+    with pytest.raises(GitError) as found:
+        await slow.git.run("log")
+    assert loop.time() - start < 3.0
+    assert found.value.code == "git_timeout"
+    assert "did not end" in caplog.text
+
+
+async def test_a_sync_with_no_stale_file_does_not_wait_for_a_backup(
+    api: Api,
+) -> None:
+    """Review B1: each turn start runs the sync. With no stale lock file,
+    the sync enters no write gate, so it returns at once during a backup
+    pause. A stale lock file found during the pause waits for its end."""
+    agent = await api.create(kind="code")
+    await GIT_WRITES.pause(5)
+    try:
+        async with asyncio.timeout(2):
+            report = await api.service.sync(agent["id"])
+        assert report is not None
+        assert report.commit is None
+        lock = api.service.paths(agent["id"]).git_dir / "index.lock"
+        lock.write_text("")
+        task = asyncio.create_task(api.service.sync(agent["id"]))
+        await asyncio.sleep(0.2)
+        assert not task.done()
+        assert lock.exists()
+    finally:
+        GIT_WRITES.resume()
+    async with asyncio.timeout(5):
+        await task
+    assert not lock.exists()
