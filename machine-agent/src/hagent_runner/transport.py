@@ -50,7 +50,7 @@ from pathlib import Path
 from typing import Any, Protocol
 from urllib.parse import quote
 
-from hagent_runner.channel import ChannelError, Http
+from hagent_runner.channel import TIMEOUT, ChannelError, Http
 
 _LOG = logging.getLogger(__name__)
 
@@ -355,7 +355,9 @@ class Transport:
                 "does not connect",
             )
         try:
-            answer = caller.command(message)
+            # A paged read can take longer than a service call: the timeout
+            # of the REST reads (history), not the 30 s of the socket.
+            answer = caller.command(message, timeout=TIMEOUT)
         except ChannelError as err:
             if err.code == "unknown_command":
                 # An app before TASK-241.3 has no statistics command.

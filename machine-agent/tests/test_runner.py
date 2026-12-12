@@ -21,7 +21,7 @@ import pytest
 
 from hagent_runner import config as config_module
 from hagent_runner import spec as spec_module
-from hagent_runner.channel import ChannelError
+from hagent_runner.channel import TIMEOUT, ChannelError
 from hagent_runner.child import Child, Job, StartError, plain_result, read_commit
 from hagent_runner.cron import Cron, CronError
 from hagent_runner.supervisor import plan
@@ -178,9 +178,11 @@ class StatsSocket:
     answer: Any = None
     error: ChannelError | None = None
     commands: list[dict[str, Any]] = field(default_factory=list)
+    timeouts: list[float | None] = field(default_factory=list)
 
     def command(self, message: dict[str, Any], timeout: float | None = None) -> Any:
         self.commands.append(message)
+        self.timeouts.append(timeout)
         if self.error is not None:
             raise self.error
         return self.answer
@@ -212,6 +214,8 @@ def test_get_statistics_uses_the_websocket_command() -> None:
         }
     ]
     assert http.calls == []
+    # A paged read gets the timeout of the REST reads, not that of the socket.
+    assert ws.timeouts == [TIMEOUT]
     # The default period is the default of the code harness.
     transport.call("ha.get_statistics", {"statistic_ids": ["sensor.x"], "start": "t"})
     assert ws.commands[-1]["period"] == "hour"

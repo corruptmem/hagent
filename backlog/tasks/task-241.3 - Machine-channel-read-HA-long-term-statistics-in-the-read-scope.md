@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-12 18:34'
-updated_date: '2026-12-12 18:42'
+updated_date: '2026-12-12 18:44'
 labels:
   - machine
 dependencies: []
@@ -49,4 +49,6 @@ Build 2026-12-12 (branch machine-stats):
 - Runner: ha.get_statistics sends the command on the HA WebSocket of the child. unauthorized becomes scope_denied. unknown_command (an app before this task) becomes no_machine_equivalent. With no WebSocket the call fails with ha_unavailable: there is no REST fallback. output_file still gives no_machine_equivalent.
 - Tests: app/tests/test_machine_ha.py (4 statistics tests), machine-agent/tests/test_runner.py (mapping, 3 error cases, no WebSocket).
 - Docs: design-machine 5.2 (table row, rules, out-of-subset list), 20.5 (table and no_machine_equivalent list), 20.10 (no REST fallback).
+
+Follow-up: the runner waits up to 75 s (TIMEOUT of the REST reads) for the statistics command, not the 30 s of the socket. design-machine 20.10 names the HA WebSocket codes that the code sees for a refusal (only unauthorized becomes scope_denied).
 <!-- SECTION:NOTES:END -->

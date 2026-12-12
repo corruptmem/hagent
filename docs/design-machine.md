@@ -935,8 +935,8 @@ Out of the subset, with `not_supported` (REST) or `unknown_command`
   subscription of the connection with a result message with `success:
   false` and the code `home_assistant_error`, and logs one warning.
 - **Statistics (TASK-241.3).** HA long-term statistics are the mean, the
-  minimum, the maximum and the sum of an entity for each period, which the
-  HA recorder keeps longer than the history. HA has no REST path for them,
+  minimum, the maximum and the sum of an entity for each period. The HA
+  recorder keeps them longer than the history. HA has no REST path for them,
   so the channel takes only the WebSocket command. The command has the
   rules of `ha.get_statistics` of the code harness:
   - `statistic_ids`: 1 to 50 entity IDs. An external statistic ID (with a
@@ -6159,7 +6159,16 @@ Fields with no machine equivalent:
 - `ha.get_statistics` needs the HA WebSocket of the channel. A service call
   can use REST when the WebSocket fails. HA has no REST path for
   statistics, so `ha.get_statistics` cannot. When the WebSocket does not
-  connect, the call fails with `ha_unavailable`.
+  connect, the call fails with `ha_unavailable`. The call waits up to 75 s,
+  as a REST read does.
+- A refusal of `ha.get_statistics` on the WebSocket has the HA code of
+  section 4.2. The runner gives `unauthorized` back as `scope_denied`. The
+  other codes stay HA codes: `too_large` and `bad_request` arrive as
+  `invalid_format`, and `rate_limited`, `ha_unavailable` and
+  `upstream_error` arrive as `home_assistant_error`. So the code cannot
+  tell a too long period from a bad argument. The code harness gives the
+  hagent codes. The inline limit is the same on both sides (4 MiB,
+  `paging.INLINE_TOTAL`).
 - `update-agent.sh` starts `hagent-agent.service` and then checks that it
   runs. With the drop-in of the runner (or of a template agent), the unit
   does not start, so the last check of the script fails. The files of the
