@@ -69,6 +69,12 @@ It covers:
   program on port 3128 does not stop the machine. Incus tells the networks of
   the host. The test needs no internet: the resolver is a fake, and each
   connection goes to a local server.
+- TASK-210.6: a port device with ``bind=host`` forwards a socket in the host
+  directory of the machine to the loopback of the machine. Another host user
+  cannot reach the socket. Root in the machine cannot delete or replace it,
+  and reaches only its own program through it. The forward survives a
+  restart, and a removal ends it. The allowlist refuses a port device that
+  listens on a host address or connects outside the machine.
 - TASK-210.30: a machine from a template repository gets the tree of the
   pinned commit, not the newer head. Its setup script runs as root inside
   the machine and leaves no file on the host. The tar file goes after the
@@ -85,6 +91,7 @@ import ipaddress
 import json
 import os
 import shlex
+import stat
 import subprocess
 import tarfile
 import tempfile
@@ -105,6 +112,7 @@ from hagent_app.machine import egress as egress_module
 from hagent_app.machine.allowlist import (
     EGRESS_DEVICE,
     META_DEVICE,
+    ForbiddenConfigError,
     is_port_device,
     paths_for,
 )
@@ -2011,6 +2019,191 @@ async def test_no_foreign_range_in_the_hagent_range(live: Live) -> None:
     # The machine counts as an isolated range of its own size.
     mine = [r for r in used_idmap_ranges(instances) if r.instance == live.machine.name]
     assert {(r.base, r.size) for r in mine} == {(live.machine.idmap_base, 65536)}
+
+
+# ------------------------------------------------------ the ports (TASK-210.6)
+
+PORT_KEY = "ui-itest"
+PORT = 8124
+
+
+async def _port_get(sock: str, path: str) -> tuple[int, str]:
+    """One GET from the host to a port socket of the machine."""
+    connector = aiohttp.UnixConnector(path=sock)
+    timeout = aiohttp.ClientTimeout(total=10)
+    async with (
+        aiohttp.ClientSession(connector=connector, timeout=timeout) as session,
+        session.get(f"http://127.0.0.1:{PORT}{path}") as response,
+    ):
+        return response.status, await response.text()
+
+
+async def _port_answers(sock: str) -> tuple[int, str]:
+    """Wait until the program in the machine answers through the socket."""
+    error: Exception | None = None
+    for _ in range(30):
+        try:
+            return await _port_get(sock, "/hostname")
+        except (aiohttp.ClientError, OSError) as err:
+            error = err
+            await asyncio.sleep(1)
+    msg = f"the port does not answer: {error}"
+    raise AssertionError(msg)
+
+
+async def _serve(live: Live) -> None:
+    await sh(live, "systemctl stop h210ui 2>/dev/null; systemctl reset-failed h210ui")
+    code, _, err = await sh(
+        live,
+        f"systemd-run --unit=h210ui python3 -m http.server {PORT}"
+        " --bind 127.0.0.1 --directory /etc",
+    )
+    assert code == 0, err
+
+
+async def test_a_port_forwards_through_a_host_socket(live: Live) -> None:
+    """A proxy device with bind=host listens on a socket in the host
+    directory of the machine and connects to the loopback of the machine.
+    The spike did not test it. The test also reports the owner and the mode
+    that Incus gives the socket."""
+    await _serve(live)
+    try:
+        sock = await live.machines.forward_port(AGENT, PORT_KEY, PORT)
+        assert sock == f"{live.machine.paths.channel_dir}/port-{PORT_KEY}.sock"
+        data = await live.incus.instance(live.machine.name)
+        assert data["devices"][f"hagent-port-{PORT_KEY}"] == {
+            "type": "proxy",
+            "bind": "host",
+            "listen": f"unix:{sock}",
+            "connect": f"tcp:127.0.0.1:{PORT}",
+        }
+        status, text = await _port_answers(sock)
+        assert status == 200
+        assert text.strip()
+        found = os.stat(sock)  # noqa: PTH116
+        # Report for the lead: the owner and the mode of the socket.
+        print(
+            f"port socket: uid={found.st_uid} gid={found.st_gid}"
+            f" mode={found.st_mode & 0o777:o}"
+        )
+        # The host directory keeps each other host user out.
+        folder = os.stat(live.machine.paths.channel_dir)  # noqa: PTH116
+        assert folder.st_mode & 0o777 == 0o700
+    finally:
+        await sh(live, "systemctl stop h210ui")
+        await live.machines.unforward_port(AGENT, PORT_KEY)
+
+
+async def test_a_host_user_cannot_reach_a_port_socket(live: Live) -> None:
+    await _serve(live)
+    try:
+        sock = await live.machines.forward_port(AGENT, PORT_KEY, PORT)
+        await _port_answers(sock)
+        probe = (
+            f"import socket\ns = socket.socket(socket.AF_UNIX)\ns.connect({sock!r})\n"
+        )
+        found = await asyncio.to_thread(
+            subprocess.run,
+            [
+                "/usr/bin/setpriv",
+                "--reuid=65534",
+                "--regid=65534",
+                "--clear-groups",
+                "/usr/bin/python3",
+                "-c",
+                probe,
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert found.returncode != 0
+        assert "PermissionError" in found.stderr
+    finally:
+        await sh(live, "systemctl stop h210ui")
+        await live.machines.unforward_port(AGENT, PORT_KEY)
+
+
+async def test_root_in_the_machine_cannot_move_a_port_socket(live: Live) -> None:
+    """The machine sees the host directory read-only at /run/hagent. Root
+    there cannot delete or replace the socket of a port, and reaches only its
+    own port through it."""
+    await _serve(live)
+    try:
+        sock = await live.machines.forward_port(AGENT, PORT_KEY, PORT)
+        await _port_answers(sock)
+        inside = f"/run/hagent/port-{PORT_KEY}.sock"
+        code, _, _ = await sh(live, f"test -S {inside}")
+        assert code == 0
+        code, _, _ = await sh(live, f"rm -f {inside} || true; test -S {inside}")
+        assert code == 0
+        code, _, _ = await sh(live, f"ln -sf /etc/passwd {inside}; test -S {inside}")
+        assert code == 0
+        code, _, _ = await sh(live, "touch /run/hagent/port-ui-other.sock")
+        assert code != 0
+        assert stat.S_ISSOCK(os.stat(sock).st_mode)  # noqa: PTH116
+        status, _ = await _port_get(sock, "/hostname")
+        assert status == 200
+        # Through the socket, the machine reaches only its own program.
+        code, out, _ = await sh(
+            live,
+            f"curl -s --unix-socket {inside} http://x/hostname",
+        )
+        assert code == 0
+        assert out.strip()
+    finally:
+        await sh(live, "systemctl stop h210ui")
+        await live.machines.unforward_port(AGENT, PORT_KEY)
+
+
+async def test_a_port_survives_a_restart_and_a_removal_ends_it(live: Live) -> None:
+    await _serve(live)
+    sock = await live.machines.forward_port(AGENT, PORT_KEY, PORT)
+    try:
+        await _port_answers(sock)
+        await live.machines.stop(AGENT)
+        await live.machines.start(AGENT)
+        await _wait_running(live)
+        await _serve(live)
+        status, _ = await _port_answers(sock)
+        assert status == 200
+        assert await live.machines.unforward_port(AGENT, PORT_KEY)
+        data = await live.incus.instance(live.machine.name)
+        assert f"hagent-port-{PORT_KEY}" not in data["devices"]
+        with pytest.raises((aiohttp.ClientError, OSError)):
+            await _port_get(sock, "/hostname")
+    finally:
+        await sh(live, "systemctl stop h210ui")
+        await live.machines.unforward_port(AGENT, PORT_KEY)
+
+
+async def test_a_port_device_never_reaches_the_host(live: Live) -> None:
+    """The allowlist refuses each port device that listens on a host
+    address or connects outside the loopback of the machine. Incus never
+    sees it."""
+    channel = live.machine.paths.channel_dir
+    before = len((await live.incus.instance(live.machine.name))["devices"])
+    for device in (
+        {"listen": "tcp:0.0.0.0:8125", "connect": "tcp:127.0.0.1:8125"},
+        {"listen": f"unix:{channel}/port-ui-x.sock", "connect": "tcp:10.0.0.1:80"},
+        {
+            "listen": f"unix:{channel}/port-ui-x.sock",
+            "connect": "unix:/var/lib/incus/unix.socket",
+        },
+        {"listen": "unix:/run/port-ui-x.sock", "connect": "tcp:127.0.0.1:8125"},
+    ):
+        with pytest.raises(ForbiddenConfigError):
+            await live.incus.patch(
+                live.machine.name,
+                {
+                    "devices": {
+                        "hagent-port-ui-x": {"type": "proxy", "bind": "host", **device}
+                    }
+                },
+                live.machine.paths,
+            )
+    after = len((await live.incus.instance(live.machine.name))["devices"])
+    assert after == before
 
 
 # ----------------------------------------------------- the egress (TASK-210.39)
