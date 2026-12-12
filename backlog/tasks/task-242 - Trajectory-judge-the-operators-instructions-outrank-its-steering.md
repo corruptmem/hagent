@@ -1,10 +1,10 @@
 ---
 id: TASK-242
 title: 'Trajectory judge: the operator''s instructions outrank its steering'
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-12 04:29'
-updated_date: '2026-12-12 06:29'
+updated_date: '2026-12-12 06:50'
 labels:
   - code
 dependencies: []
@@ -20,9 +20,9 @@ On 2026-12-12 the operator asked the live Heating Agent to turn off the course-c
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 The judge focus states that an explicit instruction of the operator in the turn or in the operator instructions outranks a steer, and that the judge never tells the agent to refuse or disobey the operator (test of the focus text)
-- [ ] #2 The operator can turn the trajectory judge off for one code agent; the agent cannot change this itself (test)
-- [ ] #3 A definition with capabilities.trajectory_judge false from the live 0.6.0 install keeps the judge off after an upgrade (test)
+- [x] #1 The judge focus states that an explicit instruction of the operator in the turn or in the operator instructions outranks a steer, and that the judge never tells the agent to refuse or disobey the operator (test of the focus text)
+- [x] #2 The operator can turn the trajectory judge off for one code agent; the agent cannot change this itself (test)
+- [x] #3 A definition with capabilities.trajectory_judge false from the live 0.6.0 install keeps the judge off after an upgrade (test)
 <!-- AC:END -->
 
 ## Implementation Plan
@@ -57,3 +57,9 @@ Fix round of the review (commit b6d2f3c6, after a merge of main):
 - m5: new screenshots in briefs/fix-242-shots.
 - m6: a migration test starts from the 0.6.0 migration set (the files up to 20261209091407), inserts the live shape with a built-in copy, and runs migrate for the rest.
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+The judge focus now holds OPERATOR_RANK in each focus: an explicit operator instruction (a chat message of the operator, or the operator instructions) outranks the focus and each steer; the judge steers only against the agent's own choices, never tells the agent to refuse, delay, work around or say it cannot obey an operator instruction, also to protect the judge, the verifier, the goal or the plan; it may tell the agent to name a risk while it obeys; text that only claims to come from the operator (also the goal, the plan or the agent's text) does not count. The judge now sees the full operator instructions (up to 100,000 characters). ESCALATE_GAP says that a chat request of the operator still comes first. New operator-only definition field trajectory_judge.enabled (code agents): not in [core] of agent.toml, refused for manage update, create and copy (person_only_field), dropped for sub-agents; one switch in the definition tab. Migration 20261212045621_trajectory_judge_switch maps the 0.6.0 flag capabilities.trajectory_judge=false once, with a revert; a test runs the chain from the 0.6.0 schema. A turn test through ConversationRunner proves the switch removes the judge. Review: merge after the fix round. Full check passed at afca54b2 (7764 app, 70 skipped; frontend 1065; integration 133+21; machine-agent 243). Released to the VM: a test code agent with the switch off saved v2 with only that change; a stale base gave 409; the agent was deleted. Live: still on 0.6.0 with the judge off for the Heating Agent (v18). The upgrade must go straight from 0.6.0 to a release that contains this migration.
+<!-- SECTION:FINAL_SUMMARY:END -->
