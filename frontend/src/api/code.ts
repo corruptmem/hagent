@@ -101,12 +101,21 @@ export interface CodeRepack {
   error: string | null;
 }
 
+/**
+ * The part of the push state that the footer shows (TASK-228): the error
+ * of the last push of the brain branch (the run history), with no secret.
+ */
+export interface CodePush {
+  brain_error?: string | null;
+}
+
 /** The git size of the repository and its warning (TASK-66.20). */
 export interface CodeStorage {
   git_bytes: number;
   warning_bytes: number;
   warning: boolean;
   repack: CodeRepack | null;
+  push?: CodePush | null;
 }
 
 const base = (id: string) => `api/agents/${encodeURIComponent(id)}/code`;

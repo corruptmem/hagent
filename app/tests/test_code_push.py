@@ -53,6 +53,7 @@ from hagent_app.repos.remote import (
     check_url,
     credential,
     redact,
+    store_state,
 )
 from hagent_app.settings import SettingsComponent
 from helpers.agents import definition
@@ -317,29 +318,55 @@ async def _brain_commit(rig: Rig, agent_id: str, n: int) -> str:
     return sha
 
 
-async def test_the_brain_branch_goes_to_the_remote(
-    rig: Rig, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """TASK-228 AC3: the push of ``main`` also pushes the brain branch, and
-    the hourly pass pushes a new brain commit when ``main`` did not move.
-    After a squash, the brain branch goes to a new remote branch, and the
-    remote keeps the old history. A failed brain push is recorded and
-    changes neither the push of ``main`` nor its retry."""
+def _brain_name(root: str, head: str | None = None) -> str:
+    return brain_repo.remote_ref(root, head)
+
+
+async def _brain_rig(rig: Rig, *, allow_public: bool = True) -> tuple[str, Path]:
     agent_id = await rig.create()
     bare = rig.bare()
-    rig.sources.remotes[agent_id] = RemoteConfig(bare.as_uri(), allow_public=True)
+    rig.sources.remotes[agent_id] = RemoteConfig(
+        bare.as_uri(), allow_public=allow_public
+    )
     rig.sources.secrets[agent_id] = PushSecret("token", TOKEN)
+    return agent_id, bare
+
+
+def _fail_brain_pushes(monkeypatch: pytest.MonkeyPatch, calls: list[str]) -> None:
+    """Each push of the brain repository fails with the token in its text."""
+    real = Git.push
+
+    async def fail_brain(self: Git, url: str, **kwargs: Any) -> None:
+        if self.bare:
+            calls.append(str(kwargs.get("target")))
+            msg = f"push of the brain failed with {TOKEN}"
+            raise GitError(msg)
+        await real(self, url, **kwargs)
+
+    monkeypatch.setattr(Git, "push", fail_brain)
+
+
+async def test_the_brain_branch_goes_to_the_remote(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """TASK-228 AC3: the push of ``main`` also pushes the brain branch, to
+    ``brain-<root>``, and the hourly pass pushes a new brain commit when
+    ``main`` did not move. After a squash, the brain branch goes to a new
+    remote branch (its new root), and the remote keeps the old history. A
+    failed brain push is recorded, with no token in the state or the log,
+    and changes neither the push of ``main`` nor its retry."""
+    agent_id, bare = await _brain_rig(rig)
     pusher = rig.pusher()
     git = rig.service.git(agent_id)
     first = await _brain_commit(rig, agent_id, 1)
     sha = await _commit(git, 1)
     await pusher.idle()
     assert _head_of(bare) == sha
-    assert _ref_of(bare, "refs/heads/brain") == first
+    assert _ref_of(bare, _brain_name(first)) == first
     state = await pusher.state(agent_id)
     assert state is not None
     assert (state.brain_ref, state.brain_pushed, state.brain_error) == (
-        "refs/heads/brain",
+        _brain_name(first),
         first,
         None,
     )
@@ -348,9 +375,10 @@ async def test_the_brain_branch_goes_to_the_remote(
     second = await _brain_commit(rig, agent_id, 2)
     await pusher.maintain(agent_id)
     await pusher.idle()
-    assert _ref_of(bare, "refs/heads/brain") == second
+    assert _ref_of(bare, _brain_name(first)) == second
 
-    # A squash: the new root goes to brain-2, and brain keeps its history.
+    # A squash: the new root goes to its own branch, and the old branch
+    # keeps its history.
     monkeypatch.setattr(brain_repo, "SQUASH_BYTES", 1)
     await rig.service.maintain_brain(agent_id, rig.clock.now, quiet=False)
     root = await rig.service.brain_head(agent_id)
@@ -359,21 +387,15 @@ async def test_the_brain_branch_goes_to_the_remote(
     state = await pusher.push(agent_id)
     assert state is not None
     assert state.brain_error is None
-    assert _ref_of(bare, "refs/heads/brain-2") == root
-    assert _ref_of(bare, "refs/heads/brain") == second
+    assert _ref_of(bare, _brain_name(root)) == root
+    assert _ref_of(bare, _brain_name(first)) == second
     assert _ref_of(bare, f"{second}~1") == first
 
     # A failed brain push: main is pushed, the error is kept for the brain
     # branch only, and no retry of main starts.
-    real = Git.push
-
-    async def fail_brain(self: Git, url: str, **kwargs: Any) -> None:
-        if self.bare:
-            msg = f"push of the brain failed with {TOKEN}"
-            raise GitError(msg)
-        await real(self, url, **kwargs)
-
-    monkeypatch.setattr(Git, "push", fail_brain)
+    caplog.set_level(logging.DEBUG)
+    calls: list[str] = []
+    _fail_brain_pushes(monkeypatch, calls)
     await _brain_commit(rig, agent_id, 3)
     sha = await _commit(git, 2)
     await pusher.idle()
@@ -389,7 +411,185 @@ async def test_the_brain_branch_goes_to_the_remote(
     assert state.brain_error is not None
     assert "push of the brain failed" in state.brain_error
     assert TOKEN not in state.brain_error
-    assert _ref_of(bare, "refs/heads/brain-2") == root
+    assert "push of the brain failed" in caplog.text
+    assert TOKEN not in caplog.text
+    assert _ref_of(bare, _brain_name(root)) == root
+
+
+async def test_the_brain_push_sends_the_head_read_under_the_lock(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Review M3: the brain push sends the commit that the pass read under
+    the repository lock, not the branch at the time of the push. A brain
+    commit after the read goes to the remote at the next pass."""
+    agent_id, bare = await _brain_rig(rig)
+    pusher = rig.pusher()
+    first = await _brain_commit(rig, agent_id, 1)
+    real = Git.push
+    later: list[str] = []
+
+    async def commit_first(self: Git, url: str, **kwargs: Any) -> None:
+        if self.bare and not later:
+            later.append(await _brain_commit(rig, agent_id, 2))
+        await real(self, url, **kwargs)
+
+    monkeypatch.setattr(Git, "push", commit_first)
+    await pusher.maintain(agent_id)
+    await pusher.idle()
+    assert later
+    assert _ref_of(bare, _brain_name(first)) == first
+    state = await pusher.state(agent_id)
+    assert state is not None
+    assert state.brain_pushed == first
+    await pusher.maintain(agent_id)
+    await pusher.idle()
+    assert _ref_of(bare, _brain_name(first)) == later[0]
+    state = await pusher.state(agent_id)
+    assert state is not None
+    assert state.brain_pushed == later[0]
+
+
+async def test_the_brain_push_backs_off(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Review I2 and mutation e: a failed brain push waits for its retry
+    time (the same doubling as ``main``); a nudge before it tries nothing.
+    After it, the push tries again and clears the error, also when the
+    remote already holds the head."""
+    agent_id, bare = await _brain_rig(rig)
+    pusher = rig.pusher()
+    first = await _brain_commit(rig, agent_id, 1)
+    calls: list[str] = []
+    real = Git.push
+    _fail_brain_pushes(monkeypatch, calls)
+    state = await pusher.push(agent_id)
+    assert state is not None
+    assert len(calls) == 1
+    assert state.brain_failures == 1
+    retry = rig.clock.now + timedelta(seconds=LOCAL.base_delay)
+    assert state.brain_retry_at == retry.isoformat()
+    assert await pusher.push(agent_id) == state
+    assert len(calls) == 1
+    rig.clock.now = retry
+    state = await pusher.push(agent_id)
+    assert state is not None
+    assert len(calls) == 2
+    assert state.brain_failures == 2
+    assert (
+        state.brain_retry_at
+        == (retry + timedelta(seconds=2 * LOCAL.base_delay)).isoformat()
+    )
+
+    monkeypatch.setattr(Git, "push", real)
+    rig.clock.now = retry + timedelta(seconds=2 * LOCAL.base_delay)
+    state = await pusher.push(agent_id)
+    assert state is not None
+    assert (state.brain_pushed, state.brain_error, state.brain_failures) == (
+        first,
+        None,
+        0,
+    )
+    assert state.brain_retry_at is None
+    assert _ref_of(bare, _brain_name(first)) == first
+
+    # An error with the head already on the remote: the next push clears
+    # it (the remote is up to date).
+    git_dir = rig.service.paths(agent_id).git_dir
+    store_state(git_dir, state.but(brain_error="old error"))
+    state = await pusher.push(agent_id)
+    assert state is not None
+    assert state.brain_error is None
+
+
+async def test_a_lost_squash_state_still_starts_a_new_remote_branch(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Review I1: the state write after the squash fails (a full disk). The
+    remote name comes from the root commit of the branch, so the push of
+    the new root still goes to a new branch and works."""
+    agent_id, bare = await _brain_rig(rig)
+    pusher = rig.pusher()
+    first = await _brain_commit(rig, agent_id, 1)
+    await _brain_commit(rig, agent_id, 2)
+    assert (await pusher.push(agent_id)) is not None
+
+    def full(*_args: Any) -> None:
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(brain_repo, "SQUASH_BYTES", 1)
+    monkeypatch.setattr(brain_repo, "store_squash", full)
+    with pytest.raises(OSError, match="No space"):
+        await rig.service.maintain_brain(agent_id, rig.clock.now, quiet=False)
+    root = await rig.service.brain_head(agent_id)
+    assert root is not None
+    state = await pusher.push(agent_id)
+    assert state is not None
+    assert state.brain_error is None
+    assert _ref_of(bare, _brain_name(root)) == root
+    assert _ref_of(bare, _brain_name(first)) is not None
+
+
+async def test_a_restored_brain_goes_to_a_new_remote_branch(rig: Rig) -> None:
+    """Review I1: after a restore of an older backup, the brain branch
+    diverges from the remote branch. The remote refuses the push as no
+    fast-forward; the push goes to a new name with the head in it, never
+    with force. Later pushes go on there."""
+    agent_id, bare = await _brain_rig(rig)
+    pusher = rig.pusher()
+    first = await _brain_commit(rig, agent_id, 1)
+    second = await _brain_commit(rig, agent_id, 2)
+    assert (await pusher.push(agent_id)) is not None
+    assert _ref_of(bare, _brain_name(first)) == second
+    brain_dir = rig.service.paths(agent_id).brain_dir
+    subprocess.run(  # noqa: S603, ASYNC221 - fixed git command of the test
+        [GIT, f"--git-dir={brain_dir}", "update-ref", "refs/heads/brain", first],
+        check=True,
+    )
+    third = await _brain_commit(rig, agent_id, 3)
+    state = await pusher.push(agent_id)
+    assert state is not None
+    assert state.brain_error is None
+    moved = _brain_name(first, third)
+    assert state.brain_ref == moved
+    assert _ref_of(bare, moved) == third
+    assert _ref_of(bare, _brain_name(first)) == second
+    fourth = await _brain_commit(rig, agent_id, 4)
+    state = await pusher.push(agent_id)
+    assert state is not None
+    assert state.brain_ref == moved
+    assert _ref_of(bare, moved) == fourth
+
+
+async def test_a_public_remote_gets_no_brain_branch_without_allow_public(
+    rig: Rig,
+) -> None:
+    """Review mutation k: the brain branch holds the run history. A public
+    remote with no ``allow_public`` gets no ref at all."""
+    agent_id, bare = await _brain_rig(rig, allow_public=False)
+    pusher = rig.pusher()
+    await _brain_commit(rig, agent_id, 1)
+    await _commit(rig.service.git(agent_id), 1)
+    await pusher.idle()
+    state = await pusher.push(agent_id)
+    assert state is not None
+    assert state.error == PUBLIC_REMOTE
+    assert _refs(bare) == []
+    assert state.brain_pushed is None
+
+
+async def test_the_push_target_must_be_a_branch(rig: Rig) -> None:
+    """Review mutation g: the push names only a branch of the remote."""
+    agent_id, bare = await _brain_rig(rig)
+    await _brain_commit(rig, agent_id, 1)
+    git = rig.service.brain_git(agent_id)
+    for target in ("refs/tags/brain", "refs/heads/-x", "HEAD", "refs/remotes/b"):
+        with pytest.raises(GitError) as found:
+            await git.push(bare.as_uri(), protocols=("file",), target=target)
+        assert found.value.code == "git_refused"
+    with pytest.raises(GitError) as found:
+        await git.push(bare.as_uri(), protocols=("file",), source="main")
+    assert found.value.code == "git_refused"
+    assert _refs(bare) == []
 
 
 async def test_the_secret_never_leaves_the_app(
@@ -414,11 +614,14 @@ async def test_the_secret_never_leaves_the_app(
     rig.sources.remotes[agent_id] = RemoteConfig(bare.as_uri(), allow_public=True)
     rig.sources.secrets[agent_id] = PushSecret("token", TOKEN)
     pusher = rig.pusher()
+    brain_head = await _brain_commit(rig, agent_id, 1)
     sha = await _commit(rig.service.git(agent_id), 1)
     await pusher.idle()
     assert _head_of(bare) == sha
+    assert _ref_of(bare, _brain_name(brain_head)) == brain_head
     pushes = [(argv, env) for argv, env in seen if "push" in argv]
-    assert pushes
+    # The push of main and the push of the brain branch.
+    assert len(pushes) == 2
     for argv, _env in seen:
         assert not [a for a in argv if TOKEN in a]
     # Only the push gets the token, and only in its environment.
@@ -429,6 +632,7 @@ async def test_the_secret_never_leaves_the_app(
     paths = rig.service.paths(agent_id)
     assert _holders(paths.tree, TOKEN) == []
     assert _holders(paths.git_dir, TOKEN) == []
+    assert _holders(paths.brain_dir, TOKEN) == []
     assert _holders(bare, TOKEN) == []
     assert TOKEN not in caplog.text
     assert list((rig.service.root / ".push").iterdir()) == []

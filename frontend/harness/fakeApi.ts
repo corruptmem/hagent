@@ -173,7 +173,9 @@ type Route = [RegExp, (m: RegExpMatchArray, q: URLSearchParams) => Reply];
 const dec = (s: string | undefined) => decodeURIComponent(s ?? "");
 
 /** `?fault=files` on the first page load: the first read of the files of a
- * machine fails. `?fault=budget`: the machine agents spent their budget. */
+ * machine fails. `?fault=budget`: the machine agents spent their budget.
+ * `?fault=brain-push`: the push of the run history of a code agent failed
+ * (TASK-228). */
 const FAULT = new URLSearchParams(location.search).get("fault");
 
 /** `?empty=1` on the first page load (TASK-231.2): the agents list is
@@ -370,7 +372,21 @@ const GET: Route[] = [
     },
   ],
   [/^api\/agents\/(\w+)\/code\/changes$/, () => ok(CODE_CHANGES)],
-  [/^api\/agents\/(\w+)\/code\/storage$/, () => ok(CODE_STORAGE)],
+  [
+    /^api\/agents\/(\w+)\/code\/storage$/,
+    () =>
+      ok(
+        FAULT === "brain-push"
+          ? {
+              ...CODE_STORAGE,
+              push: {
+                brain_error:
+                  "git push took longer than 1800 seconds\nhint: see the log",
+              },
+            }
+          : CODE_STORAGE,
+      ),
+  ],
   [
     /^api\/agents\/(\w+)\/workspace$/,
     () =>

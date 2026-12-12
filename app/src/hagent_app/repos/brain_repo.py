@@ -141,6 +141,12 @@ def prepare_dir(brain_dir: Path) -> bool:
     return not all((brain_dir / part).exists() for part in _REPO_PARTS)
 
 
+def find_stale(brain_dir: Path) -> list[Path]:
+    """The stale files of ``clear_stale`` that exist. It only reads. It
+    runs in a thread."""
+    return stale.find_stale(brain_dir, _STALE_FILES, (_STALE_PATTERN,))
+
+
 def clear_stale(brain_dir: Path) -> list[str]:
     """Remove the lock files and the temporary files that an interrupted
     write left in the brain repository ``brain_dir``, and return their
@@ -177,14 +183,16 @@ def squash_due(size: int) -> bool:
 class SquashState:
     """The squash state of one brain repository (``SQUASH_FILE``).
 
-    - ``generation``: the count of squashes that moved the brain branch.
-      Each squash starts a new remote branch (``remote_ref``).
+    - ``pending``: the commit count of a squash that moved the brain
+      branch, while its repack has not worked yet (0: none). A new try
+      never squashes again: it only repeats the repack, and the event
+      ``brain_squashed`` gives this count (TASK-228).
     - ``failures``: the failed squashes in a row. ``retry_at`` (ISO 8601
       UTC) is the earliest time of the next try, and ``error`` the error
       of the last failure.
     """
 
-    generation: int = 0
+    pending: int = 0
     failures: int = 0
     retry_at: str | None = None
     error: str | None = None
@@ -210,24 +218,23 @@ class SquashState:
             error=error[:_ERROR_CHARS],
         )
 
-    def moved(self) -> SquashState:
-        """The state after a squash moved the brain branch."""
-        return replace(self, generation=self.generation + 1)
-
-    def done(self) -> SquashState:
-        """The state after a squash that worked."""
-        return replace(self, failures=0, retry_at=None, error=None)
+    def moved(self, commits: int) -> SquashState:
+        """The state after a squash of ``commits`` commits moved the brain
+        branch."""
+        return replace(self, pending=commits)
 
 
-def remote_ref(generation: int) -> str:
+def remote_ref(root: str, head: str | None = None) -> str:
     """The branch of the remote that gets the brain branch (TASK-228):
-    ``refs/heads/brain``, and after each squash a new branch
-    ``refs/heads/brain-<generation + 1>``. A squashed branch is no
-    fast-forward of the old one, and the push never forces. So the remote
-    keeps the full history of each generation."""
-    if generation <= 0:
-        return BRAIN_REF
-    return f"{BRAIN_REF}-{generation + 1}"
+    ``refs/heads/brain-<first 12 hex of the root commit>``. A squash makes a
+    new root commit, so the name changes with the branch itself: no state
+    file can lose it. A squashed branch is no fast-forward of the old one,
+    and the push never forces, so the remote keeps the full history of
+    each earlier branch. With ``head`` (a remote branch of this name that
+    refused a push as no fast-forward, for example after a restore of an
+    older backup), the name also gets the first 12 hex of the head."""
+    name = f"{BRAIN_REF}-{root[:12]}"
+    return name if head is None else f"{name}-{head[:12]}"
 
 
 def read_squash(brain_dir: Path) -> SquashState:
@@ -239,12 +246,12 @@ def read_squash(brain_dir: Path) -> SquashState:
         return SquashState()
     if not isinstance(data, dict):
         return SquashState()
-    generation = data.get("generation")
+    pending = data.get("pending")
     failures = data.get("failures")
     retry = data.get("retry_at")
     error = data.get("error")
     return SquashState(
-        generation=generation if isinstance(generation, int) else 0,
+        pending=pending if isinstance(pending, int) else 0,
         failures=failures if isinstance(failures, int) else 0,
         retry_at=retry if isinstance(retry, str) else None,
         error=error if isinstance(error, str) else None,
@@ -252,12 +259,18 @@ def read_squash(brain_dir: Path) -> SquashState:
 
 
 def store_squash(brain_dir: Path, state: SquashState) -> None:
-    """Write the squash state of ``brain_dir`` in one step (a new file, then
-    a rename). It runs in a thread."""
+    """Write the squash state of ``brain_dir`` in one step: a new file,
+    ``fsync``, then a rename. A power loss then leaves the old file or the
+    new one, never an empty one. It runs in a thread."""
     path = brain_dir / SQUASH_FILE
     temp = path.with_name(f".{SQUASH_FILE}.tmp")
-    temp.write_text(dumps(asdict(state)), encoding="utf-8")
-    temp.chmod(0o600)
+    data = dumps(asdict(state)).encode()
+    fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    try:
+        os.write(fd, data)
+        os.fsync(fd)
+    finally:
+        os.close(fd)
     temp.replace(path)
 
 

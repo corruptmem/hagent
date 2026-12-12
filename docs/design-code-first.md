@@ -450,19 +450,32 @@ file during the commit cannot change what the commit holds.
     each try holds the repository lock up to 600 seconds. The backup and
     the export hold the file with the repository, and the sandbox never
     sees it. The `update-ref` of a failed squash has already moved the
-    branch, so the next try finds a branch of one commit and only repeats
-    the repack. The backup pause waits up to 630 seconds for a running
-    write, so a backup during a squash still starts.
+    branch. The state then holds the commit count of that squash
+    (`pending`). A new try never squashes again, also after new turns: it
+    only repeats the repack, and the event `brain_squashed` gives the
+    count of the first squash. An `OSError` of a state write counts as a
+    failure too. The file is written with `fsync` before the rename. The
+    backup pause waits up to 630 seconds for a running write, so a backup
+    during a squash still starts.
   - **Off-host copy** (TASK-228). With a remote (section 21), the push of
     `main` also pushes the brain branch to the same remote, after the
     same gates. The push runs at each commit of `main` and at the hourly
-    pass, so at a bounded rate. It never forces. After a squash, the
-    brain branch is no fast-forward of the old one, so it goes to a new
-    remote branch `brain-<n>` (`brain_repo.remote_ref`). The remote keeps
-    the full history of each earlier branch. A failure of the brain push
-    is stored in the push state (`brain_error`) and logged. It fails no
-    turn and does not change the retry of `main`. The app creates no new
-    remote.
+    pass, so at a bounded rate. It never forces. The remote branch is
+    `brain-<first 12 hex of the root commit>` (`brain_repo.remote_ref`).
+    A squash makes a new root commit, so the name changes with the
+    branch itself, and no state file can lose it. The remote keeps the
+    full history of each earlier branch. When the remote refuses a push
+    as no fast-forward (for example after a restore of an older backup),
+    the push goes to `brain-<root>-<first 12 hex of the head>`. The push
+    sends the head that the app read under the repository lock. A failure
+    of the brain push is stored in the push state (`brain_error`), logged
+    and shown in the Code tab footer. The next try waits, with the same
+    doubling as `main` (`brain_retry_at`). It fails no turn and does not
+    change the retry of `main`. One brain push has a time limit of 30
+    minutes (`BRAIN_PUSH_SECONDS`): the first push sends the whole
+    history, up to 2 GiB. The push holds no repository lock and no write
+    gate, so only the next push of the agent waits. The app creates no
+    new remote.
 - **Written content** (TASK-66.2 review N2). Before the sync writes a
   protected file, it records the SHA-256 of the bytes in
   `hagent-written.json` in the git directory. A tree file with that content
@@ -4718,7 +4731,8 @@ until the switch.
 - **Public remote warning.** The repository holds details of the home.
   Before the app turns push on, it runs `git ls-remote` with no
   credentials. If that succeeds, the remote is public. The app then shows
-  a warning, and the operator must confirm again. The app repeats the
+  a warning, and the operator must confirm again. The confirmation covers
+  the code and the run history (the brain branch, TASK-228). The app repeats the
   check each day and warns when the result changes.
 - The app never fetches from the remote (section 7.2).
 
@@ -4764,12 +4778,15 @@ pushes yet.
   storage route shows it (`docs/api.md`, "Show the git size").
 - **Brain branch** (TASK-228). After the push of `main` (or when `main`
   needs no push), the same pass pushes the branch `brain` of the brain
-  repository (section 5.3) to the remote branch `brain`, and after each
-  squash to a new branch `brain-<n>`. The gates are the same: the public
-  check and the push secret. A failure sets `brain_error` in the state
-  and logs a warning. It does not block a turn and does not start the
-  retry of `main`. The next commit of `main` or the hourly pass tries
-  again.
+  repository (section 5.3) to the remote branch `brain-<root>`, named
+  after its root commit, so each squash starts a new branch. The brain
+  branch holds the run history: chat text, tool results, HA states and
+  step logs. The gates are the same: the public check and the push
+  secret. So `allow_public` also allows the run history on a public
+  remote. A failure sets `brain_error` in the state, logs a warning and
+  shows in the Code tab footer. It does not block a turn and does not
+  start the retry of `main`. The brain push has its own back-off
+  (`brain_failures`, `brain_retry_at`).
 
 Open decisions of the operator:
 

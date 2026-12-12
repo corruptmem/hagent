@@ -61,6 +61,9 @@ The System health page shows the Machine disks card with no problem. Add
 
 Add `?empty=1` to the address for an empty agents list (TASK-231.2).
 
+Add `?fault=brain-push` for a code agent whose run history push failed:
+the Code tab footer shows the error in one line (TASK-228).
+
 Add `?fault=cap-full` for a machine agent whose kept versions fill the
 version disk cap: the `/versions` panel names the cause (TASK-237).
 

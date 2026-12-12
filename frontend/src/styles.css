@@ -3937,6 +3937,15 @@ td.token-cell .formula {
   font-size: var(--hg-font-size-s);
 }
 
+/* The failure of the run history backup (TASK-228): one line, cut with an
+ * ellipsis on a phone. The title holds the whole line. */
+.code-footer-line {
+  overflow: hidden;
+  color: var(--hg-color-warning-text);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .code-sections button.active,
 .code-sections button.active:hover:not(:disabled) {
   border-color: var(--hg-color-border);

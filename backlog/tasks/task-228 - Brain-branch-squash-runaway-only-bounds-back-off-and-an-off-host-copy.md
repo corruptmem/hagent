@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-09 23:32'
-updated_date: '2026-12-12 07:08'
+updated_date: '2026-12-12 08:54'
 labels:
   - code-agents
 dependencies:
@@ -50,4 +50,14 @@ Built on branch brain-bounds (2026-12-12). Not reviewed yet. No criterion is che
 - #3: RemotePusher pushes the brain branch after the main push, also when main needs no push, with the same gates (public check, push secret). It runs at each main commit and at the hourly pass. No force. Remote branch: brain, and after each squash brain-<generation+1> (brain_repo.remote_ref), so the remote keeps each old history. A brain push failure sets PushState.brain_error and logs a warning; it does not change error, failures or retry_at of main. Decision for review: the new remote branch per squash (the alternative is a force push, which deletes the only off-host copy). Test: test_the_brain_branch_goes_to_the_remote.
 - #4: Git._spawn kills git on cancellation and waits for it (_reap, shielded against a second cancellation), as the timeout path does. Test: test_a_cancelled_git_command_is_waited_for (slow fake git).
 - The three new behaviour tests fail with the fixes removed (checked).
+
+Review fixes (2026-12-12):
+- I1: the remote brain branch is brain-<first 12 hex of the root commit>. A squash or a lost squash state gives a new root, so a new branch. A refused (non-fast-forward) push goes to brain-<root12>-<head12>. The app never forces a push. The storage view shows a failed brain push in one line.
+- I2: the brain push has its own back-off (60 s, doubles to 1 h) and a time limit of 30 minutes. The push holds no repository lock and no write gate.
+- I3, M1, M2: _reap waits at most 30 s for a killed git, keeps a cancellation and raises it after the wait.
+- I4: after a failed squash, the retry only repacks. The event keeps the commit count of the first squash.
+- M3: the brain push sends the head that the pass read under the lock. M5: the squash state is written with fsync before the rename.
+- M4: the docs and the allow_public text say that the run history goes to the remote too.
+- M6: changes/TASK-228.md says that the 50,000-commit bound of TASK-200 is gone.
+- Tests: each listed mutation (b to m, I1 to I4, M2, M3) fails at least one test.
 <!-- SECTION:NOTES:END -->

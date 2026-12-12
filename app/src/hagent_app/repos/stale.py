@@ -34,20 +34,27 @@ AGENT_LOCKS = (
 )
 
 
-def clear_stale(
+def find_stale(
     git_dir: Path, names: Sequence[str], patterns: Sequence[str] = ()
-) -> list[str]:
-    """Remove the stale files ``names`` (paths relative to ``git_dir``) and
-    the files that match one of the glob ``patterns`` in ``git_dir``.
-    Return the removed paths, relative to ``git_dir``. Only regular files
-    are removed. The caller holds the repository lock. It runs in a
-    thread."""
+) -> list[Path]:
+    """The stale files ``names`` (paths relative to ``git_dir``) and the
+    files that match one of the glob ``patterns`` in ``git_dir``, when
+    they exist. Only regular files count, never a symbolic link. It only
+    reads, so it needs no write gate. It runs in a thread."""
     found = [git_dir / name for name in names]
     for pattern in patterns:
         found += sorted(git_dir.glob(pattern))
+    return [path for path in found if path.is_file() and not path.is_symlink()]
+
+
+def clear_stale(
+    git_dir: Path, names: Sequence[str], patterns: Sequence[str] = ()
+) -> list[str]:
+    """Remove the files of ``find_stale`` and return their paths, relative
+    to ``git_dir``. The caller holds the repository lock. It runs in a
+    thread."""
     removed: list[str] = []
-    for path in found:
-        if path.is_file() and not path.is_symlink():
-            path.unlink(missing_ok=True)
-            removed.append(path.relative_to(git_dir).as_posix())
+    for path in find_stale(git_dir, names, patterns):
+        path.unlink(missing_ok=True)
+        removed.append(path.relative_to(git_dir).as_posix())
     return removed

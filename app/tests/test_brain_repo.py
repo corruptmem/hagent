@@ -27,12 +27,13 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from hagent_app.backup import control
 from hagent_app.code import conversation as conversation_module
 from hagent_app.code import turn_rows
 from hagent_app.code.conversation import run_id
-from hagent_app.repos import agent_git, brain, brain_repo
+from hagent_app.repos import agent_git, brain, brain_repo, stale
 from hagent_app.repos import service as service_module
-from hagent_app.repos.git import APP, BRANCH_REF, Git, GitError
+from hagent_app.repos.git import APP, BRANCH_REF, REPACK_SECONDS, Git, GitError
 from test_code_files import Rig
 
 # The fixture of the file tool tests, by another name: pytest finds it.
@@ -364,7 +365,7 @@ async def test_the_squash_keeps_the_tree_and_drops_old_runs(
     assert squashed[0]["detail"]["limit_bytes"] == 1
     assert "limit_commits" not in squashed[0]["detail"]
     state = brain_repo.read_squash(rig.repos.paths(agent.id).brain_dir)
-    assert state == brain_repo.SquashState(generation=1)
+    assert state == brain_repo.SquashState()
     # A turn after the squash commits on top of the new root.
     await rig.turn(agent)
     assert await _count(rig, agent.id, branch="brain") == 2
@@ -389,14 +390,15 @@ async def test_no_commit_count_starts_a_squash(
     assert not hasattr(brain_repo, "SQUASH_COMMITS")
 
 
-async def test_a_failed_squash_backs_off(
+async def test_a_failed_squash_backs_off(  # noqa: PLR0915 - one story of passes
     rig: Rig, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """TASK-228 AC1: a squash whose repack fails records no
     ``brain_squashed`` event, stores the failure in the squash state, and
     the next passes do not squash until the retry time. The wait doubles.
-    A later try does not squash the branch of one commit again: it only
-    repeats the repack, with the squash time limit."""
+    A later try never squashes again, also after new turns (review I4): it
+    only repeats the repack, with the squash time limit, and the event
+    gives the commit count of the first squash."""
     monkeypatch.setattr(brain_repo, "SQUASH_BYTES", 1)
     agent = await rig.agent()
     for _ in range(3):
@@ -428,7 +430,7 @@ async def test_a_failed_squash_backs_off(
     assert await _events(rig, agent.id, brain_repo.BRAIN_SQUASHED) == []
     state = brain_repo.read_squash(brain_dir)
     assert state.failures == 1
-    assert state.generation == 1
+    assert state.pending == 3
     assert state.retry_at == (now + brain_repo.SQUASH_RETRY_FIRST).isoformat()
     assert "600 seconds" in (state.error or "")
 
@@ -438,8 +440,13 @@ async def test_a_failed_squash_backs_off(
     assert await rig.repos.maintain_brain(agent.id, soon, quiet=False) is None
     assert calls == []
 
-    # At the retry time the squash runs again. The branch has one commit
-    # already, so only the repack runs. It fails again: the wait doubles.
+    # Turns during the back-off add brain commits.
+    await rig.turn(agent)
+    await rig.turn(agent)
+    assert await _count(rig, agent.id, branch="brain") == 3
+
+    # At the retry time only the repack runs: no second squash. It fails
+    # again: the wait doubles.
     later = now + brain_repo.SQUASH_RETRY_FIRST
     with pytest.raises(GitError):
         await rig.repos.maintain_brain(agent.id, later, quiet=False)
@@ -457,9 +464,12 @@ async def test_a_failed_squash_backs_off(
     assert record is not None
     assert record.error is None
     assert calls == [("repack", brain_repo.SQUASH_SECONDS)]
-    assert brain_repo.read_squash(brain_dir) == brain_repo.SquashState(generation=1)
-    assert len(await _events(rig, agent.id, brain_repo.BRAIN_SQUASHED)) == 1
-    assert await _count(rig, agent.id, branch="brain") == 1
+    assert brain_repo.read_squash(brain_dir) == brain_repo.SquashState()
+    squashed = await _events(rig, agent.id, brain_repo.BRAIN_SQUASHED)
+    assert len(squashed) == 1
+    assert squashed[0]["detail"]["commits"] == 3
+    # The commits of the back-off time stay.
+    assert await _count(rig, agent.id, branch="brain") == 3
 
 
 def test_the_squash_wait_stops_at_the_longest_wait() -> None:
@@ -472,10 +482,80 @@ def test_the_squash_wait_stops_at_the_longest_wait() -> None:
     assert not state.waits(now + brain_repo.SQUASH_RETRY_MAX)
 
 
-def test_the_remote_branch_of_each_squash_generation() -> None:
-    assert brain_repo.remote_ref(0) == "refs/heads/brain"
-    assert brain_repo.remote_ref(1) == "refs/heads/brain-2"
-    assert brain_repo.remote_ref(2) == "refs/heads/brain-3"
+def test_the_remote_branch_comes_from_the_root_commit() -> None:
+    root, head = "a" * 40, "b" * 40
+    assert brain_repo.remote_ref(root) == f"refs/heads/brain-{'a' * 12}"
+    assert brain_repo.remote_ref(root, head) == (
+        f"refs/heads/brain-{'a' * 12}-{'b' * 12}"
+    )
+
+
+async def test_an_os_error_after_the_squash_backs_off_and_never_squashes_again(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Review I1: the state write after ``update-ref`` fails (a full disk).
+    The pass stores the back-off (best effort) and raises. The branch has
+    moved; the remote name comes from its new root, not from the state."""
+    monkeypatch.setattr(brain_repo, "SQUASH_BYTES", 1)
+    agent = await rig.agent()
+    for _ in range(3):
+        await rig.turn(agent)
+    real = brain_repo.store_squash
+    failed = [True]
+
+    def store(brain_dir: Path, state: brain_repo.SquashState) -> None:
+        if failed[0] and state.pending and not state.failures:
+            failed[0] = False
+            raise OSError(28, "No space left on device")
+        real(brain_dir, state)
+
+    monkeypatch.setattr(brain_repo, "store_squash", store)
+    now = datetime.now(UTC).replace(hour=12)
+    with pytest.raises(OSError, match="No space"):
+        await rig.repos.maintain_brain(agent.id, now, quiet=False)
+    assert await _count(rig, agent.id, branch="brain") == 1
+    state = brain_repo.read_squash(rig.repos.paths(agent.id).brain_dir)
+    assert state.failures == 1
+    assert state.pending == 3
+    assert await _events(rig, agent.id, brain_repo.BRAIN_SQUASHED) == []
+
+
+def test_a_damaged_squash_state_reads_as_the_empty_state(tmp_path: Path) -> None:
+    """Review mutation j: a damaged file gives the empty state, no error."""
+    for text in ("{", "[1, 2]", '{"pending": "x", "failures": null}'):
+        (tmp_path / brain_repo.SQUASH_FILE).write_text(text)
+        assert brain_repo.read_squash(tmp_path) == brain_repo.SquashState()
+    brain_repo.store_squash(tmp_path, brain_repo.SquashState(pending=2))
+    assert brain_repo.read_squash(tmp_path) == brain_repo.SquashState(pending=2)
+
+
+def test_the_brain_clear_removes_the_temporary_squash_state(tmp_path: Path) -> None:
+    """Review mutation i: an interrupted write of the squash state leaves
+    ``.hagent-squash.json.tmp``; the clear removes it."""
+    temp = tmp_path / f".{brain_repo.SQUASH_FILE}.tmp"
+    temp.write_text("{")
+    assert brain_repo.find_stale(tmp_path) == [temp]
+    assert brain_repo.clear_stale(tmp_path) == [temp.name]
+    assert not temp.exists()
+
+
+def test_the_clear_keeps_a_symbolic_link(tmp_path: Path) -> None:
+    """Review mutation c: a symbolic link named ``index.lock`` stays, and
+    its target too. Only regular files are removed."""
+    target = tmp_path / "target"
+    target.write_text("keep")
+    (tmp_path / "index.lock").symlink_to(target)
+    assert stale.find_stale(tmp_path, stale.AGENT_LOCKS) == []
+    assert stale.clear_stale(tmp_path, stale.AGENT_LOCKS) == []
+    assert (tmp_path / "index.lock").is_symlink()
+    assert target.read_text() == "keep"
+
+
+def test_the_backup_pause_outlasts_a_squash() -> None:
+    """Review mutation f: a backup pause waits longer than the longest git
+    write, the repack of a squash."""
+    assert control.PAUSE_WAIT_SECONDS > brain_repo.SQUASH_SECONDS
+    assert control.PAUSE_WAIT_SECONDS > REPACK_SECONDS
 
 
 async def test_a_stale_main_lock_does_not_block_the_next_agent_commit(

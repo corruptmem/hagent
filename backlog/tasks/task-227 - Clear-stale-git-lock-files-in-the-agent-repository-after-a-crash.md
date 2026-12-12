@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-09 23:23'
-updated_date: '2026-12-12 07:08'
+updated_date: '2026-12-12 08:54'
 labels:
   - code-agents
 dependencies: []
@@ -41,4 +41,6 @@ Built on branch brain-bounds (2026-12-12). Not reviewed yet. No criterion is che
 - RepoService.sync removes them under the repository lock before it reads main. Each commit of the agent (agent_git.commit) runs the sync first. The app and operator commits run in the sync.
 - Git.environment already sets GIT_OPTIONAL_LOCKS=0, so git status outside the repository lock (the dirty check of the waker) takes no index.lock. Test: test_git_status_takes_no_index_lock.
 - Tests: test_a_stale_main_lock_does_not_block_the_next_agent_commit (test_brain_repo.py) and test_a_stale_main_lock_does_not_block_the_next_app_commit (test_code_repos.py). Both fail with the clear removed (checked).
+
+Review fix B1 (2026-12-12): the sync looks for stale lock files first, outside the write gate. It enters the gate only when a file exists. So a turn start does not wait for a backup pause. The brain clear uses the same rule. A test pauses the gate and syncs with no stale file.
 <!-- SECTION:NOTES:END -->
