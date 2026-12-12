@@ -3586,19 +3586,31 @@ change. Returns the request (200). Errors: 400 `bad_request`; 404
 
 `POST api/agents/{id}/machine/requests/{request_id}/undo`
 
-The body is empty or `{}`. Undo the decision on an `approved`,
+The body is `{"decision_version": 4}`. `decision_version` is the
+`decision.version` that the operator saw, or `null` for a decision without
+a version (a denial). It is required. When the decision of the request has
+another version now, the undo fails with 409 `conflict`. So a card in an
+old tab cannot undo a later decision. Undo the decision on an `approved`,
 `partially_approved` or `denied` request (TASK-210.42). Only this route
 undoes a decision. The channel of the agent has no such route.
 
 - An undo of a grant saves a new definition version that takes back each
   part that is still from the grant. A part is still from the grant when it
   is in each version since the grant, and no later grant of another request
-  names it. The app keeps each other part and gives the reason in `kept`.
-  The note of the version names the request. The version has no
-  `request_id`, so the agent gets a `definition_changed` wake.
+  names it. A later grant is a grant that still holds and has a higher
+  definition version, or no version. The app keeps each other part and
+  gives the reason in `kept`. The note of the version names the request.
+  The version has no `request_id`, so the agent gets a `definition_changed`
+  wake.
+- Each entity that a later grant names keeps its current read and control
+  access. The app keeps the part (an entity, a domain or the level) that
+  the entity needs, and gives the reason in `kept`.
 - The result never gives the agent an access that it does not have now,
   and it keeps the access of each entity and service that the grant did not
-  change. When the earlier level would break this rule, the app keeps the
+  change. The app compares each pair of a service and an entity, by the
+  control path and by the read path of the service check. The read path
+  includes the data-only services that the read level permits without a
+  services list. When the earlier level would break this rule, the app keeps the
   level. When the services list without the parts of the grant would break
   it, the app keeps these services. For example, an empty services list at
   `control` permits each direct service. When the result still breaks the
@@ -3612,11 +3624,13 @@ undoes a decision. The channel of the agent has no such route.
   request cannot open again: an undo of a grant gives `revoked`, and an
   undo of a denial fails with 409 `conflict`.
 
-Returns the request (200). Errors: 400 `bad_request` (a body with a
-field); 404 `not_found`; 409 `conflict` (no decision to undo, the request
-cannot open again, or the undo would break a rule); 422
-`definition_invalid` (the definition without the grant is not valid); 503
-`ha_unavailable` (the app cannot resolve a scope). After an error, nothing
+Returns the request (200). Errors: 400 `bad_request` (no
+`decision_version`, a value that is not an integer or null, or another
+field); 404 `not_found`; 409 `conflict` (no decision to undo, another
+decision version, the request cannot open again, or the undo would break a
+rule); 422 `definition_invalid` (the definition without the grant is not
+valid); 503 `ha_unavailable` (the app has no current HA registry for an
+undo of a grant). After an error, nothing
 changes.
 
 An unpin of the pin of a request removes only the pin.

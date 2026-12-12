@@ -17,14 +17,18 @@ management API (``test_machine_requests.py`` has the fixture). The rules:
 
 from __future__ import annotations
 
+import asyncio
 import json
 from datetime import timedelta
 from typing import Any
 
+import pytest
 from hagent_app.agents import Agent
 from hagent_app.agents.definition import AgentDefinition
 from hagent_app.ingress.origin import OriginGuard
 from hagent_app.link.component import LinkComponent
+from hagent_app.machine.grants import RequestError
+from hagent_app.machine.requests import undo_row
 from helpers.wait import wait_until
 from test_machine_requests import KITCHEN, READ_LOCK, Env, _compared, _inbox, env
 from test_origin_guard import STANDALONE, _code, _guard, _request
@@ -32,8 +36,26 @@ from test_origin_guard import STANDALONE, _code, _guard, _request
 __all__ = ["env"]
 
 
-async def _undo(env: Env, agent: Agent, request: Any) -> tuple[int, Any]:
-    return await env.manage(agent, "POST", f"/requests/{request['id']}/undo", {})
+async def _seen(env: Env, request: Any) -> int | None:
+    """The version of the decision on the request now, as the card shows
+    it."""
+    rows = await env.db(
+        "SELECT decision FROM machine_requests WHERE id = ?",
+        request["id"].removeprefix("req-"),
+    )
+    decision = rows[0]["decision"] if rows else None
+    return None if decision is None else json.loads(decision).get("version")
+
+
+async def _undo(
+    env: Env, agent: Agent, request: Any, version: Any = "seen"
+) -> tuple[int, Any]:
+    """An undo of the operator. The card sends the version of the decision
+    that it shows."""
+    if version == "seen":
+        version = await _seen(env, request)
+    body = {"decision_version": version}
+    return await env.manage(agent, "POST", f"/requests/{request['id']}/undo", body)
 
 
 async def _edit(env: Env, agent: Agent, **ha: Any) -> None:
@@ -307,10 +329,15 @@ async def test_only_open_and_ended_requests_refuse_an_undo(env: Env) -> None:
     assert (await _undo(env, agent, found))[0] == 409
     assert (await env.call(agent, "DELETE", f"/requests/{found['id']}"))[0] == 200
     assert (await _undo(env, agent, found))[0] == 409
-    status, body = await env.manage(
-        agent, "POST", f"/requests/{found['id']}/undo", {"note": "x"}
-    )
-    assert (status, body["error"]["code"]) == (400, "bad_request")
+    path = f"/requests/{found['id']}/undo"
+    for body in (
+        {"decision_version": None, "note": "x"},
+        {},
+        {"decision_version": True},
+        {"decision_version": "2"},
+    ):
+        status, error = await env.manage(agent, "POST", path, body)
+        assert (status, error["error"]["code"]) == (400, "bad_request"), body
 
 
 async def test_the_channel_cannot_undo(env: Env) -> None:
@@ -338,3 +365,141 @@ async def test_an_undo_needs_the_ui_header() -> None:
     request = _request("POST", path, headers={**host, "X-Hagent-UI": "1"})
     assert await _code(guard, request) is None
     assert LinkComponent.exempt_paths
+
+
+# ------------------------------------------------------------ review fixes
+
+
+async def _forecast(env: Env, agent: Agent) -> int:
+    """A data-only call of the read path."""
+    status, _ = await env.call(
+        agent,
+        "POST",
+        "/ha/api/services/weather/get_forecasts?return_response",
+        {"entity_id": "weather.home", "type": "daily"},
+    )
+    return status
+
+
+async def test_an_undo_never_opens_a_data_only_service(env: Env) -> None:
+    """Review B1: at ``read``, ``READ_ALLOWLIST`` opens
+    ``weather.get_forecasts`` on each read entity, and at ``control`` the
+    services list limits it. A later input makes the read path wider at
+    ``read``, so the undo keeps the level and the services."""
+    agent = await env.agent(READ_LOCK)
+    first = await env.ask(
+        agent,
+        level="control",
+        control={"entities": ["light.hall"]},
+        services=["light.turn_on"],
+    )
+    assert (await env.decide(agent, first, "approve"))[0] == 200
+    second = await env.ask(agent, read={"entities": ["weather.home"]})
+    assert (await env.decide(agent, second, "approve"))[0] == 200
+    assert await _forecast(env, agent) == 403
+
+    status, done = await _undo(env, agent, first)
+    assert status == 200, done
+    (last,) = done["undos"]
+    assert last["taken_back"] == ["light.hall"]
+    assert [k["part"] for k in last["kept"]] == ["control level", "light.turn_on"]
+    assert "weather.get_forecasts on weather.home" in last["kept"][0]["reason"]
+    env.h.ha.commands.clear()
+    assert await _forecast(env, agent) == 403
+    assert await env.turn_on(agent, "light.hall") == 403
+    assert env.ha_calls() == []
+
+
+async def test_an_undo_keeps_the_access_of_a_later_grant(env: Env) -> None:
+    """Review I1: request B controls ``light.lounge`` through the domain
+    of request A. The undo of A keeps the domain and says why."""
+    agent = await env.agent(KITCHEN)
+    first = await env.ask(agent, level="control", control={"domains": ["light"]})
+    assert (await env.decide(agent, first, "approve"))[0] == 200
+    data = json.loads((await env.current(agent)).definition.to_json())
+    data["tools"]["ha"]["level"] = "read"
+    await env.h.agents.update(agent.id, AgentDefinition.from_json(json.dumps(data)))
+    second = await env.ask(
+        agent, level="control", control={"entities": ["light.lounge"]}
+    )
+    assert (await env.decide(agent, second, "approve"))[0] == 200
+    assert await env.turn_on(agent, "light.lounge") == 200
+
+    status, done = await _undo(env, agent, first)
+    assert status == 200, done
+    (last,) = done["undos"]
+    assert last["taken_back"] == []
+    assert last["kept"] == [
+        {
+            "part": "light.*",
+            "reason": f"the grant of {second['id']} needs read of light.lounge",
+        }
+    ]
+    assert await env.turn_on(agent, "light.lounge") == 200
+
+
+async def test_an_undo_names_the_decision_that_it_undoes(env: Env) -> None:
+    """Review m1: a card in an old tab cannot undo a later decision."""
+    agent = await env.agent(KITCHEN)
+    found = await env.ask(agent, level="control", control={"entities": ["light.hall"]})
+    assert (await env.decide(agent, found, "approve"))[0] == 200
+    assert (await _undo(env, agent, found))[0] == 200
+    assert (await env.decide(agent, found, "approve"))[0] == 200
+    # The old tab shows the first approval (version 2); the request now
+    # has the approval of version 4.
+    status, body = await _undo(env, agent, found, 2)
+    assert (status, body["error"]["code"]) == (409, "conflict")
+    assert await env.turn_on(agent, "light.hall") == 200
+    # A denial has no version: an old card with a version cannot undo it.
+    other = await env.ask(agent, read={"entities": ["lock.front"]})
+    assert (await env.decide(agent, other, "deny"))[0] == 200
+    assert (await _undo(env, agent, other, 5))[0] == 409
+    assert (await _undo(env, agent, other, None))[0] == 200
+
+
+async def test_the_undo_clears_the_scope_cache_before_it_returns(env: Env) -> None:
+    """The change event clears the cache in a later task. The undo clears
+    it at once, so the next call of the agent has the new scope."""
+    agent = await env.agent(KITCHEN)
+    found = await env.ask(agent, level="control", control={"entities": ["light.hall"]})
+    assert (await env.decide(agent, found, "approve"))[0] == 200
+    assert await env.turn_on(agent, "light.hall") == 200
+    ha = env.machine.ha
+    assert ha is not None
+    assert agent.id in ha._scopes
+    await env.decisions.undo(agent.id, found["id"], decision_version=2, user=None)
+    assert agent.id not in ha._scopes
+
+
+async def test_the_undo_write_needs_the_state_that_it_read(env: Env) -> None:
+    """Two writers: the update of ``undo_row`` holds only while the row has
+    the state that the undo read."""
+    agent = await env.agent(KITCHEN)
+    found = await env.ask(agent, read={"entities": ["lock.front"]})
+    assert (await env.decide(agent, found, "deny"))[0] == 200
+    ident = found["id"].removeprefix("req-")
+    (row,) = await env.db("SELECT * FROM machine_requests WHERE id = ?", ident)
+    await env.db("UPDATE machine_requests SET state = 'expired' WHERE id = ?", ident)
+
+    def write(conn: Any) -> None:
+        undo_row(conn, row, by="operator", now=env.clock(), version=None, taken=None)
+
+    with pytest.raises(RequestError) as err:
+        await env.h.db.run(write)
+    assert err.value.code == "conflict"
+    (after,) = await env.db(
+        "SELECT state, undos FROM machine_requests WHERE id = ?", ident
+    )
+    assert (after["state"], after["undos"]) == ("expired", "[]")
+
+
+async def test_two_undos_at_once_save_one_version(env: Env) -> None:
+    agent = await env.agent(READ_LOCK)
+    found = await env.ask(agent, read={"entities": ["light.hall"]})
+    assert (await env.decide(agent, found, "approve"))[0] == 200
+    before = (await env.current(agent)).version
+    results = await asyncio.gather(
+        *(_undo(env, agent, found, before) for _ in range(4))
+    )
+    assert sorted(status for status, _ in results) == [200, 409, 409, 409]
+    assert (await env.current(agent)).version == before + 1

@@ -1878,13 +1878,24 @@ The chat and the decision:
     `tools.ha.scope.domains`, `inputs.entities` and `tools.ha.services`
     that the grant version added, and its level change. A part is still
     from the grant when each version since the grant holds it, and no later
-    grant of another request names it. The app keeps each other part and
-    says why.
+    grant of another request names it. A later grant is a grant that still
+    holds and has a higher definition version, or no version (the version
+    gives the order, not the time). The app keeps each other part and says
+    why.
+  - Each entity that a later grant names keeps its current read and
+    control access. A granted domain names each entity of the domain. The
+    app keeps the entity part, the domain part or the level that the
+    entity needs, and says which grant needs it.
   - The app checks the result against the resolved access of the current
     definition and of the versions before and after the grant (the rules of
     `agent_scope`, as /permissions uses them). The result never gives an
     access that the agent does not have now. It keeps the access of each
-    entity and service that the grant did not change. When the earlier
+    entity and service that the grant did not change. For services, the
+    app compares each pair of a service and an entity by the rules of
+    `check_service_call`: the control path, and the read path with its
+    response-only services and `READ_ALLOWLIST`. A level that goes back
+    from `control` to `read` can open the read path of an allowlisted
+    service, because at `read` a services list does not limit it. When the earlier
     level breaks this rule, the app keeps the level and says why. When the
     services list without the parts of the grant breaks it, the app keeps
     these services and says why. When the result still breaks the rule, the
@@ -1901,6 +1912,8 @@ The chat and the decision:
     After `expires_at`, an undo of a grant still takes the scope back, and
     the state is `revoked`. An undo of a denial after `expires_at` fails
     with `conflict`.
+  - The body names the decision version that the operator saw. When the
+    decision changed since, the undo fails with `conflict`.
   - Each undo adds an entry to `undos`. The agent sees it on
     `GET /requests/<id>`. An undo puts no `request_decision` item into the
     inbox.

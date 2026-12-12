@@ -177,13 +177,20 @@ class RequestDecisions:
         return found
 
     async def undo(
-        self, agent_id: str, ident: str, *, user: str | None
+        self,
+        agent_id: str,
+        ident: str,
+        *,
+        decision_version: int | None,
+        user: str | None,
     ) -> dict[str, Any]:
         """Undo the decision on a request (TASK-210.42). An undo of a grant
         saves a new definition version without the parts that are still
         from the grant (``undo.plan``). The version has no ``request_id``,
-        so the agent gets a ``definition_changed`` wake. Raise
-        ``RequestError`` or an ``AgentError``; nothing then changes."""
+        so the agent gets a ``definition_changed`` wake.
+        ``decision_version`` is the version of the decision that the
+        operator saw (``decision.version``). Raise ``RequestError`` or an
+        ``AgentError``; nothing then changes."""
         requests = self._requests()
         view, now = requests.view(), requests.now()
         by = user or OPERATOR
@@ -193,19 +200,18 @@ class RequestDecisions:
             if row["state"] not in UNDOABLE:
                 msg = f"the request {ident} is {row['state']}: no decision to undo"
                 raise RequestError("conflict", msg)
+            if json.loads(row["decision"]).get("version") != decision_version:
+                msg = f"the decision on {ident} changed; reload the request"
+                raise RequestError("conflict", msg)
             return row
 
-        row = await requests.db.run(decided)
-        decision = json.loads(row["decision"])
-        if decision.get("version") is None:
+        # ``decided`` checks in each transaction that the decision still
+        # has ``decision_version``, so the path below stays right.
+        if decision_version is None:
             # A denial, or an approval that changed no definition.
             def run(conn: sqlite3.Connection) -> dict[str, Any]:
                 with transaction(conn):
                     found = decided(conn)
-                    if json.loads(found["decision"]).get("version") is not None:
-                        # Another tab decided the request again meanwhile.
-                        msg = f"the decision on {ident} changed"
-                        raise RequestError("conflict", msg)
                     taken = None if found["state"] == "denied" else _NOTHING
                     return undo_row(
                         conn, found, by=by, now=now, version=None, taken=taken
@@ -235,9 +241,7 @@ class RequestDecisions:
 
         def change(conn: sqlite3.Connection, agent: Agent) -> Amendment:
             row = decided(conn)
-            number = json.loads(row["decision"])["version"]
-            if number is None:
-                raise RequestError("conflict", f"the decision on {ident} changed")
+            number: int = json.loads(row["decision"])["version"]
             history = [
                 undo.Version(n, agent_store.get_version(conn, agent_id, n).definition)
                 for n in range(number - 1, agent.version + 1)
@@ -295,9 +299,12 @@ _NOTHING: dict[str, Any] = {"taken_back": [], "kept": []}
 
 
 def _later_grants(conn: sqlite3.Connection, row: sqlite3.Row) -> list[undo.LaterGrant]:
-    """The grants of the other requests of the agent after the decision on
-    ``row``, which still hold."""
-    at = json.loads(row["decision"])["at"]
+    """The grants of the other requests of the agent that still hold and
+    that can name a part of the grant of ``row``: a grant with a later
+    definition version, and a grant that saved no version. The version
+    gives the order, not the time of the decision. A grant without a
+    version can be older; to keep it too is safe."""
+    number = json.loads(row["decision"])["version"]
     found = []
     for other in conn.execute(
         "SELECT * FROM machine_requests WHERE agent_id = ? AND id != ?"
@@ -305,7 +312,8 @@ def _later_grants(conn: sqlite3.Connection, row: sqlite3.Row) -> list[undo.Later
         (row["agent_id"], row["id"]),
     ).fetchall():
         decision = json.loads(other["decision"])
-        if decision["at"] >= at and decision.get("granted"):
+        version = decision.get("version")
+        if (version is None or version > number) and decision.get("granted"):
             found.append(
                 undo.LaterGrant(
                     request_json(other)["id"], Access.from_json(decision["granted"])

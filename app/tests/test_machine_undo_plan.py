@@ -1,0 +1,379 @@
+"""TASK-210.42: the pure rules of the undo of a grant (``undo.plan``).
+
+Each test holds one rule of the module text of ``hagent_app.machine.undo``.
+The last test is a property test: random grants, edits and undos, checked
+against ``check_service_call`` and ``agent_scope``, the rules that the app
+applies to each call of the agent.
+"""
+
+from __future__ import annotations
+
+import json
+import random
+from typing import Any
+
+import pytest
+from hagent_app.agents.definition import AgentDefinition
+from hagent_app.agents.models import DefinitionInvalidError
+from hagent_app.machine import grants, undo
+from hagent_app.machine.grants import Access, HAView, RequestError
+from hagent_app.tools.registry import RegistrySnapshot
+from hagent_app.tools.scope import (
+    AgentScope,
+    ScopeDeniedError,
+    agent_scope,
+    check_service_call,
+)
+from helpers.agents import definition
+from helpers.home import ENTITIES, snapshot
+
+KNOWN = frozenset(e["entity_id"] for e in ENTITIES)
+SNAPSHOT = snapshot()
+
+
+def _def(
+    level: str,
+    entities: tuple[str, ...] = (),
+    *,
+    domains: tuple[str, ...] = (),
+    inputs: tuple[str, ...] = (),
+    services: tuple[str, ...] = (),
+) -> AgentDefinition:
+    ha = {
+        "level": level,
+        "scope": {"entities": list(entities), "domains": list(domains)},
+        "services": list(services),
+    }
+    data = definition(tools__ha=ha, inputs__entities=list(inputs))
+    return AgentDefinition.from_json(json.dumps(data))
+
+
+def _plan(*versions: AgentDefinition, later: tuple[Any, ...] = ()) -> undo.Plan:
+    """The undo of the grant of the second version. The first version is
+    V-1 (number 1)."""
+    history = [undo.Version(n, d) for n, d in enumerate(versions, start=1)]
+    return undo.plan(history, later, SNAPSHOT, KNOWN)
+
+
+def _later(request_id: str, **ha: Any) -> undo.LaterGrant:
+    return undo.LaterGrant(request_id, grants.parse_access(ha))
+
+
+def _problem(
+    *versions: AgentDefinition, result: AgentDefinition, later: tuple[Any, ...] = ()
+) -> str | None:
+    return undo._problem(list(versions), result, SNAPSHOT, KNOWN, later)
+
+
+# ------------------------------------------------------------ the check
+
+
+def test_the_check_refuses_a_wider_entity_access() -> None:
+    """The guard: the result never gives an entity that the current
+    definition does not give."""
+    before = _def("control", ("light.kitchen",))
+    grant = _def("control", ("light.kitchen", "light.hall"))
+    wider = _def("control", ("light.kitchen", "light.hall", "lock.front"))
+    assert _problem(before, grant, result=wider) == "it would give read of lock.front"
+
+
+def test_the_check_covers_a_domain_without_known_entities() -> None:
+    """A probe entity stands for each listed domain, also when HA knows no
+    entity of the domain."""
+    before = _def("read", ("light.kitchen",), domains=("fan",))
+    grant = _def("read", ("light.kitchen", "light.hall"), domains=("fan",))
+    result = _def("read", ("light.kitchen",))
+    assert _problem(before, grant, result=result) == (
+        "it would take read of fan.* away, and the grant did not give it"
+    )
+
+
+def test_the_check_refuses_a_wider_service() -> None:
+    before = _def("control", ("light.kitchen",), services=("light.turn_on",))
+    result = _def(
+        "control", ("light.kitchen",), services=("light.turn_on", "light.toggle")
+    )
+    assert _problem(before, before, result=result) == (
+        "it would permit light.toggle on light.kitchen"
+    )
+
+
+def test_the_check_keeps_a_service_that_the_grant_did_not_change() -> None:
+    services = ("light.turn_on", "light.turn_off")
+    before = _def("control", ("light.kitchen",), services=services)
+    grant = _def("control", ("light.kitchen", "light.hall"), services=services)
+    result = _def("control", ("light.kitchen",), services=("light.turn_on",))
+    assert _problem(before, grant, result=result) == (
+        "it would take light.turn_off on light.kitchen away, and the grant did "
+        "not give it"
+    )
+
+
+def test_the_check_keeps_the_entities_of_a_later_grant() -> None:
+    before = _def("control", ("light.kitchen",))
+    grant = _def("control", ("light.kitchen",), domains=("light",))
+    result = _def("control", ("light.kitchen",))
+    later = (_later("req-b", level="control", control={"entities": ["light.lounge"]}),)
+    found = _problem(before, grant, result=result, later=later)
+    assert found == "it would take read of light.lounge away from the grant of req-b"
+
+
+# ------------------------------------------------------------ the plan
+
+
+def test_a_level_back_to_read_never_opens_a_data_only_service() -> None:
+    """Review B1: at ``read``, ``READ_ALLOWLIST`` opens
+    ``weather.get_forecasts`` on each read entity. At ``control``, the
+    services list limits it. So the level stays, and then the services."""
+    before = _def("read", ("lock.front",))
+    grant = _def("control", ("lock.front", "light.hall"), services=("light.turn_on",))
+    current = _def(
+        "control",
+        ("lock.front", "light.hall"),
+        inputs=("weather.home",),
+        services=("light.turn_on",),
+    )
+    found = _plan(before, grant, current)
+    assert found.taken == ("light.hall",)
+    assert [p for p, _ in found.kept] == ["control level", "light.turn_on"]
+    assert "weather.get_forecasts on weather.home" in found.kept[0][1]
+    after = found.definition.tools.ha
+    assert (after.level, after.services) == ("control", ("light.turn_on",))
+
+
+def test_a_level_back_to_read_without_a_new_input() -> None:
+    """The same grant with no later input: V-1 and the result read the same
+    entities, so the level goes back."""
+    before = _def("read", ("lock.front",))
+    grant = _def("control", ("lock.front", "light.hall"), services=("light.turn_on",))
+    found = _plan(before, grant)
+    assert found.taken == ("control level", "light.hall", "light.turn_on")
+    assert found.definition.tools.ha.level == "read"
+
+
+def test_a_domain_stays_for_an_entity_of_a_later_grant() -> None:
+    """Review I1: a later grant names an entity that the domain of this
+    grant covers. The domain stays, and the kept part names the grant."""
+    before = _def("control", ("light.kitchen",))
+    grant = _def("control", ("light.kitchen",), domains=("light",))
+    current = _def("control", ("light.kitchen",), domains=("light",))
+    later = (_later("req-b", level="control", control={"entities": ["light.lounge"]}),)
+    found = _plan(before, grant, current, later=later)
+    assert found.taken == ()
+    assert found.kept == (("light.*", "the grant of req-b needs read of light.lounge"),)
+
+
+def test_a_level_stays_for_a_later_grant() -> None:
+    """A later grant at ``control`` keeps the level of this grant."""
+    before = _def("read", ("light.kitchen",))
+    grant = _def("control", ("light.kitchen", "light.hall"))
+    current = _def("control", ("light.kitchen", "light.hall", "lock.front"))
+    later = (_later("req-b", level="control", control={"entities": ["lock.front"]}),)
+    found = _plan(before, grant, current, later=later)
+    assert ("control level", "the grant of req-b needs it") in found.kept
+    assert found.taken == ("light.hall",)
+
+
+def test_a_level_that_changed_later_stays() -> None:
+    before = _def("read", ("light.kitchen",))
+    grant = _def("control", ("light.kitchen", "light.hall"))
+    lowered = _def("read", ("light.kitchen", "light.hall"))
+    found = _plan(before, grant, lowered, grant)
+    assert ("control level", "the level changed in version 3") in found.kept
+    assert found.definition.tools.ha.level == "control"
+
+
+def test_the_last_scope_target_makes_the_inputs_the_scope() -> None:
+    """The rule of /permissions: with no scope target left, the inputs
+    become the scope at ``read``."""
+    before = _def("control", ("light.kitchen",), inputs=("sensor.lounge_temp",))
+    grant = _def(
+        "control", ("light.kitchen", "light.hall"), inputs=("sensor.lounge_temp",)
+    )
+    current = _def("control", ("light.hall",), inputs=("sensor.lounge_temp",))
+    found = _plan(before, grant, current)
+    after = found.definition
+    assert after.tools.ha.scope.entities == ("sensor.lounge_temp",)
+    assert (after.tools.ha.level, after.inputs.entities) == ("read", ())
+
+
+def test_no_registry_refuses_the_undo() -> None:
+    before = _def("control", ("light.kitchen",))
+    grant = _def("control", ("light.kitchen", "light.hall"))
+    history = [undo.Version(1, before), undo.Version(2, grant)]
+    with pytest.raises(RequestError) as err:
+        undo.plan(history, (), None, KNOWN)
+    assert err.value.code == "ha_unavailable"
+
+
+# ------------------------------------------------------------ property
+
+ENTS = [*sorted(KNOWN - {"script.morning", "automation.wake"}), "light.ghost"]
+DOMS = ["light", "switch", "sensor", "lock", "weather"]
+SVCS = [
+    "light.turn_on",
+    "light.turn_off",
+    "switch.turn_on",
+    "lock.unlock",
+    "weather.get_forecasts",
+    "climate.set_temperature",
+]
+CALLS = [*SVCS, "light.toggle", "switch.turn_off", "lock.lock"]
+DATA = {"weather.get_forecasts": {"type": "daily"}}
+SEEDS = 120
+
+
+def _calls(scope: AgentScope, reg: RegistrySnapshot) -> frozenset[str]:
+    """Each (service, entity) call that the scope permits, by the check of
+    the app."""
+    found = set()
+    for name in CALLS:
+        domain, _, service = name.partition(".")
+        for entity in ENTS:
+            for response in (False, True):
+                try:
+                    check_service_call(
+                        scope,
+                        reg,
+                        KNOWN,
+                        domain,
+                        service,
+                        data=DATA.get(name),
+                        target={"entity_id": entity},
+                        return_response=response,
+                    )
+                except ScopeDeniedError:
+                    continue
+                found.add(f"{name}@{entity}")
+                break
+    return frozenset(found)
+
+
+def _access(
+    d: AgentDefinition,
+) -> tuple[frozenset[str], frozenset[str], frozenset[str]]:
+    scope = agent_scope(d, SNAPSHOT)
+    read = frozenset(e for e in ENTS if scope.read.contains(e))
+    control = frozenset(e for e in ENTS if scope.control.contains(e))
+    return read, control, _calls(scope, SNAPSHOT)
+
+
+def _edit(rng: random.Random, d: AgentDefinition) -> AgentDefinition:
+    data = d.to_data()
+    ha = data["tools"]["ha"]
+    lists = [
+        (ha["scope"]["entities"], ENTS),
+        (ha["scope"]["domains"], DOMS),
+        (data["inputs"]["entities"], ENTS),
+        (ha["services"], SVCS),
+    ]
+    choice = rng.randrange(5)
+    if choice == 4:
+        ha["level"] = rng.choice(["read", "control"])
+    else:
+        target, pool = lists[choice]
+        name = rng.choice(pool)
+        if name in target:
+            target.remove(name)
+        else:
+            target.append(name)
+    try:
+        return AgentDefinition.model_validate(data, strict=False, by_alias=True)
+    except ValueError:
+        return d
+
+
+def _request(rng: random.Random) -> dict[str, Any]:
+    level = rng.choice(["read", "control"])
+    ha: dict[str, Any] = {"level": level}
+    if read := rng.sample(ENTS, rng.randrange(3)):
+        ha["read"] = {"entities": read}
+    if level == "control":
+        ha["control"] = {"entities": rng.sample(ENTS, rng.randrange(1, 3))}
+        if rng.random() < 0.3:
+            ha["control"]["domains"] = [rng.choice(DOMS)]
+        if rng.random() < 0.7:
+            pool = [s for s in SVCS if not s.startswith("climate.")]
+            ha["services"] = rng.sample(pool, rng.randrange(1, 3))
+    return ha
+
+
+def _sequence(
+    rng: random.Random,
+) -> tuple[list[AgentDefinition], list[tuple[int, str, Access]]] | None:
+    level = rng.choice(["read", "control"])
+    services = rng.sample(SVCS, rng.randrange(2)) if level == "control" else []
+    try:
+        current = _def(
+            level,
+            tuple(rng.sample(ENTS, rng.randrange(1, 3))),
+            inputs=tuple(rng.sample(ENTS, rng.randrange(2))),
+            services=tuple(services),
+        )
+    except ValueError:
+        return None
+    versions = [current]
+    granted: list[tuple[int, str, Access]] = []
+    view = HAView(SNAPSHOT, KNOWN)
+    for step in range(rng.randrange(1, 7)):
+        if rng.random() < 0.55:
+            try:
+                asked = grants.without_held(
+                    grants.parse_access(_request(rng)), current, SNAPSHOT
+                )
+                if asked is None:
+                    continue
+                _, new = grants.merge(asked, asked, current, len(versions), view)
+            except RequestError, DefinitionInvalidError:
+                continue
+            if new != current:
+                versions.append(new)
+                granted.append((len(versions), f"req-{step}", asked))
+        else:
+            new = _edit(rng, current)
+            if new == current:
+                continue
+            versions.append(new)
+        current = versions[-1]
+    return versions, granted
+
+
+def _broken(seed: int) -> str | None:
+    """The first rule that the undo of one random grant breaks."""
+    rng = random.Random(seed)  # noqa: S311 - a test with a fixed seed
+    found = _sequence(rng)
+    if found is None or not found[1]:
+        return None
+    versions, granted = found
+    number, _, _ = rng.choice(granted)
+    later = [undo.LaterGrant(i, a) for n, i, a in granted if n > number]
+    history = [
+        undo.Version(n, versions[n - 1]) for n in range(number - 1, len(versions) + 1)
+    ]
+    try:
+        result = undo.plan(history, later, SNAPSHOT, KNOWN)
+    except RequestError, DefinitionInvalidError:
+        return None
+    before, grant = _access(versions[number - 2]), _access(versions[number - 1])
+    now, after = _access(versions[-1]), _access(result.definition)
+    for i, what in enumerate(("read", "control", "call")):
+        if wider := after[i] - now[i]:
+            return f"seed {seed}: the undo gives {what} {sorted(wider)[0]}"
+    for i, what in enumerate(("read", "control")):
+        same = {e for e in ENTS if (e in before[i]) == (e in grant[i])}
+        if changed := (after[i] ^ now[i]) & same:
+            return f"seed {seed}: the undo changes {what} of {sorted(changed)[0]}"
+    for _, request_id, access in (g for g in granted if g[0] > number):
+        for entity in (*access.read.entities, *access.control.entities):
+            for i, what in enumerate(("read", "control")):
+                if entity in now[i] and entity not in after[i]:
+                    return f"seed {seed}: {request_id} loses {what} of {entity}"
+    return None
+
+
+def test_random_grants_edits_and_undos_keep_the_rules() -> None:
+    """The undo never widens the access (entities and calls), keeps each
+    entity that the grant did not change, and keeps the entities of the
+    later grants."""
+    broken = [found for seed in range(SEEDS) if (found := _broken(seed)) is not None]
+    assert broken == []

@@ -21,13 +21,22 @@ The undo takes back a part only while the part is still from the grant:
 - No later grant of another request names it. Such a grant must not be
   lost.
 
+A later grant is a grant of another request that still holds, with a
+higher definition version or with no version. Each entity that a later
+grant names keeps its current read and control access: the undo keeps the
+entity part, the domain part or the level that the entity needs.
+
 Then a check compares the resolved access of the result with the current
-access, entity by entity and service by service:
+access, entity by entity, and for each pair of a service and an entity by
+the rules of ``check_service_call`` (the control path, and the read path
+with its response-only services and ``READ_ALLOWLIST``):
 
 - The result never gives an access that the current definition does not
   give.
-- The result keeps the current access of each entity and service whose
-  access the grant did not change (V-1 and V give the same access).
+- The result keeps the current access of each entity, and of each pair
+  whose entity and service the grant did not change (V-1 and V give the
+  same access).
+- The result keeps the current access of each entity of a later grant.
 
 When the check fails with the level set back, the undo keeps the level and
 says why. When it still fails, the undo is refused with the reason.
@@ -41,11 +50,16 @@ from typing import Any
 
 from pydantic import ValidationError
 
-from hagent_app.agents.definition import AgentDefinition
+from hagent_app.agents.definition import INDIRECT_DOMAINS, AgentDefinition
 from hagent_app.agents.models import DefinitionInvalidError
 from hagent_app.machine.grants import Access, RequestError, higher
 from hagent_app.tools.registry import RegistrySnapshot, RegistryUnavailableError
-from hagent_app.tools.scope import AgentScope, agent_scope, service_permitted
+from hagent_app.tools.scope import (
+    READ_ALLOWLIST,
+    AgentScope,
+    agent_scope,
+    service_permitted,
+)
 
 MAX_NOTE = 2000
 # The fields with parts, and the form of a part in the text.
@@ -149,63 +163,131 @@ def _scope(
         raise RequestError("ha_unavailable", msg) from None
 
 
-def _permits(scope: AgentScope, name: str) -> bool:
+@dataclass(frozen=True, slots=True)
+class _Mode:
+    """How a scope treats one service, by the rules of
+    ``check_service_call``: the control path (on each controlled entity),
+    and the read path (on each read entity of the domain of the
+    service)."""
+
+    control: bool
+    read: bool
+
+
+def _mode(scope: AgentScope, snapshot: RegistrySnapshot, name: str) -> _Mode:
     domain, _, service = name.partition(".")
-    if scope.level == "control":
-        return service_permitted(scope.services, domain, service)
-    return scope.level == "read" and name in scope.services
+    if not scope.can_call_services:
+        return _Mode(control=False, read=False)
+    permitted = service_permitted(scope.services, domain, service)
+    info = snapshot.info(domain, service)
+    read = (
+        info is not None
+        and info.response_only
+        and domain not in INDIRECT_DOMAINS
+        and (name in READ_ALLOWLIST or name in scope.services)
+        and (scope.level == "read" or permitted)
+    )
+    return _Mode(control=scope.level == "control" and permitted, read=read)
+
+
+def _service_names(
+    versions: Sequence[AgentDefinition], snapshot: RegistrySnapshot
+) -> list[str]:
+    """Each service that a call can name: the services of HA, the listed
+    ones and the data-only services of the read path."""
+    names = {f"{d}.{s}" for d, found in snapshot.services.items() for s in found}
+    names |= READ_ALLOWLIST
+    for definition in versions:
+        names |= set(definition.tools.ha.services)
+    return sorted(names)
 
 
 def _names(
     versions: Sequence[AgentDefinition],
     scopes: Iterable[AgentScope],
     known: Iterable[str],
-) -> tuple[list[str], list[str]]:
-    """The entities and the services that the check compares: the known
-    entities, each entity that a scope resolves to, and the listed ones."""
+) -> list[str]:
+    """The entities that the check compares: the known entities, each
+    entity that a scope resolves to, the listed ones, and a probe entity
+    for each listed domain."""
     entities = set(known)
     for scope in scopes:
         entities |= scope.read.entities | scope.control.entities
-    services: set[str] = set()
     for definition in versions:
         ha = definition.tools.ha
         entities |= {*ha.scope.entities, *definition.inputs.entities}
         entities |= set(definition.outputs)
         entities |= {f"{d}.{_PROBE}" for d in ha.scope.domains}
-        services |= set(ha.services)
-    return sorted(entities), sorted(services)
+    return sorted(entities)
+
+
+def _shown(entity: str) -> str:
+    return entity.replace(f".{_PROBE}", ".*")
+
+
+def _later_entities(
+    later: Sequence[LaterGrant], entities: Iterable[str]
+) -> list[tuple[str, str]]:
+    """The entities that the later grants name, with the grant ID. A
+    granted domain names each compared entity of the domain."""
+    found: list[tuple[str, str]] = []
+    pool = sorted(entities)
+    for grant in later:
+        access = grant.granted
+        named = {*access.read.entities, *access.control.entities}
+        domains = {*access.read.domains, *access.control.domains}
+        named |= {f"{d}.{_PROBE}" for d in domains}
+        named |= {e for e in pool if e.split(".", 1)[0] in domains}
+        found += [(grant.request_id, e) for e in sorted(named)]
+    return found
+
+
+def _lost(current: AgentScope, after: AgentScope, entity: str) -> str | None:
+    """The access to ``entity`` that ``after`` takes away, or ``None``."""
+    for kind in ("read", "control"):
+        if getattr(current, kind).contains(entity) and not getattr(
+            after, kind
+        ).contains(entity):
+            return kind
+    return None
 
 
 def _problem(
     versions: Sequence[AgentDefinition],
     result: AgentDefinition,
-    snapshot: RegistrySnapshot | None,
+    snapshot: RegistrySnapshot,
     known: Iterable[str],
+    later: Sequence[LaterGrant],
 ) -> str | None:
     """The first way in which ``result`` breaks the rules of the module
     text, or ``None``. ``versions`` holds V-1, V and the current version
     last."""
-    before, grant, current = (
-        _scope(d, snapshot) for d in (versions[0], versions[1], versions[-1])
+    scopes = _, _, current, after = tuple(
+        _scope(d, snapshot) for d in (versions[0], versions[1], versions[-1], result)
     )
-    after = _scope(result, snapshot)
-    entities, services = _names(
-        [*versions, result], (before, grant, current, after), known
-    )
-    for entity in entities:
-        shown = entity.replace(f".{_PROBE}", ".*")
-        for kind in ("read", "control"):
-            has = [
-                getattr(s, kind).contains(entity)
-                for s in (before, grant, current, after)
-            ]
-            if has[3] and not has[2]:
-                return f"it would give {kind} of {shown}"
-            if has[0] == has[1] and has[3] != has[2]:
-                return (
-                    f"it would take {kind} of {shown} away, and the grant did "
-                    "not give it"
-                )
+    entities = _names([*versions, result], scopes, known)
+    # Per entity: read and control.
+    sets: dict[str, list[frozenset[str]]] = {}
+    for kind in ("read", "control"):
+        sets[kind] = [
+            frozenset(e for e in entities if getattr(s, kind).contains(e))
+            for s in scopes
+        ]
+        has = sets[kind]
+        if wider := sorted(has[3] - has[2]):
+            return f"it would give {kind} of {_shown(wider[0])}"
+        same = {e for e in entities if (e in has[0]) == (e in has[1])}
+        if changed := sorted((has[3] ^ has[2]) & same):
+            return (
+                f"it would take {kind} of {_shown(changed[0])} away, and the "
+                "grant did not give it"
+            )
+    for request_id, entity in _later_entities(later, entities):
+        if (lost := _lost(current, after, entity)) is not None:
+            return (
+                f"it would take {lost} of {_shown(entity)} away from the grant "
+                f"of {request_id}"
+            )
     if (
         after.level == "control"
         and not after.services
@@ -215,14 +297,55 @@ def _problem(
             "the services list would be empty, so the agent could call each "
             "direct service"
         )
-    for name in services:
-        has = [_permits(s, name) for s in (before, grant, current, after)]
-        if has[3] and not has[2]:
-            return f"it would permit the service {name}"
-        if has[0] == has[1] and has[3] != has[2]:
-            return (
-                f"it would take the service {name} away, and the grant did not give it"
-            )
+    return _service_problem(versions, scopes, snapshot, sets)
+
+
+def _service_problem(
+    versions: Sequence[AgentDefinition],
+    scopes: Sequence[AgentScope],
+    snapshot: RegistrySnapshot,
+    sets: dict[str, list[frozenset[str]]],
+) -> str | None:
+    """The rules of the module text for each pair of a service and an
+    entity, by the control path and the read path."""
+    control, read = sets["control"], sets["read"]
+    # The entities whose access the grant changed.
+    moved_control = control[0] ^ control[1]
+    moved_read = read[0] ^ read[1]
+    by_domain: dict[str, list[frozenset[str]]] = {}
+    for name in _service_names(versions, snapshot):
+        domain = name.partition(".")[0]
+        modes = [_mode(s, snapshot, name) for s in scopes]
+        if domain not in by_domain:
+            by_domain[domain] = [
+                frozenset(e for e in r if e.split(".", 1)[0] == domain) for r in read
+            ]
+        reads = by_domain[domain]
+        empty: frozenset[str] = frozenset()
+        paths = (
+            (
+                "control",
+                [
+                    c if m.control else empty
+                    for c, m in zip(control, modes, strict=True)
+                ],
+                moved_control,
+            ),
+            (
+                "read",
+                [r if m.read else empty for r, m in zip(reads, modes, strict=True)],
+                moved_read,
+            ),
+        )
+        for path, has, moved in paths:
+            if wider := sorted(has[3] - has[2]):
+                return f"it would permit {name} on {_shown(wider[0])}"
+            unchanged = getattr(modes[0], path) == getattr(modes[1], path)
+            if unchanged and (changed := sorted((has[3] ^ has[2]) - moved)):
+                return (
+                    f"it would take {name} on {_shown(changed[0])} away, and "
+                    "the grant did not give it"
+                )
     return None
 
 
@@ -343,6 +466,57 @@ def _level_part(
     return before, None
 
 
+def _for_later(  # noqa: PLR0913 - the parts of one undo
+    current: AgentDefinition,
+    taken: list[tuple[str, str]],
+    level: str | None,
+    *,
+    later: Sequence[LaterGrant],
+    snapshot: RegistrySnapshot,
+    known: Sequence[str],
+) -> tuple[list[tuple[str, str]], str | None, list[tuple[str, str]]]:
+    """Keep each part that an entity of a later grant needs: an entity
+    part, the domain part of its domain, or the level. Return the parts to
+    take back, the level to set back, and the kept parts with the reason.
+    """
+    kept: list[tuple[str, str]] = []
+    if not later:
+        return taken, level, kept
+    now = _scope(current, snapshot)
+    while True:
+        try:
+            result = _build(current, taken, level)
+        except DefinitionInvalidError:
+            return taken, level, kept
+        after = _scope(result, snapshot)
+        entities = _names([current, result], (now, after), known)
+        found = None
+        for request_id, entity in _later_entities(later, entities):
+            if (kind := _lost(now, after, entity)) is not None:
+                found = request_id, entity, kind
+                break
+        if found is None:
+            return taken, level, kept
+        request_id, entity, kind = found
+        reason = f"the grant of {request_id} needs {kind} of {_shown(entity)}"
+        domain = entity.split(".", 1)[0]
+        culprits = [
+            (f, n)
+            for f, n in taken
+            if (f == "scope.domains" and n == domain)
+            or (f in {"scope.entities", "inputs.entities"} and n == entity)
+        ]
+        if culprits:
+            taken = [p for p in taken if p not in culprits]
+            kept += [(_text(f, n), reason) for f, n in culprits]
+        elif level is not None and kind == "control":
+            level = None
+            kept.append(("level", reason))
+        else:
+            # Another cause; the check of the result says why.
+            return taken, level, kept
+
+
 def plan(
     history: Sequence[Version],
     later: Sequence[LaterGrant],
@@ -351,12 +525,18 @@ def plan(
 ) -> Plan:
     """The undo of the grant of version ``history[1]``. ``history`` holds
     the versions from V-1 to the current version, in order. ``later`` holds
-    the grants of other requests after this one. ``known`` holds the entity
-    IDs that HA knows.
+    the grants of other requests that still hold and that can name a part
+    of this grant. ``known`` holds the entity IDs that HA knows.
 
     Raise ``RequestError`` ``conflict`` when the undo cannot keep to the
-    rules, ``ha_unavailable`` when the app cannot resolve a scope, and
+    rules, ``ha_unavailable`` when the app has no registry snapshot, and
     ``DefinitionInvalidError`` when the result is not valid."""
+    if snapshot is None:
+        msg = (
+            "the HA registry is not loaded, so the app cannot check what the "
+            "undo changes; try again when HA is connected"
+        )
+        raise RequestError("ha_unavailable", msg)
     current = history[-1].definition
     taken, kept = _list_parts(history, later)
     level, held = _level_part(history, later)
@@ -365,6 +545,14 @@ def plan(
         kept.append((level_text, held))
     versions = [v.definition for v in history]
     known = tuple(known)
+    # The services list changes the meaning of each other entry, so the
+    # services go back only together, after the level.
+    services = [p for p in taken if p[0] == "services"]
+    taken = [p for p in taken if p[0] != "services"]
+    taken, level, for_later = _for_later(
+        current, taken, level, later=later, snapshot=snapshot, known=known
+    )
+    kept += [(level_text if p == "level" else p, r) for p, r in for_later]
 
     def attempt(level: str | None) -> tuple[AgentDefinition | None, str]:
         try:
@@ -372,13 +560,9 @@ def plan(
         except DefinitionInvalidError as err:
             detail = err.details[0]["msg"] if err.details else err.message
             return None, f"the definition would not be valid: {detail}"
-        problem = _problem(versions, result, snapshot, known)
+        problem = _problem(versions, result, snapshot, known, later)
         return (None, problem) if problem is not None else (result, "")
 
-    # The services list changes the meaning of each other entry, so the
-    # services go back only together, after the level.
-    services = [p for p in taken if p[0] == "services"]
-    taken = [p for p in taken if p[0] != "services"]
     result, problem = attempt(level)
     if result is None and level is not None:
         level = None
