@@ -4,7 +4,7 @@ title: 'Trajectory judge: the operator''s instructions outrank its steering'
 status: In Progress
 assignee: []
 created_date: '2026-12-12 04:29'
-updated_date: '2026-12-12 05:28'
+updated_date: '2026-12-12 05:37'
 labels:
   - code
 dependencies: []
@@ -44,4 +44,6 @@ Build on branch judge, commit 2eceba48.
 - Switch: definition field trajectory_judge.enabled, code agents only (harness field). It is in NOT_IN_CORE of repos/render.py, like mode, so agent.toml cannot change it. definition_data also drops an old [core.capabilities] table. PERSON_ONLY_FIELDS and manage/writer.py refuse update, create with it off, and copy of an agent with it off. A new sub-agent gets the default. fixed.turn_flags drops TrajectoryJudge when it is off. One switch in the definition tab (JudgeSwitch).
 - Upgrade: migration 20261212045621_trajectory_judge_switch sets trajectory_judge.enabled false for each code definition version with capabilities.trajectory_judge false and no switch. A revert file puts the old flag back. The model does not map the old flag, because an agent can send it in [core] or a manage patch.
 - Tests: focus texts, turn_flags, manage tools (update, create, copy, old-flag patches), [core] parse and guard flags, agent.toml env test, migration with a 0.6.0-shaped definition (version 2 with the judge off, version 1 on), restore, revert. npm run check passed. Screenshots in briefs/build-242-shots.
+
+Follow-ups (commit 0b1f4c95): the skill hagent-definition names the run mode and the judge switch as settings outside [core] that only the operator changes; the agent tells the operator where to change them and does not refuse. The definition intro is kind-neutral. The runtime test uses a real definition through AgentRuntime.apply (Agent.effective is a model_copy, so it keeps the switch). No manage tool restores or resets a version. An operator reset to defaults turns the judge on again, as it resets mode and the operator instructions.
 <!-- SECTION:NOTES:END -->
