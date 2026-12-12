@@ -20,8 +20,9 @@ device_class = "temperature"
 
 - The code sets values with `hagent.output.set(values={"flow_target": 41.5})`,
   or returns them in the result.
-- `[core]` limits the outputs: `guardrails.max_outputs`, and the allowlists
-  `guardrails.output_keys` and `guardrails.output_platforms`.
+- `[core]` limits the outputs: `guardrails.max_outputs`, the allowlists
+  `guardrails.output_keys` and `guardrails.output_platforms`, and
+  `guardrails.max_output_changes` (changed values in 60 s, default 120).
 - The key and the platform of an output stay fixed. A new key is a new
   entity.
 

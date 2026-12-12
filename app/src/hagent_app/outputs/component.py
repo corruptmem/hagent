@@ -17,9 +17,12 @@ complete output list. A write with an unchanged value only records
 update with the same spec also publishes no event.
 
 Write-rate bound (review L4): each agent can change at most
-``MAX_CHANGES_PER_WINDOW`` values in ``RATE_WINDOW_SECONDS``. A write past
-the bound fails with ``rate_limited`` and stores nothing. A confirmation
-does not count. Each changed value is one database transaction, one audit
+``guardrails.max_output_changes`` values (TASK-241.5, default 120) in
+``RATE_WINDOW_SECONDS``. Each write path (the ``self`` tools,
+``output.set``, rule writes, the code library and the machine ``/outputs``
+routes) passes ``set_values``, so each uses the bound of the agent. A write
+past the bound fails with ``rate_limited`` and stores nothing. A
+confirmation does not count. Each changed value is one database transaction, one audit
 row and one HA recorder row, so the bound keeps a rule on a fast sensor
 from filling them.
 
@@ -77,7 +80,6 @@ TOPIC = "outputs"
 _ID = "{agent_id:[a-f0-9]{32}}"
 _KEY = "{key:" + KEY_PATTERN.strip("^$") + "}"
 _BASE = f"/api/agents/{_ID}/outputs"
-MAX_CHANGES_PER_WINDOW = 120
 RATE_WINDOW_SECONDS = 60.0
 # The room for the value of one output in the link form (review R2): a text
 # of 255 characters is at most 1530 bytes as JSON (``\\u`` escapes), and
@@ -205,13 +207,11 @@ class OutputsComponent:
         self,
         events: ChangeEvents | None = None,
         *,
-        max_changes: int = MAX_CHANGES_PER_WINDOW,
         window: float = RATE_WINDOW_SECONDS,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
         self._events = events
         self._database: Database | None = None
-        self._max_changes = max_changes
         self._window = window
         self._clock = clock
         # The times of the recent value changes of each agent. Only the
@@ -602,6 +602,10 @@ class OutputsComponent:
             confirmed: list[str] = []
             at = self._clock()
             with transaction(conn):
+                agent = find_agent(conn, agent_id)
+                if agent is None:
+                    raise StoreError("agent_not_found", "the agent is gone")
+                limit = agent.definition.guardrails.max_output_changes
                 rows = {r.key: r for r in store.list_for(conn, agent_id)}
                 checked: list[tuple[OutputRow, Any, dict[str, Any]]] = []
                 for key, raw in values.items():
@@ -633,6 +637,7 @@ class OutputsComponent:
 
                 self._check_rate(
                     agent_id,
+                    limit,
                     sum(
                         1
                         for row, value, attrs in checked
@@ -676,20 +681,22 @@ class OutputsComponent:
             self._publish("value", agent_id, key)
         return {"changed": changed, "confirmed": confirmed, "at": now}
 
-    def _check_rate(self, agent_id: str, count: int, now: float) -> None:
-        """Raise ``rate_limited`` if ``count`` more changes pass the bound."""
+    def _check_rate(self, agent_id: str, limit: int, count: int, now: float) -> None:
+        """Raise ``rate_limited`` if ``count`` more changes pass ``limit``,
+        the ``guardrails.max_output_changes`` of the agent."""
         if count == 0:
             return
         times = self._changes.get(agent_id, deque())
         while times and times[0] <= now - self._window:
             times.popleft()
-        if len(times) + count > self._max_changes:
+        if len(times) + count > limit:
             wait = max(0.0, times[0] + self._window - now) if times else 0.0
             raise StoreError(
                 "rate_limited",
-                f"you can change at most {self._max_changes} output values in "
-                f"{self._window:g} s; try again in {wait:.0f} s, and write a "
-                "value only when it changes",
+                f"you can change at most {limit} output values in "
+                f"{self._window:g} s (guardrails.max_output_changes); try "
+                f"again in {wait:.0f} s, and write a value only when it "
+                "changes",
                 retry_after=wait,
             )
 

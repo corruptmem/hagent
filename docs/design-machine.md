@@ -990,8 +990,8 @@ Out of the subset, with `not_supported` (REST) or `unknown_command`
 
 The output model of ADR 2026-11-26 and design section 11, with the same
 rules: own outputs only, at most `guardrails.max_outputs`, the outputs
-allowlist of the guardrails, 120 value changes in 60 s, the 1 MiB bound
-and managed devices. A **managed output** is an HA entity that the agent
+allowlist of the guardrails, at most `guardrails.max_output_changes` value
+changes in 60 s, the 1 MiB bound and managed devices. A **managed output** is an HA entity that the agent
 defines. A **managed device** is an HA device that groups such outputs.
 
 The routes use the store of the `self` tools and of `output.set`
@@ -1041,7 +1041,7 @@ The errors are the codes of the output tools, in the shape of section 4:
 |---|---|
 | `bad_request` | A key, a spec, a value or attributes do not pass the check. A spec names a device that the agent does not have. A `PUT` changes `key` or `platform`. The guardrails refuse a new output: `guardrails.max_outputs`, or the outputs allowlist (`guardrails.output_keys`, `guardrails.output_platforms`). The agent has 50 devices. The message names the limit. |
 | `not_found` | The agent has no output or no device with this key. |
-| `rate_limited` | The write passes the bound of 120 value changes in 60 s. It stores nothing. `retry_after` is the wait in whole seconds until the oldest change leaves the window (at least 1). It is 60 when the store gives no wait. |
+| `rate_limited` | The write passes the bound of `guardrails.max_output_changes` value changes in 60 s (default 120). It stores nothing. `retry_after` is the wait in whole seconds until the oldest change leaves the window (at least 1). It is 60 when the store gives no wait. |
 | `outputs_too_large` | The change makes the outputs list of the link larger than 1 MiB. |
 | `device_in_use` | An output still names the device. Move or delete the outputs first. |
 
@@ -2426,7 +2426,7 @@ unprivileged container (for example `open_by_handle_at errno 38`).
 | HA WebSocket subscriptions | 200 for each connection | channel server | `rate_limited` |
 | Answer of the `mcp` port | 8 MiB, 100,000 values, 10,000 SSE events of at most 4 MiB | MCP client of the app | `agent_error` |
 | Open requests to the `mcp` port | 8 | MCP client of the app | `machine_busy` |
-| Output value changes | 120 in 60 s | output service | `rate_limited` |
+| Output value changes | `guardrails.max_output_changes` in 60 s (default 120) | output service | `rate_limited` |
 | Ports | 16 | channel server | `rate_limited` |
 | Pins | 20 open | pin service | `rate_limited` |
 | Drafts | 20 at the same time | message service | `rate_limited` |
@@ -6068,7 +6068,8 @@ TASK-241.
   machine (with `inbox = false`) has the same scope, and it is not in
   testing mode.
 - When the channel refuses the record value (for example `rate_limited`:
-  all repositories of a machine share the limit of 120 changes in 60 s),
+  all repositories of a machine share the limit of
+  `guardrails.max_output_changes` changes in 60 s),
   the child logs it and still returns the recorded result. A live call
   would not fail there, so the code must not see the error. The record file
   keeps the call.
@@ -6181,7 +6182,7 @@ Fields with no machine equivalent:
 | `instructions`, `models.chat` of the conversation, `history`, `summary`, `turns`, `workspace`, `tool_results`, `sandbox`, `scheduling`, `skills` of the conversation | The conversation of a code agent does not move. The default agent of the machine has its own chat. |
 | `mode` (`shadow`) | The testing switch takes its place. |
 | `assist.enabled` | A machine has no Assist (section 5.9). |
-| `trajectory_judge`, `retrieval`, `guardrails` except `max_outputs` | Parts of the code harness. |
+| `trajectory_judge`, `retrieval`, `guardrails` except `max_outputs` and `max_output_changes` | Parts of the code harness. |
 | sub-agents | A machine has no sub-agents. |
 
 ### 20.10 Known gaps

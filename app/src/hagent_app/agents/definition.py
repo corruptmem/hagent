@@ -898,6 +898,11 @@ class Guardrails(_Model):
     - ``rollback``: the limits of the automatic pipeline rollback.
     - ``max_outputs``: the most managed outputs that the agent defines with
       the ``self`` tools or in agent.toml (task-64).
+    - ``max_output_changes``: the most output values that the agent changes
+      in 60 s (TASK-241.5). A write past the bound fails with
+      ``rate_limited`` and stores nothing. A confirmation of an unchanged
+      value does not count. 0 refuses each change. It is a runaway guard
+      only.
     - ``output_keys`` and ``output_platforms``: the outputs allowlist
       (design-code-first 7.1). A new output needs a key that matches one of
       the patterns (``*`` and ``?`` as in shell patterns) and one of the
@@ -920,6 +925,7 @@ class Guardrails(_Model):
     sub_agent_depth: int = Field(default=0, ge=0, le=3)
     rollback: RollbackLimits = RollbackLimits()
     max_outputs: int = Field(default=100, ge=0, le=500)
+    max_output_changes: int = Field(default=120, ge=0, le=2000)
     output_keys: Annotated[
         tuple[OutputKeyPattern, ...],
         Field(max_length=50),

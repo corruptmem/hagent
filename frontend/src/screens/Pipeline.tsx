@@ -115,7 +115,10 @@ function CoreSummary({ agentId }: { agentId: string }) {
           <dt>Changes by the agent</dt>
           <dd>at most {d.guardrails.max_pipeline_changes_per_day} a day</dd>
           <dt>Managed outputs</dt>
-          <dd>at most {d.guardrails.max_outputs}</dd>
+          <dd>
+            at most {d.guardrails.max_outputs}, and{" "}
+            {d.guardrails.max_output_changes} value changes a minute
+          </dd>
           <dt>Automatic rollback</dt>
           <dd>
             {d.guardrails.rollback.enabled

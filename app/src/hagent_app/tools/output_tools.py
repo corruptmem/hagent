@@ -159,8 +159,9 @@ class OutputSet(Tool):
         "bytes as JSON); HA shows them on the entity. They are part of the "
         "value: a write without them clears them. Send the same value "
         "and attributes again to confirm it; a "
-        "confirmation does not count against the limit of 120 changed values "
-        "in 60 s. Create outputs with self.create (kind output)."
+        "confirmation does not count against the limit of changed values "
+        "in 60 s (guardrails.max_output_changes, default 120). Create "
+        "outputs with self.create (kind output)."
     )
     code_description = (
         description.removesuffix(

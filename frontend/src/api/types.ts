@@ -302,6 +302,8 @@ export interface AgentDefinition {
     rollback: RollbackLimits;
     /** The most managed outputs of the agent (task-64). */
     max_outputs: number;
+    /** The most changed output values in 60 s (TASK-241.5). */
+    max_output_changes: number;
     /** The outputs allowlist (task-66.6): key patterns and platforms. */
     output_keys: string[];
     /** Output platforms, and the platforms of declared inputs (TASK-83). */
