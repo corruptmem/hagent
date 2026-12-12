@@ -157,10 +157,15 @@ def _permits(scope: AgentScope, name: str) -> bool:
 
 
 def _names(
-    versions: Sequence[AgentDefinition], known: Iterable[str]
+    versions: Sequence[AgentDefinition],
+    scopes: Iterable[AgentScope],
+    known: Iterable[str],
 ) -> tuple[list[str], list[str]]:
-    """The entities and the services that the check compares."""
+    """The entities and the services that the check compares: the known
+    entities, each entity that a scope resolves to, and the listed ones."""
     entities = set(known)
+    for scope in scopes:
+        entities |= scope.read.entities | scope.control.entities
     services: set[str] = set()
     for definition in versions:
         ha = definition.tools.ha
@@ -184,7 +189,9 @@ def _problem(
         _scope(d, snapshot) for d in (versions[0], versions[1], versions[-1])
     )
     after = _scope(result, snapshot)
-    entities, services = _names([*versions, result], known)
+    entities, services = _names(
+        [*versions, result], (before, grant, current, after), known
+    )
     for entity in entities:
         shown = entity.replace(f".{_PROBE}", ".*")
         for kind in ("read", "control"):
@@ -361,18 +368,28 @@ def plan(
 
     def attempt(level: str | None) -> tuple[AgentDefinition | None, str]:
         try:
-            result = _build(current, taken, level)
+            result = _build(current, [*taken, *services], level)
         except DefinitionInvalidError as err:
             detail = err.details[0]["msg"] if err.details else err.message
             return None, f"the definition would not be valid: {detail}"
         problem = _problem(versions, result, snapshot, known)
         return (None, problem) if problem is not None else (result, "")
 
+    # The services list changes the meaning of each other entry, so the
+    # services go back only together, after the level.
+    services = [p for p in taken if p[0] == "services"]
+    taken = [p for p in taken if p[0] != "services"]
     result, problem = attempt(level)
     if result is None and level is not None:
         level = None
         kept.append((level_text, f"the old level would break a rule: {problem}"))
         result, problem = attempt(level)
+    if result is None and services:
+        reason = f"the list without them would break a rule: {problem}"
+        kept += [(_text(f, n), reason) for f, n in services]
+        services = []
+        result, problem = attempt(level)
+    taken += services
     if result is None:
         raise RequestError(
             "conflict", f"the undo cannot take the grant back: {problem}"

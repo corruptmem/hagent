@@ -1886,7 +1886,9 @@ The chat and the decision:
     access that the agent does not have now. It keeps the access of each
     entity and service that the grant did not change. When the earlier
     level breaks this rule, the app keeps the level and says why. When the
-    result still breaks it, the undo fails with `conflict` and the reason.
+    services list without the parts of the grant breaks it, the app keeps
+    these services and says why. When the result still breaks the rule, the
+    undo fails with `conflict` and the reason.
   - When the last target of the scope goes, the inputs become the scope at
     the level `read`. With no input either, the level is `none`. This is
     the rule of /permissions (section 18.14).
@@ -4939,9 +4941,14 @@ option for each one:
   opened stay open until the operator changes the level in /permissions.
 - **An empty services list.** At `control`, an empty list permits each
   direct service. An undo that removes the last entry would give more
-  access than now, so the app refuses it. This also applies to a grant
-  that narrowed an empty list. The operator can change the list in the
-  definition.
+  access than now. So the app keeps the services of the grant, says why,
+  and still takes back the other parts. This also applies to a grant that
+  narrowed an empty list. The operator can change the list in the
+  definition. Each entry changes the meaning of the other entries, so the
+  app keeps all services of the grant or none.
+- **Order of the fallbacks.** The app first tries the full undo. Then it
+  keeps the level. Then it also keeps the services. When the result still
+  breaks a rule, the undo fails.
 - **No version.** When nothing of the grant is left, or the approval made
   no version, the undo saves no version. `undos[].version` is then `null`.
   The request still opens again or becomes `revoked`.

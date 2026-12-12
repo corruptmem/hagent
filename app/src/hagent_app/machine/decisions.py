@@ -202,6 +202,10 @@ class RequestDecisions:
             def run(conn: sqlite3.Connection) -> dict[str, Any]:
                 with transaction(conn):
                     found = decided(conn)
+                    if json.loads(found["decision"]).get("version") is not None:
+                        # Another tab decided the request again meanwhile.
+                        msg = f"the decision on {ident} changed"
+                        raise RequestError("conflict", msg)
                     taken = None if found["state"] == "denied" else _NOTHING
                     return undo_row(
                         conn, found, by=by, now=now, version=None, taken=taken

@@ -3598,11 +3598,11 @@ undoes a decision. The channel of the agent has no such route.
   `request_id`, so the agent gets a `definition_changed` wake.
 - The result never gives the agent an access that it does not have now,
   and it keeps the access of each entity and service that the grant did not
-  change. When an earlier level would break this rule, the app keeps the
-  level. When the result still breaks it, the undo fails with 409
-  `conflict` and the reason. For example, an empty services list at
-  `control` permits each direct service, so the app refuses an undo that
-  empties the list.
+  change. When the earlier level would break this rule, the app keeps the
+  level. When the services list without the parts of the grant would break
+  it, the app keeps these services. For example, an empty services list at
+  `control` permits each direct service. When the result still breaks the
+  rule, the undo fails with 409 `conflict` and the reason.
 - Before `expires_at`, the request is `open` again: `decision` is null,
   and the card is pinned again. The operator can decide it again.
 - After `expires_at`, an undo of a grant still takes the scope back. The

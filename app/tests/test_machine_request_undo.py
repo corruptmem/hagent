@@ -196,9 +196,9 @@ async def test_an_undo_keeps_the_part_of_a_later_grant(env: Env) -> None:
 
 
 async def test_an_undo_never_opens_all_services(env: Env) -> None:
-    """The grant put the first entry into an empty list at control. Without
-    it, the list is empty again, and the agent could call each direct
-    service. The undo refuses and changes nothing."""
+    """The grant put the first entries into an empty list at control.
+    Without them, the list is empty again, and the agent could call each
+    direct service. The undo keeps the services and takes the light back."""
     agent = await env.agent(KITCHEN)
     found = await env.ask(
         agent,
@@ -207,14 +207,36 @@ async def test_an_undo_never_opens_all_services(env: Env) -> None:
         services=["light.turn_on", "script.turn_on"],
     )
     assert (await env.decide(agent, found, "approve"))[0] == 200
-    status, body = await _undo(env, agent, found)
-    assert (status, body["error"]["code"]) == (409, "conflict")
-    assert "each direct service" in body["error"]["message"]
-    assert (await env.current(agent)).version == 2
-    _, seen = await env.call(agent, "GET", f"/requests/{found['id']}")
-    assert seen["state"] == "approved"
+    status, done = await _undo(env, agent, found)
+    assert status == 200
+    (undo,) = done["undos"]
+    assert undo["taken_back"] == ["light.hall"]
+    assert [k["part"] for k in undo["kept"]] == ["light.turn_on", "script.turn_on"]
+    assert all("each direct service" in k["reason"] for k in undo["kept"])
+    ha = (await env.current(agent)).definition.tools.ha
+    assert ha.scope.entities == ("light.kitchen",)
+    assert ha.services == ("light.turn_on", "script.turn_on")
+    env.h.ha.commands.clear()
     assert await env.service(agent, "light.toggle", "light.kitchen") == 403
+    assert await env.turn_on(agent, "light.hall") == 403
     assert env.ha_calls() == []
+
+
+async def test_an_undo_of_a_grant_with_the_same_open_request_revokes_it(
+    env: Env,
+) -> None:
+    """The request cannot open again next to an open request with the same
+    access, so it is ``revoked``. The other request stays open."""
+    agent = await env.agent(READ_LOCK)
+    found = await env.ask(agent, read={"entities": ["light.hall"]})
+    assert (await env.decide(agent, found, "approve"))[0] == 200
+    await _edit(env, agent, entities=["lock.front"])
+    again = await env.ask(agent, read={"entities": ["light.hall"]})
+    await _edit(env, agent, entities=["lock.front", "light.hall"])
+    status, done = await _undo(env, agent, found)
+    assert (status, done["state"]) == (200, "revoked")
+    _, seen = await env.call(agent, "GET", f"/requests/{again['id']}")
+    assert seen["state"] == "open"
 
 
 async def test_an_undo_of_a_denial_opens_the_request_again(env: Env) -> None:
