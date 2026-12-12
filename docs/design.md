@@ -223,7 +223,8 @@ the surface may do for an agent of the harness. Examples: `repository`
 (the agent has a git repository), `worker` (the agent code runs on a
 worker), `conversation` (a chat message goes into one persistent
 conversation, and a held chat message survives a restart), `pins`,
-`private_store`, `shadow_mode` and `parallel`. The module
+`private_store`, `shadow_mode`, `parallel` and `inbox` (a chat message
+becomes an item of the inbox of the agent, TASK-210.10). The module
 `harness/descriptor.py` lists each feature. The descriptor registry holds
 the descriptors by kind. The module `harness/kinds.py` registers the two
 built-in descriptors.
@@ -274,7 +275,7 @@ and the definition view from them. Each harness has its own folder in
 fails on a kind check outside these folders.
 
 **Availability.** A descriptor can name a prerequisite check. The app
-runs each check once at start, with its configuration, before the
+runs each check at start, with its configuration, before the
 components start. A harness with a failed check is **unavailable**: the
 route reports it with a reason, the UI shows it disabled, and the router
 refuses each invocation of its agents with `harness_unavailable` and the
@@ -286,6 +287,14 @@ its runtime only when its check passed (`MachineComponent`), because
 without Incus it has nothing to run. The router reads the reason of the
 check before it looks for a runtime, so an unbound machine agent gets the
 reason of the check.
+
+The operator can run the check of one harness again: the action "Check
+again" on the Settings page of an unavailable agent type
+(`POST api/harnesses/{kind}/check`, TASK-210.10). The check runs in a
+thread. Only a start binds a runtime, so a check that passes for a
+harness with no bound runtime keeps the harness unavailable with the
+reason `restart_needed`. The router then never takes work that it has no
+runtime for.
 
 **Runtime protocol.** The router is the part of the surface that runs
 invocations. It holds one runtime registry (`router.harnesses`). It binds

@@ -22,6 +22,11 @@ _LOG = logging.getLogger(__name__)
 
 # The reason of a harness whose prerequisite check raised an exception.
 CHECK_FAILED = "The prerequisite check failed. See the app log."
+# The reason of a harness whose check passes again after the app started
+# without its runtime (TASK-210.10). Only a start binds a runtime.
+RESTART_NEEDED = (
+    "restart_needed: The check passes now. Restart the app to start the harness."
+)
 
 
 class Feature(StrEnum):
@@ -53,6 +58,10 @@ class Feature(StrEnum):
     DECLARATIONS = "declarations"
     # The agent can pin facts (``pins/``).
     PINS = "pins"
+    # A chat message goes into the inbox of the agent as one item, and the
+    # agent reads it when it wants (TASK-210.16). The message takes message
+    # options, not a model choice.
+    INBOX = "inbox"
     # A new agent gets a private knowledge store.
     PRIVATE_STORE = "private_store"
     # The agent can be a sub-agent (task-51.5).
@@ -103,10 +112,12 @@ class HarnessDescriptor:
     from the default of the settings area.
 
     ``prerequisite`` is the check of an install for the harness. The app
-    calls it once at start with its configuration
-    (``DescriptorRegistry.check``). It returns ``None`` when the install
-    can run the harness, else one short sentence for the operator. With no
-    check, the harness is always available. The check is the only way for a
+    calls it at start with its configuration (``DescriptorRegistry.check``).
+    The operator can run it again ("check again", ``recheck``, TASK-210.10).
+    That call runs in a thread, so the check must not use the event loop.
+    It returns ``None`` when the install can run the harness, else one
+    short sentence for the operator. With no check, the harness is always
+    available. The check is the only way for a
     harness to say "this install cannot run it": the app binds a runtime
     for each registered harness.
     """
@@ -288,6 +299,36 @@ class DescriptorRegistry:
                 reason = CHECK_FAILED
             if reason is not None:
                 self._unavailable[descriptor.kind] = reason
+
+    def recheck(self, kind: str, config: Any) -> str | None:
+        """Run the prerequisite check of ``kind`` again and return its
+        reason, or ``None`` when it passes. It records nothing: the caller
+        runs it in a thread and records the result with ``record``. Raise
+        ``UnknownKindError``, and ``ValueError`` for a harness with no
+        check."""
+        descriptor = self.get(kind)
+        if descriptor.prerequisite is None:
+            msg = f"the harness {kind!r} has no prerequisite check"
+            raise ValueError(msg)
+        try:
+            return descriptor.prerequisite(config)
+        except Exception:
+            _LOG.exception("the prerequisite check of the harness %r failed", kind)
+            return CHECK_FAILED
+
+    def record(self, kind: str, reason: str | None, *, runs: bool) -> str | None:
+        """Keep the result of ``recheck`` and return the reason that the
+        registry now holds. ``runs`` tells whether a runtime of ``kind`` is
+        bound. A check that passes for a harness with no runtime keeps it
+        unavailable with ``RESTART_NEEDED``: the router has nothing to run
+        its agents on until the next start."""
+        if reason is None and not runs:
+            reason = RESTART_NEEDED
+        if reason is None:
+            self._unavailable.pop(kind, None)
+        else:
+            self._unavailable[kind] = reason
+        return reason
 
     def mark_unavailable(self, kind: str, reason: str) -> None:
         """Record that the harness of ``kind`` cannot run, after the check:

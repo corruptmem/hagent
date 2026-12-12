@@ -2732,7 +2732,7 @@ that registered first. The main part of the New agent button makes an
 agent of the available harness with the lowest `new_agent_order`. The
 menu lists the other harnesses in the same order.
 
-The app runs the **prerequisite check** of each harness once at start. A
+The app runs the **prerequisite check** of each harness at start. A
 harness with a failed check stays in the list with `available: false`. The
 router refuses each invocation of an agent of that harness with the error
 `harness_unavailable` and the reason. The agents of the harness stay in
@@ -2743,6 +2743,29 @@ install cannot run it. The app binds a runtime for each registered
 harness, so `available` comes only from the check. A check that raises an
 exception makes its harness unavailable with the reason "The prerequisite
 check failed. See the app log.". The other harnesses do not change.
+
+#### Check again
+
+`POST api/harnesses/{kind}/check` runs the prerequisite check of one
+harness again (TASK-210.10). The Settings page of an unavailable agent
+type shows this action as "Check again". The request has no body. The
+check runs in a thread, and one check runs at a time. The answer is the
+descriptor of the harness, as in `GET api/harnesses`, with the new
+result.
+
+- A failed check makes the harness unavailable with its reason.
+- A passing check makes the harness available, but only when its runtime
+  runs. Only an app start binds a runtime. A harness that was unavailable
+  at start stays unavailable with the reason `restart_needed: The check
+  passes now. Restart the app to start the harness.`
+- The check of one harness does not change the other harnesses.
+
+| Status | Code | When |
+|---|---|---|
+| 200 | | The check ran. |
+| 400 | `bad_request` | The harness has no prerequisite check. |
+| 404 | `not_found` | No harness has this kind. |
+| 503 | `not_ready` | The app has not started. |
 
 ### Reset to default
 

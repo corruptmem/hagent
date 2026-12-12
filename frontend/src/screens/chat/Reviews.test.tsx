@@ -4,7 +4,7 @@ import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { describe, expect, it } from "vitest";
-import type { ChatMessage } from "../../api/types";
+import type { ChatMessage, InvocationPath } from "../../api/types";
 import { requestReview, reviewWords } from "../inspect/reviewText";
 import { EntryView } from "./Entries";
 
@@ -115,4 +115,22 @@ describe("review labels", () => {
     withClient(<EntryView entry={message({ source: "system" })} />);
     expect(screen.getByText("App")).toBeInTheDocument();
   });
+
+  it.each([
+    ["machine", "Answered by the machine"],
+    ["rule", "Answered by a rule"],
+    ["agent_turn", "Agent turn"],
+  ] as [InvocationPath, string][])(
+    "names what answered a row of path %s",
+    async (path, words) => {
+      // TASK-210.10 (9e): a machine agent has no model turn.
+      withClient(
+        <EntryView
+          entry={message({ source: "schedule", path, review: null })}
+        />,
+      );
+      await userEvent.click(screen.getByText("Check the rooms"));
+      expect(await screen.findByText(words)).toBeInTheDocument();
+    },
+  );
 });

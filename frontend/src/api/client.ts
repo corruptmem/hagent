@@ -16,6 +16,7 @@ import type {
   MemoryReport,
   Agent,
   AgentDefaults,
+  HarnessDescriptor,
   HarnessList,
   ChatTimelinePage,
   CodeTurnState,
@@ -287,6 +288,11 @@ export const api = {
   getAgent: (id: string) => request<Agent>("GET", agentPath(id)),
   defaults: () => request<AgentDefaults>("GET", "api/agents/defaults"),
   harnesses: () => request<HarnessList>("GET", "api/harnesses"),
+  checkHarness: (kind: string) =>
+    request<HarnessDescriptor>(
+      "POST",
+      `api/harnesses/${encodeURIComponent(kind)}/check`,
+    ),
   cacheLifetimes: () =>
     request<CacheLifetimeTable>("GET", "api/agents/cache-lifetimes"),
   modelCatalogue: (provider: Provider) =>

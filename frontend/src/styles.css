@@ -10467,6 +10467,31 @@ button.settings-reset {
   margin-top: var(--hg-space-5);
 }
 
+/* The availability of an agent type (TASK-210.10). */
+.harness-status {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--hg-space-2) var(--hg-space-3);
+  margin-bottom: var(--hg-space-4);
+  padding: var(--hg-space-3);
+  border-radius: 8px;
+  background: var(--hg-color-warning-tint);
+}
+
+.harness-status-line {
+  display: flex;
+  flex: 1 1 240px;
+  align-items: baseline;
+  gap: var(--hg-space-2);
+  min-width: 0;
+}
+
+.harness-status-reason {
+  overflow-wrap: anywhere;
+}
+
 .card.setting-card {
   padding: 0;
 }

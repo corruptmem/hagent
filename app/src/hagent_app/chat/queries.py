@@ -34,6 +34,9 @@ CHAT_CONVERSATION = "chat"
 # The key of the pin reference of a reply of the operator in the caller data
 # of a chat message and in the chat message of a wake (TASK-158).
 REPLY_TO = "reply_to"
+# The caller key of the model choice of a chat message (TASK-161,
+# ``chat/model_choice.py``). The harness of the agent reads it.
+MODEL_KEY = "model"
 # The chat shows at most this many characters of a tool result. The trace
 # shows the full result.
 TOOL_RESULT_CHARS = 2000

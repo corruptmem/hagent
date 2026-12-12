@@ -134,7 +134,7 @@
     {
       "kind": "machine",
       "title": "Machine",
-      "features": ["pins"],
+      "features": ["inbox", "pins"],
       "definition_fields": [
         "concurrency",
         "machine.egress",
